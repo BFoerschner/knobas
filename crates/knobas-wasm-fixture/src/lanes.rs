@@ -35,10 +35,30 @@
 //!   has moved since (`removed`, once the yard let it go), and each that
 //!   started since and is kept. The cursor
 //!   is `<items>@<unix seconds>`, the static corpus's count and the instant
-//!   the run read; a run that hands nothing hands its cursor back.
+//!   the run read; a run that hands nothing hands its cursor back. It also
+//!   hands each transfer a write landed on that has moved since.
+//! * **A write that lands** (#2748, #2790) is kept in the source's kept
+//!   memory as what it did and its instant ([`land`]), never as a state.
+//!   From that instant the transfer walks on by the clock: *Pause* holds it
+//!   at its step, and *Resume* or *Retry…* runs its step again and walks
+//!   the rest, a step every [`STEP_SECS`], to rest `done`. Every read (the
+//!   page, a refresh, a sync, a run) folds the writes in, so all of them
+//!   agree.
+//! * **A transfer's trace** ([`trace`], #2790) is derived from the clock
+//!   and the writes, never kept: an entry heading each step it reached, one
+//!   for each write, and one for how it came to rest (`ok` done, `err`
+//!   failed at its step, `warn` waiting, `muted` paused). Instants are to
+//!   the millisecond and only grow, so two reads at one clock agree and a
+//!   later clock only adds entries at the end.
+//! * **The clock moves** by the seconds the kept memory holds under
+//!   [`AHEAD`], added to the pinned or wall-clock instant: a test sets it
+//!   through `"kept_script"` (`kept:set yard-ahead 600`), since a changed
+//!   `"now"` is a changed config and starts the kept memory, and with it
+//!   the landed writes, anew.
 
 use chrono::{DateTime, TimeZone, Utc};
 use knobas_adapter_sdk::SyncItem;
+use knobas_adapter_sdk::memory;
 use knobas_adapter_sdk::spi::{
     EntityRef, KindInfo, KindPaths, ParentPath, PayloadPath, StatePath, StateValue, Tone,
 };
@@ -197,12 +217,94 @@ pub fn payload_paths() -> KindPaths {
     }
 }
 
-/// The instant the yard stands at: the config's `"now"`, or the wall clock.
+/// What the kept memory holds the landed writes under (#2790): a line per
+/// write, `<transfer key> <act>@<unix seconds>`, oldest first.
+const LANDED: &str = "yard-landed";
+
+/// What the kept memory holds the clock's lead under, in seconds (#2790).
+pub const AHEAD: &str = "yard-ahead";
+
+/// What a write that landed on a transfer did (#2748).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Pause,
+    Resume,
+    Retry,
+}
+
+impl Act {
+    const ALL: [(Act, &'static str); 3] = [
+        (Act::Pause, "pause"),
+        (Act::Resume, "resume"),
+        (Act::Retry, "retry"),
+    ];
+
+    #[cfg_attr(not(since_1_9), allow(dead_code))]
+    fn word(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(act, _)| *act == self)
+            .map_or("", |(_, word)| word)
+    }
+
+    fn of(word: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .find(|(_, w)| *w == word)
+            .map(|(act, _)| *act)
+    }
+}
+
+/// Every write that landed, `(transfer key, act, instant)`, oldest first.
+fn all_landed() -> Vec<(String, Act, i64)> {
+    memory::get_text(LANDED)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (key, rest) = line.split_once(' ')?;
+            let (act, at) = rest.split_once('@')?;
+            Some((key.to_owned(), Act::of(act)?, at.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The writes that landed on transfer `key`, oldest first.
+fn landed(key: &str) -> Vec<(Act, i64)> {
+    let mut of_key: Vec<(Act, i64)> = all_landed()
+        .into_iter()
+        .filter(|(k, _, _)| k == key)
+        .map(|(_, act, at)| (act, at))
+        .collect();
+    of_key.sort_by_key(|(_, at)| *at);
+    of_key
+}
+
+/// Keep that `act` landed on transfer `key` at `at` (#2790).
+///
+/// # Errors
+///
+/// The kept memory's refusal, as the host words it.
+#[cfg_attr(not(since_1_9), allow(dead_code))]
+pub fn land(key: &str, act: Act, at: i64) -> Result<(), String> {
+    let mut kept = memory::get_text(LANDED).unwrap_or_default();
+    kept.push_str(&format!("{key} {}@{at}\n", act.word()));
+    memory::set_text(LANDED, &kept)
+}
+
+/// The instant the yard stands at: the config's `"now"`, or the wall clock,
+/// moved on by the seconds kept under [`AHEAD`].
 ///
 /// # Errors
 ///
 /// A `"now"` that is not an RFC 3339 instant, named.
 pub fn now(config: &Value) -> Result<i64, String> {
+    let ahead: i64 = memory::get_text(AHEAD)
+        .and_then(|secs| secs.trim().parse().ok())
+        .unwrap_or(0);
+    clock(config).map(|now| now.saturating_add(ahead))
+}
+
+fn clock(config: &Value) -> Result<i64, String> {
     match config.get("now") {
         None => {
             let wall = wasip2::clocks::wall_clock::now();
@@ -222,6 +324,16 @@ fn instant(secs: i64) -> DateTime<Utc> {
 /// The instant `secs` in RFC 3339, as a payload spells it.
 pub(crate) fn spelled(secs: i64) -> String {
     instant(secs).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// The instant `ms` (Unix milliseconds) in RFC 3339 to the millisecond, as
+/// a trace entry spells it (#2790).
+#[cfg_attr(world = "1.8", allow(dead_code))]
+pub(crate) fn spelled_ms(ms: i64) -> String {
+    Utc.timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// A number's bits stirred, so neighbours differ (splitmix64's finish).
@@ -299,7 +411,98 @@ impl Transfer {
         self.started() <= now && self.started() > now - HELD_SECS
     }
 
+    /// Where it stands at `now`, the writes that landed by then folded in.
     fn standing(&self, now: i64) -> Standing {
+        self.walk(now).0
+    }
+
+    /// Where it stands at `now` and its trace (#2790): the clock's walk up
+    /// to the first write that landed, then each write and the walk it
+    /// starts, up to the next.
+    fn walk(&self, now: i64) -> (Standing, Vec<Entry>) {
+        let start = self.started();
+        let writes: Vec<(Act, i64)> = landed(&self.key())
+            .into_iter()
+            .filter(|(_, at)| (start..=now).contains(at))
+            .collect();
+        let mut trace = Trace::new(self);
+        let first = writes.first().map_or(now, |(_, at)| *at);
+        let mut standing = self.by_clock(first);
+        trace.by_clock(self, &standing);
+        for (at, (act, when)) in writes.iter().enumerate() {
+            let until = writes.get(at + 1).map_or(now, |(_, next)| *next);
+            let step = standing.step;
+            standing = match act {
+                Act::Pause => {
+                    trace.wrote(*when, "muted", step, "Paused by the reader");
+                    Standing {
+                        state: "paused",
+                        step,
+                        since: *when,
+                        finished: None,
+                    }
+                }
+                Act::Resume | Act::Retry => {
+                    let words = if *act == Act::Retry {
+                        "Retried by the reader"
+                    } else {
+                        "Resumed by the reader"
+                    };
+                    trace.wrote(*when, "info", step, words);
+                    self.run_from(step, *when, until, &mut trace)
+                }
+            };
+        }
+        (standing, trace.entries)
+    }
+
+    /// The walk a *Resume* or *Retry…* at `from` starts: `step` again, then
+    /// each after it, to rest `done`; where it stands at `until`.
+    fn run_from(&self, step: usize, from: i64, until: i64, trace: &mut Trace) -> Standing {
+        let steps = self.flow().1.len();
+        let secs = |n: usize| i64::try_from(n).unwrap_or(0) * STEP_SECS;
+        for (n, s) in (step..=steps).enumerate() {
+            if from + secs(n) > until {
+                break;
+            }
+            trace.heading(from + secs(n), s);
+        }
+        let done = from + secs(steps + 1 - step);
+        if done <= until {
+            trace.rested(done, "ok", steps, "Done".to_owned());
+            return Standing {
+                state: "done",
+                step: steps,
+                since: done,
+                finished: Some(done),
+            };
+        }
+        let n = usize::try_from((until - from) / STEP_SECS).unwrap_or(0);
+        Standing {
+            state: "running",
+            step: step + n,
+            since: from + secs(n),
+            finished: None,
+        }
+    }
+
+    /// The words for where it stopped: why its step failed, or what it waits
+    /// for.
+    pub(crate) fn stopped_words(&self) -> &'static str {
+        const FAILED: [&str; 3] = [
+            "The spreader did not lock onto the container.",
+            "The crane did not answer within 30 s.",
+            "The seal number does not match the manifest.",
+        ];
+        match self.fate() {
+            Fate::Waiting => "Waits for a free straddle carrier.",
+            Fate::Paused => "Paused by the yard's planner.",
+            _ => FAILED[usize::try_from((self.seed() >> 12) % 3).unwrap_or(0)],
+        }
+    }
+
+    /// Where it stands at `now` by the clock alone, as if no write landed.
+    fn by_clock(&self, now: i64) -> Standing {
         let start = self.started();
         let elapsed = (now - start).max(0);
         let steps = self.flow().1.len();
@@ -387,6 +590,112 @@ impl Transfer {
     }
 }
 
+/// One entry of a transfer's trace (#2790): an instant to the millisecond,
+/// a tone of the five, whether it heads a step, the step's name and what
+/// happened. What the *Steps* and *Timeline* blocks draw.
+#[cfg_attr(world = "1.8", allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Unix milliseconds.
+    pub at_ms: i64,
+    /// `info`, `ok`, `warn`, `err` or `muted`.
+    pub tone: &'static str,
+    pub heading: bool,
+    /// From 1.
+    pub step: usize,
+    pub step_name: &'static str,
+    pub text: String,
+}
+
+/// A trace as it is built, oldest first.
+struct Trace {
+    seed: u64,
+    steps: &'static [&'static str],
+    entries: Vec<Entry>,
+}
+
+impl Trace {
+    fn new(transfer: &Transfer) -> Self {
+        Self {
+            seed: transfer.seed(),
+            steps: transfer.flow().1,
+            entries: Vec::new(),
+        }
+    }
+
+    /// An entry at `secs`, its milliseconds within the second by its
+    /// `rank` (a write 0–99, a heading 100–499, a rest 500–999), and never
+    /// before the one before it.
+    fn push(&mut self, secs: i64, rank: u64, entry: (&'static str, bool, usize, String)) {
+        let (tone, heading, step, text) = entry;
+        let (floor, span) = [(0, 100), (100, 400), (500, 500)][usize::try_from(rank).unwrap_or(0)];
+        let n = u64::try_from(self.entries.len()).unwrap_or(0);
+        let jitter = i64::try_from(floor + stir(self.seed ^ ((n << 3) | rank)) % span).unwrap_or(0);
+        let at_ms =
+            (secs * 1000 + jitter).max(self.entries.last().map_or(i64::MIN, |e| e.at_ms + 1));
+        self.entries.push(Entry {
+            at_ms,
+            tone,
+            heading,
+            step,
+            step_name: self.steps[step.clamp(1, self.steps.len()) - 1],
+            text,
+        });
+    }
+
+    fn heading(&mut self, secs: i64, step: usize) {
+        let text = format!("Step {step} of {}", self.steps.len());
+        self.push(secs, 1, ("info", true, step, text));
+    }
+
+    fn wrote(&mut self, secs: i64, tone: &'static str, step: usize, text: &str) {
+        self.push(secs, 0, (tone, false, step, text.to_owned()));
+    }
+
+    fn rested(&mut self, secs: i64, tone: &'static str, step: usize, text: String) {
+        self.push(secs, 2, (tone, false, step, text));
+    }
+
+    /// The clock's walk of `transfer` to `standing`: a heading for each
+    /// step it reached, and how it came to rest where it did.
+    fn by_clock(&mut self, transfer: &Transfer, standing: &Standing) {
+        let start = transfer.started();
+        for step in 1..=standing.step {
+            self.heading(
+                start + i64::try_from(step - 1).unwrap_or(0) * STEP_SECS,
+                step,
+            );
+        }
+        let name = self.steps[standing.step - 1];
+        let (tone, text) = match standing.state {
+            "done" => ("ok", "Done".to_owned()),
+            "failed" => (
+                "err",
+                format!("{name} failed. {}", transfer.stopped_words()),
+            ),
+            "waiting" => (
+                "warn",
+                format!("Waits at {name}. {}", transfer.stopped_words()),
+            ),
+            "paused" => (
+                "muted",
+                format!("Paused at {name}. {}", transfer.stopped_words()),
+            ),
+            _ => return,
+        };
+        self.rested(standing.since, tone, standing.step, text);
+    }
+}
+
+/// The trace of the transfer keyed `key` at `now` (#2790), oldest first:
+/// `None` for a key of none, or one the yard's log does not reach.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+pub fn trace(key: &str, now: i64) -> Option<Vec<Entry>> {
+    let transfer = transfer_of(key)?;
+    let started = transfer.started();
+    (started <= now && started > now - HISTORY_SECS).then(|| transfer.walk(now).1)
+}
+
 /// A lane's transfers that started in `(after, until]`, oldest first.
 fn started_between(lane: usize, after: i64, until: i64) -> impl Iterator<Item = Transfer> {
     let every = LANES[lane].2;
@@ -453,11 +762,28 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
                 .map(|t| t.item(source, now)),
         );
     }
+    // Each a write landed on that has moved since (#2790): a retried one
+    // was no running one at the cursor's instant.
+    let mut written: Vec<Transfer> = all_landed()
+        .iter()
+        .filter_map(|(key, _, _)| transfer_of(key))
+        .collect();
+    written.sort_by_key(|t| (t.lane, t.number));
+    written.dedup_by_key(|t| (t.lane, t.number));
+    for t in written {
+        let key = t.key();
+        if t.held(now)
+            && t.standing(now) != t.standing(since)
+            && !items.iter().any(|item| item.entity.key == key)
+        {
+            items.push(t.item(source, now));
+        }
+    }
     items
 }
 
 /// One transfer the yard holds, as the page's table lists it (#2732).
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct Held {
     pub key: String,
@@ -483,7 +809,7 @@ pub struct Held {
 
 /// Every transfer the yard holds at `now`, newest first (a tie in lane
 /// order), whether a sync keeps it or not: the page's table (#2732).
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn held(now: i64) -> Vec<Held> {
     let mut all: Vec<Held> = (0..LANES.len())
         .flat_map(|lane| started_between(lane, now - HELD_SECS, now))
@@ -500,7 +826,7 @@ pub fn held(now: i64) -> Vec<Held> {
 /// transfer kind, as each stood when the sync wrote it (#2738): what the
 /// page draws from the mirror. A payload that is no transfer's is left
 /// out. Newest first, as [`held`].
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn recorded<'a>(payloads: impl IntoIterator<Item = &'a Value>) -> Vec<Held> {
     let mut all: Vec<Held> = payloads.into_iter().filter_map(of_record).collect();
     newest_first(&mut all);
@@ -564,7 +890,7 @@ impl Transfer {
 /// The transfer keyed `key` as the yard's log has it at `now` (#2747): one
 /// the yard holds or one older, back to the log's start. `None` for a key of
 /// none, or one past the log.
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn logged(key: &str, now: i64) -> Option<Held> {
     let transfer = transfer_of(key)?;
     let started = transfer.started();
@@ -580,7 +906,7 @@ pub fn logged(key: &str, now: i64) -> Option<Held> {
 /// as the sync would have emitted it for `source` (#2747). An empty
 /// `before` is a table with no row: the log past what the yard holds. `None`
 /// for a `before` that keys no transfer.
-#[cfg_attr(feature = "v1_8", allow(dead_code))]
+#[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn logged_before(
     source: &str,
     now: i64,

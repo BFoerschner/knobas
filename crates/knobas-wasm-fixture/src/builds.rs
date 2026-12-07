@@ -33,7 +33,7 @@ pub const LOG: [(u32, &str, Option<&str>); 6] = [
 ];
 
 /// The bytes one download write carries.
-#[cfg_attr(feature = "v1_0", allow(dead_code))]
+#[cfg_attr(not(since_1_3), allow(dead_code))]
 pub const CHUNK: usize = 64 * 1024;
 
 /// The pipeline's and the run's payloads, as the sync emits them.
@@ -59,13 +59,7 @@ pub fn run_payload(key: &str, number: &str) -> Value {
 
 /// Whether this build declares the run's status text (#2686): the 1.8.0
 /// build, at `verdict`, no key name of TeamCity's (`statusText`).
-const DECLARED: bool = cfg!(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)));
+const DECLARED: bool = cfg!(since_1_8);
 
 /// The run's status text, in the 1.8.0 build.
 pub const VERDICT: &str = "brake_limit failed: 1 of 2 tests";
@@ -138,13 +132,7 @@ pub fn role() -> RoleClaim {
         ],
     );
     // The artifact's bytes cross from 1.8.0 (#2673).
-    if cfg!(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ))) {
+    if cfg!(since_1_8) {
         claim.reads.push("artifact_bytes".to_owned());
     }
     claim
@@ -229,16 +217,7 @@ pub fn artifact_text(path: &str) -> Option<&'static str> {
 const PHOTO: &[u8] = include_bytes!("../assets/crane-4.png");
 
 /// An artifact file's bytes, for the viewer's image (#2673).
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub fn artifact_bytes(path: &str) -> Option<&'static [u8]> {
     (path == "crane-4.png").then_some(PHOTO)
 }

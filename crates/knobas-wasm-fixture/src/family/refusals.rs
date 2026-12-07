@@ -26,16 +26,7 @@ const MASTERS_REASON: &str =
 ///
 /// [`SourceError::Unreachable`] when a probe gets no answer: the answer is
 /// kept, so a failed read is never one that refuses nothing.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub(crate) fn refused_writes(
     fixture: &Fixture,
     asks: &[WriteAsk],

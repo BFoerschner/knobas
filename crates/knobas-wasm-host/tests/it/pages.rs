@@ -170,7 +170,7 @@ async fn a_row_carries_its_item_and_the_actions_its_state_may_take() {
     }
 }
 
-/// A row's action lands (#2748): the fixture keeps the state it set, so
+/// A row's action lands (#2748): the fixture keeps the write, so
 /// the next read of the page, the transfer's own address and its refresh
 /// show it; one taken in another state is refused by name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -224,6 +224,292 @@ async fn a_row_s_action_lands_and_the_next_read_shows_its_state() {
         panic!("the transfer is read back");
     };
     assert_eq!(item.payload["state"], "running");
+}
+
+// -- A write moves the transfer on, and its trace (#2790).
+
+/// A yard whose clock a test moves: pinned at `now`, and moved on through
+/// the kept memory, since a changed `"now"` is a changed config and starts
+/// the kept memory, and the writes it holds, anew.
+fn movable_yard(now: &str) -> Box<dyn Source> {
+    yard(
+        &knobas_wasm_host::load_fixture(),
+        json!({ "lanes": true, "now": now, "kept_script": true }),
+    )
+}
+
+/// Move `source`'s yard `secs` seconds past its pinned instant.
+async fn ahead(source: &dyn Source, secs: i64) {
+    let kept = source
+        .reachable_transitions(&format!("kept:set yard-ahead {secs}"))
+        .await
+        .expect("the script runs");
+    assert_eq!(kept, ["ok"]);
+}
+
+async fn yard_rows(source: &dyn Source) -> Vec<knobas_source::table::TableRow> {
+    rows_of(
+        &source
+            .page_view(&PageAddress::new(PAGE, ""))
+            .await
+            .expect("the read crosses")
+            .expect("the fixture has the page"),
+    )
+}
+
+fn word(row: &knobas_source::table::TableRow, at: usize) -> String {
+    match &row.cells[at] {
+        Some(knobas_source::view::ViewValue::State { word, .. }) => word.clone(),
+        Some(knobas_source::view::ViewValue::Text { text }) => text.clone(),
+        other => panic!("a word: {other:?}"),
+    }
+}
+
+/// The first row of the yard in `state`, as the table draws it.
+async fn first_in(source: &dyn Source, state: &str) -> knobas_source::table::TableRow {
+    yard_rows(source)
+        .await
+        .into_iter()
+        .find(|row| word(row, 0) == state)
+        .unwrap_or_else(|| panic!("a {state} transfer"))
+}
+
+/// One trace entry as its table row draws it: `(instant, step, tone, what)`.
+type Drawn = (String, String, Tone, String);
+
+/// The trace a transfer's address answers, after its head.
+async fn trace_of(source: &dyn Source, key: &str) -> Vec<Drawn> {
+    let view = source
+        .page_view(&PageAddress::new(PAGE, format!("transfer/{key}")))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    rows_of(&view)
+        .iter()
+        .map(|row| {
+            let at = match &row.cells[0] {
+                Some(knobas_source::view::ViewValue::Instant { at }) => at.clone(),
+                other => panic!("an instant: {other:?}"),
+            };
+            let Some(knobas_source::view::ViewValue::State { word, tone }) = &row.cells[1] else {
+                panic!("a step: {row:?}");
+            };
+            (at, word.clone(), *tone, word_of_text(row))
+        })
+        .collect()
+}
+
+fn word_of_text(row: &knobas_source::table::TableRow) -> String {
+    match &row.cells[2] {
+        Some(knobas_source::view::ViewValue::Text { text }) => text.clone(),
+        other => panic!("a text: {other:?}"),
+    }
+}
+
+async fn refreshed_state(source: &dyn Source, entity: &str) -> (String, u64, bool) {
+    let knobas_source::RefreshAnswer::Item(item) = source.refresh(entity).await.expect("refreshed")
+    else {
+        panic!("the transfer is read back");
+    };
+    (
+        item.payload["state"].as_str().unwrap().to_owned(),
+        item.payload["step"].as_u64().unwrap(),
+        !item.payload["finished"].is_null(),
+    )
+}
+
+/// A transfer's trace (#2790) is derived from the clock: two reads at one
+/// clock answer the same, each entry to the millisecond and after the one
+/// before, a heading for each step it reached; a later clock only adds
+/// entries at the end. A failed transfer's trace ends with an entry in the
+/// error tone at the step it failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_it_failed() {
+    let source = movable_yard("2026-12-01T12:00:00Z");
+    let running = first_in(source.as_ref(), "running").await;
+    let failed = first_in(source.as_ref(), "failed").await;
+
+    let first = trace_of(source.as_ref(), &running.key).await;
+    assert_eq!(first, trace_of(source.as_ref(), &running.key).await);
+    assert!(!first.is_empty(), "a running transfer has reached a step");
+    assert!(first[0].3.starts_with("Step 1 of "), "{first:?}");
+    let ms = |at: &str| {
+        chrono::DateTime::parse_from_rfc3339(at)
+            .unwrap_or_else(|e| panic!("{at}: {e}"))
+            .timestamp_millis()
+    };
+    assert!(
+        first.iter().all(|(at, ..)| at.contains('.')),
+        "to the millisecond: {first:?}"
+    );
+
+    ahead(source.as_ref(), 30).await;
+    let later = trace_of(source.as_ref(), &running.key).await;
+    assert!(later.len() > first.len(), "{first:?} then {later:?}");
+    assert_eq!(later[..first.len()], first[..], "it only grows");
+    assert!(
+        later.windows(2).all(|w| ms(&w[0].0) < ms(&w[1].0)),
+        "in order: {later:?}"
+    );
+
+    let stopped = trace_of(source.as_ref(), &failed.key).await;
+    let (_, step, tone, what) = stopped.last().expect("a failed transfer's trace");
+    assert_eq!(*tone, Tone::Err, "{stopped:?}");
+    assert_eq!(*step, word(&failed, 5), "at the step it failed");
+    assert!(what.contains("failed"), "{what}");
+    assert!(
+        stopped
+            .iter()
+            .any(|(_, s, _, what)| s == step && what.starts_with("Step ")),
+        "the failed step has its heading: {stopped:?}"
+    );
+
+    // The 1.10.0 build answers the address with its head alone (#2787): what
+    // 1.11.0 adds to a page stays off an older world's.
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10()),
+        json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+    );
+    let view = older
+        .page_view(&PageAddress::new(PAGE, format!("transfer/{}", failed.key)))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let blocks = &view.sections[0].blocks;
+    assert!(
+        matches!(blocks[..], [Block::PageHead { .. }]),
+        "the head alone: {view:?}"
+    );
+}
+
+/// A write moves the transfer on (#2790): a retried transfer walks its steps
+/// by the clock from the write's instant and rests `done`, in the page, a
+/// refresh and a run from the cursor alike; *Pause* holds a running one at
+/// its step however the clock moves, and *Resume* lets it walk on to rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_written_transfer_walks_on_by_the_clock_and_comes_to_rest() {
+    use knobas_source::WriteOp;
+    let source = movable_yard("2026-12-01T12:00:00Z");
+    let act = |entity: &str, id: &str| WriteOp::SourceAction {
+        entity: entity.to_owned(),
+        id: id.to_owned(),
+        fields: std::collections::BTreeMap::new(),
+    };
+    let mut sink = knobas_source::contract::VecSink(Vec::new());
+    let cursor = source.sync(None, &mut sink).await.expect("synced");
+
+    // One that failed before its last step, so its walk has steps to take.
+    let mut before_last = None;
+    for row in yard_rows(source.as_ref()).await {
+        let entity = row.entity.clone().unwrap();
+        if word(&row, 0) != "failed" {
+            continue;
+        }
+        let knobas_source::RefreshAnswer::Item(item) =
+            source.refresh(&entity).await.expect("refreshed")
+        else {
+            continue;
+        };
+        if item.payload["step"].as_u64() < item.payload["steps"].as_u64() {
+            before_last = Some(row);
+            break;
+        }
+    }
+    let failed = before_last.expect("a transfer that failed before its last step");
+    let retried = failed.entity.clone().unwrap();
+    let (_, stop, _) = refreshed_state(source.as_ref(), &retried).await;
+    source
+        .write(act(&retried, "retry_transfer"))
+        .await
+        .expect("it lands");
+    assert_eq!(
+        refreshed_state(source.as_ref(), &retried).await,
+        ("running".to_owned(), stop, false),
+        "it runs its failed step again"
+    );
+    let trace = trace_of(source.as_ref(), &failed.key).await;
+    let tail: Vec<&str> = trace.iter().rev().take(2).map(|e| e.3.as_str()).collect();
+    assert!(
+        tail[1] == "Retried by the reader" && tail[0].starts_with("Step "),
+        "{trace:?}"
+    );
+
+    let running = first_in(source.as_ref(), "running").await;
+    let paused = running.entity.clone().unwrap();
+    source
+        .write(act(&paused, "pause_transfer"))
+        .await
+        .expect("it lands");
+    let held = refreshed_state(source.as_ref(), &paused).await;
+
+    ahead(source.as_ref(), 120).await;
+    assert_eq!(
+        refreshed_state(source.as_ref(), &retried).await.0,
+        "done",
+        "a retried transfer rests"
+    );
+    assert!(
+        refreshed_state(source.as_ref(), &retried).await.2,
+        "it finished"
+    );
+    let row = yard_rows(source.as_ref())
+        .await
+        .into_iter()
+        .find(|r| r.key == failed.key)
+        .expect("still held");
+    assert_eq!(word(&row, 0), "done");
+    let mut sink = knobas_source::contract::VecSink(Vec::new());
+    source.sync(Some(cursor), &mut sink).await.expect("a run");
+    let ran = sink
+        .0
+        .iter()
+        .find(|item| item.entity.to_string() == retried)
+        .expect("the run hands the retried transfer");
+    assert_eq!(ran.payload["state"], "done");
+    // It walked: after the write, a heading for its failed step and each
+    // after it, in order, then the rest.
+    let trace = trace_of(source.as_ref(), &failed.key).await;
+    let after: Vec<&str> = trace
+        .iter()
+        .map(|e| e.3.as_str())
+        .skip_while(|what| *what != "Retried by the reader")
+        .skip(1)
+        .collect();
+    let (rest, headings) = after.split_last().expect("entries after the write");
+    let steps = trace[0]
+        .3
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let walked: Vec<String> = (stop..=steps)
+        .map(|n| format!("Step {n} of {steps}"))
+        .collect();
+    assert_eq!(
+        headings,
+        walked.iter().map(String::as_str).collect::<Vec<_>>(),
+        "{trace:?}"
+    );
+    assert_eq!(*rest, "Done");
+    assert_eq!(trace.last().unwrap().2, Tone::Ok);
+    assert_eq!(
+        refreshed_state(source.as_ref(), &paused).await,
+        held,
+        "a paused transfer stays where it was paused"
+    );
+
+    source
+        .write(act(&paused, "resume_transfer"))
+        .await
+        .expect("it lands");
+    assert_eq!(refreshed_state(source.as_ref(), &paused).await.0, "running");
+    ahead(source.as_ref(), 240).await;
+    assert_eq!(
+        refreshed_state(source.as_ref(), &paused).await.0,
+        "done",
+        "a resumed transfer rests"
+    );
 }
 
 /// #2749: the yard's gate is written to the address it is pressed on, no

@@ -9,14 +9,7 @@ pub(crate) mod code_reads;
 pub(crate) mod credentials;
 pub(crate) mod follow_up;
 pub(crate) mod memory;
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7",
-    feature = "v1_8"
-)))]
+#[cfg(since_1_9)]
 pub(crate) mod pages;
 pub(crate) mod passwords;
 pub(crate) mod refusals;
@@ -28,14 +21,7 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     sink_notes::describe(descriptor);
     byte_reads::describe(descriptor);
     code_reads::describe(descriptor);
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     pages::describe(descriptor);
     code_reads::mirror::describe(descriptor);
     passwords::describe(descriptor);

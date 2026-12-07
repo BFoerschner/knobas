@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.10.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.11.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -191,7 +191,9 @@
 //!   sync diffs the listener's survey listing for deletions only once that
 //!   answer names the kept login (#2703);
 //!   `"kept_script": true` runs a script against the kept memory through
-//!   `reachable_transitions`. Only the 1.8.0 build has either.
+//!   `reachable_transitions` of `kept:<script>` or `<source>:kept:<script>`;
+//!   `set yard-ahead <seconds>` moves the yard's clock on (#2790). Only the
+//!   1.8.0 build and later have either.
 //! * **Follow-up calls** (#2666, [`family::follow_up`]): `"behind": true`
 //!   reads a survey's view from the listener unless a follow-up kept it, and
 //!   leaves the notes of `"notes"`. Only the 1.8.0 build has either.
@@ -213,43 +215,19 @@
 
 mod builds;
 mod client;
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod code;
-#[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+#[cfg(since_1_5)]
 mod docs;
 mod family;
 mod fetch;
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod lanes;
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod long_poll;
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod monitors;
-#[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+#[cfg(since_1_5)]
 mod tickets;
 
 use chrono::{TimeZone, Utc};
@@ -353,7 +331,7 @@ pub struct Fixture {
     /// The instance record as the host handed it over, for the fetch answer.
     received: serde_json::Value,
     /// The MiB a download of every artifact streams.
-    #[cfg_attr(feature = "v1_0", allow(dead_code))]
+    #[cfg_attr(not(since_1_3), allow(dead_code))]
     download_mib: u64,
     /// How many times `test_connection` logs [`FLOOD_BYTES`] bytes.
     log_flood: u64,
@@ -368,272 +346,92 @@ pub struct Fixture {
     /// Whether the descriptor declares `Capability::Refresh` (#2101).
     declares_refresh: bool,
     /// How the pages break the docs contract, if they do (#2444).
-    #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
+    #[cfg_attr(not(since_1_5), allow(dead_code))]
     docs_breach: Option<String>,
     /// Whether the corpus holds the berth tickets (ADR-0054).
-    #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
+    #[cfg_attr(not(since_1_5), allow(dead_code))]
     tickets: bool,
     /// Whether the corpus holds the quay lamp (#2686).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     monitor: bool,
     /// The instant the yard stands at, when the config says `"lanes": true`
     /// (#2724, [`lanes`]); `None` without the yard.
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     lanes: Option<i64>,
     /// Whether the corpus holds the code host's records (#2671).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     code: bool,
     /// Whether a page is walked under its parent rather than read by id
     /// (#2681, [`family::code_reads::walks`]).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     walks: bool,
     /// How many pull requests the code host holds open, numbered from 1
     /// (#2679): one by default.
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     pulls: u64,
     /// How many `GET <base_url>/pulls/<n>/diff` a pull request's *Files*
     /// sends first (#2679, [`family::code_reads::diff_gets`]).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     diff_gets: u64,
     /// Whether a drawing call from the mirror first sends a request (#2677,
     /// [`family::code_reads::mirror`]), which the host refuses.
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     mirror_fetch: bool,
     /// Whether the pull request's view leaves a note per changed file, whose
     /// follow-up fetches that file's diff and keeps it (#2677).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     diffs_behind: bool,
     /// Whether `sync`, `write` and `refresh` ask who the login is (#2665,
     /// [`family::memory`]).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     who_am_i: bool,
     /// The login the config names (`"login"`), which a who-am-I answer is
     /// held to (#2703).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     login: Option<String>,
     /// Whether `reachable_transitions` runs a `kept:` script (#2665).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     kept_script: bool,
     /// The notes a survey's view leaves under `"behind"`, or `None` when it
     /// reads no body from the listener (#2666, [`family::follow_up`]).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     behind: Option<Vec<String>>,
     /// The instance's address, where a page write is sent (#2443).
-    #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
+    #[cfg_attr(not(since_1_5), allow(dead_code))]
     base_url: String,
     /// What its refused-writes answer says it stands at (#2652).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     refusal_standing: String,
     /// How its descriptor says the credential is spelled (#2662), from the
     /// config's `"credential_spelling"`, in every build.
     credential_spelling: Option<knobas_adapter_sdk::spi::credential::Spelling>,
     /// Where `test_connection` signs in by a password grant before it
     /// fetches (#2664, [`family::credentials`]).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     sign_in: Option<String>,
     /// Where [`BOOK_REPAIR`] goes through a sign-in session over HTTP long
     /// polling (#2667, [`long_poll`]).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     long_poll: Option<String>,
     /// Whether the sign-in logs the password it was handed, for the host's
     /// redactor (#2664).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     log_revealed: bool,
     /// What every view says it stands at (#2674); empty where the config
     /// does not say, which says no standing and asks the instance nothing.
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     view_standing: String,
     /// The MiB of the file only a byte read finds (#2672); none at 0.
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     large_file_mib: u64,
     /// How the archive read answers (#2680): the config's `"archive"`,
     /// `""` (a `.tar.gz`) where it says none, `"plain"` (a tar), `"none"`
     /// (no archive) or `"broken"` (bytes that are no archive).
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     archive: String,
     /// How the stored tree's read bends (#2675): the config's `"tree"`
     /// object, `{}` where it says none.
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     tree: serde_json::Value,
 }
 
@@ -672,13 +470,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
     // The rate's two keys are this build's own only where its descriptor
     // declares them (#2655): an older build refuses them as any unknown key,
     // which is how a test sees the host leave them out.
-    let rate_keys: &[&str] = if cfg!(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )) {
+    let rate_keys: &[&str] = if cfg!(not(since_1_8)) {
         &[]
     } else {
         &["rate_per_sec", "rate_burst"]
@@ -764,21 +556,9 @@ fn yard_clock(config: &serde_json::Value) -> Result<Option<i64>, String> {
     {
         return Ok(None);
     }
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     return lanes::now(config).map(Some);
-    #[cfg(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ))]
+    #[cfg(not(since_1_8))]
     Ok(None)
 }
 
@@ -798,21 +578,9 @@ impl Fixture {
     /// Whether it comments (#2663): only with an account set, and only in
     /// a build whose host can say so.
     fn comments(&self) -> bool {
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         return family::credentials::comments(self);
-        #[cfg(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ))]
+        #[cfg(not(since_1_8))]
         false
     }
 
@@ -872,9 +640,9 @@ impl Fixture {
             builds::pipeline_payload(),
         ));
         items.push(self.run(builds::RUN, "42"));
-        #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+        #[cfg(since_1_5)]
         items.extend(docs::pages(&self.id, self.docs_breach.as_deref()));
-        #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+        #[cfg(since_1_5)]
         if self.tickets {
             items.extend(
                 tickets::TICKETS
@@ -882,35 +650,17 @@ impl Fixture {
                     .map(|t| tickets::item(&self.id, &self.base_url, t)),
             );
         }
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if self.code {
             items.extend(code::items(&self.id));
             items.extend((2..=self.pulls).map(|number| code::pull(&self.id, number)));
         }
         // The berth board (#2686), with the tickets it lists.
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if self.tickets {
             items.push(tickets::board(&self.id));
         }
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if self.monitor {
             items.push(monitors::item(&self.id));
         }
@@ -919,13 +669,7 @@ impl Fixture {
         }
         // The yard's lanes (#2724); its transfers move, so the sync hands
         // them past the counted corpus.
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if self.lanes.is_some() {
             items.extend(lanes::lanes(&self.id));
         }
@@ -956,7 +700,7 @@ impl Fixture {
     /// <base>/pages/<key>`, `CreatePage` as `POST <base>/pages`, the op's
     /// fields as JSON. A `2xx` lands it; a created page's id is the
     /// answer's body.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn send_page(&self, op: &WriteOp) -> Result<WriteReceipt, SourceError> {
         use knobas_adapter_sdk::http::Method;
         let (method, url, sent) = match op {
@@ -1016,13 +760,7 @@ impl Fixture {
 
     /// Who the login is, when `"who_am_i"` asks (#2665): asked of the
     /// listener once, then read from the kept memory.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn ask_who(&self) -> Result<Option<String>, SourceError> {
         if self.who_am_i {
             return family::memory::who_am_i(&self.base_url, self.login.as_deref()).map(Some);
@@ -1033,13 +771,7 @@ impl Fixture {
     /// The surveys a sync hands over as deleted: those the listener's
     /// listing, held to the login it was served as, lacks (#2703). Nothing
     /// without `"who_am_i"`.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn unlisted(&self) -> Result<Vec<&'static str>, SourceError> {
         let Some(who) = self.ask_who()? else {
             return Ok(Vec::new());
@@ -1129,7 +861,7 @@ impl Adapter for Fixture {
             declares_refresh: config
                 .get("declares_refresh")
                 .and_then(serde_json::Value::as_bool)
-                .unwrap_or(cfg!(not(any(feature = "v1_0", feature = "v1_3")))),
+                .unwrap_or(cfg!(since_1_5)),
             deleted: config
                 .get("deleted")
                 .and_then(serde_json::Value::as_str)
@@ -1254,7 +986,7 @@ impl Adapter for Fixture {
             .block();
         }
         let [pipeline, run] = builds::kinds();
-        #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
+        #[cfg_attr(not(since_1_5), allow(unused_mut))]
         let mut entity_kinds = vec![
             KindInfo {
                 id: "survey".into(),
@@ -1268,16 +1000,16 @@ impl Adapter for Fixture {
             pipeline,
             run,
         ];
-        #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
+        #[cfg_attr(not(since_1_5), allow(unused_mut))]
         let mut payload_paths: Vec<_> = builds::payload_paths().into();
-        #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
+        #[cfg_attr(not(since_1_5), allow(unused_mut))]
         let mut roles = vec![
             RoleClaim::new(ROLE, [])
                 .with_page_state_keys(PAGE, &PAGE_STATE_KEYS)
                 .with_page_pace(PAGE_PACE),
             builds::role(),
         ];
-        #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+        #[cfg(since_1_5)]
         {
             entity_kinds.push(docs::kind());
             payload_paths.push(docs::payload_paths());
@@ -1286,13 +1018,7 @@ impl Adapter for Fixture {
             payload_paths.push(tickets::payload_paths());
             roles.push(tickets::role());
         }
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         {
             entity_kinds.extend(code::kinds());
             payload_paths.extend(code::payload_paths());
@@ -1328,8 +1054,8 @@ impl Adapter for Fixture {
             accepts_account: false,
             min_sync_interval_secs: 60,
             write_ops: {
-                #[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(unused_mut))]
-                let mut ops: Vec<String> = if cfg!(any(feature = "v1_0", feature = "v1_3")) {
+                #[cfg_attr(not(since_1_5), allow(unused_mut))]
+                let mut ops: Vec<String> = if cfg!(not(since_1_5)) {
                     vec![SOURCE_ACTION.into()]
                 } else {
                     vec![
@@ -1338,7 +1064,7 @@ impl Adapter for Fixture {
                         "create_page".into(),
                     ]
                 };
-                #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+                #[cfg(since_1_5)]
                 ops.extend(tickets::write_ops());
                 ops
             },
@@ -1384,13 +1110,7 @@ impl Adapter for Fixture {
             source_actions: vec![BOOK_REPAIR.into()],
             // A repository is cloned from the base URL (the code host's
             // `clone_urls`), in the build that claims the role.
-            clone_from: if cfg!(any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7"
-            )) {
+            clone_from: if cfg!(not(since_1_8)) {
                 Vec::new()
             } else {
                 vec![knobas_adapter_sdk::spi::clone_urls::CloneFrom::BaseUrl]
@@ -1429,23 +1149,11 @@ impl Adapter for Fixture {
         // Its comment, when an account is set, and a reason for it when not
         // (#2663); no write at all where its sign-in has no permission
         // (#2664).
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         family::credentials::gate(self, &mut descriptor);
         // Its default rate (#2655): the host paces its sources at it unless
         // the reader sets one under the same keys.
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         {
             let properties = &mut descriptor.config_schema["properties"];
             properties["rate_per_sec"] = serde_json::json!({
@@ -1469,13 +1177,7 @@ impl Adapter for Fixture {
     fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
         self.healthy()?;
         flood(self.log_flood);
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if let Some(url) = &self.sign_in {
             return family::credentials::signed_in(self, url);
         }
@@ -1526,34 +1228,13 @@ impl Adapter for Fixture {
             Ok(Fault::Hog) => hog(),
             _ => {}
         }
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         let gone = self.unlisted()?;
-        #[cfg(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ))]
+        #[cfg(not(since_1_8))]
         let gone: Vec<&str> = Vec::new();
         // `<items>`, or with the yard `<items>@<seconds>`: the instant the
         // run that wrote it read (#2724).
-        #[cfg_attr(
-            any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7"
-            ),
-            allow(unused_variables)
-        )]
+        #[cfg_attr(not(since_1_8), allow(unused_variables))]
         let (from, read_at) = match cursor.as_deref() {
             None => (0, None),
             Some(c) => {
@@ -1578,55 +1259,20 @@ impl Adapter for Fixture {
         let swallow = matches!(self.fault, Ok(Fault::SwallowSink));
         let corpus = self.corpus();
         let total = corpus.len();
-        #[cfg_attr(
-            any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7"
-            ),
-            allow(unused_mut)
-        )]
+        #[cfg_attr(not(since_1_8), allow(unused_mut))]
         let mut walk = self.sink_notes.walk(corpus, from);
         // The yard's transfers (#2724): what a full sync keeps, or what moved
-        // since the instant the cursor was read.
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        // since the instant the cursor was read, the landed row actions
+        // folded in (#2790).
+        #[cfg(since_1_8)]
         if let Some(now) = self.lanes {
-            #[allow(unused_mut)]
-            let mut yard = match read_at {
+            walk.extend(match read_at {
                 Some(at) => lanes::since(&self.id, at, now),
                 None => lanes::full(&self.id, now),
-            };
-            // With the state a landed row action set (#2748).
-            #[cfg(not(any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7",
-                feature = "v1_8"
-            )))]
-            yard.iter_mut().for_each(family::pages::hold_item);
-            walk.extend(yard);
+            });
         }
         let of = walk.len() as u64;
-        #[cfg_attr(
-            any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7"
-            ),
-            allow(unused_variables)
-        )]
+        #[cfg_attr(not(since_1_8), allow(unused_variables))]
         let quiet = walk.is_empty() && gone.is_empty();
         for (done, item) in (0u64..).zip(walk) {
             if item.kind == "survey" && gone.contains(&item.entity.key.as_str()) {
@@ -1639,26 +1285,14 @@ impl Adapter for Fixture {
                 }
             }
             sink.walked(done, Some(of), "items");
-            #[cfg(not(any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7"
-            )))]
+            #[cfg(since_1_8)]
             let key = family::passwords::key_beside(self, &item).map(|k| (item.entity.clone(), k));
             match sink.item(item).map_err(refused) {
                 Err(_) if swallow => {}
                 answer => answer?,
             }
             // Beside its entry, never in its payload (#2669).
-            #[cfg(not(any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7"
-            )))]
+            #[cfg(since_1_8)]
             if let Some((entity, key)) = key {
                 sink.otp_key(&entity, &key);
             }
@@ -1671,23 +1305,11 @@ impl Adapter for Fixture {
             }
         }
         sink.walked(of, Some(of), "items");
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         self.sink_notes.tell(sink);
         // With the yard, a run that handed nothing hands its cursor back, as
         // battery clause 2 asks; any other carries the instant it read.
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if let Some(now) = self.lanes {
             return Ok(match cursor {
                 Some(cursor) if quiet => cursor,
@@ -1701,13 +1323,7 @@ impl Adapter for Fixture {
     /// every other write is refused with a protocol error naming it, unless
     /// `"performs_undeclared"` makes it perform them all.
     fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError> {
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         self.ask_who()?;
         let text = serde_json::to_string(&op).expect("a write op serializes");
         let refuse = || {
@@ -1721,14 +1337,7 @@ impl Adapter for Fixture {
             });
         }
         // A transfer's row actions and the yard's gate on the page (#2748, #2749).
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7",
-            feature = "v1_8"
-        )))]
+        #[cfg(since_1_9)]
         if let WriteOp::SourceAction { entity, id, .. } = &op
             && let Some(written) = family::pages::write(self, entity, id, op.address().as_ref())
         {
@@ -1741,28 +1350,16 @@ impl Adapter for Fixture {
                         .iter()
                         .any(|(k, _, _)| Some(*k) == self.key(&entity)) =>
             {
-                #[cfg(not(any(
-                    feature = "v1_0",
-                    feature = "v1_3",
-                    feature = "v1_5",
-                    feature = "v1_6",
-                    feature = "v1_7"
-                )))]
+                #[cfg(since_1_8)]
                 if let (Some(url), Some(key)) = (&self.long_poll, self.key(&entity)) {
                     return long_poll::book_a_repair(url, key);
                 }
                 Ok(WriteReceipt { remote_id: None })
             }
-            #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+            #[cfg(since_1_5)]
             WriteOp::UpdatePage { .. } | WriteOp::CreatePage { .. } => {
                 let receipt = self.send_page(&op)?;
-                #[cfg(not(any(
-                    feature = "v1_0",
-                    feature = "v1_3",
-                    feature = "v1_5",
-                    feature = "v1_6",
-                    feature = "v1_7"
-                )))]
+                #[cfg(since_1_8)]
                 if let WriteOp::UpdatePage {
                     entity,
                     base_version,
@@ -1777,7 +1374,7 @@ impl Adapter for Fixture {
             WriteOp::Comment { .. } if self.comments() => Ok(WriteReceipt {
                 remote_id: Some("comment".into()),
             }),
-            #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+            #[cfg(since_1_5)]
             WriteOp::Transition {
                 ref entity,
                 ref status,
@@ -1785,7 +1382,7 @@ impl Adapter for Fixture {
                 Some(key) => tickets::transition(&self.base_url, key, status),
                 None => Err(refuse()),
             },
-            #[cfg(not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5")))]
+            #[cfg(since_1_6)]
             WriteOp::EditTicket { ref entity, .. } => match self.key(entity) {
                 Some(key) => {
                     let body = serde_json::to_value(&op).expect("a write op serializes");
@@ -1799,19 +1396,14 @@ impl Adapter for Fixture {
 
     /// A berth ticket's workflow (ADR-0054); every other entity has none.
     fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
+        // Under the source's own id too, as the app's command hands it (#2790).
         if self.kept_script
-            && let Some(script) = entity.strip_prefix("kept:")
+            && let Some(script) = self.key(entity).unwrap_or(entity).strip_prefix("kept:")
         {
             return Ok(family::memory::script(&self.base_url, script));
         }
-        #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+        #[cfg(since_1_5)]
         if let Some(ticket) = self.key(entity).and_then(tickets::find) {
             return Ok(tickets::reach(ticket.2)
                 .iter()
@@ -1823,7 +1415,7 @@ impl Adapter for Fixture {
     }
 
     /// A berth ticket's fields (1.6.0, ADR-0054); `None` for any other id.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5")))]
+    #[cfg(since_1_6)]
     fn ticket_fields(
         &self,
         entity: &str,
@@ -1832,7 +1424,7 @@ impl Adapter for Fixture {
     }
 
     /// The harbour's people and labels (1.6.0, ADR-0054).
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5")))]
+    #[cfg(since_1_6)]
     fn field_options(
         &self,
         entity: &str,
@@ -1864,24 +1456,12 @@ impl Adapter for Fixture {
                 });
         }
         let key = self.key(entity);
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if let Some(view) = key.and_then(|key| family::code_reads::mirror::read(self, key, section))
         {
             return view.map(Some);
         }
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if let Some(key) = key {
             family::code_reads::diff_gets(self, key, section)?;
             if let Some(view) = code::view(key, section) {
@@ -1894,13 +1474,7 @@ impl Adapter for Fixture {
         let _ = key;
         #[allow(unused_mut)]
         let mut body = (*body).to_owned();
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if let Some(notes) = &self.behind {
             body = family::follow_up::survey_body(&self.base_url, key, notes)?;
         }
@@ -2031,7 +1605,7 @@ impl Adapter for Fixture {
     /// `"deleted"` survey among them, is gone. A faulted fixture fails as
     /// its sync does.
     /// (#2442) A page drawn ([`docs::project`]); every other kind is none.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn project(
         kind: &str,
         payload: &serde_json::Value,
@@ -2041,7 +1615,7 @@ impl Adapter for Fixture {
 
     /// (#2443) A page's section edit in the fixture's markup
     /// ([`docs::edit_section`]).
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn edit_section(
         kind: &str,
         payload: &serde_json::Value,
@@ -2057,13 +1631,7 @@ impl Adapter for Fixture {
     // (#2443) A new page's body: the SDK's default, its plain HTML of the
     // text, which is the fixture's markup.
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn refused_writes(
         &self,
         asks: &[knobas_adapter_sdk::spi::grants::WriteAsk],
@@ -2072,13 +1640,7 @@ impl Adapter for Fixture {
         family::refusals::refused_writes(self, asks)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn read_secret(
         &self,
         ask: &knobas_adapter_sdk::spi::passwords::SecretAsk,
@@ -2086,13 +1648,7 @@ impl Adapter for Fixture {
         family::passwords::read_secret(self, ask)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn passwords_write(
         &self,
         write: knobas_adapter_sdk::spi::passwords::Write,
@@ -2100,13 +1656,7 @@ impl Adapter for Fixture {
         family::passwords::passwords_write(self, write)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn file_bytes(
         &self,
         entity: &str,
@@ -2117,13 +1667,7 @@ impl Adapter for Fixture {
         family::byte_reads::file_bytes(self, entity, path, commit, sink)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn artifact_bytes(
         &self,
         entity: &str,
@@ -2133,13 +1677,7 @@ impl Adapter for Fixture {
         family::byte_reads::artifact_bytes(self, entity, path, sink)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn attachment_bytes(
         &self,
         entity: &str,
@@ -2149,13 +1687,7 @@ impl Adapter for Fixture {
         family::byte_reads::attachment_bytes(self, entity, url, sink)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn download_attachment(
         &self,
         entity: &str,
@@ -2166,13 +1698,7 @@ impl Adapter for Fixture {
         family::byte_reads::download_attachment(self, entity, url, name, sink)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn read_tree(
         &self,
         repository: &str,
@@ -2183,13 +1709,7 @@ impl Adapter for Fixture {
         family::code_reads::read_tree(self, repository, commit, held, cap)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn read_blob(
         &self,
         repository: &str,
@@ -2200,13 +1720,7 @@ impl Adapter for Fixture {
         family::byte_reads::read_blob(self, repository, commit, path, sink)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn read_archive(
         &self,
         repository: &str,
@@ -2216,13 +1730,7 @@ impl Adapter for Fixture {
         family::byte_reads::read_archive(self, repository, commit, sink)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn tree_ask(
         &self,
         entity: &str,
@@ -2232,13 +1740,7 @@ impl Adapter for Fixture {
         family::code_reads::tree_ask(self, entity, section, payload)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn tree_view(
         &self,
         entity: &str,
@@ -2250,13 +1752,7 @@ impl Adapter for Fixture {
         family::code_reads::tree_view(self, entity, section, tree)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn view_at_tip(
         &self,
         entity: &str,
@@ -2268,13 +1764,7 @@ impl Adapter for Fixture {
         family::code_reads::view_at_tip(self, entity, section, tip)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn refresh_under(
         &self,
         entity: &str,
@@ -2283,13 +1773,7 @@ impl Adapter for Fixture {
         family::code_reads::walks::refresh_under(self, entity, cursor)
     }
 
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn view_with_standing(
         &self,
         entity: &str,
@@ -2298,17 +1782,11 @@ impl Adapter for Fixture {
         family::code_reads::view_with_standing(self, entity, section)
     }
 
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn refresh(&self, entity: &str) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {
         use knobas_adapter_sdk::RefreshAnswer;
         self.healthy()?;
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         self.ask_who()?;
         let Some(key) = self.key(entity) else {
             return Err(SourceError::protocol(format!(
@@ -2319,28 +1797,10 @@ impl Adapter for Fixture {
         if key == builds::OLDER_RUN {
             return Ok(RefreshAnswer::Item(self.run(builds::OLDER_RUN, "41")));
         }
-        // A lane or a transfer of the yard, as it stands now (#2724).
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        // A lane or a transfer of the yard, as it stands now (#2724), the
+        // landed row actions folded in (#2790).
+        #[cfg(since_1_8)]
         if let Some(found) = self.lanes.and_then(|now| lanes::read(&self.id, key, now)) {
-            // With the state a landed row action set (#2748).
-            #[cfg(not(any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7",
-                feature = "v1_8"
-            )))]
-            let found = found.map(|mut item| {
-                family::pages::hold_item(&mut item);
-                item
-            });
             return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));
         }
         // A vault's kinds are not refreshed (`passwords::kind_infos`).
@@ -2353,13 +1813,7 @@ impl Adapter for Fixture {
                 Ok(RefreshAnswer::NotOffered)
             }
             // A page walked under its parent instead (#2681).
-            #[cfg(not(any(
-                feature = "v1_0",
-                feature = "v1_3",
-                feature = "v1_5",
-                feature = "v1_6",
-                feature = "v1_7"
-            )))]
+            #[cfg(since_1_8)]
             Some(item) if family::code_reads::walks::walked(self, &item) => {
                 Ok(RefreshAnswer::NotOffered)
             }
@@ -2370,7 +1824,7 @@ impl Adapter for Fixture {
     /// A transfer the yard let go, which the mirror holds, is answered from
     /// the mirror's payload in the state `removed` (#2778); anything else as
     /// [`Self::refresh`] answers it.
-    #[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+    #[cfg(since_1_5)]
     fn refresh_with_payload(
         &self,
         entity: &str,
@@ -2378,13 +1832,7 @@ impl Adapter for Fixture {
     ) -> Result<knobas_adapter_sdk::RefreshAnswer, SourceError> {
         use knobas_adapter_sdk::RefreshAnswer;
         let answer = self.refresh(entity)?;
-        #[cfg(not(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )))]
+        #[cfg(since_1_8)]
         if let (RefreshAnswer::Gone, Some(now)) = (&answer, self.lanes)
             && let Some(item) = lanes::let_go(&self.id, payload, now)
         {
@@ -2395,14 +1843,7 @@ impl Adapter for Fixture {
     }
 
     /// The page *Survey desk*'s view of an address (#2726): the yard.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_view(
         &self,
         address: &knobas_adapter_sdk::spi::page::PageAddress,
@@ -2411,14 +1852,7 @@ impl Adapter for Fixture {
     }
 
     /// The rail of the yard's page (#2735).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_rail(
         &self,
         page: &str,
@@ -2427,14 +1861,7 @@ impl Adapter for Fixture {
     }
 
     /// The yard's table past what the mirror keeps, from its log (#2747).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_older(
         &self,
         address: &knobas_adapter_sdk::spi::page::PageAddress,
@@ -2446,14 +1873,7 @@ impl Adapter for Fixture {
     }
 
     /// The yard's rows a filter left out, by their keys (#2766).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_rows(
         &self,
         address: &knobas_adapter_sdk::spi::page::PageAddress,
@@ -2464,14 +1884,7 @@ impl Adapter for Fixture {
     }
 
     /// The page drawn from the mirror's transfers (#2738).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn page_draw(
         &self,
         address: &knobas_adapter_sdk::spi::page::PageAddress,
@@ -2481,14 +1894,7 @@ impl Adapter for Fixture {
     }
 
     /// The yard's rail drawn from the mirror's transfers (#2739).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7",
-        feature = "v1_8"
-    )))]
+    #[cfg(since_1_9)]
     fn rail_draw(
         &self,
         page: &str,
@@ -2498,13 +1904,7 @@ impl Adapter for Fixture {
     }
 
     /// The notes a view left under `"behind"` (#2666).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn follow_up(&self, note: &str) -> Result<(), SourceError> {
         if let Some(done) = family::code_reads::mirror::follow_up(self, note) {
             return done;
@@ -2513,13 +1913,7 @@ impl Adapter for Fixture {
     }
 
     /// The pull request's page from its record (#2677).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn mirror_view(
         &self,
         entity: &str,
@@ -2531,13 +1925,7 @@ impl Adapter for Fixture {
 
     /// The repository's branches and commits from the records under it
     /// (#2677).
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     fn mirror_listing(
         &self,
         entity: &str,
@@ -2551,7 +1939,7 @@ impl Adapter for Fixture {
     /// (#1208) A payload's `"survey_query"` string as one `label`
     /// condition, leaving nothing out; a payload without one is not
     /// translated.
-    #[cfg(not(feature = "v1_0"))]
+    #[cfg(since_1_3)]
     fn translate_query(
         &self,
         view: &serde_json::Value,
@@ -2567,7 +1955,7 @@ impl Adapter for Fixture {
 
     /// `Source::download` (1.1.0): the target's bytes into the sink, one
     /// [`builds::CHUNK`] at a time.
-    #[cfg(not(feature = "v1_0"))]
+    #[cfg(since_1_3)]
     fn download(
         &self,
         entity: &str,
