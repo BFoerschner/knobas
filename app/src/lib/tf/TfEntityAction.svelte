@@ -14,6 +14,8 @@
 
   A bulk (#2800) asks in it too: `queue` takes the answers and queues the
   writes itself, one for each item, and `sentences` are what it says first.
+  It names no entity, toast or `submitWrite` then, and its typed words are kept
+  as the bulk's, apart from any one item's (#2814).
 
   Typed words outlive the dialog (the key table, `drafts`, F-238): `Esc` or × closes it and
   keeps them for the next time it opens on this entity. *Cancel* throws them away. A choice
@@ -32,21 +34,21 @@
   import { heldRow } from "../ipc/answer-cache";
   import TfDialog from "./settings/TfDialog.svelte";
 
-  let {
-    action,
-    entityId,
-    address = null,
-    title,
-    what,
-    primary = null,
-    source = null,
-    submitWrite,
-    onqueued,
-    onclose,
-    queue = null,
-    sentences = null,
-  }: {
+  /** What every ask draws. */
+  interface Ask {
     action: ViewAction;
+    /** The dialog's heading. */
+    title: string;
+    /** The primary's words where the action's own name is not what happens (*Save changes*); the name when omitted. */
+    primary?: string | null;
+    /** The entity's source: where the write goes, named in its toast when its sign-in fails. */
+    source?: WriteSource | null;
+    onclose: () => void;
+    /** What the dialog says, a paragraph each, in place of the action's own sentence (a bulk's ask, #2800). */
+    sentences?: readonly string[] | null;
+  }
+  /** One write, which this queues. */
+  interface One extends Ask {
     /** The entity the view is of: the write's target unless the action names its own. */
     entityId: string;
     /**
@@ -54,32 +56,31 @@
      * action carries it, and `entityId` is then its target. `null` for an action on an item.
      */
     address?: PageAddress | null;
-    /** The dialog's heading. */
-    title: string;
     /** What the toast says was queued (`close PR #142`, `book repair on Quay crane 4 inspection`), or how to say it from what was chosen. */
     what: string | ((chose: string) => string);
-    /** The primary's words where the action's own name is not what happens (*Save changes*); the name when omitted. */
-    primary?: string | null;
-    /** The entity's source: where the write goes, named in its toast when its sign-in fails. */
-    source?: WriteSource | null;
     submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite>;
     /** Called once the write is queued, with the words of what was chosen, for a page that marks it (the pull request's chip). */
     onqueued?: (write: QueuedWrite, chose: string) => void;
-    onclose: () => void;
-    /**
-     * Queues the writes of the answers itself, where they are several (a bulk, #2800): it toasts, echoes and rejects with
-     * why nothing was queued. `submitWrite`, `what` and `onqueued` are then unused.
-     */
-    queue?: ((values: Record<string, string>) => Promise<void>) | null;
-    /** What the dialog says, a paragraph each, in place of the action's own sentence (a bulk's ask, #2800). */
-    sentences?: readonly string[] | null;
-  } = $props();
+    queue?: null;
+  }
+  /** Several writes, one for each item (a bulk, #2800), which `queue` queues. */
+  interface Many extends Ask {
+    /** Queues the writes of the answers itself: it toasts, echoes and rejects with why nothing was queued. */
+    queue: (values: Record<string, string>) => Promise<void>;
+    entityId?: undefined;
+    address?: undefined;
+    what?: undefined;
+    submitWrite?: undefined;
+    onqueued?: undefined;
+  }
+
+  let { action, entityId, address = null, title, what, primary = null, source = null, submitWrite, onqueued, onclose, queue = null, sentences = null }: One | Many = $props();
 
   const uid = $props.id();
   /** The fields typed into: what a draft holds. */
   const TYPED = ["text", "long_text"];
   // svelte-ignore state_referenced_locally
-  const draftKey = `action:${entityId}:${action.write_op}:${action.label}`;
+  const draftKey = queue !== null ? `bulk:${action.write_op}:${action.label}` : `action:${entityId}:${action.write_op}:${action.label}`;
   // svelte-ignore state_referenced_locally
   const asDrawn = initialValues(action);
   // The answers start as the source declared them, once, when the dialog opens, with any words kept from the last time.
@@ -133,6 +134,7 @@
       }
       return;
     }
+    if (entityId === undefined || submitWrite === undefined || what === undefined) return;
     const payload = withAddress(actionPayload(action, entityId, values), address);
     if (payload === null) {
       push({ text: `Could not queue ${actionName(action.label).toLowerCase()}: the answers do not make a write.`, tone: "err" });

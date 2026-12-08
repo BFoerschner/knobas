@@ -278,7 +278,10 @@ test("a detail's table with a bulk-able row action draws pick boxes, and a bulk 
 });
 
 test("on a detail, a row that names no item acts on the detail's item, pressed alone and in a bulk, and a bulk takes it once", async () => {
-  const bare = (key: string): TableRow => ({ ...transfer(key, [pause()]), entity: null });
+  const bare = (key: string): TableRow => {
+    const { entity: _, ...row } = transfer(key, [pause()]);
+    return row;
+  };
   const view: SourceView = { ...LANE_VIEW, sections: [{ ...LANE_VIEW.sections[0]!, blocks: [{ ...(LANE_VIEW.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>), rows: [bare("slot-1"), bare("slot-2"), transfer("reefer-1", [pause()])] }] }] };
   await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve(view) }, LANE);
 
@@ -302,6 +305,32 @@ test("on a detail, a row that names no item acts on the detail's item, pressed a
       { SourceAction: { entity: "yard:reefer-1", id: "pause_transfer", fields: {} } },
     ],
   ]);
+});
+
+test("words typed into a bulk's ask and kept are the bulk's, not its first row's own dialog's", async () => {
+  const note = pause({ fields: [{ name: "note", label: "Note", kind: { type: "text" }, required: false, placeholder: null }] } as Partial<ViewAction>);
+  const view: SourceView = { ...LANE_VIEW, sections: [{ ...LANE_VIEW.sections[0]!, blocks: [{ ...(LANE_VIEW.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>), rows: [transfer("reefer-1", [note]), transfer("reefer-2", [note])] }] }] };
+  await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve(view) }, LANE);
+  const typed = () => dialog()!.querySelector<HTMLInputElement>("input[aria-label=Note]")!;
+
+  [...target.querySelectorAll<HTMLInputElement>("input[type=checkbox]")][0]!.click();
+  flushSync();
+  buttonIn(target.querySelector<HTMLElement>("[role=toolbar]"), "Pause…")!.click();
+  flushSync();
+  typed().value = "hold for the crane";
+  typed().dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  dialog()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+  flushSync();
+
+  buttonIn(rowOf("reefer-1"), "Pause")!.click();
+  flushSync();
+  expect(typed().value).toBe("");
+  dialog()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+  flushSync();
+  buttonIn(target.querySelector<HTMLElement>("[role=toolbar]"), "Pause…")!.click();
+  flushSync();
+  expect(typed().value, "the bulk's ask keeps its own").toBe("hold for the crane");
 });
 
 test("on a detail, a row action that names its item targets that item, and the header's targets the detail's item", async () => {

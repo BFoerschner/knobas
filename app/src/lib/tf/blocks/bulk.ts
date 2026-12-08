@@ -10,7 +10,9 @@
  * ({@link namedSentence}).
  */
 import type { TableRow, ViewAction } from "../../ipc/entity";
+import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
 import { actionName } from "../../detail/view/actions";
+import { toastQueued, type WriteSource } from "../../shell/queued-toast";
 import { bulkable } from "./picks.svelte";
 
 /** One row a bulk acts on, with that row's own action. */
@@ -174,4 +176,37 @@ export function bulkAsk(name: string, actions: readonly ViewAction[], picked: nu
 /** What a queued bulk's toast says: *pause on 2 rows*, or the name of an action that names its items (*retry all 3*). */
 export function bulkQueued(name: string, count: number, picked: number | null): string {
   return picked === null ? name.toLowerCase() : bulkTitle(name.toLowerCase(), count);
+}
+
+/** A bulk whose ask is open: the action as the bar or the view drew it, its items, and how many rows were picked. */
+export interface OpenBulkOf<T> {
+  action: ViewAction;
+  items: T[];
+  /** `null` for an action that names its items (#2801), which was not picked. */
+  picked: number | null;
+  /** Called once the writes are queued: the table clears its picks. */
+  queued: () => void;
+}
+
+/**
+ * A bulk confirmed, the one send of the adapter page and an item's detail (#2800, #2811, #2814): `payloadOf` each item,
+ * one `submitWrites` in the items' order, all or none (#2797), one toast for the lot, then `queued` for each answered
+ * write, so each item echoes its own. Rejects with nothing queued; the dialog then says why and stays open.
+ */
+export async function sendBulk<T>(
+  open: OpenBulkOf<T>,
+  payloadOf: (item: T) => WriteOpPayload | null,
+  to: { submitWrites: (payloads: WriteOpPayload[]) => Promise<QueuedWrite[]>; source: WriteSource | null | undefined },
+  queued: (item: T, write: QueuedWrite) => void,
+): Promise<void> {
+  const name = actionName(open.action.label);
+  const payloads = open.items.map(payloadOf);
+  if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
+  const written = await to.submitWrites(payloads as WriteOpPayload[]);
+  toastQueued(bulkQueued(name, open.items.length, open.picked), to.source);
+  open.items.forEach((item, at) => {
+    const write = written[at];
+    if (write !== undefined) queued(item, write);
+  });
+  open.queued();
 }

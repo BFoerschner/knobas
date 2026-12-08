@@ -32,7 +32,7 @@ import { actionName, actionPayload, opensDialog } from "../../detail/view/action
 import { toastQueued } from "../../shell/queued-toast";
 import { push } from "../../shell/toasts.svelte";
 import type { ActOn, BulkItem } from "../blocks/TfBlocks.svelte";
-import { bulkAsk, bulkQueued, namedItems, namedWrites } from "../blocks/bulk";
+import { bulkAsk, namedItems, namedWrites, sendBulk, type OpenBulkOf } from "../blocks/bulk";
 import { echoWords, echoWrite, sentOn, settleSent } from "../queued.svelte";
 import { addressTarget, ON_ITEM, readShows, withAddress } from "./address";
 import { askSentence, asksFirst } from "./asks.svelte";
@@ -57,17 +57,8 @@ export interface OpenWrite {
   on: ActOn;
 }
 
-/**
- * A bulk whose ask is open (#2800): the action as the bar drew it, each item's own write, and how many were picked;
- * `picked` is `null` for an action that names its items (#2801), which was not picked.
- */
-export interface OpenBulk {
-  action: ViewAction;
-  items: OpenWrite[];
-  picked: number | null;
-  /** Called once the writes are queued: the table clears its picks. */
-  queued: () => void;
-}
+/** A bulk whose ask is open (#2800): each item's own write. */
+export type OpenBulk = OpenBulkOf<OpenWrite>;
 
 /** Where the page stands, read at each press: the page names none of its writes' logic, only this. */
 export interface WriteHost {
@@ -172,17 +163,9 @@ export class PageWrites {
    * A bulk confirmed with the dialog's `values`: one write for each item, queued in one command in the items' order,
    * each echoed on its own where it was pressed. Rejects, with nothing queued, where one cannot be (all or none).
    */
-  async sendAll(open: OpenBulk, values: Record<string, string>): Promise<void> {
-    const payloads = open.items.map((item) => withAddress(actionPayload(item.action, item.target.id, values), item.target.address));
-    const name = actionName(open.action.label);
-    if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
-    const written = await this.#ports.submitWrites(payloads as WriteOpPayload[]);
-    toastQueued(bulkQueued(name, open.items.length, open.picked), this.#host.source());
-    open.items.forEach((item, at) => {
-      const write = written[at];
-      if (write !== undefined) this.queued(item, write);
-    });
-    open.queued();
+  sendAll(open: OpenBulk, values: Record<string, string>): Promise<void> {
+    const payloadOf = (item: OpenWrite) => withAddress(actionPayload(item.action, item.target.id, values), item.target.address);
+    return sendBulk(open, payloadOf, { submitWrites: (payloads) => this.#ports.submitWrites(payloads), source: this.#host.source() }, (item, write) => this.queued(item, write));
   }
 
   /** What a write pressed at `on` is called by: the row's key, else the page head's title, else the page's name. */
