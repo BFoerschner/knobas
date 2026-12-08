@@ -145,7 +145,10 @@
     );
     heldFailed = null;
     readView(entity).then(
-      (answer) => live && (view = answer),
+      ({ answer, settle }) => {
+        if (live) view = answer;
+        settle();
+      },
       (error: unknown) => {
         if (!live) return;
         view = null;
@@ -188,12 +191,16 @@
    */
   async function reread() {
     const entity = id;
-    const [found, answer] = await Promise.allSettled([ports.getEntity(entity), readView(entity)]);
-    if (entity !== id) return;
+    const [found, read] = await Promise.allSettled([ports.getEntity(entity), readView(entity)]);
+    if (entity !== id) {
+      if (read.status === "fulfilled") read.value.settle();
+      return;
+    }
     if (found.status === "fulfilled") detail = found.value;
-    if (answer.status === "fulfilled") {
-      view = answer.value;
+    if (read.status === "fulfilled") {
+      view = read.value.answer;
       viewFailed = null;
+      read.value.settle();
     }
   }
 
@@ -204,10 +211,12 @@
     () => {
       const entity = id;
       readView(entity).then(
-        (answer) => {
-          if (entity !== id) return;
-          view = answer;
-          heldFailed = null;
+        ({ answer, settle }) => {
+          if (entity === id) {
+            view = answer;
+            heldFailed = null;
+          }
+          settle();
         },
         () => {},
       );
@@ -224,15 +233,17 @@
 
   /**
    * A read of `entity`'s view asked now (#2812): once it lands as a read made since, the echoes sent before it that it
-   * shows go. One knobas held from before the ask (`held_at`, ADR-0042) shows nothing of them, so they stay.
+   * shows go. One knobas held from before the ask (`held_at`, ADR-0042) shows nothing of them, so they stay. The caller
+   * calls `settle` in the same turn as it draws `answer`, so no frame draws a row's old buttons with its echo gone
+   * (`reread` waits on the item's read too).
    */
-  function readView(entity: string): Promise<ShownView | SourceView | null> {
+  function readView(entity: string): Promise<{ answer: ShownView | SourceView | null; settle: () => void }> {
     const sent = sentOn(SURFACE, (on, one) => readShows(one.kind, on, entity));
     const asked = Date.now();
     return ports.entityView(entity, null).then((answer) => {
       const heldAt = answer !== null && "held_at" in answer ? answer.held_at : undefined;
-      if (heldAt === undefined || Date.parse(heldAt) >= asked) settleSent(sent);
-      return answer;
+      const since = heldAt === undefined || Date.parse(heldAt) >= asked;
+      return { answer, settle: () => since && settleSent(sent) };
     });
   }
 

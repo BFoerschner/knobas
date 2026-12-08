@@ -453,3 +453,24 @@ test("on a detail, an action that names its items echoes each item on its row (#
   expect([actionsOf("reefer-1"), actionsOf("reefer-2"), actionsOf("reefer-3")]).toEqual(["Pause all 2 queued", "Pause all 2 queued", "Pause"]);
   expect(target.querySelector("h1")?.textContent?.trim()).toBe("Reefer lane");
 });
+
+test("a detail's echo goes with the read that shows its write drawn, not while that read waits on the item's", async () => {
+  let item: () => Promise<EntityDetail> = () => Promise.resolve(laneDetail());
+  await open({ getEntity: () => item(), entityView: () => Promise.resolve(LANE_VIEW) }, LANE);
+  answeredAs = "sent";
+  buttonIn(rowOf("reefer-2"), "Pause")!.click();
+  flushSync();
+  buttonIn(dialog(), "Pause")!.click();
+  await settle();
+  expect(actionsOf("reefer-2")).toBe("Pause sent");
+
+  // The refresh's read: the view answers at once, the item later. Until both land the old view is drawn, so the echo stands.
+  let landItem: () => void = () => {};
+  item = () => new Promise((resolve) => (landItem = () => resolve(laneDetail())));
+  await emit("item:refreshed", { entity_id: "yard:reefer-2", write_id: null });
+  expect(actionsOf("reefer-2")).toBe("Pause sent");
+
+  landItem();
+  await settle();
+  expect(actionsOf("reefer-2")).toBe("Pause");
+});
