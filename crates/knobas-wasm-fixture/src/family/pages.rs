@@ -508,6 +508,25 @@ const ACTS: [(&str, &[&str], lanes::Act); 6] = [
     ),
 ];
 
+/// Whether transfer write `id` is taken on a transfer in `state`
+/// ([`ACTS`]): the one table the toolbar and the write path both read.
+fn allows(id: &str, state: &str) -> bool {
+    ACTS.iter()
+        .any(|(name, from, _)| *name == id && from.contains(&state))
+}
+
+/// `actions` as a transfer the yard let go draws them (#2795): each
+/// disabled with the reason, since the yard takes no write on a transfer it
+/// no longer holds, though its log still opens it.
+fn let_go(mut actions: Value, key: &str) -> Value {
+    if let Some(all) = actions.as_array_mut() {
+        for action in all {
+            action["disabled"] = json!(format!("The yard let {key} go: it takes no writes."));
+        }
+    }
+    actions
+}
+
 /// The yard's gate (#2749): source actions on the yard's address, which is
 /// no item, and what a closed gate is kept under in the kept memory.
 pub(crate) const CLOSE_GATE: &str = "close_gate";
@@ -1009,6 +1028,9 @@ fn transfer(
             "facts": [], "actions": [],
         })]);
     };
+    // One opened from the yard's log, which the yard no longer holds, takes
+    // no writes (#2795).
+    let held = yard.iter().any(|h| h.key == t.key);
     let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
     let mut blocks = vec![json!({
         "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
@@ -1020,7 +1042,7 @@ fn transfer(
             fact("Container", t.container.clone()),
             fact("Bay", t.bay.to_string()),
         ],
-        "actions": toolbar(source, t),
+        "actions": toolbar(source, t, held),
         "pace": "2s",
     })];
     if cfg!(since_1_11) {
@@ -1031,7 +1053,7 @@ fn transfer(
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(|trace| timeline(trace, t)));
         } else {
-            blocks.extend(problem(source, t, yard));
+            blocks.extend(problem(source, t, yard, held));
             blocks.push(json!({ "type": "facts", "facts": facts }));
         }
     }
@@ -1044,7 +1066,7 @@ fn transfer(
 /// of its lane the yard holds stopped at the same step as the context; a
 /// failed one's action is *Retry…*, as its row's is. A paused one was held,
 /// and a done one finished: neither is a problem.
-fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held]) -> Option<Value> {
+fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held], held: bool) -> Option<Value> {
     let stopped = |state: &str| matches!(state, "failed" | "waiting");
     if !stopped(t.state) {
         return None;
@@ -1060,8 +1082,10 @@ fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held]) -> Option<Value>
         1 => format!("1 other transfer of the {lane} waits at {step}."),
         n => format!("{n} other transfers of the {lane} wait at {step}."),
     };
-    let actions = if t.state == "failed" {
+    let actions = if t.state == "failed" && held {
         head_actions(source, t)
+    } else if t.state == "failed" {
+        let_go(head_actions(source, t), &t.key)
     } else {
         json!([])
     };
@@ -1154,7 +1178,9 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held) -> Value {
 /// *Delete…* (any). The three ask in a sentence that says what will not
 /// happen afterwards; *Abort…* and *Delete…* are drawn as a danger. Each
 /// names the transfer, since the address is no item, and none is bulk-able.
-fn toolbar(source: &str, t: &lanes::Held) -> Value {
+/// Which states allow which write is [`ACTS`]'. One the yard no longer
+/// `held` draws them all disabled with the reason ([`let_go`]).
+fn toolbar(source: &str, t: &lanes::Held, held: bool) -> Value {
     let mut actions = head_actions(source, t);
     let (key, step) = (&t.key, t.step_name);
     let ask = |label: &str, id: &str, confirm: String, danger: bool| {
@@ -1164,7 +1190,7 @@ fn toolbar(source: &str, t: &lanes::Held) -> Value {
         })
     };
     let mut more = Vec::new();
-    if matches!(t.state, "waiting" | "failed") {
+    if allows(SKIP, t.state) {
         let next =
             lanes::step_after(t).map_or_else(|| "its end".to_owned(), |next| next.to_owned());
         more.push(ask(
@@ -1176,7 +1202,7 @@ fn toolbar(source: &str, t: &lanes::Held) -> Value {
             false,
         ));
     }
-    if matches!(t.state, "running" | "paused" | "waiting" | "failed") {
+    if allows(ABORT, t.state) {
         more.push(ask(
             "Abort…",
             ABORT,
@@ -1186,18 +1212,20 @@ fn toolbar(source: &str, t: &lanes::Held) -> Value {
             true,
         ));
     }
-    more.push(ask(
-        "Delete…",
-        DELETE,
-        format!(
-            "Delete {key}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: knobas keeps nothing of a deleted transfer."
-        ),
-        true,
-    ));
+    if allows(DELETE, t.state) {
+        more.push(ask(
+            "Delete…",
+            DELETE,
+            format!(
+                "Delete {key}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: nothing finds it afterwards, in the yard or in knobas."
+            ),
+            true,
+        ));
+    }
     if let Some(all) = actions.as_array_mut() {
         all.extend(more);
     }
-    actions
+    if held { actions } else { let_go(actions, key) }
 }
 
 /// A transfer's row actions on its own address: each naming the transfer,

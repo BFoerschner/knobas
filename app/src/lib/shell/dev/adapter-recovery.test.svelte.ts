@@ -49,7 +49,7 @@ test("each asking write's dialog says the fixture's sentence, and nothing goes b
   const sentences: Record<string, string> = {
     "Skip the step": `Skip Lift of ${FAILED}? It goes on at Lash as if Lift had worked. What Lift would have done does not happen.`,
     "Abort": `Abort ${FAILED}? It ends where it stands, at Lift. No step after it happens, and it can't be recovered afterwards.`,
-    "Delete": `Delete ${FAILED}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: knobas keeps nothing of a deleted transfer.`,
+    "Delete": `Delete ${FAILED}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: nothing finds it afterwards, in the yard or in knobas.`,
   };
   for (const [label, sentence] of Object.entries(sentences)) {
     press(headButton(label));
@@ -75,4 +75,22 @@ test("a Delete that lands echoes on the page head, and the yard no longer holds 
   location.hash = YARD;
   await until(() => drawnRows().length > 0, "the yard never drew");
   expect(rowOf(DONE), "its row is gone").toBeUndefined();
+});
+
+test("an Abort that lands leaves the transfer aborted, with Delete alone", async () => {
+  await transfer(RUNNING);
+  press(headButton("Abort"));
+  press(dialogButton("Abort"));
+  await advanceWatch(0);
+  expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${RUNNING}`, id: "abort_transfer", fields: {} } }]);
+  await advanceWatch(2_800);
+  await until(() => toolbar().join() === "Delete", "the aborted transfer's toolbar never drew Delete alone");
+});
+
+test("a transfer the yard let go opens from its log with every write disabled and its reason", async () => {
+  // Past the fake's held transfers: a failed one only its log still opens (`fateOf`).
+  const LET_GO = "rail-89806269";
+  await transfer(LET_GO);
+  const why = `The yard let ${LET_GO} go: it takes no writes.`;
+  expect(toolbar()).toEqual(["Retry", "Skip the step", "Abort", "Delete"].map((label) => `${label} (${why})`));
 });

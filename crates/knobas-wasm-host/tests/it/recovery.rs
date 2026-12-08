@@ -226,8 +226,57 @@ async fn each_asking_write_says_what_will_not_happen_afterwards() {
     assert_eq!(
         asks("delete_transfer"),
         format!(
-            "Delete {key}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: knobas keeps nothing of a deleted transfer."
+            "Delete {key}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: nothing finds it afterwards, in the yard or in knobas."
         )
+    );
+}
+
+/// **A transfer the yard let go takes no writes** (#2795: "one the state
+/// allows but that cannot be taken now is drawn disabled with its reason"):
+/// its log still opens it, with the toolbar its state allows, but each
+/// write, the problem block's too, is drawn disabled with the fixture's
+/// reason, and the write is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_the_yard_let_go_draws_its_writes_disabled() {
+    let source = movable_yard(NOON);
+    let failed = first_in(&*source, "failed").await;
+    let held = toolbar(&*source, &failed.key).await.1;
+    assert!(held.iter().all(|a| a.disabled.is_none()), "held: {held:?}");
+    // Past the 30 minutes the yard holds a transfer, inside its log's two hours.
+    ahead(&*source, 1900).await;
+    assert!(
+        yard_rows(&*source)
+            .await
+            .iter()
+            .all(|r| r.key != failed.key),
+        "the yard let it go"
+    );
+    let reason = format!("The yard let {} go: it takes no writes.", failed.key);
+    let view = view(&*source, &format!("transfer/{}", failed.key)).await;
+    let blocks = &view.sections[0].blocks;
+    let Block::PageHead { actions, .. } = &blocks[0] else {
+        panic!("a head: {view:?}");
+    };
+    let labels: Vec<&str> = actions.iter().map(|a| a.label.as_str()).collect();
+    assert_eq!(labels, ["Retry…", "Skip the step…", "Abort…", "Delete…"]);
+    for action in actions {
+        assert_eq!(action.disabled.as_ref(), Some(&reason), "{}", action.label);
+    }
+    let problem = blocks.iter().find_map(|b| match b {
+        Block::Problem { actions, .. } => Some(actions),
+        _ => None,
+    });
+    let problem = problem.expect("a failed one's problem block");
+    assert!(!problem.is_empty());
+    for action in problem {
+        assert_eq!(action.disabled.as_ref(), Some(&reason), "{}", action.label);
+    }
+    let refused = source
+        .write(write(failed.entity.as_deref().unwrap(), "delete_transfer"))
+        .await;
+    assert!(
+        matches!(&refused, Err(SourceError::Protocol { message, .. }) if message.contains("holds no transfer")),
+        "{refused:?}"
     );
 }
 
