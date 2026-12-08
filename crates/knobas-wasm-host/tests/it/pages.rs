@@ -1284,7 +1284,9 @@ async fn the_yard_s_search_offers_its_field_in_1_12_and_not_before() {
     }]);
     view.check_search_fields(&page_keys)
         .expect("clause 40 passes the fixture's choice");
-    let field = search_of(filters).field.expect("a choice of field from 1.12.0");
+    let field = search_of(filters)
+        .field
+        .expect("a choice of field from 1.12.0");
     assert_eq!(field.key, "in");
     assert_eq!(
         field

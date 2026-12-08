@@ -579,7 +579,8 @@ impl SourceView {
                     ));
                 }
                 if seen.contains(&value) {
-                    let shown = value.map_or_else(|| "null".to_owned(), |value| format!("{value:?}"));
+                    let shown =
+                        value.map_or_else(|| "null".to_owned(), |value| format!("{value:?}"));
                     return Err(format!(
                         "{said}'s field option {:?} sets the value {shown}, as an option before it does",
                         option.label
@@ -2355,7 +2356,9 @@ mod tests {
             .check_search_fields(&keys)
         };
         assert_eq!(
-            with(serde_json::json!([{ "label": "Order number" }, { "label": "Customer", "value": "customer" }])),
+            with(
+                serde_json::json!([{ "label": "Order number" }, { "label": "Customer", "value": "customer" }])
+            ),
             Ok(())
         );
         assert_eq!(
@@ -2363,7 +2366,9 @@ mod tests {
             Err("the search \"Find an order\"'s choice of field has no option".into())
         );
         assert_eq!(
-            with(serde_json::json!([{ "label": "Order number" }, { "label": " ", "value": "customer" }])),
+            with(
+                serde_json::json!([{ "label": "Order number" }, { "label": " ", "value": "customer" }])
+            ),
             Err("the search \"Find an order\"'s field option 1 has no words".into())
         );
         assert_eq!(
