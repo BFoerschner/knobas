@@ -9,7 +9,7 @@
  */
 import { expect, test } from "vitest";
 
-import { actions, advanceWatch, bulks, button, cells, dialog, dialogButton, drawnRows, fakeClock, notes, openPage, press, problem, rowOf, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { actions, advanceWatch, bulks, button, cells, dialog, dialogButton, drawnRows, fakeClock, notes, openPage, openYard, press, problem, rowOf, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -21,18 +21,12 @@ const BANNER = {
   buttons: ["Start REEFER_PLUG_OUT", "Recover all 2"],
 };
 
-async function yard(hash = YARD) {
-  fakeClock();
-  await openPage(hash);
-  await until(() => drawnRows().length > 0, "the yard's table never drew");
-}
-
 /** A row's state as its mark names it to a reader (`Waiting`, `Running`). */
 const state = (key: string): string => cells(rowOf(key)!)[0]?.querySelector("[role=img]")?.getAttribute("aria-label") ?? "";
 const noteButton = (words: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => text(b) === words && notes().some((n) => n.buttons.includes(words)))!;
 
 test("one banner for the stopped channel stands over the yard and the reefer lane, and none over a lane where nothing waits on it", async () => {
-  await yard();
+  await openYard();
   expect(notes()).toEqual([BANNER]);
   for (const key of WAITING) expect(state(key), key).toBe("Waiting");
 
@@ -48,7 +42,7 @@ test("one banner for the stopped channel stands over the yard and the reefer lan
 });
 
 test("Start REF writes to the channel's item, and the banner goes once a read shows it running", async () => {
-  await yard();
+  await openYard();
   press(noteButton("Start REEFER_PLUG_OUT"));
   await advanceWatch(0);
   expect(dialog(), "Start asks nothing").toBeNull();
@@ -60,7 +54,7 @@ test("Start REF writes to the channel's item, and the banner goes once a read sh
 });
 
 test("Recover all 2… asks with the count; confirmed, each transfer it names echoes its own write and walks on", async () => {
-  await yard();
+  await openYard();
   press(noteButton("Recover all 2"));
   expect(text(dialog())).toContain("Recover all 2 goes to Harbour yard as one write for each of the 2 items it names.");
   expect(text(dialog())).toContain("Each runs the step it waits at again and walks on from there.");
