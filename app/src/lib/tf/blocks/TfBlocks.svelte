@@ -263,7 +263,7 @@
     </div>
   {:else if block.type === "timeline"}
     <!-- An item's history entry by entry (#2794): its filter is its own; a chip opens an address on the page. -->
-    <TfTimeline entries={block.entries} total={block.total} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
+    <TfTimeline entries={block.entries} total={block.total} focus={block.focus} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
   {:else if block.type === "columns"}
     <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->
     <div class="tf-bcols" {@attach arranged(block.columns.map((column) => column.width))}>

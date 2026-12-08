@@ -6052,7 +6052,10 @@ bulk?: boolean, };
  *   tones, each under the heading it falls under). Read again by the
  *   watch, the entries drawn keep their place and new ones join at the end.
  *   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
- *   says how many it holds in `total`. `knobas:adapter@1.11.0` and later.
+ *   says how many it holds in `total`. `focus` names the entry the address
+ *   leads to (#2810), which the shell marks and brings into view when the
+ *   timeline lands or `focus` changes, and shows again where its filter
+ *   hid it. `knobas:adapter@1.11.0` and later.
  * - `steps`: The steps bar Builds draws a run with (spec #2784, #2792): an
  *   ordered list of [`Step`]s, each a name, a tone and a tip, drawn as one
  *   segment each, the names fitted to the bar's width. A step that names a
@@ -6253,7 +6256,17 @@ entries: Array<TimelineEntry>,
  * `None`, the default, is a timeline whose entries are all of it.
  * Left out when `None`.
  */
-total?: number, } | { "type": "steps", 
+total?: number, 
+/**
+ * The place in `entries` (from 0) of the entry the address leads
+ * to, which the shell brings into view and marks (#2810): a step
+ * of a [`Block::Steps`] names it in its view state, and the source
+ * answers it here. Below `entries.len()` (battery clause 38). The
+ * shell scrolls to it when the timeline lands or `focus` changes,
+ * never on a read that leaves it the same. `None`, the default, is
+ * a timeline that leads to no entry. Left out when `None`.
+ */
+focus?: number, } | { "type": "steps", 
 /**
  * In the order drawn, the first at the bar's start.
  */

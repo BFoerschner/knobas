@@ -7,7 +7,7 @@
 import { expect, test } from "vitest";
 
 import type { SourceView, TimelineEntry } from "../../ipc/entity";
-import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, text, timeline, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, watchScrolls, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -150,4 +150,94 @@ test("a trace past the source's limit shows the first entries and says how many 
   press(timeline.show("Steps"));
   expect(timeline()).toHaveLength(50);
   expect(timeline.line()).toBe("50 of the first 500 of 1,204 entries.");
+});
+
+// -- A step's press brings its entry into view (#2810).
+
+/** The failed transfer's steps bar: *Unlash* (entry 0) passed, *Lift* (entry 1) failed. */
+const UNLASH = ["Unlash", "Step 1 of 3"];
+/** The failed transfer's *Trace* at entry `n`, as a step's press writes it. */
+const AT_ENTRY = (n: number) => `${AT}?entry=${n}&tab=trace`;
+const LIFT = ["Lift", "Step 2 of 3"];
+
+test("a press on a step opens Trace with that step's heading in view and marked", async () => {
+  const scrolled = watchScrolls();
+  await openPage(AT);
+  await until(() => steps().length === 2, "the steps bar never drew");
+  expect(timeline()).toEqual([]);
+
+  press(steps.segment(1));
+  await until(() => timeline().length === 3, "the trace never drew");
+  expect(location.hash).toBe(AT_ENTRY(1));
+  expect(tabs()).toEqual(["Overview", "Trace*"]);
+  expect(timeline.marked()).toEqual([LIFT]);
+  await until(() => scrolled.length > 0, "the step's entry was never brought into view");
+  expect(scrolled).toEqual([timeline.elements()[1]]);
+
+  // Another step's press, from Trace, moves the mark and brings that entry into view.
+  press(steps.segment(0));
+  await until(() => timeline.marked()[0]?.[0] === "Unlash", "the mark never moved");
+  expect(timeline.marked()).toEqual([UNLASH]);
+  await until(() => scrolled.length === 2, "the other step's entry was never brought into view");
+  expect(scrolled[1]).toBe(timeline.elements()[0]);
+});
+
+test("Trace opened on its own leads to no entry: nothing is marked and nothing scrolls", async () => {
+  const scrolled = watchScrolls();
+  await openPage(TRACE);
+  await until(() => timeline().length === 3, "the trace never drew");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(timeline.marked()).toEqual([]);
+  expect(scrolled).toEqual([]);
+});
+
+test("a watch read that leaves the focus the same does not scroll", async () => {
+  fakeClock();
+  const scrolled = watchScrolls();
+  await openPage(AT_ENTRY(1));
+  await until(() => timeline().length === 3, "the trace never drew");
+  await until(() => scrolled.length === 1, "the entry was never brought into view");
+  const drawn = timeline.elements();
+  const before = reads.length;
+
+  await advanceWatch(2_000);
+  await advanceWatch(2_000);
+  await until(() => reads.length >= before + 2, "the watch never read again");
+  expect(timeline.marked()).toEqual([LIFT]);
+  expect(scrolled, "a read that leaves the focus the same scrolls nothing").toHaveLength(1);
+  const now = timeline.elements();
+  expect(drawn.filter((el, at) => el !== now[at]), "the drawn entries stay").toEqual([]);
+});
+
+test("an entry already in view is marked and nothing scrolls", async () => {
+  const scrolled = watchScrolls({ inView: true });
+  await openPage(AT);
+  await until(() => steps().length === 2, "the steps bar never drew");
+  press(steps.segment(1));
+  await until(() => timeline.marked().length === 1, "the entry was never marked");
+  expect(timeline.marked()).toEqual([LIFT]);
+  // One look after the draw, where a scroll would have come.
+  await Promise.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(scrolled).toEqual([]);
+});
+
+test("a step's press shows Everything where the filter hid its entry; a filter pressed after it scrolls nothing", async () => {
+  const scrolled = watchScrolls();
+  await openPage(AT_ENTRY(1));
+  await until(() => scrolled.length === 1, "the entry was never brought into view");
+
+  // Problems keeps Lift's heading (the failure falls under it), not Unlash's.
+  press(timeline.show("Problems"));
+  expect(timeline().map((e) => e.words[1])).toEqual(["Step 2 of 3", FAILURE]);
+  expect(timeline.marked()).toEqual([LIFT]);
+  press(timeline.show("Steps"));
+  press(timeline.show("Problems"));
+  expect(scrolled, "a filter's press scrolls nothing").toHaveLength(1);
+
+  press(steps.segment(0));
+  await until(() => timeline.shows()[0] === "Everything*", "the filter never showed Everything");
+  expect(timeline.marked()).toEqual([UNLASH]);
+  await until(() => scrolled.length === 2, "the entry was never brought into view");
+  expect(scrolled[1]).toBe(timeline.elements()[0]);
 });

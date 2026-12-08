@@ -148,4 +148,8 @@
 .tf-tl-head .tf-tl-text { font-weight: 600; }
 .tf-tl-err, .tf-tl-err:hover { background: var(--err-bg); box-shadow: inset 3px 0 0 var(--err); }
 .tf-tl-warn { box-shadow: inset 3px 0 0 var(--warn); }
+/* The entry the address leads to (#2810): ringed in ink, as a selection is, drawn over its box so nothing moves; brought
+   to the page's top with room above it. */
+.tf-tl-e { scroll-margin-top: 16px; }
+.tf-tl-e[aria-current="true"] { outline: 2px solid var(--ink); outline-offset: -2px; }
 @media (max-width: 700px) { .tf-tl-e { grid-template-columns: 92px 8px minmax(0, 1fr); } .tf-tl-label { display: none; } }

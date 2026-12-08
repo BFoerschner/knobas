@@ -99,9 +99,43 @@ export function closePage(): void {
   zoom.reset();
   vi.useRealTimers();
   forgetWalk();
+  unwatchScrolls();
   // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
   Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
   history.replaceState(null, "", location.pathname + location.search);
+}
+
+const drawnBox = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")!;
+const drawnScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+
+/**
+ * The list items the app scrolls into view from now on, in order (#2810); the top bar bringing its nav link into view
+ * is left out. jsdom lays nothing out and has no
+ * `scrollIntoView`, so this gives every element the box of an 800 px window from the top, and every list item one
+ * below it (`inView: false`, the default: a trace too long to see whole) or inside it (`inView: true`). Put back by
+ * {@link closePage}.
+ */
+export function watchScrolls({ inView = false }: { inView?: boolean } = {}): Element[] {
+  const scrolled: Element[] = [];
+  const box = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 1000, x: 0, y: top, width: 1000, height: bottom - top, toJSON: () => ({}) }) as DOMRect;
+  Object.defineProperty(Element.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value(this: Element) {
+      return this.tagName === "LI" && !inView ? box(2000, 2020) : this.tagName === "LI" ? box(300, 320) : box(0, 800);
+    },
+  });
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      if (this.tagName === "LI") scrolled.push(this);
+    },
+  });
+  return scrolled;
+}
+function unwatchScrolls(): void {
+  Object.defineProperty(Element.prototype, "getBoundingClientRect", drawnBox);
+  if (drawnScroll) Object.defineProperty(Element.prototype, "scrollIntoView", drawnScroll);
+  else delete (Element.prototype as Partial<Element>).scrollIntoView;
 }
 
 /** Runs {@link closePage} after each test of the calling file. */
@@ -207,17 +241,21 @@ const segments = (): Element[] => [...(shown()?.querySelectorAll('[aria-label="S
 
 /**
  * The shown page's timeline (#2794): its entries as drawn, each its time as said, whether it is a heading, its words
- * (label, text, then each chip's) and its chips' addresses; and its filter (`Show`) with the line beside it.
+ * (label, text, then each chip's), its chips' addresses and whether it is marked as the one the address leads to
+ * (`aria-current`, #2810); and its filter (`Show`) with the line beside it.
  */
 export const timeline = Object.assign(
-  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[] }[] =>
+  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[]; marked: boolean }[] =>
     timelineEntries().map((entry) => ({
       at: text(entry.querySelector("time")),
       heading: entry.querySelector("h1, h2, h3, h4, [role=heading]") !== null,
       words: entryWords(entry),
       opens: [...(entry.children[3]?.children ?? [])].map((chip) => chip.getAttribute("href")),
+      marked: entry.hasAttribute("aria-current") && entry.getAttribute("aria-current") !== "false",
     })),
   {
+    /** The words of each entry marked as the one the address leads to (#2810). */
+    marked: (): string[][] => timeline().flatMap((entry) => (entry.marked ? [entry.words] : [])),
     /** The filter's choices, the pressed one marked `*`. */
     shows: (): string[] => showButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`),
     /** The filter's choice `words`, to press. */

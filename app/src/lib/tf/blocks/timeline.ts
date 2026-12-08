@@ -42,6 +42,16 @@ export function shownEntries(entries: readonly TimelineEntry[], show: TimelineSh
   return kept;
 }
 
+/**
+ * Whether `el` stands wholly inside the page's scroller (`.tf-main`, or a page's own `.tf-scroller`), or the window
+ * where it has none, as drawn now (#2810): an entry the address leads to that does is left where it is.
+ */
+export function wholeInView(el: Element): boolean {
+  const box = el.getBoundingClientRect();
+  const port = el.closest(".tf-scroller, .tf-main")?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+  return box.top >= port.top && box.bottom <= port.bottom;
+}
+
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
 /**

@@ -414,9 +414,10 @@ function stepsOf(trace: Entry[]): ViewBlock {
 
 /**
  * A transfer's trace as a *Timeline* (#2794), as the fixture's `timeline`: an entry each, a step's start a heading, the
- * step its label; where it failed or waits, a chip of its lane that opens the yard's table scoped to it.
+ * step its label; where it failed or waits, a chip of its lane that opens the yard's table scoped to it. It leads to
+ * `entry` (#2810), the place a step's press names, where the trace holds it.
  */
-function timelineOf(trace: Entry[], one: Transfer): ViewBlock {
+function timelineOf(trace: Entry[], one: Transfer, entry: number | undefined): ViewBlock {
   const lane = one.head.facts[0]![1];
   return {
     type: "timeline",
@@ -428,6 +429,8 @@ function timelineOf(trace: Entry[], one: Transfer): ViewBlock {
       text: entry.text,
       ...(entry.tone === "err" || entry.tone === "warn" ? { chips: [{ label: lane, path: "", state: { scope: [one.lane] } }] } : {}),
     })),
+    // The entry the address leads to (#2810), where it is one the trace holds.
+    ...(entry !== undefined && entry < trace.length ? { focus: entry } : {}),
   };
 }
 
@@ -453,7 +456,7 @@ function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[]): View
  * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
  * (#2792); *Trace* draws the trace as a *Timeline* (#2794). *Overview* opens with a problem block where it stopped (#2793), then its facts.
  */
-function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true): SourceView {
+function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true, entry?: number): SourceView {
   const found = lanes ? held.find((one) => one.row.key === key) : undefined;
   if (found === undefined) {
     return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
@@ -474,7 +477,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Trace", key: "tab", value: "trace" },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace)]),
-    ...(tab === "trace" ? (trace === null ? [] : [timelineOf(trace, found)]) : overview),
+    ...(tab === "trace" ? (trace === null ? [] : [timelineOf(trace, found, entry)]) : overview),
   ]);
 }
 
@@ -668,7 +671,10 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
-  if (address.path.startsWith("transfer/")) return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId, address.state["tab"]?.[0]);
+  if (address.path.startsWith("transfer/")) {
+    const entry = /^\d+$/.test(address.state["entry"]?.[0] ?? "") ? Number(address.state["entry"]![0]) : undefined;
+    return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId, address.state["tab"]?.[0], undefined, true, entry);
+  }
   const state = Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key)));
   if (address.path !== "") {
     const facts = Object.entries(state).map(([label, values]) => ({ label, value: values.join(", "), tone: null }));
