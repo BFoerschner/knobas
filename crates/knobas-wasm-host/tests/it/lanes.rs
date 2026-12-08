@@ -415,19 +415,47 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
         "{top}"
     );
     assert_eq!(top["actions"], json!([]));
-    let rows = json_of(&kept)["sections"][0]["blocks"][1]["rows"].clone();
-    let rows = rows.as_array().expect("the trace's rows");
-    let text = |row: &serde_json::Value| row["cells"][2]["text"].as_str().unwrap().to_owned();
+    // Its two tabs, as a live transfer's (#2794): *Overview* draws its facts,
+    // and *Trace* the trace the payload draws, as a *Timeline*.
+    let tabs: Vec<&str> = top["tabs"]
+        .as_array()
+        .expect("its tabs")
+        .iter()
+        .map(|tab| tab["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tabs, ["Overview", "Trace"]);
+    let blocks = json_of(&kept)["sections"][0]["blocks"].clone();
+    let types: Vec<&str> = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["page_head", "steps", "facts"], "the Overview");
+    let mut on_trace = address.clone();
+    on_trace.state.insert("tab".into(), vec!["trace".into()]);
+    let traced = gone
+        .page_view_with_payload(&on_trace, &removed.payload)
+        .await
+        .unwrap()
+        .expect("its Trace tab is drawn from the payload");
+    let blocks = json_of(&traced)["sections"][0]["blocks"].clone();
+    let timeline = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["type"] == "timeline")
+        .unwrap_or_else(|| panic!("a timeline: {blocks}"));
+    let rows = timeline["entries"].as_array().expect("the trace's entries");
+    let text = |row: &serde_json::Value| row["text"].as_str().unwrap().to_owned();
     assert_eq!(
         text(&rows[0]),
         format!("Step 1 of {}", running.payload["steps"])
     );
+    assert_eq!(rows[0]["heading"], true);
     let last = rows.last().unwrap();
     assert!(text(last).starts_with("Let go by the yard at"), "{last}");
-    let instants: Vec<&str> = rows
-        .iter()
-        .map(|row| row["cells"][0]["at"].as_str().unwrap())
-        .collect();
+    let instants: Vec<&str> = rows.iter().map(|row| row["at"].as_str().unwrap()).collect();
     assert!(instants.windows(2).all(|w| w[0] < w[1]), "{instants:?}");
 
     let config = json!({ "lanes": true, "now": past.to_rfc3339() });

@@ -453,24 +453,22 @@ function stepsOf(trace: Entry[]): ViewBlock {
   };
 }
 
-/** A transfer's trace as a table (#2790), as the fixture's `trace_table`: until the *Timeline* block lands (#2794). */
-function traceTable(trace: Entry[]): ViewBlock {
-  const px = (n: number): Size => ({ type: "pixels", px: n });
-  const column = (label: string, kind: TableColumn["kind"], width: Size): TableColumn => ({ label, kind, width });
+/**
+ * A transfer's trace as a *Timeline* (#2794), as the fixture's `timeline`: an entry each, a step's start a heading, the
+ * step its label; where it failed or waits, a chip of its lane that opens the yard's table scoped to it.
+ */
+function timelineOf(trace: Entry[], one: Transfer): ViewBlock {
+  const lane = one.head.facts[0]![1];
   return {
-    type: "table",
-    columns: [column("At", "instant", px(120)), column("Step", "state", px(96)), column("What", "text", { type: "fraction", fr: 1 })],
-    rows: trace.map((entry, at) => ({
-      key: String(at),
-      path: null,
-      cells: [
-        { type: "instant", at: new Date(entry.at).toISOString() },
-        { type: "state", word: entry.stepName, tone: entry.tone },
-        { type: "text", text: entry.text },
-      ],
+    type: "timeline",
+    entries: trace.map((entry) => ({
+      at: new Date(entry.at).toISOString(),
+      tone: entry.tone,
+      ...(entry.heading ? { heading: true } : {}),
+      label: entry.stepName,
+      text: entry.text,
+      ...(entry.tone === "err" || entry.tone === "warn" ? { chips: [{ label: lane, path: "", state: { scope: [one.lane] } }] } : {}),
     })),
-    empty: "Nothing has happened yet.",
-    no_match: null,
   };
 }
 
@@ -494,7 +492,7 @@ function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[]): View
  * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
  * as a row read past the mirror does; a key the log does not hold says so. Its head has the tabs *Overview* and *Trace*
  * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
- * (#2792); *Trace* draws the trace. *Overview* opens with a problem block where it stopped (#2793), then its facts.
+ * (#2792); *Trace* draws the trace as a *Timeline* (#2794). *Overview* opens with a problem block where it stopped (#2793), then its facts.
  */
 function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true): SourceView {
   const found = lanes ? held.find((one) => one.row.key === key) : undefined;
@@ -517,7 +515,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Trace", key: "tab", value: "trace" },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace)]),
-    ...(tab === "trace" ? (trace === null ? [] : [traceTable(trace)]) : overview),
+    ...(tab === "trace" ? (trace === null ? [] : [timelineOf(trace, found)]) : overview),
   ]);
 }
 

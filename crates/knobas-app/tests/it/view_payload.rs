@@ -34,13 +34,18 @@ fn fact(blocks: &Value, label: &str) -> Option<String> {
     })
 }
 
-/// The texts of the trace's rows on a transfer's address, oldest first.
+/// The texts of the trace's entries on a transfer's *Trace* tab, oldest
+/// first: its *Timeline* (#2794).
 fn trace(view: &SourceView) -> Vec<String> {
-    json_of(view)["sections"][0]["blocks"][1]["rows"]
+    let blocks = json_of(view)["sections"][0]["blocks"].clone();
+    blocks
         .as_array()
-        .expect("a trace table after the head")
+        .and_then(|blocks| blocks.iter().find(|block| block["type"] == "timeline"))
+        .unwrap_or_else(|| panic!("a timeline on the Trace tab: {blocks}"))["entries"]
+        .as_array()
+        .expect("its entries")
         .iter()
-        .map(|row| row["cells"][2]["text"].as_str().unwrap().to_owned())
+        .map(|entry| entry["text"].as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -93,7 +98,9 @@ async fn a_transfer_the_yard_no_longer_has_draws_what_the_mirror_kept() {
     let entity = running.entity.clone().expect("a row names its item");
     assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("running"));
     let key = entity.split_once(':').expect("an entity id").1;
-    let address = PageAddress::new(PAGE, format!("transfer/{key}"));
+    // On its *Trace* tab (#2794), where the trace stands.
+    let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+    address.state.insert("tab".into(), vec!["trace".into()]);
 
     // Three hours on, past the two its log reaches.
     ahead(&state, 3 * 3600).await;

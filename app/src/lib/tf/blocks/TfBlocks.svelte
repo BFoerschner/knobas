@@ -57,10 +57,10 @@
     /** The address an entity row opens, as its link's `href`. */
     hrefOf: (entityId: string) => string;
     /**
-     * The address of a path on the adapter page the view stands on (spec #2719, #2726), as its link's `href`: a page
-     * head's crumb. `null` where the view stands on no page, an item's detail, which draws the place unlinked.
+     * The address of a path on the adapter page the view stands on (spec #2719, #2726), with view state `state` (none:
+     * nothing set), as its link's `href`: a page head's crumb, a timeline's chip (#2794). `null` where the view stands on no page, an item's detail, which draws the place unlinked.
      */
-    hrefOfPath: (path: string) => string | null;
+    hrefOfPath: (path: string, state?: ViewState) => string | null;
     /**
      * Where the view stands, which a page head's crumbs follow: the page's name and the source's on an adapter page,
      * and where `Esc` goes, which the breadcrumb's hint names. `null` on a detail, which draws its own breadcrumb.
@@ -161,6 +161,7 @@
   import TfActionButtons from "./TfActionButtons.svelte";
   import TfBlockFilters from "./TfBlockFilters.svelte";
   import TfBlockTable from "./TfBlockTable.svelte";
+  import TfTimeline from "./TfTimeline.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
@@ -260,6 +261,9 @@
       <span class="tf-bnote-t">{block.text}</span>
       {#if block.actions.length > 0}<span class="tf-trail"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></span>{/if}
     </div>
+  {:else if block.type === "timeline"}
+    <!-- An item's history entry by entry (#2794): its filter is its own; a chip opens an address on the page. -->
+    <TfTimeline entries={block.entries} total={block.total} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
   {:else if block.type === "columns"}
     <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->
     <div class="tf-bcols" {@attach arranged(block.columns.map((column) => column.width))}>

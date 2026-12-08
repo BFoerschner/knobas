@@ -46,7 +46,10 @@
 //! alone. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
 //! *Steps* block after it, a segment per step the trace reached (#2792); a
 //! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
-//! draws the trace as a table, until the *Timeline* block of 1.11.0 lands.
+//! draws the trace as a *Timeline* block (#2794), its first
+//! `TIMELINE_ENTRIES` and how many there are past that; an entry where the
+//! transfer failed or waits carries a chip of its lane, which opens the
+//! yard's table scoped to it.
 //!
 //! **The yard's channels** (#2796, 1.11.0): a third tab, *Channels*
 //! (`tab=channels`), lists the channels (`channels.rs`) of the lane the rail
@@ -61,7 +64,7 @@
 
 use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, ViewState};
 use knobas_adapter_sdk::spi::table::TableRow;
-use knobas_adapter_sdk::spi::view::SourceView;
+use knobas_adapter_sdk::spi::view::{SourceView, TIMELINE_ENTRIES};
 use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem, WriteReceipt, memory};
 use serde_json::{Value, json};
 
@@ -151,7 +154,12 @@ pub(crate) fn page_view_with_payload(
         && kept.key == key
     {
         fixture.healthy()?;
-        return Ok(Some(decoded(dropped(&kept, &trace))));
+        let tab = address.state.get("tab").and_then(|tab| tab.first());
+        return Ok(Some(decoded(dropped(
+            &kept,
+            &trace,
+            tab.map(String::as_str),
+        ))));
     }
     page_view(fixture, address)
 }
@@ -212,25 +220,31 @@ const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas
 
 /// The transfer address of `t`, which the yard no longer has, drawn from the
 /// record knobas kept (#2808): its head with no action and no pace, since
-/// nothing of it moves, saying so, and `trace` as the table its live
-/// address draws.
+/// nothing of it moves, saying so, the same two tabs and steps bar as its
+/// live address (#2794), and on `tab` *Trace* the kept `trace` as its
+/// *Timeline*, else its facts.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
-fn dropped(t: &lanes::Held, trace: &[lanes::Entry]) -> Value {
+fn dropped(t: &lanes::Held, trace: &[lanes::Entry], tab: Option<&str>) -> Value {
     let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    let facts = json!([
+        fact("Lane", t.lane.to_owned()),
+        fact("Flow", t.flow.to_owned()),
+        fact("Container", t.container.clone()),
+        fact("Bay", t.bay.to_string()),
+    ]);
     page(vec![
         json!({
             "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
             "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
             "sub": format!("{GONE} At {}, step {} of {}.", t.step_name, t.step, t.steps),
-            "facts": [
-                fact("Lane", t.lane.to_owned()),
-                fact("Flow", t.flow.to_owned()),
-                fact("Container", t.container.clone()),
-                fact("Bay", t.bay.to_string()),
-            ],
-            "actions": [],
+            "facts": [], "actions": [], "tabs": transfer_tabs(),
         }),
-        trace_table(trace),
+        steps(trace),
+        if tab == Some(TRACE_TAB) {
+            timeline(trace, t)
+        } else {
+            json!({ "type": "facts", "facts": facts })
+        },
     ])
 }
 
@@ -970,11 +984,13 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// of says so.
 /// A transfer's address names a pace of its own (#2743): every 2 seconds, a
 /// running thing followed closely, over the reader's choice for the source.
-/// Its `trace` (#2790), where there is one, is a table after the head.
+/// Its `trace` (#2790) is the 1.11.0 build's alone (an older one is handed
+/// none, and draws the head and its facts).
 ///
 /// In the 1.11.0 build (#2792) the head has two tabs, *Overview* (`tab`
 /// unset) and *Trace* (`tab=trace`), and a *Steps* block after it drawn from
-/// the trace ([`steps`]); the trace's table is the *Trace* tab's alone.
+/// the trace ([`steps`]); the trace is the *Trace* tab's alone, a
+/// *Timeline* ([`timeline`], #2794).
 /// *Overview* opens with a *Problem* block where the transfer stopped
 /// ([`problem`], #2793), then its facts, which an older build draws in the
 /// head. `yard` is what the yard holds, which the problem counts.
@@ -1008,21 +1024,16 @@ fn transfer(
         "pace": "2s",
     })];
     if cfg!(since_1_11) {
-        blocks[0]["tabs"] = json!([
-            { "name": "Overview", "key": "tab", "value": null },
-            { "name": "Trace", "key": "tab", "value": TRACE_TAB },
-        ]);
+        blocks[0]["tabs"] = transfer_tabs();
         let facts = blocks[0]["facts"].take();
         blocks[0]["facts"] = json!([]);
         blocks.extend(trace.map(steps));
         if tab == Some(TRACE_TAB) {
-            blocks.extend(trace.map(trace_table));
+            blocks.extend(trace.map(|trace| timeline(trace, t)));
         } else {
             blocks.extend(problem(source, t, yard));
             blocks.push(json!({ "type": "facts", "facts": facts }));
         }
-    } else {
-        blocks.extend(trace.map(trace_table));
     }
     page(blocks)
 }
@@ -1063,6 +1074,15 @@ fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held]) -> Option<Value>
 /// The value of key `tab` that opens a transfer's *Trace* (#2792).
 const TRACE_TAB: &str = "trace";
 
+/// A transfer's two tabs (#2792), *Overview* and *Trace*, and no other: a
+/// tab a later slice brings is not drawn before it opens something.
+fn transfer_tabs() -> Value {
+    json!([
+        { "name": "Overview", "key": "tab", "value": null },
+        { "name": "Trace", "key": "tab", "value": TRACE_TAB },
+    ])
+}
+
 /// A transfer's steps bar (#2792): a segment for each step its trace
 /// reached, in trace order (a step a resume or a retry walks again is
 /// reached again), and no tail of steps to come. Each before the last
@@ -1095,36 +1115,37 @@ fn steps(trace: &[lanes::Entry]) -> Value {
     json!({ "type": "steps", "steps": steps })
 }
 
-/// A transfer's trace as a table (#2790): a row per entry, its instant to
-/// the millisecond, its step toned, and what happened. A step's heading
-/// says which step of how many.
-fn trace_table(trace: &[lanes::Entry]) -> Value {
-    let px = |px: u32| json!({ "type": "pixels", "px": px });
-    let rows: Vec<Value> = trace
+/// A transfer's trace as a *Timeline* (#2794): an entry each, its instant
+/// to the millisecond, its tone, a step's start as a heading, the step as
+/// its label and what happened as its text. Where `t` failed or waits, that
+/// entry carries a chip of its lane, which opens the yard's table scoped to
+/// the lane, the other transfers that stopped beside it. The first
+/// [`TIMELINE_ENTRIES`] of a longer trace, with how many there are.
+fn timeline(trace: &[lanes::Entry], t: &lanes::Held) -> Value {
+    let entries: Vec<Value> = trace
         .iter()
-        .enumerate()
-        .map(|(at, entry)| {
-            json!({
-                "key": at.to_string(),
-                "cells": [
-                    { "type": "instant", "at": lanes::spelled_ms(entry.at_ms) },
-                    { "type": "state", "word": entry.step_name, "tone": entry.tone },
-                    { "type": "text", "text": entry.text },
-                ],
-            })
+        .take(TIMELINE_ENTRIES)
+        .map(|entry| {
+            let mut one = json!({
+                "at": lanes::spelled_ms(entry.at_ms), "tone": entry.tone,
+                "label": entry.step_name, "text": entry.text,
+            });
+            if entry.heading {
+                one["heading"] = json!(true);
+            }
+            if matches!(entry.tone, "err" | "warn") {
+                one["chips"] = json!([
+                    { "label": t.lane, "path": "", "state": { "scope": [t.lane_key] } },
+                ]);
+            }
+            one
         })
         .collect();
-    json!({
-        "type": "table",
-        "columns": [
-            { "label": "At", "kind": "instant", "width": px(120) },
-            { "label": "Step", "kind": "state", "width": px(96) },
-            { "label": "What", "kind": "text", "width": { "type": "fraction", "fr": 1 } },
-        ],
-        "rows": rows,
-        "empty": "Nothing has happened yet.",
-        "no_match": null,
-    })
+    let mut block = json!({ "type": "timeline", "entries": entries });
+    if trace.len() > TIMELINE_ENTRIES {
+        block["total"] = json!(trace.len());
+    }
+    block
 }
 
 /// A transfer's toolbar on its own address (#2795): the writes its state

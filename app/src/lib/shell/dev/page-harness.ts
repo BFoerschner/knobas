@@ -205,6 +205,43 @@ export const steps = Object.assign(
 );
 const segments = (): Element[] => [...(shown()?.querySelectorAll('[aria-label="Steps"] > :is(a, [role=img])') ?? [])];
 
+/**
+ * The shown page's timeline (#2794): its entries as drawn, each its time as said, whether it is a heading, its words
+ * (label, text, then each chip's) and its chips' addresses; and its filter (`Show`) with the line beside it.
+ */
+export const timeline = Object.assign(
+  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[] }[] =>
+    timelineEntries().map((entry) => ({
+      at: text(entry.querySelector("time")),
+      heading: entry.querySelector("h1, h2, h3, h4, [role=heading]") !== null,
+      words: entryWords(entry),
+      opens: [...(entry.children[3]?.children ?? [])].map((chip) => chip.getAttribute("href")),
+    })),
+  {
+    /** The filter's choices, the pressed one marked `*`. */
+    shows: (): string[] => showButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`),
+    /** The filter's choice `words`, to press. */
+    show: (words: string): HTMLButtonElement => {
+      const found = showButtons().find((b) => text(b) === words);
+      if (!found) throw new Error(`no choice "${words}" among ${JSON.stringify(timeline.shows())}`);
+      return found;
+    },
+    /** The quiet line beside the filter. */
+    line: (): string => text(showGroup()?.nextElementSibling),
+    /** The drawn entries, as elements: what a read that adds entries must leave in place. */
+    elements: (): Element[] => timelineEntries(),
+  },
+);
+/** An entry's label, its own text and each chip's words: its last two parts, the text's chips apart from its words. */
+function entryWords(entry: Element): string[] {
+  const [label, words] = [entry.children[2], entry.children[3]];
+  const own = [...(words?.childNodes ?? [])].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent ?? "");
+  return [text(label), own.join("").replace(/\s+/g, " ").trim(), ...[...(words?.children ?? [])].map(text)];
+}
+const showGroup = (): Element | null => shown()?.querySelector('[role=group][aria-label="Show"]') ?? null;
+const showButtons = (): HTMLButtonElement[] => [...(showGroup()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+const timelineEntries = (): Element[] => [...(showGroup()?.parentElement?.parentElement?.querySelectorAll(":scope > ol > li") ?? [])];
+
 // -- Pressing.
 
 /** The pill whose words start with `name`. */

@@ -57,6 +57,8 @@ function holdBlock(block: ViewBlock): ViewBlock {
     case "tree":
     case "file":
     case "filters":
+    // A chip opens an address; it writes nothing.
+    case "timeline":
     // A step's press sets a view state (#2792): it writes nothing.
     case "steps":
     // What it arranges is walked on its own.

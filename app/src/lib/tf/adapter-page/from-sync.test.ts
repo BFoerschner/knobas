@@ -56,6 +56,11 @@ const ONE_OF_EACH: { [T in ViewBlock["type"]]: Extract<ViewBlock, { type: T }> }
   stack: { type: "stack", blocks: [] },
   side_panel: { type: "side_panel", width: null, panel: { type: "text", text: "p", markdown: false }, main: { type: "text", text: "m", markdown: false } },
   note: { type: "note", text: "Stopped", tone: null, actions: [PRESS] },
+  timeline: {
+    type: "timeline",
+    entries: [{ at: "2026-12-01T11:59:40.250Z", tone: "info", heading: true, label: "Lift", text: "Step 1 of 2", chips: [{ label: "crane-4", path: "crane/crane-4", state: { tab: ["trace"] } }] }],
+    total: 1204,
+  },
   steps: { type: "steps", steps: [{ name: "Load", tone: "err", tip: "Load failed", state: { tab: ["trace"] } }] },
   problem: { type: "problem", heading: "Lift", detail: "The crane did not answer.", context: null, actions: [PRESS, REFUSED] },
 };

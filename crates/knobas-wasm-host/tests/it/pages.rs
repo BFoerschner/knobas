@@ -337,7 +337,8 @@ async fn first_in(source: &dyn Source, state: &str) -> knobas_source::table::Tab
         .unwrap_or_else(|| panic!("a {state} transfer"))
 }
 
-/// One trace entry as its table row draws it: `(instant, step, tone, what)`.
+/// One trace entry as its *Timeline* draws it (#2794): `(instant, label,
+/// tone, text)`.
 type Drawn = (String, String, Tone, String);
 
 /// A transfer's address with its *Trace* tab open (#2792).
@@ -347,33 +348,39 @@ fn trace_tab(key: &str) -> PageAddress {
     address
 }
 
-/// The trace a transfer's address answers on its *Trace* tab, after its head.
-async fn trace_of(source: &dyn Source, key: &str) -> Vec<Drawn> {
+/// The *Timeline* a transfer's address answers on its *Trace* tab (#2794),
+/// crossed typed, with how many entries it holds where it says.
+async fn timeline_of(
+    source: &dyn Source,
+    key: &str,
+) -> (Vec<knobas_source::view::TimelineEntry>, Option<u64>) {
     let view = source
         .page_view(&trace_tab(key))
         .await
         .expect("the read crosses")
         .expect("the fixture has the page");
-    rows_of(&view)
-        .iter()
-        .map(|row| {
-            let at = match &row.cells[0] {
-                Some(knobas_source::view::ViewValue::Instant { at }) => at.clone(),
-                other => panic!("an instant: {other:?}"),
-            };
-            let Some(knobas_source::view::ViewValue::State { word, tone }) = &row.cells[1] else {
-                panic!("a step: {row:?}");
-            };
-            (at, word.clone(), *tone, word_of_text(row))
-        })
-        .collect()
+    let mut timelines = view
+        .every_block()
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::Timeline { entries, total } => Some((entries.clone(), *total)),
+            _ => None,
+        });
+    let one = timelines
+        .next()
+        .unwrap_or_else(|| panic!("a timeline: {view:?}"));
+    assert!(timelines.next().is_none(), "one timeline: {view:?}");
+    one
 }
 
-fn word_of_text(row: &knobas_source::table::TableRow) -> String {
-    match &row.cells[2] {
-        Some(knobas_source::view::ViewValue::Text { text }) => text.clone(),
-        other => panic!("a text: {other:?}"),
-    }
+/// The trace a transfer's address answers on its *Trace* tab.
+async fn trace_of(source: &dyn Source, key: &str) -> Vec<Drawn> {
+    timeline_of(source, key)
+        .await
+        .0
+        .into_iter()
+        .map(|e| (e.at, e.label, e.tone, e.text))
+        .collect()
 }
 
 async fn refreshed_state(source: &dyn Source, entity: &str) -> (String, u64, bool) {
@@ -422,6 +429,29 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
         "in order: {later:?}"
     );
 
+    // A *Timeline* crosses typed (#2794): a step's start is a heading and
+    // nothing else is, the trace is all of it (no `total`), and the entry
+    // where it failed carries a chip of its lane, which opens the yard's
+    // table scoped to the lane.
+    let (entries, total) = timeline_of(source.as_ref(), &failed.key).await;
+    assert_eq!(total, None, "a trace under the limit is whole");
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.heading == e.text.starts_with("Step ")),
+        "headings: {entries:?}"
+    );
+    let chips: Vec<_> = entries.iter().filter(|e| !e.chips.is_empty()).collect();
+    let [failing] = chips[..] else {
+        panic!("one entry has chips, where it failed: {entries:?}");
+    };
+    assert_eq!(failing.tone, Tone::Err);
+    let chip = &failing.chips[0];
+    let Some(knobas_source::view::ViewValue::Key { second: lane, .. }) = &failed.cells[1] else {
+        panic!("a key with its lane: {failed:?}");
+    };
+    assert_eq!((Some(&chip.label), chip.path.as_str()), (lane.as_ref(), ""));
+    assert_eq!(chip.state.keys().collect::<Vec<_>>(), ["scope"]);
     let stopped = trace_of(source.as_ref(), &failed.key).await;
     let (_, step, tone, what) = stopped.last().expect("a failed transfer's trace");
     assert_eq!(*tone, Tone::Err, "{stopped:?}");

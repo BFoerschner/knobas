@@ -174,6 +174,17 @@ The steps bar Builds draws a run with (1.11.0): a segment for each step in order
 
 Builds' problem block (1.11.0), the one loud thing on a page: `heading` names what stopped, `detail` is your own words drawn preformatted, `context` a quiet line under the actions, and `actions` the writes that answer it ([Writes](#writes)). `detail`, `context` and `actions` may be left out. A blank heading fails the battery's clause 37.
 
+### Timeline
+
+```json
+{"type": "timeline", "entries": [
+  {"at": "2026-12-01T11:59:40.120Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 2 of 3"},
+  {"at": "2026-12-01T11:59:40.600Z", "tone": "err", "label": "Lift", "text": "Lift failed. The crane did not answer within 30 s.",
+   "chips": [{"label": "Rail lane", "path": "", "state": {"scope": ["rail"]}}]}]}
+```
+
+What your source records of one item, entry by entry (1.11.0), such as a trace. Send the entries oldest first. `at` is RFC 3339 to the millisecond, and knobas says it as a clock time with its milliseconds. `tone` marks the entry, and `err` and `warn` are what the *Problems* filter keeps, each under its heading. An entry with `heading` starts a step: it is drawn as a heading, and the *Steps* filter keeps it. `label` stands in a column of its own, the step or the part that wrote it, and `text` says what happened. A chip opens an address on the same page and source, its `path` and its `state`, and every key that state sets must be one of your `state_keys`. `heading`, `chips` and a chip's `state` may be left out. The filter is knobas' own and reads nothing from you. When the watch reads the address again, the entries already drawn keep their place and new ones join at the end, so keep an entry's place in the list the same from read to read. Send at most 500 entries (`view::TIMELINE_ENTRIES`). Where you hold more, send the first 500 and the count in `total`, and knobas says it shows the first 500 of that many. The battery's clause 38 holds all of this, on tabs too.
+
 ### Columns, a stack and a side panel
 
 Three blocks arrange others and draw nothing of their own. Each holds whole blocks: a column holds one block, a side panel one panel block and one main block, and a stack puts several under each other, which is how several stand in one column.
@@ -239,7 +250,7 @@ knobas expires them; you keep handing every item as you do and tombstone nothing
 
 ## What knobas checks
 
-Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 36, on the same views, holds that a step of a `steps` block (1.11.0) sets only keys the page names in `state_keys`. Clause 37 holds that a `problem` block's heading is not blank.
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 36, on the same views, holds that a step of a `steps` block (1.11.0) sets only keys the page names in `state_keys`. Clause 37 holds that a `problem` block's heading is not blank. Clause 38 holds a `timeline` block (1.11.0) to its shape: at most 500 entries and a `total` only past what it sent, instants RFC 3339 and oldest first, and each chip worded and setting only keys the page names. From clause 38 on, clauses 33 and 35 to 38 also read every tab a page head of those views names, so a block that stands on a tab is held too.
 
 Run the local check over your release before you publish it ([testing.md](testing.md#static-what-install-checks)):
 

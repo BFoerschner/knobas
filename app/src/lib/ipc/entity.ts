@@ -383,6 +383,8 @@ export type {
   TestSummary,
   Thread,
   ThreadComment,
+  TimelineChip,
+  TimelineEntry,
   Tone,
   TreeEntry,
   TreeRead,

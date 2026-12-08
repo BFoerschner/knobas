@@ -439,7 +439,7 @@
 
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
-    hrefOfPath: (path) => (source === undefined ? null : pageHash(section, source.id, path)),
+    hrefOfPath: (path, state = {}) => (source === undefined ? null : pageHash(section, source.id, path, state)),
     get place() {
       return { lead, back };
     },
