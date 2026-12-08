@@ -5,7 +5,8 @@
 //! The page names the kinds it draws from
 //! ([`RolePage::draws`](knobas_source::role::RolePage::draws)); an address
 //! is drawn from the live records of those kinds of its source, newest
-//! first, at most [`PAGE_DRAW_RECORDS`]. Nothing here asks the source.
+//! first, at most [`PAGE_DRAW_RECORDS`] of each kind (#2823). Nothing here
+//! asks the source.
 
 use std::sync::Arc;
 
@@ -84,18 +85,26 @@ pub(crate) async fn synced_at(pool: &PgPool, source_id: &str) -> Option<DateTime
 
 /// The live records of `kinds` of source `source_id`, newest first (by
 /// the item's own instant, else when the sync wrote it), at most
-/// [`PAGE_DRAW_RECORDS`]: what a page draw is handed. Empty on a failed
-/// read, which draws nothing.
+/// [`PAGE_DRAW_RECORDS`] of each kind: what a page draw is handed. Capped
+/// per kind (#2823), so a kind of few items, such as the scenarios a busy
+/// server's processes run under, is handed whole however many newer items
+/// another kind has. Empty on a failed read, which draws nothing.
 pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) -> Vec<PageRecord> {
     if kinds.is_empty() {
         return Vec::new();
     }
     let rows: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
-        "select i.entity_id, i.kind, i.payload
-           from sync.item i join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
-          where i.source_id = $1 and i.kind = any($2)
-          order by coalesce(i.item_updated_at, i.synced_at) desc, i.entity_id
-          limit $3",
+        "select r.entity_id, r.kind, r.payload
+           from (select distinct kind from unnest($2::text[]) kind) k
+           cross join lateral (
+                 select i.entity_id, i.kind, i.payload,
+                        coalesce(i.item_updated_at, i.synced_at) as newest
+                   from sync.item i
+                   join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+                  where i.source_id = $1 and i.kind = k.kind
+                  order by newest desc, i.entity_id
+                  limit $3) r
+          order by r.newest desc, r.entity_id",
     )
     .bind(source_id)
     .bind(kinds)
