@@ -255,17 +255,17 @@ pub const AHEAD: &str = "yard-ahead";
 /// The landed channel writes a walk reads once (#2802): the 1.11.0 build's
 /// channels; nothing before, where no channel stops a transfer.
 #[cfg(since_1_11)]
-type Gates = String;
+type ChannelWrites = String;
 #[cfg(not(since_1_11))]
-type Gates = ();
+type ChannelWrites = ();
 
 /// The landed channel writes, read for one walk.
 #[cfg(since_1_11)]
-fn gates() -> Gates {
+fn channel_writes() -> ChannelWrites {
     crate::channels::kept()
 }
 #[cfg(not(since_1_11))]
-fn gates() -> Gates {}
+fn channel_writes() -> ChannelWrites {}
 
 /// What a write that landed on a transfer did (#2748).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,7 +327,7 @@ fn forgotten() -> Vec<(String, i64)> {
 /// that landed and the channel writes.
 struct Kept {
     landed: Vec<(String, Act, i64)>,
-    gates: Gates,
+    channel_writes: ChannelWrites,
 }
 
 thread_local! {
@@ -343,7 +343,7 @@ fn written() -> std::rc::Rc<Kept> {
     ONCE.with(|once| once.borrow().clone()).unwrap_or_else(|| {
         std::rc::Rc::new(Kept {
             landed: all_landed(),
-            gates: gates(),
+            channel_writes: channel_writes(),
         })
     })
 }
@@ -492,6 +492,21 @@ struct Standing {
     on: Option<&'static str>,
 }
 
+impl Standing {
+    /// Waiting at `step` on channel `on` (#2802), since `calls`, the middle
+    /// of the step, where it called the stopped channel.
+    #[cfg(since_1_11)]
+    fn waiting_on(step: usize, calls: i64, on: &'static str) -> Self {
+        Self {
+            state: "waiting",
+            step,
+            since: calls,
+            finished: None,
+            on: Some(on),
+        }
+    }
+}
+
 impl Transfer {
     fn started(&self) -> i64 {
         self.number * LANES[self.lane].2
@@ -561,7 +576,7 @@ impl Transfer {
             .collect();
         let mut trace = Trace::new(self);
         let first = writes.first().map_or(now, |(_, at)| *at);
-        let mut standing = self.by_clock(first, &written().gates);
+        let mut standing = self.by_clock(first, &written().channel_writes);
         trace.by_clock(self, &standing);
         for (at, (act, when)) in writes.iter().enumerate() {
             let until = writes.get(at + 1).map_or(now, |(_, next)| *next);
@@ -644,18 +659,12 @@ impl Transfer {
                 let calls = from + secs(n) + STEP_SECS / 2;
                 if calls <= until
                     && !(recovers && n == 0)
-                    && let Some(on) = self.channel_stopped_at(s, calls, &kept.gates)
+                    && let Some(on) = self.channel_stopped_at(s, calls, &kept.channel_writes)
                 {
                     let name = self.flow().1[s - 1];
                     let words = format!("Waits at {name}. Channel {on} is stopped.");
                     trace.rested(calls, "warn", s, words);
-                    return Standing {
-                        state: "waiting",
-                        step: s,
-                        since: calls,
-                        finished: None,
-                        on: Some(on),
-                    };
+                    return Standing::waiting_on(s, calls, on);
                 }
             }
         }
@@ -701,14 +710,14 @@ impl Transfer {
     /// build's alone). Then it waits at that step, on that channel, from the
     /// middle of the step, where it calls it, until a write moves it or the
     /// yard lets it go: a channel that runs again does not walk it on.
-    /// `gates` is the landed channel writes, read once for the walk.
-    fn by_clock(&self, now: i64, gates: &Gates) -> Standing {
+    /// `channel_writes` is the landed channel writes, read once for the walk.
+    fn by_clock(&self, now: i64, channel_writes: &ChannelWrites) -> Standing {
         #[cfg(since_1_11)]
-        if let Some(waits) = self.stopped_on_channel(now, gates) {
+        if let Some(waits) = self.stopped_on_channel(now, channel_writes) {
             return waits;
         }
         #[cfg(not(since_1_11))]
-        let () = *gates;
+        let () = *channel_writes;
         self.by_fate(now)
     }
 
@@ -717,7 +726,7 @@ impl Transfer {
     /// was stopped at the step's middle, `None` for none. A transfer whose
     /// fate rests it before or at that instant rests by its fate.
     #[cfg(since_1_11)]
-    fn stopped_on_channel(&self, now: i64, gates: &str) -> Option<Standing> {
+    fn stopped_on_channel(&self, now: i64, channel_writes: &str) -> Option<Standing> {
         let start = self.started();
         for (at, name) in self.flow().1.iter().enumerate() {
             let step = at + 1;
@@ -732,27 +741,26 @@ impl Transfer {
             if walked.state != "running" || walked.step != step {
                 return None;
             }
-            if let Some(on) = self.channel_stopped_at(step, calls, gates) {
-                return Some(Standing {
-                    state: "waiting",
-                    step,
-                    since: calls,
-                    finished: None,
-                    on: Some(on),
-                });
+            if let Some(on) = self.channel_stopped_at(step, calls, channel_writes) {
+                return Some(Standing::waiting_on(step, calls, on));
             }
         }
         None
     }
 
     /// The channel step `step` (from 1) uses, by reference, where it was
-    /// stopped at `calls` with the landed channel writes `gates` folded in;
+    /// stopped at `calls` with the landed channel writes `channel_writes` folded in;
     /// `None` for a step that uses none or one that ran (#2802).
     #[cfg(since_1_11)]
-    fn channel_stopped_at(&self, step: usize, calls: i64, gates: &str) -> Option<&'static str> {
+    fn channel_stopped_at(
+        &self,
+        step: usize,
+        calls: i64,
+        channel_writes: &str,
+    ) -> Option<&'static str> {
         let name = self.flow().1[step - 1];
         let channel = crate::channels::of(self.lane, name)?;
-        (channel.standing_in(gates, calls).state == "stopped").then_some(channel.reference)
+        (channel.standing_in(channel_writes, calls).state == "stopped").then_some(channel.reference)
     }
 
     /// Where its fate alone walks it by `now`, as if no write landed and no
@@ -1043,13 +1051,14 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
         }
         // Each a write landed on that has moved since (#2790): a retried one
         // was no running one at the cursor's instant.
-        let mut written: Vec<Transfer> = all_landed()
+        let mut moved: Vec<Transfer> = written()
+            .landed
             .iter()
             .filter_map(|(key, _, _)| transfer_of(key))
             .collect();
-        written.sort_by_key(|t| (t.lane, t.number));
-        written.dedup_by_key(|t| (t.lane, t.number));
-        for t in written {
+        moved.sort_by_key(|t| (t.lane, t.number));
+        moved.dedup_by_key(|t| (t.lane, t.number));
+        for t in moved {
             let key = t.key();
             if items.iter().any(|item| item.entity.key == key) {
                 continue;
@@ -1291,14 +1300,14 @@ pub fn logged_before(
     };
     // The yard holds what started after `now - HELD_SECS`; its log, what started after `now - HISTORY_SECS`.
     let after = after.max(now - HISTORY_SECS);
-    let forgotten = forgotten();
-    let mut all: Vec<Transfer> = (0..LANES.len())
-        .flat_map(|lane| started_between(lane, after, until))
-        .filter(|t| t.started() < until || lane.is_none_or(|last| t.lane > last))
-        .filter(|t| !t.deleted_in(&forgotten, now))
-        .collect();
-    all.sort_by_key(|t| (std::cmp::Reverse(t.started()), t.lane));
     Some(once(|| {
+        let forgotten = forgotten();
+        let mut all: Vec<Transfer> = (0..LANES.len())
+            .flat_map(|lane| started_between(lane, after, until))
+            .filter(|t| t.started() < until || lane.is_none_or(|last| t.lane > last))
+            .filter(|t| !t.deleted_in(&forgotten, now))
+            .collect();
+        all.sort_by_key(|t| (std::cmp::Reverse(t.started()), t.lane));
         all.into_iter()
             .map(|t| {
                 let standing = t.standing(now);
