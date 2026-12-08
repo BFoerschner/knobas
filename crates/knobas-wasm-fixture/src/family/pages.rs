@@ -41,9 +41,9 @@
 //! *Steps* block after it, a segment per step the trace reached (#2792); a
 //! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
 //! draws the trace as a *Timeline* block (#2794), its first
-//! `TIMELINE_ENTRIES` and how many there are past that; an entry where the
-//! transfer failed or waits carries a chip of its lane, which opens the
-//! yard's table scoped to it.
+//! `TIMELINE_ENTRIES` and how many there are past that, its `focus` the
+//! entry `entry` names (#2810); an entry where the transfer failed or waits
+//! carries a chip of its lane, which opens the yard's table scoped to it.
 //!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
@@ -93,7 +93,7 @@ pub(crate) fn page_view(
                 found.as_ref(),
                 key,
                 trace.as_deref(),
-                tab.map(String::as_str),
+                (tab.map(String::as_str), entry_of(address)),
                 held.map_or(&[][..], |(_, held)| held),
             )
         }
@@ -133,7 +133,7 @@ pub(crate) fn page_view_with_payload(
         return Ok(Some(decoded(dropped(
             &kept,
             &trace,
-            tab.map(String::as_str),
+            (tab.map(String::as_str), entry_of(address)),
         ))));
     }
     page_view(fixture, address)
@@ -197,9 +197,13 @@ const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas
 /// record knobas kept (#2808): its head with no action and no pace, since
 /// nothing of it moves, saying so, the same two tabs and steps bar as its
 /// live address (#2794), and on `tab` *Trace* the kept `trace` as its
-/// *Timeline*, else its facts.
+/// *Timeline*, leading to `entry` (#2810), else its facts.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
-fn dropped(t: &lanes::Held, trace: &[lanes::Entry], tab: Option<&str>) -> Value {
+fn dropped(
+    t: &lanes::Held,
+    trace: &[lanes::Entry],
+    (tab, entry): (Option<&str>, Option<usize>),
+) -> Value {
     let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
     let facts = json!([
         fact("Lane", t.lane.to_owned()),
@@ -216,7 +220,7 @@ fn dropped(t: &lanes::Held, trace: &[lanes::Entry], tab: Option<&str>) -> Value 
         }),
         steps(trace),
         if tab == Some(TRACE_TAB) {
-            timeline(trace, t)
+            timeline(trace, t, entry)
         } else {
             json!({ "type": "facts", "facts": facts })
         },
@@ -322,7 +326,7 @@ pub(crate) fn page_draw(
                 held.iter().find(|t| t.key == key),
                 key,
                 None,
-                tab.map(String::as_str),
+                (tab.map(String::as_str), entry_of(address)),
                 &held,
             )
         }
@@ -906,7 +910,8 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// In the 1.11.0 build (#2792) the head has two tabs, *Overview* (`tab`
 /// unset) and *Trace* (`tab=trace`), and a *Steps* block after it drawn from
 /// the trace ([`steps`]); the trace is the *Trace* tab's alone, a
-/// *Timeline* ([`timeline`], #2794).
+/// *Timeline* ([`timeline`], #2794), leading to the entry the address
+/// names in `entry` (#2810), as a press on a step does.
 /// *Overview* opens with a *Problem* block where the transfer stopped
 /// ([`problem`], #2793), then its facts, which an older build draws in the
 /// head. `yard` is what the yard holds, which the problem counts.
@@ -915,7 +920,7 @@ fn transfer(
     found: Option<&lanes::Held>,
     key: &str,
     trace: Option<&[lanes::Entry]>,
-    tab: Option<&str>,
+    (tab, entry): (Option<&str>, Option<usize>),
     yard: &[lanes::Held],
 ) -> Value {
     let Some(t) = found else {
@@ -945,7 +950,7 @@ fn transfer(
         blocks[0]["facts"] = json!([]);
         blocks.extend(trace.map(steps));
         if tab == Some(TRACE_TAB) {
-            blocks.extend(trace.map(|trace| timeline(trace, t)));
+            blocks.extend(trace.map(|trace| timeline(trace, t, entry)));
         } else {
             blocks.extend(problem(source, t, yard));
             blocks.push(json!({ "type": "facts", "facts": facts }));
@@ -989,6 +994,13 @@ fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held]) -> Option<Value>
 
 /// The value of key `tab` that opens a transfer's *Trace* (#2792).
 const TRACE_TAB: &str = "trace";
+
+/// The trace entry `address` leads to (#2810): its `entry`, the place of the
+/// entry in the trace a step's press names. `None` where it names none or
+/// no place.
+fn entry_of(address: &PageAddress) -> Option<usize> {
+    address.state.get("entry")?.first()?.parse().ok()
+}
 
 /// A transfer's two tabs (#2792), *Overview* and *Trace*, and no other: a
 /// tab a later slice brings is not drawn before it opens something.
@@ -1036,8 +1048,9 @@ fn steps(trace: &[lanes::Entry]) -> Value {
 /// its label and what happened as its text. Where `t` failed or waits, that
 /// entry carries a chip of its lane, which opens the yard's table scoped to
 /// the lane, the other transfers that stopped beside it. The first
-/// [`TIMELINE_ENTRIES`] of a longer trace, with how many there are.
-fn timeline(trace: &[lanes::Entry], t: &lanes::Held) -> Value {
+/// [`TIMELINE_ENTRIES`] of a longer trace, with how many there are. It
+/// leads to `entry` (#2810), where that is an entry it sends.
+fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Value {
     let entries: Vec<Value> = trace
         .iter()
         .take(TIMELINE_ENTRIES)
@@ -1060,6 +1073,9 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held) -> Value {
     let mut block = json!({ "type": "timeline", "entries": entries });
     if trace.len() > TIMELINE_ENTRIES {
         block["total"] = json!(trace.len());
+    }
+    if let Some(at) = entry.filter(|at| *at < trace.len().min(TIMELINE_ENTRIES)) {
+        block["focus"] = json!(at);
     }
     block
 }
