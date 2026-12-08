@@ -9,7 +9,8 @@
  * only those (a key it did not name is dropped here too). The yard's head has the tabs *Transfers* and *Lanes*; on
  * *Lanes* it arranges its blocks (#2731): a side panel of the yard's facts beside a note on the gate, with the gate's
  * action, over a column per lane, each its pace and its counts. On *Transfers* its filters (#2734) narrow the table: `state` a pill per state,
- * several at once, `q` words of a transfer's key, `range` how far back. A place it does not know names the state it was
+ * several at once, `q` words of a transfer's key (or of its container's number with `in=container`, the search's choice of
+ * field, #2824), `range` how far back. A place it does not know names the state it was
  * handed, a fact per key.
  *
  * Writes (#2748): a transfer's row names its item and carries the actions its state may take, as the fixture's do:
@@ -44,7 +45,7 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry"];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in"];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -78,9 +79,21 @@ function yardFilters(counted: Transfer[]): ViewBlock {
       count: counted.filter((one) => one.state === state).length,
       tone: TONE[state],
     })),
-    search: { key: "q", label: "Find a transfer by its key" },
+    // The search's choice of field (#2824), as the fixture's 1.12.0 build offers it.
+    search: {
+      key: "q",
+      label: "Find a transfer",
+      field: {
+        key: "in",
+        label: "Search in",
+        options: [
+          { label: "Key", value: null },
+          { label: "Container", value: "container" },
+        ],
+      },
+    },
     range: { key: "range", label: "Started", options: RANGES.map(([value, label]) => ({ label, value })) },
-    note: "The search matches a part of a transfer's key.",
+    note: "The search matches a part of the field chosen before it.",
   };
 }
 
@@ -212,6 +225,8 @@ interface Transfer {
   started: number;
   /** Its lane's key (`reefer`), which the rail's `scope` names (#2735). */
   lane: string;
+  /** Its container's number (`QWRU 1234567`), which the search reads with `in=container` (#2824). */
+  container: string;
   head: { title: string; chip: State; sub: string; facts: [string, string][] };
   /** Its flow's steps, and the one it stands at, from 1 (#2792). */
   steps: string[];
@@ -425,7 +440,9 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
     };
-    return [{ row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), steps, step, waitsOn: state === "waiting" ? channel : null }];
+    return [
+      { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), container, steps, step, waitsOn: state === "waiting" ? channel : null },
+    ];
   });
 }
 
@@ -867,8 +884,9 @@ function narrowing(state: PageAddress["state"], now: number): { counts: (one: Tr
   const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];
   const scope = state["scope"]?.[0];
+  const searched = (one: Transfer) => (state["in"]?.[0] === "container" ? one.container.toLowerCase() : one.row.key);
   const counts = (one: Transfer) =>
-    (scope === undefined || one.lane === scope) && one.started >= now - rangeSecs * 1000 && (words === "" || one.row.key.includes(words));
+    (scope === undefined || one.lane === scope) && one.started >= now - rangeSecs * 1000 && (words === "" || searched(one).includes(words));
   return { counts, keeps: (one) => counts(one) && (states.length === 0 || states.includes(one.state)) };
 }
 
