@@ -288,3 +288,67 @@ async fn the_decorator_hands_code_keys_on() {
     );
     assert_eq!(sink.keys[0].0, "flood:F-0");
 }
+
+/// An adapter whose backfill walk hands one item and says which position it
+/// was handed in the cursor it returns.
+struct Anew;
+
+#[async_trait::async_trait]
+impl Source for Anew {
+    async fn view(
+        &self,
+        entity: &str,
+        section: Option<&str>,
+    ) -> Result<Option<knobas_source::view::SourceView>, SourceError> {
+        Flood(0).view(entity, section).await
+    }
+    fn descriptor(&self) -> SourceDescriptor {
+        Flood(0).descriptor()
+    }
+    async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
+        Ok(ConnectionInfo::default())
+    }
+    async fn sync(
+        &self,
+        _c: Option<Cursor>,
+        _sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        Ok("walked without the position".into())
+    }
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        Flood(1).sync(None, sink).await?;
+        Ok(format!("handed {discarded}"))
+    }
+    async fn write(&self, op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
+        Flood(0).write(op).await
+    }
+    async fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError> {
+        Flood(0).reachable_transitions(entity).await
+    }
+}
+
+/// The scheduler wraps a backfill in the progress decorator too, so it
+/// hands the discarded position on to the adapter's `sync_anew` (#2821),
+/// and reports what that walk pushes as it reports a run's. A wrapper that
+/// kept the trait's default would walk without the position.
+#[tokio::test]
+async fn the_decorator_hands_a_backfill_the_position_it_discards() {
+    let recorder = Arc::new(Recorder::default());
+    let reports: Arc<dyn ProgressSink> = Arc::clone(&recorder) as Arc<dyn ProgressSink>;
+    let observed = Observed::new(&Anew, "flood", 9, Instant::now(), reports);
+    let mut sink = Counting::default();
+    let cursor = observed
+        .sync_anew("P-1".into(), &mut sink)
+        .await
+        .unwrap();
+    assert_eq!(cursor, "handed P-1");
+    assert_eq!(sink.0.lock().unwrap().clone(), ["flood:F-0"]);
+    assert!(
+        !recorder.0.lock().unwrap().is_empty(),
+        "the backfill's walk is reported"
+    );
+}
