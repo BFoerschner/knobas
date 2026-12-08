@@ -21,6 +21,8 @@
   background: var(--sheet-2); color: var(--ink-2); padding: 0 4px 0 8px; font-family: inherit; font-size: calc(var(--t-sm) * var(--fs));
 }
 .tf-fsearch-in .tf-ffield.tf-set { color: var(--ink); }
+/* The box is the field: keyed to, the choice rings with the box as the search's input does, never a second ring inside it. */
+.tf-fsearch-in .tf-ffield:focus-visible { outline: none; }
 .tf-fsearch-q { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .tf-fclear { border: 0; background: none; cursor: pointer; color: var(--ink-2); padding: 0 2px; }
 /* The row wraps between groups only: a group of pills is one thing, so it never splits. */
