@@ -944,7 +944,7 @@ fn yard(
 /// yard holds, as entity ids. Pressed, the shell asks once with the count
 /// and writes *Retry…* to each, as a bulk of those rows would; a transfer
 /// that fails after the press is not among them. `None` where the lane holds
-/// no failed transfer. The 1.11.0 build's alone.
+/// no failed transfer. From the 1.11.0 build on.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn retry_all(source: &str, lane: &str, all: &[lanes::Held]) -> Option<Value> {
     let items: Vec<String> = all
@@ -1072,8 +1072,8 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// of says so.
 /// A transfer's address names a pace of its own (#2743): every 2 seconds, a
 /// running thing followed closely, over the reader's choice for the source.
-/// Its `trace` (#2790) is the 1.11.0 build's alone (an older one is handed
-/// none, and draws the head and its facts).
+/// Its `trace` (#2790) is drawn from the 1.11.0 build on (an older one is
+/// handed none, and draws the head and its facts).
 ///
 /// In the 1.11.0 build (#2792) the head has two tabs, *Overview* (`tab`
 /// unset) and *Trace* (`tab=trace`), and a *Steps* block after it drawn from
@@ -1215,8 +1215,8 @@ fn problem(
     }))
 }
 
-/// The writes and words of waiting transfer `t`'s problem block (#2802), the
-/// 1.11.0 build's alone: *Start REF* where it waits on channel REF and REF
+/// The writes and words of waiting transfer `t`'s problem block (#2802), from
+/// the 1.11.0 build on: *Start REF* where it waits on channel REF and REF
 /// is stopped in `channels`, and *Recover all N…* where others of its lane
 /// wait at its step in `yard`, naming each of them and it. The words are the
 /// channel's where it waits on one, `None` for the fixture's own.
