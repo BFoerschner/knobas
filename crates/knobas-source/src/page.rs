@@ -198,9 +198,10 @@ pub struct PageRecord {
     pub payload: serde_json::Value,
 }
 
-/// The most records one draw is handed (#2738): the newest of the page's
-/// kinds, so a draw's cost has a ceiling however many items the mirror
-/// keeps.
+/// The most records of one kind a draw is handed (#2738, #2823): the
+/// newest of each kind the page draws, so a draw's cost has a ceiling
+/// however many items the mirror keeps, and a kind of few items is handed
+/// whole however many newer items another kind has.
 pub const PAGE_DRAW_RECORDS: usize = 1000;
 
 /// The most characters one value of the view state has (#2729): a search's

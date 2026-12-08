@@ -3347,7 +3347,8 @@ pub trait Source: Send + Sync {
     /// lands over it. `records` are the live records of the kinds the page
     /// names in its declaration ([`RolePage::draws`](role::RolePage::draws)),
     /// as the sync wrote them, newest first, at most
-    /// [`page::PAGE_DRAW_RECORDS`]; the view state is `address`'s. Drawn
+    /// [`page::PAGE_DRAW_RECORDS`] of each kind (#2823); the view state is
+    /// `address`'s. Drawn
     /// with the blocks the source's read draws, so where nothing moved
     /// since the sync its answer lands on the same view. knobas offers no
     /// action of a drawn view until the source has answered.

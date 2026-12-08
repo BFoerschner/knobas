@@ -163,8 +163,8 @@ pub struct RolePage {
     /// handed (#2738, ADR-0042): how an address names the records it draws
     /// from. Every address of the page is drawn from the live records of
     /// these kinds of its source, newest first, at most
-    /// [`PAGE_DRAW_RECORDS`](crate::page::PAGE_DRAW_RECORDS) of them, as the
-    /// sync wrote them ([`Source::page_draw`](crate::Source::page_draw)).
+    /// [`PAGE_DRAW_RECORDS`](crate::page::PAGE_DRAW_RECORDS) of each kind
+    /// (#2823), as the sync wrote them ([`Source::page_draw`](crate::Source::page_draw)).
     /// Each a kind the descriptor declares, named once. Empty, the default,
     /// is a page knobas draws nothing of from the mirror: it waits for the
     /// source, as before. Left out when empty.
