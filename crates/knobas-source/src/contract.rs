@@ -1023,9 +1023,10 @@ where
     // 37. A problem block names what stopped (#2793): its heading is not
     //     blank -- see `SourceView::check_problems`. On the same addresses.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
-    //     entries and a `total` only past what it sent, instants RFC 3339
-    //     and oldest first, and chips worded and naming only keys its page
-    //     names -- see `SourceView::check_timelines`. On the same addresses,
+    //     entries, a `total` only past what it sent, a `focus` only on an
+    //     entry it sent (#2810), instants RFC 3339 and oldest first, and
+    //     chips worded and naming only keys its page names -- see
+    //     `SourceView::check_timelines`. On the same addresses,
     //     and from 38 on 33 and 35 to 38 hold on every tab a page head of those
     //     addresses names too (a trace stands on its item's *Trace* tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
@@ -1073,6 +1074,9 @@ where
                 if let Err(error) = view.check_timelines(keys) {
                     panic!("page_view of {address:?}: clause 38: {error}");
                 }
+                if let Err(error) = view.check_named_items() {
+                    panic!("page_view of {address:?}: clause 39: {error}");
+                }
             }
             Ok(None) => {}
             Err(error) => panic!("page_view of {address:?} fails: {error}"),
@@ -1092,6 +1096,12 @@ where
     //     block (#2793) it means nothing -- see `SourceView::check_bulk`. Held on the addresses
     //     clause 33 reads, in its loop above, and on every item's detail
     //     (`check_views`).
+    // 39. An action that names its items is no row action (spec #2784,
+    //     #2801): pressed, it writes once to each item it names, so it stands
+    //     off a table row, is not bulk-able, names no `entity`, and names
+    //     each item once, none blank -- see `SourceView::check_named_items`.
+    //     Held where 35 is: in clause 33's loop above, the tabs it reads
+    //     included, and on every item's detail (`check_views`).
 }
 
 /// Clause 34: the reads handed the payload agree with the reads without it
@@ -2251,7 +2261,9 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
 /// tab makes when it is first opened. It is held to clause 35 too: no action
-/// on it is bulk-able outside a table's row (`SourceView::check_bulk`).
+/// on it is bulk-able outside a table's row (`SourceView::check_bulk`); and
+/// to clause 39: an action naming its items is no row action
+/// (`SourceView::check_named_items`).
 async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     for item in items {
         let id = item.entity.to_string();
@@ -2266,6 +2278,9 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
         let Some(view) = view else { continue };
         if let Err(error) = view.check_bulk() {
             panic!("the source view of {id}: {error}");
+        }
+        if let Err(error) = view.check_named_items() {
+            panic!("the source view of {id}: clause 39: {error}");
         }
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
@@ -3641,6 +3656,14 @@ mod tests {
         DrawsABulkAbleToolbarAction,
         /// Marks its item detail's toolbar action bulk-able (clause 35).
         MarksItsDetailToolbarBulkAble,
+        /// Claims `test:thing` with a page whose first address draws a note
+        /// whose action names two items: conforming (clause 39, #2801).
+        DrawsANoteNamingItsItems,
+        /// The same page with that action on a table's row (clause 39).
+        DrawsARowActionNamingItsItems,
+        /// Names two items in its item detail's toolbar action, which also
+        /// names an `entity` (clause 39).
+        NamesItemsAndAnEntityOnItsDetail,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Claims `test:thing` with a page that names the key `tab`, whose
@@ -3663,6 +3686,9 @@ mod tests {
         /// The same, its timeline's second instant before its first, on the
         /// *Trace* tab alone (clause 38, which reads the tabs a head names).
         DrawsATimelineGoingBackOnATab,
+        /// The same timeline, oldest first, its `focus` on a third entry it
+        /// did not send (clause 38, #2810).
+        DrawsATimelineFocusedPastItsEntries,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3820,6 +3846,8 @@ mod tests {
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
                         | Behavior::DrawsABulkAbleRowAction
                         | Behavior::DrawsABulkAbleToolbarAction
+                        | Behavior::DrawsANoteNamingItsItems
+                        | Behavior::DrawsARowActionNamingItsItems
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
@@ -3831,7 +3859,8 @@ mod tests {
                         Behavior::DrawsStepsOnItsKeys
                         | Behavior::DrawsAStepOnAKeyItsPageLacks
                         | Behavior::DrawsATimelineOnATab
-                        | Behavior::DrawsATimelineGoingBackOnATab => {
+                        | Behavior::DrawsATimelineGoingBackOnATab
+                        | Behavior::DrawsATimelineFocusedPastItsEntries => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4408,6 +4437,34 @@ mod tests {
                 }
                 return Ok(Some(view));
             }
+            if matches!(
+                self.behavior,
+                Behavior::DrawsANoteNamingItsItems | Behavior::DrawsARowActionNamingItsItems
+            ) && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let retry = serde_json::json!({
+                    "write_op": "source_action", "label": "Retry all 2…", "confirm": null,
+                    "values": { "id": "retry" }, "items": ["test:one", "test:two"],
+                });
+                let block = if self.behavior == Behavior::DrawsANoteNamingItsItems {
+                    serde_json::json!({ "type": "note", "text": "Two failed.", "actions": [retry] })
+                } else {
+                    serde_json::json!({
+                        "type": "table", "columns": [], "empty": "",
+                        "rows": [{ "key": "one", "cells": [], "actions": [retry] }],
+                    })
+                };
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![serde_json::from_value(block).expect("a block")],
+                    },
+                ])));
+            }
             let two = match self.behavior {
                 Behavior::DrawsTwoTablesNamedApart => Some("steps"),
                 Behavior::DrawsTwoTablesNamingNone => Some(""),
@@ -4489,9 +4546,17 @@ mod tests {
                 ])));
             }
             let second = match self.behavior {
-                Behavior::DrawsATimelineOnATab => Some("2026-12-01T11:59:41.007Z"),
+                Behavior::DrawsATimelineOnATab | Behavior::DrawsATimelineFocusedPastItsEntries => {
+                    Some("2026-12-01T11:59:41.007Z")
+                }
                 Behavior::DrawsATimelineGoingBackOnATab => Some("2026-12-01T11:59:40.249Z"),
                 _ => None,
+            };
+            // The entry the trace leads to (#2810): the failure, or one past
+            // the two it sends.
+            let focus = match self.behavior {
+                Behavior::DrawsATimelineFocusedPastItsEntries => 2,
+                _ => 1,
             };
             if let Some(second) = second
                 && address.page == "test:thing"
@@ -4506,7 +4571,7 @@ mod tests {
                         { "at": "2026-12-01T11:59:40.250Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 1 of 1" },
                         { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed.",
                           "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }] },
-                    ] })
+                    ], "focus": focus })
                 } else {
                     serde_json::json!({
                         "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
@@ -4873,6 +4938,14 @@ mod tests {
                 })),
                 (Behavior::DefersASectionItCannotRead, Some(_)) => Ok(Some(SourceView {
                     actions: vec![],
+                    sections: vec![overview("overview")],
+                })),
+                (Behavior::NamesItemsAndAnEntityOnItsDetail, None) => Ok(Some(SourceView {
+                    actions: vec![crate::view::ViewAction {
+                        items: vec!["test:one".into(), "test:two".into()],
+                        entity: Some("test:three".into()),
+                        ..crate::view::ViewAction::new("source_action", "Retry all 2…")
+                    }],
                     sections: vec![overview("overview")],
                 })),
                 (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
@@ -5301,6 +5374,33 @@ mod tests {
         .await;
     }
 
+    // -- clause 39: an action that names its items is no row action (#2801)
+
+    #[tokio::test]
+    async fn accepts_a_note_whose_action_names_its_items() {
+        run(Behavior::DrawsANoteNamingItsItems)
+            .await
+            .expect("a note's action naming two items");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_row_action_that_names_its_items() {
+        rejects(
+            Behavior::DrawsARowActionNamingItsItems,
+            "clause 39: row \"one\"'s action \"Retry all 2…\" names its items: a row's action acts on its row",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_item_detail_action_naming_its_items_and_an_entity() {
+        rejects(
+            Behavior::NamesItemsAndAnEntityOnItsDetail,
+            "clause 39: the toolbar's action \"Retry all 2…\" names its items and the entity \"test:three\"",
+        )
+        .await;
+    }
+
     // -- clause 38: a timeline keeps its shape, on a tab too (#2794) --------
 
     #[tokio::test]
@@ -5317,6 +5417,16 @@ mod tests {
         rejects(
             Behavior::DrawsATimelineGoingBackOnATab,
             "clause 38: timeline entry 1 (\"Lift failed.\") at 2026-12-01T11:59:40.249Z is before the entry before it",
+        )
+        .await;
+    }
+
+    /// #2810: the entry a timeline leads to is one it sent.
+    #[tokio::test]
+    async fn rejects_a_timeline_focused_past_its_entries() {
+        rejects(
+            Behavior::DrawsATimelineFocusedPastItsEntries,
+            "clause 38: a timeline's `focus` is 2 beside 2 entries",
         )
         .await;
     }

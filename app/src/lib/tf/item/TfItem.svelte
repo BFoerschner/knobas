@@ -14,13 +14,22 @@
   Its writes are source actions (#1194, #1407): every write a custom role has
   is one. The view's actions are the header's toolbar, an `actions` block is
   the same buttons where it stands, and each opens the shared action dialog,
-  which queues the write.
+  which queues the write. A table row's action targets the item it names, else
+  the row's, and only then the detail's item; a table whose rows carry a
+  bulk-able action draws pick boxes, and its bar's bulk asks in the adapter
+  page's words and queues one write for each item in one command (ADR-0020,
+  #2811). Each write echoes where it was pressed, *Pause queued* then *Pause sent*, as on an adapter page: a write to an
+  item the action or its row names on that item's row, and one that falls back to the detail's item by the place it was
+  pressed, its row, or the header, where the echo stands after the title (#2812). It goes once a read of the view asked
+  after the write was sent lands as a read made since: the read on opening, *Refresh*'s, the read after `view:fresh`,
+  and the read when the write's refresh or its source's run ends (`watchEchoes`).
 -->
 <script module lang="ts">
   import {
     entityView,
     getEntity,
     submitWrite,
+    submitWrites,
     type EntityDetail,
     type ShownView,
     type SourceView,
@@ -29,6 +38,8 @@
   } from "../../ipc/entity";
   import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
   import { openLink } from "../../shell/external-links";
+  import type { WriteFollower } from "../../shell/follow-write";
+  import type { EchoListen } from "../queued.svelte";
   import { openKey } from "../page-open.svelte";
   import { DETAIL_REFRESH_BRIDGE, type DetailRefreshPorts } from "../refresh.svelte";
 
@@ -37,13 +48,20 @@
     getEntity: (entityId: string) => Promise<EntityDetail>;
     entityView: (entityId: string, section: string | null) => Promise<ShownView | SourceView | null>;
     submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite>;
+    /** Several writes queued in one command, in the order given, all or none (#2797): a bulk's (#2811). */
+    submitWrites: (payloads: WriteOpPayload[]) => Promise<QueuedWrite[]>;
     refresh?: DetailRefreshPorts;
+    /** The bridge's `listen`, for the reads its echoes wait on (#2812); Tauri's when omitted. */
+    listen?: EchoListen;
+    /** What follows a queued write to *sent*, or takes its echo back; the shell's when omitted. */
+    follower?: WriteFollower;
   }
 
   const BRIDGE: ItemPorts = {
     getEntity,
     entityView,
     submitWrite: (payload) => submitWrite(payload),
+    submitWrites: (payloads) => submitWrites(payloads),
     refresh: DETAIL_REFRESH_BRIDGE,
   };
 </script>
@@ -51,7 +69,9 @@
 <script lang="ts">
   import { ipcErrorMessage, isIpcError } from "../../ipc";
   import TfNothingHere from "../TfNothingHere.svelte";
-  import { actionName } from "../../detail/view/actions";
+  import { actionName, actionPayload } from "../../detail/view/actions";
+  import { bulkAsk, bulkQueued, namedItems, namedWrites } from "../blocks/bulk";
+  import { toastQueued } from "../../shell/queued-toast";
   import type { EscTarget } from "../escape";
   import TfCrumbs from "../TfCrumbs.svelte";
   import TfEntityAction from "../TfEntityAction.svelte";
@@ -59,12 +79,15 @@
   import TfDetailRefresh from "../TfDetailRefresh.svelte";
   import { createDetailRefresh } from "../refresh.svelte";
   import { untrack } from "svelte";
-  import TfBlocks, { inHeaderOrder, type BlockHost } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { inHeaderOrder, type ActOn, type BlockHost, type BulkItem } from "../blocks/TfBlocks.svelte";
   import TfActionButtons from "../blocks/TfActionButtons.svelte";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { onViewFresh } from "../repo/view-fresh.svelte";
   import { itemPageHash } from "../adapter-page/pages.svelte";
   import { replaceAddress } from "../opener";
+  import TfStateChip from "../TfStateChip.svelte";
+  import { echoWords, echoWrite, sentOn, settleSent, watchEchoes } from "../queued.svelte";
+  import { ON_ITEM, readShows } from "../adapter-page/address";
 
   let {
     id,
@@ -105,6 +128,7 @@
     viewFailed = null;
     opened = {};
     shown = null;
+    bulkOpen = null;
     untrack(() => refresh.reset());
     ports.getEntity(entity).then(
       (found) => {
@@ -120,8 +144,11 @@
       },
     );
     heldFailed = null;
-    ports.entityView(entity, null).then(
-      (answer) => live && (view = answer),
+    readView(entity).then(
+      ({ answer, settle }) => {
+        if (live) view = answer;
+        settle();
+      },
       (error: unknown) => {
         if (!live) return;
         view = null;
@@ -164,12 +191,16 @@
    */
   async function reread() {
     const entity = id;
-    const [found, answer] = await Promise.allSettled([ports.getEntity(entity), ports.entityView(entity, null)]);
-    if (entity !== id) return;
+    const [found, read] = await Promise.allSettled([ports.getEntity(entity), readView(entity)]);
+    if (entity !== id) {
+      if (read.status === "fulfilled") read.value.settle();
+      return;
+    }
     if (found.status === "fulfilled") detail = found.value;
-    if (answer.status === "fulfilled") {
-      view = answer.value;
+    if (read.status === "fulfilled") {
+      view = read.value.answer;
       viewFailed = null;
+      read.value.settle();
     }
   }
 
@@ -179,18 +210,45 @@
     null,
     () => {
       const entity = id;
-      ports.entityView(entity, null).then(
-        (answer) => {
-          if (entity !== id) return;
-          view = answer;
-          heldFailed = null;
+      readView(entity).then(
+        ({ answer, settle }) => {
+          if (entity === id) {
+            view = answer;
+            heldFailed = null;
+          }
+          settle();
         },
         () => {},
       );
     },
-    undefined,
+    untrack(() => ports.listen),
     (why) => (heldFailed = why),
   );
+
+  /**
+   * The surface every detail tags its echoes with (#2812): one for them all, as an adapter page's section is one, so an
+   * item's echo stands on its row on whichever detail draws it.
+   */
+  const SURFACE = "item";
+
+  /**
+   * A read of `entity`'s view asked now (#2812): once it lands as a read made since, the echoes sent before it that it
+   * shows go. One knobas held from before the ask (`held_at`, ADR-0042) shows nothing of them, so they stay. The caller
+   * calls `settle` in the same turn as it draws `answer`, so no frame draws a row's old buttons with its echo gone
+   * (`reread` waits on the item's read too).
+   */
+  function readView(entity: string): Promise<{ answer: ShownView | SourceView | null; settle: () => void }> {
+    const sent = sentOn(SURFACE, (on, one) => readShows(one.kind, on, entity));
+    const asked = Date.now();
+    return ports.entityView(entity, null).then((answer) => {
+      const heldAt = answer !== null && "held_at" in answer ? answer.held_at : undefined;
+      const since = heldAt === undefined || Date.parse(heldAt) >= asked;
+      return { answer, settle: () => since && settleSent(sent) };
+    });
+  }
+
+  // The write's refresh, or a run of its source, ended: what the echoes wait for may have come (CONTEXT.md, *Echo*).
+  $effect(() => untrack(() => watchEchoes(SURFACE, () => ready && void reread(), { listen: ports.listen })));
 
   function readDeferred(section: ViewSection) {
     const entity = id;
@@ -211,12 +269,100 @@
   /** The header runs the primary first, then the others in the source's order (Controls: header order, #2288). */
   const headerActions = $derived(inHeaderOrder(actions));
 
-  /** The action whose dialog is open. */
-  let shown = $state<ViewAction | null>(null);
+  /** The write whose dialog is open: the action, the item it targets, where its echo stands, and what the dialog calls it. */
+  let shown = $state<{ action: ViewAction; target: string; place: EchoPlace; title: string } | null>(null);
 
-  /** A press of an action the source draws enabled: the buttons ask nothing for a disabled one. */
-  function press(action: ViewAction) {
-    shown = action;
+  /** Where the header's toolbar and an `actions` block press: the detail's own item, called by its title. */
+  const HEAD: ActOn = { entity: null, title: "", place: "head" };
+  /**
+   * The echo of a write pressed in the header, an `actions` block or a problem block (#2812): after the title, as an
+   * adapter page's head draws one, so nothing moves.
+   */
+  const headEcho = $derived(echoWords(SURFACE, [{ entity: id, kind: HEAD.place }, ...headerActions.map((action) => placeOf(action, HEAD))]));
+
+  /** The item a write pressed at `on` targets (ADR-0020, 2026-12-01): the one the action names, else its row's, else the detail's. */
+  const targetOf = (action: ViewAction, on: ActOn): string => action.entity ?? on.entity ?? id;
+
+  /** Where an echo stands: the item it is on, and its kind there. */
+  type EchoPlace = { entity: string; kind: string };
+
+  /**
+   * Where the echo of a write pressed at `on` stands (#2812): on the item the action or its row names, as any write to an
+   * item; otherwise on the detail's item by the place it was pressed, its row or the header, as an adapter page keys a
+   * write to the address in front.
+   */
+  function placeOf(action: ViewAction, on: ActOn): EchoPlace {
+    const named = action.entity ?? on.entity;
+    return named === null ? { entity: id, kind: on.place } : { entity: named, kind: ON_ITEM };
+  }
+
+  /** The words of the echo standing at `on`, of a write of one of `actions` or, for none, to the item `on` names. */
+  function echoAt(actions: readonly ViewAction[], on: ActOn): string | null {
+    const places = actions.length > 0 ? actions.map((action) => placeOf(action, on)) : on.entity === null ? [] : [{ entity: on.entity, kind: ON_ITEM }];
+    return echoWords(SURFACE, places);
+  }
+
+  /** A write queued: its echo where it was pressed, followed to *sent* (held or refused takes it back with a toast). */
+  function echo(action: ViewAction, place: EchoPlace, write: QueuedWrite) {
+    const name = actionName(action.label);
+    const follower = ports.follower;
+    echoWrite(place.entity, place.kind, name, { write, surface: SURFACE, source: detail?.source.id ?? null, following: { name }, ...(follower ? { follower } : {}) });
+  }
+
+  /**
+   * A press of an action the source draws enabled, at `on` (the buttons ask nothing for a disabled one): its dialog,
+   * which asks and queues the write to what it targets (#2811).
+   */
+  function act(action: ViewAction, on: ActOn) {
+    if (namedItems(action).length > 0) return actNamed(action);
+    shown = { action, target: targetOf(action, on), place: placeOf(action, on), title: on.title || (detail?.row.title ?? "") };
+  }
+
+  /**
+   * A bulk whose ask is open (#2811): the action as the bar drew it, each item's own action and target, how many were
+   * picked; `null` for an action that names its items (#2801), which was not picked.
+   */
+  interface OpenBulk {
+    action: ViewAction;
+    items: { action: ViewAction; target: string; place: EchoPlace }[];
+    picked: number | null;
+    /** Called once the writes are queued: the table clears its picks. */
+    queued: () => void;
+  }
+  let bulkOpen = $state<OpenBulk | null>(null);
+
+  /**
+   * A bulk pressed on a table's bar (ADR-0020, 2026-12-07): it always asks, as on an adapter page, in the shell's
+   * sentence with the count and then the actions' own (`bulk.ts`).
+   */
+  function bulk(action: ViewAction, items: readonly BulkItem[], picked: number, queued: () => void) {
+    if (items.length > 0) bulkOpen = { action, items: items.map((item) => ({ action: item.action, target: targetOf(item.action, item.on), place: placeOf(item.action, item.on) })), picked, queued };
+  }
+
+  /**
+   * An action that names its items pressed (#2801): a bulk of those items as the view named them now, one write to each,
+   * as on an adapter page (`writes.svelte.ts`).
+   */
+  function actNamed(action: ViewAction) {
+    bulkOpen = { action, items: namedWrites(action).map(({ id, action: write }) => ({ action: write, target: id, place: { entity: id, kind: ON_ITEM } })), picked: null, queued: () => {} };
+  }
+
+  /**
+   * A bulk confirmed with the dialog's `values`: one write for each item, queued in one command in the table's order,
+   * all or none (`submit_writes`, #2797), each echoed on its own (#2812). Rejects with nothing queued; the dialog then
+   * says why and stays open.
+   */
+  async function sendAll(open: OpenBulk, values: Record<string, string>) {
+    const name = actionName(open.action.label);
+    const payloads = open.items.map((item) => actionPayload(item.action, item.target, values));
+    if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
+    const written = await ports.submitWrites(payloads as WriteOpPayload[]);
+    toastQueued(bulkQueued(name, open.items.length, open.picked), detail?.source);
+    open.items.forEach((item, at) => {
+      const write = written[at];
+      if (write !== undefined) echo(item.action, item.place, write);
+    });
+    open.queued();
   }
 
   /** What the view's blocks may ask of the page: an entity row opens the item's address (#2723). */
@@ -226,7 +372,9 @@
     hrefOfPath: () => null,
     place: null,
     viewState: null,
-    act: press,
+    act,
+    bulk,
+    echo: echoAt,
     openRow: null,
     leftRow: () => null,
   };
@@ -245,12 +393,12 @@
     <TfCrumbs parts={[{ name: kindLabel }]} {back} />
     <header class="tf-fhead">
       <div>
-        <h1>{detail.row.title}</h1>
+        <h1>{detail.row.title}{#if headEcho !== null}{" "}<TfStateChip text={headEcho} tone="info" class="tf-queued-mark" />{/if}</h1>
         <div class="tf-sub">{kindLabel} · {detail.source.display_name}</div>
       </div>
       {#if detail.web_url !== null || actions.length > 0 || refresh.offer(detail) !== null}
         <div class="tf-acts">
-          <TfActionButtons actions={headerActions} small={false} onpress={press} />
+          <TfActionButtons actions={headerActions} small={false} onpress={(action) => act(action, HEAD)} />
           {#if detail.web_url !== null}
             <a class="tf-btn tf-ghost" href={detail.web_url} title="Open in {detail.source.display_name} (O)" onclick={openLink} {@attach openKey(() => ({ url: detail?.web_url ?? null, source: detail?.source.id ?? null }))}><span class="tf-cut">Open in {detail.source.display_name}</span></a>
           {/if}
@@ -297,15 +445,34 @@
 </div>
 
 {#if shown !== null && detail !== null}
-  {@const action = shown}
-  {@const name = actionName(action.label)}
+  {@const open = shown}
+  {@const name = actionName(open.action.label)}
   <TfEntityAction
-    {action}
-    entityId={id}
-    title="{name} on {detail.row.title}"
-    what="{name.toLowerCase()} on {detail.row.title}"
+    action={open.action}
+    entityId={open.target}
+    title="{name} on {open.title}"
+    what="{name.toLowerCase()} on {open.title}"
     source={detail.source}
     submitWrite={ports.submitWrite}
+    onqueued={(write) => echo(open.action, open.place, write)}
     onclose={() => (shown = null)}
+  />
+{/if}
+
+{#if bulkOpen !== null && detail !== null}
+  {@const open = bulkOpen}
+  {@const ask = bulkAsk(actionName(open.action.label), open.items.map((item) => item.action), open.picked, detail.source.display_name || detail.source.id)}
+  <!-- A bulk always asks (#2811), in the adapter page's words; confirmed, its writes queue in one command. -->
+  <TfEntityAction
+    action={open.action}
+    entityId={open.items[0]!.target}
+    title={ask.title}
+    what=""
+    primary={ask.primary}
+    source={detail.source}
+    submitWrite={ports.submitWrite}
+    queue={(values) => sendAll(open, values)}
+    sentences={ask.sentences}
+    onclose={() => (bulkOpen = null)}
   />
 {/if}

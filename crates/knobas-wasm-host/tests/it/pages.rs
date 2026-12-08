@@ -28,7 +28,8 @@ fn expiring(adapter: &WasmAdapter) -> Vec<(String, Vec<String>)> {
 
 /// That a kind's items expire is a constant of a 1.9.0 descriptor
 /// (#2751): the fixture's transfers rest when done or failed, or once the
-/// yard let them go (#2778), and a component built against 1.8.0 or earlier
+/// yard let them go (#2778), or the reader aborted them (#2795), and a
+/// component built against 1.8.0 or earlier
 /// has the declaration dropped.
 #[test]
 fn a_1_9_component_declares_that_its_transfers_expire_and_an_older_one_does_not() {
@@ -37,7 +38,12 @@ fn a_1_9_component_declares_that_its_transfers_expire_and_an_older_one_does_not(
         expiring(&adapter),
         [(
             "transfer".to_owned(),
-            vec!["done".to_owned(), "failed".to_owned(), "removed".to_owned()]
+            vec![
+                "done".to_owned(),
+                "failed".to_owned(),
+                "removed".to_owned(),
+                "aborted".to_owned()
+            ]
         )]
     );
     for (path, version) in [
@@ -227,6 +233,74 @@ async fn a_row_s_actions_cross_bulk_able_in_1_11_and_not_before() {
     assert!(marked.iter().all(|(_, bulk)| !*bulk), "{marked:?}");
 }
 
+/// The yard's head scoped to a lane carries *Retry all N…* in the 1.11.0
+/// build (spec #2784, #2801): an action that names its items, every failed
+/// transfer of that lane as an entity id, typed as it crosses, not bulk-able
+/// and naming no `entity` (battery clause 39). A lane with none failed gets
+/// none, and the 1.10.0 build names no items anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lane_s_head_names_its_failed_transfers_in_1_11_and_not_before() {
+    let named = |view: &SourceView| -> Vec<(String, Vec<String>)> {
+        let Block::PageHead { actions, .. } = head(view) else {
+            panic!("a head: {view:?}");
+        };
+        actions
+            .iter()
+            .filter(|a| !a.items.is_empty() || a.label.starts_with("Retry all"))
+            .map(|a| {
+                assert!(!a.bulk && a.entity.is_none(), "{a:?}");
+                (a.label.clone(), a.items.clone())
+            })
+            .collect()
+    };
+    let scoped = |lane: &str| {
+        let mut address = PageAddress::new(PAGE, "");
+        address.state.insert("scope".into(), vec![lane.into()]);
+        address
+    };
+    for (adapter, current) in [
+        (knobas_wasm_host::load_fixture(), true),
+        (
+            knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10()),
+            false,
+        ),
+    ] {
+        let source = yard(&adapter, at_noon());
+        let all = source
+            .page_view(&PageAddress::new(PAGE, ""))
+            .await
+            .expect("the read crosses")
+            .expect("the fixture has the page");
+        assert_eq!(named(&all), [], "the yard as a whole names none");
+        let mut lanes_with_failed = 0;
+        for lane in ["reefer", "feeder", "rail"] {
+            let view = source
+                .page_view(&scoped(lane))
+                .await
+                .expect("the read crosses")
+                .expect("the fixture has the page");
+            view.check_named_items()
+                .expect("an action naming its items is no row action");
+            let failed: Vec<String> = rows_of(&all)
+                .iter()
+                .filter(|r| r.key.starts_with(&format!("{lane}-")) && word(r, 0) == "failed")
+                .map(|r| format!("yard:{}", r.key))
+                .collect();
+            let wanted = if current && !failed.is_empty() {
+                lanes_with_failed += 1;
+                vec![(format!("Retry all {}…", failed.len()), failed)]
+            } else {
+                vec![]
+            };
+            assert_eq!(named(&view), wanted, "{lane}, 1.11.0 build: {current}");
+        }
+        assert!(
+            !current || lanes_with_failed > 0,
+            "a lane holds a failed one at noon"
+        );
+    }
+}
+
 /// A row's action lands (#2748): the fixture keeps the write, so
 /// the next read of the page, the transfer's own address and its refresh
 /// show it; one taken in another state is refused by name.
@@ -357,7 +431,7 @@ async fn timeline_of(
         .every_block()
         .into_iter()
         .filter_map(|block| match block {
-            Block::Timeline { entries, total } => Some((entries.clone(), *total)),
+            Block::Timeline { entries, total, .. } => Some((entries.clone(), *total)),
             _ => None,
         });
     let one = timelines
@@ -561,6 +635,68 @@ async fn a_transfer_s_head_draws_its_steps_each_opening_its_trace_entry() {
         ))
         .contains(&"entry".to_owned())
     );
+}
+
+/// The `focus` of the *Timeline* at `address`, and its entries (#2810).
+async fn focus_at(
+    source: &dyn Source,
+    address: &PageAddress,
+) -> (Option<u64>, Vec<knobas_source::view::TimelineEntry>) {
+    let view = source
+        .page_view(address)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    view.every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Timeline { entries, focus, .. } => Some((*focus, entries.clone())),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a timeline at {address:?}: {view:?}"))
+}
+
+/// A timeline's `focus` crosses typed (#2810, 1.11.0): a press on a step
+/// opens the *Trace* tab at the view state the step names, and the
+/// timeline there leads to that step's heading. The *Trace* tab opened
+/// without an entry, or at one the trace does not hold, leads to none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
+    let source = movable_yard("2026-12-01T12:00:00Z");
+    let row = first_in(source.as_ref(), "failed").await;
+    let steps = steps_of(source.as_ref(), &row.key).await;
+    assert!(
+        steps.len() > 1,
+        "a failed transfer passed a step first: {steps:?}"
+    );
+    for (name, _, state) in &steps {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{}", row.key));
+        address.state = state.clone().expect("a step opens its entry");
+        let (focus, entries) = focus_at(source.as_ref(), &address).await;
+        let at =
+            usize::try_from(focus.unwrap_or_else(|| panic!("{name}: a focus"))).expect("an index");
+        assert_eq!(
+            focus.map(|f| f.to_string()).as_deref(),
+            address.state["entry"].first().map(String::as_str),
+            "{name}: the entry its step names"
+        );
+        let entry = &entries[at];
+        assert!(entry.heading, "{name}: a heading: {entry:?}");
+        assert_eq!(entry.label, *name);
+    }
+    assert_eq!(
+        focus_at(source.as_ref(), &trace_tab(&row.key)).await.0,
+        None
+    );
+    for stray in ["999", "x", "-1"] {
+        let mut address = trace_tab(&row.key);
+        address.state.insert("entry".into(), vec![stray.into()]);
+        assert_eq!(
+            focus_at(source.as_ref(), &address).await.0,
+            None,
+            "entry {stray}"
+        );
+    }
 }
 
 /// A *Problem* block crosses typed (#2793, 1.11.0): a failed transfer's

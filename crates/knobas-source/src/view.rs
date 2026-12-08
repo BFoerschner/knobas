@@ -264,10 +264,11 @@ impl SourceView {
 
     /// Whether every [`Block::Timeline`] of the view, those an arrangement
     /// holds too, keeps its shape (#2794): at most [`TIMELINE_ENTRIES`]
-    /// entries and a `total` past what it sent, each instant RFC 3339 and
-    /// never before the one before it, and each chip worded and naming only
-    /// keys of `keys`, the view state its page names (a key the page does not
-    /// name is dropped from the address, so such a chip leads nowhere new).
+    /// entries, a `total` past what it sent and a `focus` on one it sent
+    /// (#2810), each instant RFC 3339 and never before the one before it,
+    /// and each chip worded and naming only keys of `keys`, the view state
+    /// its page names (a key the page does not name is dropped from the
+    /// address, so such a chip leads nowhere new).
     /// Battery clause 38.
     ///
     /// # Errors
@@ -275,7 +276,12 @@ impl SourceView {
     /// The first entry or count that breaks it, in words.
     pub fn check_timelines(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
-            let Block::Timeline { entries, total } = block else {
+            let Block::Timeline {
+                entries,
+                total,
+                focus,
+            } = block
+            else {
                 continue;
             };
             if entries.len() > TIMELINE_ENTRIES {
@@ -291,6 +297,15 @@ impl SourceView {
                 return Err(format!(
                     "a timeline's `total` is {total} beside {} entries: it is set only where the source \
                      holds more than it sent",
+                    entries.len()
+                ));
+            }
+            if let Some(focus) = focus
+                && *focus >= entries.len() as u64
+            {
+                return Err(format!(
+                    "a timeline's `focus` is {focus} beside {} entries: it is the place of an entry it \
+                     sent, from 0",
                     entries.len()
                 ));
             }
@@ -424,6 +439,83 @@ impl SourceView {
             };
             if let Some(error) = found {
                 return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every action that names its items ([`ViewAction::items`],
+    /// spec #2784, #2801) is one: it stands off a table row, since a row's
+    /// action acts on its row; it is not bulk-able, since it acts on the
+    /// items it names, not on picked rows; it names no `entity`, which would
+    /// be a second target; and it names each item once, none blank, since
+    /// the shell writes once for each. Battery clause 39.
+    ///
+    /// # Errors
+    ///
+    /// The first action that breaks one of these, in words.
+    pub fn check_named_items(&self) -> Result<(), String> {
+        let named = |place: &str, actions: &[ViewAction]| -> Result<(), String> {
+            for action in actions.iter().filter(|action| !action.items.is_empty()) {
+                let said = format!("{place}'s action {:?} names its items", action.label);
+                if action.bulk {
+                    return Err(format!(
+                        "{said} and is marked bulk-able: it acts on the items it names, not on picked rows"
+                    ));
+                }
+                if let Some(entity) = &action.entity {
+                    return Err(format!(
+                        "{said} and the entity {entity:?}: the items are what it targets"
+                    ));
+                }
+                let mut seen = std::collections::HashSet::new();
+                if let Some(item) = action
+                    .items
+                    .iter()
+                    .find(|item| item.trim().is_empty() || !seen.insert(item.as_str()))
+                {
+                    return Err(format!(
+                        "{said}, one of them {item:?} blank or named twice: it writes once to each"
+                    ));
+                }
+            }
+            Ok(())
+        };
+        named("the toolbar", &self.actions)?;
+        for block in self.every_block() {
+            // No wildcard arm, as in `refuse_writes`: a block that comes to
+            // carry an action is a decision here.
+            match block {
+                Block::Table { rows, .. } => {
+                    let row = rows.iter().find_map(|row| {
+                        let action = row.actions.iter().find(|action| !action.items.is_empty())?;
+                        Some((row, action))
+                    });
+                    if let Some((row, action)) = row {
+                        return Err(format!(
+                            "row {:?}'s action {:?} names its items: a row's action acts on its row",
+                            row.key, action.label
+                        ));
+                    }
+                }
+                Block::Actions { actions } => named("an actions block", actions)?,
+                Block::PageHead { actions, .. } => named("the page head", actions)?,
+                Block::Note { actions, .. } => named("a note", actions)?,
+                Block::Problem { actions, .. } => named("a problem block", actions)?,
+                Block::Settings { .. }
+                | Block::Diff { .. }
+                | Block::Facts { .. }
+                | Block::Text { .. }
+                | Block::Entities { .. }
+                | Block::Log { .. }
+                | Block::Tree { .. }
+                | Block::File { .. }
+                | Block::Filters { .. }
+                | Block::Columns { .. }
+                | Block::Stack { .. }
+                | Block::SidePanel { .. }
+                | Block::Steps { .. }
+                | Block::Timeline { .. } => {}
             }
         }
         Ok(())
@@ -649,7 +741,10 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   tones, each under the heading it falls under). Read again by the
 ///   watch, the entries drawn keep their place and new ones join at the end.
 ///   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
-///   says how many it holds in `total`. `knobas:adapter@1.11.0` and later.
+///   says how many it holds in `total`. `focus` names the entry the address
+///   leads to (#2810), which the shell marks and brings into view when the
+///   timeline lands or `focus` changes, and shows again where its filter
+///   hid it. `knobas:adapter@1.11.0` and later.
 /// - `steps`: The steps bar Builds draws a run with (spec #2784, #2792): an
 ///   ordered list of [`Step`]s, each a name, a tone and a tip, drawn as one
 ///   segment each, the names fitted to the bar's width. A step that names a
@@ -887,6 +982,16 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         total: Option<u64>,
+        /// The place in `entries` (from 0) of the entry the address leads
+        /// to, which the shell brings into view and marks (#2810): a step
+        /// of a [`Block::Steps`] names it in its view state, and the source
+        /// answers it here. Below `entries.len()` (battery clause 38). The
+        /// shell scrolls to it when the timeline lands or `focus` changes,
+        /// never on a read that leaves it the same. `None`, the default, is
+        /// a timeline that leads to no entry. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        focus: Option<u64>,
     },
     Steps {
         /// In the order drawn, the first at the bar's start.
@@ -1223,6 +1328,20 @@ pub struct ViewAction {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub bulk: bool,
+    /// The items the action acts on, as entity ids (spec #2784, #2801).
+    /// Pressed, it behaves as a bulk of them: one ask with their count, one
+    /// write for each, and each item's echo on its row where one is drawn
+    /// (CONTEXT.md *bulk action*). The shell takes the ids the view drew at
+    /// the press, so an item that stops afterwards is not written to.
+    /// *Recover all N…* on a banner or a problem block is one. Such an
+    /// action is no row action and needs no picking: it stands off a table
+    /// row, is not bulk-able, and names no [`entity`](Self::entity)
+    /// (battery clause 39, [`SourceView::check_named_items`]). Empty by
+    /// default; left out of the wire when empty, so a view that names none
+    /// reads as before. Interface 1.11.0 and newer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub items: Vec<String>,
 }
 
 /// What a [`ViewAction`] does with the reader's pending line comments (issue
@@ -1336,6 +1455,7 @@ impl ViewAction {
             entity: None,
             line_comments: LineComments::None,
             bulk: false,
+            items: Vec::new(),
         }
     }
 }
@@ -1955,6 +2075,7 @@ mod tests {
                         entity: None,
                         line_comments: LineComments::None,
                         bulk: false,
+                        items: Vec::new(),
                     }],
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
@@ -2051,6 +2172,7 @@ mod tests {
                     },
                 ],
                 total: Some(1204),
+                focus: Some(1),
             },
             Block::Steps {
                 steps: vec![
@@ -2195,6 +2317,7 @@ mod tests {
                     chips: vec![],
                 }],
                 total: None,
+                focus: None,
             }
         );
         assert_eq!(serde_json::to_value(&block).unwrap(), wire);
@@ -2223,17 +2346,22 @@ mod tests {
             text: format!("at {at}"),
             chips,
         };
-        let view = |entries: Vec<TimelineEntry>, total: Option<u64>| {
+        let focused = |entries: Vec<TimelineEntry>, total: Option<u64>, focus: Option<u64>| {
             SourceView::new(vec![ViewSection {
                 id: "page".into(),
                 title: "Transfer".into(),
                 count: None,
                 deferred: false,
                 blocks: vec![Block::Stack {
-                    blocks: vec![Block::Timeline { entries, total }],
+                    blocks: vec![Block::Timeline {
+                        entries,
+                        total,
+                        focus,
+                    }],
                 }],
             }])
         };
+        let view = |entries: Vec<TimelineEntry>, total: Option<u64>| focused(entries, total, None);
         let chip = |label: &str, key: &str| TimelineChip {
             label: label.into(),
             path: "crane/crane-4".into(),
@@ -2288,6 +2416,14 @@ mod tests {
         );
         let blank = failure(view(vec![entry(same_ms, vec![chip(" ", "tab")])], None));
         assert!(blank.contains("no words"), "{blank}");
+        // #2810: the entry to bring into view is one the timeline sent.
+        let two = || vec![entry(same_ms, vec![]), entry(same_ms, vec![])];
+        assert_eq!(focused(two(), None, Some(1)).check_timelines(&keys), Ok(()));
+        let past = failure(focused(two(), None, Some(2)));
+        assert!(
+            past.contains("`focus` is 2") && past.contains("2 entries"),
+            "{past}"
+        );
     }
 
     /// Spec #2784, #2799: a bulk-able action stands on a table's row; on
@@ -2346,6 +2482,74 @@ mod tests {
             )])
             .check_bulk(),
             Ok(())
+        );
+    }
+
+    /// Spec #2784, #2801: an action that names its items stands off a table
+    /// row, is not bulk-able, names no `entity`, and names each item once.
+    #[test]
+    fn an_action_that_names_its_items_is_no_row_action() {
+        let retry = serde_json::json!({
+            "write_op": "source_action", "label": "Retry all 2…", "confirm": null,
+            "items": ["yard:t-1", "yard:t-2"],
+        });
+        let block = |wire: serde_json::Value| serde_json::from_value::<Block>(wire).unwrap();
+        let view = |blocks: Vec<Block>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks,
+            }])
+        };
+        let head = |action: &serde_json::Value| {
+            block(serde_json::json!({
+                "type": "page_head", "crumbs": [], "title": "Yard", "chip": null,
+                "tone": null, "sub": null, "actions": [action],
+            }))
+        };
+        assert_eq!(view(vec![head(&retry)]).check_named_items(), Ok(()));
+        let read: ViewAction = serde_json::from_value(retry.clone()).unwrap();
+        assert_eq!(read.items, ["yard:t-1", "yard:t-2"]);
+        assert_eq!(
+            serde_json::to_value(&read).unwrap()["items"],
+            retry["items"]
+        );
+        let none = serde_json::to_value(ViewAction::new("source_action", "Pause")).unwrap();
+        assert!(none.get("items").is_none(), "{none}");
+        let row = view(vec![block(serde_json::json!({
+            "type": "table", "columns": [], "empty": "",
+            "rows": [{ "key": "t-1", "cells": [], "actions": [retry] }],
+        }))]);
+        assert_eq!(
+            row.check_named_items(),
+            Err(
+                "row \"t-1\"'s action \"Retry all 2…\" names its items: a row's action acts on its row"
+                    .into()
+            )
+        );
+        let fault = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut action = retry.clone();
+            edit(&mut action);
+            view(vec![head(&action)]).check_named_items().unwrap_err()
+        };
+        let bulk = fault(&|a| a["bulk"] = true.into());
+        assert!(bulk.contains("marked bulk-able"), "{bulk}");
+        let entity = fault(&|a| a["entity"] = "yard:t-3".into());
+        assert!(entity.contains("\"yard:t-3\""), "{entity}");
+        let twice = fault(&|a| a["items"] = serde_json::json!(["yard:t-1", "yard:t-1"]));
+        assert!(twice.contains("named twice"), "{twice}");
+        let blank = fault(&|a| a["items"] = serde_json::json!(["yard:t-1", " "]));
+        assert!(blank.contains("blank"), "{blank}");
+        let mut toolbar = view(vec![]);
+        toolbar.actions = vec![serde_json::from_value(retry).unwrap()];
+        toolbar.actions[0].bulk = true;
+        assert!(
+            toolbar
+                .check_named_items()
+                .unwrap_err()
+                .starts_with("the toolbar's")
         );
     }
 

@@ -374,7 +374,9 @@ async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
             ("done".into(), Keep::Day, None),
             ("failed".into(), Keep::Week, None),
             // A transfer the yard let go (#2778).
-            ("removed".into(), Keep::Week, None)
+            ("removed".into(), Keep::Week, None),
+            // A transfer the reader aborted (#2795).
+            ("aborted".into(), Keep::Week, None)
         ]
     );
     assert_eq!(listed[0].states[1].tone, Some(Tone::Err));
@@ -394,7 +396,8 @@ async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
         [
             ("done".into(), Keep::Day, Some(Keep::DoNotKeep)),
             ("failed".into(), Keep::Week, None),
-            ("removed".into(), Keep::Week, None)
+            ("removed".into(), Keep::Week, None),
+            ("aborted".into(), Keep::Week, None)
         ]
     );
     assert!(
