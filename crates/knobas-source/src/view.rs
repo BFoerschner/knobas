@@ -22,7 +22,7 @@ pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
 pub use crate::filters::{
-    FieldOption, FilterPill, FilterRange, FilterSearch, RangeOption, SearchField,
+    FilterPill, FilterRange, FilterSearch, RangeOption, SearchField, SearchFieldOption,
 };
 pub use crate::table::{ColumnKind, Size, TableColumn, TableOlder, TableRow, ViewValue};
 
@@ -2170,11 +2170,11 @@ mod tests {
                         key: "in".into(),
                         label: "Search in".into(),
                         options: vec![
-                            FieldOption {
+                            SearchFieldOption {
                                 label: "Key".into(),
                                 value: None,
                             },
-                            FieldOption {
+                            SearchFieldOption {
                                 label: "Lane".into(),
                                 value: Some("lane".into()),
                             },

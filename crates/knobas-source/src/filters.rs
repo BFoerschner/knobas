@@ -69,14 +69,14 @@ pub struct SearchField {
     pub label: String,
     /// In the order drawn, at least one. The one whose `value` is `None` is
     /// the field the address has with the key unset.
-    pub options: Vec<FieldOption>,
+    pub options: Vec<SearchFieldOption>,
 }
 
 /// One option of a [`SearchField`]: its words and the value it sets, `None`
 /// for the key unset (the adapter's default field).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
-pub struct FieldOption {
+pub struct SearchFieldOption {
     /// `Order number`.
     pub label: String,
     #[serde(default)]
