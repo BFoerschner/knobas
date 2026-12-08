@@ -10,7 +10,8 @@
 //     ` + click:<name>` after a route clicks the first button, link, tab or menu
 //     item whose accessible name or text is <name> (failing that, whose first child
 //     element's text is, so an item with a dim description matches); `click:testid=<id>` takes a
-//     data-testid. Waits up to SHOT_STEP_WAIT_S; a miss exits 1 naming the step.
+//     data-testid. An SVG link (a steps bar's segment) is clicked by a dispatched click
+//     event. Waits up to SHOT_STEP_WAIT_S; a miss exits 1 naming the step.
 //   The other steps (#1396), for what a click cannot reach:
 //     `focus:<name>` focuses the first enabled input, textarea, select or contenteditable
 //       whose aria-label, placeholder or label text is <name>; `focus:testid=<id>`. Waits as click does.
@@ -317,7 +318,9 @@ try {
   };
   const clickJs = (name) => `(() => {${findJs(name, false)}
       if (!el) return false;
-      el.click();
+      // An SVG link (a steps bar's segment, #2810) has no click(); a dispatched click follows its href.
+      if (typeof el.click === "function") el.click();
+      else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
       return true;
     })()`;
   // The viewport point at the centre of the element a pointer step names, after

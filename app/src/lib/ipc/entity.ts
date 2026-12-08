@@ -373,6 +373,7 @@ export type {
   StartWorkStep,
   StartWorkStepKind,
   StateChip,
+  Step,
   SuggestionEntry,
   SuggestionMore,
   SuggestionPage,
@@ -382,6 +383,8 @@ export type {
   TestSummary,
   Thread,
   ThreadComment,
+  TimelineChip,
+  TimelineEntry,
   Tone,
   TreeEntry,
   TreeRead,
@@ -975,6 +978,22 @@ export function proposalEvidence(linkId: string): Promise<ProposalEvidence> {
  */
 export function submitWrite(payload: WriteOpPayload, linkTo?: string): Promise<QueuedWrite> {
   return invoke<QueuedWrite>("submit_write", linkTo === undefined ? { payload } : { payload, linkTo });
+}
+
+/**
+ * Several writes queued in one command — `submit_writes` (#2797): a bulk action's one
+ * write for each item, or an action that names its items. Each payload is what
+ * {@link submitWrite} takes, checked as that checks one; then all are queued
+ * in one transaction, in the order given. Resolves with the rows as queued,
+ * in that order; each is then sent on its own and echoes on its own on
+ * `activity:new` (`detail.write_id`).
+ *
+ * All or none: the first write that fails its check rejects the whole call
+ * with that write's own code and reason, the message led by
+ * `write <n> of <count>: `, and nothing is queued.
+ */
+export function submitWrites(payloads: WriteOpPayload[]): Promise<QueuedWrite[]> {
+  return invoke<QueuedWrite[]>("submit_writes", { payloads });
 }
 
 /**

@@ -29,9 +29,49 @@
 //! each a source action. *Pause* a running one and *Resume* a paused one
 //! ask nothing; *Retry…* a failed one asks in a sentence. A waiting one's
 //! *Pause* is drawn disabled with the fixture's reason, and a done one has
-//! none. A write that lands is kept in the source's kept memory
-//! ([`HOLD`]), so the next read of the page, a refresh of the transfer and
-//! the sync all show the state it set.
+//! none. A write that lands is kept in the source's kept memory as what it
+//! did and its instant (`lanes::land`, #2790), and the transfer walks on by
+//! the clock from there: the next read of the page, a refresh of the
+//! transfer and the sync all show where it stands, and a retried or resumed
+//! one comes to rest `done`.
+//!
+//! **A transfer's toolbar** (#2795), on its own address, holds the writes
+//! its state allows ([`toolbar`]): its row's, then *Skip the step…*,
+//! *Abort…*, *Restart…* (#2813) and *Delete…*, each asking in a sentence
+//! that says what will not happen afterwards. A landed *Delete…* makes
+//! the yard forget the transfer (`lanes.rs`): its address then says the
+//! yard holds none.
+//!
+//! **A transfer's trace** (#2790): its address answers the trace the
+//! fixture derives from the clock (`lanes::trace`), in the current build
+//! alone. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
+//! *Steps* block after it, a segment per step the trace reached (#2792); a
+//! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
+//! draws the trace as a *Timeline* block (#2794), its first
+//! `TIMELINE_ENTRIES` and how many there are past that, its `focus` the
+//! entry `entry` names (#2810); an entry where the transfer failed or waits
+//! carries a chip of its lane, which opens the yard's table scoped to it.
+//!
+//! **The yard's channels** (#2796, 1.11.0): a third tab, *Channels*
+//! (`tab=channels`), lists the channels (`channels.rs`) of the lane the rail
+//! scoped, or of the whole yard with a column for the lane. Each row names
+//! the channel's item and carries the writes its state allows.
+//!
+//! **An action that names its items** (#2801): scoped to a lane, the
+//! yard's head carries *Retry all N…*, which names every failed transfer of
+//! that lane as an entity id, in the current build alone. The shell asks
+//! once with the count and writes *Retry…* to each of them.
+//!
+//! **A stopped channel's banner** (#2802, 1.11.0): a transfer that reached
+//! a step whose channel was stopped waits there on it (`lanes.rs`). Over the
+//! yard's table, in the whole yard or the lane the rail scoped, stands a
+//! `note` for each stopped channel that a transfer in scope waits on, with
+//! *Start REF* on the channel's item and *Recover all N…*, which names the
+//! transfers that wait on it. A waiting transfer's problem block names the
+//! channel it waits on and offers *Start REF* while that is stopped, and
+//! *Recover all N…* where others of its lane wait at its step. *Recover*
+//! (on its toolbar too) runs a waiting transfer's step again and walks on,
+//! whether its channel runs yet or not (#2802's ruling 1).
 //!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
@@ -41,11 +81,18 @@
 
 use knobas_adapter_sdk::spi::page::{PageAddress, PageRail, PageRecord, ViewState};
 use knobas_adapter_sdk::spi::table::TableRow;
-use knobas_adapter_sdk::spi::view::SourceView;
+use knobas_adapter_sdk::spi::view::{SourceView, TIMELINE_ENTRIES};
 use knobas_adapter_sdk::{SourceDescriptor, SourceError, SyncItem, WriteReceipt, memory};
 use serde_json::{Value, json};
 
 use crate::{Fixture, ROLE, decoded, lanes};
+
+/// The yard's channels as its *Channels* tab lists them (#2796), in the
+/// 1.11.0 build; nothing before.
+#[cfg(since_1_11)]
+type Channels = Vec<crate::channels::Shown>;
+#[cfg(not(since_1_11))]
+type Channels = ();
 
 /// The view of `address` (#2726): `None` for a page that is not the
 /// fixture's, the yard for the empty path, and the fixture's own answer for
@@ -58,10 +105,17 @@ pub(crate) fn page_view(
         return Ok(None);
     }
     fixture.healthy()?;
-    let held = fixture.lanes.map(|now| (now, held(now)));
+    let held = fixture.lanes.map(|now| (now, lanes::held(now)));
     let held = held.as_ref().map(|(now, held)| (*now, held.as_slice()));
+    #[cfg(since_1_11)]
+    let channels: Channels = fixture
+        .lanes
+        .map(crate::channels::shown)
+        .unwrap_or_default();
+    #[cfg(not(since_1_11))]
+    let channels: Channels = ();
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
-        ("", _) => yard(&fixture.id, held, &address.state),
+        ("", _) => yard(&fixture.id, held, &address.state, &channels),
         (_, Some(key)) => {
             // One the yard no longer holds opens from its log (#2747), as a row read past the mirror does.
             let found = held.and_then(|(now, held)| {
@@ -70,7 +124,21 @@ pub(crate) fn page_view(
                     .cloned()
                     .or_else(|| lanes::logged(key, now))
             });
-            transfer(&fixture.id, found.as_ref(), key)
+            // Its trace (#2790), in the current build alone.
+            #[cfg(since_1_11)]
+            let trace = fixture.lanes.and_then(|now| lanes::trace(key, now));
+            #[cfg(not(since_1_11))]
+            let trace: Option<Vec<lanes::Entry>> = None;
+            let tab = address.state.get("tab").and_then(|tab| tab.first());
+            transfer(
+                &fixture.id,
+                found.as_ref(),
+                key,
+                trace.as_deref(),
+                (tab.map(String::as_str), entry_of(address)),
+                held,
+                &channels,
+            )
         }
         // Two tables that name no `id` (#2773): a view the host refuses.
         (TWO_UNNAMED, None) => {
@@ -82,6 +150,126 @@ pub(crate) fn page_view(
         (_, None) => unknown(address),
     };
     Ok(Some(decoded(view)))
+}
+
+/// The view of `address` handed `payload`, the record knobas keeps of the
+/// transfer it shows (#2808, 1.11.0): a transfer the yard's log no longer
+/// reaches is drawn from that record, its head saying the yard no longer
+/// has it and its trace the one the record draws ([`lanes::as_kept`]). Any
+/// other address, and a transfer the log still reaches, as [`page_view`]
+/// answers it. A faulted fixture fails the read.
+#[cfg(since_1_11)]
+pub(crate) fn page_view_with_payload(
+    fixture: &Fixture,
+    address: &PageAddress,
+    payload: &Value,
+) -> Result<Option<SourceView>, SourceError> {
+    if address.page == ROLE
+        && let Some(key) = address.path.strip_prefix(TRANSFER)
+        && let Some(now) = fixture.lanes
+        && lanes::logged(key, now).is_none()
+        && let Some((kept, trace)) = lanes::as_kept(payload)
+        && kept.key == key
+    {
+        fixture.healthy()?;
+        let tab = address.state.get("tab").and_then(|tab| tab.first());
+        return Ok(Some(decoded(dropped(
+            &kept,
+            &trace,
+            (tab.map(String::as_str), entry_of(address)),
+        ))));
+    }
+    page_view(fixture, address)
+}
+
+/// The view of transfer `entity` handed `payload`, the record knobas keeps
+/// of it (#2808, 1.11.0), where the yard no longer holds it: its facts as
+/// the record has them, under a line saying the yard let it go. `None` for
+/// an entity that is no such transfer, and for a section other than the
+/// view's one: the caller answers as `view` does.
+#[cfg(since_1_11)]
+pub(crate) fn kept_view(
+    fixture: &Fixture,
+    entity: &str,
+    section: Option<&str>,
+    payload: &Value,
+) -> Option<SourceView> {
+    let key = fixture.key(entity)?;
+    let now = fixture.lanes?;
+    if !matches!(section, None | Some(KEPT)) || lanes::read(&fixture.id, key, now)?.is_some() {
+        return None;
+    }
+    let (t, _) = lanes::as_kept(payload).filter(|(t, _)| t.key == key)?;
+    let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    let mut facts = vec![
+        json!({ "label": "State", "value": t.state, "tone": tone(t.state) }),
+        fact(
+            "Step",
+            format!("{} ({} of {})", t.step_name, t.step, t.steps),
+        ),
+        fact("Lane", t.lane.to_owned()),
+        fact("Flow", t.flow.to_owned()),
+        fact("Container", t.container.clone()),
+        fact("Started", lanes::spelled(t.started)),
+    ];
+    facts.extend(t.finished.map(|at| fact("Finished", lanes::spelled(at))));
+    Some(decoded(json!({
+        "sections": [{
+            "id": KEPT,
+            "title": format!("{} {}", t.flow, t.container),
+            "count": null,
+            "deferred": false,
+            "blocks": [
+                { "type": "text", "text": GONE, "markdown": false },
+                { "type": "facts", "facts": facts },
+            ],
+        }],
+        "actions": [],
+    })))
+}
+
+/// The one section of a kept transfer's view (#2808).
+#[cfg(since_1_11)]
+const KEPT: &str = "kept";
+
+/// What a transfer drawn from knobas' record says first (#2808).
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas kept.";
+
+/// The transfer address of `t`, which the yard no longer has, drawn from the
+/// record knobas kept (#2808): its head with no action and no pace, since
+/// nothing of it moves, saying so, the same two tabs and steps bar as its
+/// live address (#2794), and on `tab` *Trace* the kept `trace` as its
+/// *Timeline*, leading to `entry` (#2810), else its facts.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+fn dropped(
+    t: &lanes::Held,
+    trace: &[lanes::Entry],
+    (tab, entry): (Option<&str>, Option<usize>),
+) -> Value {
+    let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    let mut facts = vec![
+        fact("Lane", t.lane.to_owned()),
+        fact("Flow", t.flow.to_owned()),
+        fact("Container", t.container.clone()),
+        fact("Bay", t.bay.to_string()),
+    ];
+    // Nothing of it counts on: how long it took only where it finished.
+    facts.extend(times(t, None));
+    page(vec![
+        json!({
+            "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
+            "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
+            "sub": format!("{GONE} At {}, step {} of {}.", t.step_name, t.step, t.steps),
+            "facts": [], "actions": [], "tabs": transfer_tabs(),
+        }),
+        steps(trace),
+        if tab == Some(TRACE_TAB) {
+            timeline(trace, t, entry)
+        } else {
+            json!({ "type": "facts", "facts": facts })
+        },
+    ])
 }
 
 /// The transfers of the yard's table after the row keyed `before`, read
@@ -115,11 +303,7 @@ pub(crate) fn page_older(
             .into_iter()
             .filter(|(t, _)| narrow.keeps(t, now))
             .take(usize::try_from(count).unwrap_or(usize::MAX))
-            .map(|(_, mut item)| {
-                // As the sync would emit it: with the state a landed write set (#2748).
-                hold_item(&mut item);
-                item
-            })
+            .map(|(_, item)| item)
             .collect(),
     ))
 }
@@ -143,7 +327,7 @@ pub(crate) fn page_rows(
     let Some(now) = fixture.lanes else {
         return Ok(None);
     };
-    let all = held(now);
+    let all = lanes::held(now);
     let rows = keys
         .iter()
         .filter_map(|key| all.iter().find(|t| t.key == *key))
@@ -174,14 +358,34 @@ pub(crate) fn page_draw(
             .map(|record| &record.payload),
     );
     let now = fixture.lanes;
+    // The channels the mirror holds (#2796).
+    #[cfg(since_1_11)]
+    let channels: Channels = crate::channels::recorded(
+        records
+            .iter()
+            .filter(|record| record.kind == crate::channels::CHANNEL)
+            .map(|record| &record.payload),
+    );
+    #[cfg(not(since_1_11))]
+    let channels: Channels = ();
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
         ("", _) => yard(
             &fixture.id,
             now.map(|now| (now, held.as_slice())),
             &address.state,
+            &channels,
         ),
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
-            transfer(&fixture.id, held.iter().find(|t| t.key == key), key)
+            let tab = address.state.get("tab").and_then(|tab| tab.first());
+            transfer(
+                &fixture.id,
+                held.iter().find(|t| t.key == key),
+                key,
+                None,
+                (tab.map(String::as_str), entry_of(address)),
+                now.map(|now| (now, held.as_slice())),
+                &channels,
+            )
         }
         _ => return None,
     };
@@ -212,7 +416,7 @@ pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail
     let Some(now) = fixture.lanes else {
         return Ok(Some(PageRail::default()));
     };
-    Ok(Some(rail(&fixture.id, &held(now))))
+    Ok(Some(rail(&fixture.id, &lanes::held(now))))
 }
 
 /// The rail of the fixture's page drawn from `records`, the mirror's
@@ -297,19 +501,63 @@ const TWO_UNNAMED: &str = "two-unnamed-tables";
 
 /// The source actions on a transfer's row (#2748), declared in the
 /// descriptor beside [`crate::BOOK_REPAIR`]: what each is called, the state
-/// it may be taken in, and the state it sets.
+/// it may be taken in, and what it does to the transfer's walk (#2790).
 pub(crate) const PAUSE: &str = "pause_transfer";
 pub(crate) const RESUME: &str = "resume_transfer";
 pub(crate) const RETRY: &str = "retry_transfer";
-const ACTS: [(&str, &str, &str); 3] = [
-    (PAUSE, "running", "paused"),
-    (RESUME, "paused", "running"),
-    (RETRY, "failed", "running"),
+/// The recovery writes of a transfer's toolbar (#2795).
+pub(crate) const SKIP: &str = "skip_step";
+pub(crate) const ABORT: &str = "abort_transfer";
+/// Taken on a transfer that has ended and not failed, as the mockup's
+/// *Restart* (#2813): a failed one has *Retry…*.
+pub(crate) const RESTART: &str = "restart_transfer";
+pub(crate) const DELETE: &str = "delete_transfer";
+/// *Recover* (#2802): a waiting transfer runs its step again and walks on.
+pub(crate) const RECOVER: &str = "recover_transfer";
+const ACTS: [(&str, &[&str], lanes::Act); 8] = [
+    (PAUSE, &["running"], lanes::Act::Pause),
+    (RESUME, &["paused"], lanes::Act::Resume),
+    (RETRY, &["failed"], lanes::Act::Retry),
+    (SKIP, &["waiting", "failed"], lanes::Act::Skip),
+    (
+        ABORT,
+        &["running", "paused", "waiting", "failed"],
+        lanes::Act::Abort,
+    ),
+    (RESTART, &["done", lanes::ABORTED], lanes::Act::Restart),
+    (
+        DELETE,
+        &[
+            "running",
+            "paused",
+            "waiting",
+            "failed",
+            "done",
+            lanes::ABORTED,
+        ],
+        lanes::Act::Delete,
+    ),
+    (RECOVER, &["waiting"], lanes::Act::Recover),
 ];
 
-/// What a transfer's kept state is kept under in the source's kept
-/// memory; its key follows.
-const HOLD: &str = "yard-hold:";
+/// Whether transfer write `id` is taken on a transfer in `state`
+/// ([`ACTS`]): the one table the toolbar and the write path both read.
+fn allows(id: &str, state: &str) -> bool {
+    ACTS.iter()
+        .any(|(name, from, _)| *name == id && from.contains(&state))
+}
+
+/// `actions` as a transfer the yard let go draws them (#2795): each
+/// disabled with the reason, since the yard takes no write on a transfer it
+/// no longer holds, though its log still opens it.
+fn let_go(mut actions: Value, key: &str) -> Value {
+    if let Some(all) = actions.as_array_mut() {
+        for action in all {
+            action["disabled"] = json!(format!("The yard let {key} go: it takes no writes."));
+        }
+    }
+    actions
+}
 
 /// The yard's gate (#2749): source actions on the yard's address, which is
 /// no item, and what a closed gate is kept under in the kept memory.
@@ -333,41 +581,11 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
         .extend([CLOSE_GATE, OPEN_GATE].map(str::to_owned));
 }
 
-/// The state a landed write set on transfer `key`, if one did.
-fn kept_state(key: &str) -> Option<&'static str> {
-    let kept = memory::get_text(&format!("{HOLD}{key}"))?;
-    ["paused", "running"].into_iter().find(|s| *s == kept)
-}
-
-/// Every transfer the yard holds at `now`, with the state a landed write
-/// set on it in place of the clock's: a running one has no end yet.
-fn held(now: i64) -> Vec<lanes::Held> {
-    let mut all = lanes::held(now);
-    for t in &mut all {
-        if let Some(state) = kept_state(&t.key) {
-            t.state = state;
-            t.finished = None;
-        }
-    }
-    all
-}
-
-/// A transfer's item (a sync's, a refresh's) with the state a landed write
-/// set on it, as the page draws it.
-pub(crate) fn hold_item(item: &mut SyncItem) {
-    if item.kind != lanes::TRANSFER {
-        return;
-    }
-    if let Some(state) = kept_state(&item.entity.key) {
-        item.payload["state"] = json!(state);
-        item.payload["finished"] = Value::Null;
-    }
-}
-
 /// Perform source action `id` on `entity` (#2748): `None` for an action
 /// that is not a row's, so the caller goes on. A transfer the yard does
 /// not hold, or one not in the state the action is taken in, is refused
-/// with the fixture's reason; a landed one keeps the state it set.
+/// with the fixture's reason; a landed one is kept with its instant, and the
+/// transfer walks on from there (#2790).
 pub(crate) fn write(
     fixture: &Fixture,
     entity: &str,
@@ -377,25 +595,32 @@ pub(crate) fn write(
     if id == CLOSE_GATE || id == OPEN_GATE {
         return Some(gate(fixture, id, address));
     }
-    let (_, from, to) = ACTS.iter().find(|(act, _, _)| *act == id)?;
+    let (_, from, act) = ACTS.iter().find(|(name, _, _)| *name == id)?;
     Some((|| {
         fixture.healthy()?;
         let key = fixture.key(entity).unwrap_or_default();
-        let Some(t) = fixture
-            .lanes
-            .and_then(|now| held(now).into_iter().find(|t| t.key == key))
-        else {
+        let Some((now, t)) = fixture.lanes.and_then(|now| {
+            lanes::held(now)
+                .into_iter()
+                .find(|t| t.key == key)
+                .map(|t| (now, t))
+        }) else {
             return Err(SourceError::protocol(format!(
                 "the yard holds no transfer {entity:?}"
             )));
         };
-        if t.state != *from {
+        if !from.contains(&t.state) {
+            let from = match from.split_last() {
+                Some((last, [])) => (*last).to_owned(),
+                Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+                None => String::new(),
+            };
             return Err(SourceError::protocol(format!(
                 "{id} takes a {from} transfer, and {key} is {}",
                 t.state
             )));
         }
-        memory::set_text(&format!("{HOLD}{key}"), to).map_err(SourceError::protocol)?;
+        lanes::land(key, *act, now).map_err(SourceError::protocol)?;
         Ok(WriteReceipt { remote_id: None })
     })())
 }
@@ -431,9 +656,18 @@ fn gate(
 
 /// A row's actions in transfer `t`'s state: the one the state may take,
 /// drawn disabled with the reason where it cannot be taken now, none where
-/// none can ever apply.
+/// none can ever apply. Each is bulk-able in the 1.11.0 build (#2799): the
+/// rows the reader picks take it together.
 fn row_actions(t: &lanes::Held) -> Value {
-    let act = |label: &str, id: &str| json!({ "write_op": "source_action", "label": label, "fields": [], "confirm": null, "values": { "id": id } });
+    let act = |label: &str, id: &str| {
+        #[cfg_attr(not(since_1_11), allow(unused_mut))]
+        let mut action = json!({ "write_op": "source_action", "label": label, "fields": [], "confirm": null, "values": { "id": id } });
+        #[cfg(since_1_11)]
+        {
+            action["bulk"] = json!(true);
+        }
+        action
+    };
     match t.state {
         "running" => json!([act("Pause", PAUSE)]),
         "paused" => json!([act("Resume", RESUME)]),
@@ -474,12 +708,19 @@ fn tone(state: &str) -> &'static str {
     }
 }
 
-/// The yard's tabs: addresses on the key `tab`.
+/// The yard's tabs: addresses on the key `tab`. The 1.11.0 build adds
+/// *Channels* (#2796).
 fn tabs() -> Value {
-    json!([
+    #[cfg_attr(not(since_1_11), allow(unused_mut))]
+    let mut tabs = json!([
         { "name": "Transfers", "key": "tab", "value": null },
         { "name": "Lanes", "key": "tab", "value": "lanes" },
-    ])
+    ]);
+    #[cfg(since_1_11)]
+    if let Some(all) = tabs.as_array_mut() {
+        all.push(json!({ "name": "Channels", "key": "tab", "value": crate::channels::TAB }));
+    }
+    tabs
 }
 
 /// The yard's ranges (#2734): the value of key `range`, `None` for the
@@ -583,8 +824,14 @@ fn filters(counted: &[&lanes::Held]) -> Value {
 
 /// The yard as a whole at `now`, listing `transfers` (what it holds, or
 /// what the mirror keeps of it), as the view state `state` narrows it; or
-/// the line that this source has none.
-fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) -> Value {
+/// the line that this source has none. Its *Channels* tab lists `channels`
+/// (#2796), in the lane the rail scoped or the whole yard.
+fn yard(
+    source: &str,
+    yard: Option<(i64, &[lanes::Held])>,
+    state: &ViewState,
+    channels: &Channels,
+) -> Value {
     let tab = state
         .get("tab")
         .and_then(|values| values.first())
@@ -629,23 +876,45 @@ fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) ->
         json!({ "write_op": "source_action", "label": "Close the gate…", "fields": [],
                 "confirm": "Close the yard's gate? No transfer starts until it is opened again.", "values": { "id": CLOSE_GATE } })
     };
+    #[cfg_attr(not(since_1_11), allow(unused_mut))]
+    let mut head_actions = vec![
+        json!({
+            "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
+            "disabled": "Pick a transfer to book its repair.",
+            "values": { "id": crate::BOOK_REPAIR },
+        }),
+        gate_action.clone(),
+    ];
+    #[cfg(since_1_11)]
+    head_actions.extend(
+        Narrow::of(state)
+            .scope
+            .and_then(|lane| retry_all(source, lane, all)),
+    );
     let mut blocks = vec![json!({
         "type": "page_head", "crumbs": [], "title": "Yard", "chip": chip, "tone": chip_tone,
         "sub": format!("{held_count} transfers in {} lanes over the last {} minutes", lanes::LANES.len(), lanes::HELD_SECS / 60),
         "facts": facts,
-        "actions": [{
-            "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
-            "disabled": "Pick a transfer to book its repair.",
-            "values": { "id": crate::BOOK_REPAIR },
-        }, gate_action.clone()],
+        "actions": head_actions,
         "tabs": tabs(),
     })];
+    #[cfg(since_1_11)]
+    if tab == Some(crate::channels::TAB) {
+        let scope = Narrow::of(state).scope;
+        blocks.push(crate::channels::table(source, channels, scope));
+        return page(blocks);
+    }
+    #[cfg(not(since_1_11))]
+    let () = *channels;
     if tab == Some("lanes") {
         blocks.push(lanes_tab(all, closed, gate_action));
     } else {
         blocks.push(json!({ "type": "text", "markdown": false,
                 "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }));
         let narrow = Narrow::of(state);
+        // A banner for each stopped channel a transfer in scope waits on (#2802).
+        #[cfg(since_1_11)]
+        blocks.extend(banners(source, all, narrow.scope, channels));
         let counted: Vec<&lanes::Held> = all.iter().filter(|t| narrow.counts(t, now)).collect();
         blocks.push(filters(&counted));
         let mut table = table(
@@ -668,6 +937,29 @@ fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) ->
         blocks.push(table);
     }
     page(blocks)
+}
+
+/// *Retry all N…* on the yard's head while it is scoped to `lane` (#2801):
+/// an action that names its items, every failed transfer of that lane the
+/// yard holds, as entity ids. Pressed, the shell asks once with the count
+/// and writes *Retry…* to each, as a bulk of those rows would; a transfer
+/// that fails after the press is not among them. `None` where the lane holds
+/// no failed transfer. The 1.11.0 build's alone.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+fn retry_all(source: &str, lane: &str, all: &[lanes::Held]) -> Option<Value> {
+    let items: Vec<String> = all
+        .iter()
+        .filter(|t| t.lane_key == lane && t.state == "failed")
+        .map(|t| format!("{source}:{}", t.key))
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "write_op": "source_action", "label": format!("Retry all {}…", items.len()), "fields": [],
+        "confirm": "Each runs the step it failed at again with what it had.",
+        "values": { "id": RETRY }, "items": items,
+    }))
 }
 
 /// The *Lanes* tab (#2731), arranged: a side panel holding the yard's facts,
@@ -780,7 +1072,31 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// of says so.
 /// A transfer's address names a pace of its own (#2743): every 2 seconds, a
 /// running thing followed closely, over the reader's choice for the source.
-fn transfer(source: &str, found: Option<&lanes::Held>, key: &str) -> Value {
+/// Its `trace` (#2790) is the 1.11.0 build's alone (an older one is handed
+/// none, and draws the head and its facts).
+///
+/// In the 1.11.0 build (#2792) the head has two tabs, *Overview* (`tab`
+/// unset) and *Trace* (`tab=trace`), and a *Steps* block after it drawn from
+/// the trace ([`steps`]); the trace is the *Trace* tab's alone, a
+/// *Timeline* ([`timeline`], #2794), leading to the entry the address
+/// names in `entry` (#2810), as a press on a step does.
+/// *Overview* opens with a *Problem* block where the transfer stopped
+/// ([`problem`], #2793), then its facts, which an older build draws in the
+/// head, with when it started and how long it took, or has taken so far
+/// (story 10, #2817). `yard` is the yard's clock and what it holds, which
+/// the problem counts, and `channels` the yard's channels, which it names
+/// where `found` waits on a stopped one (#2802).
+fn transfer(
+    source: &str,
+    found: Option<&lanes::Held>,
+    key: &str,
+    trace: Option<&[lanes::Entry]>,
+    (tab, entry): (Option<&str>, Option<usize>),
+    yard: Option<(i64, &[lanes::Held])>,
+    channels: &Channels,
+) -> Value {
+    let now = yard.map(|(now, _)| now);
+    let yard = yard.map_or(&[][..], |(_, held)| held);
     let Some(t) = found else {
         return page(vec![json!({
             "type": "page_head", "crumbs": [{ "name": key, "path": null }], "title": "No such transfer",
@@ -788,8 +1104,11 @@ fn transfer(source: &str, found: Option<&lanes::Held>, key: &str) -> Value {
             "facts": [], "actions": [],
         })]);
     };
+    // One opened from the yard's log, which the yard no longer holds, takes
+    // no writes (#2795).
+    let held = yard.iter().any(|h| h.key == t.key);
     let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
-    page(vec![json!({
+    let mut blocks = vec![json!({
         "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
         "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
         "sub": format!("At {}, step {} of {}", t.step_name, t.step, t.steps),
@@ -799,18 +1118,418 @@ fn transfer(source: &str, found: Option<&lanes::Held>, key: &str) -> Value {
             fact("Container", t.container.clone()),
             fact("Bay", t.bay.to_string()),
         ],
-        "actions": head_actions(source, t),
+        "actions": toolbar(source, t, held),
         "pace": "2s",
-    })])
+    })];
+    if cfg!(since_1_11) {
+        blocks[0]["tabs"] = transfer_tabs();
+        let facts = blocks[0]["facts"].take();
+        blocks[0]["facts"] = json!([]);
+        blocks.extend(trace.map(steps));
+        if tab == Some(TRACE_TAB) {
+            blocks.extend(trace.map(|trace| timeline(trace, t, entry)));
+        } else {
+            blocks.extend(problem(source, t, (yard, held), channels));
+            let mut facts = facts;
+            if let Some(facts) = facts.as_array_mut() {
+                facts.extend(times(t, now));
+            }
+            blocks.push(json!({ "type": "facts", "facts": facts }));
+        }
+    }
+    page(blocks)
 }
 
-/// A transfer's toolbar on its own address: its row's actions, each naming
-/// the transfer, since the address is no item.
+/// When `t` started and how long it took, as an *Overview*'s facts (story
+/// 10, #2817), from the row's *Started* and *Took*: a transfer that has not
+/// finished has taken its time so far at `now`, and with no clock says only
+/// when it started.
+fn times(t: &lanes::Held, now: Option<i64>) -> Vec<Value> {
+    let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    let took = match (t.finished, now) {
+        (Some(end), _) => Some(lasted(end - t.started)),
+        (None, Some(now)) => Some(format!("{} so far", lasted(now - t.started))),
+        (None, None) => None,
+    };
+    std::iter::once(fact("Started", lanes::spelled(t.started)))
+        .chain(took.map(|took| fact("Took", took)))
+        .collect()
+}
+
+/// `secs` in words, to the second under an hour: `42 s`, `4 min 12 s`,
+/// `1 h 4 min`.
+fn lasted(secs: i64) -> String {
+    let secs = secs.max(0);
+    match (secs / 3600, secs % 3600 / 60, secs % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, s) => format!("{m} min {s} s"),
+        (h, m, _) => format!("{h} h {m} min"),
+    }
+}
+
+/// A stopped transfer's *Problem* block (#2793): `None` for one that has not
+/// stopped. A failed or a waiting one is headed by the step it stopped at,
+/// the fixture's words for why as the detail, and how many other transfers
+/// of its lane the yard holds stopped at the same step as the context; a
+/// failed one's action is *Retry…*, as its row's is. A waiting one's
+/// ([`waiting`], #2802) are *Start REF* where it waits on a stopped channel,
+/// whose words are then its detail, and *Recover all N…* where others of
+/// its lane wait at the same step. A paused one was held, and a done one
+/// finished: neither is a problem. One the yard let go (not `held`) draws
+/// its actions disabled.
+fn problem(
+    source: &str,
+    t: &lanes::Held,
+    (yard, held): (&[lanes::Held], bool),
+    channels: &Channels,
+) -> Option<Value> {
+    let stopped = |state: &str| matches!(state, "failed" | "waiting");
+    if !stopped(t.state) {
+        return None;
+    }
+    let others = yard
+        .iter()
+        .filter(|o| o.key != t.key && o.lane_key == t.lane_key && o.step_name == t.step_name)
+        .filter(|o| stopped(o.state))
+        .count();
+    let (lane, step) = (t.lane, t.step_name);
+    let context = match others {
+        0 => format!("No other transfer of the {lane} waits at {step}."),
+        1 => format!("1 other transfer of the {lane} waits at {step}."),
+        n => format!("{n} other transfers of the {lane} wait at {step}."),
+    };
+    let (actions, words) = if t.state == "failed" {
+        (head_actions(source, t), None)
+    } else {
+        waiting(source, t, yard, channels)
+    };
+    let actions = if held {
+        actions
+    } else {
+        let_go(actions, &t.key)
+    };
+    let detail = words.or_else(|| lanes::stopped_words(&t.key).map(str::to_owned));
+    Some(json!({
+        "type": "problem", "heading": step, "detail": detail,
+        "context": context, "actions": actions,
+    }))
+}
+
+/// The writes and words of waiting transfer `t`'s problem block (#2802), the
+/// 1.11.0 build's alone: *Start REF* where it waits on channel REF and REF
+/// is stopped in `channels`, and *Recover all N…* where others of its lane
+/// wait at its step in `yard`, naming each of them and it. The words are the
+/// channel's where it waits on one, `None` for the fixture's own.
+#[cfg(since_1_11)]
+fn waiting(
+    source: &str,
+    t: &lanes::Held,
+    yard: &[lanes::Held],
+    channels: &Channels,
+) -> (Value, Option<String>) {
+    let mut actions = Vec::new();
+    let on = t.waits_on.map(|reference| {
+        let stopped = channels
+            .iter()
+            .find(|s| s.channel.reference == reference && s.state == "stopped");
+        (reference, stopped)
+    });
+    if let Some((_, Some(stopped))) = on {
+        actions.push(start(source, stopped.channel));
+    }
+    let same = |o: &lanes::Held| {
+        o.state == "waiting" && o.lane_key == t.lane_key && o.step_name == t.step_name
+    };
+    if yard.iter().any(|o| o.key != t.key && same(o)) {
+        let mut items: Vec<String> = yard
+            .iter()
+            .filter(|o| o.key == t.key || same(o))
+            .map(|o| format!("{source}:{}", o.key))
+            .collect();
+        let own = format!("{source}:{}", t.key);
+        if !items.contains(&own) {
+            items.insert(0, own);
+        }
+        actions.push(recover_all(items));
+    }
+    let step = t.step_name;
+    let words = on.map(|(reference, stopped)| match stopped {
+        Some(_) => format!(
+            "Channel {reference} is stopped: each transfer that reaches {step} waits there until it is recovered."
+        ),
+        None => format!(
+            "Channel {reference} was stopped when it reached {step}. It runs again: a recovery walks it on."
+        ),
+    });
+    (Value::Array(actions), words)
+}
+
+/// Before 1.11.0 a waiting transfer's problem block has no writes.
+#[cfg(not(since_1_11))]
+fn waiting(_: &str, _: &lanes::Held, _: &[lanes::Held], (): &Channels) -> (Value, Option<String>) {
+    (json!([]), None)
+}
+
+/// *Start REF* on a banner or a problem block (#2802): the channel's own
+/// write, naming its item, since the address is no item. The page's main
+/// write there, as the mockup draws it.
+#[cfg(since_1_11)]
+fn start(source: &str, c: &crate::channels::Channel) -> Value {
+    json!({
+        "write_op": "source_action", "label": format!("Start {}", c.reference), "fields": [],
+        "confirm": null, "primary": true, "values": { "id": crate::channels::START },
+        "entity": format!("{source}:{}", c.key()),
+    })
+}
+
+/// *Recover all N…* over `items`, transfers' entity ids (#2802): an action
+/// that names its items (#2801), so the shell asks once with the count and
+/// writes *Recover* to each item it names at the press.
+#[cfg(since_1_11)]
+fn recover_all(items: Vec<String>) -> Value {
+    json!({
+        "write_op": "source_action", "label": format!("Recover all {}…", items.len()), "fields": [],
+        "confirm": "Each runs the step it waits at again and walks on from there.",
+        "values": { "id": RECOVER }, "items": items,
+    })
+}
+
+/// The banners over the yard's table in `scope` (#2802), the 1.11.0
+/// build's alone: a `note` for each channel stopped in `channels` that a
+/// transfer of `all` in scope waits on, in [`crate::channels::CHANNELS`]'
+/// order, saying how many wait and where, with *Start REF* and *Recover all
+/// N…* naming them. None where none waits on a stopped channel: a step that
+/// uses no channel stops no transfer on one, so it never has a banner.
+#[cfg(since_1_11)]
+fn banners(
+    source: &str,
+    all: &[lanes::Held],
+    scope: Option<&str>,
+    channels: &Channels,
+) -> Vec<Value> {
+    channels
+        .iter()
+        .filter(|s| s.state == "stopped")
+        .filter_map(|s| {
+            let c = s.channel;
+            let waiting: Vec<&lanes::Held> = all
+                .iter()
+                .filter(|t| t.state == "waiting" && t.waits_on == Some(c.reference))
+                .filter(|t| scope.is_none_or(|lane| t.lane_key == lane))
+                .collect();
+            let n = waiting.len();
+            if n == 0 {
+                return None;
+            }
+            let at: Vec<&str> = c
+                .steps
+                .iter()
+                .copied()
+                .filter(|step| waiting.iter().any(|t| t.step_name == *step))
+                .collect();
+            let lane = c.lane().1;
+            let who = if n == 1 {
+                format!("1 transfer of the {lane} waits")
+            } else {
+                format!("{n} transfers of the {lane} wait")
+            };
+            let items = waiting
+                .iter()
+                .map(|t| format!("{source}:{}", t.key))
+                .collect();
+            Some(json!({
+                "type": "note", "tone": "warn",
+                "text": format!(
+                    "{who} at {}: channel {} is stopped, so each one that reaches {} stops there too.",
+                    at.join(" and "),
+                    c.reference,
+                    c.steps.join(" or ")
+                ),
+                "actions": [start(source, c), recover_all(items)],
+            }))
+        })
+        .collect()
+}
+
+/// The value of key `tab` that opens a transfer's *Trace* (#2792).
+const TRACE_TAB: &str = "trace";
+
+/// The trace entry `address` leads to (#2810): its `entry`, the place of the
+/// entry in the trace a step's press names. `None` where it names none or
+/// no place.
+fn entry_of(address: &PageAddress) -> Option<usize> {
+    address.state.get("entry")?.first()?.parse().ok()
+}
+
+/// A transfer's two tabs (#2792), *Overview* and *Trace*, and no other: a
+/// tab a later slice brings is not drawn before it opens something.
+fn transfer_tabs() -> Value {
+    json!([
+        { "name": "Overview", "key": "tab", "value": null },
+        { "name": "Trace", "key": "tab", "value": TRACE_TAB },
+    ])
+}
+
+/// A transfer's steps bar (#2792): a segment for each step its trace
+/// reached, in trace order (a step a resume or a retry walks again is
+/// reached again), and no tail of steps to come. Each before the last
+/// passed; the last takes the tone of how the trace ends after it (failed,
+/// waiting, paused, done), or `info` while it runs. A press opens *Trace*
+/// at the step's entry, `entry` being its index in the trace.
+fn steps(trace: &[lanes::Entry]) -> Value {
+    let headings: Vec<(usize, &lanes::Entry)> = trace
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.heading)
+        .collect();
+    let last = headings.last().map(|(at, _)| *at);
+    let ends = last.and_then(|at| trace[at + 1..].last());
+    let steps: Vec<Value> = headings
+        .iter()
+        .map(|(at, entry)| {
+            let place = format!("{}, {}", entry.step_name, entry.text.to_lowercase());
+            let (tone, tip) = match ends {
+                _ if Some(*at) != last => ("ok", place),
+                Some(end) => (end.tone, format!("{place}. {}", end.text)),
+                None => ("info", format!("{place}. Running")),
+            };
+            json!({
+                "name": entry.step_name, "tone": tone, "tip": tip,
+                "state": { "tab": [TRACE_TAB], "entry": [at.to_string()] },
+            })
+        })
+        .collect();
+    json!({ "type": "steps", "steps": steps })
+}
+
+/// A transfer's trace as a *Timeline* (#2794): an entry each, its instant
+/// to the millisecond, its tone, a step's start as a heading, the step as
+/// its label and what happened as its text. Where `t` failed or waits, that
+/// entry carries a chip of its lane, which opens the yard's table scoped to
+/// the lane, the other transfers that stopped beside it. The first
+/// [`TIMELINE_ENTRIES`] of a longer trace, with how many there are. It
+/// leads to `entry` (#2810), where that is an entry it sends.
+fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Value {
+    let entries: Vec<Value> = trace
+        .iter()
+        .take(TIMELINE_ENTRIES)
+        .map(|entry| {
+            let mut one = json!({
+                "at": lanes::spelled_ms(entry.at_ms), "tone": entry.tone,
+                "label": entry.step_name, "text": entry.text,
+            });
+            if entry.heading {
+                one["heading"] = json!(true);
+            }
+            if matches!(entry.tone, "err" | "warn") {
+                one["chips"] = json!([
+                    { "label": t.lane, "path": "", "state": { "scope": [t.lane_key] } },
+                ]);
+            }
+            one
+        })
+        .collect();
+    let mut block = json!({ "type": "timeline", "entries": entries });
+    if trace.len() > TIMELINE_ENTRIES {
+        block["total"] = json!(trace.len());
+    }
+    if let Some(at) = entry.filter(|at| *at < trace.len().min(TIMELINE_ENTRIES)) {
+        block["focus"] = json!(at);
+    }
+    block
+}
+
+/// A transfer's toolbar on its own address (#2795): the writes its state
+/// allows and no other, its row's first, then *Skip the step…* (a waiting
+/// or failed one), *Abort…* (one that has not ended, or failed),
+/// *Restart…* (a done or aborted one, #2813) and *Delete…* (any). The four
+/// ask in a sentence that says what will not happen afterwards; *Abort…*
+/// and *Delete…* are drawn as a danger. Each names the transfer, since
+/// the address is no item, and none is bulk-able.
+/// Which states allow which write is [`ACTS`]'. One the yard no longer
+/// `held` draws them all disabled with the reason ([`let_go`]).
+fn toolbar(source: &str, t: &lanes::Held, held: bool) -> Value {
+    let mut actions = head_actions(source, t);
+    let (key, step) = (&t.key, t.step_name);
+    let ask = |label: &str, id: &str, confirm: String, danger: bool| {
+        json!({
+            "write_op": "source_action", "label": label, "fields": [], "confirm": confirm,
+            "danger": danger, "values": { "id": id }, "entity": format!("{source}:{key}"),
+        })
+    };
+    let mut more = Vec::new();
+    if allows(RECOVER, t.state) {
+        more.push(recover(source, t));
+    }
+    if allows(SKIP, t.state) {
+        let next =
+            lanes::step_after(t).map_or_else(|| "its end".to_owned(), |next| next.to_owned());
+        more.push(ask(
+            "Skip the step…",
+            SKIP,
+            format!(
+                "Skip {step} of {key}? It goes on at {next} as if {step} had worked. What {step} would have done does not happen."
+            ),
+            false,
+        ));
+    }
+    if allows(ABORT, t.state) {
+        more.push(ask(
+            "Abort…",
+            ABORT,
+            format!(
+                "Abort {key}? It ends where it stands, at {step}. No step after it happens, and it can't be recovered afterwards, only restarted from its first step."
+            ),
+            true,
+        ));
+    }
+    if allows(RESTART, t.state) {
+        let first = lanes::first_step(t);
+        more.push(ask(
+            "Restart…",
+            RESTART,
+            format!(
+                "Restart {key}? It runs again from its first step, {first}, and each step it already ran runs once more. Nothing it did before is undone."
+            ),
+            false,
+        ));
+    }
+    if allows(DELETE, t.state) {
+        more.push(ask(
+            "Delete…",
+            DELETE,
+            format!(
+                "Delete {key}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: nothing finds it afterwards, in the yard or in knobas."
+            ),
+            true,
+        ));
+    }
+    if let Some(all) = actions.as_array_mut() {
+        all.extend(more);
+    }
+    if held { actions } else { let_go(actions, key) }
+}
+
+/// *Recover* on waiting transfer `t`'s own address (#2802): runs the step it
+/// waits at again and walks on, asking nothing, as the mockup's.
+fn recover(source: &str, t: &lanes::Held) -> Value {
+    json!({
+        "write_op": "source_action", "label": "Recover", "fields": [], "confirm": null,
+        "values": { "id": RECOVER }, "entity": format!("{source}:{}", t.key),
+    })
+}
+
+/// A transfer's row actions on its own address: each naming the transfer,
+/// since the address is no item, and none bulk-able: only a row's action is
+/// (battery clause 35).
 fn head_actions(source: &str, t: &lanes::Held) -> Value {
     let mut actions = row_actions(t);
     if let Some(all) = actions.as_array_mut() {
         for action in all {
             action["entity"] = json!(format!("{source}:{}", t.key));
+            if let Some(fields) = action.as_object_mut() {
+                fields.remove("bulk");
+            }
         }
     }
     actions

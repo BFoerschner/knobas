@@ -18,6 +18,7 @@
 <script module lang="ts">
   import type { Snippet } from "svelte";
   import type { TableRow, ViewAction } from "../../ipc/entity";
+  import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
   import type { OlderState } from "../adapter-page/older.svelte";
   import type { LeftOutRow } from "../adapter-page/left-out.svelte";
@@ -35,6 +36,8 @@
     href: (key: string, values: readonly string[]) => string;
     go: (key: string, values: readonly string[], replace?: boolean) => void;
     enter: (key: string, values: readonly string[], replace?: boolean) => void;
+    /** The address with view state `state` in place of its own, as a link's `href`: a *Steps* block's step (#2792). */
+    hrefAt: (state: ViewState) => string;
   }
 
   /**
@@ -49,15 +52,21 @@
     place: string;
   }
 
+  /** One item of a bulk (#2800): the row's own action, and where it was pressed. */
+  export interface BulkItem {
+    action: ViewAction;
+    on: ActOn;
+  }
+
   /** What a block may ask of where it stands. */
   export interface BlockHost {
     /** The address an entity row opens, as its link's `href`. */
     hrefOf: (entityId: string) => string;
     /**
-     * The address of a path on the adapter page the view stands on (spec #2719, #2726), as its link's `href`: a page
-     * head's crumb. `null` where the view stands on no page, an item's detail, which draws the place unlinked.
+     * The address of a path on the adapter page the view stands on (spec #2719, #2726), with view state `state` (none:
+     * nothing set), as its link's `href`: a page head's crumb, a timeline's chip (#2794). `null` where the view stands on no page, an item's detail, which draws the place unlinked.
      */
-    hrefOfPath: (path: string) => string | null;
+    hrefOfPath: (path: string, state?: ViewState) => string | null;
     /**
      * Where the view stands, which a page head's crumbs follow: the page's name and the source's on an adapter page,
      * and where `Esc` goes, which the breadcrumb's hint names. `null` on a detail, which draws its own breadcrumb.
@@ -76,9 +85,21 @@
     act: (action: ViewAction, on: ActOn) => void;
     /**
      * The echo of a write the page queued from `on` (#2748, CONTEXT.md *echo*): its words, *Pause queued* then *Pause
-     * sent*, until a read shows the state itself; `null` for none. Absent on a detail, which draws no echo of an action.
+     * sent*, until a read shows the state itself; `null` for none. An item's detail draws its own too (#2812).
      */
     echo?: (actions: readonly ViewAction[], on: ActOn) => string | null;
+    /**
+     * A bulk action pressed on a table's bulk bar (spec #2784, #2800): `action` as the bar draws it, and the picked rows
+     * it acts on, each with its own action and where it stands, in the table's order, out of `picked` rows picked. It
+     * always asks; `queued` is called once the writes are queued, and not when the reader cancels. An item's detail
+     * offers it too (#2811); a host without it draws its tables with no pick boxes.
+     */
+    bulk?: (action: ViewAction, items: readonly BulkItem[], picked: number, queued: () => void) => void;
+    /**
+     * The item the view is of, which a row's action that names no item targets, alone and in a bulk (ADR-0020 rule 4):
+     * an item's detail's (#2814). Omitted on an adapter page, whose view is of an address.
+     */
+    item?: string;
     /**
      * A table's row opened (spec #2719, #2733): the rows of its table that have an address, in the order the table drew
      * them, which of them was pressed, and the table's `id` (#2773). The page goes to that row's address, where `J` and
@@ -148,15 +169,19 @@
 </script>
 
 <script lang="ts">
-  import type { Fact, ViewBlock } from "../../ipc/entity";
+  import type { Fact, Step, ViewBlock } from "../../ipc/entity";
+  import TfStepsBar from "../TfStepsBar.svelte";
+  import TfProblem from "../TfProblem.svelte";
+  import { blockSegments } from "../steps-bar";
   import TfStateChip from "../TfStateChip.svelte";
   import { toneClass } from "../tone";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
   import TfBlockFilters from "./TfBlockFilters.svelte";
   import TfBlockTable from "./TfBlockTable.svelte";
+  import TfTimeline from "./TfTimeline.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
-  import { pageCrumbs, tabOpen } from "./page-head";
+  import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
   import TfBlocks from "./TfBlocks.svelte";
 
@@ -171,6 +196,17 @@
       <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
     {/each}
   </dl>
+{/snippet}
+
+<!-- A *Steps* block (#2792): the shared steps bar, a segment per step. A step that names a view state is a link to the
+     address with that state; one that names none, or one on a detail, which has no view state, draws no press. -->
+{#snippet stepsBar(steps: Step[])}
+  {@const state = host.viewState}
+  <TfStepsBar
+    segments={blockSegments(steps)}
+    link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}
+    empty="No steps yet."
+  />
 {/snippet}
 
 {#each blocks as block, n (n)}
@@ -215,6 +251,9 @@
       {/if}
     </header>
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
+    <!-- A *Steps* block right after the head is the head's (#2792), drawn above its tabs as the run page's bar is. -->
+    {@const next = blocks[n + 1]}
+    {#if next?.type === "steps"}{@render stepsBar(next.steps)}{/if}
     {#if block.tabs !== undefined && block.tabs.length > 0 && host.viewState !== null}
       <!-- Its tabs are addresses (#2729): each sets one key of the view state, and the one the address holds is open. -->
       {@const state = host.viewState}
@@ -240,6 +279,9 @@
       <span class="tf-bnote-t">{block.text}</span>
       {#if block.actions.length > 0}<span class="tf-trail"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></span>{/if}
     </div>
+  {:else if block.type === "timeline"}
+    <!-- An item's history entry by entry (#2794): its filter is its own; a chip opens an address on the page. -->
+    <TfTimeline entries={block.entries} total={block.total} focus={block.focus} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
   {:else if block.type === "columns"}
     <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->
     <div class="tf-bcols" {@attach arranged(block.columns.map((column) => column.width))}>
@@ -259,6 +301,16 @@
       <div class="tf-bside-panel" data-block="0"><TfBlocks blocks={[block.panel]} {host} /></div>
       <div class="tf-bside-main" data-block="1"><TfBlocks blocks={[block.main]} {host} /></div>
     </div>
+  {:else if block.type === "steps"}
+    <!-- Right after a page head it is drawn in that head, above the tabs; anywhere else, where it stands. -->
+    {#if !headHoldsSteps(blocks, n - 1)}{@render stepsBar(block.steps)}{/if}
+  {:else if block.type === "problem"}
+    <!-- Builds' problem block (#2793), the shared one: the heading, the source's words, its actions, the quiet line. Its
+         actions press as an actions block's do, so a write to the item echoes on the page head. -->
+    {#snippet acts()}
+      <TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />
+    {/snippet}
+    <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 ? acts : undefined} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

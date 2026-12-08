@@ -166,7 +166,7 @@ pub fn get(url: &str, options: &Options) -> Trace {
 /// `method url` with `body` (#2443): one request through the client, the
 /// answer whatever its status, for the writes, which send a page to the
 /// instance. A failure is the client's reading of it.
-#[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
+#[cfg_attr(not(since_1_5), allow(dead_code))]
 pub fn send(method: Method, url: &str, body: &[u8]) -> Result<Hop, SourceError> {
     send_with(method, url, body, &[])
 }
@@ -174,7 +174,7 @@ pub fn send(method: Method, url: &str, body: &[u8]) -> Result<Hop, SourceError> 
 /// [`send`] with `headers` of the component's own (#2664): a sign-in's
 /// form body, a pass it signs its next requests with. A `content-type`
 /// among them stands in for the JSON one.
-#[cfg_attr(any(feature = "v1_0", feature = "v1_3"), allow(dead_code))]
+#[cfg_attr(not(since_1_5), allow(dead_code))]
 pub fn send_with(
     method: Method,
     url: &str,
@@ -194,16 +194,7 @@ pub fn send_with(
 
 /// `GET url`, one request through the client, answered whatever its
 /// status (#2667): a long poll's, which reads a `400` itself.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub fn get_one(url: &str) -> Result<Hop, SourceError> {
     let client = Client::new("");
     client.exchange(client.get(url)).map(hop)

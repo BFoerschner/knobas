@@ -1,0 +1,83 @@
+/**
+ * The *Timeline* block's own reading (spec #2784, #2794): which of its entries a filter keeps, and how an entry's instant
+ * is said. The filter is the block's and calls nobody: a press answers in the frame after it, with no read.
+ */
+import type { TimelineEntry } from "../../ipc/entity";
+
+/** What the timeline shows: every entry, the headings, or the problems under their headings. */
+export type TimelineShow = "all" | "steps" | "problems";
+
+/** The filter's choices in the order drawn, with their words. */
+export const SHOWS: readonly (readonly [TimelineShow, string])[] = [
+  ["all", "Everything"],
+  ["steps", "Steps"],
+  ["problems", "Problems"],
+];
+
+/** Whether an entry is a problem: one in the error or the warning tone. */
+const problem = (entry: TimelineEntry) => entry.tone === "err" || entry.tone === "warn";
+
+/**
+ * The places in `entries` that `show` keeps, in order. *Steps* keeps the headings. *Problems* keeps each entry in the
+ * error or warning tone with the heading it falls under (the last heading before it) once, before the first problem
+ * under it; a heading that is itself a problem is kept as one. A place is the entry's index, so an entry keeps its key
+ * whatever the filter, and entries the watch adds join at the end.
+ */
+export function shownEntries(entries: readonly TimelineEntry[], show: TimelineShow): number[] {
+  if (show === "all") return entries.map((_, at) => at);
+  if (show === "steps") return entries.flatMap((entry, at) => (entry.heading === true ? [at] : []));
+  const kept: number[] = [];
+  let under: number | null = null;
+  let headed = false;
+  entries.forEach((entry, at) => {
+    if (entry.heading === true) {
+      under = at;
+      headed = false;
+    }
+    if (!problem(entry)) return;
+    if (under !== null && !headed && under !== at) kept.push(under);
+    headed = true;
+    kept.push(at);
+  });
+  return kept;
+}
+
+/**
+ * Whether `el` stands wholly inside the window and every box that scrolls it up and down, as drawn now (#2810): the
+ * page's scroller, and a side panel's where it stands in one. An entry the address leads to that does is left where it
+ * is. Read once, when `focus` lands or changes, after the layout its scroll would read anyway.
+ */
+export function wholeInView(el: Element): boolean {
+  const box = el.getBoundingClientRect();
+  if (box.top < 0 || box.bottom > window.innerHeight) return false;
+  for (let at = el.parentElement; at !== null; at = at.parentElement) {
+    const y = getComputedStyle(at).overflowY;
+    if (y !== "auto" && y !== "scroll") continue;
+    const port = at.getBoundingClientRect();
+    if (box.top < port.top || box.bottom > port.bottom) return false;
+  }
+  return true;
+}
+
+const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+
+/**
+ * An entry's instant as the timeline says it, in the reader's clock: the time of day (`11:59:40`) and its milliseconds
+ * (`.250`), drawn quieter. Empty for an instant that is not one.
+ */
+export function entryClock(at: string): { clock: string; ms: string } {
+  const when = new Date(at);
+  if (Number.isNaN(when.getTime())) return { clock: "", ms: "" };
+  return { clock: `${pad(when.getHours())}:${pad(when.getMinutes())}:${pad(when.getSeconds())}`, ms: `.${pad(when.getMilliseconds(), 3)}` };
+}
+
+/**
+ * The quiet line beside the filter: how many entries are shown, and of a timeline past its limit, that these are the
+ * first of how many. `null` where there is nothing to say: every entry is shown and the source holds no more.
+ */
+export function shownLine(shown: number, sent: number, total: number | undefined): string | null {
+  const held = total !== undefined && total > sent ? total : null;
+  const of = held === null ? null : `the first ${sent.toLocaleString("en-US")} of ${held.toLocaleString("en-US")} entries`;
+  if (shown === sent) return of === null ? null : `Showing ${of}.`;
+  return `${shown.toLocaleString("en-US")} of ${of ?? `${sent.toLocaleString("en-US")} entries`}.`;
+}

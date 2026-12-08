@@ -23,28 +23,13 @@ pub(crate) struct Asks {
     walk_whole: Option<String>,
     /// `"left_out": ["<why>", ...]`: each line said after the walk, in
     /// order (`sink.left-out`), so the last is the run's.
-    #[cfg_attr(
-        any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        ),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(since_1_8), allow(dead_code))]
     left_out: Vec<String>,
 }
 
 impl Asks {
     pub(crate) fn read(config: &serde_json::Value) -> Self {
-        if cfg!(any(
-            feature = "v1_0",
-            feature = "v1_3",
-            feature = "v1_5",
-            feature = "v1_6",
-            feature = "v1_7"
-        )) {
+        if cfg!(not(since_1_8)) {
             return Self::default();
         }
         Self {
@@ -74,13 +59,7 @@ impl Asks {
     }
 
     /// Tell the sink what the run was asked to, once its walk has ended.
-    #[cfg(not(any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    )))]
+    #[cfg(since_1_8)]
     pub(crate) fn tell(&self, sink: &mut knobas_adapter_sdk::Sink) {
         if let Some(kind) = &self.walk_whole {
             sink.walked_whole(kind);

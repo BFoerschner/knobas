@@ -1,8 +1,13 @@
 /**
  * What an adapter page drew from the mirror offers no write (#2738, ADR-0042): the view is as of the last sync, so every
- * write it offers, on the head, in an actions block, on a note or on a table's row (#2748), wherever an arrangement holds
- * it (#2731), is drawn disabled until the source's own answer lands. A reason the adapter gave stands. Nor does it say
- * a search found nothing: a table's no-match line waits for the source too (#2770).
+ * write it offers, on the head, in an actions block, on a note or a problem block (#2793), on a table's row (#2748), in a settings block or as a
+ * diff's line comments, wherever an arrangement holds it (#2731), is held until the source's own answer lands. A reason
+ * the adapter gave stands. Nor does it say a search found nothing: a table's no-match line waits for the source too
+ * (#2770).
+ *
+ * The rule names every block (#2789): a new block type fails the type check in {@link holdBlock} until it is named,
+ * and `from-sync.test.ts` fails until {@link BLOCKS_WITH_WRITES} is the set of blocks the generated types give a write,
+ * the same set the source crate's `View::refuse_writes` holds.
  */
 import type { SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
 import { mapBlocks } from "../blocks/arrange";
@@ -10,20 +15,63 @@ import { mapBlocks } from "../blocks/arrange";
 /** Why a write on a view drawn from the mirror waits. */
 export const FROM_SYNC = "Drawn from the last sync: this waits for the source's answer.";
 
+/** The blocks that carry a write, each held by {@link holdBlock}. */
+export const BLOCKS_WITH_WRITES = ["page_head", "actions", "note", "problem", "table", "settings", "diff"] as const;
+
 /** `view`, drawn from the mirror, with every write it offers drawn disabled until the source answers. */
 export function fromSync(view: SourceView): SourceView {
-  const hold = (actions: ViewAction[]) => actions.map((action) => (action.disabled === null ? { ...action, disabled: FROM_SYNC } : action));
-  const holdBlock = (block: ViewBlock): ViewBlock => {
-    if (block.type === "page_head" || block.type === "actions" || block.type === "note") return { ...block, actions: hold(block.actions) };
-    // A table's no-match line says the source searched the whole range (user story 33), which a draw from the mirror has
-    // not: it draws the table's empty line until the source's answer lands (#2770).
-    if (block.type === "table")
-      return { ...block, no_match: null, rows: block.rows.map((row) => (row.actions === undefined ? row : { ...row, actions: hold(row.actions) })) };
-    return block;
-  };
   return {
     ...view,
     actions: hold(view.actions),
     sections: view.sections.map((section) => ({ ...section, blocks: section.blocks.map((block) => mapBlocks(block, holdBlock)) })),
   };
+}
+
+function hold(actions: ViewAction[]): ViewAction[] {
+  return actions.map((action) => (action.disabled === null ? { ...action, disabled: FROM_SYNC } : action));
+}
+
+/** `block` with its own writes held; what it arranges is walked by `mapBlocks`. */
+function holdBlock(block: ViewBlock): ViewBlock {
+  switch (block.type) {
+    case "page_head":
+    case "actions":
+    case "note":
+    case "problem":
+      return { ...block, actions: hold(block.actions) };
+    // A table's no-match line says the source searched the whole range (user story 33), which a draw from the mirror has
+    // not: it draws the table's empty line until the source's answer lands (#2770).
+    case "table":
+      return { ...block, no_match: null, rows: block.rows.map((row) => (row.actions === undefined ? row : { ...row, actions: hold(row.actions) })) };
+    // A setting carries no reason to draw, so its values stop being editable, as `refuse_writes` draws a refused one.
+    case "settings":
+      return { ...block, values: block.values.map((value) => (value.editable ? { ...value, editable: false } : value)) };
+    // Line comments carry no reason either, so they are not offered until the source answers.
+    case "diff":
+      return block.commentable === null ? block : { ...block, commentable: null };
+    // Every block with no write of its own, by name: a block that comes to carry one fails the type check here.
+    case "facts":
+    case "text":
+    case "entities":
+    case "log":
+    case "tree":
+    case "file":
+    case "filters":
+    // A chip opens an address; it writes nothing.
+    case "timeline":
+    // A step's press sets a view state (#2792): it writes nothing.
+    case "steps":
+    // What it arranges is walked on its own.
+    case "columns":
+    case "stack":
+    case "side_panel":
+      return block;
+    default:
+      return unnamed(block);
+  }
+}
+
+/** Unreachable while every block is named above: a new one is a type error here until it is. */
+function unnamed(block: never): ViewBlock {
+  return block;
 }

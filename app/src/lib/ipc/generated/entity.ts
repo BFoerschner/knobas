@@ -5264,6 +5264,17 @@ export type StartWorkStepKind = "create_branch" | "create_pull_request" | "link_
 export type StateChip = { text: string, tone: Tone | null, };
 
 /**
+ * One step of a [`Block::Steps`] (spec #2784, #2792): its name drawn in
+ * its segment, the segment's tone, and the tip said on hover and to a
+ * screen reader. `state` is the view state a press goes to, on the same
+ * page, source and path, in place of the address's own: every key it names
+ * is one the page names
+ * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+ * clause 36). `None` draws a step no press reaches. Left out when `None`.
+ */
+export type Step = { name: string, tone: Tone, tip: string, state?: Record<string, string[]>, };
+
+/**
  * One proposal, as the tray draws it: the row, and **both** its ends.
  *
  * Both, unlike [`crate::link::LinkEntry`], which resolves the end the reader is
@@ -5650,6 +5661,53 @@ export type TicketFieldKind = { "type": "text" } | { "type": "choice", options: 
 export type TicketFields = { fields: Array<TicketField>, };
 
 /**
+ * A chip of a [`TimelineEntry`] (spec #2784, #2794): words that open an
+ * address on the same page and source, its path and its view state, as a
+ * rail's row does. Every key the state names is one the page names
+ * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+ * clause 38).
+ */
+export type TimelineChip = { label: string, path: string, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, };
+
+/**
+ * One entry of a [`Block::Timeline`] (spec #2784, #2794). Every string is
+ * source text, interpolated.
+ */
+export type TimelineEntry = { 
+/**
+ * When it happened, in RFC 3339 to the millisecond
+ * (`2026-12-01T11:59:40.250Z`); the shell says it as a clock time with
+ * its milliseconds. Never before the entry before it (battery clause
+ * 38).
+ */
+at: string, 
+/**
+ * The entry's mark: `err` and `warn` are what the *Problems* filter
+ * keeps.
+ */
+tone: Tone, 
+/**
+ * Whether it heads the entries after it, up to the next heading (a
+ * step's start): drawn as a heading, and what the *Steps* filter keeps.
+ * Left out when `false`.
+ */
+heading?: boolean, 
+/**
+ * What the entry is of, in a column of its own: the step it falls in,
+ * the part that wrote it.
+ */
+label: string, text: string, 
+/**
+ * Addresses the entry names, each drawn as a chip after its text. Left
+ * out when empty.
+ */
+chips?: Array<TimelineChip>, };
+
+/**
  * What a value means to a reader, in the shell's five words.
  *
  * * `ok`: done and good (a merged pull request, a passing build).
@@ -5870,7 +5928,31 @@ entity: string | null,
  * entity's diff (issue #709; [`Block::Diff`]'s `commentable`). Absent on
  * the wire reads as [`LineComments::None`].
  */
-line_comments: LineComments, };
+line_comments: LineComments, 
+/**
+ * The action may be taken on several rows at once (spec #2784, #2799):
+ * a [`TableRow`](crate::table::TableRow)'s action marked so makes its
+ * table draw a box on every row, and the rows the reader picks take it
+ * together, one write for each (CONTEXT.md *bulk action*). Only a table
+ * row's action is bulk-able. Off by default; left out of the wire when
+ * off, so a view that marks none reads as before. Interface 1.11.0 and
+ * newer.
+ */
+bulk?: boolean, 
+/**
+ * The items the action acts on, as entity ids (spec #2784, #2801).
+ * Pressed, it behaves as a bulk of them: one ask with their count, one
+ * write for each, and each item's echo on its row where one is drawn
+ * (CONTEXT.md *bulk action*). The shell takes the ids the view drew at
+ * the press, so an item that stops afterwards is not written to.
+ * *Recover all N…* on a banner or a problem block is one. Such an
+ * action is no row action and needs no picking: it stands off a table
+ * row, is not bulk-able, and names no [`entity`](Self::entity)
+ * (battery clause 39, [`SourceView::check_named_items`]). Empty by
+ * default; left out of the wire when empty, so a view that names none
+ * reads as before. Interface 1.11.0 and newer.
+ */
+items?: Array<string>, };
 
 /**
  * One typed piece of a section. The vocabulary the shell draws, and nothing
@@ -5974,6 +6056,34 @@ line_comments: LineComments, };
  *   reads it again: the adapter answers the narrowed view. Drawn as a filter
  *   bar; `/` outside a field goes to its search field. On a detail, which
  *   has no view state, it draws nothing.
+ * - `timeline`: What a source records of one item as it happens, entry by
+ *   entry (spec #2784, #2794; CONTEXT.md *timeline*): an ordered list of
+ *   [`TimelineEntry`]s, each an instant to the millisecond, a tone, whether
+ *   it heads the entries after it, a label, a text and chips that open an
+ *   address. The shell says the instant and draws the tone in its own way,
+ *   and filters the entries itself, calling nobody: *Everything*, *Steps*
+ *   (the headings) and *Problems* (the entries in the `err` and `warn`
+ *   tones, each under the heading it falls under). Read again by the
+ *   watch, the entries drawn keep their place and new ones join at the end.
+ *   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
+ *   says how many it holds in `total`. `focus` names the entry the address
+ *   leads to (#2810), which the shell marks and brings into view when the
+ *   timeline lands or `focus` changes, and shows again where its filter
+ *   hid it. `knobas:adapter@1.11.0` and later.
+ * - `steps`: The steps bar Builds draws a run with (spec #2784, #2792): an
+ *   ordered list of [`Step`]s, each a name, a tone and a tip, drawn as one
+ *   segment each, the names fitted to the bar's width. A step that names a
+ *   view state is pressed to go there, the same page, source and path with
+ *   that view state, so the adapter decides where a step leads (an entry of
+ *   a trace, a tab); one that names none is not pressable. Drawn right after
+ *   a page head, it is part of that head, above its tabs, as the run page's
+ *   bar is. `knobas:adapter@1.11.0` and later.
+ * - `problem`: Builds' problem block (spec #2784, #2793): what stopped and
+ *   why, the one loud thing on a page. `heading` names it, drawn in the
+ *   error colour; `detail` is the source's own words, drawn preformatted;
+ *   `context` a quiet line (how many others stopped there); `actions`
+ *   the writes that answer it, each queued as an actions block's is.
+ *   `None` and empty draw none. `knobas:adapter@1.11.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6149,7 +6259,44 @@ note: string | null, } | { "type": "columns", columns: Array<Column>, } | { "typ
 /**
  * The panel's track; `None` is the shell's own width for a panel.
  */
-width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, };
+width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, } | { "type": "timeline", 
+/**
+ * Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 38).
+ */
+entries: Array<TimelineEntry>, 
+/**
+ * How many entries the source holds, where it holds more than it
+ * sent: the shell says the first are shown and how many there are.
+ * `None`, the default, is a timeline whose entries are all of it.
+ * Left out when `None`.
+ */
+total?: number, 
+/**
+ * The place in `entries` (from 0) of the entry the address leads
+ * to, which the shell brings into view and marks (#2810): a step
+ * of a [`Block::Steps`] names it in its view state, and the source
+ * answers it here. Below `entries.len()` (battery clause 38). The
+ * shell scrolls to it when the timeline lands or `focus` changes,
+ * never on a read that leaves it the same. `None`, the default, is
+ * a timeline that leads to no entry. Left out when `None`.
+ */
+focus?: number, } | { "type": "steps", 
+/**
+ * In the order drawn, the first at the bar's start.
+ */
+steps: Array<Step>, } | { "type": "problem", 
+/**
+ * Not blank (battery clause 37).
+ */
+heading: string, 
+/**
+ * Absent on the wire reads as `None`.
+ */
+detail: string | null, 
+/**
+ * Absent on the wire reads as `None`.
+ */
+context: string | null, actions: Array<ViewAction>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

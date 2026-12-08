@@ -650,6 +650,82 @@ pub(crate) async fn queue(
     Ok((queued, source_id))
 }
 
+/// Several writes queued **in one command** (#2797): what the `submit_writes`
+/// command does, before the sends. A bulk action is one write for each item,
+/// and a bulk of fifty is never half queued.
+///
+/// Every write is checked first, in the order given, as [`queue`] checks one
+/// ([`submittable`], then `knobas_sync::write_queue::check`); then all are
+/// queued in one transaction (`knobas_sync::write_queue::queue_checked`).
+/// Each is its own row against its own target, so it is ordered, held,
+/// withdrawn and sent as a write queued alone. Two writes to one target in
+/// the same command are as two queued back to back: the second counts the
+/// first as on its way, and a second create of one monitor is refused as
+/// [`submittable`] refuses one already queued (#1959).
+///
+/// No writes is no rows.
+///
+/// # Errors
+///
+/// The first write that fails its check refuses the whole command, with its
+/// own code and reason, the message led by its place in the list
+/// (`write 2 of 3: …`), and nothing is queued. `internal` if the queue's own
+/// writes fail, and then nothing is queued either.
+pub async fn queue_all(
+    state: &crate::sources::SourcesState,
+    payloads: Vec<serde_json::Value>,
+) -> Result<Vec<QueuedWrite>, IpcError> {
+    let count = payloads.len();
+    let deps = state.scheduler.deps();
+    let mut checked = Vec::with_capacity(count);
+    let mut creates: Vec<(String, String)> = Vec::new();
+    for (at, payload) in payloads.into_iter().enumerate() {
+        let placed = |error: IpcError| IpcError {
+            message: format!("write {} of {count}: {}", at + 1, error.message),
+            ..error
+        };
+        let (op, source_id) = submittable(&state.pool, &state.secrets, &state.registry, payload)
+            .await
+            .map_err(placed)?;
+        if let WriteOp::CreateMonitor { name, .. } = &op {
+            let create = (source_id.clone(), name.clone());
+            if creates.contains(&create) {
+                return Err(placed(IpcError::conflict(format!(
+                    "a monitor named {name:?} is created earlier in the same command"
+                ))));
+            }
+            creates.push(create);
+        }
+        let write = knobas_sync::write_queue::check(deps, &source_id, &op, &checked)
+            .await
+            .map_err(|error| placed(IpcError::internal(error)))?;
+        checked.push(write);
+    }
+    knobas_sync::write_queue::queue_checked(deps, checked)
+        .await
+        .map_err(IpcError::internal)
+}
+
+/// [`queue_all`], then each write sent in the background as
+/// [`submit_in_background`] sends one, answering once the rows exist: the
+/// `submit_writes` command. Each send is its write's own, so each row echoes
+/// on its own on `activity:new` (`detail.write_id`): *queued*, then *sent*,
+/// *held*, *waiting* or *refused*.
+///
+/// # Errors
+///
+/// As [`queue_all`], all of them before anything is sent.
+pub async fn submit_all_in_background(
+    state: &crate::sources::SourcesState,
+    payloads: Vec<serde_json::Value>,
+) -> Result<Vec<QueuedWrite>, IpcError> {
+    let queued = queue_all(state, payloads).await?;
+    for write in &queued {
+        send_in_background(state, write.source_id.clone(), write.id);
+    }
+    Ok(queued)
+}
+
 /// *Flush now* from the queue panel: what the `flush_writes` command does.
 /// One source, or every source when `source_id` is `None`.
 ///
@@ -945,8 +1021,9 @@ fn role_writes(descriptor: &knobas_source::SourceDescriptor) -> Vec<String> {
 /// **began after the write**, waited for ([`Scheduler::sync_after_write`]),
 /// for what the write changed elsewhere (story 15); a run already in flight,
 /// which began before the write, does not stand in for it. Where the item
-/// read back is a run in flight (a build the write queued), it is read on to
-/// its end beside that run ([`super::follow_run`], the TeamCity run fix).
+/// read back has not come to rest (a build the write queued), it is read on
+/// until it rests beside that run ([`super::follow_run`], the read-back
+/// follow).
 ///
 /// A failure of either is logged and dropped: the write **landed**, and
 /// reporting the follow-up read's failure as the write's would tell the user
@@ -1002,12 +1079,13 @@ pub(crate) async fn after_landing(
         );
     }
     let item = super::effects::EffectAnswer::of(refreshed);
-    // A run it started (or any run in flight it was read back by) is read on
-    // to its end, beside the run that follows the write (the TeamCity run
-    // fix, 2026-11-25): that run catches the build where it stands then, and
-    // the next scheduled one is minutes away.
+    // An item it was read back by that has not come to rest (a build it
+    // started, a transfer still moving) is read on until it rests, beside
+    // the run that follows the write (ADR-0031 as amended 2026-12-07,
+    // #2804): that run catches the item where it stands then, and the next
+    // scheduled one is minutes away.
     let followed =
-        super::follow_run::follow_if_in_flight(scheduler, &write.source_id, &entity).await;
+        super::follow_run::follow_if_unrested(scheduler, &write.source_id, &entity).await;
     // What else the write moved, as its op declares it, each read at its own
     // source before the run (ADR-0064): the run reads only the write's own
     // source, takes minutes at size, and stands aside for a later write.
@@ -1124,10 +1202,10 @@ pub(crate) struct FollowLandings {
     /// The landed writes whose [`after_landing`] has not ended, counted per
     /// source: what [`sync_after_write`] waits out (#2115).
     following: Following,
-    /// The runs started in knobas being read to their end
-    /// ([`super::follow_run`], the TeamCity run fix). Not counted in
-    /// `following`: a run that follows a write does not wait out a build.
-    runs: super::follow_run::RunFollows,
+    /// The written items being read until they rest, of any kind that comes
+    /// to rest ([`super::follow_run`], #2804). Not counted in `following`:
+    /// the run after a write does not wait for an item to rest.
+    follows: super::follow_run::ItemFollows,
     /// The scopes looked at again after a branch moved
     /// ([`super::look_again`], #2585).
     lookouts: super::look_again::Lookouts,
@@ -1224,7 +1302,7 @@ impl FollowLandings {
                 inner,
                 scheduler_slot,
                 following: Following::default(),
-                runs: super::follow_run::RunFollows::default(),
+                follows: super::follow_run::ItemFollows::default(),
                 lookouts: super::look_again::Lookouts::default(),
             },
             slot,
@@ -1233,9 +1311,9 @@ impl FollowLandings {
 }
 
 impl FollowLandings {
-    /// The runs being followed ([`super::follow_run`]).
-    pub(crate) fn runs(&self) -> super::follow_run::RunFollows {
-        self.runs.clone()
+    /// The items being followed ([`super::follow_run`]).
+    pub(crate) fn follows(&self) -> super::follow_run::ItemFollows {
+        self.follows.clone()
     }
 
     /// The scopes looked at again ([`super::look_again`]).

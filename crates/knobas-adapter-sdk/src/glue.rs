@@ -127,7 +127,7 @@ impl<A: Adapter> GuestAdapter for Component<A> {
 }
 
 /// `query` (1.2.0): a free function, so it constructs its own instance.
-#[cfg(not(feature = "v1_0"))]
+#[cfg(since_1_3)]
 impl<A: Adapter> crate::bindings::exports::knobas::adapter::query::Guest for A {
     fn translate_query(
         instance: wit::Instance,
@@ -139,7 +139,7 @@ impl<A: Adapter> crate::bindings::exports::knobas::adapter::query::Guest for A {
 }
 
 /// `downloads` (1.1.0): a free function, as `query` is.
-#[cfg(not(feature = "v1_0"))]
+#[cfg(since_1_3)]
 impl<A: Adapter> crate::bindings::exports::knobas::adapter::downloads::Guest for A {
     fn download(
         instance: wit::Instance,
@@ -147,7 +147,7 @@ impl<A: Adapter> crate::bindings::exports::knobas::adapter::downloads::Guest for
         target: String,
     ) -> Result<bool, wit::SourceError> {
         // From 1.8.0 a target may be an attachment (#2673).
-        #[cfg(not(any(feature = "v1_3", feature = "v1_5", feature = "v1_6", feature = "v1_7")))]
+        #[cfg(since_1_8)]
         if let Some((url, name)) = crate::family::byte_reads::attachment_target(&target) {
             return A::new(convert::instance(instance))
                 .download_attachment(&entity, &url, &name, &mut crate::DownloadSink { _host: () })
@@ -161,7 +161,7 @@ impl<A: Adapter> crate::bindings::exports::knobas::adapter::downloads::Guest for
 }
 
 /// `refresh` (1.4.0, #2101): a free function, as `query` is.
-#[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+#[cfg(since_1_5)]
 impl<A: Adapter> crate::bindings::exports::knobas::adapter::refresh::Guest for A {
     fn refresh(
         instance: wit::Instance,
@@ -177,7 +177,7 @@ impl<A: Adapter> crate::bindings::exports::knobas::adapter::refresh::Guest for A
 
 /// A refresh's answer as `refresh.refresh-answer`: `refresh.refresh`'s, and
 /// from 1.10.0 `payload-refresh.refresh-with-payload`'s (#2778).
-#[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+#[cfg(since_1_5)]
 pub(crate) fn refresh_answer(
     answer: knobas_source::RefreshAnswer,
 ) -> crate::bindings::exports::knobas::adapter::refresh::RefreshAnswer {
@@ -193,11 +193,11 @@ pub(crate) fn refresh_answer(
 /// `docs` (1.5.0, #2442): a free function, with no instance at all. A
 /// payload that is not JSON is no content, as a kind the adapter does not
 /// draw is.
-#[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+#[cfg(since_1_5)]
 use crate::bindings::exports::knobas::adapter::docs;
 
 /// The docs writes (1.5.0, #2443) beside it, as free functions too.
-#[cfg(not(any(feature = "v1_0", feature = "v1_3")))]
+#[cfg(since_1_5)]
 impl<A: Adapter> docs::Guest for A {
     fn project(kind: String, payload: String) -> Option<String> {
         let payload: serde_json::Value = serde_json::from_str(&payload).ok()?;
@@ -236,7 +236,7 @@ impl<A: Adapter> docs::Guest for A {
 }
 
 /// `tickets` (1.6.0, ADR-0054): free functions, as `query` is.
-#[cfg(not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5")))]
+#[cfg(since_1_6)]
 impl<A: Adapter> crate::bindings::exports::knobas::adapter::tickets::Guest for A {
     fn ticket_fields(
         instance: wit::Instance,
@@ -260,7 +260,7 @@ impl<A: Adapter> crate::bindings::exports::knobas::adapter::tickets::Guest for A
 /// named. A glue that dropped the answer would leave every WASM adapter's
 /// tickets read only in knobas.
 #[cfg(test)]
-#[cfg(not(any(feature = "v1_0", feature = "v1_3", feature = "v1_5")))]
+#[cfg(since_1_6)]
 mod tests {
     use crate::bindings::exports::knobas::adapter::tickets::Guest as Tickets;
     use crate::bindings::knobas::adapter::types as wit;

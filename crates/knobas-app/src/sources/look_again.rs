@@ -659,8 +659,8 @@ impl Side for ItemSide {
 /// the tickets linked to it, at most [`ITEMS_AT_MOST`], its own first: each
 /// live, of a source turned on whose adapter reads its kind by id
 /// ([`super::refresh::template_refreshes`]). The *say so* rule (#2596)
-/// speaks for the rest. Not `read_back` when `followed`: the follow of a run
-/// reads it to its end; nor any of `skip`.
+/// speaks for the rest. Not `read_back` when `followed`: the follow reads it
+/// until it rests; nor any of `skip`.
 async fn item_sides(
     scheduler: &Scheduler,
     read_back: &str,
@@ -729,8 +729,8 @@ async fn item_sides(
 /// sides of the (first) repository's schedule; otherwise the scope is
 /// `read_back`. Two schedules a write started at once would read the same
 /// source at the same steps, each read under [`Lock::Try`], and one would
-/// skip every read the other made. `followed` is whether the follow of a run
-/// reads `read_back` to its end already.
+/// skip every read the other made. `followed` is whether the follow reads
+/// `read_back` until it rests already.
 pub(crate) async fn after_write(
     scheduler: &Scheduler,
     write: &QueuedWrite,

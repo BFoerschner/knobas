@@ -25,16 +25,7 @@ use crate::{Fixture, fetch};
 ///
 /// The view's own; [`SourceError::Unreachable`] when the instance does not
 /// answer.
-#[cfg_attr(
-    any(
-        feature = "v1_0",
-        feature = "v1_3",
-        feature = "v1_5",
-        feature = "v1_6",
-        feature = "v1_7"
-    ),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub(crate) fn view_with_standing(
     fixture: &Fixture,
     entity: &str,
@@ -72,13 +63,7 @@ pub(crate) fn view_with_standing(
 /// [`SourceError::Protocol`] for another repository or a commit the
 /// repository does not have; [`SourceError::Unreachable`] when the instance
 /// does not answer.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn read_tree(
     fixture: &Fixture,
     repository: &str,
@@ -155,13 +140,7 @@ pub(crate) fn read_tree(
 
 /// What a section draws from a stored tree (#2676): [`crate::code::tree_ask`]
 /// for the fixture's own source id, after [`try_send`]ing `/trees/ask`.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn tree_ask(
     fixture: &Fixture,
     entity: &str,
@@ -176,13 +155,7 @@ pub(crate) fn tree_ask(
 /// With `"tree": {"send": true}`, a drawing call first tries to send
 /// `GET <base><path>`, which the host refuses: the call answers all the
 /// same, and a test sees the request never arrive.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 fn try_send(fixture: &Fixture, path: &str) {
     if fixture
         .tree
@@ -202,13 +175,7 @@ fn try_send(fixture: &Fixture, path: &str) {
 
 /// A section drawn from a stored tree (#2676): [`crate::code::stored_view`],
 /// after [`try_send`]ing `/trees/view`.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn tree_view(
     fixture: &Fixture,
     entity: &str,
@@ -228,13 +195,7 @@ pub(crate) fn tree_view(
 /// [`SourceError::Protocol`] (404) for a tip that is no commit of the
 /// repository, or a section its tree does not have;
 /// [`SourceError::Unreachable`] when the instance does not answer.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn view_at_tip(
     fixture: &Fixture,
     entity: &str,
@@ -267,13 +228,7 @@ pub(crate) fn view_at_tip(
 /// # Errors
 ///
 /// [`SourceError::Unreachable`] when the instance does not answer.
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) fn diff_gets(
     fixture: &Fixture,
     key: &str,
@@ -329,11 +284,5 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
 }
 
 pub(crate) mod mirror;
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) mod walks;

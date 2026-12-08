@@ -594,6 +594,32 @@
      "fps": 55,
      "longestTask": 60
     }
+   },
+   "adapter-trace": {
+    "1": {
+     "fps": 58
+    },
+    "4": {
+     "fps": 55,
+     "longestTask": 60
+    },
+    "6": {
+     "fps": 55,
+     "longestTask": 60
+    }
+   },
+   "adapter-picked": {
+    "1": {
+     "fps": 58
+    },
+    "4": {
+     "fps": 55,
+     "longestTask": 60
+    },
+    "6": {
+     "fps": 55,
+     "longestTask": 60
+    }
    }
   },
   "type": {

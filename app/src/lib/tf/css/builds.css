@@ -120,7 +120,7 @@
 /* ---------- Builds, the run page (#853): prototype-6's .bhead chip, .problem and the Run panel ---------- */
 .tf-bhead h1 .tf-run-chip { font-size: calc(var(--t-sm) * var(--fs)); vertical-align: 4px; }
 .tf-runbody { padding: 16px 22px 24px; }
-/* The run page's steps bar (#1003, R-9.10): prototype-6's `.steps2`, one SVG so widths are attributes. */
+/* The steps bar (#1003, R-9.10; `TfStepsBar`, shared since #2791): prototype-6's `.steps2`, one SVG so widths are attributes. */
 /* A passing step is quiet (its tint with ink words), so a failed or running step is the only loud thing on the bar. */
 .tf-stepsbar { margin: 0 22px 14px; height: 30px; border-radius: 5px; overflow: hidden; }
 .tf-stepsbar > svg { display: block; }
@@ -132,10 +132,18 @@
 .tf-sbseg.tf-run { fill: var(--info); }
 .tf-sbseg.tf-wait { fill: var(--rule); }
 .tf-stepsbar text { fill: var(--ink); font-size: calc(var(--t-xs) * var(--fs)); pointer-events: none; }
-/* A command is code, a size down so its wider face holds the bar's line. `nameWidth` in `TfRun.svelte` measures both. */
+/* A command is code, a size down so its wider face holds the bar's line. `nameWidth` in `TfStepsBar.svelte` measures both. */
 .tf-stepsbar text.tf-sbcmd { --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); font-size: calc(var(--t-2xs) * var(--fs)); letter-spacing: normal; }
 .tf-sbseg:is(.tf-err, .tf-run) ~ text { fill: var(--sheet); }
 .tf-sbseg.tf-wait ~ text { fill: var(--ink-2); }
+/* A step that waits and one held, a *Steps* block's alone (#2792): Builds never draws them, so its four rules above
+   stay as they are. A dashed edge (half the stroke, inside the segment) tells each from a failed or a passed step
+   without its colour (`MARKED` in `steps-bar.ts`). */
+.tf-sbseg.tf-warn { fill: var(--warn); }
+.tf-sbseg.tf-muted { fill: var(--rule); }
+.tf-sbseg:is(.tf-warn, .tf-muted) { stroke: var(--sheet); stroke-width: 4px; stroke-dasharray: 5 3; }
+.tf-sbseg.tf-warn ~ text { fill: var(--sheet); }
+.tf-sbseg.tf-muted ~ text { fill: var(--ink-2); }
 .tf-stepsbar a { cursor: pointer; }
 .tf-stepsbar a:hover .tf-sbseg, .tf-stepsbar a:focus-visible .tf-sbseg { opacity: .85; }
 .tf-stepsbar a:focus-visible { outline: none; }
@@ -352,6 +360,8 @@
 .tf-rbp-h h2 { --fs: var(--size-code); font: 600 calc(var(--t-xl) * var(--fs)) var(--mono); font-variant-ligatures: var(--mono-ligatures); min-width: 0; overflow-wrap: anywhere; }
 .tf-rbp-sub { color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); margin: 4px 0 14px; }
 .tf-rbp .tf-problem { margin-bottom: 10px; }
+/* Its context line was a `<p>` here before the shared `TfProblem` (#2791) drew it as a `<span>`: it keeps a paragraph's wrap. */
+.tf-rbp .tf-problem .tf-dim { text-wrap: pretty; }
 .tf-rbp-ok { display: flex; align-items: center; gap: 8px; font-size: calc(var(--t-md) * var(--fs)); margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); }
 /* What ran here beside what ran on the default branch, and in a word what that means; failures lead. */
 .tf-rbp .tf-rbt { table-layout: fixed; width: 100%; margin-top: 4px; }

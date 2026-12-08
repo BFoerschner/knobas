@@ -1,0 +1,375 @@
+/**
+ * The harness for the adapter page over the fake backend (spec #2784, #2788): the app's own mount over the whole fake
+ * IPC, the fixture installed and three sources of it added, so a test opens the fixture's page at an address, presses,
+ * advances the watch under a fake clock, and reads what is drawn. Restored slim from the tests the purge of #2781
+ * deleted (`0b9cf5861^:app/src/lib/shell/dev/adapter-page.test.svelte.ts`).
+ *
+ * A test file calls {@link usePageHarness} once at its top, so each test is unmounted and put back after it; each test
+ * then opens the page with {@link openPage}, which installs the fake.
+ * The page's data is the fake's (`fake/views/adapter-page.ts`); a test that needs other data passes its own handlers
+ * to {@link openPage}.
+ */
+import { flushSync, mount, unmount } from "svelte";
+import { afterEach, vi } from "vitest";
+
+import App from "../../../App.svelte";
+import type { PageAddress } from "../../ipc/entity";
+import { viewStateQuery } from "../../tf/adapter-page/address";
+import { colourBlind } from "../../tf/colour-blind.svelte";
+import { zoom } from "../../tf/zoom.svelte";
+import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { until as waitUntil } from "../test-wait";
+import { dialog } from "../test-dom";
+import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
+import { attach as attachMoves } from "./fake/moves";
+
+/** The fixture's page, as its nav entry addresses it. */
+export const PAGE = "#/wasm-fixture.survey-desk";
+/** The yard: the first address of the source whose config sets `"lanes": true`. */
+export const YARD = `${PAGE}/a-yard`;
+/** Noon on the fake's day, in the reader's own zone. */
+export const NOON = new Date(2026, 11, 1, 12, 0, 0).getTime();
+
+export type Handlers = Record<string, Handler>;
+
+/** Every `page_view` the app sent since the page opened, as `<source> <path>`, and `?<view state>` when one is set. */
+export const reads: string[] = [];
+/** Every write the app queued since the page opened, as the payload `submit_write` or `submit_writes` was handed. */
+export const writes: unknown[] = [];
+/** Every `submit_writes` since the page opened (#2800): the payloads of one bulk, queued in one command. */
+export const bulks: unknown[][] = [];
+
+let target: HTMLDivElement | undefined;
+let app: Record<string, unknown> | undefined;
+
+/** The fake's commands with the fixture installed from its manifest and three sources of it: the yard, one with none, one down. */
+export function withFixture(handlers: Handlers = demoHandlers()): Handlers {
+  const manifest = "/releases/harbour/knobas-adapter.json";
+  const preview = handlers["preview_install_adapter"]!({ manifest }) as { confirm_sha256: string };
+  handlers["install_adapter"]!({ manifest, sha256: preview.confirm_sha256 });
+  const add = (id: string, display_name: string, config: Record<string, unknown>) =>
+    handlers["add_source"]!({
+      input: { id, display_name, config, adapter_kind: "wasm-fixture", base_url: "https://yard.example", auth_kind: "Pat", sync_interval_secs: 900, enabled: true },
+    });
+  add("a-yard", "Harbour yard", { lanes: true });
+  add("b-quay", "Quay", {});
+  add("c-down", "Harbour down", { fault: "unreachable" });
+  return handlers;
+}
+
+/** `handlers` with every `page_view` written to {@link reads}, and every write to {@link writes} and a bulk to {@link bulks}. */
+function counted(handlers: Handlers): Handlers {
+  const pageView = handlers["page_view"]!;
+  const submit = handlers["submit_write"]!;
+  const submitAll = handlers["submit_writes"]!;
+  return {
+    ...handlers,
+    submit_write: (args) => {
+      writes.push(args["payload"]);
+      return submit(args);
+    },
+    submit_writes: async (args) => {
+      const queued: unknown = await submitAll(args);
+      const payloads = args["payloads"] as unknown[];
+      writes.push(...payloads);
+      bulks.push(payloads);
+      return queued;
+    },
+    page_view: (args) => {
+      const address = args["address"] as PageAddress;
+      const state = viewStateQuery(address.state);
+      reads.push(`${String(args["sourceId"])} ${address.path}${state === "" ? "" : `?${state}`}`);
+      return pageView(args);
+    },
+  };
+}
+
+/**
+ * Mounts the app at `hash` over the fake with the fixture installed and waits for the page's nav entry. `change` may
+ * swap or wrap the fake's commands first (another `page_view` answer, a write that fails).
+ */
+export async function openPage(hash: string = YARD, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
+  reads.length = 0;
+  writes.length = 0;
+  bulks.length = 0;
+  // The fake queue tells a write's movement on the bridge, queued to sent, as the dev server attaches it.
+  attachMoves(installFakeTauri(counted(change(withFixture()))));
+  target = document.createElement("div");
+  document.body.append(target);
+  location.hash = hash;
+  app = mount(App, { target, props: {} });
+  await until(() => [...target!.querySelectorAll(".tf-nav a")].some((a) => a.firstChild?.textContent?.trim() === "Survey desk"), "the page's nav entry never came");
+}
+
+/** The yard under {@link fakeClock}, opened at its address and drawn: its 39 transfers. */
+export async function openYard(change?: (handlers: Handlers) => Handlers): Promise<void> {
+  fakeClock();
+  await openPage(YARD, change);
+  await until(() => drawnRows().length === 39, "the table never drew");
+}
+
+/** Unmounts the app and puts back what a test of the page dirties. */
+export function closePage(): void {
+  if (app) unmount(app);
+  app = undefined;
+  target?.remove();
+  target = undefined;
+  colourBlind.reset();
+  zoom.reset();
+  vi.useRealTimers();
+  forgetWalk();
+  unwatchScrolls();
+  // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
+  Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
+  history.replaceState(null, "", location.pathname + location.search);
+}
+
+const drawnBox = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect")!;
+const drawnScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+
+/**
+ * The list items the app scrolls into view from now on, in order (#2810); the top bar bringing its nav link into view
+ * is left out. jsdom lays nothing out and has no
+ * `scrollIntoView`, so this gives every element the box of an 800 px window from the top, and every list item one
+ * below it (`inView: false`, the default: a trace too long to see whole) or inside it (`inView: true`). Put back by
+ * {@link closePage}.
+ */
+export function watchScrolls({ inView = false }: { inView?: boolean } = {}): Element[] {
+  const scrolled: Element[] = [];
+  const box = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 1000, x: 0, y: top, width: 1000, height: bottom - top, toJSON: () => ({}) }) as DOMRect;
+  Object.defineProperty(Element.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value(this: Element) {
+      return this.tagName === "LI" && !inView ? box(2000, 2020) : this.tagName === "LI" ? box(300, 320) : box(0, 800);
+    },
+  });
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      if (this.tagName === "LI") scrolled.push(this);
+    },
+  });
+  return scrolled;
+}
+function unwatchScrolls(): void {
+  Object.defineProperty(Element.prototype, "getBoundingClientRect", drawnBox);
+  if (drawnScroll) Object.defineProperty(Element.prototype, "scrollIntoView", drawnScroll);
+  else delete (Element.prototype as Partial<Element>).scrollIntoView;
+}
+
+/** Runs {@link closePage} after each test of the calling file. */
+export function usePageHarness(): void {
+  afterEach(closePage);
+}
+
+/**
+ * Fakes the clock from `now`: `Date`, the timeouts and the intervals, so the watch reads only when
+ * {@link advanceWatch} moves time. Call it before {@link openPage}, and wait with this file's {@link until}.
+ */
+export function fakeClock(now: number = NOON): void {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now });
+}
+
+/** The real `setTimeout`, taken when this file loads, before any test fakes the clock. */
+const realSetTimeout = globalThis.setTimeout;
+
+/**
+ * Waits for `condition` as `test-wait`'s `until` does, but under {@link fakeClock} the clock stands still while it
+ * waits. Vitest's `waitFor`, which that `until` uses, moves a faked clock on by its poll interval at every look (5 ms),
+ * so a draw slowed by a loaded machine would let the watch read and the running times count on between two
+ * {@link advanceWatch} calls. Here each look runs only the timers already due and the wait itself is on the real clock.
+ */
+export async function until(
+  condition: () => boolean,
+  whatWasWaitedFor: string,
+  { timeout = 3_000, interval = 5 }: { timeout?: number; interval?: number } = {},
+): Promise<void> {
+  if (!vi.isFakeTimers()) return waitUntil(condition, whatWasWaitedFor, { timeout, interval });
+  const start = performance.now();
+  for (;;) {
+    vi.advanceTimersByTime(0);
+    flushSync();
+    if (condition()) return;
+    if (performance.now() - start >= timeout) throw new Error(`${whatWasWaitedFor} (waited ${timeout} ms with the fake clock held at ${new Date().toISOString()})`);
+    await new Promise<void>((resolve) => realSetTimeout(resolve, interval));
+  }
+}
+
+/** Moves the fake clock on by `ms`, running the watch's reads and the counts on the way, then flushes the draw. */
+export async function advanceWatch(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
+  flushSync();
+}
+
+// -- Reading what is drawn.
+
+/** An element's words, its whitespace folded. */
+export const text = (el: Element | null | undefined): string => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+/** The shown page. */
+export const shown = (): HTMLElement | null => target?.querySelector<HTMLElement>(".tf-kept:not([hidden])") ?? null;
+/** The shown page's title. */
+export const title = (): string => text(shown()?.querySelector("h1"));
+/** The shown page's table. */
+export const table = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-vt") ?? null;
+/** The table's header, column by column, the pick box's left out (#2799). */
+export const headers = (): string[] => [...(table()?.querySelectorAll("[role=columnheader]") ?? [])].filter((cell) => cell.querySelector("input[type=checkbox]") === null).map(text);
+/** The table's drawn rows. */
+export const drawnRows = (): HTMLElement[] => [...(table()?.querySelectorAll<HTMLElement>(".tf-vt-body > [role=row]") ?? [])];
+/** A row's cells, its pick box's left out (#2799): the first is the table's first column. */
+export const cells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<HTMLElement>("[role=gridcell]")].filter((cell) => cell.querySelector("input[type=checkbox]") === null);
+/** A row's pick box (#2799), where its table draws one. */
+export const box = (row: HTMLElement | undefined): HTMLInputElement | null => row?.querySelector<HTMLInputElement>("input[type=checkbox]") ?? null;
+/** The table header's box, which picks every drawn row. */
+export const headBox = (): HTMLInputElement | null => table()?.querySelector<HTMLInputElement>("[role=columnheader] input[type=checkbox]") ?? null;
+/** The keys of the drawn rows whose box is ticked, in the table's order. */
+export const picked = (): string[] => drawnRows().filter((row) => box(row)?.checked === true).map((row) => lines(cells(row)[1])[0]!);
+/** An element's words piece by piece as drawn: each innermost element's words, the empty ones left out (a key cell reads `["reefer-89806319", "Reefer lane"]`). */
+export const lines = (el: Element | null | undefined): string[] =>
+  [...(el?.querySelectorAll("*") ?? [])].filter((one) => one.childElementCount === 0).map(text).filter((words) => words !== "");
+/** The shown page's head: its title, the echo of a write to the address after it, and its actions. */
+export const head = (): HTMLElement | null => shown()?.querySelector("h1")?.closest<HTMLElement>("header") ?? null;
+/** A row's *Actions* cell, its last: its actions' buttons, or the echo of a write pressed there. */
+export const actions = (row: HTMLElement | undefined): HTMLElement | undefined => (row === undefined ? undefined : cells(row).at(-1));
+/** The drawn row whose key is `key`. */
+export const rowOf = (key: string): HTMLElement | undefined => drawnRows().find((row) => lines(cells(row)[1])[0] === key);
+/** The table's bulk bar (#2800), drawn while a row is picked. */
+export const bar = (): HTMLElement | null => table()?.querySelector<HTMLElement>("[role=toolbar]") ?? null;
+/** The bulk bar's actions, each as its button's words and the words beside it: `Pause 2 (1 left out: …)`. */
+export const offers = (): string[] => [...(bar()?.querySelectorAll<HTMLElement>(".tf-vt-offer") ?? [])].map(text);
+/** The bulk bar's button whose words start with `words`. */
+export function barButton(words: string): HTMLButtonElement {
+  const found = [...(bar()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b).startsWith(words));
+  if (!found) throw new Error(`no button "${words}" in ${bar() === null ? "no bar" : `the bar: ${text(bar())}`}`);
+  return found;
+}
+/** The shown page's notes (a banner over a table, #2802), each its words and its buttons' words, in page order. */
+export const notes = (): { words: string; buttons: string[] }[] =>
+  [...(shown()?.querySelectorAll<HTMLElement>(".tf-bnote") ?? [])].map((el) => ({ words: text(el.querySelector(".tf-bnote-t")), buttons: [...el.querySelectorAll("button")].map(text) }));
+/** The shown page's problem block (#2793): its words, and its buttons' words; `null` where none is drawn. */
+export const problem = (): { words: string; buttons: string[] } | null => {
+  const el = shown()?.querySelector<HTMLElement>(".tf-problem");
+  return el === null || el === undefined ? null : { words: text(el), buttons: [...el.querySelectorAll("button")].map(text) };
+};
+export { dialog };
+/** The open dialog's paragraphs: what it says. */
+export const dialogLines = (): string[] => [...(dialog()?.querySelectorAll("p") ?? [])].map(text);
+/** The filter bar's pill buttons. */
+const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])];
+/** The filter bar's pills, as their words and counts, a pressed one marked `*`. */
+export const pills = (): string[] =>
+  pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
+
+/** The segments of the shown page's steps bar (#2792), each its tip and whether a press reaches it (a link, or a step drawn with none). */
+export const steps = Object.assign(
+  (): { tip: string; pressable: boolean }[] =>
+    segments().map((segment) => ({ tip: segment.getAttribute("aria-label") ?? "", pressable: segment.tagName.toLowerCase() === "a" })),
+  {
+    /** The state each segment is drawn in, from its `tf-<state>` class: `ok`, `err`, `run`, `warn` or `muted`. */
+    drawn: (): string[] =>
+      segments().map((segment) => [...(segment.querySelector(".tf-sbseg")?.classList ?? [])].find((name) => name !== "tf-sbseg")?.replace(/^tf-/, "") ?? ""),
+    /** The steps bar's segment `at`, to press. */
+    segment: (at: number): Element => {
+      const found = segments()[at];
+      if (!found) throw new Error(`no step ${at} among ${JSON.stringify(steps())}`);
+      return found;
+    },
+  },
+);
+const segments = (): Element[] => [...(shown()?.querySelectorAll('[aria-label="Steps"] > :is(a, [role=img])') ?? [])];
+
+/**
+ * The shown page's timeline (#2794): its entries as drawn, each its time as said, whether it is a heading, its words
+ * (label, text, then each chip's), its chips' addresses and whether it is marked as the one the address leads to
+ * (`aria-current`, #2810); and its filter (`Show`) with the line beside it.
+ */
+export const timeline = Object.assign(
+  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[]; marked: boolean }[] =>
+    timelineEntries().map((entry) => ({
+      at: text(entry.querySelector("time")),
+      heading: entry.querySelector("h1, h2, h3, h4, [role=heading]") !== null,
+      words: entryWords(entry),
+      opens: [...(entry.children[3]?.children ?? [])].map((chip) => chip.getAttribute("href")),
+      marked: entry.hasAttribute("aria-current") && entry.getAttribute("aria-current") !== "false",
+    })),
+  {
+    /** The words of each entry marked as the one the address leads to (#2810). */
+    marked: (): string[][] => timeline().flatMap((entry) => (entry.marked ? [entry.words] : [])),
+    /** The filter's choices, the pressed one marked `*`. */
+    shows: (): string[] => showButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`),
+    /** The filter's choice `words`, to press. */
+    show: (words: string): HTMLButtonElement => {
+      const found = showButtons().find((b) => text(b) === words);
+      if (!found) throw new Error(`no choice "${words}" among ${JSON.stringify(timeline.shows())}`);
+      return found;
+    },
+    /** The quiet line beside the filter. */
+    line: (): string => text(showGroup()?.nextElementSibling),
+    /** The drawn entries, as elements: what a read that adds entries must leave in place. */
+    elements: (): Element[] => timelineEntries(),
+  },
+);
+/** An entry's label, its own text and each chip's words: its last two parts, the text's chips apart from its words. */
+function entryWords(entry: Element): string[] {
+  const [label, words] = [entry.children[2], entry.children[3]];
+  const own = [...(words?.childNodes ?? [])].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent ?? "");
+  return [text(label), own.join("").replace(/\s+/g, " ").trim(), ...[...(words?.children ?? [])].map(text)];
+}
+const showGroup = (): Element | null => shown()?.querySelector('[role=group][aria-label="Show"]') ?? null;
+const showButtons = (): HTMLButtonElement[] => [...(showGroup()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+const timelineEntries = (): Element[] => [...(showGroup()?.parentElement?.parentElement?.querySelectorAll(":scope > ol > li") ?? [])];
+
+// -- Pressing.
+
+/** The pill whose words start with `name`. */
+export function pill(name: string): HTMLButtonElement {
+  const found = pillButtons().find((b) => text(b).startsWith(name));
+  if (!found) throw new Error(`no pill "${name}" among ${JSON.stringify(pills())}`);
+  return found;
+}
+
+/** The shown page's button whose words are `words`. */
+export function button(words: string): HTMLButtonElement {
+  const found = [...(shown()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b) === words);
+  if (!found) throw new Error(`no button "${words}" on the shown page`);
+  return found;
+}
+
+/** The open dialog's button whose words are `words`. */
+export function dialogButton(words: string): HTMLButtonElement {
+  const found = [...(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b) === words);
+  if (!found) throw new Error(`no button "${words}" in ${dialog() === null ? "no dialog" : `the dialog: ${text(dialog())}`}`);
+  return found;
+}
+
+/**
+ * A click on `el`, then the draw flushed. An SVG element (a steps bar's segment) has no `click()`: it gets the event,
+ * and an SVG link that nothing cancelled is followed as a browser follows it, which jsdom does not.
+ */
+export function press(el: Element): void {
+  if (el instanceof HTMLElement) el.click();
+  else {
+    const followed = el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    const href = el.tagName.toLowerCase() === "a" ? el.getAttribute("href") : null;
+    if (followed && href !== null) location.hash = href;
+  }
+  flushSync();
+}
+
+/** A shift-click on `el` (a range of rows' boxes, #2799), then the draw flushed. */
+export function shiftPress(el: HTMLElement): void {
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));
+  flushSync();
+}
+
+/** A key pressed on `el`, which has the focus (a row's `x`, #2799): it bubbles to the window as a typed key does. */
+export function keyOn(el: HTMLElement, name: string, mods: KeyboardEventInit = {}): void {
+  el.focus();
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...mods }));
+  flushSync();
+}
+
+/** A key pressed on the window, as the shell's keys hear it. */
+export function key(name: string, mods: KeyboardEventInit = {}): void {
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...mods }));
+  flushSync();
+}

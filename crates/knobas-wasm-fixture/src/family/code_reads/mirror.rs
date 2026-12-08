@@ -33,13 +33,7 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
         .collect();
 }
 
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 mod current {
     use knobas_adapter_sdk::SourceError;
     use knobas_adapter_sdk::spi::view::SourceView;
@@ -293,11 +287,5 @@ mod current {
     }
 }
 
-#[cfg(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)))]
+#[cfg(since_1_8)]
 pub(crate) use current::{follow_up, mirror_listing, mirror_view, read};

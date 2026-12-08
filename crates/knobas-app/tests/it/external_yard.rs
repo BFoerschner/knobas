@@ -271,14 +271,13 @@ async fn a_linked_transfer_stays_and_a_run_that_expires_most_of_the_yard_is_not_
     )
     .await;
     let mut conn = connector.connect().await.unwrap();
-    // Half an hour of the yard, read every ten minutes: most transfers come
-    // to rest done.
-    for now in [
-        NOON,
-        "2026-12-01T12:10:00Z",
-        "2026-12-01T12:20:00Z",
-        "2026-12-01T12:30:00Z",
-    ] {
+    // Half an hour of the yard, read every two minutes: most transfers come
+    // to rest done. Fewer reads keep too few of them for that (#2802): the
+    // reefer lane's that reach *Stack* while its channel is stopped wait
+    // there and never rest.
+    for minutes in (0..=30).step_by(2) {
+        let now = format!("2026-12-01T12:{minutes:02}:00Z");
+        let now = now.as_str();
         let yard = yard_at(&registry, now);
         knobas_sync::expiry::at(
             at(now),
@@ -374,7 +373,9 @@ async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
             ("done".into(), Keep::Day, None),
             ("failed".into(), Keep::Week, None),
             // A transfer the yard let go (#2778).
-            ("removed".into(), Keep::Week, None)
+            ("removed".into(), Keep::Week, None),
+            // A transfer the reader aborted (#2795).
+            ("aborted".into(), Keep::Week, None)
         ]
     );
     assert_eq!(listed[0].states[1].tone, Some(Tone::Err));
@@ -394,7 +395,8 @@ async fn the_source_s_keep_times_are_listed_set_applied_and_dropped_with_it() {
         [
             ("done".into(), Keep::Day, Some(Keep::DoNotKeep)),
             ("failed".into(), Keep::Week, None),
-            ("removed".into(), Keep::Week, None)
+            ("removed".into(), Keep::Week, None),
+            ("aborted".into(), Keep::Week, None)
         ]
     );
     assert!(

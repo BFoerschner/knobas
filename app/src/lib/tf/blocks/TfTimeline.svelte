@@ -1,0 +1,94 @@
+<!--
+  The *Timeline* block (spec #2784, #2794; CONTEXT.md *timeline*): what a source records of one item, entry by entry, as
+  the mockup's trace draws it (`mockups/orchestra/`): the time with its milliseconds, a mark in the entry's tone, its label,
+  its text and the chips that open an address. A heading starts a step and is drawn as one; an error is tinted and edged.
+
+  Its *Everything / Steps / Problems* filter is the block's own (`timeline.ts`) and calls nobody. The entries are keyed by
+  their place, so a read of the watch that adds entries draws them at the end and the drawn ones keep theirs. A timeline
+  past the source's limit says it shows the first and how many there are.
+
+  `focus` (#2810) is the entry the address leads to, as a press on a step names it: drawn marked (`aria-current`, an ink
+  outline, as a selection is) and brought to the top of the page where it is not wholly in view, before the frame paints.
+  Only when the timeline lands or `focus` changes: a read of the watch that leaves it the same scrolls nothing (ADR-0067,
+  nothing moves once drawn). Where the filter hides it, the filter goes back to *Everything*, so the press lands where it
+  said; a filter pressed after that is the reader's and scrolls nothing.
+-->
+<script lang="ts">
+  import { flushSync, tick, untrack } from "svelte";
+  import type { TimelineChip, TimelineEntry } from "../../ipc/entity";
+  import { entryClock, shownEntries, shownLine, SHOWS, wholeInView, type TimelineShow } from "./timeline";
+
+  let {
+    entries,
+    total,
+    focus,
+    hrefOf,
+  }: {
+    entries: TimelineEntry[];
+    total: number | undefined;
+    /** The place of the entry the address leads to, or none (#2810). */
+    focus: number | undefined;
+    /** The address a chip opens, as its link's `href`; `null` where the view stands on no page, which draws it unlinked. */
+    hrefOf: (chip: TimelineChip) => string | null;
+  } = $props();
+
+  let show = $state<TimelineShow>("all");
+  const shown = $derived(shownEntries(entries, show));
+  const line = $derived(shownLine(shown.length, entries.length, total));
+
+  let list = $state<HTMLOListElement>();
+  /** The focus last brought into view, so a read that leaves it the same scrolls nothing. Not reactive. */
+  let landed: number | undefined;
+  $effect(() => {
+    const at = focus;
+    if (at === landed) return;
+    landed = at;
+    if (at === undefined) return;
+    untrack(() => {
+      if (!shownEntries(entries, show).includes(at)) show = "all";
+    });
+    // After this flush draws the mark (and the entries *Everything* brings back), before the frame paints.
+    void tick().then(() => {
+      if (at !== landed) return;
+      flushSync();
+      const entry = list?.querySelector('li[aria-current="true"]');
+      if (entry && !wholeInView(entry)) entry.scrollIntoView?.({ block: "start" });
+    });
+  });
+</script>
+
+<div class="tf-tl">
+  <div class="tf-tl-bar">
+    <div class="tf-seg" role="group" aria-label="Show">
+      {#each SHOWS as [mode, words] (mode)}
+        <button type="button" aria-pressed={show === mode} onclick={() => (show = mode)}>{words}</button>
+      {/each}
+    </div>
+    <!-- Holds its room whether or not it says anything, so a press moves nothing under it. -->
+    <span class="tf-tl-count">{line ?? ""}</span>
+  </div>
+  {#if entries.length === 0}
+    <p class="tf-item-meta">Nothing is recorded yet.</p>
+  {:else if shown.length === 0}
+    <p class="tf-item-meta">{show === "steps" ? "No entry starts a step." : "No entry is a problem."}</p>
+  {:else}
+    <ol class="tf-tl-list" bind:this={list}>
+      {#each shown as at (at)}
+        {@const entry = entries[at]!}
+        {@const when = entryClock(entry.at)}
+        <li class={["tf-tl-e", `tf-tl-${entry.tone}`, { "tf-tl-head": entry.heading === true }]} aria-current={at === focus ? "true" : undefined}>
+          <span class="tf-tl-at"><time datetime={entry.at}>{when.clock}<span class="tf-tl-ms">{when.ms}</span></time></span>
+          <span class="tf-tl-dot" aria-hidden="true"></span>
+          <span class="tf-tl-label">{entry.label}</span>
+          <!-- A heading is one to a screen reader too, so the trace reads as steps with their detail under them. -->
+          <svelte:element this={entry.heading === true ? "h3" : "span"} class="tf-tl-text"
+            >{entry.text}{#each entry.chips ?? [] as chip, c (c)}
+              {@const href = hrefOf(chip)}
+              {" "}{#if href !== null}<a class="tf-chip tf-info tf-tl-chip" {href}>{chip.label}</a>{:else}<span class="tf-chip tf-info tf-tl-chip">{chip.label}</span>{/if}
+            {/each}</svelte:element
+          >
+        </li>
+      {/each}
+    </ol>
+  {/if}
+</div>

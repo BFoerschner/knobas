@@ -78,13 +78,7 @@ pub const TICKETS: [Ticket; 3] = [
 /// source stores, converted to Markdown by the SDK and declared so (#2687),
 /// and lists the tickets on a board (#2686). An older build keeps the record
 /// it always had.
-const DECLARED: bool = cfg!(not(any(
-    feature = "v1_0",
-    feature = "v1_3",
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)));
+const DECLARED: bool = cfg!(since_1_8);
 
 /// The ticket's type: BERTH-3 is the epic BERTH-1 sits under.
 fn sort(key: &str) -> &'static str {
@@ -231,7 +225,7 @@ pub fn reach(status: &str) -> &'static [&'static str] {
 }
 
 /// The harbour's people, `(account, name)`: who a ticket can be assigned to.
-#[cfg(not(feature = "v1_5"))]
+#[cfg(since_1_6)]
 pub const PEOPLE: [(&str, &str); 3] = [
     ("harbourmaster", "Ines Harbourmaster"),
     ("pilot-ana", "Ana Pilot"),
@@ -239,20 +233,16 @@ pub const PEOPLE: [(&str, &str); 3] = [
 ];
 
 /// The labels a ticket may carry.
-#[cfg(not(feature = "v1_5"))]
+#[cfg(since_1_6)]
 pub const LABELS: [&str; 3] = ["fenders", "reefers", "cranes"];
 
 /// The priorities, in the source's order.
-#[cfg(not(feature = "v1_5"))]
+#[cfg(since_1_6)]
 pub const PRIORITIES: [&str; 3] = ["High", "Medium", "Low"];
 
 /// Whether this build reads attachments' bytes (1.8.0, #2673): only then
 /// does a ticket list its attachments.
-const ATTACHES: bool = cfg!(not(any(
-    feature = "v1_5",
-    feature = "v1_6",
-    feature = "v1_7"
-)));
+const ATTACHES: bool = cfg!(since_1_8);
 
 /// The berth ticket's attachments, `(name, mime, bytes)`: the crane's photo
 /// and the berth manual, the code host's own files (#2673).
@@ -275,10 +265,7 @@ const ATTACHED_TO: &str = "BERTH-1";
 /// The attachment of ticket `key` at `url`, its name and bytes: the
 /// address its `content` names, `attachments/<key>/<name>` after the base
 /// URL or alone. `None` for an address it does not list.
-#[cfg_attr(
-    any(feature = "v1_5", feature = "v1_6", feature = "v1_7"),
-    allow(dead_code)
-)]
+#[cfg_attr(not(since_1_8), allow(dead_code))]
 pub fn attachment(key: &str, url: &str) -> Option<(&'static str, &'static [u8])> {
     let (at, name) = url.rsplit_once("attachments/")?.1.split_once('/')?;
     if !ATTACHES || at != key || key != ATTACHED_TO {
@@ -313,7 +300,7 @@ fn attachments_of(key: &str, base_url: &str) -> serde_json::Value {
 }
 
 /// The fixture's own field: a due date.
-#[cfg(not(feature = "v1_5"))]
+#[cfg(since_1_6)]
 pub const DUE: &str = "due";
 
 pub fn kind() -> KindInfo {
@@ -411,7 +398,7 @@ pub fn payload_paths() -> KindPaths {
 /// fields read that goes with `edit_ticket`.
 pub fn role() -> RoleClaim {
     let mut reads = vec!["reachable_transitions".to_owned()];
-    if cfg!(not(feature = "v1_5")) {
+    if cfg!(since_1_6) {
         reads.push(knobas_adapter_sdk::spi::role::TICKET_FIELDS.to_owned());
     }
     RoleClaim {
@@ -424,7 +411,7 @@ pub fn role() -> RoleClaim {
 /// The writes the tickets add.
 pub fn write_ops() -> Vec<String> {
     let mut ops = vec!["transition".to_owned()];
-    if cfg!(not(feature = "v1_5")) {
+    if cfg!(since_1_6) {
         ops.push("edit_ticket".to_owned());
     }
     ops
@@ -522,7 +509,7 @@ pub fn transition(base_url: &str, key: &str, status: &str) -> Result<WriteReceip
 /// An edit of `key`, its `EditTicket` fields as JSON: refused before
 /// anything is sent when it carries nothing, or a field of its own other
 /// than [`DUE`]; otherwise sent whole.
-#[cfg(not(feature = "v1_5"))]
+#[cfg(since_1_6)]
 pub fn edit(
     base_url: &str,
     key: &str,
@@ -551,7 +538,7 @@ pub fn edit(
 }
 
 /// What a person may change on `key`.
-#[cfg(not(feature = "v1_5"))]
+#[cfg(since_1_6)]
 pub fn fields(key: &str) -> Option<serde_json::Value> {
     let (_, summary, _, priority, assignee, labels) = *find(key)?;
     let shown = assignee
@@ -571,7 +558,7 @@ pub fn fields(key: &str) -> Option<serde_json::Value> {
 
 /// The choices of `field` matching `typed`: the harbour's people, or its
 /// labels. Each list is whole.
-#[cfg(not(feature = "v1_5"))]
+#[cfg(since_1_6)]
 pub fn options(key: &str, field: &str, typed: &str) -> Option<serde_json::Value> {
     find(key)?;
     let typed = typed.trim().to_lowercase();

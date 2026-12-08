@@ -1016,16 +1016,191 @@ where
             addresses.push(crate::page::PageAddress::new(opens.page.clone(), path));
         }
     }
-    for address in addresses {
+    // 36. A step of a steps block names only keys its page names (#2792): a
+    //     press goes to the view state the step names, and a key the page
+    //     does not name is dropped, so the press would lead nowhere new --
+    //     see `SourceView::check_steps`. Held on the same addresses as 33,
+    //     and on every item's detail (`check_views`), which names no keys.
+    // 37. A problem block names what stopped (#2793): its heading is not
+    //     blank -- see `SourceView::check_problems`. On the same addresses,
+    //     and on every item's detail.
+    // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
+    //     entries, a `total` only past what it sent, a `focus` only on an
+    //     entry it sent (#2810), instants RFC 3339 and oldest first, and
+    //     chips worded and naming only keys its page names -- see
+    //     `SourceView::check_timelines`. On the same addresses and on every
+    //     item's detail, which names no keys. 33 and 35 to 39 hold on every
+    //     tab a page head of those addresses names too (a trace stands on its
+    //     item's *Trace* tab).
+    let mut seen: Vec<crate::page::PageAddress> = Vec::new();
+    while let Some(address) = addresses.pop() {
+        if seen.contains(&address) {
+            continue;
+        }
+        seen.push(address.clone());
         match s.page_view(&address).await {
             Ok(Some(view)) => {
+                for block in view.every_block() {
+                    let crate::view::Block::PageHead { tabs, .. } = block else {
+                        continue;
+                    };
+                    for tab in tabs {
+                        let mut open = crate::page::PageAddress::new(
+                            address.page.clone(),
+                            address.path.clone(),
+                        );
+                        if let Some(value) = &tab.value {
+                            open.state.insert(tab.key.clone(), vec![value.clone()]);
+                        }
+                        addresses.push(open);
+                    }
+                }
                 if let Err(error) = view.check_tables() {
                     panic!("page_view of {address:?}: {error}");
+                }
+                let keys = d
+                    .roles
+                    .iter()
+                    .find(|claim| claim.role == address.page)
+                    .and_then(|claim| claim.page.as_ref())
+                    .map(|page| page.state_keys.as_slice())
+                    .unwrap_or_default();
+                if let Err(error) = view.check_steps(keys) {
+                    panic!("page_view of {address:?}: clause 36: {error}");
+                }
+                if let Err(error) = view.check_problems() {
+                    panic!("page_view of {address:?}: clause 37: {error}");
+                }
+                if let Err(error) = view.check_bulk() {
+                    panic!("page_view of {address:?}: clause 35: {error}");
+                }
+                if let Err(error) = view.check_timelines(keys) {
+                    panic!("page_view of {address:?}: clause 38: {error}");
+                }
+                if let Err(error) = view.check_named_items() {
+                    panic!("page_view of {address:?}: clause 39: {error}");
                 }
             }
             Ok(None) => {}
             Err(error) => panic!("page_view of {address:?} fails: {error}"),
         }
+    }
+    // 34. The views handed the payload (#2808): what knobas asks once the
+    //     mirror holds an item live. Handed the payload the sync emitted,
+    //     every live item's view, with and without its standing, and the
+    //     address clause 31 opens for it answer without failing and draw
+    //     what the source still has as the reads without the payload draw
+    //     it: a view where they draw one, with the same sections, and the
+    //     same standing.
+    check_payload_views(&*s, &d, &sink.0).await;
+    // 35. Only a table row's action is bulk-able (spec #2784, #2799): a
+    //     bulk-able action makes its table draw a box on every row, so on
+    //     the toolbar, an actions block, a page head, a note or a problem
+    //     block (#2793) it means nothing -- see `SourceView::check_bulk`. Held on the addresses
+    //     clause 33 reads, in its loop above, and on every item's detail
+    //     (`check_views`).
+    // 39. An action that names its items is no row action (spec #2784,
+    //     #2801): pressed, it writes once to each item it names, so it stands
+    //     off a table row, is not bulk-able, names no `entity`, and names
+    //     each item once, none blank -- see `SourceView::check_named_items`.
+    //     Held where 35 is: in clause 33's loop above, the tabs it reads
+    //     included, and on every item's detail (`check_views`).
+}
+
+/// Clause 34: the reads handed the payload agree with the reads without it
+/// for every item the sync emitted live, which the source still has.
+async fn check_payload_views(
+    s: &dyn crate::Source,
+    d: &crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) {
+    fn sections(view: Option<&crate::view::SourceView>) -> Option<Vec<(&str, bool)>> {
+        view.map(|view| {
+            view.sections
+                .iter()
+                .map(|section| (section.id.as_str(), section.deferred))
+                .collect()
+        })
+    }
+    for item in items.iter().filter(|item| !item.deleted) {
+        let id = item.entity.to_string();
+        let plain = s
+            .view(&id, None)
+            .await
+            .unwrap_or_else(|error| panic!("the source view of {id} fails: {error}"));
+        let with = s
+            .view_with_payload(&id, None, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "view_with_payload of {id}, handed the payload the sync emitted, fails: {error}"
+                )
+            });
+        assert_eq!(
+            sections(with.as_ref()),
+            sections(plain.as_ref()),
+            "view_with_payload of {id}, an item the source still has, must draw the sections \
+             view draws"
+        );
+        let standing = s
+            .view_with_standing(&id, None)
+            .await
+            .unwrap_or_else(|error| panic!("view_with_standing of {id} fails: {error}"));
+        let both = s
+            .view_with_standing_and_payload(&id, None, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "view_with_standing_and_payload of {id}, handed the payload the sync \
+                     emitted, fails: {error}"
+                )
+            });
+        assert_eq!(
+            (sections(both.answer.as_ref()), both.standing),
+            (sections(standing.answer.as_ref()), standing.standing),
+            "view_with_standing_and_payload of {id}, an item the source still has, must draw \
+             the sections and say the standing view_with_standing does"
+        );
+    }
+    for paths in &d.payload_paths {
+        let (Some(opens), Some(item)) = (
+            &paths.opens_at,
+            items
+                .iter()
+                .find(|item| item.kind == paths.kind && !item.deleted),
+        ) else {
+            continue;
+        };
+        let Some(path) = opens.path_of(&item.entity.key) else {
+            continue;
+        };
+        let address = crate::page::PageAddress::new(opens.page.clone(), path);
+        let plain = s
+            .page_view(&address)
+            .await
+            .unwrap_or_else(|error| panic!("page_view of {address:?} fails: {error}"));
+        let with = s
+            .page_view_with_payload(&address, &item.payload)
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "page_view_with_payload of {address:?}, handed the payload the sync emitted \
+                     for {}, fails: {error}",
+                    item.entity
+                )
+            });
+        if let Some(view) = &with
+            && let Err(error) = view.check_tables()
+        {
+            panic!("page_view_with_payload of {address:?}: {error}");
+        }
+        assert_eq!(
+            sections(with.as_ref()),
+            sections(plain.as_ref()),
+            "page_view_with_payload of {address:?}, the address of {}, which the source still \
+             has, must draw the sections page_view draws",
+            item.entity
+        );
     }
 }
 
@@ -2088,7 +2263,13 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// A drawn view is held to the two things the shell depends on: its section
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
-/// tab makes when it is first opened.
+/// tab makes when it is first opened. It is held to clauses 35 to 39 too: no
+/// action on it is bulk-able outside a table's row (`SourceView::check_bulk`);
+/// its steps and timelines keep their shape and set no key, since a detail
+/// names no view state (`check_steps`, `check_timelines`); its problem blocks
+/// are headed (`check_problems`); and an action naming its items is no row
+/// action (`SourceView::check_named_items`). A deferred section's own read
+/// is held to them as well.
 async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     for item in items {
         let id = item.entity.to_string();
@@ -2101,6 +2282,7 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             ),
         };
         let Some(view) = view else { continue };
+        hold_a_detail(&view, &id);
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
             assert!(
@@ -2126,7 +2308,34 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
                  exactly that section, not deferred, got {read:?}",
                 section.id
             );
+            // The shell draws a deferred section's blocks as it draws the
+            // first answer's, so they are held to the same clauses (#2814).
+            if let Ok(Some(one)) = &read {
+                hold_a_detail(one, &format!("{id} (section {:?})", section.id));
+            }
         }
+    }
+}
+
+/// Clauses 35 to 39 on one answer of an item's detail (`check_views`), the
+/// first or a deferred section's: `id` names it in the panic.
+fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
+    if let Err(error) = view.check_bulk() {
+        panic!("the source view of {id}: clause 35: {error}");
+    }
+    // A detail names no view state: the shell draws its steps and chips
+    // as no link, so one that sets a key leads nowhere.
+    if let Err(error) = view.check_steps(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 36: {error}");
+    }
+    if let Err(error) = view.check_problems() {
+        panic!("the source view of {id}: clause 37: {error}");
+    }
+    if let Err(error) = view.check_timelines(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 38: {error}");
+    }
+    if let Err(error) = view.check_named_items() {
+        panic!("the source view of {id}: clause 39: {error}");
     }
 }
 
@@ -3466,8 +3675,64 @@ mod tests {
         /// The same two tables behind the external host, which fails the
         /// read of such a view (clause 33).
         DrawsTwoTablesNamingNoneBehindTheHost,
+        /// Claims `test:thing` with a page whose first address answers a
+        /// table whose row carries a bulk-able action: conforming (clause
+        /// 35, #2799).
+        DrawsABulkAbleRowAction,
+        /// The same page with the bulk-able action on its toolbar (clause
+        /// 35).
+        DrawsABulkAbleToolbarAction,
+        /// Marks its item detail's toolbar action bulk-able (clause 35).
+        MarksItsDetailToolbarBulkAble,
+        /// Claims `test:thing` with a page whose first address draws a note
+        /// whose action names two items: conforming (clause 39, #2801).
+        DrawsANoteNamingItsItems,
+        /// The same page with that action on a table's row (clause 39).
+        DrawsARowActionNamingItsItems,
+        /// Names two items in its item detail's toolbar action, which also
+        /// names an `entity` (clause 39).
+        NamesItemsAndAnEntityOnItsDetail,
+        /// Draws a steps block whose steps set no key, a problem block
+        /// headed `Lift` and a timeline oldest first on its item detail:
+        /// conforming (clauses 36 to 38 on a detail).
+        DrawsStepsAProblemAndATimelineOnItsDetail,
+        /// The same detail, one step setting `tab`: a detail names no view
+        /// state (clause 36).
+        DrawsAStepOnAKeyOnItsDetail,
+        /// The same detail, its problem block's heading blank (clause 37).
+        DrawsABlankProblemOnItsDetail,
+        /// The same detail, its timeline's second instant before its first
+        /// (clause 38).
+        DrawsATimelineGoingBackOnItsDetail,
+        /// Defers its item detail's *Log* tab, whose own read draws a
+        /// problem block with a blank heading (clause 37 on a deferred
+        /// section).
+        DrawsABlankProblemOnADeferredTab,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a steps block: one step sets `tab`, one sets
+        /// nothing. Conforming (clause 36, #2792).
+        DrawsStepsOnItsKeys,
+        /// The same steps block, one step setting `at`, a key the page does
+        /// not name (clause 36).
+        DrawsAStepOnAKeyItsPageLacks,
+        /// Claims `test:thing` with a page whose first address draws a
+        /// problem block headed `Lift`: conforming (clause 37, #2793).
+        DrawsAProblem,
+        /// The same problem block with a blank heading (clause 37).
+        DrawsAProblemWithABlankHeading,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a head with the tabs *Overview* and *Trace*
+        /// (`tab=trace`), and whose *Trace* draws a timeline, oldest first:
+        /// conforming (clause 38, #2794).
+        DrawsATimelineOnATab,
+        /// The same, its timeline's second instant before its first, on the
+        /// *Trace* tab alone (clause 38, which reads the tabs a head names).
+        DrawsATimelineGoingBackOnATab,
+        /// The same timeline, oldest first, its `focus` on a third entry it
+        /// did not send (clause 38, #2810).
+        DrawsATimelineFocusedPastItsEntries,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3492,6 +3757,10 @@ mod tests {
         /// the mirror holds, answers it with another status, as one the
         /// source dropped (#2778), though the source still has it.
         RefreshesWithThePayloadAsDropped,
+        /// Draws its item's view, but handed the payload the mirror holds,
+        /// draws it as one the source dropped (#2808), in a section of its
+        /// own, though the source still has it.
+        ViewsWithThePayloadAsDropped,
         /// Reads nothing by id and walks its item with what stands under it
         /// (ADR-0047), finding nothing on a source nothing changed: the
         /// conforming case of the walk.
@@ -3614,9 +3883,15 @@ mod tests {
                         }
                         Behavior::ClaimsItsCustomRole => vec![RoleClaim::new("test:thing", [])],
                         Behavior::DeclaresAPage
+                        | Behavior::DrawsAProblem
+                        | Behavior::DrawsAProblemWithABlankHeading
                         | Behavior::DrawsTwoTablesNamedApart
                         | Behavior::DrawsTwoTablesNamingNone
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
+                        | Behavior::DrawsABulkAbleRowAction
+                        | Behavior::DrawsABulkAbleToolbarAction
+                        | Behavior::DrawsANoteNamingItsItems
+                        | Behavior::DrawsARowActionNamingItsItems
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
@@ -3624,6 +3899,16 @@ mod tests {
                         }
                         Behavior::DeclaresAPageWithABlankName => {
                             vec![RoleClaim::new("test:thing", []).with_page(" ")]
+                        }
+                        Behavior::DrawsStepsOnItsKeys
+                        | Behavior::DrawsAStepOnAKeyItsPageLacks
+                        | Behavior::DrawsATimelineOnATab
+                        | Behavior::DrawsATimelineGoingBackOnATab
+                        | Behavior::DrawsATimelineFocusedPastItsEntries => {
+                            vec![
+                                RoleClaim::new("test:thing", [])
+                                    .with_page_state_keys("Things", &["tab"]),
+                            ]
                         }
                         Behavior::ClaimsAnotherAdaptersCustomRole => {
                             vec![RoleClaim::new("other-adapter:thing", [])]
@@ -4169,6 +4454,61 @@ mod tests {
                      view but one names itself",
                 ));
             }
+            if matches!(
+                self.behavior,
+                Behavior::DrawsABulkAbleRowAction | Behavior::DrawsABulkAbleToolbarAction
+            ) && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let pause = serde_json::json!({
+                    "write_op": "source_action", "label": "Pause", "confirm": null,
+                    "values": { "id": "pause" }, "bulk": true,
+                });
+                let table = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "table", "columns": [], "empty": "",
+                    "rows": [{ "key": "one", "cells": [], "actions": [pause] }],
+                }))
+                .expect("a table");
+                let mut view = crate::view::SourceView::new(vec![crate::view::ViewSection {
+                    id: "page".into(),
+                    title: "Things".into(),
+                    count: None,
+                    deferred: false,
+                    blocks: vec![table],
+                }]);
+                if self.behavior == Behavior::DrawsABulkAbleToolbarAction {
+                    view.actions = vec![serde_json::from_value(pause).expect("an action")];
+                }
+                return Ok(Some(view));
+            }
+            if matches!(
+                self.behavior,
+                Behavior::DrawsANoteNamingItsItems | Behavior::DrawsARowActionNamingItsItems
+            ) && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let retry = serde_json::json!({
+                    "write_op": "source_action", "label": "Retry all 2…", "confirm": null,
+                    "values": { "id": "retry" }, "items": ["test:one", "test:two"],
+                });
+                let block = if self.behavior == Behavior::DrawsANoteNamingItsItems {
+                    serde_json::json!({ "type": "note", "text": "Two failed.", "actions": [retry] })
+                } else {
+                    serde_json::json!({
+                        "type": "table", "columns": [], "empty": "",
+                        "rows": [{ "key": "one", "cells": [], "actions": [retry] }],
+                    })
+                };
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![serde_json::from_value(block).expect("a block")],
+                    },
+                ])));
+            }
             let two = match self.behavior {
                 Behavior::DrawsTwoTablesNamedApart => Some("steps"),
                 Behavior::DrawsTwoTablesNamingNone => Some(""),
@@ -4195,6 +4535,105 @@ mod tests {
                             panel: Box::new(table(id)),
                             main: Box::new(table("")),
                         }],
+                    },
+                ])));
+            }
+            let key = match self.behavior {
+                Behavior::DrawsStepsOnItsKeys => Some("tab"),
+                Behavior::DrawsAStepOnAKeyItsPageLacks => Some("at"),
+                _ => None,
+            };
+            if let Some(key) = key
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let steps = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "steps", "steps": [
+                        { "name": "Load", "tone": "ok", "tip": "Load", "state": { key: ["trace"] } },
+                        { "name": "Weigh", "tone": "err", "tip": "Weigh" },
+                    ],
+                }))
+                .expect("a steps block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![crate::view::Block::Stack {
+                            blocks: vec![steps],
+                        }],
+                    },
+                ])));
+            }
+            let heading = match self.behavior {
+                Behavior::DrawsAProblem => Some("Lift"),
+                Behavior::DrawsAProblemWithABlankHeading => Some(" "),
+                _ => None,
+            };
+            if let Some(heading) = heading
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let problem = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "problem", "heading": heading, "detail": "The crane did not answer.",
+                }))
+                .expect("a problem block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![problem],
+                    },
+                ])));
+            }
+            let second = match self.behavior {
+                Behavior::DrawsATimelineOnATab | Behavior::DrawsATimelineFocusedPastItsEntries => {
+                    Some("2026-12-01T11:59:41.007Z")
+                }
+                Behavior::DrawsATimelineGoingBackOnATab => Some("2026-12-01T11:59:40.249Z"),
+                _ => None,
+            };
+            // The entry the trace leads to (#2810): the failure, or one past
+            // the two it sends.
+            let focus = match self.behavior {
+                Behavior::DrawsATimelineFocusedPastItsEntries => 2,
+                _ => 1,
+            };
+            if let Some(second) = second
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let on_trace = address
+                    .state
+                    .get("tab")
+                    .is_some_and(|tab| tab == &["trace"]);
+                let block = if on_trace {
+                    serde_json::json!({ "type": "timeline", "entries": [
+                        { "at": "2026-12-01T11:59:40.250Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 1 of 1" },
+                        { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed.",
+                          "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }] },
+                    ], "focus": focus })
+                } else {
+                    serde_json::json!({
+                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
+                        "sub": null, "facts": [], "actions": [],
+                        "tabs": [
+                            { "name": "Overview", "key": "tab", "value": null },
+                            { "name": "Trace", "key": "tab", "value": "trace" },
+                        ],
+                    })
+                };
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
                     },
                 ])));
             }
@@ -4477,6 +4916,31 @@ mod tests {
             Err(SourceError::protocol(format!("unsupported op: {op:?}")))
         }
 
+        /// Handed the payload, the adapter that draws a live item as dropped
+        /// answers a section of its own (#2808); every other one asks `view`.
+        async fn view_with_payload(
+            &self,
+            entity: &str,
+            section: Option<&str>,
+            payload: &serde_json::Value,
+        ) -> Result<Option<crate::view::SourceView>, SourceError> {
+            use crate::view::{Block, SourceView, ViewSection};
+            if self.behavior != Behavior::ViewsWithThePayloadAsDropped {
+                let _ = payload;
+                return self.view(entity, section).await;
+            }
+            Ok(Some(SourceView::new(vec![ViewSection {
+                id: "kept".into(),
+                title: "Kept".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Text {
+                    text: "the source no longer has it".into(),
+                    markdown: false,
+                }],
+            }])))
+        }
+
         /// The conforming adapter draws an overview and a deferred log, so the
         /// happy path walks both halves of clause 9.
         async fn view(
@@ -4520,9 +4984,72 @@ mod tests {
                     actions: vec![],
                     sections: vec![overview("overview")],
                 })),
+                (Behavior::NamesItemsAndAnEntityOnItsDetail, None) => Ok(Some(SourceView {
+                    actions: vec![crate::view::ViewAction {
+                        items: vec!["test:one".into(), "test:two".into()],
+                        entity: Some("test:three".into()),
+                        ..crate::view::ViewAction::new("source_action", "Retry all 2…")
+                    }],
+                    sections: vec![overview("overview")],
+                })),
+                (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
+                    actions: vec![crate::view::ViewAction {
+                        bulk: true,
+                        ..crate::view::ViewAction::new("source_action", "Pause")
+                    }],
+                    sections: vec![overview("overview")],
+                })),
+                (
+                    Behavior::DrawsStepsAProblemAndATimelineOnItsDetail
+                    | Behavior::DrawsAStepOnAKeyOnItsDetail
+                    | Behavior::DrawsABlankProblemOnItsDetail
+                    | Behavior::DrawsATimelineGoingBackOnItsDetail,
+                    None,
+                ) => {
+                    let mut step =
+                        serde_json::json!({ "name": "Load", "tone": "ok", "tip": "Load" });
+                    if self.behavior == Behavior::DrawsAStepOnAKeyOnItsDetail {
+                        step["state"] = serde_json::json!({ "tab": ["trace"] });
+                    }
+                    let heading = match self.behavior {
+                        Behavior::DrawsABlankProblemOnItsDetail => " ",
+                        _ => "Lift",
+                    };
+                    let second = match self.behavior {
+                        Behavior::DrawsATimelineGoingBackOnItsDetail => "2026-12-01T11:59:40.249Z",
+                        _ => "2026-12-01T11:59:41.007Z",
+                    };
+                    let blocks = serde_json::json!([
+                        { "type": "steps", "steps": [step] },
+                        { "type": "problem", "heading": heading, "detail": "The crane did not answer." },
+                        { "type": "timeline", "entries": [
+                            { "at": "2026-12-01T11:59:40.250Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 1 of 1" },
+                            { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed." },
+                        ] },
+                    ]);
+                    Ok(Some(SourceView {
+                        actions: vec![],
+                        sections: vec![ViewSection {
+                            blocks: serde_json::from_value(blocks).expect("three blocks"),
+                            ..overview("overview")
+                        }],
+                    }))
+                }
                 (_, None) => Ok(Some(SourceView {
                     actions: vec![],
                     sections: vec![overview("overview"), log(true)],
+                })),
+                (Behavior::DrawsABlankProblemOnADeferredTab, Some("log")) => Ok(Some(SourceView {
+                    actions: vec![],
+                    sections: vec![ViewSection {
+                        blocks: vec![Block::Problem {
+                            heading: " ".into(),
+                            detail: Some("The crane did not answer.".into()),
+                            context: None,
+                            actions: vec![],
+                        }],
+                        ..log(false)
+                    }],
                 })),
                 (_, Some("log")) => Ok(Some(SourceView {
                     actions: vec![],
@@ -4872,6 +5399,175 @@ mod tests {
         rejects(
             Behavior::DrawsTwoTablesNamingNoneBehindTheHost,
             "fails: protocol: test adapter: page view of \"\": two tables name no `id`",
+        )
+        .await;
+    }
+
+    // -- clause 36: a step names only its page's keys (#2792) ---------------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_steps_name_its_keys() {
+        run(Behavior::DrawsStepsOnItsKeys)
+            .await
+            .expect("a step that sets `tab`, which the page names, and one that sets nothing");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_step_that_sets_a_key_its_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAStepOnAKeyItsPageLacks,
+            "clause 36: step \"Load\" sets key \"at\", which its page does not name",
+        )
+        .await;
+    }
+
+    // -- clause 37: a problem block names what stopped (#2793) --------------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_problem_names_what_stopped() {
+        run(Behavior::DrawsAProblem)
+            .await
+            .expect("a problem block headed by the step that stopped");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_problem_block_with_a_blank_heading() {
+        rejects(
+            Behavior::DrawsAProblemWithABlankHeading,
+            "clause 37: a problem block's heading is blank",
+        )
+        .await;
+    }
+
+    // -- clause 35: only a table row's action is bulk-able (#2799) --------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_row_action_is_bulk_able() {
+        run(Behavior::DrawsABulkAbleRowAction)
+            .await
+            .expect("a row's action marked bulk-able");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_page_whose_toolbar_action_is_bulk_able() {
+        rejects(
+            Behavior::DrawsABulkAbleToolbarAction,
+            "clause 35: the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_item_detail_whose_toolbar_action_is_bulk_able() {
+        rejects(
+            Behavior::MarksItsDetailToolbarBulkAble,
+            "clause 35: the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
+        )
+        .await;
+    }
+
+    // -- clause 39: an action that names its items is no row action (#2801)
+
+    #[tokio::test]
+    async fn accepts_a_note_whose_action_names_its_items() {
+        run(Behavior::DrawsANoteNamingItsItems)
+            .await
+            .expect("a note's action naming two items");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_row_action_that_names_its_items() {
+        rejects(
+            Behavior::DrawsARowActionNamingItsItems,
+            "clause 39: row \"one\"'s action \"Retry all 2…\" names its items: a row's action acts on its row",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_item_detail_action_naming_its_items_and_an_entity() {
+        rejects(
+            Behavior::NamesItemsAndAnEntityOnItsDetail,
+            "clause 39: the toolbar's action \"Retry all 2…\" names its items and the entity \"test:three\"",
+        )
+        .await;
+    }
+
+    // -- clauses 36 to 38 on an item's detail (#2814) ------------------------
+
+    #[tokio::test]
+    async fn accepts_a_detail_whose_steps_problem_and_timeline_keep_their_shape() {
+        run(Behavior::DrawsStepsAProblemAndATimelineOnItsDetail)
+            .await
+            .expect("a step setting no key, a headed problem and a timeline oldest first");
+    }
+
+    /// A detail names no view state: the shell draws its steps and chips as
+    /// no link, so a step setting a key leads nowhere.
+    #[tokio::test]
+    async fn rejects_a_detail_whose_step_sets_a_key() {
+        rejects(
+            Behavior::DrawsAStepOnAKeyOnItsDetail,
+            "the source view of test:1, which names no view state: clause 36: step \"Load\" sets key \"tab\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_detail_whose_problem_block_has_a_blank_heading() {
+        rejects(
+            Behavior::DrawsABlankProblemOnItsDetail,
+            "the source view of test:1: clause 37: a problem block's heading is blank",
+        )
+        .await;
+    }
+
+    /// The shell draws a deferred tab's blocks as the first answer's, so
+    /// its own read is held to the same clauses.
+    #[tokio::test]
+    async fn rejects_a_detail_whose_deferred_tab_draws_a_blank_problem() {
+        rejects(
+            Behavior::DrawsABlankProblemOnADeferredTab,
+            "the source view of test:1 (section \"log\"): clause 37: a problem block's heading is blank",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_detail_whose_timeline_goes_back() {
+        rejects(
+            Behavior::DrawsATimelineGoingBackOnItsDetail,
+            "the source view of test:1, which names no view state: clause 38: timeline entry 1 (\"Lift failed.\")",
+        )
+        .await;
+    }
+
+    // -- clause 38: a timeline keeps its shape, on a tab too (#2794) --------
+
+    #[tokio::test]
+    async fn accepts_a_trace_tab_whose_timeline_keeps_its_shape() {
+        run(Behavior::DrawsATimelineOnATab)
+            .await
+            .expect("a timeline oldest first, its chip on a key the page names, on a tab");
+    }
+
+    /// The timeline stands on the *Trace* tab alone: the clause reads the
+    /// tabs the first address's head names to find it.
+    #[tokio::test]
+    async fn rejects_a_timeline_on_a_tab_whose_instants_go_back() {
+        rejects(
+            Behavior::DrawsATimelineGoingBackOnATab,
+            "clause 38: timeline entry 1 (\"Lift failed.\") at 2026-12-01T11:59:40.249Z is before the entry before it",
+        )
+        .await;
+    }
+
+    /// #2810: the entry a timeline leads to is one it sent.
+    #[tokio::test]
+    async fn rejects_a_timeline_focused_past_its_entries() {
+        rejects(
+            Behavior::DrawsATimelineFocusedPastItsEntries,
+            "clause 38: a timeline's `focus` is 2 beside 2 entries",
         )
         .await;
     }
@@ -6201,6 +6897,19 @@ mod tests {
         rejects(
             Behavior::RefreshesWithThePayloadAsDropped,
             "refresh_with_payload of test:1 disagrees with the sync at the declared path",
+        )
+        .await;
+    }
+
+    /// What the app asks once the mirror holds the item (#2808, clause
+    /// 34): handed the payload the sync wrote for an item the source still
+    /// has, the view is the one `view` draws, not one drawn as dropped.
+    #[tokio::test]
+    async fn rejects_a_view_with_the_payload_that_draws_a_live_item_as_dropped() {
+        rejects(
+            Behavior::ViewsWithThePayloadAsDropped,
+            "view_with_payload of test:1, an item the source still has, must draw the sections \
+             view draws",
         )
         .await;
     }

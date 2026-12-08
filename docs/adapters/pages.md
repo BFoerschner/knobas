@@ -152,6 +152,42 @@ Each part is bound to a key of your view state. A pill adds its value to the key
 
 A line with a tone and the writes that answer it. `tone` and `actions` may be left out; a note with no tone is the neutral line.
 
+A note over a table is how a page says why rows stopped, one note for each cause. The fixture draws one over its yard's table for each stopped channel a transfer in scope waits on: *Start REF* names the channel's item in its `entity`, and *Recover all N…* names the transfers that wait in its `items` ([Writes](#writes)). Draw one only where your adapter can tell the cause from what it reads; knobas adds no note of its own.
+
+### Steps
+
+```json
+{"type": "steps", "steps": [
+  {"name": "Unlash", "tone": "ok", "tip": "Unlash, step 1 of 3", "state": {"tab": ["trace"], "entry": ["0"]}},
+  {"name": "Lift", "tone": "err", "tip": "Lift, step 2 of 3. Lift failed. The crane did not answer within 30 s.",
+   "state": {"tab": ["trace"], "entry": ["1"]}}]}
+```
+
+The steps bar Builds draws a run with (1.11.0): a segment for each step in order, its `name` fitted to the bar's width, toned by `tone`, with `tip` on hover and for a screen reader. A step's `state` is where a press goes: the same page, source and path with that view state in place of the address's own. Every key it sets must be one of your `state_keys`, which the battery's clause 36 holds. A step without `state` is drawn but not pressable. Right after the page head, the bar is drawn in the head, above its tabs; anywhere else it is drawn where it stands. Draw the steps taken, not a tail of steps to come.
+
+### Problem
+
+```json
+{"type": "problem", "heading": "Lift", "detail": "The crane did not answer within 30 s.",
+ "context": "2 other transfers of the Rail lane wait at Lift.",
+ "actions": [{"write_op": "source_action", "label": "Retry…", "fields": [], "values": {"id": "retry_transfer"},
+              "entity": "yard:rail-89806311", "confirm": "Retry rail-89806311 from Lift? It runs the step again with what it had."}]}
+```
+
+Builds' problem block (1.11.0), the one loud thing on a page: `heading` names what stopped, `detail` is your own words drawn preformatted, `context` a quiet line under the actions, and `actions` the writes that answer it ([Writes](#writes)). `detail`, `context` and `actions` may be left out. A blank heading fails the battery's clause 37. Its actions are never bulk-able, but one may name its items: a *Recover all 3…* that names every transfer stopped at the same step answers the problem for all of them at once ([Writes](#writes)).
+
+### Timeline
+
+```json
+{"type": "timeline", "entries": [
+  {"at": "2026-12-01T11:59:40.120Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 2 of 3"},
+  {"at": "2026-12-01T11:59:40.600Z", "tone": "err", "label": "Lift", "text": "Lift failed. The crane did not answer within 30 s.",
+   "chips": [{"label": "Rail lane", "path": "", "state": {"scope": ["rail"]}}]}],
+ "focus": 0}
+```
+
+What your source records of one item, entry by entry (1.11.0), such as a trace. The example's address leads to its first entry (`"focus": 0`, see below). Send the entries oldest first. `at` is RFC 3339 to the millisecond, and knobas says it as a clock time with its milliseconds. `tone` marks the entry, and `err` and `warn` are what the *Problems* filter keeps, each under its heading. An entry with `heading` starts a step: it is drawn as a heading, and the *Steps* filter keeps it. `label` stands in a column of its own, the step or the part that wrote it, and `text` says what happened. A chip opens an address on the same page and source, its `path` and its `state`, and every key that state sets must be one of your `state_keys`. `heading`, `chips` and a chip's `state` may be left out. The filter is knobas' own and reads nothing from you. When the watch reads the address again, the entries already drawn keep their place and new ones join at the end, so keep an entry's place in the list the same from read to read. Send at most 500 entries (`view::TIMELINE_ENTRIES`). Where you hold more, send the first 500 and the count in `total`, and knobas says it shows the first 500 of that many. `focus` is the place in `entries`, from 0, of the entry the address leads to: name it in a step's `state` (a key such as `entry` among your `state_keys`) and answer it here, and a press on that step opens the timeline with that entry marked and brought to the top of the page, unless it is already in view. knobas scrolls only when the timeline lands or `focus` changes, never when the watch reads the same `focus` again, and shows every entry again if its filter hid that one. So answer it from the address alone: a `focus` that moves while the address stays would move the page under the reader. Leave it out where the address leads to no entry. The battery's clause 38 holds all of this, on tabs too, and refuses a `focus` past the entries you sent.
+
 ### Columns, a stack and a side panel
 
 Three blocks arrange others and draw nothing of their own. Each holds whole blocks: a column holds one block, a side panel one panel block and one main block, and a stack puts several under each other, which is how several stand in one column.
@@ -187,7 +223,9 @@ While a page is in front and the window visible, knobas reads the address in fro
 
 ## Writes
 
-A page head's toolbar, a table row's `actions`, an `actions` block and a note's `actions` are view actions, declared as every source action is ([writes.md](writes.md)): `write_op` `"source_action"`, its id in `values`, listed in `source_actions`. Each goes through knobas' write queue and reaches your `write`. An action targets the item it names in its own `entity`, else its row's `entity`, else the address it was pressed on. A write to an address carries that address in `fields` under `"knobas:address"` (`ADDRESS_FIELD`); read it with `WriteOp::address()`, and never name a dialog field with the `knobas:` prefix. Draw an action the item cannot take now with its `disabled` reason. After it lands, answer the next read with the state the write set: the echo where it was pressed, *queued* then *sent*, goes once a read shows it.
+A page head's toolbar, a table row's `actions`, an `actions` block, a note's `actions` and a problem block's `actions` are view actions, declared as every source action is ([writes.md](writes.md)): `write_op` `"source_action"`, its id in `values`, listed in `source_actions`. Each goes through knobas' write queue and reaches your `write`. An action targets the item it names in its own `entity`, else its row's `entity`, else the address it was pressed on. A write to an address carries that address in `fields` under `"knobas:address"` (`ADDRESS_FIELD`); read it with `WriteOp::address()`, and never name a dialog field with the `knobas:` prefix. Draw an action the item cannot take now with its `disabled` reason. A row's action that makes sense for many items at once, such as *Pause* or *Retry…*, says `"bulk": true` (1.11.0): its table then draws a box on every row, and the rows the reader picks take it together, one write for each. Only a row's action is bulk-able; the battery's clause 35 fails one marked so on a toolbar, a page head, an actions block, a note or a problem block. While rows are picked, a bar over the table's header offers each bulk-able action they carry, matched across rows by its `write_op` and `values` (not its label). It acts on the picked rows where that action is enabled, one write for each item, and says how many it leaves out, followed by their `disabled` reasons: *Pause 2… (1 left out: A waiting transfer can be paused once the yard lets it go.)*. A row whose action names no item, on a row that names none, takes no part, and neither does an item a row before it already takes; the bar says so beside the count. On an item's detail such a row acts on the detail's item, alone and in a bulk, since the detail's view is of that item. A detail draws the boxes and the bar as a page does, and each write echoes there too: on its row, or after the title for an action off a table. A bulk always asks, in knobas' sentence with the count, then your action's `confirm` where it has one; a `confirm` that names its row is said once per row, up to three. Its writes are queued in one command in the table's order, all or none, and each row echoes its own. An action off a table row may name the items it acts on itself, as entity ids in `"items"` (1.11.0), such as *Recover all 12…* on a note over the processes that wait on a stopped channel: pressed, it asks once with the count, then your `confirm`, and queues one write for each item, each echoed on its row where a table draws it. knobas writes to the items your view named when the reader pressed it, so one that stops afterwards is left out until your next read names it. Such an action needs no picking: clause 39 fails one on a table row, one also marked bulk-able, one that also names an `entity`, and one that names an item twice or blank. After it lands, answer the next read with the state the write set: the echo where it was pressed, *queued* then *sent*, goes once a read shows it.
+
+A thing the reader writes to is an item of a kind of yours, synced and refreshed as one, as the fixture's channels are (`src/channels.rs`: *Start*, *Stop…* and *Reset* on each row name the channel's item). Its writes then get the queue's hold when the item changed after the write was queued, and the read-back after it lands. Only what is no item, such as the fixture's gate, targets the address. A write that deletes an item (the fixture's *Delete…* on a transfer) is followed by a refresh that answers gone, even handed the payload knobas keeps, so knobas tombstones it: the record kept of what the server let go of on its own is for housekeeping, not for a delete the reader asked for.
 
 ## A kind's address
 
@@ -213,11 +251,17 @@ A kind of many short-lived items may leave the mirror once they have rested in a
   "group": {"label": "Flow", "at": [["flow"]]}}}
 ```
 
-knobas expires them; you keep handing every item as you do and tombstone nothing yourself. How long each resting state is kept is the reader's, starting from your `keep`, and you never see it. An item the reader linked or put in a job never expires; a link knobas only proposes does not keep it. The first sync checks `finished` and `group` on real records: where no resting record resolves one, expiry is off for the kind and the source's health line names the path. An expired item is gone from the mirror, so the page's draws do not have it: a search or a range that reaches it is answered by `page-view` and `page-older`.
+knobas expires them; you keep handing every item as you do and tombstone nothing yourself. How long each resting state is kept is the reader's, starting from your `keep`, and you never see it. An item the reader linked or put in a job never expires; a link knobas only proposes does not keep it. The first sync checks `finished` and `group` on real records: where no resting record resolves one, expiry is off for the kind and the source's health line names the path. An expired item is gone from the mirror, so the page's draws do not have it: a search or a range that reaches it is answered by `page-view` and `page-older`. The same resting states end the follow after a write: an item a write leaves in any other state is refreshed until it rests ([writes.md](writes.md#followed-until-it-rests)).
+
+## An item the source no longer has
+
+From 1.11.0 knobas hands a view the payload it keeps of the item: `Adapter::view_with_payload(entity, section, payload)` for an item's detail and `Adapter::page_view_with_payload(address, payload)` for an address a kind's `opens_at` builds ([reference/interface.md](reference/interface.md#interface-payload-views-exported-optional-since-1110)). The payload is the record your sync last emitted, as the mirror holds it, and only for an item the mirror still holds: never one expired or tombstoned. Each defaults to its call without the payload, so implement them only where the source forgets items the mirror keeps, as the fixture's yard lets a transfer go 30 minutes after it starts, and drops it from its log after 2 hours. The battery's clause 34 asks them, handed the payload your sync emitted, of every live item's detail and of the address clause 31 opens, and holds each to what its plain call draws: the same sections and the same standing ([testing.md](testing.md#the-batterys-clauses)).
+
+Read the source first. Draw from the payload only when the source answers that it no longer has the item, and say so in the view: the fixture's dropped transfer has its page head with the payload's state, a sub that says *The yard no longer has this transfer. Drawn from what knobas kept.*, no actions and no `pace`, and its *Trace* tab draws a timeline rebuilt from the record (`family/pages.rs`, `dropped`). Where the payload is not one of your items, answer as the plain call would, *No such transfer*. A write that deletes an item still ends in a refresh that answers gone, even handed the payload ([Writes](#writes)).
 
 ## What knobas checks
 
-Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read.
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 36, on the same views, holds that a step of a `steps` block (1.11.0) sets only keys the page names in `state_keys`. Clause 37 holds that a `problem` block's heading is not blank. Clause 38 holds a `timeline` block (1.11.0) to its shape: at most 500 entries, a `total` only past what it sent, a `focus` only on an entry it sent, instants RFC 3339 and oldest first, and each chip worded and setting only keys the page names. Clause 39 holds that an action naming its `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank. Clauses 33 and 35 to 39 also read every tab a page head of those views names, so a block that stands on a tab is held too, and 35 to 39 hold on every item's detail as well, where a step or a chip sets no key: a detail names no view state.
 
 Run the local check over your release before you publish it ([testing.md](testing.md#static-what-install-checks)):
 
@@ -225,7 +269,7 @@ Run the local check over your release before you publish it ([testing.md](testin
 cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json
 ```
 
-It runs install's own checks. On success it names each page it held to the page rules. On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, where install names only the first. A rule names its first fault, so fix and run it again until it passes.
+It runs install's own checks. On success it names each page it held to the page rules, and each kind a write is followed on until it rests, with the end it is followed to ([writes.md](writes.md#followed-until-it-rests)). On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, where install names only the first. A rule names its first fault, so fix and run it again until it passes.
 
 ## Checklist for a page
 
@@ -239,4 +283,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] `page-rows` answers each key it knows as the table it names draws the row, whatever the view state narrows, and leaves out the rest.
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
 - [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 33 pass.
-- [ ] The local check passes and names your page.
+- [ ] A `steps`, `problem` or `timeline` block sets only `state_keys` in a step's or a chip's state, and a timeline's `focus` comes from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too.
+- [ ] Only a table row's action says `"bulk": true`, and its `confirm` reads after knobas' sentence with the count; an action that names `items` stands off a table row and names no `entity`; clauses 35 and 39 pass.
+- [ ] A kind whose items move after a write declares where they rest and is refreshed by id ([writes.md](writes.md#followed-until-it-rests)).
+- [ ] The local check passes, names your page and names each kind you expect a write to be followed on.

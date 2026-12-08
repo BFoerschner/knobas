@@ -206,6 +206,30 @@ pub async fn submit_write<R: tauri::Runtime>(
     }
 }
 
+/// Several writes queued **in one command** (#2797): a bulk action's one write for
+/// each item, or an action that names its items. Each payload is what
+/// [`submit_write`] takes, and each is checked as that checks one; then all
+/// are queued in one transaction, in the order given, so a bulk is never half
+/// queued. The answer is the rows as queued, in that order, once they exist:
+/// each is sent in the background as `submit_write`'s is, and echoes on its
+/// own on `activity:new`, its `detail.write_id` naming it.
+///
+/// # Errors
+///
+/// The first write that fails its check refuses the whole command with that
+/// write's own code (as [`submit_write`]'s) and reason, the message led by
+/// `write <n> of <count>: `, and no row is queued. `internal` if the queue's
+/// own writes fail, nothing queued either;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn submit_writes<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    payloads: Vec<serde_json::Value>,
+) -> Result<Vec<knobas_core::write_queue::QueuedWrite>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::write_queue::submit_all_in_background(&state, payloads).await
+}
+
 /// The tickets filed from `entity_id` that it does not link yet (#1953): each
 /// `CreateTicket` queued with `entity_id` as its `link_to` (a failed run's
 /// *Create ticket*, #1451) whose row still owes that link and that was not

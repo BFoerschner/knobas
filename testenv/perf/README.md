@@ -69,6 +69,14 @@ transfers (`?fake-page=3000`, which `frame-budget.sh` adds to `?fake-scale`), an
 over 60 ms is the line that the reads landing hold. With the pace at *press* the same scroll measures the table alone.
 The fixture's only: the saved database's yard holds the last half hour, about 150 rows.
 
+**A transfer's page and a picked table** (`adapter-trace`, `adapter-picked`, spec #2784, #2806). `adapter-trace` opens
+the yard's failed transfer on its *Trace* tab and scrolls it: the page head with its steps bar, then a timeline of 500
+entries, a timeline's most (`?fake-page-trace=500`, which `frame-budget.sh` adds: each step's heading gets entries under
+it, and the steps and how the transfer came to rest stay the fixture's). The address reads again every 2 s at its own pace, so reads land
+during the scroll. `adapter-picked` is `adapter-table` with three rows' boxes ticked and the bulk bar drawn over the
+header (#2799, #2800): a table that draws boxes keeps its header sticky, and new rows wait while anything is picked.
+Both hold `adapter-table`'s lines and are the fixture's only: the fixture's own traces hold a handful of entries.
+
 It prints the table it checked and leaves the run, the scrollers and `budget.md` in the folder it names. The lines are
 what the branch measured on the Mac (M2 Pro) with margin; a slower machine reads higher, so read a failure against the
 line's measure, then measure the same commit before the change to see what the change cost.
@@ -283,7 +291,25 @@ its table's rows are drawn; `adapter-row` presses a row, a transfer's address. T
 transfer every 20 s in its busiest lane, so a round's read often brings rows the held read or the mirror's draw lacked.
 They join at the table's top at once, since nobody points at it (ADR-0067, #2745). The place names its table's body
 (`joins`), and a row there pushed down by whole rows, with the body where it was and the rows' order kept, has `joined`
-rather than moved (#2767). Any other move of a row is `moved`, and fails.
+rather than moved (#2767). Any other move of a row is `moved`, and fails. `adapter-trace` (#2806) presses the *Trace* tab
+of the address the first row opens (pressed once before the rounds), useful once the timeline's first entry is drawn;
+*Overview* shows the address again before the return. The mirror keeps no trace, so the first press waits for one read
+of the source, as the return waits for `page_held`'s answer: one round trip either way. The backend answers the first
+read of a *Trace* address as fast as the watch's later reads: a median of 3.9 ms against 3.7, over 34 presses at load 3
+to 9 (#2815). On those runs the first press held its lines in five runs of six (4x 72 to 122 ms, 6x drawn 109 to 147).
+The other run took 462 ms at 4x in a busy moment: its reads went out 134 ms after the press (21 to 42 on the other runs)
+and the backend took four to five times its median to answer them. `adapter-page` went over at 4x in both runs that
+pressed it beside this place. That was not spec #2784's yard work (#2816): see *Comparing two fronts* below. At load 12
+or more each read took 30 to 190 ms and the 1x first press went over, while `adapter-row`, which draws from the row with
+no read, held (#2806). Before taking such a miss for the page's, compare the first `page_view` in `--timings` with the
+ticks around it: when they cost the same, the time is the machine's.
+
+**A failed transfer's Overview** (`adapter-problem`, spec #2784, story 79, #2817) starts on the yard narrowed to
+*Failed* (`?state=failed`) and presses its first row, useful once the *Overview*'s problem block (`.tf-problem`) is
+drawn: the step it failed at, the fixture's words for why, how many others of its lane stopped there, and *Retry…*. It
+measures the page where the problem block is drawn, which `adapter-row` passes by, since it is useful at the head's
+title. One transfer in twelve fails, so the yard always holds a few. The return goes back by the narrowed yard's address
+(`backGo`), so it presses a failed row again. It holds the yard's lines.
 
 **Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
 `localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
@@ -292,6 +318,21 @@ rather than moved (#2767). Any other move of a row is `moved`, and fails.
 probe's times. `--trace-cpu` samples the JavaScript too, which slows the open. `node testenv/perf/trace-open.mjs
 <trace>...` prints, from the press to the drawn frame, the main thread's busy time by kind (script, style, layout,
 paint, GC), every GC with the heap before and after, and each task of 10 ms or more with what it holds.
+
+**Comparing two fronts** (#2816). Build `main`'s front from a `git archive` with the worktree's `node_modules` linked,
+run both against one backend, and alternate them in ABBA order. If every round runs main first, anything that rises or
+falls over the run counts against the later side. #2815's review saw the spec's front take about 40 ms more than
+`main`'s on the yard's first press at 4x, over three rounds, each with main first. #2816 could not reproduce it. In
+alternated ABBA runs at load 2 to 5, four a side, the two fronts' means came within 11 ms of each other on both backends
+(the head's number first). On `be8b53fec`, the backend #2815 used, with its throttles `1,4,6`: 4x first useful 132
+against 139 ms, 6x drawn 230 against 219. On `7a74f865f`, with throttles `4,6`: 186 against 185, and 267 against 261.
+With `--throttle 20` the two overlapped (first useful 732 to 952 ms against 664 to 911), and at that rate the 10 ms of
+extra work at 1x that a 40 ms gap at 4x means would add 200 ms. The CPU profile put the yard's table at 21.3 ms against
+21.6 at 4x, and none of the spec's new code took more than 0.2 ms. Compare runs that use the same `--throttle` list: a
+4x first press that opens its run came about 35 ms later than one that follows a 1x round, on both fronts. Below load 5
+the same front's 4x first press still spread over 50 ms. At load 6 or more, main alone ran from 117 to 415 ms, too wide
+to show a 40 ms gap. There, compare the profile's time by function between the two fronts (`--trace-cpu` on a build with
+`--minify false`), not the wall-clock times.
 
 ```bash
 just open-budget --real 5411 --throttle 6 --sizes 2560x1440@1.25 --trace "$TMPDIR/traces" --trace-places adapter-page
@@ -674,8 +715,12 @@ just moves --only tickets-key --sizes "1440x868@1 5120x1440@1"
 ```
 
 **An adapter page** (`adapter-page`, `adapter-row`, #2755) is a fixture place: the dev fake's yard (`?fake-page`), drawn
-from its mirror and then from the source's answer, and a row's press. The fake's yard does not move between reads; the
-real one is in the open budget's places.
+from its mirror and then from the source's answer, and a row's press. `adapter-step` (#2810) presses the first step of
+that transfer's steps bar, which opens *Trace* at the step's entry, marked and scrolled to in the frame it draws. The fake's yard does not move between reads; the
+real one is in the open budget's places. `adapter-trace` (#2806) presses a transfer's *Trace* tab, where the timeline
+comes in under the head and its steps bar, and `adapter-picked` ticks a row's box, which brings the bulk bar over the
+table's header; nothing else may move. `adapter-problem` (#2817) narrows the yard to *Failed* and presses its first row,
+drawn once the *Overview*'s problem block is (`.tf-problem`); its return goes back by the narrowed yard's address.
 
 **The anchor case** (`anchor.mjs`, #2773, the final review of spec #2719): #2745's *scrolled down, new rows join above and
 the rows in view keep their place*, which nothing saw before. On the fixture, after the places: the fake yard at 3,000
@@ -743,10 +788,13 @@ run, and one letter under *Everything*, which ranks its matches on four processe
 the cores. Read a miss of a few ms against the machine's load and the backend's `--timings` before the code.
 
 **An adapter page's keys** (spec #2719, #2755): `adapter-pill` presses a pill of the fixture's yard with `Enter`,
-`adapter-pick` picks the next row with `↓`, and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
+`adapter-pick` picks the next row with `↓`, `adapter-tick` ticks the focused row's box with `x` (#2799), and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
 next and the previous row's. `keys-budget.sh` installs the fixture into the backend's copy first (`fixture-page.mjs`,
 *Opening a page*). Each is timed by a `ready` predicate: a pill's, the table holding other rows than before the key;
-`J`'s and `K`'s, the next transfer's title drawn. Whichever of the page's reads lands first draws them, and a pill's rows
+`J`'s and `K`'s, the next transfer's title drawn; `x`'s, the focused row's box ticked. `adapter-trace-show` (#2806)
+presses `Enter` on a button of a transfer's *Trace* filter (*Everything*, *Steps*, *Problems*), ready when the
+timeline shows another list than before the key. Its transfer is the first of the yard's rows that came to rest, since a
+running one's *Steps* is its *Everything*. The filter reads nothing. Whichever of the page's reads lands first draws them, and a pill's rows
 were drawn before `page_held` answered in some presses, which timed to its answer then drew nothing. The pill's and the
 pick's table counts a row pushed down by rows joining above it as no move, as `open-probe.js` does (#2767). Their lines
 are Björn's key targets, 100, 200 and 200 ms.

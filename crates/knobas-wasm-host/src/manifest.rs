@@ -1,5 +1,6 @@
 //! The manifest an external adapter is installed from, and the static checks
-//! install runs on it (ADR-0028 *The checks*, issue #1202).
+//! install runs on it (ADR-0028 *The checks*, issue #1202). Beside them, what
+//! the local check reports of a passing descriptor ([`followed_kinds`]).
 //!
 //! A release names its adapter in `knobas-adapter.json`:
 //!
@@ -399,6 +400,51 @@ pub fn descriptor_faults(descriptor: &SourceDescriptor) -> Vec<String> {
         .collect()
 }
 
+/// Each kind a write is followed on until it comes to rest, as the local
+/// check (`knobas-adapter-check`) says it (#2805): one line a kind, with the
+/// end it is followed to. No install check: install refuses nothing here. Read off the descriptor alone, so it holds before
+/// any sync. The app's follow (`knobas-app`'s `sources::follow_run`) decides
+/// the same way: a source that writes and reads the kind's items one by one
+/// ([`SourceDescriptor::refreshes_kind`]); a run kind until it finishes,
+/// whatever resting states it declares; else a kind with resting states
+/// (`expiry.rest`) until it rests in one. A kind with neither is read back
+/// once and not named.
+#[must_use]
+pub fn followed_kinds(descriptor: &SourceDescriptor) -> Vec<String> {
+    use knobas_source::Capability;
+    use knobas_spi_types::payload::Frame;
+    if !descriptor.capabilities.contains(&Capability::Write) {
+        return Vec::new();
+    }
+    descriptor
+        .payload_paths
+        .iter()
+        .filter(|paths| descriptor.refreshes_kind(&paths.kind))
+        .filter_map(|paths| {
+            let kind = &paths.kind;
+            if paths.frame == Some(Frame::Run) {
+                return Some(format!(
+                    "kind {kind} is followed after a write until it finishes"
+                ));
+            }
+            let rest: Vec<&str> = paths
+                .expiry
+                .iter()
+                .flat_map(|expiry| expiry.rest.iter().map(|rest| rest.value.as_str()))
+                .collect();
+            let (last, before) = rest.split_last()?;
+            let states = if before.is_empty() {
+                (*last).to_owned()
+            } else {
+                format!("{} or {last}", before.join(", "))
+            };
+            Some(format!(
+                "kind {kind} is followed after a write until it rests in {states}"
+            ))
+        })
+        .collect()
+}
+
 /// A manifest and its artifact that passed every static check.
 #[derive(Debug, Clone)]
 pub struct Checked {
@@ -706,19 +752,20 @@ mod interface_tests {
         .unwrap()
     }
 
-    /// A manifest that asks for 1.9.0 or 1.10.0 gets past the interface check
-    /// (to the hash, which the empty artifact fails); 1.11.0 and 2.0.0 are
-    /// refused, naming what this knobas hosts (#2648, #2721, #2778).
+    /// A manifest that asks for 1.10.0 or 1.11.0 gets past the interface
+    /// check (to the hash, which the empty artifact fails); 1.12.0 and 2.0.0
+    /// are refused, naming what this knobas hosts (#2648, #2721, #2778,
+    /// #2787).
     #[test]
-    fn a_manifest_asking_for_1_10_is_hosted_and_1_11_or_2_0_refused() {
-        for version in ["1.9.0", "1.10.0"] {
+    fn a_manifest_asking_for_1_11_is_hosted_and_1_12_or_2_0_refused() {
+        for version in ["1.10.0", "1.11.0"] {
             let hosted = check(asking_for(version), Vec::new()).err();
             assert!(
                 matches!(hosted, Some(Refusal::HashMismatch { .. })),
                 "{version}: {hosted:?}"
             );
         }
-        for version in ["1.11.0", "2.0.0"] {
+        for version in ["1.12.0", "2.0.0"] {
             let refused = check(asking_for(version), Vec::new()).unwrap_err();
             assert!(
                 matches!(refused, Refusal::UnsupportedInterface { .. }),
@@ -728,7 +775,7 @@ mod interface_tests {
                 refused.to_string(),
                 format!(
                     "the manifest asks for knobas:adapter@{version}, and this knobas hosts \
-                     knobas:adapter@1.x up to 1.10.0"
+                     knobas:adapter@1.x up to 1.11.0"
                 )
             );
         }
@@ -1271,5 +1318,106 @@ mod rule_tests {
             assert_eq!(broken[0].rule, Rule::ConfigProjects);
             assert!(broken[0].reason.contains(says), "{}", broken[0].reason);
         }
+    }
+
+    /// The guide names every rule install checks, by the name the reader is
+    /// shown, in its count: testing.md's static list, the checklist's gate
+    /// and its refusal table (the final review of #2638, finding 2: each
+    /// ticket edited the list nearest to it, and the checklist fell a rule
+    /// behind).
+    #[test]
+    fn the_guide_names_every_rule_install_checks() {
+        const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
+        const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
+        const COUNTS: [&str; 19] = [
+            "",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+        ];
+        let count = COUNTS[Rule::ALL.len()];
+        let opening = format!("the descriptor keeps the {count} static rules (");
+        let listed = TESTING
+            .split_once(opening.as_str())
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .map(|(list, _)| list.split(", ").collect::<Vec<_>>())
+            .unwrap_or_else(|| panic!("testing.md does not count {count} rules"));
+        assert_eq!(
+            listed,
+            Rule::ALL.map(Rule::name),
+            "testing.md's static list, in install's order"
+        );
+        assert!(
+            CHECKLIST.contains(&format!("holds the descriptor to {count} rules")),
+            "checklist.md does not count {count} rules"
+        );
+        for rule in Rule::ALL {
+            let (name, declaration) = (rule.name(), rule.declaration());
+            assert!(
+                CHECKLIST.contains(&format!("**{name}**")),
+                "checklist.md's gate leaves out {name}"
+            );
+            assert!(
+                CHECKLIST.contains(&format!(
+                    "`the adapter's descriptor breaks the {name} rule ({declaration}): …`"
+                )),
+                "checklist.md's refusal table has no row for {name}"
+            );
+        }
+    }
+
+    /// What the local check says of a write's follow (#2805): a source that
+    /// writes and refreshes the kind by id follows a run until it finishes,
+    /// whatever it rests in, and any other kind until it rests in a declared
+    /// state; without the write, the refresh or a resting state, no line.
+    #[test]
+    fn a_kind_is_followed_where_it_is_written_refreshed_and_rests() {
+        let kinds = |refreshes: bool| {
+            serde_json::json!(["run", "transfer", "berth"].map(|id| serde_json::json!({
+                "id": id, "label": id, "plural": id, "monogram": "K",
+                "full_sync_exhaustive": true, "refreshes": refreshes
+            })))
+        };
+        let expiry = serde_json::json!({
+            "finished": [["finished"]],
+            "rest": [{ "value": "done", "keep": "1d" }, { "value": "failed", "keep": "7d" }]
+        });
+        let paths = serde_json::json!([
+            { "kind": "run", "frame": "run", "expiry": expiry },
+            { "kind": "transfer", "expiry": expiry },
+            { "kind": "berth" }
+        ]);
+        let source = |capabilities: serde_json::Value, refreshes: bool| {
+            descriptor(serde_json::json!({
+                "capabilities": capabilities,
+                "entity_kinds": kinds(refreshes),
+                "payload_paths": paths,
+            }))
+        };
+        assert_eq!(
+            followed_kinds(&source(serde_json::json!(["Write", "Refresh"]), true)),
+            [
+                "kind run is followed after a write until it finishes",
+                "kind transfer is followed after a write until it rests in done or failed",
+            ]
+        );
+        assert!(followed_kinds(&source(serde_json::json!(["Write", "Refresh"]), false)).is_empty());
+        assert!(followed_kinds(&source(serde_json::json!(["Write"]), true)).is_empty());
+        assert!(followed_kinds(&source(serde_json::json!(["Refresh"]), true)).is_empty());
     }
 }

@@ -51,7 +51,7 @@ pub use knobas_spi_types::{
     declared_ticket_paths, declared_tickets, declared_trigger, declares_a_thread, declares_field,
     first_string_of, list_values_of, parent_key_at, path_line_read, project_path_part, state_of,
 };
-pub use knobas_spi_types::{delivery, entity, payload, tone};
+pub use knobas_spi_types::{delivery, entity, expiry, payload, tone};
 
 /// Declare an enum whose variants are a **closed vocabulary shared with the
 /// database**: each one has a stored or computed spelling, and for every user

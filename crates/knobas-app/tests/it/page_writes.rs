@@ -12,12 +12,12 @@ use knobas_source::table::TableRow;
 use knobas_source::view::{Block, SourceView, ViewValue};
 use serde_json::json;
 
-use crate::refresh::{run_after, scheduled, settled};
+use crate::refresh::{finished_runs, run_after, scheduled, settled, until};
 
-const PAGE: &str = "wasm-fixture:survey-desk";
+pub(crate) const PAGE: &str = "wasm-fixture:survey-desk";
 
 /// One source of the fixture, `yard`, with its yard on at noon.
-async fn yard(name: &str) -> SourcesState {
+pub(crate) async fn yard(name: &str) -> SourcesState {
     let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
     let registry = knobas_app::sources::Registry::default();
     registry.add(adapter).expect("the fixture's kind is free");
@@ -34,7 +34,7 @@ async fn yard(name: &str) -> SourcesState {
     state
 }
 
-async fn read(state: &SourcesState, address: &PageAddress) -> SourceView {
+pub(crate) async fn read(state: &SourcesState, address: &PageAddress) -> SourceView {
     knobas_app::sources::crud::page_view(
         &state.pool,
         &state.secrets,
@@ -48,14 +48,14 @@ async fn read(state: &SourcesState, address: &PageAddress) -> SourceView {
     .expect("the fixture has the page")
 }
 
-fn rows(view: &SourceView) -> Vec<TableRow> {
+pub(crate) fn rows(view: &SourceView) -> Vec<TableRow> {
     match view.sections[0].blocks.last() {
         Some(Block::Table { rows, .. }) => rows.clone(),
         other => panic!("a table last: {other:?}"),
     }
 }
 
-fn state_of(row: &TableRow) -> &str {
+pub(crate) fn state_of(row: &TableRow) -> &str {
     match &row.cells[0] {
         Some(ViewValue::State { word, .. }) => word,
         other => panic!("a state first: {other:?}"),
@@ -64,7 +64,7 @@ fn state_of(row: &TableRow) -> &str {
 
 /// The write a row's action queues, as the shell builds it from the action:
 /// its fixed `id`, against the row's item.
-fn act(row: &TableRow, at: usize) -> serde_json::Value {
+pub(crate) fn act(row: &TableRow, at: usize) -> serde_json::Value {
     let action = &row.actions[at];
     json!({ "SourceAction": {
         "entity": action.entity.clone().or_else(|| row.entity.clone()).expect("an item"),
@@ -116,6 +116,186 @@ async fn a_row_s_action_is_queued_against_its_item_and_the_next_read_shows_it() 
         .expect("still held");
     assert_eq!(state_of(&row), "paused");
     assert_eq!(row.actions[0].label, "Resume");
+    state.scheduler.shutdown().await;
+}
+
+/// One source of the fixture, `yard`, its yard on at the wall clock's second
+/// and its clock movable (#2790): a transfer that comes to rest is kept, as
+/// the mirror's expiry reads the wall clock.
+pub(crate) async fn movable(name: &str) -> SourcesState {
+    let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
+    let registry = knobas_app::sources::Registry::default();
+    registry.add(adapter).expect("the fixture's kind is free");
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (state, _heard) = scheduled(
+        name,
+        registry,
+        "wasm-fixture",
+        &[(
+            "yard",
+            json!({ "lanes": true, "now": now, "kept_script": true }),
+        )],
+    )
+    .await;
+    state
+}
+
+/// Move the yard's clock `secs` seconds past its pinned instant, through
+/// the app's own command: the fixture keeps the lead in its kept memory,
+/// which a changed `"now"` would start anew, and the writes with it.
+pub(crate) async fn ahead(state: &SourcesState, secs: i64) {
+    let kept = knobas_app::sources::crud::reachable_transitions(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &format!("yard:kept:set yard-ahead {secs}"),
+    )
+    .await
+    .expect("the script runs");
+    assert_eq!(kept, ["ok"]);
+}
+
+/// The verbs the activity stream holds for write `id`, oldest first: its
+/// echo. Shared by the page's write tests (#2814).
+pub(crate) async fn echoes(state: &SourcesState, id: i64) -> Vec<String> {
+    sqlx::query_scalar(
+        "select verb from knobas.activity where (detail->>'write_id')::bigint = $1 order by id",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap()
+}
+
+pub(crate) async fn mirrored(state: &SourcesState, entity: &str) -> Option<String> {
+    sqlx::query_scalar("select payload->>'state' from sync.live_item where entity_id = $1")
+        .bind(entity)
+        .fetch_optional(&state.pool)
+        .await
+        .unwrap()
+}
+
+/// **A retried transfer walks on and rests** (#2790): the write keeps its
+/// instant, not a state, so as the clock moves the transfer walks its
+/// steps from there and comes to rest `done`, through the page, a run and a
+/// refresh alike. Before, it stayed `running` for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_transfer_walks_on_by_the_clock_and_comes_to_rest() {
+    let state = movable("page_writes_walk").await;
+    let first = PageAddress::new(PAGE, "");
+    let failed = rows(&read(&state, &first).await)
+        .into_iter()
+        .find(|r| state_of(r) == "failed")
+        .expect("a failed transfer now");
+    let entity = failed.entity.clone().unwrap();
+    let queued = write_queue::submit_in_background(&state, act(&failed, 0))
+        .await
+        .expect("queued");
+    assert_eq!(settled(&state, queued.id).await, WriteState::Sent);
+    run_after(&state.pool, "yard", queued.id).await;
+    assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("running"));
+
+    ahead(&state, 120).await;
+    let row = rows(&read(&state, &first).await)
+        .into_iter()
+        .find(|r| r.key == failed.key)
+        .expect("still held");
+    assert_eq!(state_of(&row), "done", "the page shows it rested");
+    state
+        .scheduler
+        .sync_after_write("yard")
+        .await
+        .expect("a run");
+    assert_eq!(
+        mirrored(&state, &entity).await.as_deref(),
+        Some("done"),
+        "a run from the cursor hands it rested"
+    );
+    knobas_app::sources::refresh::refresh(
+        &state.scheduler,
+        &entity,
+        None,
+        knobas_sync::refresh::Lock::Wait,
+    )
+    .await
+    .expect("the refresh answers");
+    assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("done"));
+    state.scheduler.shutdown().await;
+}
+
+fn followed(state: &SourcesState) -> Vec<String> {
+    knobas_app::sources::follow_run::followed(&state.scheduler, "yard")
+}
+
+/// Retry `row`'s failed transfer, and wait until the write is sent.
+async fn retry(state: &SourcesState, row: &TableRow) -> i64 {
+    let queued = write_queue::submit_in_background(state, act(row, 0))
+        .await
+        .expect("queued");
+    assert_eq!(settled(state, queued.id).await, WriteState::Sent);
+    queued.id
+}
+
+/// **A retried transfer is followed until it rests** (#2804): the
+/// transfer's kind declares the states it rests in, and its read-back finds
+/// it `running`, none of them, so it is read again on the follow's cadence
+/// though no page shows it. Once the clock walks it to `done`, a read of the
+/// follow brings that into the mirror, with no run of the source, and the
+/// follow ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retried_transfer_is_followed_until_it_rests() {
+    let state = movable("page_writes_follow").await;
+    let failed = rows(&read(&state, &PageAddress::new(PAGE, "")).await)
+        .into_iter()
+        .find(|r| state_of(r) == "failed")
+        .expect("a failed transfer now");
+    let entity = failed.entity.clone().unwrap();
+    let id = retry(&state, &failed).await;
+    run_after(&state.pool, "yard", id).await;
+    assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("running"));
+    until("the retried transfer is followed", || async {
+        followed(&state) == [entity.clone()]
+    })
+    .await;
+    let runs = finished_runs(&state.pool, "yard").await;
+
+    ahead(&state, 120).await;
+    until("the follow brings it rested", || async {
+        mirrored(&state, &entity).await.as_deref() == Some("done")
+    })
+    .await;
+    until("the follow ends", || async { followed(&state).is_empty() }).await;
+    assert_eq!(
+        finished_runs(&state.pool, "yard").await,
+        runs,
+        "followed with no run of the source"
+    );
+    state.scheduler.shutdown().await;
+}
+
+/// **Five follows a source, the oldest stopped** (#2804): six failed
+/// transfers retried one after another, each followed as its write lands;
+/// the sixth stops the first, and the last five are followed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sixth_write_s_follow_stops_the_oldest_of_five() {
+    use knobas_app::sources::follow_run::PER_SOURCE;
+    let state = movable("page_writes_follow_cap").await;
+    let failed: Vec<TableRow> = rows(&read(&state, &PageAddress::new(PAGE, "")).await)
+        .into_iter()
+        .filter(|r| state_of(r) == "failed")
+        .take(PER_SOURCE + 1)
+        .collect();
+    assert_eq!(failed.len(), PER_SOURCE + 1, "six failed transfers now");
+    let entities: Vec<String> = failed.iter().map(|r| r.entity.clone().unwrap()).collect();
+    for (row, entity) in failed.iter().zip(&entities) {
+        retry(&state, row).await;
+        until(&format!("{entity} is followed"), || async {
+            followed(&state).contains(entity)
+        })
+        .await;
+    }
+    assert_eq!(followed(&state), entities[1..], "the oldest was stopped");
     state.scheduler.shutdown().await;
 }
 

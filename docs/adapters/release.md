@@ -52,7 +52,7 @@ An id asked twice is refused, and so is the list in a manifest older than 1.8.0,
 
 A knobas release hosts one major version of `knobas:adapter`, up to its own minor. It hosts a component of the same major and the same minor or an older one; a minor only adds, and a component built against an older minor still links, with the newer reads answering their defaults. Install refuses a component built against a newer minor than the reader's knobas hosts.
 
-The SDK's version is the interface version it binds, and you choose it by the knobas tag you depend on. A newer tag lets your adapter use more, and shuts out readers whose knobas is older than that tag's minor. The SDK's `v1_0`, `v1_3`, `v1_5`, `v1_6`, `v1_7`, `v1_8` and `v1_9` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0, 1.7.0, 1.8.0 and 1.9.0 worlds; knobas uses them to test its hold on older components, and an adapter could use them to reach older readers while doing without what came after (no refresh before 1.4.0, no docs before 1.5.0, no ticket edits before 1.6.0, no web sign-in pages before 1.7.0, none of [what 1.8.0 adds](reference/interface.md#version-history) before 1.8.0, no page before 1.9.0, and no refresh handed the mirror's payload before 1.10.0).
+The SDK's version is the interface version it binds, and you choose it by the knobas tag you depend on. A newer tag lets your adapter use more, and shuts out readers whose knobas is older than that tag's minor. The SDK's `v1_0`, `v1_3`, `v1_5`, `v1_6`, `v1_7`, `v1_8`, `v1_9` and `v1_10` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0, 1.7.0, 1.8.0, 1.9.0 and 1.10.0 worlds; knobas uses them to test its hold on older components, and an adapter could use them to reach older readers while doing without what came after (no refresh before 1.4.0, no docs before 1.5.0, no ticket edits before 1.6.0, no web sign-in pages before 1.7.0, none of [what 1.8.0 adds](reference/interface.md#version-history) before 1.8.0, no page before 1.9.0, no refresh handed the mirror's payload before 1.10.0, and none of [what 1.11.0 adds to a page](reference/interface.md#version-history) before 1.11.0).
 
 | Version | Added |
 |---|---|
@@ -67,6 +67,7 @@ The SDK's version is the interface version it binds, and you choose it by the kn
 | 1.8.0 | the families of spec #2638, among them the manifest's `permissions` and `limits.kept_kib`: listed in full in [the interface's version history](reference/interface.md#version-history) |
 | 1.9.0 | the pages family of spec #2719, a custom role's page: [the interface's version history](reference/interface.md#version-history) |
 | 1.10.0 | the payloads family of #2778, a refresh handed the payload the mirror holds: [`payload-refresh`](reference/interface.md#interface-payload-refresh-exported-optional-since-1100) |
+| 1.11.0 | what spec #2784 adds to a page, inside a view's JSON: [the interface's version history](reference/interface.md#version-history) |
 
 ## Where a release lives
 

@@ -265,3 +265,225 @@ async fn a_transfer_the_yard_let_go_is_answered_from_the_mirror_s_payload() {
         RefreshAnswer::Gone
     ));
 }
+
+/// The JSON of a view, for reading its blocks by name.
+fn json_of(view: &knobas_source::view::SourceView) -> serde_json::Value {
+    serde_json::to_value(view).expect("a view serializes")
+}
+
+/// The yard's page address of transfer `key`.
+fn address_of(key: &str) -> knobas_source::page::PageAddress {
+    knobas_source::page::PageAddress::new("wasm-fixture:survey-desk", format!("transfer/{key}"))
+}
+
+/// The first block of `view`.
+fn head(view: &knobas_source::view::SourceView) -> serde_json::Value {
+    json_of(view)["sections"][0]["blocks"][0].clone()
+}
+
+/// A transfer the yard let go, handed the payload the mirror holds (#2808):
+/// its view is drawn from that payload, with and without the standing, and
+/// says the yard no longer has it, where the view without it draws nothing.
+/// One the yard still holds is drawn as the view without the payload draws
+/// it. A component built against 1.10.0 exports no `payload-views`, and the
+/// host asks it the view without the payload.
+#[tokio::test]
+async fn the_view_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_payload() {
+    let (items, _) = synced(yard(Some(noon())).as_ref(), None).await;
+    let running = transfers(&items)
+        .into_iter()
+        .find(|t| state(t) == "running")
+        .expect("something is running at noon");
+    let id = running.entity.to_string();
+
+    // Still held: the payload changes nothing.
+    let later = yard(Some(noon() + Duration::seconds(90)));
+    assert_eq!(
+        later
+            .view_with_payload(&id, None, &running.payload)
+            .await
+            .unwrap(),
+        later.view(&id, None).await.unwrap(),
+    );
+
+    let gone = yard(Some(noon() + Duration::hours(1)));
+    assert_eq!(gone.view(&id, None).await.unwrap(), None);
+    let kept = gone
+        .view_with_payload(&id, None, &running.payload)
+        .await
+        .unwrap()
+        .expect("a transfer the yard let go is drawn from the payload");
+    let kept = json_of(&kept);
+    let blocks = &kept["sections"][0]["blocks"];
+    assert!(
+        blocks[0]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("no longer has")),
+        "{kept}"
+    );
+    let fact = |label: &str| {
+        blocks[1]["facts"]
+            .as_array()
+            .and_then(|facts| facts.iter().find(|f| f["label"] == label))
+            .map(|f| f["value"].clone())
+    };
+    assert_eq!(
+        fact("Container"),
+        Some(running.payload["container"].clone())
+    );
+    assert_eq!(fact("State"), Some(json!("running")));
+    let standing = gone
+        .view_with_standing_and_payload(&id, None, &running.payload)
+        .await
+        .unwrap();
+    assert_eq!(standing.standing, None);
+    assert_eq!(standing.answer.as_ref().map(json_of), Some(kept));
+
+    let config = json!({ "lanes": true, "now": (noon() + Duration::hours(1)).to_rfc3339() });
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10())
+        .build(instance(config))
+        .expect("the 1.10.0 build builds");
+    assert_eq!(
+        older
+            .view_with_payload(&id, None, &running.payload)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        older
+            .view_with_standing_and_payload(&id, None, &running.payload)
+            .await
+            .unwrap()
+            .answer,
+        None
+    );
+}
+
+/// The address of a transfer the yard's log no longer reaches, handed the
+/// payload the mirror holds once a refresh found it let go (#2808): its head
+/// names it from the payload and says the yard no longer has it, and its
+/// trace is the one that payload draws, oldest first, ending in how it came
+/// to rest. Without the payload, and in the 1.10.0 build, it is a transfer
+/// the yard does not know. One the log still reaches draws as it does
+/// without the payload.
+#[tokio::test]
+async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_payload() {
+    let (items, _) = synced(yard(Some(noon())).as_ref(), None).await;
+    let running = transfers(&items)
+        .into_iter()
+        .find(|t| state(t) == "running")
+        .expect("something is running at noon");
+    let id = running.entity.to_string();
+    let key = &running.entity.key;
+    let address = address_of(key);
+    let RefreshAnswer::Item(removed) = yard(Some(noon() + Duration::hours(1)))
+        .refresh_with_payload(&id, &running.payload)
+        .await
+        .unwrap()
+    else {
+        panic!("{id}, let go, is answered from the payload");
+    };
+    assert_eq!(state(&removed), "removed");
+
+    // The log still reaches it: the payload changes nothing.
+    let logged = yard(Some(noon() + Duration::hours(1)));
+    assert_eq!(
+        logged
+            .page_view_with_payload(&address, &removed.payload)
+            .await
+            .unwrap(),
+        logged.page_view(&address).await.unwrap(),
+    );
+
+    let past = noon() + Duration::hours(3);
+    let gone = yard(Some(past));
+    let plain = gone.page_view(&address).await.unwrap().expect("a view");
+    assert_eq!(head(&plain)["title"], "No such transfer");
+    let kept = gone
+        .page_view_with_payload(&address, &removed.payload)
+        .await
+        .unwrap()
+        .expect("a transfer the yard let go is drawn from the payload");
+    let top = head(&kept);
+    assert_eq!(top["title"], json!(running.title));
+    assert_eq!(top["chip"], "removed");
+    assert!(
+        top["sub"]
+            .as_str()
+            .is_some_and(|sub| sub.contains("no longer has")),
+        "{top}"
+    );
+    assert_eq!(top["actions"], json!([]));
+    // Its two tabs, as a live transfer's (#2794): *Overview* draws its facts,
+    // and *Trace* the trace the payload draws, as a *Timeline*.
+    let tabs: Vec<&str> = top["tabs"]
+        .as_array()
+        .expect("its tabs")
+        .iter()
+        .map(|tab| tab["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tabs, ["Overview", "Trace"]);
+    let blocks = json_of(&kept)["sections"][0]["blocks"].clone();
+    let types: Vec<&str> = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["page_head", "steps", "facts"], "the Overview");
+    // Its times (#2817): when it started, and how long it took only if it
+    // finished; nothing of it counts on, so no time is "so far".
+    let facts: Vec<(&str, &str)> = blocks[2]["facts"]
+        .as_array()
+        .expect("its facts")
+        .iter()
+        .map(|f| (f["label"].as_str().unwrap(), f["value"].as_str().unwrap()))
+        .collect();
+    let labels: Vec<&str> = facts.iter().map(|(label, _)| *label).collect();
+    assert!(
+        labels == ["Lane", "Flow", "Container", "Bay", "Started"]
+            || labels == ["Lane", "Flow", "Container", "Bay", "Started", "Took"],
+        "{facts:?}"
+    );
+    assert!(
+        facts.iter().all(|(_, value)| !value.ends_with(" so far")),
+        "{facts:?}"
+    );
+    let mut on_trace = address.clone();
+    on_trace.state.insert("tab".into(), vec!["trace".into()]);
+    let traced = gone
+        .page_view_with_payload(&on_trace, &removed.payload)
+        .await
+        .unwrap()
+        .expect("its Trace tab is drawn from the payload");
+    let blocks = json_of(&traced)["sections"][0]["blocks"].clone();
+    let timeline = blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["type"] == "timeline")
+        .unwrap_or_else(|| panic!("a timeline: {blocks}"));
+    let rows = timeline["entries"].as_array().expect("the trace's entries");
+    let text = |row: &serde_json::Value| row["text"].as_str().unwrap().to_owned();
+    assert_eq!(
+        text(&rows[0]),
+        format!("Step 1 of {}", running.payload["steps"])
+    );
+    assert_eq!(rows[0]["heading"], true);
+    let last = rows.last().unwrap();
+    assert!(text(last).starts_with("Let go by the yard at"), "{last}");
+    let instants: Vec<&str> = rows.iter().map(|row| row["at"].as_str().unwrap()).collect();
+    assert!(instants.windows(2).all(|w| w[0] < w[1]), "{instants:?}");
+
+    let config = json!({ "lanes": true, "now": past.to_rfc3339() });
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10())
+        .build(instance(config))
+        .expect("the 1.10.0 build builds");
+    let older = older
+        .page_view_with_payload(&address, &removed.payload)
+        .await
+        .unwrap()
+        .expect("a view");
+    assert_eq!(head(&older)["title"], "No such transfer");
+}
