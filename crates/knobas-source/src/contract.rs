@@ -1080,6 +1080,9 @@ where
                 if let Err(error) = view.check_named_items() {
                     panic!("page_view of {address:?}: clause 39: {error}");
                 }
+                if let Err(error) = view.check_search_fields(keys) {
+                    panic!("page_view of {address:?}: clause 40: {error}");
+                }
             }
             Ok(None) => {}
             Err(error) => panic!("page_view of {address:?} fails: {error}"),
@@ -1105,6 +1108,12 @@ where
     //     each item once, none blank -- see `SourceView::check_named_items`.
     //     Held where 35 is: in clause 33's loop above, the tabs it reads
     //     included, and on every item's detail (`check_views`).
+    // 40. A search's choice of field works (#2824, interface 1.12.0): on a
+    //     key the page names in `state_keys`, not the search's own, with at
+    //     least one option, each worded, no two setting the same value and
+    //     none a blank one -- see `SourceView::check_search_fields`. Held in
+    //     clause 33's loop above, the tabs it reads included. Not on a
+    //     detail: a detail has no view state, and its filters draw nothing.
 }
 
 /// Clause 34: the reads handed the payload agree with the reads without it
@@ -3733,6 +3742,18 @@ mod tests {
         /// The same timeline, oldest first, its `focus` on a third entry it
         /// did not send (clause 38, #2810).
         DrawsATimelineFocusedPastItsEntries,
+        /// Claims `test:thing` with a page that names the keys `q` and `in`,
+        /// whose first address draws a filters block, its search on `q`
+        /// with a choice of field on `in`: conforming (clause 40, #2824).
+        DrawsASearchFieldOnItsKeys,
+        /// The same choice of field on `at`, a key the page does not name
+        /// (clause 40).
+        DrawsASearchFieldOnAKeyItsPageLacks,
+        /// The same choice of field on `q`, the search's own key (clause 40).
+        DrawsASearchFieldOnItsSearchKey,
+        /// The same choice of field, two of its options unsetting `in`
+        /// (clause 40).
+        DrawsASearchFieldWithTwoDefaults,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3908,6 +3929,15 @@ mod tests {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
+                            ]
+                        }
+                        Behavior::DrawsASearchFieldOnItsKeys
+                        | Behavior::DrawsASearchFieldOnAKeyItsPageLacks
+                        | Behavior::DrawsASearchFieldOnItsSearchKey
+                        | Behavior::DrawsASearchFieldWithTwoDefaults => {
+                            vec![
+                                RoleClaim::new("test:thing", [])
+                                    .with_page_state_keys("Things", &["q", "in"]),
                             ]
                         }
                         Behavior::ClaimsAnotherAdaptersCustomRole => {
@@ -4562,6 +4592,44 @@ mod tests {
                         deferred: false,
                         blocks: vec![crate::view::Block::Stack {
                             blocks: vec![steps],
+                        }],
+                    },
+                ])));
+            }
+            let field = match self.behavior {
+                Behavior::DrawsASearchFieldOnItsKeys => Some(("in", "customer")),
+                Behavior::DrawsASearchFieldOnAKeyItsPageLacks => Some(("at", "customer")),
+                Behavior::DrawsASearchFieldOnItsSearchKey => Some(("q", "customer")),
+                Behavior::DrawsASearchFieldWithTwoDefaults => Some(("in", "")),
+                _ => None,
+            };
+            if let Some((key, second)) = field
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                // `""` stands for the second option's value left `null`.
+                let second = (!second.is_empty()).then_some(second);
+                let filters = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "filters",
+                    "search": { "key": "q", "label": "Find an order", "field": {
+                        "key": key, "label": "Search in", "options": [
+                            { "label": "Order number", "value": null },
+                            { "label": "Customer", "value": second },
+                        ],
+                    } },
+                }))
+                .expect("a filters block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![crate::view::Block::Columns {
+                            columns: vec![crate::view::Column {
+                                width: None,
+                                block: Box::new(filters),
+                            }],
                         }],
                     },
                 ])));
@@ -5417,6 +5485,43 @@ mod tests {
         rejects(
             Behavior::DrawsAStepOnAKeyItsPageLacks,
             "clause 36: step \"Load\" sets key \"at\", which its page does not name",
+        )
+        .await;
+    }
+
+    // -- clause 40: a search's choice of field (#2824) -----------------------
+
+    /// The filters block stands inside a column: the clause finds it there.
+    #[tokio::test]
+    async fn accepts_a_search_whose_field_choice_is_on_its_page_s_keys() {
+        run(Behavior::DrawsASearchFieldOnItsKeys)
+            .await
+            .expect("a choice of field on `in`, which the page names, beside a search on `q`");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_field_choice_on_a_key_its_page_does_not_name() {
+        rejects(
+            Behavior::DrawsASearchFieldOnAKeyItsPageLacks,
+            "clause 40: the search \"Find an order\" chooses its field on key \"at\", which its page does not name",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_field_choice_on_the_search_s_own_key() {
+        rejects(
+            Behavior::DrawsASearchFieldOnItsSearchKey,
+            "clause 40: the search \"Find an order\" chooses its field on its own key \"q\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_field_choice_with_two_defaults() {
+        rejects(
+            Behavior::DrawsASearchFieldWithTwoDefaults,
+            "clause 40: the search \"Find an order\"'s field option \"Customer\" sets the value null, as an option before it does",
         )
         .await;
     }
