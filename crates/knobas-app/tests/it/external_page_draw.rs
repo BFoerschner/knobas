@@ -362,7 +362,10 @@ async fn a_kind_with_few_items_is_drawn_however_many_newer_items_another_kind_ha
     yard.sync().await;
     let channels_tab = at("", &[("tab", &["channels"])]);
     let drawn = || async {
-        let shown = yard.first(&channels_tab).await.expect("drawn from the mirror");
+        let shown = yard
+            .first(&channels_tab)
+            .await
+            .expect("drawn from the mirror");
         assert!(shown.drawn, "the mirror's draw, not a held read");
         row_keys(&shown.view)
     };
