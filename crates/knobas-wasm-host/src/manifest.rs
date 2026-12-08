@@ -1,5 +1,6 @@
 //! The manifest an external adapter is installed from, and the static checks
-//! install runs on it (ADR-0028 *The checks*, issue #1202).
+//! install runs on it (ADR-0028 *The checks*, issue #1202). Beside them, what
+//! the local check reports of a passing descriptor ([`followed_kinds`]).
 //!
 //! A release names its adapter in `knobas-adapter.json`:
 //!
@@ -399,9 +400,9 @@ pub fn descriptor_faults(descriptor: &SourceDescriptor) -> Vec<String> {
         .collect()
 }
 
-/// Each kind a write on is followed until it comes to rest, as the local
+/// Each kind a write is followed on until it comes to rest, as the local
 /// check (`knobas-adapter-check`) says it (#2805): one line a kind, with the
-/// end it is followed to. Read off the descriptor alone, so it holds before
+/// end it is followed to. No install check: install refuses nothing here. Read off the descriptor alone, so it holds before
 /// any sync. The app's follow (`knobas-app`'s `sources::follow_run`) decides
 /// the same way: a source that writes and reads the kind's items one by one
 /// ([`SourceDescriptor::refreshes_kind`]); a run kind until it finishes,
@@ -409,7 +410,7 @@ pub fn descriptor_faults(descriptor: &SourceDescriptor) -> Vec<String> {
 /// (`expiry.rest`) until it rests in one. A kind with neither is read back
 /// once and not named.
 #[must_use]
-pub fn follows(descriptor: &SourceDescriptor) -> Vec<String> {
+pub fn followed_kinds(descriptor: &SourceDescriptor) -> Vec<String> {
     use knobas_source::Capability;
     use knobas_spi_types::payload::Frame;
     if !descriptor.capabilities.contains(&Capability::Write) {
@@ -1409,14 +1410,14 @@ mod rule_tests {
             }))
         };
         assert_eq!(
-            follows(&source(serde_json::json!(["Write", "Refresh"]), true)),
+            followed_kinds(&source(serde_json::json!(["Write", "Refresh"]), true)),
             [
                 "kind run is followed after a write until it finishes",
                 "kind transfer is followed after a write until it rests in done or failed",
             ]
         );
-        assert!(follows(&source(serde_json::json!(["Write", "Refresh"]), false)).is_empty());
-        assert!(follows(&source(serde_json::json!(["Write"]), true)).is_empty());
-        assert!(follows(&source(serde_json::json!(["Refresh"]), true)).is_empty());
+        assert!(followed_kinds(&source(serde_json::json!(["Write", "Refresh"]), false)).is_empty());
+        assert!(followed_kinds(&source(serde_json::json!(["Write"]), true)).is_empty());
+        assert!(followed_kinds(&source(serde_json::json!(["Refresh"]), true)).is_empty());
     }
 }
