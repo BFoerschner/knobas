@@ -116,7 +116,6 @@ async function settle() {
 /** The page's *Refresh* and *Sync now*, and what they were asked. */
 let probe: RefreshProbe;
 
-/** The page's reads as given; its writes land in {@link writes}. Answers its props, which a test may change. */
 /** The write queue's follow, which hears a write leave only when a test says so ({@link sent}). */
 const FOLLOWER: WriteFollower = {
   follow: (id, hear) => {
@@ -124,6 +123,8 @@ const FOLLOWER: WriteFollower = {
     return () => heard.delete(id);
   },
 };
+
+/** The page's reads as given; its writes land in {@link writes}. Answers its props, which a test may change. */
 
 async function open(reads: Omit<ItemPorts, "submitWrite" | "submitWrites" | "listen" | "follower">, id = ID, back: { hash: string; name: string } | null = null) {
   const ports: ItemPorts = {
@@ -472,5 +473,16 @@ test("a detail's echo goes with the read that shows its write drawn, not while t
 
   landItem();
   await settle();
+  expect(actionsOf("reefer-2")).toBe("Pause");
+});
+
+test("a detail's echo sent before it opened goes with the read on opening, and stays through a held one", async () => {
+  echoWrite("yard:reefer-2", "action", "Pause", { write: { id: 41, state: "sent" }, surface: "item" });
+  await openLaneCounting(() => ({ ...LANE_VIEW, held_at: new Date(Date.now() - 60_000).toISOString() }));
+  expect(actionsOf("reefer-2")).toBe("Pause sent");
+  unmount(page!);
+  page = null;
+
+  await openLaneCounting();
   expect(actionsOf("reefer-2")).toBe("Pause");
 });

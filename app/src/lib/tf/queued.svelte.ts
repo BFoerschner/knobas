@@ -4,8 +4,9 @@
  * picked status and its comment, a Docs section's new text, comment and page,
  * a pull request's chips and its comment, a run and a parameter change on a
  * pipeline, a run's filed ticket, Standup's filed tickets, a monitor's
- * create, pause and resume, and the repository's branches and file commits
- * (#2103-#2105). Every surface's echo lives here.
+ * create, pause and resume, the repository's branches and file commits
+ * (#2103-#2105), and a source action pressed on an adapter page (#2748) or an
+ * item's detail (#2812). Every surface's echo lives here.
  *
  * An echo is module `$state` by the entity it lands on, kind by kind, never
  * written anywhere: the write queue is the record, and a restart reads only
@@ -21,7 +22,10 @@
  *   status that moved, a comment whose words are in the thread, a page
  *   version that moved. That check is the one thing a surface supplies. An
  *   echo dropped stays dropped, so a ticket moved back by somebody else does
- *   not draw an old move again.
+ *   not draw an old move again. A surface that cannot tell what a write
+ *   changed (an adapter page, an item's detail) takes its *sent* echoes as
+ *   its read is asked (`sentOn`) and drops them once a read made since has
+ *   landed (`settleSent`).
  * - **gone when the queue says it will not go** (held or refused, or
  *   withdrawn in the queue panel, which drops the echo quietly:
  *   `noteWithdrawn`, #1583): a toast says why with *Edit and resend*
