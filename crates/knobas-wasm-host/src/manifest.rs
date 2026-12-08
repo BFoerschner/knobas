@@ -1379,4 +1379,44 @@ mod rule_tests {
             );
         }
     }
+
+    /// What the local check says of a write's follow (#2805): a source that
+    /// writes and refreshes the kind by id follows a run until it finishes,
+    /// whatever it rests in, and any other kind until it rests in a declared
+    /// state; without the write, the refresh or a resting state, no line.
+    #[test]
+    fn a_kind_is_followed_where_it_is_written_refreshed_and_rests() {
+        let kinds = |refreshes: bool| {
+            serde_json::json!(["run", "transfer", "berth"].map(|id| serde_json::json!({
+                "id": id, "label": id, "plural": id, "monogram": "K",
+                "full_sync_exhaustive": true, "refreshes": refreshes
+            })))
+        };
+        let expiry = serde_json::json!({
+            "finished": [["finished"]],
+            "rest": [{ "value": "done", "keep": "1d" }, { "value": "failed", "keep": "7d" }]
+        });
+        let paths = serde_json::json!([
+            { "kind": "run", "frame": "run", "expiry": expiry },
+            { "kind": "transfer", "expiry": expiry },
+            { "kind": "berth" }
+        ]);
+        let source = |capabilities: serde_json::Value, refreshes: bool| {
+            descriptor(serde_json::json!({
+                "capabilities": capabilities,
+                "entity_kinds": kinds(refreshes),
+                "payload_paths": paths,
+            }))
+        };
+        assert_eq!(
+            follows(&source(serde_json::json!(["Write", "Refresh"]), true)),
+            [
+                "kind run is followed after a write until it finishes",
+                "kind transfer is followed after a write until it rests in done or failed",
+            ]
+        );
+        assert!(follows(&source(serde_json::json!(["Write", "Refresh"]), false)).is_empty());
+        assert!(follows(&source(serde_json::json!(["Write"]), true)).is_empty());
+        assert!(follows(&source(serde_json::json!(["Refresh"]), true)).is_empty());
+    }
 }
