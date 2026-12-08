@@ -84,7 +84,14 @@ async fn three_writes_queued_in_one_command_are_three_rows_each_sent_and_echoed(
     );
     for write in &queued {
         assert_eq!(settled(&state, write.id).await, WriteState::Sent);
-        let echoed = echoes(&state, write.id).await;
+        // The send's echo is recorded after the write's state turns sent, so
+        // a read at once may find only *queued* (2 runs in 5 did).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut echoed = echoes(&state, write.id).await;
+        while !echoed.iter().any(|verb| verb == "sent") && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            echoed = echoes(&state, write.id).await;
+        }
         assert_eq!(
             echoed.first().map(String::as_str),
             Some("queued"),
