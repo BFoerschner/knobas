@@ -10,9 +10,14 @@
  * and the place it was pressed, the head or its row. It goes when a read asked after the write was sent lands, and once
  * it has landed the page is read every 2 s for 20 s (`watch.svelte.ts`).
  *
- * The page component holds none of this: it hands {@link PageWrites} where it stands and draws {@link PageWrites.dialog}.
- * A single press is {@link PageWrites.act}; a write queued elsewhere for the page (a dialog's primary) is echoed by
- * {@link PageWrites.queued}.
+ * A bulk (#2800) is one write for each item, never one write with several targets: {@link PageWrites.actAll} always
+ * asks ({@link PageWrites.bulk}), in the shell's sentence with the count and then the actions' own, and confirmed,
+ * {@link PageWrites.sendAll} queues them in one command, in the order given, all or none (`submit_writes`, #2797). Each
+ * item echoes its own write where it was pressed, as a single press does.
+ *
+ * The page component holds none of this: it hands {@link PageWrites} where it stands and draws {@link PageWrites.dialog}
+ * and {@link PageWrites.bulk}. A single press is {@link PageWrites.act}; a write queued elsewhere for the page (a
+ * dialog's primary) is echoed by {@link PageWrites.queued}.
  */
 import { untrack } from "svelte";
 
@@ -22,7 +27,8 @@ import type { PageSource, QueuedWrite, WriteOpPayload } from "../../ipc/sources"
 import { actionName, actionPayload, opensDialog } from "../../detail/view/actions";
 import { toastQueued } from "../../shell/queued-toast";
 import { push } from "../../shell/toasts.svelte";
-import type { ActOn } from "../blocks/TfBlocks.svelte";
+import type { ActOn, BulkItem } from "../blocks/TfBlocks.svelte";
+import { bulkSentence, bulkTitle, ownSentences } from "../blocks/bulk";
 import { echoedEntities, echoesOn, echoWrite, settleEchoes, type Echo } from "../queued.svelte";
 import { addressTarget, ON_ITEM, readShows, withAddress } from "./address";
 import { askSentence, asksFirst } from "./asks.svelte";
@@ -30,6 +36,8 @@ import { askSentence, asksFirst } from "./asks.svelte";
 /** The queue a page's writes go to, injectable so a test needs no bridge. */
 export interface WritePorts {
   submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite>;
+  /** Several writes queued in one command, in the order given, all or none (#2797): a bulk's. */
+  submitWrites: (payloads: WriteOpPayload[]) => Promise<QueuedWrite[]>;
 }
 
 /** What a write pressed on the page targets: an item, or the address it was pressed on (#2749), which it carries. */
@@ -43,6 +51,15 @@ export interface OpenWrite {
   action: ViewAction;
   target: WriteTarget;
   on: ActOn;
+}
+
+/** A bulk whose ask is open (#2800): the action as the bar drew it, each item's own write, and how many were picked. */
+export interface OpenBulk {
+  action: ViewAction;
+  items: OpenWrite[];
+  picked: number;
+  /** Called once the writes are queued: the table clears its picks. */
+  queued: () => void;
 }
 
 /** Where the page stands, read at each press: the page names none of its writes' logic, only this. */
@@ -65,6 +82,8 @@ const echoKind = (target: WriteTarget, on: ActOn) => (target.address === null ? 
 export class PageWrites {
   /** The write whose dialog is open, which the page draws; `null` for none. */
   dialog = $state<OpenWrite | null>(null);
+  /** The bulk whose ask is open, which the page draws; `null` for none. */
+  bulk = $state<OpenBulk | null>(null);
   /** The source's *Ask before every write* (#2750): `undefined` until read, which asks, the safe side. */
   #asks: boolean | undefined = $derived.by(() => {
     const source = this.#host.source();
@@ -105,6 +124,47 @@ export class PageWrites {
     if (opensDialog(action)) this.dialog = { action, target, on };
     else if (this.#asks !== false) this.dialog = { action: { ...action, confirm: askSentence(actionName(action.label), this.titleOf(on), source.display_name || source.id) }, target, on };
     else void this.#send(action, target, on);
+  }
+
+  /**
+   * A bulk pressed (#2800): `items` in the order the table drew them, each with its own action, out of `picked` rows
+   * picked. It always asks, whatever *Ask before every write* says, since a bulk of fifty is never one careless press.
+   */
+  actAll(action: ViewAction, items: readonly BulkItem[], picked: number, queued: () => void): void {
+    if (this.#host.source() === undefined) return;
+    const open = items.flatMap((item) => {
+      const target = this.targetOf(item.action, item.on);
+      return target === null ? [] : [{ action: item.action, target, on: item.on }];
+    });
+    if (open.length > 0) this.bulk = { action, items: open, picked, queued };
+  }
+
+  /** A bulk's ask: its title, and what it says, the shell's sentence with the count, then the actions' own. */
+  bulkAsk(open: OpenBulk): { title: string; sentences: string[] } {
+    const name = actionName(open.action.label);
+    const source = this.#host.source();
+    const to = source === undefined ? "" : source.display_name || source.id;
+    return {
+      title: bulkTitle(name, open.items.length),
+      sentences: [bulkSentence(name, open.items.length, open.picked, to), ...ownSentences(open.items.map((item) => item.action))],
+    };
+  }
+
+  /**
+   * A bulk confirmed with the dialog's `values`: one write for each item, queued in one command in the items' order,
+   * each echoed on its own where it was pressed. Rejects, with nothing queued, where one cannot be (all or none).
+   */
+  async sendAll(open: OpenBulk, values: Record<string, string>): Promise<void> {
+    const payloads = open.items.map((item) => withAddress(actionPayload(item.action, item.target.id, values), item.target.address));
+    const name = actionName(open.action.label);
+    if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
+    const written = await this.#ports.submitWrites(payloads as WriteOpPayload[]);
+    toastQueued(bulkTitle(name.toLowerCase(), open.items.length), this.#host.source());
+    open.items.forEach((item, at) => {
+      const write = written[at];
+      if (write !== undefined) this.queued(item, write);
+    });
+    open.queued();
   }
 
   /** What a write pressed at `on` is called by: the row's key, else the page head's title, else the page's name. */

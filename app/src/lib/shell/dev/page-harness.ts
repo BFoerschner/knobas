@@ -33,8 +33,10 @@ export type Handlers = Record<string, Handler>;
 
 /** Every `page_view` the app sent since the page opened, as `<source> <path>`, and `?<view state>` when one is set. */
 export const reads: string[] = [];
-/** Every write the app queued since the page opened, as the payload `submit_write` was handed. */
+/** Every write the app queued since the page opened, as the payload `submit_write` or `submit_writes` was handed. */
 export const writes: unknown[] = [];
+/** Every `submit_writes` since the page opened (#2800): the payloads of one bulk, queued in one command. */
+export const bulks: unknown[][] = [];
 
 let target: HTMLDivElement | undefined;
 let app: Record<string, unknown> | undefined;
@@ -54,15 +56,23 @@ export function withFixture(handlers: Handlers = demoHandlers()): Handlers {
   return handlers;
 }
 
-/** `handlers` with every `page_view` written to {@link reads} and every `submit_write` to {@link writes}. */
+/** `handlers` with every `page_view` written to {@link reads}, and every write to {@link writes} and a bulk to {@link bulks}. */
 function counted(handlers: Handlers): Handlers {
   const pageView = handlers["page_view"]!;
   const submit = handlers["submit_write"]!;
+  const submitAll = handlers["submit_writes"]!;
   return {
     ...handlers,
     submit_write: (args) => {
       writes.push(args["payload"]);
       return submit(args);
+    },
+    submit_writes: async (args) => {
+      const queued: unknown = await submitAll(args);
+      const payloads = args["payloads"] as unknown[];
+      writes.push(...payloads);
+      bulks.push(payloads);
+      return queued;
     },
     page_view: (args) => {
       const address = args["address"] as PageAddress;
@@ -80,6 +90,7 @@ function counted(handlers: Handlers): Handlers {
 export async function openPage(hash: string = YARD, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
   reads.length = 0;
   writes.length = 0;
+  bulks.length = 0;
   // The fake queue tells a write's movement on the bridge, queued to sent, as the dev server attaches it.
   attachMoves(installFakeTauri(counted(change(withFixture()))));
   target = document.createElement("div");
@@ -213,6 +224,16 @@ export const head = (): HTMLElement | null => shown()?.querySelector("h1")?.clos
 export const actions = (row: HTMLElement | undefined): HTMLElement | undefined => (row === undefined ? undefined : cells(row).at(-1));
 /** The drawn row whose key is `key`. */
 export const rowOf = (key: string): HTMLElement | undefined => drawnRows().find((row) => lines(cells(row)[1])[0] === key);
+/** The table's bulk bar (#2800), drawn while a row is picked. */
+export const bar = (): HTMLElement | null => table()?.querySelector<HTMLElement>("[role=toolbar]") ?? null;
+/** The bulk bar's actions, each as its button's words and the words beside it: `Pause 2 (1 left out: …)`. */
+export const offers = (): string[] => [...(bar()?.querySelectorAll<HTMLElement>(".tf-vt-offer") ?? [])].map(text);
+/** The bulk bar's button whose words start with `words`. */
+export function barButton(words: string): HTMLButtonElement {
+  const found = [...(bar()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b).startsWith(words));
+  if (!found) throw new Error(`no button "${words}" in ${bar() === null ? "no bar" : `the bar: ${text(bar())}`}`);
+  return found;
+}
 /** The open dialog, wherever the app put it. */
 export const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>("[role=dialog]");
 /** The filter bar's pill buttons. */
