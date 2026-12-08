@@ -358,6 +358,36 @@ export function fakeYardEntries(sources: readonly SourceSummary[], now = Date.no
     );
 }
 
+/** The fixture source holding lane `id` (`<source>:lane-<key>`) with its yard on, and the lane's name, if one does. */
+function laneOf(sources: readonly SourceSummary[], id: string): { source: SourceSummary; key: string; name: string } | null {
+  const at = id.indexOf(":lane-");
+  const source = sources.find((one) => one.id === id.slice(0, at) && one.adapter_kind === "wasm-fixture" && (one.config as Record<string, unknown> | null)?.["lanes"] === true);
+  const name = LANES.find((lane) => lane.split(" ")[0]!.toLowerCase() === id.slice(at + 6));
+  return at <= 0 || source === undefined || name === undefined ? null : { source, key: id.slice(at + 6), name };
+}
+
+/**
+ * A lane as the mirror holds it (#2811), for `get_entity`: a lane's kind opens at no address, so `#/item/<source>:lane-<key>`
+ * draws its detail.
+ */
+export function fakeLaneEntry(sources: readonly SourceSummary[], id: string) {
+  const lane = laneOf(sources, id);
+  if (lane === null) return undefined;
+  return { entity_id: id, kind: "lane", title: lane.name, updated_at: null, body_text: "", author: null, web_url: null, deleted_at: null, payload: { source: lane.source.id } as Record<string, unknown> };
+}
+
+/**
+ * A lane's detail (#2811): its transfers as the yard's table, each row naming its transfer and carrying the yard's row
+ * actions, so the detail's pick boxes and bulk bar can be looked at under `?fake-page`. A deliberate divergence: the
+ * fixture's lanes draw no view.
+ */
+export function fakeLaneView(sources: readonly SourceSummary[], id: string): SourceView | undefined {
+  const lane = laneOf(sources, id);
+  if (lane === null) return undefined;
+  const rows = transfers(Date.now(), lane.source.id).filter((one) => one.lane === lane.key).map((one) => one.row);
+  return { sections: [{ id: "transfers", title: lane.name, count: null, deferred: false, blocks: [yardTable(rows, `No transfer in the ${lane.name.toLowerCase()}.`)] }], actions: [] };
+}
+
 /** One entry of a transfer's trace, as the fixture's `lanes::Entry` (#2790): what its steps bar is drawn from. */
 interface Entry {
   at: number;
