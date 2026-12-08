@@ -5938,7 +5938,21 @@ line_comments: LineComments,
  * off, so a view that marks none reads as before. Interface 1.11.0 and
  * newer.
  */
-bulk?: boolean, };
+bulk?: boolean, 
+/**
+ * The items the action acts on, as entity ids (spec #2784, #2801).
+ * Pressed, it behaves as a bulk of them: one ask with their count, one
+ * write for each, and each item's echo on its row where one is drawn
+ * (CONTEXT.md *bulk action*). The shell takes the ids the view drew at
+ * the press, so an item that stops afterwards is not written to.
+ * *Recover all N…* on a banner or a problem block is one. Such an
+ * action is no row action and needs no picking: it stands off a table
+ * row, is not bulk-able, and names no [`entity`](Self::entity)
+ * (battery clause 39, [`SourceView::check_named_items`]). Empty by
+ * default; left out of the wire when empty, so a view that names none
+ * reads as before. Interface 1.11.0 and newer.
+ */
+items?: Array<string>, };
 
 /**
  * One typed piece of a section. The vocabulary the shell draws, and nothing

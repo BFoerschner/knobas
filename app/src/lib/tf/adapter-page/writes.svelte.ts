@@ -15,6 +15,10 @@
  * {@link PageWrites.sendAll} queues them in one command, in the order given, all or none (`submit_writes`, #2797). Each
  * item echoes its own write where it was pressed, as a single press does.
  *
+ * An action that names its items (#2801, `ViewAction.items`) is pressed as a bulk of those items: {@link PageWrites.act}
+ * opens {@link PageWrites.bulk} over the ids the view named at the press, one write for each, each echoed on its item,
+ * so on the item's row wherever the table draws it. A read after the press changes nothing of the open ask.
+ *
  * The page component holds none of this: it hands {@link PageWrites} where it stands and draws {@link PageWrites.dialog}
  * and {@link PageWrites.bulk}. A single press is {@link PageWrites.act}; a write queued elsewhere for the page (a
  * dialog's primary) is echoed by {@link PageWrites.queued}.
@@ -28,7 +32,7 @@ import { actionName, actionPayload, opensDialog } from "../../detail/view/action
 import { toastQueued } from "../../shell/queued-toast";
 import { push } from "../../shell/toasts.svelte";
 import type { ActOn, BulkItem } from "../blocks/TfBlocks.svelte";
-import { bulkSentence, bulkTitle, ownSentences } from "../blocks/bulk";
+import { bulkSentence, bulkTitle, namedItems, namedSentence, ownSentences } from "../blocks/bulk";
 import { echoedEntities, echoesOn, echoWrite, settleEchoes, type Echo } from "../queued.svelte";
 import { addressTarget, ON_ITEM, readShows, withAddress } from "./address";
 import { askSentence, asksFirst } from "./asks.svelte";
@@ -53,11 +57,14 @@ export interface OpenWrite {
   on: ActOn;
 }
 
-/** A bulk whose ask is open (#2800): the action as the bar drew it, each item's own write, and how many were picked. */
+/**
+ * A bulk whose ask is open (#2800): the action as the bar drew it, each item's own write, and how many were picked;
+ * `picked` is `null` for an action that names its items (#2801), which was not picked.
+ */
 export interface OpenBulk {
   action: ViewAction;
   items: OpenWrite[];
-  picked: number;
+  picked: number | null;
   /** Called once the writes are queued: the table clears its picks. */
   queued: () => void;
 }
@@ -118,6 +125,7 @@ export class PageWrites {
    * before every write* on, the shell's sentence as its dialog; else the write at once.
    */
   act(action: ViewAction, on: ActOn): void {
+    if (namedItems(action).length > 0) return this.#actNamed(action, on);
     const target = this.targetOf(action, on);
     const source = this.#host.source();
     if (target === null || source === undefined) return;
@@ -139,15 +147,29 @@ export class PageWrites {
     if (open.length > 0) this.bulk = { action, items: open, picked, queued };
   }
 
-  /** A bulk's ask: its title, and what it says, the shell's sentence with the count, then the actions' own. */
-  bulkAsk(open: OpenBulk): { title: string; sentences: string[] } {
+  /**
+   * An action that names its items pressed (#2801): a bulk of those items, as the view named them now, each its own write
+   * to that item. It always asks, as a bulk does, and needs no picking.
+   */
+  #actNamed(action: ViewAction, on: ActOn): void {
+    if (this.#host.source() === undefined) return;
+    const { items: _named, ...one } = action;
+    const items = namedItems(action).map((id) => ({ action: { ...one, entity: id }, target: { id, address: null }, on: { entity: id, title: id, place: on.place } }));
+    this.bulk = { action, items, picked: null, queued: () => {} };
+  }
+
+  /**
+   * A bulk's ask: its title, what it says (the shell's sentence with the count, then the actions' own), and its primary
+   * button's words. An action that names its items is titled by its name, which says what it acts on (*Retry all 3*).
+   */
+  bulkAsk(open: OpenBulk): { title: string; sentences: string[]; primary: string } {
     const name = actionName(open.action.label);
     const source = this.#host.source();
     const to = source === undefined ? "" : source.display_name || source.id;
-    return {
-      title: bulkTitle(name, open.items.length),
-      sentences: [bulkSentence(name, open.items.length, open.picked, to), ...ownSentences(open.items.map((item) => item.action))],
-    };
+    const count = open.items.length;
+    const own = ownSentences(open.items.map((item) => item.action));
+    if (open.picked === null) return { title: name, sentences: [namedSentence(name, count, to), ...own], primary: name };
+    return { title: bulkTitle(name, count), sentences: [bulkSentence(name, count, open.picked, to), ...own], primary: `${name} ${count}` };
   }
 
   /**
@@ -159,7 +181,7 @@ export class PageWrites {
     const name = actionName(open.action.label);
     if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
     const written = await this.#ports.submitWrites(payloads as WriteOpPayload[]);
-    toastQueued(bulkTitle(name.toLowerCase(), open.items.length), this.#host.source());
+    toastQueued(open.picked === null ? name.toLowerCase() : bulkTitle(name.toLowerCase(), open.items.length), this.#host.source());
     open.items.forEach((item, at) => {
       const write = written[at];
       if (write !== undefined) this.queued(item, write);

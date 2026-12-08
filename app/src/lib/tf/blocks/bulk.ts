@@ -5,8 +5,8 @@
  * where those rows' actions say why, in the words of their disabled reasons. An action no picked row can take is drawn
  * disabled. The words are settled in #2800's ruling against the mockup's bar (`mockups/orchestra/app.js`, `drawBulk`).
  *
- * The ask a bulk opens is built here too ({@link bulkSentence}), so a bulk of items an action names (#2801) asks in the
- * same words.
+ * The ask a bulk opens is built here too ({@link bulkSentence}). An action that names its items (#2801,
+ * {@link namedItems}) is a bulk of those items, and asks in {@link namedSentence}: it was not picked.
  */
 import type { TableRow, ViewAction } from "../../ipc/entity";
 import { actionName } from "../../detail/view/actions";
@@ -85,6 +85,23 @@ export function leftWords(offer: BulkOffer): string | null {
 export function offerDisabled(offer: BulkOffer): string | null {
   if (offer.taking.length > 0) return null;
   return offer.why.length === 0 ? "None of the picked rows can take it." : offer.why.join(" ");
+}
+
+/**
+ * The items an action names (`ViewAction.items`, spec #2784, #2801): pressed, it is a bulk of these, one write for each,
+ * with no picking. Empty for an action that names none, which targets as a single press does.
+ */
+export function namedItems(action: ViewAction): readonly string[] {
+  return action.items ?? [];
+}
+
+/**
+ * The shell's sentence an action that names its items asks in, with the count and the source: *Retry all 3 goes to
+ * Harbour yard as one write for each of the 3 items it names.* Its title is the action's name, which on a banner already
+ * says the count (*Recover all 12*), so the count in the sentence is the one the shell vouches for.
+ */
+export function namedSentence(name: string, count: number, source: string): string {
+  return count === 1 ? `${name} goes to ${source} as one write to the item it names.` : `${name} goes to ${source} as one write for each of the ${count} items it names.`;
 }
 
 /** `n` rows, said: *1 row*, *3 rows*. */

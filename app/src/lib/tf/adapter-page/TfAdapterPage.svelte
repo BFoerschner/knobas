@@ -630,7 +630,7 @@
     entityId={open.items[0]!.target.id}
     title={ask.title}
     what=""
-    primary="{actionName(open.action.label)} {open.items.length}"
+    primary={ask.primary}
     source={source ?? null}
     submitWrite={ports.submitWrite}
     queue={(values) => writes.sendAll(open, values)}
