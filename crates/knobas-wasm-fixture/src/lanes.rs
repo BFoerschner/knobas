@@ -281,6 +281,15 @@ impl Act {
     }
 }
 
+/// Every *Delete…* that landed (#2795), `(transfer key, instant)`.
+fn forgotten() -> Vec<(String, i64)> {
+    all_landed()
+        .into_iter()
+        .filter(|(_, act, _)| *act == Act::Delete)
+        .map(|(key, _, at)| (key, at))
+        .collect()
+}
+
 /// Every write that landed, `(transfer key, act, instant)`, oldest first.
 fn all_landed() -> Vec<(String, Act, i64)> {
     memory::get_text(LANDED)
@@ -440,10 +449,16 @@ impl Transfer {
     /// Whether a *Delete…* landed on it by `now` (#2795): the yard has
     /// forgotten it, its log too, and every read leaves it out.
     fn deleted_by(&self, now: i64) -> bool {
-        let start = self.started();
-        landed(&self.key())
+        self.deleted_in(&forgotten(), now)
+    }
+
+    /// [`Self::deleted_by`] against `forgotten`, the deletes read once for
+    /// a whole list: a read per transfer is a host call per row.
+    fn deleted_in(&self, forgotten: &[(String, i64)], now: i64) -> bool {
+        let (key, start) = (self.key(), self.started());
+        forgotten
             .iter()
-            .any(|(act, at)| *act == Act::Delete && (start..=now).contains(at))
+            .any(|(k, at)| *k == key && (start..=now).contains(at))
     }
 
     /// It as a run hands a transfer the yard forgot (#2795): deleted.
@@ -777,9 +792,10 @@ fn kept(transfer: &Transfer, now: i64, newest: usize) -> bool {
 /// or asks for a person, and the newest few.
 pub fn full(source: &str, now: i64) -> Vec<SyncItem> {
     let mut items = Vec::new();
+    let forgotten = forgotten();
     for lane in 0..LANES.len() {
         let held: Vec<Transfer> = started_between(lane, now - HELD_SECS, now)
-            .filter(|t| !t.deleted_by(now))
+            .filter(|t| !t.deleted_in(&forgotten, now))
             .collect();
         let count = held.len();
         items.extend(
@@ -802,12 +818,13 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
     let longest = FLOWS.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
     let longest = i64::try_from(longest).unwrap_or(0) * STEP_SECS;
     let mut items = Vec::new();
+    let forgotten = forgotten();
     for (lane, (_, _, every)) in LANES.iter().enumerate() {
         for was in started_between(lane, since - longest - STEP_SECS, since) {
             if !was.held(since) || was.standing(since).state != "running" {
                 continue;
             }
-            if was.deleted_by(now) {
+            if was.deleted_in(&forgotten, now) {
                 // The reader deleted it (#2795): no housekeeping, gone.
                 items.push(was.forgotten(source, now));
             } else if !was.held(now) {
@@ -819,7 +836,7 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
             }
         }
         let fresh: Vec<Transfer> = started_between(lane, since.max(now - HELD_SECS), now)
-            .filter(|t| !t.deleted_by(now))
+            .filter(|t| !t.deleted_in(&forgotten, now))
             .collect();
         let newest_number = now.div_euclid(*every);
         items.extend(
@@ -848,8 +865,8 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
         // One deleted since the cursor's instant is handed deleted (#2795);
         // one deleted within the cursor's own second, which the run before
         // may not have seen, too: a second tombstone changes nothing.
-        if t.deleted_by(now) {
-            if !t.deleted_by(since - 1) && t.started() > now - HISTORY_SECS {
+        if t.deleted_in(&forgotten, now) {
+            if !t.deleted_in(&forgotten, since - 1) && t.started() > now - HISTORY_SECS {
                 items.push(t.forgotten(source, now));
             }
             continue;
@@ -890,9 +907,10 @@ pub struct Held {
 /// order), whether a sync keeps it or not: the page's table (#2732).
 #[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn held(now: i64) -> Vec<Held> {
+    let forgotten = forgotten();
     let mut all: Vec<Held> = (0..LANES.len())
         .flat_map(|lane| started_between(lane, now - HELD_SECS, now))
-        .filter(|t| !t.deleted_by(now))
+        .filter(|t| !t.deleted_in(&forgotten, now))
         .map(|t| {
             let standing = t.standing(now);
             t.shown(standing.state, standing.step, standing.finished)
@@ -1050,10 +1068,11 @@ pub fn logged_before(
     };
     // The yard holds what started after `now - HELD_SECS`; its log, what started after `now - HISTORY_SECS`.
     let after = after.max(now - HISTORY_SECS);
+    let forgotten = forgotten();
     let mut all: Vec<Transfer> = (0..LANES.len())
         .flat_map(|lane| started_between(lane, after, until))
         .filter(|t| t.started() < until || lane.is_none_or(|last| t.lane > last))
-        .filter(|t| !t.deleted_by(now))
+        .filter(|t| !t.deleted_in(&forgotten, now))
         .collect();
     all.sort_by_key(|t| (std::cmp::Reverse(t.started()), t.lane));
     Some(
