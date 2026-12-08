@@ -1105,6 +1105,42 @@ where
     //     each item once, none blank -- see `SourceView::check_named_items`.
     //     Held where 35 is: in clause 33's loop above, the tabs it reads
     //     included, and on every item's detail (`check_views`).
+    // 40. The backfill's walk (#2821): what a backfill asks once a position
+    //     is stored. Handed the position the full sync returned, on a source
+    //     nothing changed, `sync_anew` succeeds and hands again every item
+    //     the full sync emitted live, none of them tombstoned: it is a walk
+    //     from the top, not a run from the position. A run from the position
+    //     it returns then hands nothing, as clause 2's does.
+    check_sync_anew(&*s, &sink.0, &cursor).await;
+}
+
+/// Clause 40: a backfill handed the position it discards walks from the top.
+async fn check_sync_anew(s: &dyn crate::Source, items: &[crate::SyncItem], cursor: &str) {
+    let mut walked = VecSink(Vec::new());
+    let next = s
+        .sync_anew(cursor.to_owned(), &mut walked)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("sync_anew, handed the position the full sync returned, fails: {error}")
+        });
+    for item in items.iter().filter(|item| !item.deleted) {
+        let again = walked.0.iter().find(|w| w.entity == item.entity);
+        assert!(
+            again.is_some_and(|again| !again.deleted),
+            "sync_anew, handed the position the full sync returned, must hand {} again, live: \
+             a backfill walks from the top, whatever position it is handed",
+            item.entity
+        );
+    }
+    let mut idle = VecSink(Vec::new());
+    s.sync(Some(next), &mut idle)
+        .await
+        .expect("a run from the position sync_anew returned must succeed");
+    assert!(
+        idle.0.is_empty(),
+        "a run from the position sync_anew returned, on a source nothing changed, must hand \
+         nothing"
+    );
 }
 
 /// Clause 34: the reads handed the payload agree with the reads without it
@@ -3761,6 +3797,10 @@ mod tests {
         /// draws it as one the source dropped (#2808), in a section of its
         /// own, though the source still has it.
         ViewsWithThePayloadAsDropped,
+        /// Handed the position it discards, its backfill walks from that
+        /// position rather than from the top, and so hands nothing on a
+        /// source nothing changed (#2821).
+        BackfillsFromTheDiscardedPosition,
         /// Reads nothing by id and walks its item with what stands under it
         /// (ADR-0047), finding nothing on a source nothing changed: the
         /// conforming case of the walk.
@@ -4914,6 +4954,19 @@ mod tests {
                 unreachable!("battery must not perform a source action the descriptor declares");
             }
             Err(SourceError::protocol(format!("unsupported op: {op:?}")))
+        }
+
+        /// The adapter that walks its backfill from the discarded position
+        /// asks `sync` from it (#2821); every other one asks `sync(None)`.
+        async fn sync_anew(
+            &self,
+            discarded: Cursor,
+            sink: &mut (dyn Sink + Send),
+        ) -> Result<Cursor, SourceError> {
+            if self.behavior == Behavior::BackfillsFromTheDiscardedPosition {
+                return self.sync(Some(discarded), sink).await;
+            }
+            self.sync(None, sink).await
         }
 
         /// Handed the payload, the adapter that draws a live item as dropped
@@ -6910,6 +6963,18 @@ mod tests {
             Behavior::ViewsWithThePayloadAsDropped,
             "view_with_payload of test:1, an item the source still has, must draw the sections \
              view draws",
+        )
+        .await;
+    }
+
+    /// What a backfill asks once a position is stored (#2821, clause 40):
+    /// handed the position it discards, the walk is still from the top, so
+    /// it hands again every item the full sync emitted.
+    #[tokio::test]
+    async fn rejects_a_backfill_that_walks_from_the_position_it_discards() {
+        rejects(
+            Behavior::BackfillsFromTheDiscardedPosition,
+            "sync_anew, handed the position the full sync returned, must hand test:1 again",
         )
         .await;
     }
