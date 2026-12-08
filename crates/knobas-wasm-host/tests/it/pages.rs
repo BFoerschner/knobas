@@ -591,13 +591,16 @@ async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
     let source = movable_yard("2026-12-01T12:00:00Z");
     let row = first_in(source.as_ref(), "failed").await;
     let steps = steps_of(source.as_ref(), &row.key).await;
-    assert!(steps.len() > 1, "a failed transfer passed a step first: {steps:?}");
+    assert!(
+        steps.len() > 1,
+        "a failed transfer passed a step first: {steps:?}"
+    );
     for (name, _, state) in &steps {
         let mut address = PageAddress::new(PAGE, format!("transfer/{}", row.key));
         address.state = state.clone().expect("a step opens its entry");
         let (focus, entries) = focus_at(source.as_ref(), &address).await;
-        let at = usize::try_from(focus.unwrap_or_else(|| panic!("{name}: a focus")))
-            .expect("an index");
+        let at =
+            usize::try_from(focus.unwrap_or_else(|| panic!("{name}: a focus"))).expect("an index");
         assert_eq!(
             focus.map(|f| f.to_string()).as_deref(),
             address.state["entry"].first().map(String::as_str),
@@ -607,7 +610,10 @@ async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
         assert!(entry.heading, "{name}: a heading: {entry:?}");
         assert_eq!(entry.label, *name);
     }
-    assert_eq!(focus_at(source.as_ref(), &trace_tab(&row.key)).await.0, None);
+    assert_eq!(
+        focus_at(source.as_ref(), &trace_tab(&row.key)).await.0,
+        None
+    );
     for stray in ["999", "x", "-1"] {
         let mut address = trace_tab(&row.key);
         address.state.insert("entry".into(), vec![stray.into()]);

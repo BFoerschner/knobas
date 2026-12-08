@@ -4494,8 +4494,9 @@ mod tests {
                 ])));
             }
             let second = match self.behavior {
-                Behavior::DrawsATimelineOnATab
-                | Behavior::DrawsATimelineFocusedPastItsEntries => Some("2026-12-01T11:59:41.007Z"),
+                Behavior::DrawsATimelineOnATab | Behavior::DrawsATimelineFocusedPastItsEntries => {
+                    Some("2026-12-01T11:59:41.007Z")
+                }
                 Behavior::DrawsATimelineGoingBackOnATab => Some("2026-12-01T11:59:40.249Z"),
                 _ => None,
             };
