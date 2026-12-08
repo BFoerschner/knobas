@@ -8,12 +8,13 @@
 //! real adapter fails before a release does. An author can run it over their
 //! own build too.
 //!
-//! Exit 0 with one line naming the adapter when install would take it, and a
-//! line for each page a custom role declares, which install's page rules held
-//! (#2754); exit 1 naming the adapter (or the manifest's path, before the
-//! manifest is read) and install's reason when it would refuse, then, when the
-//! descriptor breaks a static rule install did not name, every rule it breaks
-//! in install's words; exit 2 on a wrong call.
+//! Exit 0 with one line naming the adapter when install would take it, a line
+//! for each page a custom role declares, which install's page rules held
+//! (#2754), and a line for each kind a write on is followed until it rests,
+//! with the end it is followed to (#2805); exit 1 naming the adapter (or the
+//! manifest's path, before the manifest is read) and install's reason when it
+//! would refuse, then, when the descriptor breaks a static rule install did
+//! not name, every rule it breaks in install's words; exit 2 on a wrong call.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -56,6 +57,9 @@ fn main() -> ExitCode {
                         page.name, claim.role
                     );
                 }
+            }
+            for line in manifest::follows(&checked.adapter.template()) {
+                println!("{line}");
             }
             ExitCode::SUCCESS
         }

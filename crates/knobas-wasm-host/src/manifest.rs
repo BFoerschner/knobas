@@ -399,6 +399,51 @@ pub fn descriptor_faults(descriptor: &SourceDescriptor) -> Vec<String> {
         .collect()
 }
 
+/// Each kind a write on is followed until it comes to rest, as the local
+/// check (`knobas-adapter-check`) says it (#2805): one line a kind, with the
+/// end it is followed to. Read off the descriptor alone, so it holds before
+/// any sync. The app's follow (`knobas-app`'s `sources::follow_run`) decides
+/// the same way: a source that writes and reads the kind's items one by one
+/// ([`SourceDescriptor::refreshes_kind`]); a run kind until it finishes,
+/// whatever resting states it declares; else a kind with resting states
+/// (`expiry.rest`) until it rests in one. A kind with neither is read back
+/// once and not named.
+#[must_use]
+pub fn follows(descriptor: &SourceDescriptor) -> Vec<String> {
+    use knobas_source::Capability;
+    use knobas_spi_types::payload::Frame;
+    if !descriptor.capabilities.contains(&Capability::Write) {
+        return Vec::new();
+    }
+    descriptor
+        .payload_paths
+        .iter()
+        .filter(|paths| descriptor.refreshes_kind(&paths.kind))
+        .filter_map(|paths| {
+            let kind = &paths.kind;
+            if paths.frame == Some(Frame::Run) {
+                return Some(format!(
+                    "kind {kind} is followed after a write until it finishes"
+                ));
+            }
+            let rest: Vec<&str> = paths
+                .expiry
+                .iter()
+                .flat_map(|expiry| expiry.rest.iter().map(|rest| rest.value.as_str()))
+                .collect();
+            let (last, before) = rest.split_last()?;
+            let states = if before.is_empty() {
+                (*last).to_owned()
+            } else {
+                format!("{} or {last}", before.join(", "))
+            };
+            Some(format!(
+                "kind {kind} is followed after a write until it rests in {states}"
+            ))
+        })
+        .collect()
+}
+
 /// A manifest and its artifact that passed every static check.
 #[derive(Debug, Clone)]
 pub struct Checked {
@@ -1271,6 +1316,67 @@ mod rule_tests {
             assert_eq!(broken.len(), 1, "{broken:?}");
             assert_eq!(broken[0].rule, Rule::ConfigProjects);
             assert!(broken[0].reason.contains(says), "{}", broken[0].reason);
+        }
+    }
+
+    /// The guide names every rule install checks, by the name the reader is
+    /// shown, in its count: testing.md's static list, the checklist's gate
+    /// and its refusal table (the final review of #2638, finding 2: each
+    /// ticket edited the list nearest to it, and the checklist fell a rule
+    /// behind).
+    #[test]
+    fn the_guide_names_every_rule_install_checks() {
+        const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
+        const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
+        const COUNTS: [&str; 19] = [
+            "",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+        ];
+        let count = COUNTS[Rule::ALL.len()];
+        let opening = format!("the descriptor keeps the {count} static rules (");
+        let listed = TESTING
+            .split_once(opening.as_str())
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .map(|(list, _)| list.split(", ").collect::<Vec<_>>())
+            .unwrap_or_else(|| panic!("testing.md does not count {count} rules"));
+        assert_eq!(
+            listed,
+            Rule::ALL.map(Rule::name),
+            "testing.md's static list, in install's order"
+        );
+        assert!(
+            CHECKLIST.contains(&format!("holds the descriptor to {count} rules")),
+            "checklist.md does not count {count} rules"
+        );
+        for rule in Rule::ALL {
+            let (name, declaration) = (rule.name(), rule.declaration());
+            assert!(
+                CHECKLIST.contains(&format!("**{name}**")),
+                "checklist.md's gate leaves out {name}"
+            );
+            assert!(
+                CHECKLIST.contains(&format!(
+                    "`the adapter's descriptor breaks the {name} rule ({declaration}): …`"
+                )),
+                "checklist.md's refusal table has no row for {name}"
+            );
         }
     }
 }
