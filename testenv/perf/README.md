@@ -293,7 +293,15 @@ They join at the table's top at once, since nobody points at it (ADR-0067, #2745
 (`joins`), and a row there pushed down by whole rows, with the body where it was and the rows' order kept, has `joined`
 rather than moved (#2767). Any other move of a row is `moved`, and fails. `adapter-trace` (#2806) presses the *Trace* tab
 of the address the first row opens (pressed once before the rounds), useful once the timeline's first entry is drawn;
-*Overview* shows the address again before the return.
+*Overview* shows the address again before the return. The mirror keeps no trace, so the first press waits for one read
+of the source, as the return waits for `page_held`'s answer: one round trip either way. The backend answers the first
+read of a *Trace* address as fast as the watch's later reads: a median of 4 ms against 4, over 34 presses at load 3 to 9
+(#2815). On those runs the first press held its lines in five runs of six (4x 72 to 122 ms, 6x drawn 109 to 147). The
+sixth took 462 ms at 4x while the backend ran three times slower for a moment, and `adapter-page` went over at 4x in
+both runs that pressed it beside this place. At load 12 or more each read took 30 to 190 ms and the 1x first press went
+over, while `adapter-row`, which draws from the row with no read, held (#2806). Before taking such a miss for the
+page's, compare the first `page_view` in `--timings` with the ticks around it: when they cost the same, the time is the
+machine's.
 
 **Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
 `localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
