@@ -5,8 +5,8 @@
  * where those rows' actions say why, in the words of their disabled reasons. An action no picked row can take is drawn
  * disabled. The words are settled in #2800's ruling against the mockup's bar (`mockups/orchestra/app.js`, `drawBulk`).
  *
- * The ask a bulk opens is built here too ({@link bulkSentence}), so a bulk of items an action names (#2801) asks in the
- * same words.
+ * The ask a bulk opens is built here too ({@link bulkAsk}), so a bulk on an item's detail (#2811) and a bulk of items an
+ * action names (#2801) ask in the same words.
  */
 import type { TableRow, ViewAction } from "../../ipc/entity";
 import { actionName } from "../../detail/view/actions";
@@ -118,4 +118,12 @@ export function ownSentences(actions: readonly ViewAction[]): string[] {
   if (distinct.length <= MAX_SENTENCES) return distinct;
   const more = distinct.length - MAX_SENTENCES;
   return [...distinct.slice(0, MAX_SENTENCES), `And ${more} more like ${more === 1 ? "it" : "them"}.`];
+}
+
+/**
+ * A bulk's ask: its title, and what it says, the shell's sentence with the count, then the `actions`' own, one for each
+ * item, out of `picked` rows picked, the writes going to `source`.
+ */
+export function bulkAsk(name: string, actions: readonly ViewAction[], picked: number, source: string): { title: string; sentences: string[] } {
+  return { title: bulkTitle(name, actions.length), sentences: [bulkSentence(name, actions.length, picked, source), ...ownSentences(actions)] };
 }

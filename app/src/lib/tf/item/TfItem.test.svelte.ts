@@ -201,3 +201,31 @@ test("a row's action on a detail targets the row's item, and its dialog names th
   await settle();
   expect(writes).toEqual([{ SourceAction: { entity: "yard:reefer-2", id: "pause_transfer", fields: {} } }]);
 });
+
+test("a detail's table with a bulk-able row action draws pick boxes, and a bulk asks, then queues one write for each row's item in one command", async () => {
+  await openLane();
+  const boxes = () => [...target.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  expect(boxes().map((one) => one.getAttribute("aria-label"))).toEqual(["Pick every row", "Pick reefer-1", "Pick reefer-2", "Pick reefer-3"]);
+
+  boxes()[0]!.click();
+  flushSync();
+  const bar = target.querySelector<HTMLElement>("[role=toolbar]");
+  buttonIn(bar, "Pause 2…")!.click();
+  flushSync();
+
+  expect(dialog()?.textContent).toContain("Pause on 2 rows");
+  expect(dialog()?.textContent).toContain("Pause on 2 of the 3 picked rows goes to Harbour yard, one write for each.");
+  buttonIn(dialog(), "Pause 2")!.click();
+  await settle();
+
+  expect(writes).toEqual([]);
+  expect(bulks).toEqual([
+    [
+      { SourceAction: { entity: "yard:reefer-1", id: "pause_transfer", fields: {} } },
+      { SourceAction: { entity: "yard:reefer-2", id: "pause_transfer", fields: {} } },
+    ],
+  ]);
+  expect(dialog()).toBeNull();
+  expect(boxes().filter((one) => one.checked)).toEqual([]);
+  expect(toasts.items.map((one) => one.text)).toEqual(["Queued: pause on 2 rows."]);
+});

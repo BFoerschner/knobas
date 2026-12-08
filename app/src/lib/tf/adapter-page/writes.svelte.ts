@@ -28,7 +28,7 @@ import { actionName, actionPayload, opensDialog } from "../../detail/view/action
 import { toastQueued } from "../../shell/queued-toast";
 import { push } from "../../shell/toasts.svelte";
 import type { ActOn, BulkItem } from "../blocks/TfBlocks.svelte";
-import { bulkSentence, bulkTitle, ownSentences } from "../blocks/bulk";
+import { bulkAsk, bulkTitle } from "../blocks/bulk";
 import { echoedEntities, echoesOn, echoWrite, settleEchoes, type Echo } from "../queued.svelte";
 import { addressTarget, ON_ITEM, readShows, withAddress } from "./address";
 import { askSentence, asksFirst } from "./asks.svelte";
@@ -144,10 +144,7 @@ export class PageWrites {
     const name = actionName(open.action.label);
     const source = this.#host.source();
     const to = source === undefined ? "" : source.display_name || source.id;
-    return {
-      title: bulkTitle(name, open.items.length),
-      sentences: [bulkSentence(name, open.items.length, open.picked, to), ...ownSentences(open.items.map((item) => item.action))],
-    };
+    return bulkAsk(name, open.items.map((item) => item.action), open.picked, to);
   }
 
   /**

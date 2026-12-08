@@ -14,13 +14,18 @@
   Its writes are source actions (#1194, #1407): every write a custom role has
   is one. The view's actions are the header's toolbar, an `actions` block is
   the same buttons where it stands, and each opens the shared action dialog,
-  which queues the write.
+  which queues the write. A table row's action targets the item it names, else
+  the row's, and only then the detail's item; a table whose rows carry a
+  bulk-able action draws pick boxes, and its bar's bulk asks in the adapter
+  page's words and queues one write for each item in one command (ADR-0020,
+  #2811). The detail draws no echo of a write: the toast says it was queued.
 -->
 <script module lang="ts">
   import {
     entityView,
     getEntity,
     submitWrite,
+    submitWrites,
     type EntityDetail,
     type ShownView,
     type SourceView,
@@ -37,6 +42,8 @@
     getEntity: (entityId: string) => Promise<EntityDetail>;
     entityView: (entityId: string, section: string | null) => Promise<ShownView | SourceView | null>;
     submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite>;
+    /** Several writes queued in one command, in the order given, all or none (#2797): a bulk's (#2811). */
+    submitWrites: (payloads: WriteOpPayload[]) => Promise<QueuedWrite[]>;
     refresh?: DetailRefreshPorts;
   }
 
@@ -44,6 +51,7 @@
     getEntity,
     entityView,
     submitWrite: (payload) => submitWrite(payload),
+    submitWrites: (payloads) => submitWrites(payloads),
     refresh: DETAIL_REFRESH_BRIDGE,
   };
 </script>
@@ -51,7 +59,9 @@
 <script lang="ts">
   import { ipcErrorMessage, isIpcError } from "../../ipc";
   import TfNothingHere from "../TfNothingHere.svelte";
-  import { actionName } from "../../detail/view/actions";
+  import { actionName, actionPayload } from "../../detail/view/actions";
+  import { bulkAsk, bulkTitle } from "../blocks/bulk";
+  import { toastQueued } from "../../shell/queued-toast";
   import type { EscTarget } from "../escape";
   import TfCrumbs from "../TfCrumbs.svelte";
   import TfEntityAction from "../TfEntityAction.svelte";
@@ -59,7 +69,7 @@
   import TfDetailRefresh from "../TfDetailRefresh.svelte";
   import { createDetailRefresh } from "../refresh.svelte";
   import { untrack } from "svelte";
-  import TfBlocks, { inHeaderOrder, type ActOn, type BlockHost } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { inHeaderOrder, type ActOn, type BlockHost, type BulkItem } from "../blocks/TfBlocks.svelte";
   import TfActionButtons from "../blocks/TfActionButtons.svelte";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { onViewFresh } from "../repo/view-fresh.svelte";
@@ -228,6 +238,37 @@
     shown = { action, target: targetOf(action, on), title: on.title || (detail?.row.title ?? "") };
   }
 
+  /** A bulk whose ask is open (#2811): the action as the bar drew it, each item's own action and target, how many were picked. */
+  interface OpenBulk {
+    action: ViewAction;
+    items: { action: ViewAction; target: string }[];
+    picked: number;
+    /** Called once the writes are queued: the table clears its picks. */
+    queued: () => void;
+  }
+  let bulkOpen = $state<OpenBulk | null>(null);
+
+  /**
+   * A bulk pressed on a table's bar (ADR-0020, 2026-12-07): it always asks, as on an adapter page, in the shell's
+   * sentence with the count and then the actions' own (`bulk.ts`).
+   */
+  function bulk(action: ViewAction, items: readonly BulkItem[], picked: number, queued: () => void) {
+    if (items.length > 0) bulkOpen = { action, items: items.map((item) => ({ action: item.action, target: targetOf(item.action, item.on) })), picked, queued };
+  }
+
+  /**
+   * A bulk confirmed with the dialog's `values`: one write for each item, queued in one command in the table's order,
+   * all or none (`submit_writes`, #2797). Rejects with nothing queued; the dialog then says why and stays open.
+   */
+  async function sendAll(open: OpenBulk, values: Record<string, string>) {
+    const name = actionName(open.action.label);
+    const payloads = open.items.map((item) => actionPayload(item.action, item.target, values));
+    if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
+    await ports.submitWrites(payloads as WriteOpPayload[]);
+    toastQueued(bulkTitle(name.toLowerCase(), open.items.length), detail?.source);
+    open.queued();
+  }
+
   /** What the view's blocks may ask of the page: an entity row opens the item's address (#2723). */
   const blockHost: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
@@ -236,6 +277,7 @@
     place: null,
     viewState: null,
     act,
+    bulk,
     openRow: null,
     leftRow: () => null,
   };
@@ -316,5 +358,23 @@
     source={detail.source}
     submitWrite={ports.submitWrite}
     onclose={() => (shown = null)}
+  />
+{/if}
+
+{#if bulkOpen !== null && detail !== null}
+  {@const open = bulkOpen}
+  {@const ask = bulkAsk(actionName(open.action.label), open.items.map((item) => item.action), open.picked, detail.source.display_name || detail.source.id)}
+  <!-- A bulk always asks (#2811), in the adapter page's words; confirmed, its writes queue in one command. -->
+  <TfEntityAction
+    action={open.action}
+    entityId={open.items[0]!.target}
+    title={ask.title}
+    what=""
+    primary="{actionName(open.action.label)} {open.items.length}"
+    source={detail.source}
+    submitWrite={ports.submitWrite}
+    queue={(values) => sendAll(open, values)}
+    sentences={ask.sentences}
+    onclose={() => (bulkOpen = null)}
   />
 {/if}
