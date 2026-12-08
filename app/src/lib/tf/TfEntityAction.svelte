@@ -12,6 +12,9 @@
   closes without a write. Lifted from the pull request page (#1407), its
   class (`tf-pr-dialog`) kept with it.
 
+  A bulk (#2800) asks in it too: `queue` takes the answers and queues the
+  writes itself, one for each item, and `sentences` are what it says first.
+
   Typed words outlive the dialog (the key table, `drafts`, F-238): `Esc` or × closes it and
   keeps them for the next time it opens on this entity. *Cancel* throws them away. A choice
   is not kept, because a pick stays a choice made fresh each time.
@@ -40,6 +43,8 @@
     submitWrite,
     onqueued,
     onclose,
+    queue = null,
+    sentences = null,
   }: {
     action: ViewAction;
     /** The entity the view is of: the write's target unless the action names its own. */
@@ -61,6 +66,13 @@
     /** Called once the write is queued, with the words of what was chosen, for a page that marks it (the pull request's chip). */
     onqueued?: (write: QueuedWrite, chose: string) => void;
     onclose: () => void;
+    /**
+     * Queues the writes of the answers itself, where they are several (a bulk, #2800): it toasts, echoes and rejects with
+     * why nothing was queued. `submitWrite`, `what` and `onqueued` are then unused.
+     */
+    queue?: ((values: Record<string, string>) => Promise<void>) | null;
+    /** What the dialog says, a paragraph each, in place of the action's own sentence (a bulk's ask, #2800). */
+    sentences?: readonly string[] | null;
   } = $props();
 
   const uid = $props.id();
@@ -110,6 +122,17 @@
       cancel();
       return;
     }
+    if (queue !== null) {
+      busy = true;
+      try {
+        await queue(values);
+        cancel();
+      } catch (cause) {
+        push({ text: `Could not queue the writes: ${ipcErrorMessage(cause)}`, tone: "err" });
+        busy = false;
+      }
+      return;
+    }
     const payload = withAddress(actionPayload(action, entityId, values), address);
     if (payload === null) {
       push({ text: `Could not queue ${actionName(action.label).toLowerCase()}: the answers do not make a write.`, tone: "err" });
@@ -143,7 +166,9 @@
         void send();
       }}
     >
-      {#if action.confirm !== null}<p>{action.confirm}</p>{/if}
+      {#if sentences !== null}
+        {#each sentences as sentence, n (n)}<p>{sentence}</p>{/each}
+      {:else if action.confirm !== null}<p>{action.confirm}</p>{/if}
       {#each action.fields as field (field.name)}
         {@const id = `tf-pra-${uid}-${field.name}`}
         {#if field.kind.type === "text"}
