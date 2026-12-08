@@ -1,8 +1,8 @@
 /* ---------- the blocks of an adapter page (spec #2719) ---------- */
 /* The table (#2732): a grid whose tracks are the adapter's typed sizes (`--tf-tracks`, set by `blocks/size.ts`), the same
    on the header and on every row, so a column stands under its header whatever its cells hold. */
-/* Clipped, not hidden: a clip is no scroll container, so the header can hold at the top of the page's scroller while
-   rows are picked (#2800). */
+/* Clipped, not hidden: a clip is no scroll container, so the header of a table that picks rows can hold at the top of
+   the page's scroller (#2800). */
 .tf-vt { background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: clip; }
 .tf-vt-row { display: grid; grid-template-columns: var(--tf-tracks, auto); align-items: center; column-gap: 0; }
 .tf-vt-cell { min-width: 0; padding: 0 10px; overflow: hidden; white-space: nowrap; font-size: calc(var(--t-sm) * var(--fs)); }
@@ -42,15 +42,14 @@
 .tf-vt-pick { display: flex; align-items: center; justify-content: center; padding: 0; }
 .tf-vt-pick input { margin: 0; }
 /* The bulk bar (#2800): while a row is picked it stands over the header's labels from the pick column on (`PICK_PX`), so
-   nothing under it moves, and the header holds at the top of the scroller as the list scrolls. A table that picks has a
-   header tall enough for its small buttons whether or not a row is picked. */
+   nothing under it moves. A table that picks holds its header at the top of the scroller as the list scrolls, picked or
+   not, so a first pick never draws the bar over the row under the pointer, and its header is tall enough for its small
+   buttons whether or not a row is picked. */
 .tf-vt-head { position: relative; }
-.tf-vt-head.tf-vt-picking { min-height: calc(var(--control-h-sm) + 6px); }
-.tf-vt-head.tf-vt-bulking { position: sticky; top: 0; z-index: 3; }
+.tf-vt-head.tf-vt-picking { position: sticky; top: 0; z-index: 3; min-height: calc(var(--control-h-sm) + 6px); }
 .tf-vt-bulk { position: absolute; inset: 0 0 0 32px; display: flex; align-items: center; gap: var(--control-gap); padding: 0 10px; overflow: hidden; white-space: nowrap; background: var(--info-bg); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vt-bulk b { margin-right: 8px; font-weight: 600; }
 .tf-vt-offer { display: inline-flex; align-items: center; gap: var(--control-gap); min-width: 0; }
-.tf-vt-bulk .tf-btn.tf-ghost { margin-left: auto; }
 .tf-vt-bulk kbd { margin-left: 4px; }
 .tf-vt-state .tf-rg { display: block; }
 .tf-vt-mono { --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); font-size: calc(var(--t-sm) * var(--fs)); }

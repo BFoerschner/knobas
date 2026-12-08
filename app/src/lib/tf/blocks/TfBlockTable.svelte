@@ -38,8 +38,9 @@
   address: `Esc` clears them before it does anything else, another address drawn (the reader's filter) clears them,
   and a read that lands keeps them. While a row is picked the reader is on the list, so new rows wait.
 
-  While a row is picked, the bulk bar (#2800, `bulk.ts`) stands over the header's labels, so nothing under it moves, and
-  the header holds at the top while the list scrolls. It says how many are picked and offers each bulk-able action they
+  While a row is picked, the bulk bar (#2800, `bulk.ts`) stands over the header's labels, so nothing under it moves. A
+  table that draws boxes holds its header at the top while the list scrolls, picked or not, so a first pick never draws
+  the bar over a row under the pointer. It says how many are picked and offers each bulk-able action they
   carry, each acting on the picked rows whose own action is enabled, in the table's order, and saying how many it leaves
   out. A press asks first (`host.bulk`); once the writes are queued the picks clear. A table whose host offers no bulk
   (an item's detail) draws no boxes.
@@ -496,7 +497,7 @@
   onfocusout={(event) => (focusIn = event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))}
 >
   <div role="grid" aria-rowcount={rows.length + 1}>
-    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={bulking} class:tf-vt-bulking={pickedRows.length > 0} role="row" aria-rowindex={1}>
+    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={bulking} role="row" aria-rowindex={1}>
       {#if bulking}
         <div class="tf-vt-cell tf-vt-pick" role="columnheader">
           <input
@@ -530,10 +531,10 @@
                 aria-disabled={why !== null ? "true" : undefined}
                 title={why ?? undefined}
                 onclick={() => bulkPress(offer)}>{offerLabel(offer)}</button
-              >{#if left !== null}{" "}<span class="tf-dim tf-cut">{left}</span>{/if}</span
+              >{#if left !== null}{" "}<span class="tf-dim tf-cut" title={left}>{left}</span>{/if}</span
             >
           {/each}
-          <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => picks.clear()}>Clear <kbd>Esc</kbd></button>
+          <span class="tf-trail"><button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => picks.clear()}>Clear <kbd>Esc</kbd></button></span>
         </div>
       {/if}
     </div>

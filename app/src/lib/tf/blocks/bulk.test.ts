@@ -5,7 +5,7 @@
 import { expect, test } from "vitest";
 
 import type { TableRow, ViewAction } from "../../ipc/entity";
-import { bulkOffers, ownSentences } from "./bulk";
+import { bulkOffers, offerLabel, ownSentences } from "./bulk";
 
 const act = (label: string, values: Record<string, string>, more: Partial<ViewAction> = {}): ViewAction => ({
   write_op: "source_action",
@@ -60,4 +60,23 @@ test("a bulk's ask draws the actions' sentence once where they agree, and each w
   expect(ownSentences([said("Runs again."), said("Runs again."), said(null)])).toEqual(["Runs again."]);
   expect(ownSentences([said(null)])).toEqual([]);
   expect(ownSentences(["a", "b", "c", "d", "e"].map((one) => said(`Retry ${one}?`)))).toEqual(["Retry a?", "Retry b?", "Retry c?", "And 2 more like them."]);
+});
+
+test("one write for each item: a row whose action reaches no item takes no part, nor does an item a row before it took", () => {
+  const bare = { ...row("a", [act("Pause", { id: "pause" })]), entity: undefined } as unknown as TableRow;
+  const offers = bulkOffers([
+    bare,
+    row("b", [act("Pause", { id: "pause" }, { entity: "s:yard" })]),
+    row("c", [act("Pause", { id: "pause" }, { entity: "s:yard" })]),
+    row("d", [act("Pause", { id: "pause" })]),
+  ]);
+  expect(offers[0]!.taking.map((one) => one.row.key)).toEqual(["b", "d"]);
+  expect(offers[0]!.left).toBe(2);
+});
+
+test("an offer's button always ends in an ellipsis, since a bulk always asks, with the count where it leaves rows out", () => {
+  const all = bulkOffers([row("a", [act("Pause", { id: "pause" })]), row("b", [act("Pause", { id: "pause" })])]);
+  expect(all.map(offerLabel)).toEqual(["Pause…"]);
+  const some = bulkOffers([row("a", [act("Retry…", { id: "retry" })]), row("b", [act("Retry…", { id: "retry" }, { disabled: "Runs." })])]);
+  expect(some.map(offerLabel)).toEqual(["Retry 1…"]);
 });

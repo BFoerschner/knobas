@@ -39,11 +39,11 @@ test("picking rows shows the bar with the count and each bulk action they carry;
 
   pick(RUNNING[0]!, RUNNING[1]!);
   expect(bar()?.querySelector("b")?.textContent).toBe("2 picked");
-  expect(offers(), "an action every picked row takes says no count of its own").toEqual(["Pause"]);
+  expect(offers(), "an action every picked row takes says no count of its own").toEqual(["Pause…"]);
 
   pick(PAUSED);
   expect(bar()?.querySelector("b")?.textContent).toBe("3 picked");
-  expect(offers(), "one for each action the picked rows carry, in the order the rows carry them").toEqual(["Pause 2 (1 left out)", "Resume 1 (2 left out)"]);
+  expect(offers(), "one for each action the picked rows carry, in the order the rows carry them").toEqual(["Pause 2… (1 left out)", "Resume 1… (2 left out)"]);
 
   press(barButton("Clear"));
   expect(bar()).toBeNull();
@@ -53,7 +53,7 @@ test("picking rows shows the bar with the count and each bulk action they carry;
 test("an action counts only the picked rows where it is enabled, and says how many it leaves out in their disabled reasons", async () => {
   await yard();
   pick(RUNNING[0]!, DONE, WAITING, FAILED);
-  expect(offers()).toEqual([`Pause 1 (3 left out: ${WAITS})`, "Retry 1… (3 left out)"]);
+  expect(offers()).toEqual([`Pause 1… (3 left out: ${WAITS})`, "Retry 1… (3 left out)"]);
 });
 
 test("a bulk action no picked row can take is drawn disabled, with its reason", async () => {
@@ -107,7 +107,7 @@ test("cancelling the ask queues nothing and keeps the picks", async () => {
   expect(dialog()).toBeNull();
   expect(writes).toEqual([]);
   expect(picked()).toEqual([RUNNING[0], RUNNING[1]]);
-  expect(offers()).toEqual(["Pause"]);
+  expect(offers()).toEqual(["Pause…"]);
 });
 
 test("a bulk the queue refuses queues nothing, says why, and keeps the ask open and the picks", async () => {

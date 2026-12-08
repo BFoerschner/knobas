@@ -24,9 +24,12 @@ export interface BulkOffer {
   key: string;
   /** The action as the first row that takes it carries it, else as the first that carries it. */
   action: ViewAction;
-  /** The picked rows whose own action is enabled, in the table's order. */
+  /** The picked rows whose own action is enabled, in the table's order, each acting on an item no row before it does. */
   taking: BulkRow[];
-  /** How many picked rows it leaves out: those where it is disabled, and those that do not carry it. */
+  /**
+   * How many picked rows it leaves out: those where it is disabled, those that do not carry it, and those whose action
+   * reaches no item or the item of a row before it.
+   */
   left: number;
   /** The distinct disabled reasons of the picked rows that carry it disabled, in the table's order. */
   why: string[];
@@ -45,12 +48,17 @@ export function bulkOffers(picked: readonly TableRow[]): BulkOffer[] {
       const key = offerKey(action);
       let offer = offers.get(key);
       if (offer === undefined) offers.set(key, (offer = { key, action, taking: [], left: 0, why: [] }));
-      // A row that carries one action twice is acted on once.
-      if (offer.taking.some((one) => one.row.key === row.key)) continue;
-      if (action.disabled === null) {
+      // One write for each item (ADR-0020, 2026-12-07): a row that carries one action twice is acted on once, and so is
+      // an item two rows' actions name. A row whose action names no item, on a row that names none, would write to the
+      // page's address once for every such row, so it takes no part.
+      const item = action.entity ?? row.entity ?? null;
+      if (offer.taking.some((one) => one.row.key === row.key || (one.action.entity ?? one.row.entity ?? null) === item)) continue;
+      if (action.disabled !== null) {
+        if (!offer.why.includes(action.disabled)) offer.why.push(action.disabled);
+      } else if (item !== null) {
         if (offer.taking.length === 0) offer.action = action;
         offer.taking.push({ action, row });
-      } else if (!offer.why.includes(action.disabled)) offer.why.push(action.disabled);
+      }
     }
   }
   for (const offer of offers.values()) offer.left = picked.length - offer.taking.length;
@@ -58,13 +66,13 @@ export function bulkOffers(picked: readonly TableRow[]): BulkOffer[] {
 }
 
 /**
- * The offer's button: its name, with the count where it leaves rows out (*Pause 2*, *Retry 1…*), as the mockup draws it.
- * An action every picked row takes says no count: the bar's *N picked* says it.
+ * The offer's button: its name, with the count where it leaves rows out (*Pause 2…*), as the mockup draws it. An action
+ * every picked row takes says no count: the bar's *N picked* says it. It always ends in an ellipsis, since a bulk always
+ * asks first (Controls, *Labels*).
  */
 export function offerLabel(offer: BulkOffer): string {
   const name = actionName(offer.action.label);
-  const dots = name === offer.action.label.trim() ? "" : "…";
-  return offer.left === 0 || offer.taking.length === 0 ? `${name}${dots}` : `${name} ${offer.taking.length}${dots}`;
+  return offer.left === 0 || offer.taking.length === 0 ? `${name}…` : `${name} ${offer.taking.length}…`;
 }
 
 /** What stands beside an offer that takes some rows and leaves others: *(2 left out: A waiting transfer can …)*. */
