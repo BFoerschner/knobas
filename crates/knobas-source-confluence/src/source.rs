@@ -131,13 +131,23 @@ impl Source for ConfluenceSource {
     /// actually exposes" -- so the version is `None`, and the sources view
     /// says nothing about it rather than something wrong.
     async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
-        let me = self.http.current_user().await?;
+        // Not "connected as Anonymous": with anonymous access on, a dead
+        // token is answered as the anonymous user, which names no username.
+        // Nor connected as another account than the configured one, which
+        // every run would refuse: the report names both (#2705,
+        // `crate::identity`).
+        let (_, account) = crate::identity::signed_in(self.http.current_user().await?)?;
+        if let Some(configured) = crate::identity::another_account(&self.cfg, &account) {
+            return Err(crate::identity::not_the_configured_account(
+                &account, configured,
+            ));
+        }
         Ok(ConnectionInfo {
             // The criterion: *reports the account*. `username` is the identity
             // field (#82) and what the Add-source dialog copies into the
-            // config, so it is what is reported -- the display name only
-            // stands in where the instance would not say.
-            account: me.username.clone().or_else(|| me.display_name.clone()),
+            // config, so it is what is reported; an answer without one is the
+            // anonymous user, refused above.
+            account: Some(account),
             server_version: None,
             // Confluence DC publishes PAT expiry only in
             // `/rest/pat/latest/tokens`, which is outside this adapter's
@@ -387,6 +397,47 @@ mod tests {
             .expect("the stub answers /rest/api/user/current");
         assert_eq!(info.account.as_deref(), Some("mara.lindqvist"), "{info:?}");
         assert_eq!(info.detail, None, "{info:?}");
+    }
+
+    /// #2705: with anonymous access on, a dead token is answered as the
+    /// anonymous user; the test fails as unauthorized rather than reporting
+    /// the source connected as "Anonymous".
+    #[tokio::test]
+    async fn an_anonymous_answer_is_no_connection() {
+        let mut i = instance(json!({}));
+        i.base_url = one_answer(
+            r#"{"type":"anonymous","displayName":"Anonymous",
+                "profilePicture":{"path":"/images/icons/profilepics/anonymous.svg"}}"#,
+        );
+        let got = built(i).test_connection().await;
+        assert!(
+            matches!(got, Err(SourceError::Unauthorized { status: Some(401) })),
+            "{got:?}"
+        );
+    }
+
+    /// #2705: a token that signs in as another account than the configured
+    /// one does not test green while every run refuses it: the test fails
+    /// and names both accounts. The configured name in other letters is the
+    /// account.
+    #[tokio::test]
+    async fn a_test_answered_as_another_account_names_both() {
+        const MARA: &str = r#"{"username":"mara.lindqvist","displayName":"Mara Lindqvist",
+                "userKey":"ff8080818f2a1b4c018f2a1c9d0e0001"}"#;
+        let mut i = instance(json!({ "username": "pia.berg" }));
+        i.base_url = one_answer(MARA);
+        match built(i).test_connection().await {
+            Err(SourceError::Protocol { message, .. }) => assert!(
+                message.contains("signs in as mara.lindqvist")
+                    && message.contains("configured username pia.berg"),
+                "{message}"
+            ),
+            other => panic!("{other:?}"),
+        }
+        let mut i = instance(json!({ "username": "Mara.Lindqvist" }));
+        i.base_url = one_answer(MARA);
+        let info = built(i).test_connection().await;
+        assert!(info.is_ok(), "{info:?}");
     }
 
     /// Contract §3 "Missing": a configured source whose keychain item is gone
