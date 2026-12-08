@@ -2403,7 +2403,10 @@ pub trait Source: Send + Sync {
     /// last run left it, for good, because a backfill does not sweep. Hand
     /// each such item as it stands now, from what `discarded` keeps of it
     /// where the source dropped it, as a run from that position would have.
-    /// Then return a new position, as `sync(None, sink)` does.
+    /// Then return a new position, as `sync(None, sink)` does. A
+    /// `discarded` it cannot read is no reason to fail: a backfill is also
+    /// the way out of a position the adapter refuses to sync on from
+    /// (`CONTEXT.md` *Backfill*), so walk without it.
     ///
     /// The engine runs it as the backfill it stands in for: under the run
     /// lock, no sweep, the position it returns stored. The default asks

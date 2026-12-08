@@ -341,10 +341,7 @@ async fn the_decorator_hands_a_backfill_the_position_it_discards() {
     let reports: Arc<dyn ProgressSink> = Arc::clone(&recorder) as Arc<dyn ProgressSink>;
     let observed = Observed::new(&Anew, "flood", 9, Instant::now(), reports);
     let mut sink = Counting::default();
-    let cursor = observed
-        .sync_anew("P-1".into(), &mut sink)
-        .await
-        .unwrap();
+    let cursor = observed.sync_anew("P-1".into(), &mut sink).await.unwrap();
     assert_eq!(cursor, "handed P-1");
     assert_eq!(sink.0.lock().unwrap().clone(), ["flood:F-0"]);
     assert!(
