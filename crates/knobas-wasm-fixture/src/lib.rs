@@ -1842,8 +1842,6 @@ impl Adapter for Fixture {
         if key == builds::OLDER_RUN {
             return Ok(RefreshAnswer::Item(self.run(builds::OLDER_RUN, "41")));
         }
-        // A lane or a transfer of the yard, as it stands now (#2724), the
-        // landed row actions folded in (#2790).
         // A channel of the yard, as it stands now (#2796).
         #[cfg(since_1_11)]
         if let Some(found) = self
@@ -1852,6 +1850,8 @@ impl Adapter for Fixture {
         {
             return Ok(RefreshAnswer::Item(found));
         }
+        // A lane or a transfer of the yard, as it stands now (#2724), the
+        // landed row actions folded in (#2790).
         #[cfg(since_1_8)]
         if let Some(found) = self.lanes.and_then(|now| lanes::read(&self.id, key, now)) {
             return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));

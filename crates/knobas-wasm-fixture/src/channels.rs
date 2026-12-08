@@ -46,6 +46,7 @@ pub const PREFIX: &str = "channel-";
 pub struct Channel {
     /// Its reference, which names it on the server: `REEFER_PLUG_OUT`.
     pub reference: &'static str,
+    /// What the server calls it: `Reefer plugs`.
     pub name: &'static str,
     /// Its lane, by its place in [`lanes::LANES`].
     pub lane: usize,
@@ -178,8 +179,11 @@ pub fn payload_paths() -> KindPaths {
 /// What a write that landed on a channel did (#2796).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
+    /// *Start*: runs a stopped channel.
     Start,
+    /// *Stop…*: stops a running one.
     Stop,
+    /// *Reset*: clears a running one's last error.
     Reset,
 }
 
@@ -390,7 +394,9 @@ pub fn read(source: &str, key: &str, now: i64) -> Option<SyncItem> {
 #[derive(Clone, Debug)]
 pub struct Shown {
     pub channel: &'static Channel,
+    /// `running` or `stopped`.
     pub state: &'static str,
+    /// Its last error's text, and when it came (RFC 3339).
     pub last_error: Option<String>,
     pub last_error_at: Option<String>,
 }
@@ -445,17 +451,19 @@ pub fn recorded<'a>(payloads: impl IntoIterator<Item = &'a Value>) -> Vec<Shown>
 pub(crate) const START: &str = "start_channel";
 pub(crate) const STOP: &str = "stop_channel";
 pub(crate) const RESET: &str = "reset_channel";
-const WRITES: [(&str, &str, Act); 3] = [
-    (START, "stopped", Act::Start),
-    (STOP, "running", Act::Stop),
-    (RESET, "running", Act::Reset),
+/// Each write: its id, the state it is taken in, what it does, and its
+/// label: the one table the rows and the write path both read.
+const WRITES: [(&str, &str, Act, &str); 3] = [
+    (START, "stopped", Act::Start, "Start"),
+    (STOP, "running", Act::Stop, "Stop…"),
+    (RESET, "running", Act::Reset, "Reset"),
 ];
 
 /// This module's keys in the fixture's descriptor: the channel writes.
 pub(crate) fn describe(descriptor: &mut knobas_adapter_sdk::SourceDescriptor) {
     descriptor
         .source_actions
-        .extend(WRITES.iter().map(|(id, _, _)| (*id).to_owned()));
+        .extend(WRITES.iter().map(|(id, ..)| (*id).to_owned()));
 }
 
 /// Perform channel write `id` on `entity`: `None` for an action that is no
@@ -468,7 +476,7 @@ pub(crate) fn write(
     id: &str,
 ) -> Option<Result<knobas_adapter_sdk::WriteReceipt, knobas_adapter_sdk::SourceError>> {
     use knobas_adapter_sdk::SourceError;
-    let (_, from, act) = WRITES.iter().find(|(name, _, _)| *name == id)?;
+    let (_, from, act, _) = WRITES.iter().find(|(name, ..)| *name == id)?;
     Some((|| {
         fixture.healthy()?;
         let key = fixture.key(entity).unwrap_or_default();
@@ -557,19 +565,24 @@ pub fn table(source: &str, shown: &[Shown], scope: Option<&str>) -> Value {
     })
 }
 
-/// The writes a channel in `state` allows: *Start* a stopped one; *Stop…*
-/// and *Reset* a running one.
+/// The writes a channel in `state` allows ([`WRITES`]): *Start* a stopped
+/// one; *Stop…*, which asks in a sentence and is drawn as a danger, and
+/// *Reset* a running one.
 fn actions(c: &Channel, state: &str) -> Value {
-    let act = |label: &str, id: &str| json!({ "write_op": "source_action", "label": label, "fields": [], "confirm": null, "values": { "id": id } });
-    if state == "stopped" {
-        return json!([act("Start", START)]);
-    }
-    let mut stop = act("Stop…", STOP);
-    stop["confirm"] = json!(format!(
-        "Stop {}? Nothing goes through it until it is started again: a transfer that reaches {} waits for it.",
-        c.reference,
-        c.steps.join(" or ")
-    ));
-    stop["danger"] = json!(true);
-    json!([stop, act("Reset", RESET)])
+    let allowed = WRITES.iter().filter(|(_, from, ..)| *from == state);
+    let all: Vec<Value> = allowed
+        .map(|(id, _, act, label)| {
+            let mut action = json!({ "write_op": "source_action", "label": label, "fields": [], "confirm": null, "values": { "id": id } });
+            if *act == Act::Stop {
+                action["confirm"] = json!(format!(
+                    "Stop {}? Nothing goes through it until it is started again: a transfer that reaches {} waits for it.",
+                    c.reference,
+                    c.steps.join(" or ")
+                ));
+                action["danger"] = json!(true);
+            }
+            action
+        })
+        .collect();
+    Value::Array(all)
 }
