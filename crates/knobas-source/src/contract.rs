@@ -1099,8 +1099,8 @@ where
     //     #2801): pressed, it writes once to each item it names, so it stands
     //     off a table row, is not bulk-able, names no `entity`, and names
     //     each item once, none blank -- see `SourceView::check_named_items`.
-    //     Held where 35 is: in clause 33's loop above and on every item's
-    //     detail (`check_views`).
+    //     Held where 35 is: in clause 33's loop above, the tabs it reads
+    //     included, and on every item's detail (`check_views`).
 }
 
 /// Clause 34: the reads handed the payload agree with the reads without it
