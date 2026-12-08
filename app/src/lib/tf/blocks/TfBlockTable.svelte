@@ -225,7 +225,7 @@
   /** The picked rows the table draws, in its order (#2800): what the bulk bar counts and a bulk acts on. */
   const pickedRows = $derived(bulking ? picks.of(rows) : []);
   /** What the bulk bar offers for them. */
-  const offers = $derived(bulkOffers(pickedRows));
+  const offers = $derived(bulkOffers(pickedRows, host.item ?? null));
   /** A bulk action pressed: the host asks, and the picks clear once the writes are queued. */
   function bulkPress(offer: BulkOffer) {
     if (offer.taking.length === 0) return;

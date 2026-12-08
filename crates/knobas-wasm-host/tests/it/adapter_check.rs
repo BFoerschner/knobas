@@ -62,3 +62,31 @@ fn an_adapter_install_would_refuse_fails_naming_it_and_the_reason() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// What can be told of a write's follow before a sync (#2805): a kind that
+/// rests in declared states, or a run, which knobas reads one by one, is
+/// named with the end it is followed to; a kind with neither is not named.
+#[test]
+fn a_passing_adapter_names_each_kind_a_write_is_followed_on_and_its_end() {
+    let dir = release_of(
+        "follows",
+        None,
+        &knobas_wasm_host::fixture_component(),
+        &knobas_wasm_host::INTERFACE_VERSION.to_string(),
+    );
+    let out = run(&dir.join("knobas-adapter.json"));
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        stdout.contains(
+            "kind transfer is followed after a write until it rests in done, failed, removed or aborted"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("kind run is followed after a write until it finishes"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("kind channel"), "{stdout}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

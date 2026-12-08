@@ -20,13 +20,17 @@
  * each asking in the fixture's sentence; a landed delete makes the yard forget the transfer, so no read and no launcher finds it. The yard's head carries *Close the gate…*
  * (a sentence) or *Open the gate* (none), which name no item and so target the address (#2749); the head's fact *gate*
  * says what the last one set.
+ *
+ * A stopped channel (#2802): two of the reefer lane's transfers wait on `REEFER_PLUG_OUT` at *Stack*. Over the yard's
+ * table in a scope that holds them stands a note for the channel with *Start REEFER_PLUG_OUT* and *Recover all 2…*;
+ * their problem block names the channel and offers the same, and *Recover* is on a waiting transfer's toolbar.
  */
 import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
-import { CHANNELS_TAB, channelsTable, fakeChannelAction } from "./adapter-channels";
+import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -152,11 +156,18 @@ export function joinYard(count: number): void {
 }
 
 /**
- * The fate of the log's transfer `i`, newest first: the yard's first 39 give the head's counts, 3 running, 2 waiting,
- * 1 failed, 1 paused; one after them is done, or failed every twelfth.
+ * The log's transfers that wait on a stopped channel at the fake's instant (#2802), by place, newest first: two of the
+ * reefer lane's discharges reached *Stack* while `REEFER_PLUG_OUT` was stopped, as the fixture's walk stops them.
+ */
+const ON_CHANNEL: Readonly<Record<number, string>> = { 9: "REEFER_PLUG_OUT", 12: "REEFER_PLUG_OUT" };
+
+/**
+ * The fate of the log's transfer `i`, newest first: the yard's first 39 give the head's counts, 3 running, 4 waiting
+ * (two of them on a stopped channel, #2802), 1 failed, 1 paused; one after them is done, or failed every twelfth.
  */
 function fateOf(i: number): State {
   if (i >= HELD) return i % 12 === 2 ? "failed" : "done";
+  if (ON_CHANNEL[i] !== undefined) return "waiting";
   return i < 3 ? "running" : i === 5 || i === 11 ? "waiting" : i === 8 ? "failed" : i === 14 ? "paused" : "done";
 }
 
@@ -205,6 +216,8 @@ interface Transfer {
   /** Its flow's steps, and the one it stands at, from 1 (#2792). */
   steps: string[];
   step: number;
+  /** The channel it waits on, by reference (#2802): the one its step uses, stopped when it got there; else `null`. */
+  waitsOn: string | null;
 }
 
 /**
@@ -226,6 +239,7 @@ const ACTS: Record<string, [State[], State | "deleted"]> = {
   resume_transfer: [["paused"], "running"],
   retry_transfer: [["failed"], "running"],
   skip_step: [["waiting", "failed"], "running"],
+  recover_transfer: [["waiting"], "running"],
   abort_transfer: [["running", "paused", "waiting", "failed"], "aborted"],
   restart_transfer: [["done", "aborted"], "running"],
   delete_transfer: [["running", "paused", "waiting", "failed", "done", "aborted"], "deleted"],
@@ -266,6 +280,8 @@ function toolbar(one: Transfer, takes: boolean): ViewAction[] {
   const step = one.steps[one.step - 1]!;
   const own = (one.row.actions ?? []).map(({ bulk: _bulk, ...rest }) => ({ ...rest, entity }));
   const more: ViewAction[] = [];
+  // *Recover* a waiting one (#2802): runs its step again and walks on, asking nothing.
+  if (allows("recover_transfer", one.state)) more.push(action("Recover", "recover_transfer", { entity }));
   if (allows("skip_step", one.state)) {
     const next = one.steps[one.step] ?? "its end";
     more.push(action("Skip the step…", "skip_step", { entity, confirm: `Skip ${step} of ${key}? It goes on at ${next} as if ${step} had worked. What ${step} would have done does not happen.` }));
@@ -377,7 +393,9 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
     const held = HOLDS.get(key);
     if (held === "deleted") return [];
     const state = held ?? fate;
-    const step = fate === "done" ? steps.length : fate === "running" ? Math.min(steps.length, 1 + (i % 3)) : steps.length - 1;
+    // One that waits on a channel stopped at the step that uses it, the last of a discharge (#2802).
+    const channel = ON_CHANNEL[i] ?? null;
+    const step = fate === "done" || channel !== null ? steps.length : fate === "running" ? Math.min(steps.length, 1 + (i % 3)) : steps.length - 1;
     const ended = state === "done" || state === "failed" || state === "aborted";
     const took = ended ? step * 10 : Math.round((now - started) / 1000);
     const at = new Date(started).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -407,7 +425,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
     };
-    return [{ row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), steps, step }];
+    return [{ row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), steps, step, waitsOn: state === "waiting" ? channel : null }];
   });
 }
 
@@ -492,7 +510,7 @@ function traceOf(one: Transfer): Entry[] {
   const rest: Record<State, [Tone, string] | null> = {
     done: ["ok", "Done"],
     failed: ["err", `${name} failed. ${STOPPED.failed}`],
-    waiting: ["warn", `Waits at ${name}. ${STOPPED.waiting}`],
+    waiting: ["warn", one.waitsOn === null ? `Waits at ${name}. ${STOPPED.waiting}` : `Waits at ${name}. Channel ${one.waitsOn} is stopped.`],
     paused: ["muted", `Paused at ${name}. ${STOPPED.paused}`],
     aborted: ["muted", `Aborted at ${name}.`],
     running: null,
@@ -559,11 +577,74 @@ function timelineOf(trace: Entry[], one: Transfer, focus: number | undefined): V
 }
 
 /**
+ * *Start REF* on a banner or a problem block (#2802), as the fixture's `start`: the channel's write, naming its item,
+ * the main write there.
+ */
+function startChannel(sourceId: string, reference: string): ViewAction {
+  return action(`Start ${reference}`, "start_channel", { primary: true, entity: `${sourceId}:channel-${reference}` });
+}
+
+/** *Recover all N…* over `items` (#2802), as the fixture's `recover_all`: an action that names its items (#2801). */
+function recoverAll(items: string[]): ViewAction {
+  return action(`Recover all ${items.length}…`, "recover_transfer", { confirm: "Each runs the step it waits at again and walks on from there.", items });
+}
+
+/**
+ * A waiting transfer's problem writes and words (#2802), as the fixture's `waiting`: *Start REF* where it waits on a
+ * stopped channel, *Recover all N…* where others of its lane wait at its step in `held`, naming each and it; the
+ * channel's words where it waits on one.
+ */
+function waitingOf(one: Transfer, held: Transfer[], sourceId: string): [ViewAction[], string | null] {
+  const step = one.steps[one.step - 1]!;
+  const same = (o: Transfer) => o.state === "waiting" && o.lane === one.lane && o.steps[o.step - 1] === step;
+  const actions: ViewAction[] = [];
+  const stopped = one.waitsOn !== null && channelStopped(one.waitsOn);
+  if (one.waitsOn !== null && stopped) actions.push(startChannel(sourceId, one.waitsOn));
+  if (held.some((o) => o.row.key !== one.row.key && same(o))) {
+    const items = held.filter((o) => o.row.key === one.row.key || same(o)).map((o) => `${sourceId}:${o.row.key}`);
+    const own = `${sourceId}:${one.row.key}`;
+    actions.push(recoverAll(items.includes(own) ? items : [own, ...items]));
+  }
+  const words =
+    one.waitsOn === null
+      ? null
+      : stopped
+        ? `Channel ${one.waitsOn} is stopped: each transfer that reaches ${step} waits there until it is recovered.`
+        : `Channel ${one.waitsOn} was stopped when it reached ${step}. It runs again: a recovery walks it on.`;
+  return [actions, words];
+}
+
+/**
+ * The banners over the yard's table in `scope` (#2802), as the fixture's `banners`: a warn note for each stopped
+ * channel a transfer of `all` in scope waits on, in the fixture's channel order, saying how many wait and where, with
+ * *Start REF* and *Recover all N…* naming them.
+ */
+function bannersOf(all: Transfer[], scope: string | undefined, sourceId: string): ViewBlock[] {
+  return CHANNEL_ORDER.filter(channelStopped).flatMap((reference): ViewBlock[] => {
+    const waiting = all.filter((one) => one.state === "waiting" && one.waitsOn === reference && (scope === undefined || one.lane === scope));
+    const channel = channelOf(reference);
+    if (waiting.length === 0 || channel === undefined) return [];
+    const at = channel.steps.filter((step) => waiting.some((one) => one.steps[one.step - 1] === step));
+    const n = waiting.length;
+    const who = n === 1 ? `1 transfer of the ${channel.laneName} waits` : `${n} transfers of the ${channel.laneName} wait`;
+    return [
+      {
+        type: "note",
+        tone: "warn",
+        text: `${who} at ${at.join(" and ")}: channel ${reference} is stopped, so each one that reaches ${channel.steps.join(" or ")} stops there too.`,
+        actions: [startChannel(sourceId, reference), recoverAll(waiting.map((one) => `${sourceId}:${one.row.key}`))],
+      },
+    ];
+  });
+}
+
+/**
  * A stopped transfer's problem block (#2793), as the fixture's `problem`: a failed or a waiting one is headed by the step
  * it stopped at, the fixture's words as the detail, and how many other transfers of its lane in `held` stopped at that
- * step as the context; a failed one's action is its row's *Retry…*. `null` for one that has not stopped.
+ * step as the context; a failed one's action is its row's *Retry…*, a waiting one's those of {@link waitingOf} (#2802).
+ * One the yard let go (`takes` false) draws them disabled. `null` for one that has not stopped.
  */
-function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[]): ViewBlock | null {
+function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[], sourceId: string, takes: boolean): ViewBlock | null {
   const stopped = (state: State) => state === "failed" || state === "waiting";
   if (!stopped(one.state)) return null;
   const step = one.steps[one.step - 1]!;
@@ -571,7 +652,9 @@ function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[]): View
   const lane = one.head.facts[0]![1];
   const context =
     others === 0 ? `No other transfer of the ${lane} waits at ${step}.` : others === 1 ? `1 other transfer of the ${lane} waits at ${step}.` : `${others} other transfers of the ${lane} wait at ${step}.`;
-  return { type: "problem", heading: step, detail: STOPPED[one.state] ?? null, context, actions: one.state === "failed" ? actions : [] };
+  if (one.state === "failed") return { type: "problem", heading: step, detail: STOPPED.failed ?? null, context, actions };
+  const [waits, words] = waitingOf(one, held, sourceId);
+  return { type: "problem", heading: step, detail: words ?? STOPPED.waiting ?? null, context, actions: takes ? waits : letGo(waits, one.row.key) };
 }
 
 /**
@@ -594,7 +677,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   const own = (found.row.actions ?? []).map(({ bulk: _bulk, ...one }) => ({ ...one, entity: found.row.entity ?? null }));
   const actions = takes ? own : letGo(own, key);
   // The others it counts are what the yard holds, or on a draw from the mirror what the mirror keeps.
-  const problem = problemOf(found, yard, actions);
+  const problem = problemOf(found, yard, actions, sourceId, takes);
   const overview: ViewBlock[] = [...(problem === null ? [] : [problem]), { type: "facts", facts: facts.map(([label, value]) => ({ label, value, tone: null })) }];
   return page([
     // A transfer's address names a pace of its own (#2743), as the fixture's does.
@@ -672,6 +755,8 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
       ? [lanesTab(all)]
       : [
           { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false } as ViewBlock,
+          // A banner for each stopped channel a transfer in scope waits on (#2802).
+          ...bannersOf(all, state["scope"]?.[0], sourceId),
           yardFilters(counted),
           table,
         ]),

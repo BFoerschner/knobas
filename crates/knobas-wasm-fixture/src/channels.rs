@@ -213,10 +213,20 @@ impl Act {
 /// write, `<reference> <act>@<unix seconds>`, oldest first.
 const LANDED: &str = "yard-channels";
 
+/// Every landed channel write as the kept memory holds it (#2802): read
+/// once for a whole walk, since a read is a host call.
+pub fn kept() -> String {
+    memory::get_text(LANDED).unwrap_or_default()
+}
+
 /// The writes that landed on channel `reference` by `now`, oldest first.
 fn landed(reference: &str, now: i64) -> Vec<(Act, i64)> {
-    let mut of_it: Vec<(Act, i64)> = memory::get_text(LANDED)
-        .unwrap_or_default()
+    landed_in(&kept(), reference, now)
+}
+
+/// [`landed`] in `kept`, the writes [`kept`] read.
+fn landed_in(kept: &str, reference: &str, now: i64) -> Vec<(Act, i64)> {
+    let mut of_it: Vec<(Act, i64)> = kept
         .lines()
         .filter_map(|line| {
             let (key, rest) = line.split_once(' ')?;
@@ -260,7 +270,12 @@ impl Channel {
 
     /// Where it stands at `now`, the writes that landed by then folded in.
     pub fn standing(&self, now: i64) -> Standing {
-        let writes = landed(self.reference, now);
+        self.standing_in(&kept(), now)
+    }
+
+    /// [`Self::standing`] with `kept`, the landed writes [`kept`] read.
+    pub fn standing_in(&self, kept: &str, now: i64) -> Standing {
+        let writes = landed_in(kept, self.reference, now);
         // The schedule's latest turn, for the channel that stops on one.
         let turn = (self.reference == STOPS).then(|| {
             let start = now.div_euclid(STOP_EVERY) * STOP_EVERY;
@@ -352,6 +367,20 @@ fn payload(c: &Channel, standing: &Standing, (lane_key, lane_name): (&str, &str)
         "last_error": standing.last_error.map(|(_, text)| text),
         "last_error_at": standing.last_error.map(|(at, _)| lanes::spelled(at)),
     })
+}
+
+/// The channel a transfer at step `step` of lane `lane` (its place in
+/// [`lanes::LANES`]) uses (#2802): the lane's channel whose steps name it,
+/// `None` for a step that uses none. A lane has at most one for a step.
+pub fn of(lane: usize, step: &str) -> Option<&'static Channel> {
+    CHANNELS
+        .iter()
+        .find(|c| c.lane == lane && c.steps.contains(&step))
+}
+
+/// The channel whose reference is `reference`, `None` for none.
+pub fn by_reference(reference: &str) -> Option<&'static Channel> {
+    CHANNELS.iter().find(|c| c.reference == reference)
 }
 
 /// The channel whose item key is `key`, `None` for a key of none.

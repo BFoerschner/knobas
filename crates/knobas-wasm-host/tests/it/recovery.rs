@@ -8,40 +8,16 @@
 //! yard: its refresh answers gone, handed the mirror's payload or not, so
 //! knobas tombstones it.
 
-use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
 use knobas_source::table::TableRow;
 use knobas_source::view::{Block, SourceView, ViewAction, ViewValue};
 use knobas_source::{RefreshAnswer, Source, SourceError, WriteOp};
-use serde_json::json;
+
+use crate::pages::{ahead, movable_yard, yard_rows};
 
 const PAGE: &str = "wasm-fixture:survey-desk";
 
-/// A yard at `now` whose clock a test moves through the kept memory.
-fn movable_yard(now: &str) -> Box<dyn Source> {
-    knobas_wasm_host::load_fixture()
-        .build(SourceInstance {
-            id: "yard".to_owned(),
-            kind: "wasm-fixture".to_owned(),
-            display_name: "Harbour yard".to_owned(),
-            base_url: "https://yard.example".to_owned(),
-            auth: None,
-            secret: None,
-            account: None,
-            config: json!({ "lanes": true, "now": now, "kept_script": true }),
-        })
-        .expect("the fixture builds")
-}
-
 const NOON: &str = "2026-12-01T12:00:00Z";
-
-async fn ahead(source: &dyn Source, secs: i64) {
-    let kept = source
-        .reachable_transitions(&format!("kept:set yard-ahead {secs}"))
-        .await
-        .expect("the script runs");
-    assert_eq!(kept, ["ok"]);
-}
 
 async fn view(source: &dyn Source, path: &str) -> SourceView {
     source
@@ -49,14 +25,6 @@ async fn view(source: &dyn Source, path: &str) -> SourceView {
         .await
         .expect("the read crosses")
         .expect("the fixture has the page")
-}
-
-async fn yard_rows(source: &dyn Source) -> Vec<TableRow> {
-    let view = view(source, "").await;
-    let Some(Block::Table { rows, .. }) = view.sections[0].blocks.last() else {
-        panic!("a table: {view:?}");
-    };
-    rows.clone()
 }
 
 fn state(row: &TableRow) -> String {
@@ -130,9 +98,10 @@ fn d(label: &str, id: &str, disabled: Option<&str>, asks: bool, danger: bool) ->
 /// **Each state offers exactly the writes it allows** (#2795): a running
 /// transfer *Pause*, *Abort…* and *Delete…*; a paused one *Resume* in place
 /// of *Pause*; a waiting one *Pause* disabled with the fixture's reason,
-/// *Skip the step…*, *Abort…* and *Delete…*; a failed one *Retry…* in place
-/// of *Pause*; a done one *Restart…* (#2813) and *Delete…*. Each names the
-/// transfer, since the address is no item, and none is bulk-able.
+/// *Recover* (#2802), which asks nothing, *Skip the step…*, *Abort…* and
+/// *Delete…*; a failed one *Retry…* in place of *Pause*; a done one
+/// *Restart…* (#2813) and *Delete…*. Each names the transfer, since the
+/// address is no item, and none is bulk-able.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
     let source = movable_yard(NOON);
@@ -160,6 +129,7 @@ async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
                     false,
                     false,
                 ),
+                d("Recover", "recover_transfer", None, false, false),
                 skip(),
                 abort(),
                 delete(),
@@ -193,6 +163,7 @@ async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
         "abort_transfer",
         "restart_transfer",
         "delete_transfer",
+        "recover_transfer",
     ] {
         assert!(
             descriptor.source_actions.iter().any(|a| a == id),

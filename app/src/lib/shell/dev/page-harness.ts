@@ -100,6 +100,13 @@ export async function openPage(hash: string = YARD, change: (handlers: Handlers)
   await until(() => [...target!.querySelectorAll(".tf-nav a")].some((a) => a.firstChild?.textContent?.trim() === "Survey desk"), "the page's nav entry never came");
 }
 
+/** The yard under {@link fakeClock}, opened at its address and drawn: its 39 transfers. */
+export async function openYard(change?: (handlers: Handlers) => Handlers): Promise<void> {
+  fakeClock();
+  await openPage(YARD, change);
+  await until(() => drawnRows().length === 39, "the table never drew");
+}
+
 /** Unmounts the app and puts back what a test of the page dirties. */
 export function closePage(): void {
   if (app) unmount(app);
@@ -234,8 +241,18 @@ export function barButton(words: string): HTMLButtonElement {
   if (!found) throw new Error(`no button "${words}" in ${bar() === null ? "no bar" : `the bar: ${text(bar())}`}`);
   return found;
 }
+/** The shown page's notes (a banner over a table, #2802), each its words and its buttons' words, in page order. */
+export const notes = (): { words: string; buttons: string[] }[] =>
+  [...(shown()?.querySelectorAll<HTMLElement>(".tf-bnote") ?? [])].map((el) => ({ words: text(el.querySelector(".tf-bnote-t")), buttons: [...el.querySelectorAll("button")].map(text) }));
+/** The shown page's problem block (#2793): its words, and its buttons' words; `null` where none is drawn. */
+export const problem = (): { words: string; buttons: string[] } | null => {
+  const el = shown()?.querySelector<HTMLElement>(".tf-problem");
+  return el === null || el === undefined ? null : { words: text(el), buttons: [...el.querySelectorAll("button")].map(text) };
+};
 /** The open dialog, wherever the app put it. */
 export const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>("[role=dialog]");
+/** The open dialog's paragraphs: what it says. */
+export const dialogLines = (): string[] => [...(dialog()?.querySelectorAll("p") ?? [])].map(text);
 /** The filter bar's pill buttons. */
 const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>(".tf-vf .tf-fchips button") ?? [])];
 /** The filter bar's pills, as their words and counts, a pressed one marked `*`. */

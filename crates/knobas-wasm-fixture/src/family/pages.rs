@@ -62,6 +62,17 @@
 //! that lane as an entity id, in the current build alone. The shell asks
 //! once with the count and writes *Retry…* to each of them.
 //!
+//! **A stopped channel's banner** (#2802, 1.11.0): a transfer that reached
+//! a step whose channel was stopped waits there on it (`lanes.rs`). Over the
+//! yard's table, in the whole yard or the lane the rail scoped, stands a
+//! `note` for each stopped channel that a transfer in scope waits on, with
+//! *Start REF* on the channel's item and *Recover all N…*, which names the
+//! transfers that wait on it. A waiting transfer's problem block names the
+//! channel it waits on and offers *Start REF* while that is stopped, and
+//! *Recover all N…* where others of its lane wait at its step. *Recover*
+//! (on its toolbar too) runs a waiting transfer's step again and walks on,
+//! whether its channel runs yet or not (#2802's ruling 1).
+//!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
 //! Neither names an item: the yard's gate is no item the fixture syncs, so
@@ -126,6 +137,7 @@ pub(crate) fn page_view(
                 trace.as_deref(),
                 (tab.map(String::as_str), entry_of(address)),
                 held.map_or(&[][..], |(_, held)| held),
+                &channels,
             )
         }
         // Two tables that name no `id` (#2773): a view the host refuses.
@@ -370,6 +382,7 @@ pub(crate) fn page_draw(
                 None,
                 (tab.map(String::as_str), entry_of(address)),
                 &held,
+                &channels,
             )
         }
         _ => return None,
@@ -497,7 +510,9 @@ pub(crate) const ABORT: &str = "abort_transfer";
 /// *Restart* (#2813): a failed one has *Retry…*.
 pub(crate) const RESTART: &str = "restart_transfer";
 pub(crate) const DELETE: &str = "delete_transfer";
-const ACTS: [(&str, &[&str], lanes::Act); 7] = [
+/// *Recover* (#2802): a waiting transfer runs its step again and walks on.
+pub(crate) const RECOVER: &str = "recover_transfer";
+const ACTS: [(&str, &[&str], lanes::Act); 8] = [
     (PAUSE, &["running"], lanes::Act::Pause),
     (RESUME, &["paused"], lanes::Act::Resume),
     (RETRY, &["failed"], lanes::Act::Retry),
@@ -520,6 +535,7 @@ const ACTS: [(&str, &[&str], lanes::Act); 7] = [
         ],
         lanes::Act::Delete,
     ),
+    (RECOVER, &["waiting"], lanes::Act::Recover),
 ];
 
 /// Whether transfer write `id` is taken on a transfer in `state`
@@ -894,6 +910,9 @@ fn yard(
         blocks.push(json!({ "type": "text", "markdown": false,
                 "text": "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes." }));
         let narrow = Narrow::of(state);
+        // A banner for each stopped channel a transfer in scope waits on (#2802).
+        #[cfg(since_1_11)]
+        blocks.extend(banners(source, all, narrow.scope, channels));
         let counted: Vec<&lanes::Held> = all.iter().filter(|t| narrow.counts(t, now)).collect();
         blocks.push(filters(&counted));
         let mut table = table(
@@ -1061,7 +1080,9 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// names in `entry` (#2810), as a press on a step does.
 /// *Overview* opens with a *Problem* block where the transfer stopped
 /// ([`problem`], #2793), then its facts, which an older build draws in the
-/// head. `yard` is what the yard holds, which the problem counts.
+/// head. `yard` is what the yard holds, which the problem counts, and
+/// `channels` the yard's channels, which it names where `found` waits on a
+/// stopped one (#2802).
 fn transfer(
     source: &str,
     found: Option<&lanes::Held>,
@@ -1069,6 +1090,7 @@ fn transfer(
     trace: Option<&[lanes::Entry]>,
     (tab, entry): (Option<&str>, Option<usize>),
     yard: &[lanes::Held],
+    channels: &Channels,
 ) -> Value {
     let Some(t) = found else {
         return page(vec![json!({
@@ -1102,7 +1124,7 @@ fn transfer(
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(|trace| timeline(trace, t, entry)));
         } else {
-            blocks.extend(problem(source, t, yard, held));
+            blocks.extend(problem(source, t, (yard, held), channels));
             blocks.push(json!({ "type": "facts", "facts": facts }));
         }
     }
@@ -1113,9 +1135,18 @@ fn transfer(
 /// stopped. A failed or a waiting one is headed by the step it stopped at,
 /// the fixture's words for why as the detail, and how many other transfers
 /// of its lane the yard holds stopped at the same step as the context; a
-/// failed one's action is *Retry…*, as its row's is. A paused one was held,
-/// and a done one finished: neither is a problem.
-fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held], held: bool) -> Option<Value> {
+/// failed one's action is *Retry…*, as its row's is. A waiting one's
+/// ([`waiting`], #2802) are *Start REF* where it waits on a stopped channel,
+/// whose words are then its detail, and *Recover all N…* where others of
+/// its lane wait at the same step. A paused one was held, and a done one
+/// finished: neither is a problem. One the yard let go (not `held`) draws
+/// its actions disabled.
+fn problem(
+    source: &str,
+    t: &lanes::Held,
+    (yard, held): (&[lanes::Held], bool),
+    channels: &Channels,
+) -> Option<Value> {
     let stopped = |state: &str| matches!(state, "failed" | "waiting");
     if !stopped(t.state) {
         return None;
@@ -1131,17 +1162,157 @@ fn problem(source: &str, t: &lanes::Held, yard: &[lanes::Held], held: bool) -> O
         1 => format!("1 other transfer of the {lane} waits at {step}."),
         n => format!("{n} other transfers of the {lane} wait at {step}."),
     };
-    let actions = if t.state == "failed" && held {
-        head_actions(source, t)
-    } else if t.state == "failed" {
-        let_go(head_actions(source, t), &t.key)
+    let (actions, words) = if t.state == "failed" {
+        (head_actions(source, t), None)
     } else {
-        json!([])
+        waiting(source, t, yard, channels)
     };
+    let actions = if held {
+        actions
+    } else {
+        let_go(actions, &t.key)
+    };
+    let detail = words.or_else(|| lanes::stopped_words(&t.key).map(str::to_owned));
     Some(json!({
-        "type": "problem", "heading": step, "detail": lanes::stopped_words(&t.key),
+        "type": "problem", "heading": step, "detail": detail,
         "context": context, "actions": actions,
     }))
+}
+
+/// The writes and words of waiting transfer `t`'s problem block (#2802), the
+/// 1.11.0 build's alone: *Start REF* where it waits on channel REF and REF
+/// is stopped in `channels`, and *Recover all N…* where others of its lane
+/// wait at its step in `yard`, naming each of them and it. The words are the
+/// channel's where it waits on one, `None` for the fixture's own.
+#[cfg(since_1_11)]
+fn waiting(
+    source: &str,
+    t: &lanes::Held,
+    yard: &[lanes::Held],
+    channels: &Channels,
+) -> (Value, Option<String>) {
+    let mut actions = Vec::new();
+    let on = t.waits_on.map(|reference| {
+        let stopped = channels
+            .iter()
+            .find(|s| s.channel.reference == reference && s.state == "stopped");
+        (reference, stopped)
+    });
+    if let Some((_, Some(stopped))) = on {
+        actions.push(start(source, stopped.channel));
+    }
+    let same = |o: &lanes::Held| {
+        o.state == "waiting" && o.lane_key == t.lane_key && o.step_name == t.step_name
+    };
+    if yard.iter().any(|o| o.key != t.key && same(o)) {
+        let mut items: Vec<String> = yard
+            .iter()
+            .filter(|o| o.key == t.key || same(o))
+            .map(|o| format!("{source}:{}", o.key))
+            .collect();
+        let own = format!("{source}:{}", t.key);
+        if !items.contains(&own) {
+            items.insert(0, own);
+        }
+        actions.push(recover_all(items));
+    }
+    let step = t.step_name;
+    let words = on.map(|(reference, stopped)| match stopped {
+        Some(_) => format!(
+            "Channel {reference} is stopped: each transfer that reaches {step} waits there until it is recovered."
+        ),
+        None => format!(
+            "Channel {reference} was stopped when it reached {step}. It runs again: a recovery walks it on."
+        ),
+    });
+    (Value::Array(actions), words)
+}
+
+/// Before 1.11.0 a waiting transfer's problem block has no writes.
+#[cfg(not(since_1_11))]
+fn waiting(_: &str, _: &lanes::Held, _: &[lanes::Held], (): &Channels) -> (Value, Option<String>) {
+    (json!([]), None)
+}
+
+/// *Start REF* on a banner or a problem block (#2802): the channel's own
+/// write, naming its item, since the address is no item. The page's main
+/// write there, as the mockup draws it.
+#[cfg(since_1_11)]
+fn start(source: &str, c: &crate::channels::Channel) -> Value {
+    json!({
+        "write_op": "source_action", "label": format!("Start {}", c.reference), "fields": [],
+        "confirm": null, "primary": true, "values": { "id": crate::channels::START },
+        "entity": format!("{source}:{}", c.key()),
+    })
+}
+
+/// *Recover all N…* over `items`, transfers' entity ids (#2802): an action
+/// that names its items (#2801), so the shell asks once with the count and
+/// writes *Recover* to each item it names at the press.
+#[cfg(since_1_11)]
+fn recover_all(items: Vec<String>) -> Value {
+    json!({
+        "write_op": "source_action", "label": format!("Recover all {}…", items.len()), "fields": [],
+        "confirm": "Each runs the step it waits at again and walks on from there.",
+        "values": { "id": RECOVER }, "items": items,
+    })
+}
+
+/// The banners over the yard's table in `scope` (#2802), the 1.11.0
+/// build's alone: a `note` for each channel stopped in `channels` that a
+/// transfer of `all` in scope waits on, in [`crate::channels::CHANNELS`]'
+/// order, saying how many wait and where, with *Start REF* and *Recover all
+/// N…* naming them. None where none waits on a stopped channel: a step that
+/// uses no channel stops no transfer on one, so it never has a banner.
+#[cfg(since_1_11)]
+fn banners(
+    source: &str,
+    all: &[lanes::Held],
+    scope: Option<&str>,
+    channels: &Channels,
+) -> Vec<Value> {
+    channels
+        .iter()
+        .filter(|s| s.state == "stopped")
+        .filter_map(|s| {
+            let c = s.channel;
+            let waiting: Vec<&lanes::Held> = all
+                .iter()
+                .filter(|t| t.state == "waiting" && t.waits_on == Some(c.reference))
+                .filter(|t| scope.is_none_or(|lane| t.lane_key == lane))
+                .collect();
+            let n = waiting.len();
+            if n == 0 {
+                return None;
+            }
+            let at: Vec<&str> = c
+                .steps
+                .iter()
+                .copied()
+                .filter(|step| waiting.iter().any(|t| t.step_name == *step))
+                .collect();
+            let lane = c.lane().1;
+            let who = if n == 1 {
+                format!("1 transfer of the {lane} waits")
+            } else {
+                format!("{n} transfers of the {lane} wait")
+            };
+            let items = waiting
+                .iter()
+                .map(|t| format!("{source}:{}", t.key))
+                .collect();
+            Some(json!({
+                "type": "note", "tone": "warn",
+                "text": format!(
+                    "{who} at {}: channel {} is stopped, so each one that reaches {} stops there too.",
+                    at.join(" and "),
+                    c.reference,
+                    c.steps.join(" or ")
+                ),
+                "actions": [start(source, c), recover_all(items)],
+            }))
+        })
+        .collect()
 }
 
 /// The value of key `tab` that opens a transfer's *Trace* (#2792).
@@ -1251,6 +1422,9 @@ fn toolbar(source: &str, t: &lanes::Held, held: bool) -> Value {
         })
     };
     let mut more = Vec::new();
+    if allows(RECOVER, t.state) {
+        more.push(recover(source, t));
+    }
     if allows(SKIP, t.state) {
         let next =
             lanes::step_after(t).map_or_else(|| "its end".to_owned(), |next| next.to_owned());
@@ -1298,6 +1472,15 @@ fn toolbar(source: &str, t: &lanes::Held, held: bool) -> Value {
         all.extend(more);
     }
     if held { actions } else { let_go(actions, key) }
+}
+
+/// *Recover* on waiting transfer `t`'s own address (#2802): runs the step it
+/// waits at again and walks on, asking nothing, as the mockup's.
+fn recover(source: &str, t: &lanes::Held) -> Value {
+    json!({
+        "write_op": "source_action", "label": "Recover", "fields": [], "confirm": null,
+        "values": { "id": RECOVER }, "entity": format!("{source}:{}", t.key),
+    })
 }
 
 /// A transfer's row actions on its own address: each naming the transfer,

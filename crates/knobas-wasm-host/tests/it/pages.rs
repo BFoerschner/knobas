@@ -97,7 +97,9 @@ fn a_1_9_component_opens_its_transfers_on_its_page_and_an_older_one_does_not() {
 
 const PAGE: &str = "wasm-fixture:survey-desk";
 
-fn yard(adapter: &WasmAdapter, config: serde_json::Value) -> Box<dyn Source> {
+/// The fixture's yard built from `adapter` with `config`. The page's tests
+/// share it and the helpers below (#2814).
+pub(crate) fn yard(adapter: &WasmAdapter, config: serde_json::Value) -> Box<dyn Source> {
     adapter
         .build(SourceInstance {
             id: "yard".to_owned(),
@@ -362,7 +364,7 @@ async fn a_row_s_action_lands_and_the_next_read_shows_its_state() {
 /// A yard whose clock a test moves: pinned at `now`, and moved on through
 /// the kept memory, since a changed `"now"` is a changed config and starts
 /// the kept memory, and the writes it holds, anew.
-fn movable_yard(now: &str) -> Box<dyn Source> {
+pub(crate) fn movable_yard(now: &str) -> Box<dyn Source> {
     yard(
         &knobas_wasm_host::load_fixture(),
         json!({ "lanes": true, "now": now, "kept_script": true }),
@@ -370,7 +372,7 @@ fn movable_yard(now: &str) -> Box<dyn Source> {
 }
 
 /// Move `source`'s yard `secs` seconds past its pinned instant.
-async fn ahead(source: &dyn Source, secs: i64) {
+pub(crate) async fn ahead(source: &dyn Source, secs: i64) {
     let kept = source
         .reachable_transitions(&format!("kept:set yard-ahead {secs}"))
         .await
@@ -378,7 +380,8 @@ async fn ahead(source: &dyn Source, secs: i64) {
     assert_eq!(kept, ["ok"]);
 }
 
-async fn yard_rows(source: &dyn Source) -> Vec<knobas_source::table::TableRow> {
+/// The yard's table rows at the page's first address.
+pub(crate) async fn yard_rows(source: &dyn Source) -> Vec<knobas_source::table::TableRow> {
     rows_of(
         &source
             .page_view(&PageAddress::new(PAGE, ""))
@@ -548,6 +551,63 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
         matches!(blocks[..], [Block::PageHead { .. }]),
         "the head alone: {view:?}"
     );
+}
+
+/// The kinds of block `address` answers, by their wire `type`.
+async fn block_types(source: &dyn Source, address: &PageAddress) -> Vec<String> {
+    let view = source
+        .page_view(address)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    view.every_block()
+        .into_iter()
+        .map(|block| {
+            let block = serde_json::to_value(block).expect("a block");
+            block["type"]
+                .as_str()
+                .expect("a block names its type")
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The *Steps*, *Problem* and *Timeline* blocks cross the WIT typed from a
+/// 1.11.0 component (#2792, #2793, #2794), the timeline with its `focus`
+/// (#2810), and a 1.10.0 component's same addresses draw none of them. The
+/// pin of their shape across the boundary; what the fixture draws in them
+/// is the other tests'.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let failed = first_in(source.as_ref(), "failed").await;
+    let overview = PageAddress::new(PAGE, format!("transfer/{}", failed.key));
+    let mut entry = trace_tab(&failed.key);
+    entry.state.insert("entry".into(), vec!["0".into()]);
+
+    let types = block_types(source.as_ref(), &overview).await;
+    assert!(
+        types.iter().any(|t| t == "steps") && types.iter().any(|t| t == "problem"),
+        "{types:?}"
+    );
+    let (focus, entries) = focus_at(source.as_ref(), &entry).await;
+    assert!(!entries.is_empty());
+    assert_eq!(focus, Some(0));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10()),
+        config,
+    );
+    for address in [overview, trace_tab(&failed.key), entry] {
+        let types = block_types(older.as_ref(), &address).await;
+        assert!(
+            !types
+                .iter()
+                .any(|t| ["steps", "problem", "timeline"].contains(&t.as_str())),
+            "{address:?}: {types:?}"
+        );
+    }
 }
 
 /// The steps a transfer's address draws after its head (#2792), as

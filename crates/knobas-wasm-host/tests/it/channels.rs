@@ -5,42 +5,27 @@
 //! *Start* a stopped one, *Stop…* (asks) or *Reset* a running one. The
 //! 1.11.0 build alone has them.
 
-use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
 use knobas_source::table::TableRow;
 use knobas_source::view::{Block, SourceView, ViewValue};
 use knobas_source::{RefreshAnswer, Source, SourceError, SyncItem, WriteOp};
 use serde_json::json;
 
+use crate::pages::ahead;
+
 const PAGE: &str = "wasm-fixture:survey-desk";
 /// Noon is a turn of the scheduled channel's stop (a multiple of 1 200 s).
 const NOON: &str = "2026-12-01T12:00:00Z";
 
 fn yard_of(adapter: &knobas_wasm_host::WasmAdapter) -> Box<dyn Source> {
-    adapter
-        .build(SourceInstance {
-            id: "yard".to_owned(),
-            kind: "wasm-fixture".to_owned(),
-            display_name: "Harbour yard".to_owned(),
-            base_url: "https://yard.example".to_owned(),
-            auth: None,
-            secret: None,
-            account: None,
-            config: json!({ "lanes": true, "now": NOON, "kept_script": true }),
-        })
-        .expect("the fixture builds")
+    crate::pages::yard(
+        adapter,
+        json!({ "lanes": true, "now": NOON, "kept_script": true }),
+    )
 }
 
 fn yard() -> Box<dyn Source> {
     yard_of(&knobas_wasm_host::load_fixture())
-}
-
-async fn ahead(source: &dyn Source, secs: i64) {
-    let kept = source
-        .reachable_transitions(&format!("kept:set yard-ahead {secs}"))
-        .await
-        .expect("the script runs");
-    assert_eq!(kept, ["ok"]);
 }
 
 /// The yard's *Channels* tab, in `scope` (a lane's key) or the whole yard.
@@ -354,4 +339,238 @@ async fn a_full_sync_hands_every_channel_and_a_run_the_one_that_changed() {
         channels_in(&second),
         [("channel-RAIL_CRANE_OUT".to_owned(), "stopped".to_owned())]
     );
+}
+
+/// The yard's *Transfers* tab, in `scope` (a lane's key) or the whole yard.
+fn transfers_tab(scope: Option<&str>) -> PageAddress {
+    let mut address = PageAddress::new(PAGE, "");
+    if let Some(lane) = scope {
+        address.state.insert("scope".into(), vec![lane.into()]);
+    }
+    address
+}
+
+/// The view's notes, each its words and its actions.
+fn notes(view: &SourceView) -> Vec<(String, Vec<knobas_source::view::ViewAction>)> {
+    view.sections[0]
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Note { text, actions, .. } => Some((text.clone(), actions.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A row's words in the column headed `label`.
+fn cell(view: &SourceView, row: &TableRow, label: &str) -> String {
+    let (headers, _) = table(view);
+    let at = headers.iter().position(|h| h == label).expect("the column");
+    match &row.cells[at] {
+        Some(ViewValue::State { word, .. }) => word.clone(),
+        Some(ViewValue::Text { text }) => text.clone(),
+        other => panic!("words in {label}: {other:?}"),
+    }
+}
+
+/// The entity ids of the rows of the yard's table that wait at `step` in
+/// `lane`, as the reader sees them.
+async fn waiting_at(source: &dyn Source, lane: &str, step: &str) -> Vec<String> {
+    let view = read(source, &transfers_tab(None)).await;
+    let (_, rows) = table(&view);
+    rows.iter()
+        .filter(|r| r.key.starts_with(&format!("{lane}-")))
+        .filter(|r| word(r) == "waiting" && cell(&view, r, "At") == step)
+        .map(|r| format!("yard:{}", r.key))
+        .collect()
+}
+
+/// The problem block of transfer `entity`'s address: its detail and its
+/// actions' words.
+async fn problem_of(source: &dyn Source, entity: &str) -> (String, Vec<String>) {
+    let key = entity.strip_prefix("yard:").unwrap();
+    let view = read(source, &PageAddress::new(PAGE, format!("transfer/{key}"))).await;
+    view.sections[0]
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Problem {
+                detail, actions, ..
+            } => Some((
+                detail.clone().unwrap_or_default(),
+                actions.iter().map(|a| a.label.clone()).collect(),
+            )),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a problem block on {key}: {view:?}"))
+}
+
+/// The state of transfer `entity` as a refresh reads it.
+async fn transfer_state(source: &dyn Source, entity: &str) -> String {
+    refreshed_transfer(source, entity).await["state"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// **A stopped channel's banner** (#2802): at noon `REEFER_PLUG_OUT` is
+/// stopped, and the reefer lane's transfers that reached *Stack*, the step
+/// that uses it, wait there. Over the yard's table and the reefer lane's
+/// stands one note, offering *Start REEFER_PLUG_OUT* on the channel's item
+/// and *Recover all N…*, which names those transfers; each one's problem
+/// block names the channel and offers the same two writes. A lane where no
+/// transfer waits on a stopped channel draws none, and the 1.10.0 build
+/// draws none anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_channel_s_banner_stands_over_every_scope_that_holds_a_transfer_waiting_on_it() {
+    let source = yard();
+    let at_stack = waiting_at(&*source, "reefer", "Stack").await;
+    let mut seen = None;
+    for scope in [None, Some("reefer")] {
+        let view = read(&*source, &transfers_tab(scope)).await;
+        view.check_named_items().expect("clause 39");
+        let notes = notes(&view);
+        assert_eq!(notes.len(), 1, "one stopped channel, one note: {notes:?}");
+        let (text, actions) = &notes[0];
+        assert!(text.contains("REEFER_PLUG_OUT"), "{text}");
+        let start = &actions[0];
+        assert_eq!(start.label, "Start REEFER_PLUG_OUT");
+        assert_eq!(start.values["id"], "start_channel");
+        assert_eq!(
+            start.entity.as_deref(),
+            Some("yard:channel-REEFER_PLUG_OUT")
+        );
+        let recover = &actions[1];
+        assert_eq!(recover.values["id"], "recover_transfer");
+        assert!(!recover.items.is_empty(), "transfers wait on it at noon");
+        assert_eq!(
+            recover.label,
+            format!("Recover all {}…", recover.items.len())
+        );
+        for item in &recover.items {
+            assert!(
+                at_stack.contains(item),
+                "{item} waits at Stack: {at_stack:?}"
+            );
+        }
+        assert_eq!(actions.len(), 2);
+        assert!(seen.is_none_or(|items: Vec<String>| items == recover.items));
+        seen = Some(recover.items.clone());
+    }
+    let items = seen.unwrap();
+    for scope in ["feeder", "rail"] {
+        let view = read(&*source, &transfers_tab(Some(scope))).await;
+        assert_eq!(
+            notes(&view),
+            [],
+            "no transfer of the {scope} lane waits on a stopped channel"
+        );
+    }
+    for item in &items {
+        let (detail, actions) = problem_of(&*source, item).await;
+        assert!(detail.contains("REEFER_PLUG_OUT"), "{item}: {detail}");
+        let mut wanted = vec!["Start REEFER_PLUG_OUT".to_owned()];
+        if at_stack.len() > 1 {
+            wanted.push(format!("Recover all {}…", at_stack.len()));
+        }
+        assert_eq!(actions, wanted, "{item}");
+    }
+
+    let older = yard_of(&knobas_wasm_host::load_fixture_at(
+        &knobas_wasm_host::fixture_component_v1_10(),
+    ));
+    for scope in [None, Some("reefer")] {
+        let view = read(&*older, &transfers_tab(scope)).await;
+        assert_eq!(notes(&view), [], "the 1.10.0 build has no channels");
+    }
+}
+
+/// ***Start REF* takes the banner down** (#2802): once the channel runs,
+/// no note stands over the table. What it held up still waits, and each
+/// one's problem block offers *Recover all N…* without *Start*.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_takes_the_banner_down_and_what_waited_still_waits() {
+    let source = yard();
+    let at_stack = waiting_at(&*source, "reefer", "Stack").await;
+    assert!(at_stack.len() > 1, "{at_stack:?}");
+    source
+        .write(write("yard:channel-REEFER_PLUG_OUT", "start_channel"))
+        .await
+        .expect("it lands");
+    for scope in [None, Some("reefer")] {
+        let view = read(&*source, &transfers_tab(scope)).await;
+        assert_eq!(notes(&view), [], "the channel runs");
+    }
+    assert_eq!(waiting_at(&*source, "reefer", "Stack").await, at_stack);
+    let (detail, actions) = problem_of(&*source, &at_stack[0]).await;
+    assert!(detail.contains("REEFER_PLUG_OUT"), "{detail}");
+    assert_eq!(actions, [format!("Recover all {}…", at_stack.len())]);
+}
+
+/// ***Recover all N…* walks each on** (#2802): a *Recover* written to each
+/// transfer the banner names runs its step again and walks the rest, so ten
+/// seconds on each has come to rest `done`, and the banner names none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recover_all_walks_each_transfer_it_names_on() {
+    let source = yard();
+    let view = read(&*source, &transfers_tab(None)).await;
+    let items = notes(&view)[0].1[1].items.clone();
+    for item in &items {
+        source
+            .write(write(item, "recover_transfer"))
+            .await
+            .expect("it lands");
+    }
+    let refused = source.write(write(&items[0], "recover_transfer")).await;
+    assert!(
+        matches!(&refused, Err(SourceError::Protocol { message, .. }) if message.contains("waiting")),
+        "a recovered transfer waits no more: {refused:?}"
+    );
+    ahead(&*source, 10).await;
+    for item in &items {
+        assert_eq!(transfer_state(&*source, item).await, "done", "{item}");
+    }
+    let view = read(&*source, &transfers_tab(Some("reefer"))).await;
+    assert_eq!(notes(&view), [], "none waits on the channel");
+}
+
+/// **A walk a write starts asks each step's channel** (#2802): a *Restart…*
+/// of a reefer discharge that came to rest `done` walks from *Berth* again,
+/// and at *Stack*, whose channel is still stopped, it waits on it and joins
+/// the banner. Only the step a *Recover* runs again goes through
+/// (`recover_all_walks_each_transfer_it_names_on`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_the_channel_is_stopped_waits_at_its_step() {
+    let source = yard();
+    let view = read(&*source, &transfers_tab(None)).await;
+    let (_, rows) = table(&view);
+    let done = rows
+        .iter()
+        .find(|r| {
+            r.key.starts_with("reefer-") && word(r) == "done" && cell(&view, r, "At") == "Stack"
+        })
+        .map(|r| format!("yard:{}", r.key))
+        .expect("a reefer discharge done at noon");
+    source
+        .write(write(&done, "restart_transfer"))
+        .await
+        .expect("it lands");
+    ahead(&*source, 60).await;
+    let item = refreshed_transfer(&*source, &done).await;
+    assert_eq!(item["state"], "waiting", "{item}");
+    assert_eq!(item["step_name"], "Stack", "{item}");
+    assert_eq!(item["waits_on"], "REEFER_PLUG_OUT", "{item}");
+    let view = read(&*source, &transfers_tab(Some("reefer"))).await;
+    assert!(
+        notes(&view)[0].1[1].items.contains(&done),
+        "the banner names it"
+    );
+}
+
+/// Transfer `entity`'s payload as a refresh reads it.
+async fn refreshed_transfer(source: &dyn Source, entity: &str) -> serde_json::Value {
+    let RefreshAnswer::Item(item) = source.refresh(entity).await.expect("refreshed") else {
+        panic!("{entity} is read back");
+    };
+    item.payload
 }

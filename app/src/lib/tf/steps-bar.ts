@@ -46,7 +46,7 @@ export const MARKED: ReadonlySet<SegmentState> = new Set(["warn", "muted"]);
 export const TONE_SEGMENT: Record<Tone, SegmentState> = { ok: "ok", err: "err", info: "run", muted: "muted", warn: "warn" };
 
 /** A *Steps* block's step as a segment: an equal share of the bar each, which the bar fits to the names. */
-export type BlockSegment = BarSegment & { step: Step };
+type BlockSegment = BarSegment & { step: Step };
 
 /** A *Steps* block's steps as the bar's segments (#2792), in order, each an equal share before fitting. */
 export function blockSegments(steps: readonly Step[]): BlockSegment[] {

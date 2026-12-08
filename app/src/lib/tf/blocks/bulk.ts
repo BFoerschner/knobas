@@ -10,11 +10,13 @@
  * ({@link namedSentence}).
  */
 import type { TableRow, ViewAction } from "../../ipc/entity";
+import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
 import { actionName } from "../../detail/view/actions";
+import { toastQueued, type WriteSource } from "../../shell/queued-toast";
 import { bulkable } from "./picks.svelte";
 
 /** One row a bulk acts on, with that row's own action. */
-export interface BulkRow {
+interface BulkRow {
   action: ViewAction;
   row: TableRow;
 }
@@ -40,9 +42,19 @@ export interface BulkOffer {
 export const offerKey = (action: ViewAction): string =>
   JSON.stringify([action.write_op, Object.entries(action.values ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
 
-/** The bulk-able actions `picked` carry, in the order the rows carry them first. `picked` is in the table's order. */
-export function bulkOffers(picked: readonly TableRow[]): BulkOffer[] {
+/** Why a row is left out that names no item: on an adapter page its write would go to the address once for each such row. */
+const NO_ITEM = "A row that names no item takes no part.";
+/** Why a row is left out whose item a row before it takes: one write for each item. */
+const TAKEN = "An item two rows name is acted on once.";
+
+/**
+ * The bulk-able actions `picked` carry, in the order the rows carry them first. `picked` is in the table's order. `item`
+ * is the item the view is of, which a row's action that names none targets (ADR-0020 rule 4): an item's detail's, and
+ * `null` on an adapter page, whose view is of an address.
+ */
+export function bulkOffers(picked: readonly TableRow[], item: string | null = null): BulkOffer[] {
   const offers = new Map<string, BulkOffer>();
+  const targetOf = (one: BulkRow): string | null => one.action.entity ?? one.row.entity ?? item;
   for (const row of picked) {
     for (const action of row.actions ?? []) {
       if (!bulkable(action)) continue;
@@ -50,13 +62,16 @@ export function bulkOffers(picked: readonly TableRow[]): BulkOffer[] {
       let offer = offers.get(key);
       if (offer === undefined) offers.set(key, (offer = { key, action, taking: [], left: 0, why: [] }));
       // One write for each item (ADR-0020, 2026-12-07): a row that carries one action twice is acted on once, and so is
-      // an item two rows' actions name. A row whose action names no item, on a row that names none, would write to the
-      // page's address once for every such row, so it takes no part.
-      const item = action.entity ?? row.entity ?? null;
-      if (offer.taking.some((one) => one.row.key === row.key || (one.action.entity ?? one.row.entity ?? null) === item)) continue;
-      if (action.disabled !== null) {
-        if (!offer.why.includes(action.disabled)) offer.why.push(action.disabled);
-      } else if (item !== null) {
+      // an item two rows' actions name. A row whose action names no item, on a row that names none, acts on the view's
+      // item where it has one, as a press on it does; on an adapter page it would write to the address once for every
+      // such row, so it takes no part. Each row left out says why.
+      const target = targetOf({ action, row });
+      if (offer.taking.some((one) => one.row.key === row.key)) continue;
+      const taken = target !== null && offer.taking.some((one) => targetOf(one) === target);
+      const why = action.disabled ?? (target === null ? NO_ITEM : taken ? TAKEN : null);
+      if (why !== null) {
+        if (!offer.why.includes(why)) offer.why.push(why);
+      } else {
         if (offer.taking.length === 0) offer.action = action;
         offer.taking.push({ action, row });
       }
@@ -118,7 +133,7 @@ export function namedSentence(name: string, count: number, source: string): stri
 const rowsSaid = (n: number, picked: boolean) => `${n} ${picked ? "picked " : ""}${n === 1 ? "row" : "rows"}`;
 
 /** The ask's title: *Pause on 3 rows*. */
-export function bulkTitle(name: string, count: number): string {
+function bulkTitle(name: string, count: number): string {
   return `${name} on ${rowsSaid(count, false)}`;
 }
 
@@ -127,13 +142,13 @@ export function bulkTitle(name: string, count: number): string {
  * picked rows goes to Harbour yard, one write for each.* The title already asks, so the body says what follows
  * (Controls, *Dialogs*), as {@link import("../adapter-page/asks.svelte").askSentence} does for one write.
  */
-export function bulkSentence(name: string, count: number, picked: number, source: string): string {
+function bulkSentence(name: string, count: number, picked: number, source: string): string {
   const which = count === picked ? `on ${rowsSaid(count, true)}` : `on ${count} of the ${rowsSaid(picked, true)}`;
   return `${name} ${which} goes to ${source}, one write for each.`;
 }
 
 /** The most of the rows' own sentences an ask draws; past it, a line says how many more. */
-export const MAX_SENTENCES = 3;
+const MAX_SENTENCES = 3;
 
 /**
  * The actions' own sentences a bulk's ask draws after the shell's: one where every row's action declares the same, and
@@ -162,4 +177,37 @@ export function bulkAsk(name: string, actions: readonly ViewAction[], picked: nu
 /** What a queued bulk's toast says: *pause on 2 rows*, or the name of an action that names its items (*retry all 3*). */
 export function bulkQueued(name: string, count: number, picked: number | null): string {
   return picked === null ? name.toLowerCase() : bulkTitle(name.toLowerCase(), count);
+}
+
+/** A bulk whose ask is open: the action as the bar or the view drew it, its items, and how many rows were picked. */
+export interface OpenBulkOf<T> {
+  action: ViewAction;
+  items: T[];
+  /** `null` for an action that names its items (#2801), which was not picked. */
+  picked: number | null;
+  /** Called once the writes are queued: the table clears its picks. */
+  queued: () => void;
+}
+
+/**
+ * A bulk confirmed, the one send of the adapter page and an item's detail (#2800, #2811, #2814): `payloadOf` each item,
+ * one `submitWrites` in the items' order, all or none (#2797), one toast for the lot, then `queued` for each answered
+ * write, so each item echoes its own. Rejects with nothing queued; the dialog then says why and stays open.
+ */
+export async function sendBulk<T>(
+  open: OpenBulkOf<T>,
+  payloadOf: (item: T) => WriteOpPayload | null,
+  to: { submitWrites: (payloads: WriteOpPayload[]) => Promise<QueuedWrite[]>; source: WriteSource | null | undefined },
+  queued: (item: T, write: QueuedWrite) => void,
+): Promise<void> {
+  const name = actionName(open.action.label);
+  const payloads = open.items.map(payloadOf);
+  if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
+  const written = await to.submitWrites(payloads as WriteOpPayload[]);
+  toastQueued(bulkQueued(name, open.items.length, open.picked), to.source);
+  open.items.forEach((item, at) => {
+    const write = written[at];
+    if (write !== undefined) queued(item, write);
+  });
+  open.queued();
 }

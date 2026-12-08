@@ -6,7 +6,7 @@
 import { expect, test } from "vitest";
 
 import { chooseAsks } from "../../tf/adapter-page/asks.svelte";
-import { actions, advanceWatch, button, dialog, dialogButton, drawnRows, fakeClock, head, openPage, shown, press, reads, rowOf, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { actions, advanceWatch, button, dialog, dialogButton, drawnRows, head, openYard, press, reads, rowOf, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -19,14 +19,8 @@ const headline = () => text(head()?.querySelector("h1"));
 /** The value of the head's fact *gate*. */
 const gate = () => text([...(shown()?.querySelectorAll("dt") ?? [])].find((term) => text(term) === "gate")?.nextElementSibling);
 
-async function yard(change?: Parameters<typeof openPage>[1]) {
-  fakeClock();
-  await openPage(YARD, change);
-  await until(() => drawnRows().length === 39, "the table never drew");
-}
-
 test("a row's action that asks nothing is queued at once, echoes queued then sent on its row, and goes once a read shows the state", async () => {
-  await yard();
+  await openYard();
   press(button("Pause"));
   await advanceWatch(0);
   expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${RUNNING}`, id: "pause_transfer", fields: {} } }]);
@@ -44,7 +38,7 @@ test("a row's action that asks nothing is queued at once, echoes queued then sen
 });
 
 test("a row's action that declares a dialog asks in the adapter's sentence, and queues on its primary", async () => {
-  await yard();
+  await openYard();
   press(button("Retry"));
   expect(text(dialog())).toContain(`Retry ${FAILED} from`);
   expect(writes, "nothing queued before the reader confirms").toEqual([]);
@@ -56,7 +50,7 @@ test("a row's action that declares a dialog asks in the adapter's sentence, and 
 });
 
 test("the head's action names no item: it is written to the address, and its echo stands in the head and on no row", async () => {
-  await yard();
+  await openYard();
   expect(gate()).toBe("open");
   press(button("Close the gate"));
   expect(text(dialog())).toContain("Close the yard's gate? No transfer starts until it is opened again.");
@@ -86,7 +80,7 @@ test("the head's action names no item: it is written to the address, and its ech
 });
 
 test("with Ask before every write on, a row's action that declares no dialog asks in the shell's sentence naming the source", async () => {
-  await yard((h) => {
+  await openYard((h) => {
     h["set_page_asks_first"]!({ id: "a-yard", on: true });
     return h;
   });
@@ -100,7 +94,7 @@ test("with Ask before every write on, a row's action that declares no dialog ask
 });
 
 test("with Ask before every write on, an action that declares a dialog asks in the adapter's sentence, once", async () => {
-  await yard((h) => {
+  await openYard((h) => {
     h["set_page_asks_first"]!({ id: "a-yard", on: true });
     return h;
   });
@@ -115,7 +109,7 @@ test("with Ask before every write on, an action that declares a dialog asks in t
 });
 
 test("with Ask before every write on, the head's write to the address asks too, by the address's title", async () => {
-  await yard();
+  await openYard();
   press(button("Close the gate"));
   press(dialogButton("Close the gate"));
   await advanceWatch(700);

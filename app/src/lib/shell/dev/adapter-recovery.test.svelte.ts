@@ -37,7 +37,7 @@ async function transfer(key: string) {
 test.each([
   [RUNNING, ["Pause", "Abort", "Delete"]],
   [PAUSED, ["Resume", "Abort", "Delete"]],
-  [WAITING, ["Pause (A waiting transfer can be paused once the yard lets it go.)", "Skip the step", "Abort", "Delete"]],
+  [WAITING, ["Pause (A waiting transfer can be paused once the yard lets it go.)", "Recover", "Skip the step", "Abort", "Delete"]],
   [FAILED, ["Retry", "Skip the step", "Abort", "Delete"]],
   [DONE, ["Restart", "Delete"]],
 ])("%s's toolbar offers exactly the writes its state allows", async (key, wanted) => {
