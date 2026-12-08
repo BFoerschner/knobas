@@ -34,7 +34,6 @@ display's scale (`cdp.mjs`), 1440x868@1 by default. A scale of 1.25 or 1.5 is Wi
 |---|---|---|
 | `just frame-budget`, `just open-budget --real`, `just keys-budget --real` | 1440x868@1 | 1x, 4x, 6x |
 | the same, by default after it | `1920x1080@2` (4K at 200 %, the most device pixels) and `2560x1440@1.25` (1440p at 125 %, the most CSS pixels at a fractional scale) | 4x, 6x |
-| `just open-budget --real` and `just keys-budget --real`, a whole run, after those | `5120x1440@1` (a 32:9 screen at 100 %, Björn's display full screen): a repository's landing (`repo`) and the board's letter (`tickets-letter`), the pages that grow most with a wide and tall window (the ux14 pass, 2026-11-16) | 4x, 6x |
 
 *Monitors*' scroll at 6x on `2560x1440@1.25`, the one red cell of the sizes pass, holds 60 since issue #2508
 (`docs/decisions/2026-11-16-a-row-swap-paints-its-own-rows.md`): a row swap moved every row that stayed by a fraction of
@@ -352,8 +351,8 @@ app and the backend on the Mac through `ssh -R`, which adds the tunnel's round t
 
 From the monitors-page pass (2026-11-19, `docs/decisions/2026-11-19-monitors-is-a-quiet-board.md`; Björn: "it should be
 one of the smoothest pages of all" and "it should be near 240 like everything else too"). `monitors.mjs` runs each
-moment a person has on Monitors under its own Chrome trace, at 1x, 4x and 6x, at 1440x868@1, 2560x1440@1.25 and
-5120x1440@1: the first open from Time (`open`, from the press until five monitors' rows are drawn), a `return`, the page
+moment a person has on Monitors under its own Chrome trace, at 1x, 4x and 6x, at 1440x868@1 and 2560x1440@1.25: the
+first open from Time (`open`, from the press until five monitors' rows are drawn), a `return`, the page
 `idle` for 3 s, a `beat` (every enabled source's run ends, as each Uptime Kuma poll does; `--beat` runs a command first
 that appends a sample to every monitor, as the poll's samples do) and `beats` (four, 2 s apart), a wheel `scroll` of
 the roster down 2,400 px and back at 3,000 px/s, a `hover` sweep with a move every 4 ms as a 239 Hz pointer sends them,
@@ -711,7 +710,7 @@ just moves                                   # the fixture, every read late, 1x 
 just moves --real 5411                       # and the saved scale database (*On a real database*)
 just moves --real 5411 --sync                # every source ends a run that changed something every 1.5 s while each records
 just moves --only repo,pull-request --sizes 1440x868@1 --throttle 4
-just moves --only tickets-key --sizes "1440x868@1 5120x1440@1"
+just moves --only tickets-key --sizes "1440x868@1 2560x1440@1.25"
 ```
 
 **An adapter page** (`adapter-page`, `adapter-row`, #2755) is a fixture place: the dev fake's yard (`?fake-page`), drawn
