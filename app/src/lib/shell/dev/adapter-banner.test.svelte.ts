@@ -80,7 +80,7 @@ test("a waiting transfer's problem block names the stopped channel and offers th
   fakeClock();
   await openPage(`${YARD}/transfer/${WAITING[0]}`);
   await until(() => problem() !== null, "the problem block never drew");
-  expect(problem()!.words).toContain("Channel REEFER_PLUG_OUT is stopped: nothing goes through Stack until it is started.");
+  expect(problem()!.words).toContain("Channel REEFER_PLUG_OUT is stopped: each transfer that reaches Stack waits there until it is recovered.");
   expect(problem()!.buttons).toEqual(["Start REEFER_PLUG_OUT", "Recover all 2"]);
   press(button("Recover all 2"));
   expect(text(dialog())).toContain("Recover all 2 goes to Harbour yard as one write for each of the 2 items it names.");

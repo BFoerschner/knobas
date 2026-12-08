@@ -49,7 +49,10 @@
 //!   that channel is stopped waits there, on it, from the step's middle,
 //!   until a write moves it or the yard lets it go: the channel running
 //!   again does not walk it on. *Recover* runs its step again and walks the
-//!   rest, as *Retry…* does a failed one's; the channel is not asked again.
+//!   rest, as *Retry…* does a failed one's, without asking the step's
+//!   channel again. Every other step a write's walk reaches asks its
+//!   channel, so a *Restart…* or *Retry…* while a channel is stopped waits
+//!   at the step that uses it, as the clock's walk does.
 //! * **Recovery writes** (#2795): *Skip the step…* walks on from the step
 //!   after the one it stopped at, as if that had worked, to rest `done`;
 //!   *Abort…* ends it where it stands, in a seventh state, [`ABORTED`]
@@ -581,11 +584,11 @@ impl Transfer {
                         _ => "Resumed by the reader",
                     };
                     trace.wrote(*when, "info", step, words);
-                    self.run_from(step, *when, until, &mut trace)
+                    self.run_from(step, (*when, until), *act == Act::Recover, &mut trace)
                 }
                 Act::Skip => {
                     trace.wrote(*when, "info", step, "Skipped by the reader");
-                    self.run_from(step + 1, *when, until, &mut trace)
+                    self.run_from(step + 1, (*when, until), false, &mut trace)
                 }
                 Act::Abort => {
                     let name = self.flow().1[step - 1];
@@ -601,7 +604,7 @@ impl Transfer {
                 }
                 Act::Restart => {
                     trace.wrote(*when, "info", step, "Restarted by the reader");
-                    self.run_from(1, *when, until, &mut trace)
+                    self.run_from(1, (*when, until), false, &mut trace)
                 }
                 // A deleted transfer is read nowhere (`deleted_by`).
                 Act::Delete => standing,
@@ -613,15 +616,48 @@ impl Transfer {
     /// The walk a *Resume* or *Retry…* at `from` starts: `step` again, then
     /// each after it, to rest `done`; where it stands at `until`. A *Skip the
     /// step…* starts it at the step after (#2795): past the last, it rests
-    /// `done` at once. A *Restart…* starts it at the first (#2813).
-    fn run_from(&self, step: usize, from: i64, until: i64, trace: &mut Trace) -> Standing {
+    /// `done` at once. A *Restart…* starts it at the first (#2813). A step
+    /// whose channel is stopped at its middle stops the walk there, waiting
+    /// on it, as the clock's walk does (#2802, the 1.11.0 build's alone),
+    /// except the step a *Recover* runs again (`recovers`): the reader sent
+    /// it through.
+    fn run_from(
+        &self,
+        step: usize,
+        (from, until): (i64, i64),
+        recovers: bool,
+        trace: &mut Trace,
+    ) -> Standing {
         let steps = self.flow().1.len();
         let secs = |n: usize| i64::try_from(n).unwrap_or(0) * STEP_SECS;
+        #[cfg(not(since_1_11))]
+        let _ = recovers;
+        #[cfg(since_1_11)]
+        let kept = written();
         for (n, s) in (step..=steps).enumerate() {
             if from + secs(n) > until {
                 break;
             }
             trace.heading(from + secs(n), s);
+            #[cfg(since_1_11)]
+            {
+                let calls = from + secs(n) + STEP_SECS / 2;
+                if calls <= until
+                    && !(recovers && n == 0)
+                    && let Some(on) = self.channel_stopped_at(s, calls, &kept.gates)
+                {
+                    let name = self.flow().1[s - 1];
+                    let words = format!("Waits at {name}. Channel {on} is stopped.");
+                    trace.rested(calls, "warn", s, words);
+                    return Standing {
+                        state: "waiting",
+                        step: s,
+                        since: calls,
+                        finished: None,
+                        on: Some(on),
+                    };
+                }
+            }
         }
         let done = from + secs(steps + 1 - step);
         if done <= until {
@@ -689,24 +725,34 @@ impl Transfer {
             if calls > now {
                 return None;
             }
-            let Some(channel) = crate::channels::of(self.lane, name) else {
+            if crate::channels::of(self.lane, name).is_none() {
                 continue;
-            };
+            }
             let walked = self.by_fate(calls);
             if walked.state != "running" || walked.step != step {
                 return None;
             }
-            if channel.standing_in(gates, calls).state == "stopped" {
+            if let Some(on) = self.channel_stopped_at(step, calls, gates) {
                 return Some(Standing {
                     state: "waiting",
                     step,
                     since: calls,
                     finished: None,
-                    on: Some(channel.reference),
+                    on: Some(on),
                 });
             }
         }
         None
+    }
+
+    /// The channel step `step` (from 1) uses, by reference, where it was
+    /// stopped at `calls` with the landed channel writes `gates` folded in;
+    /// `None` for a step that uses none or one that ran (#2802).
+    #[cfg(since_1_11)]
+    fn channel_stopped_at(&self, step: usize, calls: i64, gates: &str) -> Option<&'static str> {
+        let name = self.flow().1[step - 1];
+        let channel = crate::channels::of(self.lane, name)?;
+        (channel.standing_in(gates, calls).state == "stopped").then_some(channel.reference)
     }
 
     /// Where its fate alone walks it by `now`, as if no write landed and no

@@ -422,10 +422,10 @@ async fn problem_of(source: &dyn Source, entity: &str) -> (String, Vec<String>) 
 
 /// The state of transfer `entity` as a refresh reads it.
 async fn transfer_state(source: &dyn Source, entity: &str) -> String {
-    let RefreshAnswer::Item(item) = source.refresh(entity).await.expect("refreshed") else {
-        panic!("{entity} is read back");
-    };
-    item.payload["state"].as_str().unwrap().to_owned()
+    refreshed_transfer(source, entity).await["state"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 /// **A stopped channel's banner** (#2802): at noon `REEFER_PLUG_OUT` is
@@ -547,4 +547,45 @@ async fn recover_all_walks_each_transfer_it_names_on() {
     }
     let view = read(&*source, &transfers_tab(Some("reefer"))).await;
     assert_eq!(notes(&view), [], "none waits on the channel");
+}
+
+/// **A walk a write starts asks each step's channel** (#2802): a *Restart…*
+/// of a reefer discharge that came to rest `done` walks from *Berth* again,
+/// and at *Stack*, whose channel is still stopped, it waits on it and joins
+/// the banner. Only the step a *Recover* runs again goes through
+/// (`recover_all_walks_each_transfer_it_names_on`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_while_the_channel_is_stopped_waits_at_its_step() {
+    let source = yard();
+    let view = read(&*source, &transfers_tab(None)).await;
+    let (_, rows) = table(&view);
+    let done = rows
+        .iter()
+        .find(|r| {
+            r.key.starts_with("reefer-") && word(r) == "done" && cell(&view, r, "At") == "Stack"
+        })
+        .map(|r| format!("yard:{}", r.key))
+        .expect("a reefer discharge done at noon");
+    source
+        .write(write(&done, "restart_transfer"))
+        .await
+        .expect("it lands");
+    ahead(&*source, 60).await;
+    let item = refreshed_transfer(&*source, &done).await;
+    assert_eq!(item["state"], "waiting", "{item}");
+    assert_eq!(item["step_name"], "Stack", "{item}");
+    assert_eq!(item["waits_on"], "REEFER_PLUG_OUT", "{item}");
+    let view = read(&*source, &transfers_tab(Some("reefer"))).await;
+    assert!(
+        notes(&view)[0].1[1].items.contains(&done),
+        "the banner names it"
+    );
+}
+
+/// Transfer `entity`'s payload as a refresh reads it.
+async fn refreshed_transfer(source: &dyn Source, entity: &str) -> serde_json::Value {
+    let RefreshAnswer::Item(item) = source.refresh(entity).await.expect("refreshed") else {
+        panic!("{entity} is read back");
+    };
+    item.payload
 }

@@ -574,7 +574,7 @@ function waitingOf(one: Transfer, held: Transfer[], sourceId: string): [ViewActi
     one.waitsOn === null
       ? null
       : stopped
-        ? `Channel ${one.waitsOn} is stopped: nothing goes through ${step} until it is started.`
+        ? `Channel ${one.waitsOn} is stopped: each transfer that reaches ${step} waits there until it is recovered.`
         : `Channel ${one.waitsOn} was stopped when it reached ${step}. It runs again: a recovery walks it on.`;
   return [actions, words];
 }

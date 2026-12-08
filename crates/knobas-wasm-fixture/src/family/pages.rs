@@ -70,7 +70,8 @@
 //! transfers that wait on it. A waiting transfer's problem block names the
 //! channel it waits on and offers *Start REF* while that is stopped, and
 //! *Recover all N…* where others of its lane wait at its step. *Recover*
-//! (on its toolbar too) runs a waiting transfer's step again and walks on.
+//! (on its toolbar too) runs a waiting transfer's step again and walks on,
+//! whether its channel runs yet or not (#2802's ruling 1).
 //!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
@@ -1218,7 +1219,7 @@ fn waiting(
     let step = t.step_name;
     let words = on.map(|(reference, stopped)| match stopped {
         Some(_) => format!(
-            "Channel {reference} is stopped: nothing goes through {step} until it is started."
+            "Channel {reference} is stopped: each transfer that reaches {step} waits there until it is recovered."
         ),
         None => format!(
             "Channel {reference} was stopped when it reached {step}. It runs again: a recovery walks it on."
