@@ -257,17 +257,17 @@
   const actions = $derived(view?.actions ?? []);
   /** The header runs the primary first, then the others in the source's order (Controls: header order, #2288). */
   const headerActions = $derived(inHeaderOrder(actions));
-  /**
-   * The echo of a write pressed in the header, an `actions` block or a problem block (#2812): after the title, as an
-   * adapter page's head draws one, so nothing moves.
-   */
-  const headEcho = $derived(echoWords(SURFACE, [{ entity: id, kind: HEAD.place }, ...headerActions.map((action) => placeOf(action, HEAD))]));
 
   /** The write whose dialog is open: the action, the item it targets, where its echo stands, and what the dialog calls it. */
   let shown = $state<{ action: ViewAction; target: string; place: EchoPlace; title: string } | null>(null);
 
   /** Where the header's toolbar and an `actions` block press: the detail's own item, called by its title. */
   const HEAD: ActOn = { entity: null, title: "", place: "head" };
+  /**
+   * The echo of a write pressed in the header, an `actions` block or a problem block (#2812): after the title, as an
+   * adapter page's head draws one, so nothing moves.
+   */
+  const headEcho = $derived(echoWords(SURFACE, [{ entity: id, kind: HEAD.place }, ...headerActions.map((action) => placeOf(action, HEAD))]));
 
   /** The item a write pressed at `on` targets (ADR-0020, 2026-12-01): the one the action names, else its row's, else the detail's. */
   const targetOf = (action: ViewAction, on: ActOn): string => action.entity ?? on.entity ?? id;

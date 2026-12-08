@@ -85,7 +85,7 @@
     act: (action: ViewAction, on: ActOn) => void;
     /**
      * The echo of a write the page queued from `on` (#2748, CONTEXT.md *echo*): its words, *Pause queued* then *Pause
-     * sent*, until a read shows the state itself; `null` for none. Absent on a detail, which draws no echo of an action.
+     * sent*, until a read shows the state itself; `null` for none. An item's detail draws its own too (#2812).
      */
     echo?: (actions: readonly ViewAction[], on: ActOn) => string | null;
     /**

@@ -366,3 +366,58 @@ test("a row's write on a detail echoes on its row, queued then sent, and goes on
   expect(count.reads).toBe(before + 1);
   expect(actionsOf("reefer-2")).toBe("Pause");
 });
+
+test("a bulk on a detail echoes each row's own write on its row", async () => {
+  await openLaneCounting();
+  target.querySelector<HTMLInputElement>("input[type=checkbox]")!.click();
+  flushSync();
+  buttonIn(target.querySelector("[role=toolbar]"), "Pause 2…")!.click();
+  flushSync();
+  buttonIn(dialog(), "Pause 2")!.click();
+  await settle();
+
+  expect([actionsOf("reefer-1"), actionsOf("reefer-2"), actionsOf("reefer-3")]).toEqual(["Pause queued", "Pause queued", "Pause"]);
+  await sent(2);
+  expect([actionsOf("reefer-1"), actionsOf("reefer-2")]).toEqual(["Pause queued", "Pause sent"]);
+});
+
+test("a write pressed in a detail's header echoes after its title, and the rows keep their buttons", async () => {
+  await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve({ ...LANE_VIEW, actions: [pause({ label: "Hold", bulk: false, values: { id: "hold_lane" } })] }) }, LANE);
+  buttonIn(target.querySelector(".tf-acts"), "Hold")!.click();
+  flushSync();
+  buttonIn(dialog(), "Hold")!.click();
+  await settle();
+
+  expect(target.querySelector("h1")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Reefer lane Hold queued");
+  expect([actionsOf("reefer-1"), actionsOf("reefer-2")]).toEqual(["Pause", "Pause"]);
+});
+
+test("a detail's echo stays through a read knobas held from before it was asked, and goes on the read made since", async () => {
+  let heldAt: string | undefined = undefined;
+  const count = await openLaneCounting(() => (heldAt === undefined ? LANE_VIEW : { ...LANE_VIEW, held_at: heldAt }));
+  answeredAs = "sent";
+  buttonIn(rowOf("reefer-2"), "Pause")!.click();
+  flushSync();
+  buttonIn(dialog(), "Pause")!.click();
+  await settle();
+  expect(actionsOf("reefer-2")).toBe("Pause sent");
+
+  // *Refresh* reads what knobas held a minute ago: it shows nothing of the write.
+  heldAt = new Date(Date.now() - 60_000).toISOString();
+  const first = count.reads;
+  await emit("item:refreshed", { entity_id: "yard:reefer-2", write_id: null });
+  expect(count.reads).toBe(first + 1);
+  expect(actionsOf("reefer-2")).toBe("Pause sent");
+
+  // The read behind it moved (ADR-0042): the view read again is one made now.
+  heldAt = new Date(Date.now() + 1_000).toISOString();
+  await emit("view:fresh", { entity_id: LANE, section: null });
+  expect(count.reads).toBe(first + 2);
+  expect(actionsOf("reefer-2")).toBe("Pause");
+});
+
+test("an adapter page's echo on an item does not draw on a detail that draws its row", async () => {
+  echoWrite("yard:reefer-1", "action", "Pause", { write: { id: 40 }, surface: "page:yard" });
+  await openLaneCounting();
+  expect(actionsOf("reefer-1")).toBe("Pause");
+});
