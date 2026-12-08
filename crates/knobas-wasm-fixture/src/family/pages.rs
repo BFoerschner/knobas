@@ -542,9 +542,18 @@ fn gate(
 
 /// A row's actions in transfer `t`'s state: the one the state may take,
 /// drawn disabled with the reason where it cannot be taken now, none where
-/// none can ever apply.
+/// none can ever apply. Each is bulk-able in the 1.11.0 build (#2799): the
+/// rows the reader picks take it together.
 fn row_actions(t: &lanes::Held) -> Value {
-    let act = |label: &str, id: &str| json!({ "write_op": "source_action", "label": label, "fields": [], "confirm": null, "values": { "id": id } });
+    let act = |label: &str, id: &str| {
+        #[cfg_attr(not(since_1_11), allow(unused_mut))]
+        let mut action = json!({ "write_op": "source_action", "label": label, "fields": [], "confirm": null, "values": { "id": id } });
+        #[cfg(since_1_11)]
+        {
+            action["bulk"] = json!(true);
+        }
+        action
+    };
     match t.state {
         "running" => json!([act("Pause", PAUSE)]),
         "paused" => json!([act("Resume", RESUME)]),
@@ -1056,12 +1065,16 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held) -> Value {
 }
 
 /// A transfer's toolbar on its own address: its row's actions, each naming
-/// the transfer, since the address is no item.
+/// the transfer, since the address is no item, and none bulk-able: only a
+/// row's action is (battery clause 35).
 fn head_actions(source: &str, t: &lanes::Held) -> Value {
     let mut actions = row_actions(t);
     if let Some(all) = actions.as_array_mut() {
         for action in all {
             action["entity"] = json!(format!("{source}:{}", t.key));
+            if let Some(fields) = action.as_object_mut() {
+                fields.remove("bulk");
+            }
         }
     }
     actions

@@ -163,7 +163,7 @@
   import TfBlockTable from "./TfBlockTable.svelte";
   import TfTimeline from "./TfTimeline.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
-  import { pageCrumbs, tabOpen } from "./page-head";
+  import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
   import TfBlocks from "./TfBlocks.svelte";
 
@@ -285,19 +285,14 @@
     </div>
   {:else if block.type === "steps"}
     <!-- Right after a page head it is drawn in that head, above the tabs; anywhere else, where it stands. -->
-    {#if blocks[n - 1]?.type !== "page_head"}{@render stepsBar(block.steps)}{/if}
+    {#if !headHoldsSteps(blocks, n - 1)}{@render stepsBar(block.steps)}{/if}
   {:else if block.type === "problem"}
     <!-- Builds' problem block (#2793), the shared one: the heading, the source's words, its actions, the quiet line. Its
          actions press as an actions block's do, so a write to the item echoes on the page head. -->
-    {#if block.actions.length > 0}
-      <TfProblem heading={block.heading} detail={block.detail} context={block.context}>
-        {#snippet actions()}
-          <TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />
-        {/snippet}
-      </TfProblem>
-    {:else}
-      <TfProblem heading={block.heading} detail={block.detail} context={block.context} />
-    {/if}
+    {#snippet acts()}
+      <TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />
+    {/snippet}
+    <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 ? acts : undefined} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

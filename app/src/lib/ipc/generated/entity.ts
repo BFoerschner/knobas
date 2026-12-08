@@ -5270,7 +5270,7 @@ export type StateChip = { text: string, tone: Tone | null, };
  * page, source and path, in place of the address's own: every key it names
  * is one the page names
  * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
- * clause 34). `None` draws a step no press reaches. Left out when `None`.
+ * clause 36). `None` draws a step no press reaches. Left out when `None`.
  */
 export type Step = { name: string, tone: Tone, tip: string, state?: Record<string, string[]>, };
 
@@ -5665,7 +5665,7 @@ export type TicketFields = { fields: Array<TicketField>, };
  * address on the same page and source, its path and its view state, as a
  * rail's row does. Every key the state names is one the page names
  * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
- * clause 36).
+ * clause 38).
  */
 export type TimelineChip = { label: string, path: string, 
 /**
@@ -5682,7 +5682,7 @@ export type TimelineEntry = {
  * When it happened, in RFC 3339 to the millisecond
  * (`2026-12-01T11:59:40.250Z`); the shell says it as a clock time with
  * its milliseconds. Never before the entry before it (battery clause
- * 36).
+ * 38).
  */
 at: string, 
 /**
@@ -5928,7 +5928,17 @@ entity: string | null,
  * entity's diff (issue #709; [`Block::Diff`]'s `commentable`). Absent on
  * the wire reads as [`LineComments::None`].
  */
-line_comments: LineComments, };
+line_comments: LineComments, 
+/**
+ * The action may be taken on several rows at once (spec #2784, #2799):
+ * a [`TableRow`](crate::table::TableRow)'s action marked so makes its
+ * table draw a box on every row, and the rows the reader picks take it
+ * together, one write for each (CONTEXT.md *bulk action*). Only a table
+ * row's action is bulk-able. Off by default; left out of the wire when
+ * off, so a view that marks none reads as before. Interface 1.11.0 and
+ * newer.
+ */
+bulk?: boolean, };
 
 /**
  * One typed piece of a section. The vocabulary the shell draws, and nothing
@@ -6234,7 +6244,7 @@ note: string | null, } | { "type": "columns", columns: Array<Column>, } | { "typ
  */
 width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", text: string, tone: Tone | null, actions: Array<ViewAction>, } | { "type": "timeline", 
 /**
- * Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 36).
+ * Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 38).
  */
 entries: Array<TimelineEntry>, 
 /**
@@ -6249,7 +6259,7 @@ total?: number, } | { "type": "steps",
  */
 steps: Array<Step>, } | { "type": "problem", 
 /**
- * Not blank (battery clause 35).
+ * Not blank (battery clause 37).
  */
 heading: string, 
 /**

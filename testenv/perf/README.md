@@ -743,10 +743,10 @@ run, and one letter under *Everything*, which ranks its matches on four processe
 the cores. Read a miss of a few ms against the machine's load and the backend's `--timings` before the code.
 
 **An adapter page's keys** (spec #2719, #2755): `adapter-pill` presses a pill of the fixture's yard with `Enter`,
-`adapter-pick` picks the next row with `↓`, and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
+`adapter-pick` picks the next row with `↓`, `adapter-tick` ticks the focused row's box with `x` (#2799), and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
 next and the previous row's. `keys-budget.sh` installs the fixture into the backend's copy first (`fixture-page.mjs`,
 *Opening a page*). Each is timed by a `ready` predicate: a pill's, the table holding other rows than before the key;
-`J`'s and `K`'s, the next transfer's title drawn. Whichever of the page's reads lands first draws them, and a pill's rows
+`J`'s and `K`'s, the next transfer's title drawn; `x`'s, the focused row's box ticked. Whichever of the page's reads lands first draws them, and a pill's rows
 were drawn before `page_held` answered in some presses, which timed to its answer then drew nothing. The pill's and the
 pick's table counts a row pushed down by rows joining above it as no move, as `open-probe.js` does (#2767). Their lines
 are Björn's key targets, 100, 200 and 200 ms.

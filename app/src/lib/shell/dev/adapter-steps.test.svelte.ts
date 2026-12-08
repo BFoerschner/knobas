@@ -26,6 +26,7 @@ test("a failed transfer's head draws its steps, the failed one last with what fa
     { tip: "Unlash, step 1 of 3", pressable: true },
     { tip: "Lift, step 2 of 3. Lift failed. The crane did not answer within 30 s.", pressable: true },
   ]);
+  expect(steps.drawn(), "the steps before passed, the last drawn failed").toEqual(["ok", "err"]);
   // No tail of steps to come: *Lash* was never reached.
   expect(text(shown()?.querySelector('[aria-label="Steps"]'))).not.toContain("Lash");
   const bar = shown()!.querySelector('[aria-label="Steps"]')!;
@@ -73,4 +74,5 @@ test("a step that names no view state draws no press", async () => {
     { tip: "Load, done", pressable: true },
     { tip: "Weigh, waiting", pressable: false },
   ]);
+  expect(steps.drawn()).toEqual(["ok", "warn"]);
 });
