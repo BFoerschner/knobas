@@ -117,8 +117,9 @@ The battery is safe against a live instance: it never performs a write you decla
 | 37 | a `problem` block's heading is not blank |
 | 38 | a `timeline` block (1.11.0) keeps its shape: at most 500 entries, a `total` only past what it sent, a `focus` only on an entry it sent, instants RFC 3339 and oldest first, and each chip worded and setting only keys its page names (none on an item's detail) |
 | 39 | an action naming its `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank |
+| 40 | a search's choice of `field` (1.12.0) is on a key its page names in `state_keys`, not the search's own, with at least one option, each worded, no two setting the same value (`null` included) and none a blank one ([pages.md](pages.md#filters)) |
 
-Clauses 35 to 39 hold on the views clause 33 reads, on every tab a page head of those views names, and on every item's detail (`view`), a deferred section's own read included.
+Clauses 35 to 39 hold on the views clause 33 reads, on every tab a page head of those views names, and on every item's detail (`view`), a deferred section's own read included. Clause 40 holds on the views clause 33 reads and their tabs only: a detail has no view state, and its filters draw nothing.
 
 ## Writes
 
