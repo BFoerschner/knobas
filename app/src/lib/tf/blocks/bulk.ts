@@ -6,7 +6,8 @@
  * disabled. The words are settled in #2800's ruling against the mockup's bar (`mockups/orchestra/app.js`, `drawBulk`).
  *
  * The ask a bulk opens is built here too ({@link bulkAsk}), so a bulk on an item's detail (#2811) and a bulk of items an
- * action names (#2801) ask in the same words.
+ * action names (#2801, {@link namedItems}) ask in the same words; the latter was not picked, and says so
+ * ({@link namedSentence}).
  */
 import type { TableRow, ViewAction } from "../../ipc/entity";
 import { actionName } from "../../detail/view/actions";
@@ -87,6 +88,32 @@ export function offerDisabled(offer: BulkOffer): string | null {
   return offer.why.length === 0 ? "None of the picked rows can take it." : offer.why.join(" ");
 }
 
+/**
+ * The items an action names (`ViewAction.items`, spec #2784, #2801): pressed, it is a bulk of these, one write for each,
+ * with no picking. Empty for an action that names none, which targets as a single press does.
+ */
+export function namedItems(action: ViewAction): readonly string[] {
+  return action.items ?? [];
+}
+
+/**
+ * The writes an action that names its items makes when pressed (#2801): one for each item, in the order named, each the
+ * action with that item as its `entity` and no `items` of its own. Empty for an action that names none.
+ */
+export function namedWrites(action: ViewAction): { id: string; action: ViewAction }[] {
+  const { items: _named, ...one } = action;
+  return namedItems(action).map((id) => ({ id, action: { ...one, entity: id } }));
+}
+
+/**
+ * The shell's sentence an action that names its items asks in, with the count and the source: *Retry all 3 goes to
+ * Harbour yard as one write for each of the 3 items it names.* Its title is the action's name, which on a banner already
+ * says the count (*Recover all 12*), so the count in the sentence is the one the shell vouches for.
+ */
+export function namedSentence(name: string, count: number, source: string): string {
+  return count === 1 ? `${name} goes to ${source} as one write to the item it names.` : `${name} goes to ${source} as one write for each of the ${count} items it names.`;
+}
+
 /** `n` rows, said: *1 row*, *3 rows*. */
 const rowsSaid = (n: number, picked: boolean) => `${n} ${picked ? "picked " : ""}${n === 1 ? "row" : "rows"}`;
 
@@ -121,9 +148,18 @@ export function ownSentences(actions: readonly ViewAction[]): string[] {
 }
 
 /**
- * A bulk's ask: its title, and what it says, the shell's sentence with the count, then the `actions`' own, one for each
- * item, out of `picked` rows picked, the writes going to `source`.
+ * A bulk's ask: its title, what it says (the shell's sentence with the count, then the `actions`' own, one for each
+ * item), and its primary button's words, out of `picked` rows picked, the writes going to `source`. `picked` is `null`
+ * for an action that names its items (#2801): titled by its name, which says what it acts on (*Retry all 3*), and asking
+ * in {@link namedSentence}.
  */
-export function bulkAsk(name: string, actions: readonly ViewAction[], picked: number, source: string): { title: string; sentences: string[] } {
-  return { title: bulkTitle(name, actions.length), sentences: [bulkSentence(name, actions.length, picked, source), ...ownSentences(actions)] };
+export function bulkAsk(name: string, actions: readonly ViewAction[], picked: number | null, source: string): { title: string; sentences: string[]; primary: string } {
+  const count = actions.length;
+  if (picked === null) return { title: name, sentences: [namedSentence(name, count, source), ...ownSentences(actions)], primary: name };
+  return { title: bulkTitle(name, count), sentences: [bulkSentence(name, count, picked, source), ...ownSentences(actions)], primary: `${name} ${count}` };
+}
+
+/** What a queued bulk's toast says: *pause on 2 rows*, or the name of an action that names its items (*retry all 3*). */
+export function bulkQueued(name: string, count: number, picked: number | null): string {
+  return picked === null ? name.toLowerCase() : bulkTitle(name.toLowerCase(), count);
 }
