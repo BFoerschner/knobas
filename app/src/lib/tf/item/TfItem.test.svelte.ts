@@ -260,6 +260,26 @@ test("on a detail, a row action that names its item targets that item, and the h
   ]);
 });
 
+test("on a detail, an action that names its items asks once with the count and queues one write for each of them (#2801)", async () => {
+  const view: SourceView = { ...LANE_VIEW, actions: [pause({ label: "Retry all 2…", bulk: false, values: { id: "retry_transfer" }, items: ["yard:reefer-4", "yard:reefer-7"] })] };
+  await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve(view) }, LANE);
+
+  buttonIn(target.querySelector(".tf-acts"), "Retry all 2")!.click();
+  flushSync();
+  expect(dialog()?.textContent).toContain("Retry all 2 goes to Harbour yard as one write for each of the 2 items it names.");
+  buttonIn(dialog(), "Retry all 2")!.click();
+  await settle();
+
+  expect(writes).toEqual([]);
+  expect(bulks).toEqual([
+    [
+      { SourceAction: { entity: "yard:reefer-4", id: "retry_transfer", fields: {} } },
+      { SourceAction: { entity: "yard:reefer-7", id: "retry_transfer", fields: {} } },
+    ],
+  ]);
+  expect(toasts.items.map((one) => one.text)).toEqual(["Queued: retry all 2."]);
+});
+
 test("a bulk on a detail the write queue refuses queues nothing, keeps its ask open and the rows picked", async () => {
   bulkRefused = "the queue is closed";
   await openLane();

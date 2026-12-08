@@ -60,7 +60,7 @@
   import { ipcErrorMessage, isIpcError } from "../../ipc";
   import TfNothingHere from "../TfNothingHere.svelte";
   import { actionName, actionPayload } from "../../detail/view/actions";
-  import { bulkAsk, bulkTitle } from "../blocks/bulk";
+  import { bulkAsk, bulkQueued, namedItems, namedWrites } from "../blocks/bulk";
   import { toastQueued } from "../../shell/queued-toast";
   import type { EscTarget } from "../escape";
   import TfCrumbs from "../TfCrumbs.svelte";
@@ -236,14 +236,18 @@
    * which asks and queues the write to what it targets (#2811).
    */
   function act(action: ViewAction, on: ActOn) {
+    if (namedItems(action).length > 0) return actNamed(action);
     shown = { action, target: targetOf(action, on), title: on.title || (detail?.row.title ?? "") };
   }
 
-  /** A bulk whose ask is open (#2811): the action as the bar drew it, each item's own action and target, how many were picked. */
+  /**
+   * A bulk whose ask is open (#2811): the action as the bar drew it, each item's own action and target, how many were
+   * picked; `null` for an action that names its items (#2801), which was not picked.
+   */
   interface OpenBulk {
     action: ViewAction;
     items: { action: ViewAction; target: string }[];
-    picked: number;
+    picked: number | null;
     /** Called once the writes are queued: the table clears its picks. */
     queued: () => void;
   }
@@ -258,6 +262,14 @@
   }
 
   /**
+   * An action that names its items pressed (#2801): a bulk of those items as the view named them now, one write to each,
+   * as on an adapter page (`writes.svelte.ts`).
+   */
+  function actNamed(action: ViewAction) {
+    bulkOpen = { action, items: namedWrites(action).map(({ id, action: write }) => ({ action: write, target: id })), picked: null, queued: () => {} };
+  }
+
+  /**
    * A bulk confirmed with the dialog's `values`: one write for each item, queued in one command in the table's order,
    * all or none (`submit_writes`, #2797). Rejects with nothing queued; the dialog then says why and stays open.
    */
@@ -266,7 +278,7 @@
     const payloads = open.items.map((item) => actionPayload(item.action, item.target, values));
     if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
     await ports.submitWrites(payloads as WriteOpPayload[]);
-    toastQueued(bulkTitle(name.toLowerCase(), open.items.length), detail?.source);
+    toastQueued(bulkQueued(name, open.items.length, open.picked), detail?.source);
     open.queued();
   }
 
@@ -371,7 +383,7 @@
     entityId={open.items[0]!.target}
     title={ask.title}
     what=""
-    primary="{actionName(open.action.label)} {open.items.length}"
+    primary={ask.primary}
     source={detail.source}
     submitWrite={ports.submitWrite}
     queue={(values) => sendAll(open, values)}

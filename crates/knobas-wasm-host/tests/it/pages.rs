@@ -233,6 +233,74 @@ async fn a_row_s_actions_cross_bulk_able_in_1_11_and_not_before() {
     assert!(marked.iter().all(|(_, bulk)| !*bulk), "{marked:?}");
 }
 
+/// The yard's head scoped to a lane carries *Retry all N…* in the 1.11.0
+/// build (spec #2784, #2801): an action that names its items, every failed
+/// transfer of that lane as an entity id, typed as it crosses, not bulk-able
+/// and naming no `entity` (battery clause 39). A lane with none failed gets
+/// none, and the 1.10.0 build names no items anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lane_s_head_names_its_failed_transfers_in_1_11_and_not_before() {
+    let named = |view: &SourceView| -> Vec<(String, Vec<String>)> {
+        let Block::PageHead { actions, .. } = head(view) else {
+            panic!("a head: {view:?}");
+        };
+        actions
+            .iter()
+            .filter(|a| !a.items.is_empty() || a.label.starts_with("Retry all"))
+            .map(|a| {
+                assert!(!a.bulk && a.entity.is_none(), "{a:?}");
+                (a.label.clone(), a.items.clone())
+            })
+            .collect()
+    };
+    let scoped = |lane: &str| {
+        let mut address = PageAddress::new(PAGE, "");
+        address.state.insert("scope".into(), vec![lane.into()]);
+        address
+    };
+    for (adapter, current) in [
+        (knobas_wasm_host::load_fixture(), true),
+        (
+            knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10()),
+            false,
+        ),
+    ] {
+        let source = yard(&adapter, at_noon());
+        let all = source
+            .page_view(&PageAddress::new(PAGE, ""))
+            .await
+            .expect("the read crosses")
+            .expect("the fixture has the page");
+        assert_eq!(named(&all), [], "the yard as a whole names none");
+        let mut lanes_with_failed = 0;
+        for lane in ["reefer", "feeder", "rail"] {
+            let view = source
+                .page_view(&scoped(lane))
+                .await
+                .expect("the read crosses")
+                .expect("the fixture has the page");
+            view.check_named_items()
+                .expect("an action naming its items is no row action");
+            let failed: Vec<String> = rows_of(&all)
+                .iter()
+                .filter(|r| r.key.starts_with(&format!("{lane}-")) && word(r, 0) == "failed")
+                .map(|r| format!("yard:{}", r.key))
+                .collect();
+            let wanted = if current && !failed.is_empty() {
+                lanes_with_failed += 1;
+                vec![(format!("Retry all {}…", failed.len()), failed)]
+            } else {
+                vec![]
+            };
+            assert_eq!(named(&view), wanted, "{lane}, 1.11.0 build: {current}");
+        }
+        assert!(
+            !current || lanes_with_failed > 0,
+            "a lane holds a failed one at noon"
+        );
+    }
+}
+
 /// A row's action lands (#2748): the fixture keeps the write, so
 /// the next read of the page, the transfer's own address and its refresh
 /// show it; one taken in another state is refused by name.

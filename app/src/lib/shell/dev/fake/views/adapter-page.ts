@@ -628,6 +628,7 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
         },
         // The gate names no item: it targets the address it is pressed on (#2749).
         gateAction(),
+        ...retryAll(state["scope"]?.[0], all),
       ],
       tabs: TABS,
     }),
@@ -641,6 +642,17 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
           table,
         ]),
   ]);
+}
+
+/**
+ * *Retry all N…* on the yard's head while it is scoped to `lane` (#2801), as the fixture's `retry_all`: an action that
+ * names its items, every failed transfer of that lane. None where the lane holds no failed one, or no lane is picked.
+ */
+function retryAll(lane: string | undefined, all: Transfer[]): ViewAction[] {
+  if (lane === undefined) return [];
+  const items = all.filter((one) => one.lane === lane && one.state === "failed").flatMap((one) => (one.row.entity == null ? [] : [one.row.entity]));
+  if (items.length === 0) return [];
+  return [action(`Retry all ${items.length}…`, "retry_transfer", { confirm: "Each runs the step it failed at again with what it had.", items })];
 }
 
 /** The yard's gate's action (#2749): open a closed gate, which asks nothing, or close an open one, which asks. */
