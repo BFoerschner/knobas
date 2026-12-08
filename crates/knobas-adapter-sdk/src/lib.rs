@@ -420,8 +420,8 @@ pub trait Adapter: Sized + 'static {
     /// so knobas would keep such an item as your last run left it, for good.
     /// Then return the new cursor. A `discarded` you cannot read is no
     /// reason to fail: a backfill is also how a reader gets past a cursor
-    /// your `sync` refuses, so walk without it. Battery clause 40 holds that the walk is
-    /// from the top.
+    /// your `sync` refuses, so walk without it. Battery clause 40 holds
+    /// that the walk is from the top.
     ///
     /// The default asks `sync(None, sink)`. Built against 1.11.0 or
     /// earlier, it is never called: knobas asks `sync` with no cursor.

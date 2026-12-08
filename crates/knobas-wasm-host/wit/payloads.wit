@@ -108,7 +108,7 @@ interface backfill {
     /// an item as the last run left it, for good. Then return the new
     /// cursor, which knobas stores. A `discarded` the component cannot read
     /// is no reason to fail: a backfill is also the way out of a cursor
-    /// `source.sync` refuses, so walk without it. The sink, the deadline and the fault
-    /// classification are `source.sync`'s.
+    /// `source.sync` refuses, so walk without it. The sink, the deadline
+    /// and the fault classification are `source.sync`'s.
     sync-anew: func(instance: instance, discarded: cursor) -> result<cursor, source-error>;
 }

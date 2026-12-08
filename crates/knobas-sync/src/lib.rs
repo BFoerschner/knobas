@@ -425,9 +425,10 @@ pub async fn run_from_stored_cursor(
 /// This is the one way a backfill's *writes* differ from [`run_once`] with
 /// `None`, and it is deliberate. (The other difference is what the adapter is
 /// asked: [`Source::sync_anew`], handed the stored position, where one is
-/// stored. Its default is `sync(None)`.) The sweep tombstones every row of an exhaustive kind that
-/// a cursor-less run did not return (ADR-0003) -- right for a source's *first*
-/// sync, wrong here for two reasons that compound:
+/// stored. Its default is `sync(None)`.) The sweep tombstones every row of
+/// an exhaustive kind that a cursor-less run did not return (ADR-0003) --
+/// right for a source's *first* sync, wrong here for two reasons that
+/// compound:
 ///
 /// * **It is not what was asked for.** An operator asking for a wider payload
 ///   is not asking the engine to judge which items still exist. A backfill that
