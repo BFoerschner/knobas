@@ -307,7 +307,7 @@ test("on a detail, a row that names no item acts on the detail's item, pressed a
   ]);
 });
 
-test("words typed into a bulk's ask and kept are the bulk's, not its first row's own dialog's", async () => {
+test("words typed into a bulk's ask and kept are that bulk's, not its first row's own dialog's nor a bulk over other rows'", async () => {
   const note = pause({ fields: [{ name: "note", label: "Note", kind: { type: "text" }, required: false, placeholder: null }] } as Partial<ViewAction>);
   const view: SourceView = { ...LANE_VIEW, sections: [{ ...LANE_VIEW.sections[0]!, blocks: [{ ...(LANE_VIEW.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>), rows: [transfer("reefer-1", [note]), transfer("reefer-2", [note])] }] }] };
   await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve(view) }, LANE);
@@ -331,6 +331,15 @@ test("words typed into a bulk's ask and kept are the bulk's, not its first row's
   buttonIn(target.querySelector<HTMLElement>("[role=toolbar]"), "Pause…")!.click();
   flushSync();
   expect(typed().value, "the bulk's ask keeps its own").toBe("hold for the crane");
+  dialog()!.querySelector<HTMLButtonElement>("[aria-label=Close]")!.click();
+  flushSync();
+
+  // reefer-1 unpicked: a bulk over reefer-2 alone is another bulk, and starts empty.
+  [...target.querySelectorAll<HTMLInputElement>("input[type=checkbox]")][1]!.click();
+  flushSync();
+  buttonIn(target.querySelector<HTMLElement>("[role=toolbar]"), "Pause…")!.click();
+  flushSync();
+  expect(typed().value, "a bulk over other rows starts empty").toBe("");
 });
 
 test("on a detail, a row action that names its item targets that item, and the header's targets the detail's item", async () => {

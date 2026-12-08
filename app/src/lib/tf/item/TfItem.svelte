@@ -451,6 +451,7 @@
     primary={ask.primary}
     source={detail.source}
     queue={(values) => sendAll(open, values)}
+    targets={open.items.map((item) => item.target)}
     sentences={ask.sentences}
     onclose={() => (bulkOpen = null)}
   />

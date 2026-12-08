@@ -15,7 +15,8 @@
   A bulk (#2800) asks in it too: `queue` takes the answers and queues the
   writes itself, one for each item, and `sentences` are what it says first.
   It names no entity, toast or `submitWrite` then, and its typed words are kept
-  as the bulk's, apart from any one item's (#2814).
+  for the items it writes to (`targets`), apart from any one item's own dialog
+  and from a bulk over other items (#2814).
 
   Typed words outlive the dialog (the key table, `drafts`, F-238): `Esc` or × closes it and
   keeps them for the next time it opens on this entity. *Cancel* throws them away. A choice
@@ -62,11 +63,14 @@
     /** Called once the write is queued, with the words of what was chosen, for a page that marks it (the pull request's chip). */
     onqueued?: (write: QueuedWrite, chose: string) => void;
     queue?: null;
+    targets?: undefined;
   }
   /** Several writes, one for each item (a bulk, #2800), which `queue` queues. */
   interface Many extends Ask {
     /** Queues the writes of the answers itself: it toasts, echoes and rejects with why nothing was queued. */
     queue: (values: Record<string, string>) => Promise<void>;
+    /** The items the writes go to: what its kept words are kept for, so a bulk over other items starts empty. */
+    targets: readonly string[];
     entityId?: undefined;
     address?: undefined;
     what?: undefined;
@@ -74,13 +78,14 @@
     onqueued?: undefined;
   }
 
-  let { action, entityId, address = null, title, what, primary = null, source = null, submitWrite, onqueued, onclose, queue = null, sentences = null }: One | Many = $props();
+  let { action, entityId, address = null, title, what, primary = null, source = null, submitWrite, onqueued, onclose, queue = null, targets, sentences = null }: One | Many = $props();
 
   const uid = $props.id();
   /** The fields typed into: what a draft holds. */
   const TYPED = ["text", "long_text"];
   // svelte-ignore state_referenced_locally
-  const draftKey = queue !== null ? `bulk:${action.write_op}:${action.label}` : `action:${entityId}:${action.write_op}:${action.label}`;
+  const draftKey =
+    targets !== undefined ? `bulk:${JSON.stringify([...targets].sort())}:${action.write_op}:${action.label}` : `action:${entityId}:${action.write_op}:${action.label}`;
   // svelte-ignore state_referenced_locally
   const asDrawn = initialValues(action);
   // The answers start as the source declared them, once, when the dialog opens, with any words kept from the last time.

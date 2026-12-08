@@ -631,6 +631,7 @@
     primary={ask.primary}
     source={source ?? null}
     queue={(values) => writes.sendAll(open, values)}
+    targets={open.items.map((item) => item.target.id)}
     sentences={ask.sentences}
     onclose={() => (writes.bulk = null)}
   />
