@@ -9,7 +9,8 @@
 // press the same on a board whose every column had its *Show more* pressed four times (`EXPAND_PAGES`): 1,243 cards
 // on the scale database, the board the Windows pass measured (2026-11-14). The `adapter-*` cases (spec #2719, #2755) are
 // an adapter page's keys, on the fixture's yard that `fixture-page.mjs` installs into the backend's copy: a pill pressed
-// with `Enter`, `↓` picking the next row, and `J` and `K` stepping to the next and the previous row's address.
+// with `Enter`, `↓` picking the next row, `x` ticking its box (#2799), `J` and `K` stepping to the next and the previous
+// row's address, and `Enter` on a transfer's *Trace* filter (#2806).
 //
 //   node testenv/perf/keys.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--repeat 5] [--attach <port>]
 //                              [--check budget.json --lines real]
@@ -335,6 +336,42 @@ const yardWalk = (before) => `${yard}
   document.activeElement?.blur?.();
   window.__walkFrom = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1").textContent;
   return true;`;
+/** A transfer's *Trace* on the yard, where `traceShow` presses its filter (#2794, #2806). */
+const TRACE_ROOT = ".tf-kept:not([hidden]) .tf-pv .tf-tl";
+/** What the trace's filter shows: the list's entries, or the line that none is left. */
+const TRACE_SHOWN = `[...(document.querySelector(${JSON.stringify(TRACE_ROOT)})?.children ?? [])].slice(1).map((e) => e.textContent).join("|")`;
+/**
+ * A transfer's *Trace* with its filter's button `before` focused, the key that presses it next. The transfer is one of
+ * the yard's first rows that came to rest, found once: its trace ends in an entry that heads no step, so *Everything*,
+ * *Steps* and *Problems* each show another list (a running one's *Steps* is its *Everything*).
+ */
+const traceShow = (before) => `
+  if (!window.__traceAt || location.hash !== window.__traceAt) {
+    if (!window.__traceAt) {
+      ${yard}
+      const keys = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].slice(0, 12).map((row) => row.dataset.key);
+      for (const key of keys) {
+        location.hash = ${JSON.stringify(`${YARD}/transfer/`)} + key + "?tab=trace";
+        ${until(vis(`${TRACE_ROOT} .tf-tl-e`))}
+        ${sleepIn(600)}
+        if (document.querySelector(${JSON.stringify(`${TRACE_ROOT} .tf-tl-e:last-child:not(.tf-tl-head)`)})) { window.__traceAt = location.hash; break; }
+      }
+      if (!window.__traceAt) throw new Error("no transfer of the yard's first rows came to rest");
+    }
+    location.hash = window.__traceAt;
+    ${until(vis(`${TRACE_ROOT} .tf-tl-e`))}
+    ${sleepIn(800)}
+  }
+  const shows = [...document.querySelectorAll(${JSON.stringify(`${TRACE_ROOT} .tf-tl-bar button`)})];
+  const show = shows.find((b) => b.textContent.trim() === ${JSON.stringify(before)});
+  if (!show) throw new Error("no filter " + ${JSON.stringify(before)});
+  // A press of the button already pressed shows what it showed: another is pressed first.
+  if (show.getAttribute("aria-pressed") === "true") { shows.find((b) => b !== show).click(); ${sleepIn(300)} }
+  show.focus();
+  window.__traceFrom = ${TRACE_SHOWN};
+  return true;`;
+/** The trace's filter answered: it shows another list than before the key. */
+const TRACED = `(() => { const now = ${TRACE_SHOWN}; return now !== "" && now !== window.__traceFrom; })()`;
 /** The pressed pill's rows drawn: the table holds other rows than before the key. */
 const PILLED = `(() => { const keys = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((row) => row.dataset.key).join(" "); return keys !== "" && keys !== window.__pillFrom; })()`;
 /** The focused row's box ticked: `x` picked it (#2799). */
@@ -351,6 +388,7 @@ const CASES = [
   { name: "adapter-pill", presses: [["Running", "Enter"], ["Waiting", "Enter"], ["Failed", "Enter"], ["Paused", "Enter"], ["Done", "Enter"]], setup: yardPill, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: PILLED, joins: ".tf-vt-body" },
   { name: "adapter-pick", presses: [["0", "ArrowDown"], ["3", "ArrowDown"], ["7", "ArrowDown"], ["1", "ArrowDown"], ["5", "ArrowDown"], ["9", "ArrowDown"], ["2", "ArrowDown"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], joins: ".tf-vt-body" },
   { name: "adapter-tick", presses: [["0", "x"], ["3", "x"], ["7", "x"], ["1", "x"], ["5", "x"], ["9", "x"], ["2", "x"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], ready: TICKED, joins: ".tf-vt-body" },
+  { name: "adapter-trace-show", presses: [["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"]], setup: traceShow, root: TRACE_ROOT, reads: [], ready: TRACED },
   { name: "adapter-walk-j", presses: [["0", "j"], ["4", "j"], ["8", "j"], ["2", "j"], ["6", "j"], ["10", "j"], ["12", "j"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },

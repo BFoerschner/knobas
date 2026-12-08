@@ -24,7 +24,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 real="" throttle="1,4,6" out="" sizes="1920x1080@2 2560x1440@1.25"
-only="monitors,code-prs,code-repos,tickets-list,inbox,builds-main,pipeline-history,code-filter,monitors-filter,adapter-table,#/inbox,#/code,#/monitors,#/docs,#/settings,drag-"
+only="monitors,code-prs,code-repos,tickets-list,inbox,builds-main,pipeline-history,code-filter,monitors-filter,adapter-table,adapter-trace,adapter-picked,#/inbox,#/code,#/monitors,#/docs,#/settings,drag-"
 while [ $# -gt 0 ]; do
   case $1 in
     --real) real=$2; shift 2 ;;
@@ -40,8 +40,9 @@ out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/knobas-frame-budget.XXXXXX")}
 mkdir -p "$out"
 port=${KNOBAS_PERF_PORT:-5361}
 KNOBAS_PERF=1 "$root/testenv/ui-checks/build-app.sh" "$root" "$out/app" || exit 1
-# The fixture at scale holds an adapter page's yard of 3,000 transfers too (`?fake-page=3000`, #2755).
-if [ -n "$real" ]; then corpus="fake-real=$real" lines=real; else corpus="fake-scale&fake-page=3000" lines=fake; fi
+# The fixture at scale holds an adapter page's yard of 3,000 transfers too (`?fake-page=3000`, #2755), each transfer's
+# trace 500 entries long (`?fake-page-trace=500`, #2806).
+if [ -n "$real" ]; then corpus="fake-real=$real" lines=real; else corpus="fake-scale&fake-page=3000&fake-page-trace=500" lines=fake; fi
 url="http://127.0.0.1:$port/?fake-ipc&$corpus#/inbox"
 "$root/testenv/ui-checks/with-built.sh" "$out/app" "$port" node "$here/run.mjs" --app "$url" --out "$out/run.json" \
   --label "frame-budget $(git -C "$root" rev-parse --short HEAD)" --throttle "$throttle" --kinds scroll,type,nav,drag ${only:+--only "$only"} || exit 1
