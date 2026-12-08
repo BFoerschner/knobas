@@ -752,20 +752,20 @@ mod interface_tests {
         .unwrap()
     }
 
-    /// A manifest that asks for 1.10.0 or 1.11.0 gets past the interface
-    /// check (to the hash, which the empty artifact fails); 1.12.0 and 2.0.0
+    /// A manifest that asks for 1.11.0 or 1.12.0 gets past the interface
+    /// check (to the hash, which the empty artifact fails); 1.13.0 and 2.0.0
     /// are refused, naming what this knobas hosts (#2648, #2721, #2778,
-    /// #2787).
+    /// #2787, #2825).
     #[test]
-    fn a_manifest_asking_for_1_11_is_hosted_and_1_12_or_2_0_refused() {
-        for version in ["1.10.0", "1.11.0"] {
+    fn a_manifest_asking_for_1_12_is_hosted_and_1_13_or_2_0_refused() {
+        for version in ["1.11.0", "1.12.0"] {
             let hosted = check(asking_for(version), Vec::new()).err();
             assert!(
                 matches!(hosted, Some(Refusal::HashMismatch { .. })),
                 "{version}: {hosted:?}"
             );
         }
-        for version in ["1.12.0", "2.0.0"] {
+        for version in ["1.13.0", "2.0.0"] {
             let refused = check(asking_for(version), Vec::new()).unwrap_err();
             assert!(
                 matches!(refused, Refusal::UnsupportedInterface { .. }),
@@ -775,7 +775,7 @@ mod interface_tests {
                 refused.to_string(),
                 format!(
                     "the manifest asks for knobas:adapter@{version}, and this knobas hosts \
-                     knobas:adapter@1.x up to 1.11.0"
+                     knobas:adapter@1.x up to 1.12.0"
                 )
             );
         }

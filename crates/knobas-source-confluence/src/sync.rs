@@ -294,8 +294,10 @@ impl SyncRun<'_> {
         // credential is. The *server's* answer and not the configured
         // `username`, because it is the server that owns the key/name pairing;
         // `test_connection` fills the configuration in from this same call, so
-        // the two agree by construction.
-        let whoami = self.api.current_user().await?;
+        // the two agree by construction. The answer is checked, not only
+        // asked: an anonymous one, or another account's, fails the run
+        // (#2705, `crate::identity`).
+        let whoami = crate::identity::confirm(self.api, self.cfg).await?;
         // Who each mention key names, asked once per key for the whole run
         // (`crate::users`, #953).
         let mut users = Directory::new(&whoami);
@@ -698,7 +700,7 @@ impl SyncRun<'_> {
         id: &str,
     ) -> Result<knobas_source::RefreshAnswer, SourceError> {
         use knobas_source::RefreshAnswer;
-        let whoami = self.api.current_user().await?;
+        let whoami = crate::identity::confirm(self.api, self.cfg).await?;
         let mut raw = match self.api.content(id, EXPAND).await {
             Ok(raw) => raw,
             Err(error) if error.status() == Some(404) => return Ok(RefreshAnswer::Gone),
@@ -892,6 +894,10 @@ mod tests {
         /// the search too, and a run refused by its *search* would end in
         /// `Err` with the identity check deleted.
         identity_fault: Option<SourceError>,
+        /// What `user/current` answers when it answers: the account by
+        /// default, Confluence's anonymous user object, or another account
+        /// (#2705).
+        whoami: Value,
         /// Pages whose `version.when` moves forward the moment the walk asks
         /// for its second page -- the mid-run edit the ceiling exists for.
         edit_mid_walk: Mutex<Option<Vec<(&'static str, &'static str)>>>,
@@ -923,6 +929,7 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 fault: None,
                 identity_fault: None,
+                whoami: json!({ "username": "knobas", "userKey": MY_KEY }),
                 edit_mid_walk: Mutex::new(None),
                 delete_mid_walk: Mutex::new(None),
                 reorder_on_comments: Mutex::new(None),
@@ -1119,7 +1126,7 @@ mod tests {
             if let Some(fault) = self.identity_fault.as_ref().or(self.fault.as_ref()) {
                 return Err(clone_fault(fault));
             }
-            Ok(serde_json::from_value(json!({ "username": "knobas", "userKey": MY_KEY })).unwrap())
+            Ok(serde_json::from_value(self.whoami.clone()).unwrap())
         }
 
         async fn search(
@@ -2385,6 +2392,103 @@ mod tests {
              not hand the sweep an empty exhaustive corpus: {got:?}"
         );
         assert!(sink.0.is_empty(), "{:?}", sink.0.len());
+    }
+
+    /// Confluence DC's answer to `user/current` for a request it serves
+    /// anonymously (anonymous access on, a dead token).
+    fn anonymous() -> Value {
+        json!({
+            "type": "anonymous",
+            "profilePicture": { "path": "/images/icons/profilepics/anonymous.svg" },
+            "displayName": "Anonymous",
+        })
+    }
+
+    /// #2705: with anonymous access on, a dead token is answered as the
+    /// anonymous user, and a whole walk would hand the engine anonymous's
+    /// corpus to reconcile against. The run and the refresh fail as
+    /// unauthorized and ask nothing after who they are.
+    #[tokio::test]
+    async fn an_anonymous_answer_fails_the_sync_and_the_refresh_before_anything_is_read() {
+        let config = cfg(json!({ "username": "knobas" }));
+        let (_, cursor) = run(&Fake::new(a_corpus()), &config, None).await.unwrap();
+        let mut fake = Fake::new(Vec::new());
+        fake.whoami = anonymous();
+        for previous in [None, Some(cursor)] {
+            let mut sink = Walking::default();
+            let got = SyncRun {
+                api: &fake,
+                cfg: &config,
+                source_id: "confluence",
+                base_url: "http://127.0.0.1:8090",
+            }
+            .run(previous.clone(), &mut sink)
+            .await;
+            assert!(
+                matches!(got, Err(SourceError::Unauthorized { status: Some(401) })),
+                "from {previous:?}: {got:?}"
+            );
+            assert!(sink.items.is_empty(), "{:?}", sink.items);
+            assert!(
+                sink.whole.is_empty(),
+                "nothing walked whole: {:?}",
+                sink.whole
+            );
+        }
+        let refreshed = refresh_of(&fake, &config, "1").await;
+        assert!(
+            matches!(
+                refreshed,
+                Err(SourceError::Unauthorized { status: Some(401) })
+            ),
+            "{refreshed:?}"
+        );
+        assert!(
+            fake.calls().iter().all(|c| c == "current_user"),
+            "nothing is asked after an anonymous answer: {:?}",
+            fake.calls()
+        );
+    }
+
+    /// #2705: an answer that names another account than the configured one
+    /// fails the same way; Confluence's usernames are case-blind, so the
+    /// configured name in other letters is still the account. A source with
+    /// no username refuses only the anonymous answer.
+    #[tokio::test]
+    async fn an_answer_naming_another_account_fails_the_sync_and_the_refresh() {
+        let mut fake = Fake::new(a_corpus());
+        fake.whoami = json!({ "username": "pia.berg", "userKey": "k-pia" });
+        let config = cfg(json!({ "username": "knobas" }));
+        let got = run(&fake, &config, None).await;
+        assert!(
+            matches!(got, Err(SourceError::Unauthorized { status: Some(401) })),
+            "{got:?}"
+        );
+        let refreshed = refresh_of(&fake, &config, "1").await;
+        assert!(
+            matches!(
+                refreshed,
+                Err(SourceError::Unauthorized { status: Some(401) })
+            ),
+            "{refreshed:?}"
+        );
+        assert!(
+            fake.calls().iter().all(|c| c == "current_user"),
+            "{:?}",
+            fake.calls()
+        );
+
+        let (items, _) = run(&fake, &cfg(json!({})), None).await.unwrap();
+        assert!(
+            !items.is_empty(),
+            "no username: any signed-in account is taken"
+        );
+        fake.whoami = json!({ "username": "KNOBAS", "userKey": MY_KEY });
+        let (items, _) = run(&fake, &config, None).await.unwrap();
+        assert!(
+            !items.is_empty(),
+            "the configured account, in other letters"
+        );
     }
 
     /// A credential the server refuses is refused **before** anything is

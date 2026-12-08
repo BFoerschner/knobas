@@ -195,3 +195,33 @@ async fn a_401_on_the_field_table_is_still_unauthorized() {
         "{refused:?}"
     );
 }
+
+/// **A credential that signs in as another account does not test green**
+/// (#2704): every sync would be refused as unauthorized, so the test fails
+/// too, and says which account the credential is and which is configured --
+/// the field is the fault, not the credential. The configured name in other
+/// letters is the account.
+#[tokio::test]
+async fn a_test_answered_as_another_account_names_both() {
+    let url = stub(base).await;
+
+    let refused = source(&url, serde_json::json!({ "username": "pia.berg" }))
+        .test_connection()
+        .await;
+    match refused {
+        Err(knobas_source::SourceError::Protocol { message, .. }) => {
+            assert!(
+                message.contains("signs in as mara.lindqvist")
+                    && message.contains("configured username pia.berg"),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let info = source(&url, serde_json::json!({ "username": "Mara.Lindqvist" }))
+        .test_connection()
+        .await
+        .expect("the configured account, in other letters");
+    assert_eq!(info.account.as_deref(), Some("mara.lindqvist"));
+}

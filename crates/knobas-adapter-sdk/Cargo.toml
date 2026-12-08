@@ -4,7 +4,7 @@ edition.workspace = true
 # The `knobas:adapter` interface version this SDK binds (#2028), not the
 # workspace's: `wit/adapter.wit`'s package version, which a test holds it to.
 # A WIT minor bumps this with it, in the same §10.8 entry.
-version = "1.11.0"
+version = "1.12.0"
 license.workspace = true
 
 # The Rust SDK of the adapter standard (spec #1192, ADR-0028): the
@@ -81,3 +81,8 @@ v1_9 = []
 # is a feature here, its minor in `build.rs`'s `FROZEN`, and its bindings in
 # `src/lib.rs`.
 v1_10 = []
+# Build against the frozen 1.11.0 world (`wit-1.11.0/`), released in
+# v3.4.0-rc3: spec #2784's blocks and action fields and #2808's
+# `payload-views`. The fixture's `v1_11` turns it on. `v1_10` wins over
+# `v1_11` (#2825).
+v1_11 = []

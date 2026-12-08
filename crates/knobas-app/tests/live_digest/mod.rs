@@ -131,15 +131,56 @@ impl knobas_sync::progress::ProgressSink for Ending {
     }
 }
 
-/// Sync one source and wait for the run to end, whichever way it ends.
+/// Sync one source and wait for a run that **began after this call** to end,
+/// whichever way it ends.
+///
+/// A trigger joins the run in flight (`Scheduler::sync_after_write` says why),
+/// and that run may have begun before what the caller just wrote at the
+/// source. The scheduler's first run starts two seconds after it does, which
+/// is about when a suite has opened its fixtures: `start_work_live` read a
+/// pull request that run had not listed, one run in two on a side gate
+/// (#2765). So a joined run is waited out and a second one asked for. A
+/// source holds one run at a time, so that one began after the first ended.
+///
+/// A joined run is told by its id: `trigger` inserts the run's row before it
+/// spawns the run, under the same lock as the join, so a run whose id is above
+/// the newest one read before the trigger began its walk after that read.
+/// Not `sync_after_write` itself: its run stands aside for a landing write's
+/// read-back, and a suite that syncs with writes in flight would read a run
+/// cut short.
 pub async fn sync(state: &SourcesState, source: &str) {
+    sync_as(state, source, SyncTrigger::Manual).await;
+}
+
+/// [`sync`] under another trigger: a suite's backfill.
+///
+/// The run waited for began after this call, but it keeps its own trigger: a
+/// run already in flight that began after the read, or one the ticker or a
+/// landed write starts between the two triggers, is joined as it is. So
+/// `SyncTrigger::Backfill` here waits for a fresh run, not always a backfill.
+pub async fn sync_as(state: &SourcesState, source: &str, trigger: SyncTrigger) {
+    let newest: Option<i64> =
+        sqlx::query_scalar("select max(id) from knobas.sync_run where source_id = $1")
+            .bind(source)
+            .fetch_one(&state.pool)
+            .await
+            .expect("the run log reads");
+    let run = run_once(state, source, trigger).await;
+    if newest.is_some_and(|newest| run <= newest) {
+        run_once(state, source, trigger).await;
+    }
+}
+
+/// One trigger and the wait for its run's ending. Answers the run's id.
+async fn run_once(state: &SourcesState, source: &str, trigger: SyncTrigger) -> i64 {
     let (sink, wait) = Ending::for_run();
-    state
+    let run = state
         .scheduler
-        .trigger(source, SyncTrigger::Manual, Some(sink))
+        .trigger(source, trigger, Some(sink))
         .await
         .expect("the run starts");
     wait.await.expect("the run reports its ending");
+    run
 }
 
 /// One whole UTC day, as the digest's readers ask for it.

@@ -44,7 +44,7 @@
 //!   the rest, a step every [`STEP_SECS`], to rest `done`. Every read (the
 //!   page, a refresh, a sync, a run) folds the writes in, so all of them
 //!   agree.
-//! * **A stopped channel** (#2802, the 1.11.0 build's alone): a transfer
+//! * **A stopped channel** (#2802, from the 1.11.0 build on): a transfer
 //!   whose walk reaches a step that uses a channel (`channels::of`) while
 //!   that channel is stopped waits there, on it, from the step's middle,
 //!   until a write moves it or the yard lets it go: the channel running
@@ -633,7 +633,7 @@ impl Transfer {
     /// step…* starts it at the step after (#2795): past the last, it rests
     /// `done` at once. A *Restart…* starts it at the first (#2813). A step
     /// whose channel is stopped at its middle stops the walk there, waiting
-    /// on it, as the clock's walk does (#2802, the 1.11.0 build's alone),
+    /// on it, as the clock's walk does (#2802, from the 1.11.0 build on),
     /// except the step a *Recover* runs again (`recovers`): the reader sent
     /// it through.
     fn run_from(

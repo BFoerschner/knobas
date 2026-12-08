@@ -1,4 +1,4 @@
-package knobas:adapter@1.11.0;
+package knobas:adapter@1.12.0;
 
 /// Code reads, a family of `knobas:adapter@1.8.0` (spec #2638): a code
 /// host's and a CI server's reads and their drawing calls: the stored tree,

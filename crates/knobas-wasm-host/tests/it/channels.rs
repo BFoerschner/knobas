@@ -3,7 +3,7 @@
 //! listed on the page's *Channels* tab at every scope, with a column for the
 //! lane where the scope is wider than one. Its writes target its item:
 //! *Start* a stopped one, *Stop…* (asks) or *Reset* a running one. The
-//! 1.11.0 build alone has them.
+//! 1.11.0 build and every later one have them.
 
 use knobas_source::page::PageAddress;
 use knobas_source::table::TableRow;
