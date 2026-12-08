@@ -253,21 +253,34 @@ async fn an_action_that_names_its_items_queues_one_write_for_each_and_no_other()
             panic!("a head first: {view:?}");
         };
         if let Some(all) = actions.iter().find(|a| !a.items.is_empty()) {
-            found = Some(all.clone());
+            found = Some((lane, all.clone()));
             break;
         }
     }
-    let all = found.expect("a lane's head names its failed transfers at noon");
+    let (lane, all) = found.expect("a lane's head names its failed transfers at noon");
     assert!(all.label.starts_with("Retry all"), "{all:?}");
-    let failed: Vec<String> = rows(&read(&state, &PageAddress::new(PAGE, "")).await)
-        .iter()
-        .filter(|row| crate::page_writes::state_of(row) == "failed")
-        .map(|row| row.entity.clone().unwrap())
-        .collect();
+    let yard_rows = rows(&read(&state, &PageAddress::new(PAGE, "")).await);
+    let failed = |of_lane: bool| -> Vec<String> {
+        let mut keys: Vec<String> = yard_rows
+            .iter()
+            .filter(|row| crate::page_writes::state_of(row) == "failed")
+            .filter(|row| !of_lane || row.key.starts_with(&format!("{lane}-")))
+            .map(|row| row.entity.clone().unwrap())
+            .collect();
+        keys.sort();
+        keys
+    };
+    let mut named = all.items.clone();
+    named.sort();
+    assert_eq!(
+        named,
+        failed(true),
+        "it names its lane's failed transfers, no other"
+    );
     assert!(
-        all.items.iter().all(|item| failed.contains(item)) && all.items.len() < failed.len(),
-        "it names some of the yard's failed transfers, those of its lane: {:?} of {failed:?}",
-        all.items
+        failed(false).len() > named.len(),
+        "another lane holds a failed one, which it leaves out: {:?}",
+        failed(false)
     );
     // As the shell builds them: the action's fixed answers, against each item.
     let payloads: Vec<_> = all
