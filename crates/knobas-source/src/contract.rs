@@ -4990,7 +4990,8 @@ mod tests {
                     | Behavior::DrawsATimelineGoingBackOnItsDetail,
                     None,
                 ) => {
-                    let mut step = serde_json::json!({ "name": "Load", "tone": "ok", "tip": "Load" });
+                    let mut step =
+                        serde_json::json!({ "name": "Load", "tone": "ok", "tip": "Load" });
                     if self.behavior == Behavior::DrawsAStepOnAKeyOnItsDetail {
                         step["state"] = serde_json::json!({ "tab": ["trace"] });
                     }

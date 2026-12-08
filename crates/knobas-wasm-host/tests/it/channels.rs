@@ -28,7 +28,6 @@ fn yard() -> Box<dyn Source> {
     yard_of(&knobas_wasm_host::load_fixture())
 }
 
-
 /// The yard's *Channels* tab, in `scope` (a lane's key) or the whole yard.
 fn channels_tab(scope: Option<&str>) -> PageAddress {
     let mut address = PageAddress::new(PAGE, "");
