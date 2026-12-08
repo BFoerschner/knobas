@@ -48,7 +48,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 
 ## A page
 
-Only for a custom role that brings a page ([pages.md](pages.md)); every function and key here is new at 1.9.0.
+Only for a custom role that brings a page ([pages.md](pages.md)); every function and key here is new at 1.9.0, except those marked 1.11.0.
 
 - [ ] The claim's `page` has a `name`; `state_keys` names every key a tab, pill, search, range, rail row or count sets; `pace` is one the server bears; `draws` names the kinds the page is drawn from ([reference/descriptor.md](reference/descriptor.md#a-custom-roles-page)).
 - [ ] `page-view` answers the page's first address, every path you hand out, and an unknown path with a head of its own, a page head first; none only for another role's page.
@@ -59,7 +59,11 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] `page-draw` and `rail-draw` draw from the records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
 - [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
 - [ ] A kind's `opens_at`, `nav_counts` and `expiry` keep their rules (below), and `page-view` answers each such kind's address.
-- [ ] `knobas-adapter-check` passes and names the page ([testing.md](testing.md#static-what-install-checks)).
+- [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in a step's or a chip's state, a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
+- [ ] Only a table row's action says `"bulk": true` (1.11.0), and its `confirm` reads after knobas' sentence with the count ([writes.md](writes.md#many-items-at-once)); the battery's clause 35 passes.
+- [ ] An action that names `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank; the battery's clause 39 passes.
+- [ ] A kind whose items move after a write declares where they rest and is refreshed by id ([writes.md](writes.md#followed-until-it-rests)).
+- [ ] `knobas-adapter-check` passes, names the page, and prints a line for each kind you expect a write to be followed on ([testing.md](testing.md#static-what-install-checks)).
 
 ## The gate
 

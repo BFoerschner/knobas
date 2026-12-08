@@ -1022,8 +1022,8 @@ fn role_writes(descriptor: &knobas_source::SourceDescriptor) -> Vec<String> {
 /// for what the write changed elsewhere (story 15); a run already in flight,
 /// which began before the write, does not stand in for it. Where the item
 /// read back has not come to rest (a build the write queued), it is read on
-/// until it rests beside that run ([`super::follow_run`], the TeamCity run
-/// fix).
+/// until it rests beside that run ([`super::follow_run`], the read-back
+/// follow).
 ///
 /// A failure of either is logged and dropped: the write **landed**, and
 /// reporting the follow-up read's failure as the write's would tell the user
