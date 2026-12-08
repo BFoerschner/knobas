@@ -11,14 +11,14 @@
 #
 # --real <port>  the windowless backend on a copy of the saved scale database (examples/headless_ipc.rs), with a day
 #                of beats in it (the README says how)
-# --sizes        1440x868@1, 2560x1440@1.25 and 5120x1440@1 by default
+# --sizes        1440x868@1 and 2560x1440@1.25 by default
 # --beat         a command run before each beat's `sync:state`: one that appends a sample to every monitor, as a poll
 #                does, so a beat draws what a poll would
 # --attach       a headless Chrome already listening (on the WSL box through a tunnel), as `keys.mjs --attach`
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-real="" throttle="1,4,6" out="" beat="" attach="" sizes="1440x868@1 2560x1440@1.25 5120x1440@1"
+real="" throttle="1,4,6" out="" beat="" attach="" sizes="1440x868@1 2560x1440@1.25"
 while [ $# -gt 0 ]; do
   case $1 in
     --real) real=$2; shift 2 ;;
