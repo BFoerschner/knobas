@@ -6,7 +6,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
-import type { EntityDetail, SourceView, TableRow, ViewAction } from "../../ipc/entity";
+import type { EntityDetail, SourceView, TableRow, ViewAction, ViewBlock } from "../../ipc/entity";
 import type { WriteOpPayload } from "../../ipc/sources";
 import { refreshProbe, type RefreshProbe } from "../refresh.fixture";
 import { toasts } from "../../shell/toasts.svelte";
@@ -275,6 +275,33 @@ test("a detail's table with a bulk-able row action draws pick boxes, and a bulk 
   expect(dialog()).toBeNull();
   expect(boxes().filter((one) => one.checked)).toEqual([]);
   expect(toasts.items.map((one) => one.text)).toEqual(["Queued: pause on 2 rows."]);
+});
+
+test("on a detail, a row that names no item acts on the detail's item, pressed alone and in a bulk, and a bulk takes it once", async () => {
+  const bare = (key: string): TableRow => ({ ...transfer(key, [pause()]), entity: null });
+  const view: SourceView = { ...LANE_VIEW, sections: [{ ...LANE_VIEW.sections[0]!, blocks: [{ ...(LANE_VIEW.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "table" }>), rows: [bare("slot-1"), bare("slot-2"), transfer("reefer-1", [pause()])] }] }] };
+  await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve(view) }, LANE);
+
+  buttonIn(rowOf("slot-1"), "Pause")!.click();
+  flushSync();
+  buttonIn(dialog(), "Pause")!.click();
+  await settle();
+  expect(writes).toEqual([{ SourceAction: { entity: LANE, id: "pause_transfer", fields: {} } }]);
+
+  [...target.querySelectorAll<HTMLInputElement>("input[type=checkbox]")][0]!.click();
+  flushSync();
+  const bar = target.querySelector<HTMLElement>("[role=toolbar]");
+  expect(bar?.textContent).toContain("(1 left out: An item two rows name is acted on once.)");
+  buttonIn(bar, "Pause 2…")!.click();
+  flushSync();
+  buttonIn(dialog(), "Pause 2")!.click();
+  await settle();
+  expect(bulks).toEqual([
+    [
+      { SourceAction: { entity: LANE, id: "pause_transfer", fields: {} } },
+      { SourceAction: { entity: "yard:reefer-1", id: "pause_transfer", fields: {} } },
+    ],
+  ]);
 });
 
 test("on a detail, a row action that names its item targets that item, and the header's targets the detail's item", async () => {

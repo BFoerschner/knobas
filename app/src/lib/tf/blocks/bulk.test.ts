@@ -72,6 +72,14 @@ test("one write for each item: a row whose action reaches no item takes no part,
   ]);
   expect(offers[0]!.taking.map((one) => one.row.key)).toEqual(["b", "d"]);
   expect(offers[0]!.left).toBe(2);
+  expect(offers[0]!.why, "each row left out says why").toEqual(["A row that names no item takes no part.", "An item two rows name is acted on once."]);
+});
+
+test("on an item's detail, a row whose action names no item acts on the detail's item, once (ADR-0020 rule 4)", () => {
+  const bare = (key: string) => ({ ...row(key, [act("Pause", { id: "pause" })]), entity: null }) as unknown as TableRow;
+  const [offer] = bulkOffers([bare("a"), bare("b"), row("c", [act("Pause", { id: "pause" })])], "s:lane");
+  expect(offer!.taking.map((one) => one.row.key)).toEqual(["a", "c"]);
+  expect(offer!.why).toEqual(["An item two rows name is acted on once."]);
 });
 
 test("an offer's button always ends in an ellipsis, since a bulk always asks, with the count where it leaves rows out", () => {

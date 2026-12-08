@@ -374,6 +374,9 @@
     viewState: null,
     act,
     bulk,
+    get item() {
+      return id;
+    },
     echo: echoAt,
     openRow: null,
     leftRow: () => null,

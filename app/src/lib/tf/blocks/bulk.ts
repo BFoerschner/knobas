@@ -40,8 +40,17 @@ export interface BulkOffer {
 export const offerKey = (action: ViewAction): string =>
   JSON.stringify([action.write_op, Object.entries(action.values ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
 
-/** The bulk-able actions `picked` carry, in the order the rows carry them first. `picked` is in the table's order. */
-export function bulkOffers(picked: readonly TableRow[]): BulkOffer[] {
+/** Why a row is left out that names no item: on an adapter page its write would go to the address once for each such row. */
+const NO_ITEM = "A row that names no item takes no part.";
+/** Why a row is left out whose item a row before it takes: one write for each item. */
+const TAKEN = "An item two rows name is acted on once.";
+
+/**
+ * The bulk-able actions `picked` carry, in the order the rows carry them first. `picked` is in the table's order. `item`
+ * is the item the view is of, which a row's action that names none targets (ADR-0020 rule 4): an item's detail's, and
+ * `null` on an adapter page, whose view is of an address.
+ */
+export function bulkOffers(picked: readonly TableRow[], item: string | null = null): BulkOffer[] {
   const offers = new Map<string, BulkOffer>();
   for (const row of picked) {
     for (const action of row.actions ?? []) {
@@ -50,13 +59,16 @@ export function bulkOffers(picked: readonly TableRow[]): BulkOffer[] {
       let offer = offers.get(key);
       if (offer === undefined) offers.set(key, (offer = { key, action, taking: [], left: 0, why: [] }));
       // One write for each item (ADR-0020, 2026-12-07): a row that carries one action twice is acted on once, and so is
-      // an item two rows' actions name. A row whose action names no item, on a row that names none, would write to the
-      // page's address once for every such row, so it takes no part.
-      const item = action.entity ?? row.entity ?? null;
-      if (offer.taking.some((one) => one.row.key === row.key || (one.action.entity ?? one.row.entity ?? null) === item)) continue;
-      if (action.disabled !== null) {
-        if (!offer.why.includes(action.disabled)) offer.why.push(action.disabled);
-      } else if (item !== null) {
+      // an item two rows' actions name. A row whose action names no item, on a row that names none, acts on the view's
+      // item where it has one, as a press on it does; on an adapter page it would write to the address once for every
+      // such row, so it takes no part. Each row left out says why.
+      const target = action.entity ?? row.entity ?? item;
+      if (offer.taking.some((one) => one.row.key === row.key)) continue;
+      const why =
+        action.disabled ?? (target === null ? NO_ITEM : offer.taking.some((one) => (one.action.entity ?? one.row.entity ?? item) === target) ? TAKEN : null);
+      if (why !== null) {
+        if (!offer.why.includes(why)) offer.why.push(why);
+      } else {
         if (offer.taking.length === 0) offer.action = action;
         offer.taking.push({ action, row });
       }
