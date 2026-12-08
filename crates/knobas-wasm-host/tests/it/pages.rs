@@ -28,7 +28,8 @@ fn expiring(adapter: &WasmAdapter) -> Vec<(String, Vec<String>)> {
 
 /// That a kind's items expire is a constant of a 1.9.0 descriptor
 /// (#2751): the fixture's transfers rest when done or failed, or once the
-/// yard let them go (#2778), and a component built against 1.8.0 or earlier
+/// yard let them go (#2778), or the reader aborted them (#2795), and a
+/// component built against 1.8.0 or earlier
 /// has the declaration dropped.
 #[test]
 fn a_1_9_component_declares_that_its_transfers_expire_and_an_older_one_does_not() {
@@ -37,7 +38,12 @@ fn a_1_9_component_declares_that_its_transfers_expire_and_an_older_one_does_not(
         expiring(&adapter),
         [(
             "transfer".to_owned(),
-            vec!["done".to_owned(), "failed".to_owned(), "removed".to_owned()]
+            vec![
+                "done".to_owned(),
+                "failed".to_owned(),
+                "removed".to_owned(),
+                "aborted".to_owned()
+            ]
         )]
     );
     for (path, version) in [
@@ -425,7 +431,7 @@ async fn timeline_of(
         .every_block()
         .into_iter()
         .filter_map(|block| match block {
-            Block::Timeline { entries, total } => Some((entries.clone(), *total)),
+            Block::Timeline { entries, total, .. } => Some((entries.clone(), *total)),
             _ => None,
         });
     let one = timelines
@@ -629,6 +635,68 @@ async fn a_transfer_s_head_draws_its_steps_each_opening_its_trace_entry() {
         ))
         .contains(&"entry".to_owned())
     );
+}
+
+/// The `focus` of the *Timeline* at `address`, and its entries (#2810).
+async fn focus_at(
+    source: &dyn Source,
+    address: &PageAddress,
+) -> (Option<u64>, Vec<knobas_source::view::TimelineEntry>) {
+    let view = source
+        .page_view(address)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    view.every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Timeline { entries, focus, .. } => Some((*focus, entries.clone())),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a timeline at {address:?}: {view:?}"))
+}
+
+/// A timeline's `focus` crosses typed (#2810, 1.11.0): a press on a step
+/// opens the *Trace* tab at the view state the step names, and the
+/// timeline there leads to that step's heading. The *Trace* tab opened
+/// without an entry, or at one the trace does not hold, leads to none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
+    let source = movable_yard("2026-12-01T12:00:00Z");
+    let row = first_in(source.as_ref(), "failed").await;
+    let steps = steps_of(source.as_ref(), &row.key).await;
+    assert!(
+        steps.len() > 1,
+        "a failed transfer passed a step first: {steps:?}"
+    );
+    for (name, _, state) in &steps {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{}", row.key));
+        address.state = state.clone().expect("a step opens its entry");
+        let (focus, entries) = focus_at(source.as_ref(), &address).await;
+        let at =
+            usize::try_from(focus.unwrap_or_else(|| panic!("{name}: a focus"))).expect("an index");
+        assert_eq!(
+            focus.map(|f| f.to_string()).as_deref(),
+            address.state["entry"].first().map(String::as_str),
+            "{name}: the entry its step names"
+        );
+        let entry = &entries[at];
+        assert!(entry.heading, "{name}: a heading: {entry:?}");
+        assert_eq!(entry.label, *name);
+    }
+    assert_eq!(
+        focus_at(source.as_ref(), &trace_tab(&row.key)).await.0,
+        None
+    );
+    for stray in ["999", "x", "-1"] {
+        let mut address = trace_tab(&row.key);
+        address.state.insert("entry".into(), vec![stray.into()]);
+        assert_eq!(
+            focus_at(source.as_ref(), &address).await.0,
+            None,
+            "entry {stray}"
+        );
+    }
 }
 
 /// A *Problem* block crosses typed (#2793, 1.11.0): a failed transfer's

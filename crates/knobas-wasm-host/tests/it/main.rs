@@ -3,6 +3,7 @@
 mod adapter_check;
 mod archives;
 mod byte_reads;
+mod channels;
 mod code_host;
 mod credentials;
 mod docs;
@@ -25,6 +26,7 @@ mod parity;
 mod passwords;
 mod permissions;
 mod reads;
+mod recovery;
 mod refresh;
 mod refresh_under;
 mod refusals;

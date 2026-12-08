@@ -1023,9 +1023,10 @@ where
     // 37. A problem block names what stopped (#2793): its heading is not
     //     blank -- see `SourceView::check_problems`. On the same addresses.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
-    //     entries and a `total` only past what it sent, instants RFC 3339
-    //     and oldest first, and chips worded and naming only keys its page
-    //     names -- see `SourceView::check_timelines`. On the same addresses,
+    //     entries, a `total` only past what it sent, a `focus` only on an
+    //     entry it sent (#2810), instants RFC 3339 and oldest first, and
+    //     chips worded and naming only keys its page names -- see
+    //     `SourceView::check_timelines`. On the same addresses,
     //     and from 38 on 33 and 35 to 38 hold on every tab a page head of those
     //     addresses names too (a trace stands on its item's *Trace* tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
@@ -3685,6 +3686,9 @@ mod tests {
         /// The same, its timeline's second instant before its first, on the
         /// *Trace* tab alone (clause 38, which reads the tabs a head names).
         DrawsATimelineGoingBackOnATab,
+        /// The same timeline, oldest first, its `focus` on a third entry it
+        /// did not send (clause 38, #2810).
+        DrawsATimelineFocusedPastItsEntries,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3855,7 +3859,8 @@ mod tests {
                         Behavior::DrawsStepsOnItsKeys
                         | Behavior::DrawsAStepOnAKeyItsPageLacks
                         | Behavior::DrawsATimelineOnATab
-                        | Behavior::DrawsATimelineGoingBackOnATab => {
+                        | Behavior::DrawsATimelineGoingBackOnATab
+                        | Behavior::DrawsATimelineFocusedPastItsEntries => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4541,9 +4546,17 @@ mod tests {
                 ])));
             }
             let second = match self.behavior {
-                Behavior::DrawsATimelineOnATab => Some("2026-12-01T11:59:41.007Z"),
+                Behavior::DrawsATimelineOnATab | Behavior::DrawsATimelineFocusedPastItsEntries => {
+                    Some("2026-12-01T11:59:41.007Z")
+                }
                 Behavior::DrawsATimelineGoingBackOnATab => Some("2026-12-01T11:59:40.249Z"),
                 _ => None,
+            };
+            // The entry the trace leads to (#2810): the failure, or one past
+            // the two it sends.
+            let focus = match self.behavior {
+                Behavior::DrawsATimelineFocusedPastItsEntries => 2,
+                _ => 1,
             };
             if let Some(second) = second
                 && address.page == "test:thing"
@@ -4558,7 +4571,7 @@ mod tests {
                         { "at": "2026-12-01T11:59:40.250Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 1 of 1" },
                         { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed.",
                           "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }] },
-                    ] })
+                    ], "focus": focus })
                 } else {
                     serde_json::json!({
                         "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
@@ -5404,6 +5417,16 @@ mod tests {
         rejects(
             Behavior::DrawsATimelineGoingBackOnATab,
             "clause 38: timeline entry 1 (\"Lift failed.\") at 2026-12-01T11:59:40.249Z is before the entry before it",
+        )
+        .await;
+    }
+
+    /// #2810: the entry a timeline leads to is one it sent.
+    #[tokio::test]
+    async fn rejects_a_timeline_focused_past_its_entries() {
+        rejects(
+            Behavior::DrawsATimelineFocusedPastItsEntries,
+            "clause 38: a timeline's `focus` is 2 beside 2 entries",
         )
         .await;
     }
