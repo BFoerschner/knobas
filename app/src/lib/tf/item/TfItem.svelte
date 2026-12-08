@@ -115,6 +115,7 @@
     viewFailed = null;
     opened = {};
     shown = null;
+    bulkOpen = null;
     untrack(() => refresh.reset());
     ports.getEntity(entity).then(
       (found) => {

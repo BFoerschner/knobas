@@ -62,12 +62,15 @@ let page: ReturnType<typeof mount> | null = null;
 let writes: WriteOpPayload[] = [];
 /** What the page handed the write queue as one command, each bulk's writes (#2811). */
 let bulks: WriteOpPayload[][] = [];
+/** Why the write queue refuses a bulk, or `null` while it takes them. */
+let bulkRefused: string | null = null;
 
 beforeEach(() => {
   target = document.createElement("div");
   document.body.appendChild(target);
   writes = [];
   bulks = [];
+  bulkRefused = null;
   probe = refreshProbe();
   toasts.items = [];
 });
@@ -86,7 +89,7 @@ async function settle() {
 /** The page's *Refresh* and *Sync now*, and what they were asked. */
 let probe: RefreshProbe;
 
-/** The page's reads as given; its writes land in {@link writes}. */
+/** The page's reads as given; its writes land in {@link writes}. Answers its props, which a test may change. */
 async function open(reads: Omit<ItemPorts, "submitWrite" | "submitWrites">, id = ID, back: { hash: string; name: string } | null = null) {
   const ports: ItemPorts = {
     refresh: probe.ports,
@@ -96,12 +99,15 @@ async function open(reads: Omit<ItemPorts, "submitWrite" | "submitWrites">, id =
       return Promise.resolve({ id: 1 } as Awaited<ReturnType<ItemPorts["submitWrite"]>>);
     },
     submitWrites: (payloads) => {
+      if (bulkRefused !== null) return Promise.reject(new Error(bulkRefused));
       bulks.push(payloads);
       return Promise.resolve(payloads.map((_, at) => ({ id: at + 1 }) as Awaited<ReturnType<ItemPorts["submitWrite"]>>));
     },
   };
-  page = mount(TfItem, { target, props: { id, ready: true, back, ports } });
+  const props = $state({ id, ready: true, back, ports });
+  page = mount(TfItem, { target, props });
   await settle();
+  return props;
 }
 
 
@@ -181,7 +187,7 @@ async function openLane() {
   await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve(LANE_VIEW) }, LANE);
 }
 
-/** The drawn row whose key cell starts with `key`. */
+/** The drawn row whose text holds `key`. */
 function rowOf(key: string): HTMLElement {
   const row = [...target.querySelectorAll<HTMLElement>("[role=row]")].find((one) => one.textContent?.includes(key));
   if (row === undefined) throw new Error(`no row ${key}`);
@@ -228,4 +234,59 @@ test("a detail's table with a bulk-able row action draws pick boxes, and a bulk 
   expect(dialog()).toBeNull();
   expect(boxes().filter((one) => one.checked)).toEqual([]);
   expect(toasts.items.map((one) => one.text)).toEqual(["Queued: pause on 2 rows."]);
+});
+
+test("on a detail, a row action that names its item targets that item, and the header's targets the detail's item", async () => {
+  const view: SourceView = {
+    ...LANE_VIEW,
+    sections: [{ ...LANE_VIEW.sections[0]!, blocks: [{ ...(LANE_VIEW.sections[0]!.blocks[0] as Extract<SourceView["sections"][number]["blocks"][number], { type: "table" }>), rows: [transfer("reefer-1", [pause({ entity: "yard:reefer-9" })])] }] }],
+    actions: [pause({ label: "Hold", bulk: false, values: { id: "hold_lane" } })],
+  };
+  await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve(view) }, LANE);
+
+  buttonIn(rowOf("reefer-1"), "Pause")!.click();
+  flushSync();
+  buttonIn(dialog(), "Pause")!.click();
+  await settle();
+  buttonIn(target.querySelector(".tf-acts"), "Hold")!.click();
+  flushSync();
+  expect(dialog()?.textContent).toContain("Hold on Reefer lane");
+  buttonIn(dialog(), "Hold")!.click();
+  await settle();
+
+  expect(writes).toEqual([
+    { SourceAction: { entity: "yard:reefer-9", id: "pause_transfer", fields: {} } },
+    { SourceAction: { entity: LANE, id: "hold_lane", fields: {} } },
+  ]);
+});
+
+test("a bulk on a detail the write queue refuses queues nothing, keeps its ask open and the rows picked", async () => {
+  bulkRefused = "the queue is closed";
+  await openLane();
+  target.querySelector<HTMLInputElement>("input[type=checkbox]")!.click();
+  flushSync();
+  buttonIn(target.querySelector("[role=toolbar]"), "Pause 2…")!.click();
+  flushSync();
+  buttonIn(dialog(), "Pause 2")!.click();
+  await settle();
+
+  expect(bulks).toEqual([]);
+  expect(dialog()?.textContent).toContain("Pause on 2 rows");
+  expect(toasts.items.map((one) => one.text)).toEqual(["Could not queue the writes: the queue is closed"]);
+  expect([...target.querySelectorAll<HTMLInputElement>("input[type=checkbox]")].filter((one) => one.checked)).toHaveLength(4);
+});
+
+test("a bulk's ask open on a detail goes when the reader goes on to another item", async () => {
+  const props = await open({ getEntity: (id) => Promise.resolve(id === LANE ? laneDetail() : detail()), entityView: (id) => Promise.resolve(id === LANE ? LANE_VIEW : SURVEY_VIEW) }, LANE);
+  target.querySelector<HTMLInputElement>("input[type=checkbox]")!.click();
+  flushSync();
+  buttonIn(target.querySelector("[role=toolbar]"), "Pause 2…")!.click();
+  flushSync();
+  expect(dialog()?.textContent).toContain("Pause on 2 rows");
+
+  props.id = ID;
+  await settle();
+
+  expect(target.textContent).toContain(detail().row.title);
+  expect(dialog()).toBeNull();
 });
