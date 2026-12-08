@@ -307,11 +307,51 @@ impl Act {
 
 /// Every *Delete…* that landed (#2795), `(transfer key, instant)`.
 fn forgotten() -> Vec<(String, i64)> {
-    all_landed()
-        .into_iter()
+    written()
+        .landed
+        .iter()
         .filter(|(_, act, _)| *act == Act::Delete)
-        .map(|(key, _, at)| (key, at))
+        .map(|(key, _, at)| (key.clone(), *at))
         .collect()
+}
+
+/// What a walk folds in from the kept memory (#2802): the transfer writes
+/// that landed and the channel writes.
+struct Kept {
+    landed: Vec<(String, Act, i64)>,
+    gates: Gates,
+}
+
+thread_local! {
+    /// The kept memory as [`once`] read it for the list it is reading, so a
+    /// list of a hundred transfers asks the host twice, not twice a row.
+    static ONCE: std::cell::RefCell<Option<std::rc::Rc<Kept>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What the kept memory holds now: as [`once`] read it inside one, else
+/// read from the host.
+fn written() -> std::rc::Rc<Kept> {
+    ONCE.with(|once| once.borrow().clone()).unwrap_or_else(|| {
+        std::rc::Rc::new(Kept {
+            landed: all_landed(),
+            gates: gates(),
+        })
+    })
+}
+
+/// `read`, with the kept memory read once for all of it (#2802): a list
+/// walks every transfer it holds, and each walk folds in the kept writes.
+/// Nothing lands inside a read, so one reading holds for it.
+fn once<R>(read: impl FnOnce() -> R) -> R {
+    if ONCE.with(|once| once.borrow().is_some()) {
+        return read();
+    }
+    let now = written();
+    ONCE.with(|once| *once.borrow_mut() = Some(now));
+    let answer = read();
+    ONCE.with(|once| *once.borrow_mut() = None);
+    answer
 }
 
 /// Every write that landed, `(transfer key, act, instant)`, oldest first.
@@ -329,10 +369,11 @@ fn all_landed() -> Vec<(String, Act, i64)> {
 
 /// The writes that landed on transfer `key`, oldest first.
 fn landed(key: &str) -> Vec<(Act, i64)> {
-    let mut of_key: Vec<(Act, i64)> = all_landed()
-        .into_iter()
+    let mut of_key: Vec<(Act, i64)> = written()
+        .landed
+        .iter()
         .filter(|(k, _, _)| k == key)
-        .map(|(_, act, at)| (act, at))
+        .map(|(_, act, at)| (*act, *at))
         .collect();
     of_key.sort_by_key(|(_, at)| *at);
     of_key
@@ -512,7 +553,7 @@ impl Transfer {
             .collect();
         let mut trace = Trace::new(self);
         let first = writes.first().map_or(now, |(_, at)| *at);
-        let mut standing = self.by_clock(first, &gates());
+        let mut standing = self.by_clock(first, &written().gates);
         trace.by_clock(self, &standing);
         for (at, (act, when)) in writes.iter().enumerate() {
             let until = writes.get(at + 1).map_or(now, |(_, next)| *next);
@@ -883,91 +924,96 @@ fn kept(transfer: &Transfer, now: i64, newest: usize) -> bool {
 /// A full sync's transfers at `now`: per lane, every one that is running
 /// or asks for a person, and the newest few.
 pub fn full(source: &str, now: i64) -> Vec<SyncItem> {
-    let mut items = Vec::new();
-    let forgotten = forgotten();
-    for lane in 0..LANES.len() {
-        let held: Vec<Transfer> = started_between(lane, now - HELD_SECS, now)
-            .filter(|t| !t.deleted_in(&forgotten, now))
-            .collect();
-        let count = held.len();
-        items.extend(
-            held.iter()
-                .enumerate()
-                .filter(|(at, t)| kept(t, now, count - 1 - at))
-                .map(|(_, t)| t.item(source, now)),
-        );
-    }
-    items
+    once(|| {
+        let mut items = Vec::new();
+        let forgotten = forgotten();
+        for lane in 0..LANES.len() {
+            let held: Vec<Transfer> = started_between(lane, now - HELD_SECS, now)
+                .filter(|t| !t.deleted_in(&forgotten, now))
+                .collect();
+            let count = held.len();
+            items.extend(
+                held.iter()
+                    .enumerate()
+                    .filter(|(at, t)| kept(t, now, count - 1 - at))
+                    .map(|(_, t)| t.item(source, now)),
+            );
+        }
+        items
+    })
 }
 
 /// A run's transfers from a cursor read at `since`: each that was running
 /// then and has moved by `now` (handed as gone when the yard no longer
 /// holds it), and each that started since and is kept.
 pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
-    if now <= since {
-        return Vec::new();
-    }
-    let longest = FLOWS.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
-    let longest = i64::try_from(longest).unwrap_or(0) * STEP_SECS;
-    let mut items = Vec::new();
-    let forgotten = forgotten();
-    for (lane, (_, _, every)) in LANES.iter().enumerate() {
-        for was in started_between(lane, since - longest - STEP_SECS, since) {
-            if !was.held(since) || was.standing(since).state != "running" {
+    once(|| {
+        if now <= since {
+            return Vec::new();
+        }
+        let longest = FLOWS.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
+        let longest = i64::try_from(longest).unwrap_or(0) * STEP_SECS;
+        let mut items = Vec::new();
+        let forgotten = forgotten();
+        for (lane, (_, _, every)) in LANES.iter().enumerate() {
+            for was in started_between(lane, since - longest - STEP_SECS, since) {
+                if !was.held(since) || was.standing(since).state != "running" {
+                    continue;
+                }
+                if was.deleted_in(&forgotten, now) {
+                    // The reader deleted it (#2795): no housekeeping, gone.
+                    items.push(was.forgotten(source, now));
+                } else if !was.held(now) {
+                    // What the run last handed for it, as a server's cursor
+                    // keeps it, `removed` (#2778).
+                    items.extend(let_go(source, &was.item(source, since).payload, now));
+                } else if was.standing(now) != was.standing(since) {
+                    items.push(was.item(source, now));
+                }
+            }
+            let fresh: Vec<Transfer> = started_between(lane, since.max(now - HELD_SECS), now)
+                .filter(|t| !t.deleted_in(&forgotten, now))
+                .collect();
+            let newest_number = now.div_euclid(*every);
+            items.extend(
+                fresh
+                    .iter()
+                    .filter(|t| {
+                        let newest =
+                            usize::try_from(newest_number - t.number).unwrap_or(usize::MAX);
+                        kept(t, now, newest)
+                    })
+                    .map(|t| t.item(source, now)),
+            );
+        }
+        // Each a write landed on that has moved since (#2790): a retried one
+        // was no running one at the cursor's instant.
+        let mut written: Vec<Transfer> = all_landed()
+            .iter()
+            .filter_map(|(key, _, _)| transfer_of(key))
+            .collect();
+        written.sort_by_key(|t| (t.lane, t.number));
+        written.dedup_by_key(|t| (t.lane, t.number));
+        for t in written {
+            let key = t.key();
+            if items.iter().any(|item| item.entity.key == key) {
                 continue;
             }
-            if was.deleted_in(&forgotten, now) {
-                // The reader deleted it (#2795): no housekeeping, gone.
-                items.push(was.forgotten(source, now));
-            } else if !was.held(now) {
-                // What the run last handed for it, as a server's cursor
-                // keeps it, `removed` (#2778).
-                items.extend(let_go(source, &was.item(source, since).payload, now));
-            } else if was.standing(now) != was.standing(since) {
-                items.push(was.item(source, now));
+            // One deleted since the cursor's instant is handed deleted (#2795);
+            // one deleted within the cursor's own second, which the run before
+            // may not have seen, too: a second tombstone changes nothing.
+            if t.deleted_in(&forgotten, now) {
+                if !t.deleted_in(&forgotten, since - 1) && t.started() > now - HISTORY_SECS {
+                    items.push(t.forgotten(source, now));
+                }
+                continue;
+            }
+            if t.held(now) && t.standing(now) != t.standing(since) {
+                items.push(t.item(source, now));
             }
         }
-        let fresh: Vec<Transfer> = started_between(lane, since.max(now - HELD_SECS), now)
-            .filter(|t| !t.deleted_in(&forgotten, now))
-            .collect();
-        let newest_number = now.div_euclid(*every);
-        items.extend(
-            fresh
-                .iter()
-                .filter(|t| {
-                    let newest = usize::try_from(newest_number - t.number).unwrap_or(usize::MAX);
-                    kept(t, now, newest)
-                })
-                .map(|t| t.item(source, now)),
-        );
-    }
-    // Each a write landed on that has moved since (#2790): a retried one
-    // was no running one at the cursor's instant.
-    let mut written: Vec<Transfer> = all_landed()
-        .iter()
-        .filter_map(|(key, _, _)| transfer_of(key))
-        .collect();
-    written.sort_by_key(|t| (t.lane, t.number));
-    written.dedup_by_key(|t| (t.lane, t.number));
-    for t in written {
-        let key = t.key();
-        if items.iter().any(|item| item.entity.key == key) {
-            continue;
-        }
-        // One deleted since the cursor's instant is handed deleted (#2795);
-        // one deleted within the cursor's own second, which the run before
-        // may not have seen, too: a second tombstone changes nothing.
-        if t.deleted_in(&forgotten, now) {
-            if !t.deleted_in(&forgotten, since - 1) && t.started() > now - HISTORY_SECS {
-                items.push(t.forgotten(source, now));
-            }
-            continue;
-        }
-        if t.held(now) && t.standing(now) != t.standing(since) {
-            items.push(t.item(source, now));
-        }
-    }
-    items
+        items
+    })
 }
 
 /// One transfer the yard holds, as the page's table lists it (#2732).
@@ -1003,17 +1049,19 @@ pub struct Held {
 /// order), whether a sync keeps it or not: the page's table (#2732).
 #[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn held(now: i64) -> Vec<Held> {
-    let forgotten = forgotten();
-    let mut all: Vec<Held> = (0..LANES.len())
-        .flat_map(|lane| started_between(lane, now - HELD_SECS, now))
-        .filter(|t| !t.deleted_in(&forgotten, now))
-        .map(|t| {
-            let standing = t.standing(now);
-            t.shown_at(&standing)
-        })
-        .collect();
-    newest_first(&mut all);
-    all
+    once(|| {
+        let forgotten = forgotten();
+        let mut all: Vec<Held> = (0..LANES.len())
+            .flat_map(|lane| started_between(lane, now - HELD_SECS, now))
+            .filter(|t| !t.deleted_in(&forgotten, now))
+            .map(|t| {
+                let standing = t.standing(now);
+                t.shown_at(&standing)
+            })
+            .collect();
+        newest_first(&mut all);
+        all
+    })
 }
 
 /// The transfers of `payloads`, the records the mirror holds of the
@@ -1195,14 +1243,14 @@ pub fn logged_before(
         .filter(|t| !t.deleted_in(&forgotten, now))
         .collect();
     all.sort_by_key(|t| (std::cmp::Reverse(t.started()), t.lane));
-    Some(
+    Some(once(|| {
         all.into_iter()
             .map(|t| {
                 let standing = t.standing(now);
                 (t.shown_at(&standing), t.item(source, now))
             })
-            .collect(),
-    )
+            .collect()
+    }))
 }
 
 /// The words for where the transfer keyed `key` stopped (#2793): why its step
