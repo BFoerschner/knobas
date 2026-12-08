@@ -14,7 +14,7 @@ import { actionName } from "../../detail/view/actions";
 import { bulkable } from "./picks.svelte";
 
 /** One row a bulk acts on, with that row's own action. */
-export interface BulkRow {
+interface BulkRow {
   action: ViewAction;
   row: TableRow;
 }
@@ -118,7 +118,7 @@ export function namedSentence(name: string, count: number, source: string): stri
 const rowsSaid = (n: number, picked: boolean) => `${n} ${picked ? "picked " : ""}${n === 1 ? "row" : "rows"}`;
 
 /** The ask's title: *Pause on 3 rows*. */
-export function bulkTitle(name: string, count: number): string {
+function bulkTitle(name: string, count: number): string {
   return `${name} on ${rowsSaid(count, false)}`;
 }
 
@@ -127,13 +127,13 @@ export function bulkTitle(name: string, count: number): string {
  * picked rows goes to Harbour yard, one write for each.* The title already asks, so the body says what follows
  * (Controls, *Dialogs*), as {@link import("../adapter-page/asks.svelte").askSentence} does for one write.
  */
-export function bulkSentence(name: string, count: number, picked: number, source: string): string {
+function bulkSentence(name: string, count: number, picked: number, source: string): string {
   const which = count === picked ? `on ${rowsSaid(count, true)}` : `on ${count} of the ${rowsSaid(picked, true)}`;
   return `${name} ${which} goes to ${source}, one write for each.`;
 }
 
 /** The most of the rows' own sentences an ask draws; past it, a line says how many more. */
-export const MAX_SENTENCES = 3;
+const MAX_SENTENCES = 3;
 
 /**
  * The actions' own sentences a bulk's ask draws after the shell's: one where every row's action declares the same, and
