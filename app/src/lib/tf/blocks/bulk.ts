@@ -54,6 +54,7 @@ const TAKEN = "An item two rows name is acted on once.";
  */
 export function bulkOffers(picked: readonly TableRow[], item: string | null = null): BulkOffer[] {
   const offers = new Map<string, BulkOffer>();
+  const targetOf = (one: BulkRow): string | null => one.action.entity ?? one.row.entity ?? item;
   for (const row of picked) {
     for (const action of row.actions ?? []) {
       if (!bulkable(action)) continue;
@@ -64,10 +65,10 @@ export function bulkOffers(picked: readonly TableRow[], item: string | null = nu
       // an item two rows' actions name. A row whose action names no item, on a row that names none, acts on the view's
       // item where it has one, as a press on it does; on an adapter page it would write to the address once for every
       // such row, so it takes no part. Each row left out says why.
-      const target = action.entity ?? row.entity ?? item;
+      const target = targetOf({ action, row });
       if (offer.taking.some((one) => one.row.key === row.key)) continue;
-      const why =
-        action.disabled ?? (target === null ? NO_ITEM : offer.taking.some((one) => (one.action.entity ?? one.row.entity ?? item) === target) ? TAKEN : null);
+      const taken = target !== null && offer.taking.some((one) => targetOf(one) === target);
+      const why = action.disabled ?? (target === null ? NO_ITEM : taken ? TAKEN : null);
       if (why !== null) {
         if (!offer.why.includes(why)) offer.why.push(why);
       } else {

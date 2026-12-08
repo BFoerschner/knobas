@@ -562,7 +562,13 @@ async fn block_types(source: &dyn Source, address: &PageAddress) -> Vec<String> 
         .expect("the fixture has the page");
     view.every_block()
         .into_iter()
-        .map(|block| serde_json::to_value(block).expect("a block")["type"].to_string())
+        .map(|block| {
+            let block = serde_json::to_value(block).expect("a block");
+            block["type"]
+                .as_str()
+                .expect("a block names its type")
+                .to_owned()
+        })
         .collect()
 }
 
@@ -582,7 +588,7 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
 
     let types = block_types(source.as_ref(), &overview).await;
     assert!(
-        types.contains(&"\"steps\"".to_owned()) && types.contains(&"\"problem\"".to_owned()),
+        types.iter().any(|t| t == "steps") && types.iter().any(|t| t == "problem"),
         "{types:?}"
     );
     let (focus, entries) = focus_at(source.as_ref(), &entry).await;
@@ -598,7 +604,7 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
         assert!(
             !types
                 .iter()
-                .any(|t| ["\"steps\"", "\"problem\"", "\"timeline\""].contains(&t.as_str())),
+                .any(|t| ["steps", "problem", "timeline"].contains(&t.as_str())),
             "{address:?}: {types:?}"
         );
     }
