@@ -1073,6 +1073,9 @@ where
                 if let Err(error) = view.check_timelines(keys) {
                     panic!("page_view of {address:?}: clause 38: {error}");
                 }
+                if let Err(error) = view.check_named_items() {
+                    panic!("page_view of {address:?}: clause 39: {error}");
+                }
             }
             Ok(None) => {}
             Err(error) => panic!("page_view of {address:?} fails: {error}"),
@@ -1092,6 +1095,12 @@ where
     //     block (#2793) it means nothing -- see `SourceView::check_bulk`. Held on the addresses
     //     clause 33 reads, in its loop above, and on every item's detail
     //     (`check_views`).
+    // 39. An action that names its items is no row action (spec #2784,
+    //     #2801): pressed, it writes once to each item it names, so it stands
+    //     off a table row, is not bulk-able, names no `entity`, and names
+    //     each item once, none blank -- see `SourceView::check_named_items`.
+    //     Held where 35 is: in clause 33's loop above and on every item's
+    //     detail (`check_views`).
 }
 
 /// Clause 34: the reads handed the payload agree with the reads without it
@@ -2251,7 +2260,9 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
 /// tab makes when it is first opened. It is held to clause 35 too: no action
-/// on it is bulk-able outside a table's row (`SourceView::check_bulk`).
+/// on it is bulk-able outside a table's row (`SourceView::check_bulk`); and
+/// to clause 39: an action naming its items is no row action
+/// (`SourceView::check_named_items`).
 async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     for item in items {
         let id = item.entity.to_string();
@@ -2266,6 +2277,9 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
         let Some(view) = view else { continue };
         if let Err(error) = view.check_bulk() {
             panic!("the source view of {id}: {error}");
+        }
+        if let Err(error) = view.check_named_items() {
+            panic!("the source view of {id}: clause 39: {error}");
         }
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
@@ -3641,6 +3655,14 @@ mod tests {
         DrawsABulkAbleToolbarAction,
         /// Marks its item detail's toolbar action bulk-able (clause 35).
         MarksItsDetailToolbarBulkAble,
+        /// Claims `test:thing` with a page whose first address draws a note
+        /// whose action names two items: conforming (clause 39, #2801).
+        DrawsANoteNamingItsItems,
+        /// The same page with that action on a table's row (clause 39).
+        DrawsARowActionNamingItsItems,
+        /// Names two items in its item detail's toolbar action, which also
+        /// names an `entity` (clause 39).
+        NamesItemsAndAnEntityOnItsDetail,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Claims `test:thing` with a page that names the key `tab`, whose
@@ -3820,6 +3842,8 @@ mod tests {
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
                         | Behavior::DrawsABulkAbleRowAction
                         | Behavior::DrawsABulkAbleToolbarAction
+                        | Behavior::DrawsANoteNamingItsItems
+                        | Behavior::DrawsARowActionNamingItsItems
                         | Behavior::OpensItsTicketsOnItsPage
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
@@ -4408,6 +4432,34 @@ mod tests {
                 }
                 return Ok(Some(view));
             }
+            if matches!(
+                self.behavior,
+                Behavior::DrawsANoteNamingItsItems | Behavior::DrawsARowActionNamingItsItems
+            ) && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let retry = serde_json::json!({
+                    "write_op": "source_action", "label": "Retry all 2…", "confirm": null,
+                    "values": { "id": "retry" }, "items": ["test:one", "test:two"],
+                });
+                let block = if self.behavior == Behavior::DrawsANoteNamingItsItems {
+                    serde_json::json!({ "type": "note", "text": "Two failed.", "actions": [retry] })
+                } else {
+                    serde_json::json!({
+                        "type": "table", "columns": [], "empty": "",
+                        "rows": [{ "key": "one", "cells": [], "actions": [retry] }],
+                    })
+                };
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![serde_json::from_value(block).expect("a block")],
+                    },
+                ])));
+            }
             let two = match self.behavior {
                 Behavior::DrawsTwoTablesNamedApart => Some("steps"),
                 Behavior::DrawsTwoTablesNamingNone => Some(""),
@@ -4875,6 +4927,14 @@ mod tests {
                     actions: vec![],
                     sections: vec![overview("overview")],
                 })),
+                (Behavior::NamesItemsAndAnEntityOnItsDetail, None) => Ok(Some(SourceView {
+                    actions: vec![crate::view::ViewAction {
+                        items: vec!["test:one".into(), "test:two".into()],
+                        entity: Some("test:three".into()),
+                        ..crate::view::ViewAction::new("source_action", "Retry all 2…")
+                    }],
+                    sections: vec![overview("overview")],
+                })),
                 (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
                     actions: vec![crate::view::ViewAction {
                         bulk: true,
@@ -5297,6 +5357,33 @@ mod tests {
         rejects(
             Behavior::MarksItsDetailToolbarBulkAble,
             "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
+        )
+        .await;
+    }
+
+    // -- clause 39: an action that names its items is no row action (#2801)
+
+    #[tokio::test]
+    async fn accepts_a_note_whose_action_names_its_items() {
+        run(Behavior::DrawsANoteNamingItsItems)
+            .await
+            .expect("a note's action naming two items");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_row_action_that_names_its_items() {
+        rejects(
+            Behavior::DrawsARowActionNamingItsItems,
+            "clause 39: row \"one\"'s action \"Retry all 2…\" names its items: a row's action acts on its row",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_item_detail_action_naming_its_items_and_an_entity() {
+        rejects(
+            Behavior::NamesItemsAndAnEntityOnItsDetail,
+            "clause 39: the toolbar's action \"Retry all 2…\" names its items and the entity \"test:three\"",
         )
         .await;
     }
