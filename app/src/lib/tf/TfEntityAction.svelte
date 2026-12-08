@@ -78,7 +78,8 @@
     onqueued?: undefined;
   }
 
-  let { action, entityId, address = null, title, what, primary = null, source = null, submitWrite, onqueued, onclose, queue = null, targets, sentences = null }: One | Many = $props();
+  // `const`, and `targets` with no default: `targets` then tells `One` from `Many` for TypeScript, so `send` needs no guard.
+  const { action, entityId, address = null, title, what, primary = null, source = null, submitWrite, onqueued, onclose, queue, targets, sentences = null }: One | Many = $props();
 
   const uid = $props.id();
   /** The fields typed into: what a draft holds. */
@@ -128,7 +129,7 @@
       cancel();
       return;
     }
-    if (queue !== null) {
+    if (targets !== undefined) {
       busy = true;
       try {
         await queue(values);
@@ -139,7 +140,6 @@
       }
       return;
     }
-    if (entityId === undefined || submitWrite === undefined || what === undefined) return;
     const payload = withAddress(actionPayload(action, entityId, values), address);
     if (payload === null) {
       push({ text: `Could not queue ${actionName(action.label).toLowerCase()}: the answers do not make a write.`, tone: "err" });
