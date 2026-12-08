@@ -129,7 +129,9 @@ test("under the watch new entries join at the end, the drawn ones stay where the
   await advanceWatch(2_000);
   await until(() => timeline().length === 14, "the watch never brought the next entries");
   expect(timeline().map((e) => e.words[1])).toEqual(Array.from({ length: 14 }, (_, i) => `Entry ${i}`));
-  expect(timeline.elements().slice(0, 12), "the drawn entries are the same, not drawn anew").toEqual(drawn);
+  // By identity: `toEqual` holds DOM nodes equal by `isEqualNode`, which a list drawn anew passes too.
+  const now = timeline.elements();
+  expect(drawn.filter((el, at) => el !== now[at]), "the drawn entries are the same nodes, not drawn anew").toEqual([]);
 
   // Entries 0 and 10 head steps; 6 and 13 are warnings.
   press(timeline.show("Problems"));
