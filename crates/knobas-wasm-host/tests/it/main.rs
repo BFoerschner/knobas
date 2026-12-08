@@ -3,6 +3,7 @@
 mod adapter_check;
 mod archives;
 mod byte_reads;
+mod channels;
 mod code_host;
 mod credentials;
 mod docs;

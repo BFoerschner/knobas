@@ -23,6 +23,8 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     code_reads::describe(descriptor);
     #[cfg(since_1_9)]
     pages::describe(descriptor);
+    #[cfg(since_1_11)]
+    crate::channels::describe(descriptor);
     code_reads::mirror::describe(descriptor);
     passwords::describe(descriptor);
     credentials::describe(descriptor);

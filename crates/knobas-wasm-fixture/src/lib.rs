@@ -214,6 +214,8 @@
 //!   without one it does not translate (`none`).
 
 mod builds;
+#[cfg(since_1_11)]
+mod channels;
 mod client;
 #[cfg(since_1_8)]
 mod code;
@@ -1040,6 +1042,15 @@ impl Adapter for Fixture {
             // The page is drawn from the mirror's transfers (#2738).
             roles[0] = roles[0].clone().with_page_draws(&[lanes::TRANSFER]);
         }
+        // The yard's channels (#2796), and its *Channels* tab drawn from them.
+        #[cfg(since_1_11)]
+        {
+            entity_kinds.push(channels::kind());
+            payload_paths.push(channels::payload_paths());
+            roles[0] = roles[0]
+                .clone()
+                .with_page_draws(&[lanes::TRANSFER, channels::CHANNEL]);
+        }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
@@ -1276,6 +1287,12 @@ impl Adapter for Fixture {
                 Some(at) => lanes::since(&self.id, at, now),
                 None => lanes::full(&self.id, now),
             });
+            // Its channels (#2796): all of them, or the ones that changed.
+            #[cfg(since_1_11)]
+            walk.extend(match read_at {
+                Some(at) => channels::since(&self.id, at, now),
+                None => channels::full(&self.id, now),
+            });
         }
         let of = walk.len() as u64;
         #[cfg_attr(not(since_1_8), allow(unused_variables))]
@@ -1341,6 +1358,13 @@ impl Adapter for Fixture {
             return Ok(WriteReceipt {
                 remote_id: Some(format!("performed {}", op.identifier())),
             });
+        }
+        // A channel's writes (#2796).
+        #[cfg(since_1_11)]
+        if let WriteOp::SourceAction { entity, id, .. } = &op
+            && let Some(written) = channels::write(self, entity, id)
+        {
+            return written;
         }
         // A transfer's row actions and the yard's gate on the page (#2748, #2749).
         #[cfg(since_1_9)]
@@ -1820,6 +1844,14 @@ impl Adapter for Fixture {
         }
         // A lane or a transfer of the yard, as it stands now (#2724), the
         // landed row actions folded in (#2790).
+        // A channel of the yard, as it stands now (#2796).
+        #[cfg(since_1_11)]
+        if let Some(found) = self
+            .lanes
+            .and_then(|now| channels::read(&self.id, key, now))
+        {
+            return Ok(RefreshAnswer::Item(found));
+        }
         #[cfg(since_1_8)]
         if let Some(found) = self.lanes.and_then(|now| lanes::read(&self.id, key, now)) {
             return Ok(found.map_or(RefreshAnswer::Gone, RefreshAnswer::Item));

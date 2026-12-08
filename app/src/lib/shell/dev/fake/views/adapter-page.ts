@@ -26,6 +26,7 @@ import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSumma
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
+import { CHANNELS_TAB, channelsTable, fakeChannelAction } from "./adapter-channels";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -83,6 +84,7 @@ function yardFilters(counted: Transfer[]): ViewBlock {
 const TABS = [
   { name: "Transfers", key: "tab", value: null },
   { name: "Lanes", key: "tab", value: "lanes" },
+  { name: "Channels", key: "tab", value: CHANNELS_TAB },
 ];
 
 /** Each lane and how often a transfer starts in it, in seconds: the *Lanes* tab's lines. */
@@ -258,6 +260,9 @@ export function fakeYardAction(payload: unknown): { apply: () => void } | { refu
     if (closing === GATE.has("closed")) return { refused: `the yard's gate is ${closing ? "closed" : "open"} already` };
     return { apply: () => (closing ? GATE.add("closed") : GATE.delete("closed")) };
   }
+  // A channel's writes (#2796) target the channel's item.
+  const channel = fakeChannelAction(op);
+  if (channel !== null) return channel;
   const acts = op?.id === undefined ? undefined : ACTS[op.id];
   if (op?.entity === undefined || acts === undefined) return null;
   const key = keyOf(op.entity);
@@ -572,7 +577,9 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
       ],
       tabs: TABS,
     }),
-    ...(tab === "lanes"
+    ...(tab === CHANNELS_TAB
+      ? [channelsTable(sourceId, state["scope"]?.[0])]
+      : tab === "lanes"
       ? [lanesTab(all)]
       : [
           { type: "text", text: "A transfer takes a step every 10 seconds. The yard keeps each for 30 minutes.", markdown: false } as ViewBlock,

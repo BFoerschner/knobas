@@ -48,6 +48,11 @@
 //! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
 //! draws the trace as a table, until the *Timeline* block of 1.11.0 lands.
 //!
+//! **The yard's channels** (#2796, 1.11.0): a third tab, *Channels*
+//! (`tab=channels`), lists the channels (`channels.rs`) of the lane the rail
+//! scoped, or of the whole yard with a column for the lane. Each row names
+//! the channel's item and carries the writes its state allows.
+//!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
 //! Neither names an item: the yard's gate is no item the fixture syncs, so
@@ -62,6 +67,13 @@ use serde_json::{Value, json};
 
 use crate::{Fixture, ROLE, decoded, lanes};
 
+/// The yard's channels as its *Channels* tab lists them (#2796), in the
+/// 1.11.0 build; nothing before.
+#[cfg(since_1_11)]
+type Channels = Vec<crate::channels::Shown>;
+#[cfg(not(since_1_11))]
+type Channels = ();
+
 /// The view of `address` (#2726): `None` for a page that is not the
 /// fixture's, the yard for the empty path, and the fixture's own answer for
 /// a path it does not know. A faulted fixture fails the read.
@@ -75,8 +87,15 @@ pub(crate) fn page_view(
     fixture.healthy()?;
     let held = fixture.lanes.map(|now| (now, lanes::held(now)));
     let held = held.as_ref().map(|(now, held)| (*now, held.as_slice()));
+    #[cfg(since_1_11)]
+    let channels: Channels = fixture
+        .lanes
+        .map(crate::channels::shown)
+        .unwrap_or_default();
+    #[cfg(not(since_1_11))]
+    let channels: Channels = ();
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
-        ("", _) => yard(&fixture.id, held, &address.state),
+        ("", _) => yard(&fixture.id, held, &address.state, &channels),
         (_, Some(key)) => {
             // One the yard no longer holds opens from its log (#2747), as a row read past the mirror does.
             let found = held.and_then(|(now, held)| {
@@ -301,11 +320,22 @@ pub(crate) fn page_draw(
             .map(|record| &record.payload),
     );
     let now = fixture.lanes;
+    // The channels the mirror holds (#2796).
+    #[cfg(since_1_11)]
+    let channels: Channels = crate::channels::recorded(
+        records
+            .iter()
+            .filter(|record| record.kind == crate::channels::CHANNEL)
+            .map(|record| &record.payload),
+    );
+    #[cfg(not(since_1_11))]
+    let channels: Channels = ();
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
         ("", _) => yard(
             &fixture.id,
             now.map(|now| (now, held.as_slice())),
             &address.state,
+            &channels,
         ),
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
             let tab = address.state.get("tab").and_then(|tab| tab.first());
@@ -613,12 +643,19 @@ fn tone(state: &str) -> &'static str {
     }
 }
 
-/// The yard's tabs: addresses on the key `tab`.
+/// The yard's tabs: addresses on the key `tab`. The 1.11.0 build adds
+/// *Channels* (#2796).
 fn tabs() -> Value {
-    json!([
+    #[cfg_attr(not(since_1_11), allow(unused_mut))]
+    let mut tabs = json!([
         { "name": "Transfers", "key": "tab", "value": null },
         { "name": "Lanes", "key": "tab", "value": "lanes" },
-    ])
+    ]);
+    #[cfg(since_1_11)]
+    if let Some(all) = tabs.as_array_mut() {
+        all.push(json!({ "name": "Channels", "key": "tab", "value": crate::channels::TAB }));
+    }
+    tabs
 }
 
 /// The yard's ranges (#2734): the value of key `range`, `None` for the
@@ -722,8 +759,14 @@ fn filters(counted: &[&lanes::Held]) -> Value {
 
 /// The yard as a whole at `now`, listing `transfers` (what it holds, or
 /// what the mirror keeps of it), as the view state `state` narrows it; or
-/// the line that this source has none.
-fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) -> Value {
+/// the line that this source has none. Its *Channels* tab lists `channels`
+/// (#2796), in the lane the rail scoped or the whole yard.
+fn yard(
+    source: &str,
+    yard: Option<(i64, &[lanes::Held])>,
+    state: &ViewState,
+    channels: &Channels,
+) -> Value {
     let tab = state
         .get("tab")
         .and_then(|values| values.first())
@@ -779,6 +822,14 @@ fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) ->
         }, gate_action.clone()],
         "tabs": tabs(),
     })];
+    #[cfg(since_1_11)]
+    if tab == Some(crate::channels::TAB) {
+        let scope = Narrow::of(state).scope;
+        blocks.push(crate::channels::table(source, channels, scope));
+        return page(blocks);
+    }
+    #[cfg(not(since_1_11))]
+    let () = *channels;
     if tab == Some("lanes") {
         blocks.push(lanes_tab(all, closed, gate_action));
     } else {
