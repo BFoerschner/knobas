@@ -7,7 +7,7 @@
  */
 import { expect, test } from "vitest";
 
-import { actions, advanceWatch, bar, barButton, box, bulks, dialog, dialogButton, drawnRows, fakeClock, offers, openPage, picked, press, rowOf, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
+import { actions, advanceWatch, bar, barButton, box, bulks, dialog, dialogButton, dialogLines, drawnRows, offers, openYard, picked, press, rowOf, text, usePageHarness, writes } from "./page-harness";
 
 usePageHarness();
 
@@ -19,14 +19,6 @@ const FAILED = "rail-89806311";
 const PAUSED = "rail-89806305";
 const WAITS = "A waiting transfer can be paused once the yard lets it go.";
 
-async function yard(change?: (handlers: Handlers) => Handlers) {
-  fakeClock();
-  await openPage(YARD, change);
-  await until(() => drawnRows().length === 39, "the table never drew");
-}
-
-/** The open dialog's paragraphs: what it says. */
-const dialogLines = () => [...(dialog()?.querySelectorAll("p") ?? [])].map(text);
 
 /** Ticks the boxes of the rows keyed `keys`, one press each. */
 function pick(...keys: string[]) {
@@ -34,7 +26,7 @@ function pick(...keys: string[]) {
 }
 
 test("picking rows shows the bar with the count and each bulk action they carry; clearing the picks hides it", async () => {
-  await yard();
+  await openYard();
   expect(bar(), "nothing picked, no bar").toBeNull();
 
   pick(RUNNING[0]!, RUNNING[1]!);
@@ -51,13 +43,13 @@ test("picking rows shows the bar with the count and each bulk action they carry;
 });
 
 test("an action counts only the picked rows where it is enabled, and says how many it leaves out in their disabled reasons", async () => {
-  await yard();
+  await openYard();
   pick(RUNNING[0]!, DONE, WAITING, FAILED);
   expect(offers()).toEqual([`Pause 1… (3 left out: ${WAITS})`, "Retry 1… (3 left out)"]);
 });
 
 test("a bulk action no picked row can take is drawn disabled, with its reason", async () => {
-  await yard();
+  await openYard();
   pick(WAITING);
   const pause = barButton("Pause");
   expect(pause.getAttribute("aria-disabled")).toBe("true");
@@ -65,7 +57,7 @@ test("a bulk action no picked row can take is drawn disabled, with its reason", 
 });
 
 test("a bulk always asks, in the shell's sentence with the count, and the action's own sentence follows where it has one", async () => {
-  await yard();
+  await openYard();
   pick(RUNNING[0]!, RUNNING[1]!, WAITING);
   press(barButton("Pause"));
   expect(text(dialog()?.querySelector("h2, [role=heading], .tf-dtitle") ?? null) || text(dialog())).toContain("Pause on 2 rows");
@@ -80,7 +72,7 @@ test("a bulk always asks, in the shell's sentence with the count, and the action
 });
 
 test("confirmed, a bulk queues one write for each row in one command, in the table's order, and each row echoes queued, sent, then its new state", async () => {
-  await yard();
+  await openYard();
   pick(RUNNING[2]!, RUNNING[0]!, WAITING);
   press(barButton("Pause"));
   press(dialogButton("Pause 2"));
@@ -99,7 +91,7 @@ test("confirmed, a bulk queues one write for each row in one command, in the tab
 });
 
 test("cancelling the ask queues nothing and keeps the picks", async () => {
-  await yard();
+  await openYard();
   pick(RUNNING[0]!, RUNNING[1]!);
   press(barButton("Pause"));
   press(dialogButton("Cancel"));
@@ -111,7 +103,7 @@ test("cancelling the ask queues nothing and keeps the picks", async () => {
 });
 
 test("a bulk the queue refuses queues nothing, says why, and keeps the ask open and the picks", async () => {
-  await yard((handlers) => ({ ...handlers, submit_writes: () => Promise.reject({ code: "invalid", message: "write 2 of 2: no such transfer" }) }));
+  await openYard((handlers) => ({ ...handlers, submit_writes: () => Promise.reject({ code: "invalid", message: "write 2 of 2: no such transfer" }) }));
   pick(RUNNING[0]!, RUNNING[1]!);
   press(barButton("Pause"));
   press(dialogButton("Pause 2"));

@@ -6,40 +6,16 @@
 //! *Delete…* takes the transfer out of the yard: its refresh answers gone,
 //! handed the mirror's payload or not, so knobas tombstones it.
 
-use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
 use knobas_source::table::TableRow;
 use knobas_source::view::{Block, SourceView, ViewAction, ViewValue};
 use knobas_source::{RefreshAnswer, Source, SourceError, WriteOp};
-use serde_json::json;
+
+use crate::pages::{ahead, movable_yard, yard_rows};
 
 const PAGE: &str = "wasm-fixture:survey-desk";
 
-/// A yard at `now` whose clock a test moves through the kept memory.
-fn movable_yard(now: &str) -> Box<dyn Source> {
-    knobas_wasm_host::load_fixture()
-        .build(SourceInstance {
-            id: "yard".to_owned(),
-            kind: "wasm-fixture".to_owned(),
-            display_name: "Harbour yard".to_owned(),
-            base_url: "https://yard.example".to_owned(),
-            auth: None,
-            secret: None,
-            account: None,
-            config: json!({ "lanes": true, "now": now, "kept_script": true }),
-        })
-        .expect("the fixture builds")
-}
-
 const NOON: &str = "2026-12-01T12:00:00Z";
-
-async fn ahead(source: &dyn Source, secs: i64) {
-    let kept = source
-        .reachable_transitions(&format!("kept:set yard-ahead {secs}"))
-        .await
-        .expect("the script runs");
-    assert_eq!(kept, ["ok"]);
-}
 
 async fn view(source: &dyn Source, path: &str) -> SourceView {
     source
@@ -47,14 +23,6 @@ async fn view(source: &dyn Source, path: &str) -> SourceView {
         .await
         .expect("the read crosses")
         .expect("the fixture has the page")
-}
-
-async fn yard_rows(source: &dyn Source) -> Vec<TableRow> {
-    let view = view(source, "").await;
-    let Some(Block::Table { rows, .. }) = view.sections[0].blocks.last() else {
-        panic!("a table: {view:?}");
-    };
-    rows.clone()
 }
 
 fn state(row: &TableRow) -> String {

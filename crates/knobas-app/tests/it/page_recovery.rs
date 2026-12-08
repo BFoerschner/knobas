@@ -10,7 +10,7 @@ use knobas_source::page::PageAddress;
 use knobas_source::view::{Block, ViewAction};
 use serde_json::json;
 
-use crate::page_writes::{PAGE, mirrored, movable, read, rows, state_of};
+use crate::page_writes::{PAGE, echoes, mirrored, movable, read, rows, state_of};
 use crate::refresh::{run_after, settled};
 
 /// The launcher's hits for `raw` among the yard's items.
@@ -43,17 +43,6 @@ async fn toolbar(state: &SourcesState, key: &str) -> Vec<ViewAction> {
         Block::PageHead { actions, .. } => actions.clone(),
         other => panic!("a head: {other:?}"),
     }
-}
-
-/// The verbs the activity stream holds for write `id`, oldest first.
-async fn echoes(state: &SourcesState, id: i64) -> Vec<String> {
-    sqlx::query_scalar(
-        "select verb from knobas.activity where (detail->>'write_id')::bigint = $1 order by id",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await
-    .unwrap()
 }
 
 /// **A Delete that lands leaves the transfer tombstoned** (#2795): the

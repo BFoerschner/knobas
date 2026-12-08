@@ -8,7 +8,7 @@ import { expect, test } from "vitest";
 
 import type { SourceView } from "../../ipc/entity";
 import { joinYard } from "./fake/views/adapter-page";
-import { advanceWatch, box, cells, drawnRows, fakeClock, headBox, headers, key, keyOn, lines, openPage, PAGE, pill, picked, press, rowOf, shiftPress, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, box, cells, drawnRows, type Handlers, headBox, headers, key, keyOn, lines, openYard, PAGE, picked, pill, press, rowOf, shiftPress, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -20,12 +20,6 @@ const COLUMNS = ["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Mani
 
 /** The Transfer column's first line, row by row. */
 const transfers = () => drawnRows().map((row) => lines(cells(row)[1])[0]);
-
-async function yard(change?: (handlers: Handlers) => Handlers) {
-  fakeClock();
-  await openPage(YARD, change);
-  await until(() => drawnRows().length === 39, "the table never drew");
-}
 
 /** The fake's answer with no action marked bulk-able: a view as a component before 1.11.0 draws it. */
 const noBulk = (handlers: Handlers): Handlers => stripping(() => true)(handlers);
@@ -47,7 +41,7 @@ const stripping =
   };
 
 test("a table whose rows carry a bulk-able action draws a box on every row and in its header, and one with none draws no column", async () => {
-  await yard();
+  await openYard();
   expect(transfers().slice(0, 6)).toEqual(FIRST);
   expect(drawnRows().every((row) => box(row) !== null), "every row has a box, one with no action too").toBe(true);
   expect(headBox()).not.toBeNull();
@@ -56,14 +50,14 @@ test("a table whose rows carry a bulk-able action draws a box on every row and i
 });
 
 test("a table whose rows carry no bulk-able action draws no box", async () => {
-  await yard(noBulk);
+  await openYard(noBulk);
   expect(drawnRows().some((row) => box(row) !== null)).toBe(false);
   expect(headBox()).toBeNull();
   expect(headers(), "the other columns are as they were").toEqual(COLUMNS);
 });
 
 test("a box picks its row in the frame after the press, again unpicks it, and the address carries no pick", async () => {
-  await yard();
+  await openYard();
   press(box(rowOf(FIRST[1]!))!);
   expect(picked()).toEqual([FIRST[1]]);
   expect(location.hash, "a pick opens no row and is not in the address").toBe(YARD);
@@ -75,7 +69,7 @@ test("a box picks its row in the frame after the press, again unpicks it, and th
 });
 
 test("the header's box picks every drawn row, and pressed again clears them", async () => {
-  await yard();
+  await openYard();
   press(box(rowOf(FIRST[2]!))!);
   expect(headBox()!.indeterminate, "some rows picked").toBe(true);
   press(headBox()!);
@@ -87,7 +81,7 @@ test("the header's box picks every drawn row, and pressed again clears them", as
 });
 
 test("a shift-click picks the range from the box last pressed", async () => {
-  await yard();
+  await openYard();
   press(box(rowOf(FIRST[1]!))!);
   shiftPress(box(rowOf(FIRST[4]!))!);
   expect(picked()).toEqual(FIRST.slice(1, 5));
@@ -98,7 +92,7 @@ test("a shift-click picks the range from the box last pressed", async () => {
 });
 
 test("x picks the focused row, and again unpicks it", async () => {
-  await yard();
+  await openYard();
   keyOn(rowOf(FIRST[2]!)!, "x");
   expect(picked()).toEqual([FIRST[2]]);
   expect(location.hash).toBe(YARD);
@@ -107,7 +101,7 @@ test("x picks the focused row, and again unpicks it", async () => {
 });
 
 test("x on a row whose box has the focus picks that row", async () => {
-  await yard();
+  await openYard();
   // A press on a box focuses it in Chrome; `x` then still picks the row it stands in.
   keyOn(box(rowOf(FIRST[4]!))!, "x");
   expect(picked()).toEqual([FIRST[4]]);
@@ -116,7 +110,7 @@ test("x on a row whose box has the focus picks that row", async () => {
 });
 
 test("Esc clears the picks before anything else, and a second Esc does what it did before", async () => {
-  await yard();
+  await openYard();
   press(box(rowOf(FIRST[0]!))!);
   press(box(rowOf(FIRST[1]!))!);
   key("Escape");
@@ -128,7 +122,7 @@ test("Esc clears the picks before anything else, and a second Esc does what it d
 
 test("a filter change clears the picks, and a read that lands keeps them", async () => {
   const reads = { count: 0 };
-  await yard(stripping(() => false, reads));
+  await openYard(stripping(() => false, reads));
   press(box(rowOf(FIRST[0]!))!);
   press(box(rowOf(FIRST[2]!))!);
   const before = reads.count;
@@ -143,7 +137,7 @@ test("a filter change clears the picks, and a read that lands keeps them", async
 });
 
 test("while a row is picked new rows wait, and join once nothing is picked and the pointer is off the list", async () => {
-  await yard();
+  await openYard();
   joinYard(1);
   press(box(rowOf(FIRST[3]!))!);
   await advanceWatch(5_000);
@@ -158,7 +152,7 @@ test("while a row is picked new rows wait, and join once nothing is picked and t
 
 test("a pick on a table that no longer draws boxes goes, and holds no new rows back", async () => {
   let strip = false;
-  await yard(stripping(() => strip));
+  await openYard(stripping(() => strip));
   joinYard(1);
   press(box(rowOf(FIRST[3]!))!);
   strip = true;

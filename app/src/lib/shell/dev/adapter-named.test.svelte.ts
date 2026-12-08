@@ -8,7 +8,7 @@
 import { expect, test } from "vitest";
 
 import type { SourceView, ViewAction } from "../../ipc/entity";
-import { actions, advanceWatch, bulks, dialog, dialogButton, fakeClock, head, openPage, picked, press, rowOf, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
+import { actions, advanceWatch, bulks, dialog, dialogButton, dialogLines, fakeClock, type Handlers, head, openPage, picked, press, rowOf, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -26,9 +26,8 @@ async function rail(change?: (handlers: Handlers) => Handlers) {
 
 /** The head's button whose words start with `words`, or `undefined`. */
 const headButton = (words: string) => [...(head()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b).startsWith(words));
-/** The open dialog's title, and its paragraphs: what it says. */
+/** The open dialog's title. */
 const dialogTitle = () => text(dialog()?.querySelector("h2, [role=heading], .tf-dtitle") ?? null);
-const dialogLines = () => [...(dialog()?.querySelectorAll("p") ?? [])].map(text);
 
 test("the lane's head offers Retry all N… over its failed transfers; pressed, it asks once with the count, then the action's own sentence", async () => {
   await rail();

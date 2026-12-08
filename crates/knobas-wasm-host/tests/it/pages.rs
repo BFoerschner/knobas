@@ -97,7 +97,9 @@ fn a_1_9_component_opens_its_transfers_on_its_page_and_an_older_one_does_not() {
 
 const PAGE: &str = "wasm-fixture:survey-desk";
 
-fn yard(adapter: &WasmAdapter, config: serde_json::Value) -> Box<dyn Source> {
+/// The fixture's yard built from `adapter` with `config`. The page's tests
+/// share it and the helpers below (#2814).
+pub(crate) fn yard(adapter: &WasmAdapter, config: serde_json::Value) -> Box<dyn Source> {
     adapter
         .build(SourceInstance {
             id: "yard".to_owned(),
@@ -362,7 +364,7 @@ async fn a_row_s_action_lands_and_the_next_read_shows_its_state() {
 /// A yard whose clock a test moves: pinned at `now`, and moved on through
 /// the kept memory, since a changed `"now"` is a changed config and starts
 /// the kept memory, and the writes it holds, anew.
-fn movable_yard(now: &str) -> Box<dyn Source> {
+pub(crate) fn movable_yard(now: &str) -> Box<dyn Source> {
     yard(
         &knobas_wasm_host::load_fixture(),
         json!({ "lanes": true, "now": now, "kept_script": true }),
@@ -370,7 +372,7 @@ fn movable_yard(now: &str) -> Box<dyn Source> {
 }
 
 /// Move `source`'s yard `secs` seconds past its pinned instant.
-async fn ahead(source: &dyn Source, secs: i64) {
+pub(crate) async fn ahead(source: &dyn Source, secs: i64) {
     let kept = source
         .reachable_transitions(&format!("kept:set yard-ahead {secs}"))
         .await
@@ -378,7 +380,8 @@ async fn ahead(source: &dyn Source, secs: i64) {
     assert_eq!(kept, ["ok"]);
 }
 
-async fn yard_rows(source: &dyn Source) -> Vec<knobas_source::table::TableRow> {
+/// The yard's table rows at the page's first address.
+pub(crate) async fn yard_rows(source: &dyn Source) -> Vec<knobas_source::table::TableRow> {
     rows_of(
         &source
             .page_view(&PageAddress::new(PAGE, ""))

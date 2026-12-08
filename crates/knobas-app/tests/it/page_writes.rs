@@ -156,6 +156,18 @@ pub(crate) async fn ahead(state: &SourcesState, secs: i64) {
     assert_eq!(kept, ["ok"]);
 }
 
+/// The verbs the activity stream holds for write `id`, oldest first: its
+/// echo. Shared by the page's write tests (#2814).
+pub(crate) async fn echoes(state: &SourcesState, id: i64) -> Vec<String> {
+    sqlx::query_scalar(
+        "select verb from knobas.activity where (detail->>'write_id')::bigint = $1 order by id",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap()
+}
+
 pub(crate) async fn mirrored(state: &SourcesState, entity: &str) -> Option<String> {
     sqlx::query_scalar("select payload->>'state' from sync.live_item where entity_id = $1")
         .bind(entity)

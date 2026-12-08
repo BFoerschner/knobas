@@ -11,7 +11,7 @@ use knobas_source::table::TableRow;
 use knobas_source::view::{Block, ViewValue};
 use serde_json::json;
 
-use crate::page_writes::{PAGE, ahead, mirrored, read};
+use crate::page_writes::{PAGE, ahead, echoes, mirrored, read};
 use crate::refresh::{scheduled, settled};
 
 /// One source of the fixture, `yard`, at noon, its clock movable: noon is a
@@ -85,16 +85,6 @@ fn act(row: &TableRow, label: &str) -> serde_json::Value {
         "id": action.values["id"],
         "fields": {},
     } })
-}
-
-async fn echoes(state: &SourcesState, id: i64) -> Vec<String> {
-    sqlx::query_scalar(
-        "select verb from knobas.activity where (detail->>'write_id')::bigint = $1 order by id",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await
-    .unwrap()
 }
 
 /// **A channel write echoes and lands as the channel's new state** (#2796):
