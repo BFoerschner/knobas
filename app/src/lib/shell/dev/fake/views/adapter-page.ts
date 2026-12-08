@@ -126,8 +126,10 @@ onFakeReset(() => {
 });
 
 /**
- * Each transfer's trace holds `count` entries (`?fake-page-trace=<n>`), at most a timeline's 500: a log line after each
- * step's heading fills it, so *Trace* is a list to scroll (#2806). Its steps and how it came to rest stay the fixture's.
+ * Each transfer's trace holds `count` entries (`?fake-page-trace=<n>`), at most a timeline's 500: entries under each
+ * step's heading fill it, so *Trace* is a list to scroll (#2806). Its steps and how it came to rest stay the fixture's.
+ * The entries are spread again at each read, so a running transfer's trace is redrawn rather than grown in place, and its
+ * last step's entries can run past now: the switch is for scrolling a trace that came to rest.
  */
 export function lengthenTraces(count: number): void {
   traceLength = Math.min(TIMELINE_ENTRIES, Math.max(0, Math.trunc(count)));
@@ -501,7 +503,7 @@ function traceOf(one: Transfer): Entry[] {
 }
 
 /**
- * `headings` with `more` log lines spread after them, each step's under its heading and before the next step and the
+ * `headings` with `more` entries spread after them, each step's under its heading and before the next step and the
  * rest (5.6 s into the last step), a millisecond apart or more, so the trace stays oldest first (#2806).
  */
 function lengthened(headings: Entry[], more: number): Entry[] {

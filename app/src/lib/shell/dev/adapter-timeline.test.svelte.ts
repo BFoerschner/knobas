@@ -153,7 +153,7 @@ test("a trace past the source's limit shows the first entries and says how many 
   expect(timeline.line()).toBe("50 of the first 500 of 1,204 entries.");
 });
 
-test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace holds 500 entries: its steps, a log line after each, oldest first, its failure last", async () => {
+test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace holds 500 entries: its steps, entries under each, oldest first, its failure last", async () => {
   lengthenTraces(500);
   await openPage(TRACE);
   await until(() => timeline().length > 3, "the long trace never drew");
