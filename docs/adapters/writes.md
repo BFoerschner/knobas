@@ -74,6 +74,29 @@ Two of these need care.
 
 **Moved, for an edit against an old version.** `UpdatePage { base_version }` is the version the reader's edit was made against, from your projection's `version`. Read the target's current version before writing. When it differs, answer `Moved { base: <the version the source holds now>, current: <its body at that version> }` and write nothing. *Apply anyway* re-sends the edit against `base`, so spell `base` the way `base_version` can be read back. The XWiki adapter compares XWiki's major version; its REST API has no conditional write, so a change landing between its read and its `PUT` is not caught.
 
+## Many items at once
+
+From 1.11.0 a reader can send one action to many items: the rows they pick in a table whose row action says `"bulk": true`, or the items an action names in `"items"`, such as *Recover all 12…* on a note ([pages.md](pages.md#writes)). Your `write` never sees a bulk. knobas queues one write for each item, each `WriteOp::SourceAction` naming that item in its `entity`, with the same `id` and the same fields, so write each as you would a single press. The writes go into the queue in one command, all or none, in the table's order or in the order `items` names them. After that each is its own write: sent, retried, held and read back on its own, so one item's `Moved` or `Unconfirmed` holds that write alone.
+
+A bulk always asks, even for a reader who turned *Ask before every write* off. knobas says the action, the count and your source in its own sentence, then your action's `confirm`. Word a `confirm` so it reads after that sentence. A `confirm` that names its row is said once for each row, up to three.
+
+## Followed until it rests
+
+A write's item is read back once after the write lands. An item still moving then, such as a transfer you just retried, would show its read-back state until the next sync. knobas follows it instead: it refreshes the item again until it comes to rest, whether or not a page shows it. You declare two things for that, both on the kind:
+
+- **Where it rests.** A run kind (`frame` `run`) rests once it has a `finished` instant. Any other kind rests in the states its `expiry.rest` names ([reference/descriptor.md](reference/descriptor.md#a-kind-whose-items-expire)). That is the same declaration expiry reads, so a state you declare resting also makes the items in it expire after their keep time. A kind with neither is read back once and not followed.
+- **That knobas may read it by id.** `Capability::Refresh`, the kind's `refreshes: true`, and a `refresh` that answers the item. A refresh that answers `NotOffered` ends the follow at its first read.
+
+The item followed is the one the write was read back by: the write's `entity`, or your receipt's id. It is refreshed every 2 s for the first 30 s, every 5 s up to 5 minutes, and every 15 s after. A read that finds it as the mirror already holds it changes nothing. The follow ends when the item rests, when your refresh answers it gone, 2 hours after the read-back, after 5 failed reads in a row, when its source is turned off or removed, or when knobas quits. It does not resume after a restart. At most 5 items of one source are followed at once, runs included, and a newer write's follow stops the oldest.
+
+Three traps:
+
+- **A state your map does not name, or no state at the path, never rests.** Such an item is followed to the 2 hour end. Install's expiry check holds the declared values to your state map, and the first sync checks the finished path, but nothing checks the state path on real records.
+- **A state that stops without ending is followed.** A *Pause* leaves its item paused, which is not resting, so it is followed until something else ends it. Unchanged reads cost one refresh each and draw nothing. Do not declare such a state resting to stop that: resting says the item has ended, and the item would expire.
+- **A run follows the run rule alone.** A run kind is followed until its `finished` instant, whatever resting states it also declares.
+
+The local check prints a line for each kind a write is followed on, with the end it is followed to ([testing.md](testing.md#static-what-install-checks)). Read it once after you declare `expiry` or `refreshes`: a kind you expected and do not see is not refreshed by id.
+
 ## Writing what the reader typed
 
 A reader types plain text, and your source stores markup. Escape the text so nothing typed is read as markup: the XWiki adapter's `markup::escape` puts `~` before every character pair that starts XWiki 2.1 markup (`**`, `//`, `[[`, `{{`, …) and before a line-start `*`, `=` or `|`, and a test holds that typed text round-trips through the markup back to the same text. A docs source's section edits and new page bodies come through the docs writes, which [docs-sources.md](docs-sources.md#the-docs-writes) covers.
