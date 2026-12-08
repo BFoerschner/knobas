@@ -550,6 +550,57 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
     );
 }
 
+/// The kinds of block `address` answers, by their wire `type`.
+async fn block_types(source: &dyn Source, address: &PageAddress) -> Vec<String> {
+    let view = source
+        .page_view(address)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    view.every_block()
+        .into_iter()
+        .map(|block| serde_json::to_value(block).expect("a block")["type"].to_string())
+        .collect()
+}
+
+/// The *Steps*, *Problem* and *Timeline* blocks cross the WIT typed from a
+/// 1.11.0 component (#2792, #2793, #2794), the timeline with its `focus`
+/// (#2810), and a 1.10.0 component's same addresses draw none of them. The
+/// pin of their shape across the boundary; what the fixture draws in them
+/// is the other tests'.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let failed = first_in(source.as_ref(), "failed").await;
+    let overview = PageAddress::new(PAGE, format!("transfer/{}", failed.key));
+    let mut entry = trace_tab(&failed.key);
+    entry.state.insert("entry".into(), vec!["0".into()]);
+
+    let types = block_types(source.as_ref(), &overview).await;
+    assert!(
+        types.contains(&"\"steps\"".to_owned()) && types.contains(&"\"problem\"".to_owned()),
+        "{types:?}"
+    );
+    let (focus, entries) = focus_at(source.as_ref(), &entry).await;
+    assert!(!entries.is_empty());
+    assert_eq!(focus, Some(0));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10()),
+        config,
+    );
+    for address in [overview, trace_tab(&failed.key), entry] {
+        let types = block_types(older.as_ref(), &address).await;
+        assert!(
+            !types
+                .iter()
+                .any(|t| ["\"steps\"", "\"problem\"", "\"timeline\""].contains(&t.as_str())),
+            "{address:?}: {types:?}"
+        );
+    }
+}
+
 /// The steps a transfer's address draws after its head (#2792), as
 /// `(name, tone, view state)`.
 async fn steps_of(
