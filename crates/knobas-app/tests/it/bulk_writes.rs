@@ -10,8 +10,8 @@ use knobas_source::page::PageAddress;
 use knobas_source::table::TableRow;
 use serde_json::json;
 
-use crate::page_writes::{PAGE, act, echoes, read, rows, yard};
 use crate::page_channels::synced;
+use crate::page_writes::{PAGE, act, echoes, read, rows, yard};
 use crate::refresh::{settled, until};
 
 /// Three rows whose first action the page offers enabled, in the table's
@@ -60,9 +60,15 @@ async fn three_writes_queued_in_one_command_are_three_rows_each_sent_and_echoed(
         assert_eq!(settled(&state, write.id).await, WriteState::Sent);
         // The send's echo is recorded after the write's state turns sent, so
         // a read at once may find only *queued* (2 runs in 5 did).
-        until(&format!("write {} echoes its own send", write.id), || async {
-            echoes(&state, write.id).await.iter().any(|verb| verb == "sent")
-        })
+        until(
+            &format!("write {} echoes its own send", write.id),
+            || async {
+                echoes(&state, write.id)
+                    .await
+                    .iter()
+                    .any(|verb| verb == "sent")
+            },
+        )
         .await;
         let echoed = echoes(&state, write.id).await;
         assert_eq!(
