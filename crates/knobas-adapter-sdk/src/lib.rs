@@ -407,6 +407,27 @@ pub trait Adapter: Sized + 'static {
     /// sync), then return the new cursor.
     fn sync(&self, cursor: Option<Cursor>, sink: &mut Sink) -> Result<Cursor, SourceError>;
 
+    /// A backfill's walk from the top, handed `discarded`, the cursor knobas
+    /// had stored and does not resume from (1.12.0, #2821):
+    /// `knobas_source::Source::sync_anew`. knobas asks it in place of
+    /// `sync(None, sink)` when a backfill finds a cursor stored.
+    ///
+    /// Hand what the walk from the top lists, as `sync(None, sink)` does.
+    /// If your cursor follows items (an integration server's holds every
+    /// process that has not ended), also hand each item it followed that
+    /// the walk no longer lists, as it stands now, from what `discarded`
+    /// keeps of it where the source dropped it: a backfill sweeps nothing,
+    /// so knobas would keep such an item as your last run left it, for good.
+    /// Then return the new cursor. Battery clause 40 holds that the walk is
+    /// from the top.
+    ///
+    /// The default asks `sync(None, sink)`. Built against 1.11.0 or
+    /// earlier, it is never called: knobas asks `sync` with no cursor.
+    fn sync_anew(&self, discarded: Cursor, sink: &mut Sink) -> Result<Cursor, SourceError> {
+        let _ = discarded;
+        self.sync(None, sink)
+    }
+
     fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError>;
 
     fn reachable_transitions(&self, entity: &str) -> Result<Vec<String>, SourceError>;
