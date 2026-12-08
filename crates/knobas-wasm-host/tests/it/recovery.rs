@@ -128,7 +128,8 @@ fn d(label: &str, id: &str, disabled: Option<&str>, asks: bool, danger: bool) ->
 /// **Each state offers exactly the writes it allows** (#2795): a running
 /// transfer *Pause*, *Abort…* and *Delete…*; a paused one *Resume* in place
 /// of *Pause*; a waiting one *Pause* disabled with the fixture's reason,
-/// *Skip the step…*, *Abort…* and *Delete…*; a failed one *Retry…* in place
+/// *Recover* (#2802), which asks nothing, *Skip the step…*, *Abort…* and
+/// *Delete…*; a failed one *Retry…* in place
 /// of *Pause*; a done one *Delete…* alone. Each names the transfer, since
 /// the address is no item, and none is bulk-able.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -157,6 +158,7 @@ async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
                     false,
                     false,
                 ),
+                d("Recover", "recover_transfer", None, false, false),
                 skip(),
                 abort(),
                 delete(),
@@ -185,7 +187,12 @@ async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
         }
     }
     let descriptor = source.descriptor();
-    for id in ["skip_step", "abort_transfer", "delete_transfer"] {
+    for id in [
+        "skip_step",
+        "abort_transfer",
+        "delete_transfer",
+        "recover_transfer",
+    ] {
         assert!(
             descriptor.source_actions.iter().any(|a| a == id),
             "{id} is declared"
