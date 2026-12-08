@@ -299,7 +299,7 @@ read of a *Trace* address as fast as the watch's later reads: a median of 3.9 ms
 to 9 (#2815). On those runs the first press held its lines in five runs of six (4x 72 to 122 ms, 6x drawn 109 to 147).
 The other run took 462 ms at 4x in a busy moment: its reads went out 134 ms after the press (21 to 42 on the other runs)
 and the backend took four to five times its median to answer them. `adapter-page` went over at 4x in both runs that
-pressed it beside this place, a cost spec #2784 added to the yard's first press (#2816). At load 12 or more each read
+pressed it beside this place. That was not spec #2784's yard work (#2816): see *Comparing two fronts* below. At load 12 or more each read
 took 30 to 190 ms and the 1x first press went over, while `adapter-row`, which draws from the row with no read, held
 (#2806). Before taking such a miss for the page's, compare the first `page_view` in `--timings` with the ticks around
 it: when they cost the same, the time is the machine's.
@@ -311,6 +311,20 @@ it: when they cost the same, the time is the machine's.
 probe's times. `--trace-cpu` samples the JavaScript too, which slows the open. `node testenv/perf/trace-open.mjs
 <trace>...` prints, from the press to the drawn frame, the main thread's busy time by kind (script, style, layout,
 paint, GC), every GC with the heap before and after, and each task of 10 ms or more with what it holds.
+
+**Comparing two fronts** (#2816). Build `main`'s front from a `git archive` with the worktree's `node_modules` linked,
+run both against one backend, and alternate them in ABBA order. If every round runs main first, anything that rises or
+falls over the run counts against the later side. #2815's review saw the spec's front take about 40 ms more than
+`main`'s on the yard's first press at 4x, over three rounds, each with main first. #2816 could not reproduce it.
+Alternated ABBA at load 2 to 5, four runs a side, the two fronts came within 11 ms of each other on both backends
+(head against main, means). On `be8b53fec`, the backend #2815 used, with its throttles `1,4,6`: 4x first useful 132
+against 139 ms, 6x drawn 230 against 219. On `7a74f865f`, with throttles `4,6`: 186 against 185, and 267 against 261. With `--throttle 20` the head was no slower either (first 732 to 952 ms against 664 to 911), and at
+that rate 10 ms of extra work at 1x would add 200 ms. The CPU profile put the yard's table at 21.3 ms against 21.6 at
+4x, and none of the spec's new code took more than 0.2 ms. Compare runs that use the same `--throttle` list: a 4x first
+press that opens its run came about 35 ms later than one that follows a 1x round, on both fronts. Below load 5 the
+same front's 4x first press still spread over 50 ms. At load 6 or more, main alone ran from 117 to 415 ms, too wide to
+show a 40 ms gap. There, compare the profile's time by function between the two fronts (`--trace-cpu` on a build with
+`--minify false`), not the wall-clock times.
 
 ```bash
 just open-budget --real 5411 --throttle 6 --sizes 2560x1440@1.25 --trace "$TMPDIR/traces" --trace-places adapter-page
