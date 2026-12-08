@@ -81,8 +81,8 @@ test("the filter answers in the frame after the press and reads nothing: Steps k
   expect(reads, "the filter is the block's own").toEqual([]);
 });
 
-/** A view of a head and a timeline of `entries`, holding `total` where given. */
-function traced(entries: TimelineEntry[], total?: number): SourceView {
+/** A view of a head and a timeline of `entries`, holding `total` and leading to `focus` where given. */
+function traced(entries: TimelineEntry[], total?: number, focus?: number): SourceView {
   return {
     actions: [],
     sections: [
@@ -93,7 +93,7 @@ function traced(entries: TimelineEntry[], total?: number): SourceView {
         deferred: false,
         blocks: [
           { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
-          { type: "timeline", entries, ...(total === undefined ? {} : { total }) },
+          { type: "timeline", entries, ...(total === undefined ? {} : { total }), ...(focus === undefined ? {} : { focus }) },
         ],
       },
     ],
@@ -191,19 +191,21 @@ test("Trace opened on its own leads to no entry: nothing is marked and nothing s
   expect(scrolled).toEqual([]);
 });
 
-test("a watch read that leaves the focus the same does not scroll", async () => {
+test("a watch read that leaves the focus the same does not scroll, though it brings entries", async () => {
   fakeClock();
   const scrolled = watchScrolls();
-  await openPage(AT_ENTRY(1));
-  await until(() => timeline().length === 3, "the trace never drew");
+  // Each read of the address finds two more entries than the one before, and leads to entry 10, a step's heading.
+  await openPage(`${YARD}/long`, answering("long", (n) => traced(Array.from({ length: 12 + 2 * n }, (_, i) => entry(i)), undefined, 10)));
+  await until(() => timeline().length === 12, "the trace never drew");
   await until(() => scrolled.length === 1, "the entry was never brought into view");
+  expect(scrolled[0]).toBe(timeline.elements()[10]);
   const drawn = timeline.elements();
-  const before = reads.length;
 
   await advanceWatch(2_000);
+  await until(() => timeline().length === 14, "the watch never brought the next entries");
   await advanceWatch(2_000);
-  await until(() => reads.length >= before + 2, "the watch never read again");
-  expect(timeline.marked()).toEqual([LIFT]);
+  await until(() => timeline().length === 16, "the watch never read again");
+  expect(timeline.marked()).toEqual([["Step 2", "Entry 10"]]);
   expect(scrolled, "a read that leaves the focus the same scrolls nothing").toHaveLength(1);
   const now = timeline.elements();
   expect(drawn.filter((el, at) => el !== now[at]), "the drawn entries stay").toEqual([]);
