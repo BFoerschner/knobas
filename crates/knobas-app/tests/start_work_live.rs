@@ -1531,10 +1531,9 @@ async fn a_write_answers_on_queue_and_lands_behind_the_reader() {
         entities.push(format!("{GITEA}:{repo}#{number}"));
     }
     sync(&state, GITEA).await;
-    // Both pull requests are in the mirror before anything reads one (#2765).
-    // The scheduler's first run starts two seconds after `app`, about when the
-    // second pull request opens; a sync that joined it missed what opened
-    // after it began.
+    // Both pull requests are in the mirror before anything reads one (#2765):
+    // a miss fails here, not three steps later. `live_digest::sync` says why
+    // a sync could miss one.
     for entity in &entities {
         knobas_app::commands::entity::get_entity_inner(
             &state.pool,

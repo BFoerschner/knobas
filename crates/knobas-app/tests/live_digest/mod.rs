@@ -153,6 +153,11 @@ pub async fn sync(state: &SourcesState, source: &str) {
 }
 
 /// [`sync`] under another trigger: a suite's backfill.
+///
+/// The run waited for began after this call, but it keeps its own trigger: a
+/// run already in flight that began after the read, or one the ticker or a
+/// landed write starts between the two triggers, is joined as it is. So
+/// `SyncTrigger::Backfill` here waits for a fresh run, not always a backfill.
 pub async fn sync_as(state: &SourcesState, source: &str, trigger: SyncTrigger) {
     let newest: Option<i64> =
         sqlx::query_scalar("select max(id) from knobas.sync_run where source_id = $1")
