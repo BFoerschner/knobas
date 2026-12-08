@@ -10,6 +10,8 @@ import type { EntityDetail, SourceView, TableRow, ViewAction } from "../../ipc/e
 import type { WriteOpPayload } from "../../ipc/sources";
 import { refreshProbe, type RefreshProbe } from "../refresh.fixture";
 import { toasts } from "../../shell/toasts.svelte";
+import type { WriteFollower } from "../../shell/follow-write";
+import { echoWrite, forgetEchoes } from "../queued.svelte";
 import TfItem, { type ItemPorts } from "./TfItem.svelte";
 
 const ID = "surveys:survey-1";
@@ -64,6 +66,14 @@ let writes: WriteOpPayload[] = [];
 let bulks: WriteOpPayload[][] = [];
 /** Why the write queue refuses a bulk, or `null` while it takes them. */
 let bulkRefused: string | null = null;
+/** The id the write queue gives the next write it takes. */
+let nextWrite = 1;
+/** The state the write queue answers a write in: `pending`, or `sent` for one that left at once. */
+let answeredAs: "pending" | "sent" = "pending";
+/** The bridge's events the page listens to, by name: what a test emits through {@link emit} (#2812). */
+let ears: Map<string, ((event: { payload: unknown }) => void)[]>;
+/** Each followed write's ear for the queue: a test calls it with `undefined` once the write left the open rows. */
+let heard: Map<number, (row: undefined) => void>;
 
 beforeEach(() => {
   target = document.createElement("div");
@@ -71,6 +81,10 @@ beforeEach(() => {
   writes = [];
   bulks = [];
   bulkRefused = null;
+  nextWrite = 1;
+  answeredAs = "pending";
+  ears = new Map();
+  heard = new Map();
   probe = refreshProbe();
   toasts.items = [];
 });
@@ -79,7 +93,20 @@ afterEach(() => {
   if (page) unmount(page);
   page = null;
   target.remove();
+  forgetEchoes();
 });
+
+/** The bridge sends `event` with `payload` to the page's ears, then the page's reads land. */
+async function emit(event: string, payload: unknown) {
+  for (const ear of ears.get(event) ?? []) ear({ payload });
+  await settle();
+}
+
+/** The queue moved: write `id` left its open rows as sent. */
+async function sent(id: number) {
+  heard.get(id)!(undefined);
+  await settle();
+}
 
 async function settle() {
   for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -90,19 +117,32 @@ async function settle() {
 let probe: RefreshProbe;
 
 /** The page's reads as given; its writes land in {@link writes}. Answers its props, which a test may change. */
-async function open(reads: Omit<ItemPorts, "submitWrite" | "submitWrites">, id = ID, back: { hash: string; name: string } | null = null) {
+/** The write queue's follow, which hears a write leave only when a test says so ({@link sent}). */
+const FOLLOWER: WriteFollower = {
+  follow: (id, hear) => {
+    heard.set(id, hear as (row: undefined) => void);
+    return () => heard.delete(id);
+  },
+};
+
+async function open(reads: Omit<ItemPorts, "submitWrite" | "submitWrites" | "listen" | "follower">, id = ID, back: { hash: string; name: string } | null = null) {
   const ports: ItemPorts = {
     refresh: probe.ports,
     ...reads,
     submitWrite: (payload) => {
       writes.push(payload);
-      return Promise.resolve({ id: 1 } as Awaited<ReturnType<ItemPorts["submitWrite"]>>);
+      return Promise.resolve({ id: nextWrite++, state: answeredAs } as Awaited<ReturnType<ItemPorts["submitWrite"]>>);
     },
     submitWrites: (payloads) => {
       if (bulkRefused !== null) return Promise.reject(new Error(bulkRefused));
       bulks.push(payloads);
-      return Promise.resolve(payloads.map((_, at) => ({ id: at + 1 }) as Awaited<ReturnType<ItemPorts["submitWrite"]>>));
+      return Promise.resolve(payloads.map(() => ({ id: nextWrite++, state: answeredAs }) as Awaited<ReturnType<ItemPorts["submitWrite"]>>));
     },
+    listen: (event, handler) => {
+      ears.set(event, [...(ears.get(event) ?? []), handler]);
+      return Promise.resolve(() => ears.set(event, (ears.get(event) ?? []).filter((one) => one !== handler)));
+    },
+    follower: FOLLOWER,
   };
   const props = $state({ id, ready: true, back, ports });
   page = mount(TfItem, { target, props });
@@ -289,4 +329,40 @@ test("a bulk's ask open on a detail goes when the reader goes on to another item
 
   expect(target.textContent).toContain(detail().row.title);
   expect(dialog()).toBeNull();
+});
+
+// -- Echoes on a detail (#2812, ADR-0020 as amended 2026-12-07: each row echoes its own write) --
+
+/** The action cell of the drawn row whose text holds `key`: its buttons, or its echo. */
+const actionsOf = (key: string) => {
+  const cells = rowOf(key).querySelectorAll("[role=cell], [role=gridcell]");
+  return (cells[cells.length - 1]?.textContent ?? "").replace(/\s+/g, " ").trim();
+};
+
+/** The lane's detail, counting each read of its view. */
+async function openLaneCounting(answer: () => SourceView = () => LANE_VIEW): Promise<{ reads: number }> {
+  const count = { reads: 0 };
+  await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => (count.reads++, Promise.resolve(answer())) }, LANE);
+  return count;
+}
+
+test("a row's write on a detail echoes on its row, queued then sent, and goes once the read its refresh brings lands", async () => {
+  const count = await openLaneCounting();
+  buttonIn(rowOf("reefer-2"), "Pause")!.click();
+  flushSync();
+  buttonIn(dialog(), "Pause")!.click();
+  await settle();
+
+  expect(actionsOf("reefer-2")).toBe("Pause queued");
+  expect(buttonIn(rowOf("reefer-2"), "Pause")).toBeUndefined();
+  expect(actionsOf("reefer-1")).toBe("Pause");
+
+  await sent(1);
+  expect(actionsOf("reefer-2")).toBe("Pause sent");
+
+  // The write's refresh ended (ADR-0031): the detail reads its view again, which shows the state itself.
+  const before = count.reads;
+  await emit("item:refreshed", { entity_id: "yard:reefer-2", write_id: 1 });
+  expect(count.reads).toBe(before + 1);
+  expect(actionsOf("reefer-2")).toBe("Pause");
 });

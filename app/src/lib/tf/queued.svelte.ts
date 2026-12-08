@@ -41,6 +41,8 @@
  * (`askAgain`), navigates, and the page takes the request once it draws
  * (`takeAgain`).
  */
+import { untrack } from "svelte";
+
 import type { QueuedWrite } from "../ipc/sources";
 import { windowListen } from "../ipc/shared-listen";
 
@@ -164,6 +166,38 @@ export function sentWrites(entity: string): Set<number> {
 /** A read of `entity` arrived: drop each echo it shows `landed`. */
 export function settleEchoes(entity: string, landed: (echo: Echo) => boolean): void {
   drop(entity, landed);
+}
+
+/**
+ * The writes of `surface`'s echoes already *sent* that `shows` says a read shows, for a surface that cannot tell what a
+ * write changed (an adapter page, #2748; an item's detail, #2812): taken as the read is asked, untracked, and handed to
+ * {@link settleSent} once its answer has landed.
+ */
+export function sentOn(surface: string, shows: (entity: string, echo: Echo) => boolean): Set<number> {
+  return untrack(() => {
+    const sent = new Set<number>();
+    for (const [entity, all] of Object.entries(echoes)) {
+      for (const one of all) if (one.surface === surface && one.state === "sent" && one.write !== null && shows(entity, one)) sent.add(one.write);
+    }
+    return sent;
+  });
+}
+
+/** A read asked after `sent` went landed: their echoes go, the read shows the state itself. */
+export function settleSent(sent: ReadonlySet<number>): void {
+  if (sent.size === 0) return;
+  for (const entity of Object.keys(echoes)) drop(entity, (one) => one.write !== null && sent.has(one.write));
+}
+
+/** The words of the newest echo `surface` drew in any of `places`, the first place first: *Pause queued*; `null` for none. */
+export function echoWords(surface: string, places: Iterable<{ entity: string; kind: string }>): string | null {
+  for (const place of places) {
+    const mine = echoesOn(place.entity, place.kind)
+      .filter((one) => one.surface === surface)
+      .at(-1);
+    if (mine !== undefined) return `${mine.text} ${mine.state}`;
+  }
+  return null;
 }
 
 /** The bridge's `listen`, as a surface's ports carry it for `watchEchoes`. */
