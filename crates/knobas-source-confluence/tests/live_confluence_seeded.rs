@@ -2702,6 +2702,15 @@ async fn a_token_that_signs_in_as_another_account_is_refused() {
         seeded.user
     );
     assert!(sink.items.is_empty() && sink.whole.is_empty());
+    // Test connection says which account it is and which is configured.
+    match under(&seeded.user).test_connection().await {
+        Err(SourceError::Protocol { message, .. }) => assert!(
+            message.contains(&format!("signs in as {VIEWER}"))
+                && message.contains(&format!("configured username {}", seeded.user)),
+            "{message}"
+        ),
+        other => panic!("{VIEWER}'s token under {}: {other:?}", seeded.user),
+    }
 
     // The space is new: its home page reaches the search index a moment on.
     let deadline = tokio::time::Instant::now() + INDEX_BUDGET;

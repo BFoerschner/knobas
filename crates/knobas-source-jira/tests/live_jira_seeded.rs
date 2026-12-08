@@ -5898,6 +5898,11 @@ async fn a_dead_token_on_a_jira_open_to_anonymous_is_refused_before_anything_is_
          {dead_search} total {}",
         search_page["total"], dead_page["total"]
     );
+    assert_eq!(
+        server_info, 200,
+        "the premise (#2704): anonymous reaches /serverInfo, the call that used to refuse a \
+         dead token"
+    );
     assert!(
         dead_page["total"].as_u64().unwrap_or(0) > 0,
         "the premise: a dead token reads PAY once anyone may browse it -- {dead_search} \
@@ -5987,6 +5992,15 @@ async fn a_token_that_signs_in_as_another_account_is_refused() {
         seeded.user
     );
     assert!(sink.items.is_empty() && sink.whole.is_empty());
+    // Test connection says which account it is and which is configured.
+    match under(&seeded.user).test_connection().await {
+        Err(SourceError::Protocol { message, .. }) => assert!(
+            message.contains(&format!("signs in as {MINTED}"))
+                && message.contains(&format!("configured username {}", seeded.user)),
+            "{message}"
+        ),
+        other => panic!("{MINTED}'s token under {}: {other:?}", seeded.user),
+    }
 
     let (items, _) = full(&*under(MINTED)).await;
     assert!(
