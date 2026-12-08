@@ -1,4 +1,4 @@
-package knobas:adapter@1.11.0;
+package knobas:adapter@1.12.0;
 
 /// Payloads, a family of `knobas:adapter@1.10.0` (#2778): the reads handed
 /// the payload the mirror holds for an item, the payload the last sync or
