@@ -18,7 +18,8 @@ export type SegmentState = "err" | "run" | "ok" | "wait" | "warn" | "muted";
 /**
  * The fill each state's segment takes, as the theme's colour key (`builds.css`
  * draws `.tf-sbseg.tf-<state>` with it; `steps-bar.test.ts` holds the two
- * equal and the five apart under each colour blindness).
+ * equal, and a block's five and Builds' four apart under each colour
+ * blindness, by fill or by `MARKED`).
  */
 export const SEGMENT_FILL: Record<SegmentState, "okBg" | "err" | "info" | "rule" | "warn"> = {
   ok: "okBg",
