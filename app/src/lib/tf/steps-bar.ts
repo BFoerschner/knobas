@@ -5,11 +5,54 @@
  * measures the names and calls these.
  */
 
+import type { Step, Tone } from "../ipc/entity";
+
 /**
  * How a segment is drawn: `err` failed, `run` running, `ok` passed, `wait` not
- * started. The Builds run page draws these four.
+ * started. The Builds run page draws these four. `warn` and `muted` are a
+ * *Steps* block's alone (#2792), the tones Builds never draws: a step that
+ * waits, and one held (paused).
  */
-export type SegmentState = "err" | "run" | "ok" | "wait";
+export type SegmentState = "err" | "run" | "ok" | "wait" | "warn" | "muted";
+
+/**
+ * The fill each state's segment takes, as the theme's colour key (`builds.css`
+ * draws `.tf-sbseg.tf-<state>` with it; `steps-bar.test.ts` holds the two
+ * equal and the five apart under each colour blindness).
+ */
+export const SEGMENT_FILL: Record<SegmentState, "okBg" | "err" | "info" | "rule" | "warn"> = {
+  ok: "okBg",
+  err: "err",
+  run: "info",
+  wait: "rule",
+  warn: "warn",
+  muted: "rule",
+};
+
+/**
+ * The states drawn with a mark beside their fill, a dashed edge, so a reader tells them apart without their colour
+ * (#2792): `warn`'s amber reads close to `err`'s red under protanopia and deuteranopia in knobas Light, and `muted`'s
+ * quiet grey close to `ok`'s pale green. Every pair of a block's states that reads close by its fills has one marked
+ * and one not (`steps-bar.test.ts`).
+ */
+export const MARKED: ReadonlySet<SegmentState> = new Set(["warn", "muted"]);
+
+/**
+ * The segment a *Steps* block's tone draws (#2792): Builds' passed, failed and
+ * running where a tone means what they do, and a state of its own for each tone
+ * Builds never draws, `warn` and `muted` (a held step is not one not yet
+ * started, Builds' `wait`).
+ */
+export const TONE_SEGMENT: Record<Tone, SegmentState> = { ok: "ok", err: "err", info: "run", muted: "muted", warn: "warn" };
+
+/** A *Steps* block's step as a segment: an equal share of the bar each, which the bar fits to the names. */
+export type BlockSegment = BarSegment & { step: Step };
+
+/** A *Steps* block's steps as the bar's segments (#2792), in order, each an equal share before fitting. */
+export function blockSegments(steps: readonly Step[]): BlockSegment[] {
+  const width = steps.length === 0 ? 0 : 100 / steps.length;
+  return steps.map((step, i) => ({ name: step.name, state: TONE_SEGMENT[step.tone], tip: step.tip, x: i * width, width, step }));
+}
 
 /** One segment of a steps bar, placed in percent of the bar. */
 export interface BarSegment {

@@ -168,7 +168,8 @@ impl SourceView {
             match block {
                 Block::Actions { actions }
                 | Block::PageHead { actions, .. }
-                | Block::Note { actions, .. } => {
+                | Block::Note { actions, .. }
+                | Block::Problem { actions, .. } => {
                     disable(actions, &mut refused);
                 }
                 Block::Settings {
@@ -212,6 +213,10 @@ impl SourceView {
                 | Block::Tree { .. }
                 | Block::File { .. }
                 | Block::Filters { .. }
+                // A chip opens an address; it writes nothing.
+                | Block::Timeline { .. }
+                // A step sets a view state; it writes nothing.
+                | Block::Steps { .. }
                 // What it arranges is walked on its own.
                 | Block::Columns { .. }
                 | Block::Stack { .. }
@@ -257,10 +262,126 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether every [`Block::Timeline`] of the view, those an arrangement
+    /// holds too, keeps its shape (#2794): at most [`TIMELINE_ENTRIES`]
+    /// entries and a `total` past what it sent, each instant RFC 3339 and
+    /// never before the one before it, and each chip worded and naming only
+    /// keys of `keys`, the view state its page names (a key the page does not
+    /// name is dropped from the address, so such a chip leads nowhere new).
+    /// Battery clause 38.
+    ///
+    /// # Errors
+    ///
+    /// The first entry or count that breaks it, in words.
+    pub fn check_timelines(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Timeline { entries, total } = block else {
+                continue;
+            };
+            if entries.len() > TIMELINE_ENTRIES {
+                return Err(format!(
+                    "a timeline sends {} entries, past the {TIMELINE_ENTRIES} it holds: send the first \
+                     {TIMELINE_ENTRIES} and the count in `total`",
+                    entries.len()
+                ));
+            }
+            if let Some(total) = total
+                && *total <= entries.len() as u64
+            {
+                return Err(format!(
+                    "a timeline's `total` is {total} beside {} entries: it is set only where the source \
+                     holds more than it sent",
+                    entries.len()
+                ));
+            }
+            let mut before: Option<chrono::DateTime<chrono::FixedOffset>> = None;
+            for (n, entry) in entries.iter().enumerate() {
+                let at = chrono::DateTime::parse_from_rfc3339(&entry.at).map_err(|error| {
+                    format!(
+                        "timeline entry {n} ({:?}) is at {:?}, not RFC 3339: {error}",
+                        entry.text, entry.at
+                    )
+                })?;
+                if before.is_some_and(|before| at < before) {
+                    return Err(format!(
+                        "timeline entry {n} ({:?}) at {} is before the entry before it: entries are oldest first",
+                        entry.text, entry.at
+                    ));
+                }
+                before = Some(at);
+                for chip in &entry.chips {
+                    if chip.label.trim().is_empty() {
+                        return Err(format!(
+                            "a chip of timeline entry {n} ({:?}) has no words",
+                            entry.text
+                        ));
+                    }
+                    if let Some(key) = chip.state.keys().find(|key| !keys.contains(key)) {
+                        return Err(format!(
+                            "chip {:?} of timeline entry {n} sets key {key:?}, which its page does not name \
+                             in `state_keys` ({keys:?})",
+                            chip.label
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every step of the view's [`Block::Steps`], those an
+    /// arrangement holds too, names only keys of `keys`, the view state its
+    /// page names (#2792): a press goes to the view state a step names, and a
+    /// key the page does not name is dropped from the address, so such a step
+    /// leads nowhere new. Battery clause 36.
+    ///
+    /// # Errors
+    ///
+    /// The first step that names a key `keys` lacks, in words.
+    pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Steps { steps } = block else {
+                continue;
+            };
+            for step in steps {
+                let named = step.state.iter().flat_map(|state| state.keys());
+                if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
+                    return Err(format!(
+                        "step {:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})",
+                        step.name
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every [`Block::Problem`] of the view, those an arrangement
+    /// holds too, names what stopped (#2793): its heading is the loud line
+    /// a reader reads first, so a blank one says nothing. Battery clause 37.
+    ///
+    /// # Errors
+    ///
+    /// The first problem block whose heading is blank, in words.
+    pub fn check_problems(&self) -> Result<(), String> {
+        for block in self.every_block() {
+            if let Block::Problem {
+                heading, detail, ..
+            } = block
+                && heading.trim().is_empty()
+            {
+                return Err(format!(
+                    "a problem block's heading is blank (its detail: {detail:?}): it names what stopped"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether only the view's table rows carry a bulk-able action (spec
     /// #2784, #2799): [`ViewAction::bulk`] picks rows to act on together, so
-    /// on the toolbar, an actions block, a page head or a note it means
-    /// nothing. Battery clause 35.
+    /// on the toolbar, an actions block, a page head, a note or a problem
+    /// block (#2793) it means nothing. Battery clause 35.
     ///
     /// # Errors
     ///
@@ -284,6 +405,7 @@ impl SourceView {
                 Block::Actions { actions } => outside("an actions block", actions),
                 Block::PageHead { actions, .. } => outside("the page head", actions),
                 Block::Note { actions, .. } => outside("a note", actions),
+                Block::Problem { actions, .. } => outside("a problem block", actions),
                 Block::Table { .. }
                 | Block::Settings { .. }
                 | Block::Diff { .. }
@@ -296,7 +418,9 @@ impl SourceView {
                 | Block::Filters { .. }
                 | Block::Columns { .. }
                 | Block::Stack { .. }
-                | Block::SidePanel { .. } => None,
+                | Block::SidePanel { .. }
+                | Block::Steps { .. }
+                | Block::Timeline { .. } => None,
             };
             if let Some(error) = found {
                 return Err(error);
@@ -515,6 +639,31 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   reads it again: the adapter answers the narrowed view. Drawn as a filter
 ///   bar; `/` outside a field goes to its search field. On a detail, which
 ///   has no view state, it draws nothing.
+/// - `timeline`: What a source records of one item as it happens, entry by
+///   entry (spec #2784, #2794; CONTEXT.md *timeline*): an ordered list of
+///   [`TimelineEntry`]s, each an instant to the millisecond, a tone, whether
+///   it heads the entries after it, a label, a text and chips that open an
+///   address. The shell says the instant and draws the tone in its own way,
+///   and filters the entries itself, calling nobody: *Everything*, *Steps*
+///   (the headings) and *Problems* (the entries in the `err` and `warn`
+///   tones, each under the heading it falls under). Read again by the
+///   watch, the entries drawn keep their place and new ones join at the end.
+///   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
+///   says how many it holds in `total`. `knobas:adapter@1.11.0` and later.
+/// - `steps`: The steps bar Builds draws a run with (spec #2784, #2792): an
+///   ordered list of [`Step`]s, each a name, a tone and a tip, drawn as one
+///   segment each, the names fitted to the bar's width. A step that names a
+///   view state is pressed to go there, the same page, source and path with
+///   that view state, so the adapter decides where a step leads (an entry of
+///   a trace, a tab); one that names none is not pressable. Drawn right after
+///   a page head, it is part of that head, above its tabs, as the run page's
+///   bar is. `knobas:adapter@1.11.0` and later.
+/// - `problem`: Builds' problem block (spec #2784, #2793): what stopped and
+///   why, the one loud thing on a page. `heading` names it, drawn in the
+///   error colour; `detail` is the source's own words, drawn preformatted;
+///   `context` a quiet line (how many others stopped there); `actions`
+///   the writes that answer it, each queued as an actions block's is.
+///   `None` and empty draw none. `knobas:adapter@1.11.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -728,6 +877,33 @@ pub enum Block {
         #[serde(default)]
         actions: Vec<ViewAction>,
     },
+    Timeline {
+        /// Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 38).
+        entries: Vec<TimelineEntry>,
+        /// How many entries the source holds, where it holds more than it
+        /// sent: the shell says the first are shown and how many there are.
+        /// `None`, the default, is a timeline whose entries are all of it.
+        /// Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        total: Option<u64>,
+    },
+    Steps {
+        /// In the order drawn, the first at the bar's start.
+        steps: Vec<Step>,
+    },
+    Problem {
+        /// Not blank (battery clause 37).
+        heading: String,
+        /// Absent on the wire reads as `None`.
+        #[serde(default)]
+        detail: Option<String>,
+        /// Absent on the wire reads as `None`.
+        #[serde(default)]
+        context: Option<String>,
+        #[serde(default)]
+        actions: Vec<ViewAction>,
+    },
 }
 
 impl Block {
@@ -754,7 +930,10 @@ impl Block {
             | Block::PageHead { .. }
             | Block::Table { .. }
             | Block::Filters { .. }
-            | Block::Note { .. } => Vec::new(),
+            | Block::Note { .. }
+            | Block::Timeline { .. }
+            | Block::Steps { .. }
+            | Block::Problem { .. } => Vec::new(),
         }
     }
 
@@ -778,7 +957,10 @@ impl Block {
             | Block::PageHead { .. }
             | Block::Table { .. }
             | Block::Filters { .. }
-            | Block::Note { .. } => Vec::new(),
+            | Block::Note { .. }
+            | Block::Timeline { .. }
+            | Block::Steps { .. }
+            | Block::Problem { .. } => Vec::new(),
         }
     }
 
@@ -814,6 +996,76 @@ pub struct PageTab {
     pub key: String,
     #[serde(default)]
     pub value: Option<String>,
+}
+
+/// The most entries one [`Block::Timeline`] holds (spec #2784, #2794): a
+/// timeline is read whole up to it, and past it the source sends the first
+/// this many and says in `total` how many it holds. 500, the first limit;
+/// paging past it is a later slice's.
+pub const TIMELINE_ENTRIES: usize = 500;
+
+/// One entry of a [`Block::Timeline`] (spec #2784, #2794). Every string is
+/// source text, interpolated.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct TimelineEntry {
+    /// When it happened, in RFC 3339 to the millisecond
+    /// (`2026-12-01T11:59:40.250Z`); the shell says it as a clock time with
+    /// its milliseconds. Never before the entry before it (battery clause
+    /// 38).
+    pub at: String,
+    /// The entry's mark: `err` and `warn` are what the *Problems* filter
+    /// keeps.
+    pub tone: Tone,
+    /// Whether it heads the entries after it, up to the next heading (a
+    /// step's start): drawn as a heading, and what the *Steps* filter keeps.
+    /// Left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub heading: bool,
+    /// What the entry is of, in a column of its own: the step it falls in,
+    /// the part that wrote it.
+    pub label: String,
+    pub text: String,
+    /// Addresses the entry names, each drawn as a chip after its text. Left
+    /// out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<TimelineChip>>", optional)]
+    pub chips: Vec<TimelineChip>,
+}
+
+/// A chip of a [`TimelineEntry`] (spec #2784, #2794): words that open an
+/// address on the same page and source, its path and its view state, as a
+/// rail's row does. Every key the state names is one the page names
+/// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+/// clause 38).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct TimelineChip {
+    pub label: String,
+    pub path: String,
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string[]>", optional)]
+    pub state: crate::page::ViewState,
+}
+
+/// One step of a [`Block::Steps`] (spec #2784, #2792): its name drawn in
+/// its segment, the segment's tone, and the tip said on hover and to a
+/// screen reader. `state` is the view state a press goes to, on the same
+/// page, source and path, in place of the address's own: every key it names
+/// is one the page names
+/// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+/// clause 36). `None` draws a step no press reaches. Left out when `None`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct Step {
+    pub name: String,
+    pub tone: Tone,
+    pub tip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, string[]>")]
+    pub state: Option<crate::page::ViewState>,
 }
 
 /// One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
@@ -1775,10 +2027,69 @@ mod tests {
                     actions: vec![],
                 }),
             },
+            Block::Timeline {
+                entries: vec![
+                    TimelineEntry {
+                        at: "2026-12-01T11:59:40.250Z".into(),
+                        tone: Tone::Info,
+                        heading: true,
+                        label: "Lift".into(),
+                        text: "Step 1 of 3".into(),
+                        chips: vec![],
+                    },
+                    TimelineEntry {
+                        at: "2026-12-01T11:59:41.007Z".into(),
+                        tone: Tone::Err,
+                        heading: false,
+                        label: "Lift".into(),
+                        text: "Lift failed. The crane did not answer.".into(),
+                        chips: vec![TimelineChip {
+                            label: "crane-4".into(),
+                            path: "crane/crane-4".into(),
+                            state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
+                        }],
+                    },
+                ],
+                total: Some(1204),
+            },
+            Block::Steps {
+                steps: vec![
+                    Step {
+                        name: "Load".into(),
+                        tone: Tone::Ok,
+                        tip: "Load, step 1 of 2".into(),
+                        state: Some(
+                            [
+                                ("tab".to_owned(), vec!["trace".to_owned()]),
+                                ("entry".to_owned(), vec!["0".to_owned()]),
+                            ]
+                            .into(),
+                        ),
+                    },
+                    Step {
+                        name: "Weigh".into(),
+                        tone: Tone::Err,
+                        tip: "Weigh, step 2 of 2".into(),
+                        state: None,
+                    },
+                ],
+            },
+            Block::Problem {
+                heading: "Lift".into(),
+                detail: Some("The crane did not answer within 30 s.".into()),
+                context: Some("2 other transfers of the Rail lane wait at Lift.".into()),
+                actions: vec![ViewAction {
+                    confirm: Some("Retry rail-1 from Lift?".into()),
+                    ..ViewAction::new(crate::SOURCE_ACTION, "Retry…")
+                }],
+            },
         ];
         for block in &probes {
             match block {
-                Block::Note { .. }
+                Block::Timeline { .. }
+                | Block::Problem { .. }
+                | Block::Steps { .. }
+                | Block::Note { .. }
                 | Block::Stack { .. }
                 | Block::Columns { .. }
                 | Block::SidePanel { .. }
@@ -1859,7 +2170,124 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 16, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 19, "a block lost its probe");
+    }
+
+    /// #2794: a timeline entry's `heading` and `chips`, a chip's `state` and
+    /// the block's `total` are left out on the wire when unset, and read
+    /// back as unset when absent.
+    #[test]
+    fn a_timeline_leaves_out_what_is_unset() {
+        let wire = serde_json::json!({
+            "type": "timeline",
+            "entries": [{ "at": "2026-12-01T11:59:40.250Z", "tone": "ok", "label": "Load", "text": "Done" }],
+        });
+        let block: Block = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(
+            block,
+            Block::Timeline {
+                entries: vec![TimelineEntry {
+                    at: "2026-12-01T11:59:40.250Z".into(),
+                    tone: Tone::Ok,
+                    heading: false,
+                    label: "Load".into(),
+                    text: "Done".into(),
+                    chips: vec![],
+                }],
+                total: None,
+            }
+        );
+        assert_eq!(serde_json::to_value(&block).unwrap(), wire);
+        let chip: TimelineChip = serde_json::from_value(
+            serde_json::json!({ "label": "crane-4", "path": "crane/crane-4" }),
+        )
+        .unwrap();
+        assert!(chip.state.is_empty());
+        assert_eq!(
+            serde_json::to_value(&chip).unwrap(),
+            serde_json::json!({ "label": "crane-4", "path": "crane/crane-4" })
+        );
+    }
+
+    /// #2794, battery clause 38: a timeline holds at most
+    /// [`TIMELINE_ENTRIES`], says a `total` only past what it sent, keeps its
+    /// instants RFC 3339 and oldest first, and its chips worded and on the
+    /// page's keys; the check finds a timeline inside an arrangement.
+    #[test]
+    fn a_timeline_keeps_its_shape() {
+        let entry = |at: &str, chips: Vec<TimelineChip>| TimelineEntry {
+            at: at.into(),
+            tone: Tone::Info,
+            heading: false,
+            label: "Lift".into(),
+            text: format!("at {at}"),
+            chips,
+        };
+        let view = |entries: Vec<TimelineEntry>, total: Option<u64>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![Block::Timeline { entries, total }],
+                }],
+            }])
+        };
+        let chip = |label: &str, key: &str| TimelineChip {
+            label: label.into(),
+            path: "crane/crane-4".into(),
+            state: [(key.to_owned(), vec!["trace".to_owned()])].into(),
+        };
+        let keys = ["tab".to_owned()];
+        let same_ms = "2026-12-01T11:59:40.250Z";
+        let fine = view(
+            vec![
+                entry(same_ms, vec![chip("crane-4", "tab")]),
+                entry(same_ms, vec![]),
+                entry("2026-12-01T12:59:40.251+01:00", vec![]),
+            ],
+            None,
+        );
+        assert_eq!(fine.check_timelines(&keys), Ok(()));
+        let failure = |v: SourceView| v.check_timelines(&keys).unwrap_err();
+        let back = failure(view(
+            vec![
+                entry(same_ms, vec![]),
+                entry("2026-12-01T11:59:40.249Z", vec![]),
+            ],
+            None,
+        ));
+        assert!(
+            back.contains("entry 1") && back.contains("before"),
+            "{back}"
+        );
+        let unparsed = failure(view(vec![entry("11:59:40", vec![])], None));
+        assert!(unparsed.contains("RFC 3339"), "{unparsed}");
+        let full: Vec<TimelineEntry> = (0..TIMELINE_ENTRIES)
+            .map(|_| entry(same_ms, vec![]))
+            .collect();
+        assert_eq!(
+            view(full.clone(), Some(1204)).check_timelines(&keys),
+            Ok(())
+        );
+        let over = failure(view(
+            [full.clone(), vec![entry(same_ms, vec![])]].concat(),
+            None,
+        ));
+        assert!(over.contains("501 entries"), "{over}");
+        let total = failure(view(vec![entry(same_ms, vec![])], Some(1)));
+        assert!(total.contains("`total` is 1"), "{total}");
+        let stray = failure(view(
+            vec![entry(same_ms, vec![chip("crane-4", "at")])],
+            None,
+        ));
+        assert!(
+            stray.contains("\"crane-4\"") && stray.contains("\"at\""),
+            "{stray}"
+        );
+        let blank = failure(view(vec![entry(same_ms, vec![chip(" ", "tab")])], None));
+        assert!(blank.contains("no words"), "{blank}");
     }
 
     /// Spec #2784, #2799: a bulk-able action stands on a table's row; on
@@ -2688,5 +3116,119 @@ mod tests {
                 ("Merge…".to_owned(), None),
             ]
         );
+    }
+
+    /// #2792: a step's view state names only keys its page names, a step
+    /// that names none passes, and the check finds a steps block inside an
+    /// arrangement. On the wire a step's `state` is left out when `None`.
+    #[test]
+    fn a_step_names_only_keys_its_page_names() {
+        let step = |name: &str, state: Option<&[(&str, &str)]>| Step {
+            name: name.into(),
+            tone: Tone::Ok,
+            tip: format!("{name}, step"),
+            state: state.map(|pairs| {
+                pairs
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), vec![(*v).to_owned()]))
+                    .collect()
+            }),
+        };
+        let view = |steps: Vec<Step>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![Block::Steps { steps }],
+                }],
+            }])
+        };
+        let keys = ["tab".to_owned(), "entry".to_owned()];
+        let fine = view(vec![
+            step("Load", Some(&[("tab", "trace"), ("entry", "0")])),
+            step("Weigh", None),
+        ]);
+        assert_eq!(fine.check_steps(&keys), Ok(()));
+        let stray = view(vec![
+            step("Load", Some(&[("tab", "trace")])),
+            step("Weigh", Some(&[("tab", "trace"), ("at", "3")])),
+        ]);
+        let error = stray.check_steps(&keys).unwrap_err();
+        assert!(
+            error.contains("\"Weigh\"") && error.contains("\"at\""),
+            "names the step and the key: {error}"
+        );
+        let wire = serde_json::to_value(step("Weigh", None)).unwrap();
+        assert_eq!(
+            wire,
+            serde_json::json!({ "name": "Weigh", "tone": "ok", "tip": "Weigh, step" })
+        );
+    }
+
+    /// #2793: a problem block reads with its detail, context and actions
+    /// left out, a refused write is disabled on it as on a toolbar, and a
+    /// blank heading is refused.
+    #[test]
+    fn a_problem_block_names_what_stopped_and_its_writes_are_refusable() {
+        let bare: Block = serde_json::from_value(serde_json::json!({
+            "type": "problem", "heading": "Lift",
+        }))
+        .unwrap();
+        assert_eq!(
+            bare,
+            Block::Problem {
+                heading: "Lift".into(),
+                detail: None,
+                context: None,
+                actions: Vec::new(),
+            }
+        );
+        let problem = |heading: &str| Block::Problem {
+            heading: heading.into(),
+            detail: Some("The crane did not answer.".into()),
+            context: None,
+            actions: vec![ViewAction::new(crate::SOURCE_ACTION, "Retry…")],
+        };
+        let mut view = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![Block::Stack {
+                blocks: vec![problem("Lift")],
+            }],
+        }]);
+        assert_eq!(view.check_problems(), Ok(()));
+        view.refuse_writes(|op| (op == crate::SOURCE_ACTION).then(|| "No write scope".to_owned()));
+        let refused: Vec<Option<String>> = view
+            .every_block()
+            .into_iter()
+            .flat_map(|b| match b {
+                Block::Problem { actions, .. } => actions.clone(),
+                _ => Vec::new(),
+            })
+            .map(|a| a.disabled)
+            .collect();
+        assert_eq!(refused, [Some("No write scope".to_owned())]);
+        let blank = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![problem(" ")],
+        }]);
+        let error = blank.check_problems().unwrap_err();
+        assert!(error.contains("heading is blank"), "{error}");
+        // Only a table row's action is bulk-able (#2799): a problem's is not.
+        let mut bulk = blank;
+        bulk.each_block_mut(|block| {
+            if let Block::Problem { actions, .. } = block {
+                actions[0].bulk = true;
+            }
+        });
+        let error = bulk.check_bulk().unwrap_err();
+        assert!(error.starts_with("a problem block's action"), "{error}");
     }
 }

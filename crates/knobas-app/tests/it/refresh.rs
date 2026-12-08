@@ -41,6 +41,9 @@ const FILED: &str = "refreshing:PAY-9";
 const RUN: &str = "refreshing:BUILD-2";
 /// The pipeline it runs.
 const PIPELINE: &str = "refreshing:CONF-1";
+/// A transfer: an item of a kind that is no run and declares the states its
+/// items rest in (#2804), whose state the test moves.
+const TRANSFER: &str = "refreshing:MOVE-1";
 /// A parent its source reads with what stands under it (ADR-0047).
 const REPO: &str = "refreshing:REPO-1";
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -95,6 +98,9 @@ struct Remote {
     /// Those runs as the source holds them, by key: each one's state (`None`
     /// once the source no longer has it) and the keys it waits on in turn.
     chain: Mutex<std::collections::BTreeMap<String, ChainRun>>,
+    /// MOVE-1 as the source holds it: `running` or `done`, `None` once the
+    /// source no longer has it.
+    transfer: Mutex<Option<&'static str>>,
 }
 
 fn ticket(key: &str, title: &str) -> SyncItem {
@@ -128,6 +134,25 @@ fn chain_run(key: &str, state: &str, waits: &[String]) -> SyncItem {
         entity: EntityRef::new(SOURCE, key),
         kind: "build".to_owned(),
         title: "Build #2".to_owned(),
+        body_text: String::new(),
+        author: None,
+        updated_at: None,
+        payload,
+        web_url: None,
+        deleted: false,
+    }
+}
+
+/// The transfer MOVE-1 in `state`. A done one names no finished instant:
+/// the follow decides by the state alone, where expiry's own test would also
+/// want one (spec #2784), so a follow that asked expiry's test would never
+/// see it rest.
+fn transfer(state: &str) -> SyncItem {
+    let payload = json!({ "state": state });
+    SyncItem {
+        entity: EntityRef::new(SOURCE, "MOVE-1"),
+        kind: "transfer".to_owned(),
+        title: "Move #1".to_owned(),
         body_text: String::new(),
         author: None,
         updated_at: None,
@@ -234,6 +259,10 @@ impl Source for Fake {
                         _ => RefreshAnswer::Gone,
                     }
                 }
+                TRANSFER => match *self.0.transfer.lock().unwrap() {
+                    Some(state) => RefreshAnswer::Item(transfer(state)),
+                    None => RefreshAnswer::Gone,
+                },
                 REPO => RefreshAnswer::NotOffered,
                 FILED if *self.0.filed.lock().unwrap() => {
                     RefreshAnswer::Item(ticket("PAY-9", "Build #1 failed"))
@@ -341,21 +370,63 @@ fn descriptor(reads: Reads) -> SourceDescriptor {
             kind("build"),
             kind("repo"),
             kind("build_config"),
+            kind("transfer"),
         ],
         config_schema: json!({"type": "object", "properties": {}}),
         // A build is a run, finished once its `finishDate` is there: what
-        // the follow of a started run reads (the TeamCity run fix).
-        payload_paths: vec![knobas_source::KindPaths {
-            kind: "build".to_owned(),
-            frame: Some(knobas_source::Frame::Run),
-            finished: vec![knobas_source::PayloadPath::of(["finishDate"])],
-            // The runs a build waits on, by key (#2594).
-            waits_on: vec![knobas_source::ListPath {
-                at: knobas_source::PayloadPath::of(["waitsOn"]),
-                entry: knobas_source::PayloadPath::default(),
-            }],
-            ..knobas_source::KindPaths::default()
+        // the follow of a started run reads (the TeamCity run fix). It also
+        // declares a state it rests in (#2804), which no build here reaches:
+        // the run rule is tried first and decides for a run, so a build is
+        // followed as a run, once, brings its chain, and its follow ends
+        // when it has finished.
+        payload_paths: vec![
+            knobas_source::KindPaths {
+                kind: "build".to_owned(),
+                frame: Some(knobas_source::Frame::Run),
+                finished: vec![knobas_source::PayloadPath::of(["finishDate"])],
+                // The runs a build waits on, by key (#2594).
+                waits_on: vec![knobas_source::ListPath {
+                    at: knobas_source::PayloadPath::of(["waitsOn"]),
+                    entry: knobas_source::PayloadPath::default(),
+                }],
+                ..resting(
+                    "build",
+                    &["queued", "running", "finished", "cancelled"],
+                    "cancelled",
+                )
+            },
+            // A transfer is no run: it is followed by its resting state alone.
+            resting("transfer", &["running", "done"], "done"),
+        ],
+    }
+}
+
+/// The paths of `kind`, whose `state` takes `values` and rests in `rest`,
+/// kept for good so the mirror's expiry removes nothing under a test.
+fn resting(kind: &str, values: &[&str], rest: &str) -> knobas_source::KindPaths {
+    use knobas_source::expiry::{Expiry, Keep, Rest};
+    knobas_source::KindPaths {
+        kind: kind.to_owned(),
+        state: vec![knobas_source::StatePath {
+            at: knobas_source::PayloadPath::of(["state"]),
+            values: values
+                .iter()
+                .map(|value| knobas_source::StateValue::of(*value, knobas_source::Tone::Info))
+                .collect(),
+            ..Default::default()
         }],
+        expiry: Some(Expiry {
+            finished: vec![
+                knobas_source::PayloadPath::of(["finished"]),
+                knobas_source::PayloadPath::of(["finishDate"]),
+            ],
+            rest: vec![Rest {
+                value: rest.to_owned(),
+                keep: Keep::Forever,
+            }],
+            group: None,
+        }),
+        ..knobas_source::KindPaths::default()
     }
 }
 
@@ -489,6 +560,7 @@ async fn fixture(name: &str) -> Fixture {
         run_state: Mutex::new(None),
         waits: Mutex::new(Vec::new()),
         chain: Mutex::new(std::collections::BTreeMap::new()),
+        transfer: Mutex::new(None),
     });
     let registry: Arc<dyn AdapterRegistry> = Arc::new(Registry(Arc::clone(&remote)));
     let heard = Heard::default();
@@ -532,7 +604,7 @@ async fn not_due(pool: &sqlx::PgPool, source: &str) {
 }
 
 /// Runs of `source` that have finished.
-async fn finished_runs(pool: &sqlx::PgPool, source: &str) -> i64 {
+pub(crate) async fn finished_runs(pool: &sqlx::PgPool, source: &str) -> i64 {
     sqlx::query_scalar(
         "select count(*) from knobas.sync_run where source_id = $1 and finished_at is not null",
     )
@@ -543,7 +615,7 @@ async fn finished_runs(pool: &sqlx::PgPool, source: &str) -> i64 {
 }
 
 /// Poll `check` until it holds, or fail naming `what`.
-async fn until<F, Fut>(what: &str, mut check: F)
+pub(crate) async fn until<F, Fut>(what: &str, mut check: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
@@ -1715,4 +1787,137 @@ async fn a_run_of_a_chain_read_as_gone_is_not_brought_again() {
     *f.remote.run_state.lock().unwrap() = Some("finished");
     until("the follow ends", || async { followed(&f).is_empty() }).await;
     f.state.scheduler.shutdown().await;
+}
+
+/// Comment on the transfer MOVE-1, which the source holds in `state`, and
+/// wait until the write is sent: its read-back finds it so.
+async fn comment_on_the_transfer(f: &Fixture, state: &'static str) -> i64 {
+    *f.remote.transfer.lock().unwrap() = Some(state);
+    let id = write_queue::submit_in_background(
+        &f.state,
+        json!({ "Comment": { "entity": TRANSFER, "body": "moved" } }),
+    )
+    .await
+    .expect("queued")
+    .id;
+    assert_eq!(settled(&f.state, id).await, WriteState::Sent);
+    id
+}
+
+/// **An item at rest at its write's read-back is not followed** (#2804):
+/// the transfer is read back `done`, one of its kind's resting states, and
+/// the follow-up run starts after the follow would have.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_at_rest_at_its_read_back_is_not_followed() {
+    let f = fixture("refresh_follow_rested").await;
+    mirrored(&f).await;
+    f.open_the_door();
+    let id = comment_on_the_transfer(&f, "done").await;
+    run_after(&f.state.pool, SOURCE, id).await;
+    assert_eq!(
+        state_of(&f.state.pool, TRANSFER).await.as_deref(),
+        Some("done")
+    );
+    assert_eq!(followed(&f), Vec::<String>::new(), "at rest: not followed");
+    f.state.scheduler.shutdown().await;
+}
+
+/// The transfer written to while `running`, none of its kind's resting
+/// states, and so followed (#2804): no run, no `finished` instant asked.
+async fn a_followed_transfer(name: &str) -> Fixture {
+    let f = fixture(name).await;
+    mirrored(&f).await;
+    f.open_the_door();
+    comment_on_the_transfer(&f, "running").await;
+    until("the transfer is followed", || async {
+        followed(&f) == [TRANSFER]
+    })
+    .await;
+    f
+}
+
+/// **A followed item's follow ends when it rests** (#2804): the transfer
+/// comes to `done` at the source, a read brings it, and nothing reads it
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followed_item_is_read_until_it_rests_in_a_declared_state() {
+    let f = a_followed_transfer("refresh_follow_rests").await;
+    *f.remote.transfer.lock().unwrap() = Some("done");
+    until("the follow ends", || async { followed(&f).is_empty() }).await;
+    assert_eq!(
+        state_of(&f.state.pool, TRANSFER).await.as_deref(),
+        Some("done")
+    );
+    let reads = reads_of(&f, TRANSFER).len();
+    // Long enough for two of the follow's reads at its first cadence.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(reads_of(&f, TRANSFER).len(), reads, "not read again");
+    f.state.scheduler.shutdown().await;
+}
+
+/// **The follow ends when the item is gone** (#2804).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followed_item_s_follow_ends_when_it_is_gone() {
+    let f = a_followed_transfer("refresh_follow_gone").await;
+    *f.remote.transfer.lock().unwrap() = None;
+    until("the follow ends", || async { followed(&f).is_empty() }).await;
+    assert_eq!(
+        live_title(&f.state.pool, TRANSFER).await,
+        None,
+        "tombstoned"
+    );
+    f.state.scheduler.shutdown().await;
+}
+
+/// **The follow ends after five failed reads in a row** (#2804).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followed_item_s_follow_ends_after_five_failed_reads() {
+    let f = a_followed_transfer("refresh_follow_fails").await;
+    let before = reads_of(&f, TRANSFER).len();
+    f.reads(Reads::Fails);
+    until("the follow ends", || async { followed(&f).is_empty() }).await;
+    let failed = reads_of(&f, TRANSFER).len() - before;
+    assert!(failed >= 5, "ended after {failed} failed reads");
+    f.state.scheduler.shutdown().await;
+}
+
+/// **The follow ends when its source is turned off** (#2804).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followed_item_s_follow_ends_when_its_source_is_turned_off() {
+    let f = a_followed_transfer("refresh_follow_off").await;
+    let off: knobas_app::sources::SourcePatch =
+        serde_json::from_value(json!({ "enabled": false })).unwrap();
+    knobas_app::sources::crud::update(&f.state.pool, f.state.registry.as_ref(), SOURCE, off)
+        .await
+        .expect("turned off");
+    until("the follow ends", || async { followed(&f).is_empty() }).await;
+    f.state.scheduler.shutdown().await;
+}
+
+/// **The follow ends when its source is removed** (#2804).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followed_item_s_follow_ends_when_its_source_is_removed() {
+    let f = a_followed_transfer("refresh_follow_removed").await;
+    knobas_app::sources::crud::delete(
+        &f.state.pool,
+        &f.state.secrets,
+        &f.state.live,
+        SOURCE,
+        false,
+    )
+    .await
+    .expect("removed");
+    until("the follow ends", || async { followed(&f).is_empty() }).await;
+    f.state.scheduler.shutdown().await;
+}
+
+/// **The follow ends at the quit** (#2804): the scheduler's shutdown waits
+/// for no 2 h follow.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_followed_item_s_follow_ends_at_the_quit() {
+    let f = a_followed_transfer("refresh_follow_quit").await;
+    tokio::time::timeout(PATIENCE, f.state.scheduler.shutdown())
+        .await
+        .expect("the quit waits for no follow");
+    until("the follow ends", || async { followed(&f).is_empty() }).await;
 }

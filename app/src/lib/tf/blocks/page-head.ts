@@ -3,7 +3,7 @@
  * the adapter never names) and then the adapter's own places below the source, each linked to its address on the same
  * page and source. The last is the address itself and links nowhere, whoever named it.
  */
-import type { PageCrumb, PageTab } from "../../ipc/entity";
+import type { PageCrumb, PageTab, ViewBlock } from "../../ipc/entity";
 import type { Crumb } from "../TfCrumbs.svelte";
 
 export function pageCrumbs(lead: readonly Crumb[], own: readonly PageCrumb[], hrefOfPath: (path: string) => string | null): Crumb[] {
@@ -25,4 +25,12 @@ export function pageCrumbs(lead: readonly Crumb[], own: readonly PageCrumb[], hr
  */
 export function tabOpen(tab: PageTab, values: readonly string[]): boolean {
   return tab.value === null ? values.length === 0 : values.length === 1 && values[0] === tab.value;
+}
+
+/**
+ * Whether `blocks[at]` is a page head whose *Steps* block, right after it, is drawn in it, above its tabs, as the run
+ * page's bar is (#2792). The head draws that bar, and the steps block itself draws nothing where it stands.
+ */
+export function headHoldsSteps(blocks: readonly ViewBlock[], at: number): boolean {
+  return blocks[at]?.type === "page_head" && blocks[at + 1]?.type === "steps";
 }

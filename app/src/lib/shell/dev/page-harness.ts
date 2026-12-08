@@ -208,6 +208,61 @@ const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HT
 export const pills = (): string[] =>
   pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
 
+/** The segments of the shown page's steps bar (#2792), each its tip and whether a press reaches it (a link, or a step drawn with none). */
+export const steps = Object.assign(
+  (): { tip: string; pressable: boolean }[] =>
+    segments().map((segment) => ({ tip: segment.getAttribute("aria-label") ?? "", pressable: segment.tagName.toLowerCase() === "a" })),
+  {
+    /** The state each segment is drawn in, from its `tf-<state>` class: `ok`, `err`, `run`, `warn` or `muted`. */
+    drawn: (): string[] =>
+      segments().map((segment) => [...(segment.querySelector(".tf-sbseg")?.classList ?? [])].find((name) => name !== "tf-sbseg")?.replace(/^tf-/, "") ?? ""),
+    /** The steps bar's segment `at`, to press. */
+    segment: (at: number): Element => {
+      const found = segments()[at];
+      if (!found) throw new Error(`no step ${at} among ${JSON.stringify(steps())}`);
+      return found;
+    },
+  },
+);
+const segments = (): Element[] => [...(shown()?.querySelectorAll('[aria-label="Steps"] > :is(a, [role=img])') ?? [])];
+
+/**
+ * The shown page's timeline (#2794): its entries as drawn, each its time as said, whether it is a heading, its words
+ * (label, text, then each chip's) and its chips' addresses; and its filter (`Show`) with the line beside it.
+ */
+export const timeline = Object.assign(
+  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[] }[] =>
+    timelineEntries().map((entry) => ({
+      at: text(entry.querySelector("time")),
+      heading: entry.querySelector("h1, h2, h3, h4, [role=heading]") !== null,
+      words: entryWords(entry),
+      opens: [...(entry.children[3]?.children ?? [])].map((chip) => chip.getAttribute("href")),
+    })),
+  {
+    /** The filter's choices, the pressed one marked `*`. */
+    shows: (): string[] => showButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`),
+    /** The filter's choice `words`, to press. */
+    show: (words: string): HTMLButtonElement => {
+      const found = showButtons().find((b) => text(b) === words);
+      if (!found) throw new Error(`no choice "${words}" among ${JSON.stringify(timeline.shows())}`);
+      return found;
+    },
+    /** The quiet line beside the filter. */
+    line: (): string => text(showGroup()?.nextElementSibling),
+    /** The drawn entries, as elements: what a read that adds entries must leave in place. */
+    elements: (): Element[] => timelineEntries(),
+  },
+);
+/** An entry's label, its own text and each chip's words: its last two parts, the text's chips apart from its words. */
+function entryWords(entry: Element): string[] {
+  const [label, words] = [entry.children[2], entry.children[3]];
+  const own = [...(words?.childNodes ?? [])].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent ?? "");
+  return [text(label), own.join("").replace(/\s+/g, " ").trim(), ...[...(words?.children ?? [])].map(text)];
+}
+const showGroup = (): Element | null => shown()?.querySelector('[role=group][aria-label="Show"]') ?? null;
+const showButtons = (): HTMLButtonElement[] => [...(showGroup()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+const timelineEntries = (): Element[] => [...(showGroup()?.parentElement?.parentElement?.querySelectorAll(":scope > ol > li") ?? [])];
+
 // -- Pressing.
 
 /** The pill whose words start with `name`. */
@@ -231,9 +286,17 @@ export function dialogButton(words: string): HTMLButtonElement {
   return found;
 }
 
-/** A click on `el`, then the draw flushed. */
-export function press(el: HTMLElement): void {
-  el.click();
+/**
+ * A click on `el`, then the draw flushed. An SVG element (a steps bar's segment) has no `click()`: it gets the event,
+ * and an SVG link that nothing cancelled is followed as a browser follows it, which jsdom does not.
+ */
+export function press(el: Element): void {
+  if (el instanceof HTMLElement) el.click();
+  else {
+    const followed = el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    const href = el.tagName.toLowerCase() === "a" ? el.getAttribute("href") : null;
+    if (followed && href !== null) location.hash = href;
+  }
   flushSync();
 }
 
