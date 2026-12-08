@@ -2268,7 +2268,8 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// its steps and timelines keep their shape and set no key, since a detail
 /// names no view state (`check_steps`, `check_timelines`); its problem blocks
 /// are headed (`check_problems`); and an action naming its items is no row
-/// action (`SourceView::check_named_items`).
+/// action (`SourceView::check_named_items`). A deferred section's own read
+/// is held to them as well.
 async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     for item in items {
         let id = item.entity.to_string();
@@ -2281,23 +2282,7 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             ),
         };
         let Some(view) = view else { continue };
-        if let Err(error) = view.check_bulk() {
-            panic!("the source view of {id}: clause 35: {error}");
-        }
-        // A detail names no view state: the shell draws its steps and chips
-        // as no link, so one that sets a key leads nowhere.
-        if let Err(error) = view.check_steps(&[]) {
-            panic!("the source view of {id}, which names no view state: clause 36: {error}");
-        }
-        if let Err(error) = view.check_problems() {
-            panic!("the source view of {id}: clause 37: {error}");
-        }
-        if let Err(error) = view.check_timelines(&[]) {
-            panic!("the source view of {id}, which names no view state: clause 38: {error}");
-        }
-        if let Err(error) = view.check_named_items() {
-            panic!("the source view of {id}: clause 39: {error}");
-        }
+        hold_a_detail(&view, &id);
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
             assert!(
@@ -2323,7 +2308,34 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
                  exactly that section, not deferred, got {read:?}",
                 section.id
             );
+            // The shell draws a deferred section's blocks as it draws the
+            // first answer's, so they are held to the same clauses (#2814).
+            if let Ok(Some(one)) = &read {
+                hold_a_detail(one, &format!("{id} (section {:?})", section.id));
+            }
         }
+    }
+}
+
+/// Clauses 35 to 39 on one answer of an item's detail (`check_views`), the
+/// first or a deferred section's: `id` names it in the panic.
+fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
+    if let Err(error) = view.check_bulk() {
+        panic!("the source view of {id}: clause 35: {error}");
+    }
+    // A detail names no view state: the shell draws its steps and chips
+    // as no link, so one that sets a key leads nowhere.
+    if let Err(error) = view.check_steps(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 36: {error}");
+    }
+    if let Err(error) = view.check_problems() {
+        panic!("the source view of {id}: clause 37: {error}");
+    }
+    if let Err(error) = view.check_timelines(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 38: {error}");
+    }
+    if let Err(error) = view.check_named_items() {
+        panic!("the source view of {id}: clause 39: {error}");
     }
 }
 
@@ -3692,6 +3704,10 @@ mod tests {
         /// The same detail, its timeline's second instant before its first
         /// (clause 38).
         DrawsATimelineGoingBackOnItsDetail,
+        /// Defers its item detail's *Log* tab, whose own read draws a
+        /// problem block with a blank heading (clause 37 on a deferred
+        /// section).
+        DrawsABlankProblemOnADeferredTab,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Claims `test:thing` with a page that names the key `tab`, whose
@@ -5023,6 +5039,18 @@ mod tests {
                     actions: vec![],
                     sections: vec![overview("overview"), log(true)],
                 })),
+                (Behavior::DrawsABlankProblemOnADeferredTab, Some("log")) => Ok(Some(SourceView {
+                    actions: vec![],
+                    sections: vec![ViewSection {
+                        blocks: vec![Block::Problem {
+                            heading: " ".into(),
+                            detail: Some("The crane did not answer.".into()),
+                            context: None,
+                            actions: vec![],
+                        }],
+                        ..log(false)
+                    }],
+                })),
                 (_, Some("log")) => Ok(Some(SourceView {
                     actions: vec![],
                     sections: vec![log(false)],
@@ -5490,6 +5518,17 @@ mod tests {
         rejects(
             Behavior::DrawsABlankProblemOnItsDetail,
             "the source view of test:1: clause 37: a problem block's heading is blank",
+        )
+        .await;
+    }
+
+    /// The shell draws a deferred tab's blocks as the first answer's, so
+    /// its own read is held to the same clauses.
+    #[tokio::test]
+    async fn rejects_a_detail_whose_deferred_tab_draws_a_blank_problem() {
+        rejects(
+            Behavior::DrawsABlankProblemOnADeferredTab,
+            "the source view of test:1 (section \"log\"): clause 37: a problem block's heading is blank",
         )
         .await;
     }
