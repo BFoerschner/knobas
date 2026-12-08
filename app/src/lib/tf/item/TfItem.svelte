@@ -60,7 +60,7 @@
   import { ipcErrorMessage, isIpcError } from "../../ipc";
   import TfNothingHere from "../TfNothingHere.svelte";
   import { actionName, actionPayload } from "../../detail/view/actions";
-  import { bulkAsk, bulkQueued, namedItems } from "../blocks/bulk";
+  import { bulkAsk, bulkQueued, namedItems, namedWrites } from "../blocks/bulk";
   import { toastQueued } from "../../shell/queued-toast";
   import type { EscTarget } from "../escape";
   import TfCrumbs from "../TfCrumbs.svelte";
@@ -266,8 +266,7 @@
    * as on an adapter page (`writes.svelte.ts`).
    */
   function actNamed(action: ViewAction) {
-    const { items: _named, ...one } = action;
-    bulkOpen = { action, items: namedItems(action).map((item) => ({ action: { ...one, entity: item }, target: item })), picked: null, queued: () => {} };
+    bulkOpen = { action, items: namedWrites(action).map(({ id, action: write }) => ({ action: write, target: id })), picked: null, queued: () => {} };
   }
 
   /**

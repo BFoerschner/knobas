@@ -97,6 +97,15 @@ export function namedItems(action: ViewAction): readonly string[] {
 }
 
 /**
+ * The writes an action that names its items makes when pressed (#2801): one for each item, in the order named, each the
+ * action with that item as its `entity` and no `items` of its own. Empty for an action that names none.
+ */
+export function namedWrites(action: ViewAction): { id: string; action: ViewAction }[] {
+  const { items: _named, ...one } = action;
+  return namedItems(action).map((id) => ({ id, action: { ...one, entity: id } }));
+}
+
+/**
  * The shell's sentence an action that names its items asks in, with the count and the source: *Retry all 3 goes to
  * Harbour yard as one write for each of the 3 items it names.* Its title is the action's name, which on a banner already
  * says the count (*Recover all 12*), so the count in the sentence is the one the shell vouches for.

@@ -88,3 +88,29 @@ test("the items are fixed at the press: a transfer that fails after it is not wr
   await advanceWatch(0);
   expect(bulks, "only the item named at the press").toEqual([[retry(FAILED)]]);
 });
+
+test("naming two, it queues a write to each in the order named, and each row echoes its own", async () => {
+  // The rail lane holds one failed transfer at noon: here its head names a second, the done one, after it.
+  const two = (handlers: Handlers): Handlers => {
+    const orig = handlers["page_view"]!;
+    return {
+      ...handlers,
+      page_view: async (args) => {
+        const view = (await orig(args)) as SourceView | null;
+        const block = view?.sections[0]?.blocks[0];
+        if (block?.type !== "page_head") return view;
+        block.actions = block.actions.map((one: ViewAction) => (one.items === undefined ? one : { ...one, label: "Retry all 2…", items: [...one.items, `a-yard:${DONE}`] }));
+        return view;
+      },
+    };
+  };
+  await rail(two);
+  press(headButton("Retry all 2")!);
+  expect(dialogTitle()).toBe("Retry all 2");
+  expect(dialogLines()[0]).toBe("Retry all 2 goes to Harbour yard as one write for each of the 2 items it names.");
+  press(dialogButton("Retry all 2"));
+  await advanceWatch(0);
+  expect(bulks, "one command, a write to each item in the order named").toEqual([[retry(FAILED), retry(DONE)]]);
+  expect(text(actions(rowOf(FAILED)!))).toBe("Retry all 2 queued");
+  expect(text(actions(rowOf(DONE)!))).toBe("Retry all 2 queued");
+});

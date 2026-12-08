@@ -5,7 +5,7 @@
 import { expect, test } from "vitest";
 
 import type { TableRow, ViewAction } from "../../ipc/entity";
-import { bulkOffers, namedItems, namedSentence, offerLabel, ownSentences } from "./bulk";
+import { bulkOffers, namedItems, namedSentence, namedWrites, offerLabel, ownSentences } from "./bulk";
 
 const act = (label: string, values: Record<string, string>, more: Partial<ViewAction> = {}): ViewAction => ({
   write_op: "source_action",
@@ -86,4 +86,13 @@ test("an action names its items or none, and its ask says the count it names (#2
   expect(namedItems(act("Retry all 2…", { id: "retry" }, { items: ["y:a", "y:b"] }))).toEqual(["y:a", "y:b"]);
   expect(namedSentence("Retry all 2", 2, "Harbour yard")).toBe("Retry all 2 goes to Harbour yard as one write for each of the 2 items it names.");
   expect(namedSentence("Recover all", 1, "Harbour yard")).toBe("Recover all goes to Harbour yard as one write to the item it names.");
+});
+
+test("an action that names its items makes one write for each, in the order named, each to its item and naming none (#2801)", () => {
+  const all = act("Retry all 2…", { id: "retry" }, { items: ["y:b", "y:a"], confirm: "Again." });
+  expect(namedWrites(act("Pause", { id: "pause" }))).toEqual([]);
+  expect(namedWrites(all).map(({ id, action }) => [id, action.entity, action.items, action.values, action.confirm])).toEqual([
+    ["y:b", "y:b", undefined, { id: "retry" }, "Again."],
+    ["y:a", "y:a", undefined, { id: "retry" }, "Again."],
+  ]);
 });

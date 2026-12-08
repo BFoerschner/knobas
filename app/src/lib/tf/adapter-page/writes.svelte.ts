@@ -32,7 +32,7 @@ import { actionName, actionPayload, opensDialog } from "../../detail/view/action
 import { toastQueued } from "../../shell/queued-toast";
 import { push } from "../../shell/toasts.svelte";
 import type { ActOn, BulkItem } from "../blocks/TfBlocks.svelte";
-import { bulkAsk, bulkQueued, namedItems } from "../blocks/bulk";
+import { bulkAsk, bulkQueued, namedItems, namedWrites } from "../blocks/bulk";
 import { echoedEntities, echoesOn, echoWrite, settleEchoes, type Echo } from "../queued.svelte";
 import { addressTarget, ON_ITEM, readShows, withAddress } from "./address";
 import { askSentence, asksFirst } from "./asks.svelte";
@@ -153,8 +153,7 @@ export class PageWrites {
    */
   #actNamed(action: ViewAction, on: ActOn): void {
     if (this.#host.source() === undefined) return;
-    const { items: _named, ...one } = action;
-    const items = namedItems(action).map((id) => ({ action: { ...one, entity: id }, target: { id, address: null }, on: { entity: id, title: id, place: on.place } }));
+    const items = namedWrites(action).map(({ id, action: write }) => ({ action: write, target: { id, address: null }, on: { entity: id, title: id, place: on.place } }));
     this.bulk = { action, items, picked: null, queued: () => {} };
   }
 
