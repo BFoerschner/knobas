@@ -28,6 +28,7 @@ mod descriptor;
 mod discover;
 mod grants;
 mod http;
+mod identity;
 mod jql;
 mod map;
 mod model;

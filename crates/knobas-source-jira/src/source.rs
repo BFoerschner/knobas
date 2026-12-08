@@ -252,6 +252,15 @@ impl Source for JiraSource {
         // credential, and it is what the Add-source flow shows as "connected
         // as".
         let me = self.http.myself().await?;
+        // Held to what a run holds it to (#2704): a credential that signs in
+        // as another account than the configured one does not test green and
+        // then fail every sync; the report names both.
+        let account = crate::identity::account_of(&me)?.to_owned();
+        if let Some(configured) = crate::identity::another_account(&self.cfg, &account) {
+            return Err(crate::identity::not_the_configured_account(
+                &account, configured,
+            ));
+        }
         let server = self.http.server_info().await?;
         let found = self.discover_fields().await?;
         let epic_link = found.epic_link;
@@ -263,7 +272,7 @@ impl Source for JiraSource {
             discovered.insert("sprint_field".to_owned(), id);
         }
         Ok(ConnectionInfo {
-            account: me.name.or(me.display_name),
+            account: Some(account),
             server_version: server.version,
             // Jira DC publishes PAT expiry only in /rest/pat/latest/tokens,
             // which is outside this adapter's endpoint set and would not be

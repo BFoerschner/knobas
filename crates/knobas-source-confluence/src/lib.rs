@@ -33,6 +33,7 @@ mod cursor;
 mod descriptor;
 mod grants;
 mod http;
+mod identity;
 mod map;
 mod model;
 mod source;
