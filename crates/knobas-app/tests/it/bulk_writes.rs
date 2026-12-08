@@ -10,7 +10,7 @@ use knobas_source::page::PageAddress;
 use knobas_source::table::TableRow;
 use serde_json::json;
 
-use crate::page_writes::{PAGE, act, read, rows, yard};
+use crate::page_writes::{PAGE, act, echoes, read, rows, yard};
 use crate::refresh::settled;
 
 /// Three rows whose first action the page offers enabled, in the table's
@@ -25,18 +25,6 @@ async fn three(state: &SourcesState) -> Vec<TableRow> {
         .collect();
     assert_eq!(picked.len(), 3, "three rows with an action at noon");
     picked
-}
-
-/// The verbs the activity stream holds for write `id`, oldest first: its
-/// echo.
-async fn echoes(state: &SourcesState, id: i64) -> Vec<String> {
-    sqlx::query_scalar(
-        "select verb from knobas.activity where (detail->>'write_id')::bigint = $1 order by id",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await
-    .unwrap()
 }
 
 /// Sync the yard once and wait for the run to end, so the mirror holds the

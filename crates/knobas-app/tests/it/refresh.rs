@@ -374,7 +374,7 @@ fn descriptor(reads: Reads) -> SourceDescriptor {
         ],
         config_schema: json!({"type": "object", "properties": {}}),
         // A build is a run, finished once its `finishDate` is there: what
-        // the follow of a started run reads (the TeamCity run fix). It also
+        // the follow's run rule reads (`sources::follow_run`). It also
         // declares a state it rests in (#2804), which no build here reaches:
         // the run rule is tried first and decides for a run, so a build is
         // followed as a run, once, brings its chain, and its follow ends

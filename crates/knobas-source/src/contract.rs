@@ -1019,16 +1019,19 @@ where
     // 36. A step of a steps block names only keys its page names (#2792): a
     //     press goes to the view state the step names, and a key the page
     //     does not name is dropped, so the press would lead nowhere new --
-    //     see `SourceView::check_steps`. Held on the same addresses as 33.
+    //     see `SourceView::check_steps`. Held on the same addresses as 33,
+    //     and on every item's detail (`check_views`), which names no keys.
     // 37. A problem block names what stopped (#2793): its heading is not
-    //     blank -- see `SourceView::check_problems`. On the same addresses.
+    //     blank -- see `SourceView::check_problems`. On the same addresses,
+    //     and on every item's detail.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
     //     entries, a `total` only past what it sent, a `focus` only on an
     //     entry it sent (#2810), instants RFC 3339 and oldest first, and
     //     chips worded and naming only keys its page names -- see
-    //     `SourceView::check_timelines`. On the same addresses,
-    //     and from 38 on 33 and 35 to 38 hold on every tab a page head of those
-    //     addresses names too (a trace stands on its item's *Trace* tab).
+    //     `SourceView::check_timelines`. On the same addresses and on every
+    //     item's detail, which names no keys. 33 and 35 to 39 hold on every
+    //     tab a page head of those addresses names too (a trace stands on its
+    //     item's *Trace* tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1069,7 +1072,7 @@ where
                     panic!("page_view of {address:?}: clause 37: {error}");
                 }
                 if let Err(error) = view.check_bulk() {
-                    panic!("page_view of {address:?}: {error}");
+                    panic!("page_view of {address:?}: clause 35: {error}");
                 }
                 if let Err(error) = view.check_timelines(keys) {
                     panic!("page_view of {address:?}: clause 38: {error}");
@@ -2260,10 +2263,13 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// A drawn view is held to the two things the shell depends on: its section
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
-/// tab makes when it is first opened. It is held to clause 35 too: no action
-/// on it is bulk-able outside a table's row (`SourceView::check_bulk`); and
-/// to clause 39: an action naming its items is no row action
-/// (`SourceView::check_named_items`).
+/// tab makes when it is first opened. It is held to clauses 35 to 39 too: no
+/// action on it is bulk-able outside a table's row (`SourceView::check_bulk`);
+/// its steps and timelines keep their shape and set no key, since a detail
+/// names no view state (`check_steps`, `check_timelines`); its problem blocks
+/// are headed (`check_problems`); and an action naming its items is no row
+/// action (`SourceView::check_named_items`). A deferred section's own read
+/// is held to them as well.
 async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     for item in items {
         let id = item.entity.to_string();
@@ -2276,12 +2282,7 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             ),
         };
         let Some(view) = view else { continue };
-        if let Err(error) = view.check_bulk() {
-            panic!("the source view of {id}: {error}");
-        }
-        if let Err(error) = view.check_named_items() {
-            panic!("the source view of {id}: clause 39: {error}");
-        }
+        hold_a_detail(&view, &id);
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
             assert!(
@@ -2307,7 +2308,34 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
                  exactly that section, not deferred, got {read:?}",
                 section.id
             );
+            // The shell draws a deferred section's blocks as it draws the
+            // first answer's, so they are held to the same clauses (#2814).
+            if let Ok(Some(one)) = &read {
+                hold_a_detail(one, &format!("{id} (section {:?})", section.id));
+            }
         }
+    }
+}
+
+/// Clauses 35 to 39 on one answer of an item's detail (`check_views`), the
+/// first or a deferred section's: `id` names it in the panic.
+fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
+    if let Err(error) = view.check_bulk() {
+        panic!("the source view of {id}: clause 35: {error}");
+    }
+    // A detail names no view state: the shell draws its steps and chips
+    // as no link, so one that sets a key leads nowhere.
+    if let Err(error) = view.check_steps(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 36: {error}");
+    }
+    if let Err(error) = view.check_problems() {
+        panic!("the source view of {id}: clause 37: {error}");
+    }
+    if let Err(error) = view.check_timelines(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 38: {error}");
+    }
+    if let Err(error) = view.check_named_items() {
+        panic!("the source view of {id}: clause 39: {error}");
     }
 }
 
@@ -3664,6 +3692,22 @@ mod tests {
         /// Names two items in its item detail's toolbar action, which also
         /// names an `entity` (clause 39).
         NamesItemsAndAnEntityOnItsDetail,
+        /// Draws a steps block whose steps set no key, a problem block
+        /// headed `Lift` and a timeline oldest first on its item detail:
+        /// conforming (clauses 36 to 38 on a detail).
+        DrawsStepsAProblemAndATimelineOnItsDetail,
+        /// The same detail, one step setting `tab`: a detail names no view
+        /// state (clause 36).
+        DrawsAStepOnAKeyOnItsDetail,
+        /// The same detail, its problem block's heading blank (clause 37).
+        DrawsABlankProblemOnItsDetail,
+        /// The same detail, its timeline's second instant before its first
+        /// (clause 38).
+        DrawsATimelineGoingBackOnItsDetail,
+        /// Defers its item detail's *Log* tab, whose own read draws a
+        /// problem block with a blank heading (clause 37 on a deferred
+        /// section).
+        DrawsABlankProblemOnADeferredTab,
         /// Opens its tickets at a path without `{key}`.
         OpensItsTicketsAtAPathWithoutTheKey,
         /// Claims `test:thing` with a page that names the key `tab`, whose
@@ -4955,9 +4999,57 @@ mod tests {
                     }],
                     sections: vec![overview("overview")],
                 })),
+                (
+                    Behavior::DrawsStepsAProblemAndATimelineOnItsDetail
+                    | Behavior::DrawsAStepOnAKeyOnItsDetail
+                    | Behavior::DrawsABlankProblemOnItsDetail
+                    | Behavior::DrawsATimelineGoingBackOnItsDetail,
+                    None,
+                ) => {
+                    let mut step =
+                        serde_json::json!({ "name": "Load", "tone": "ok", "tip": "Load" });
+                    if self.behavior == Behavior::DrawsAStepOnAKeyOnItsDetail {
+                        step["state"] = serde_json::json!({ "tab": ["trace"] });
+                    }
+                    let heading = match self.behavior {
+                        Behavior::DrawsABlankProblemOnItsDetail => " ",
+                        _ => "Lift",
+                    };
+                    let second = match self.behavior {
+                        Behavior::DrawsATimelineGoingBackOnItsDetail => "2026-12-01T11:59:40.249Z",
+                        _ => "2026-12-01T11:59:41.007Z",
+                    };
+                    let blocks = serde_json::json!([
+                        { "type": "steps", "steps": [step] },
+                        { "type": "problem", "heading": heading, "detail": "The crane did not answer." },
+                        { "type": "timeline", "entries": [
+                            { "at": "2026-12-01T11:59:40.250Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 1 of 1" },
+                            { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed." },
+                        ] },
+                    ]);
+                    Ok(Some(SourceView {
+                        actions: vec![],
+                        sections: vec![ViewSection {
+                            blocks: serde_json::from_value(blocks).expect("three blocks"),
+                            ..overview("overview")
+                        }],
+                    }))
+                }
                 (_, None) => Ok(Some(SourceView {
                     actions: vec![],
                     sections: vec![overview("overview"), log(true)],
+                })),
+                (Behavior::DrawsABlankProblemOnADeferredTab, Some("log")) => Ok(Some(SourceView {
+                    actions: vec![],
+                    sections: vec![ViewSection {
+                        blocks: vec![Block::Problem {
+                            heading: " ".into(),
+                            detail: Some("The crane did not answer.".into()),
+                            context: None,
+                            actions: vec![],
+                        }],
+                        ..log(false)
+                    }],
                 })),
                 (_, Some("log")) => Ok(Some(SourceView {
                     actions: vec![],
@@ -5360,7 +5452,7 @@ mod tests {
     async fn rejects_a_page_whose_toolbar_action_is_bulk_able() {
         rejects(
             Behavior::DrawsABulkAbleToolbarAction,
-            "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
+            "clause 35: the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
         )
         .await;
     }
@@ -5369,7 +5461,7 @@ mod tests {
     async fn rejects_an_item_detail_whose_toolbar_action_is_bulk_able() {
         rejects(
             Behavior::MarksItsDetailToolbarBulkAble,
-            "the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
+            "clause 35: the toolbar's action \"Pause\" is marked bulk-able: only a table row's action is",
         )
         .await;
     }
@@ -5397,6 +5489,55 @@ mod tests {
         rejects(
             Behavior::NamesItemsAndAnEntityOnItsDetail,
             "clause 39: the toolbar's action \"Retry all 2…\" names its items and the entity \"test:three\"",
+        )
+        .await;
+    }
+
+    // -- clauses 36 to 38 on an item's detail (#2814) ------------------------
+
+    #[tokio::test]
+    async fn accepts_a_detail_whose_steps_problem_and_timeline_keep_their_shape() {
+        run(Behavior::DrawsStepsAProblemAndATimelineOnItsDetail)
+            .await
+            .expect("a step setting no key, a headed problem and a timeline oldest first");
+    }
+
+    /// A detail names no view state: the shell draws its steps and chips as
+    /// no link, so a step setting a key leads nowhere.
+    #[tokio::test]
+    async fn rejects_a_detail_whose_step_sets_a_key() {
+        rejects(
+            Behavior::DrawsAStepOnAKeyOnItsDetail,
+            "the source view of test:1, which names no view state: clause 36: step \"Load\" sets key \"tab\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_detail_whose_problem_block_has_a_blank_heading() {
+        rejects(
+            Behavior::DrawsABlankProblemOnItsDetail,
+            "the source view of test:1: clause 37: a problem block's heading is blank",
+        )
+        .await;
+    }
+
+    /// The shell draws a deferred tab's blocks as the first answer's, so
+    /// its own read is held to the same clauses.
+    #[tokio::test]
+    async fn rejects_a_detail_whose_deferred_tab_draws_a_blank_problem() {
+        rejects(
+            Behavior::DrawsABlankProblemOnADeferredTab,
+            "the source view of test:1 (section \"log\"): clause 37: a problem block's heading is blank",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_detail_whose_timeline_goes_back() {
+        rejects(
+            Behavior::DrawsATimelineGoingBackOnItsDetail,
+            "the source view of test:1, which names no view state: clause 38: timeline entry 1 (\"Lift failed.\")",
         )
         .await;
     }

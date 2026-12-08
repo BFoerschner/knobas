@@ -96,6 +96,11 @@
      */
     bulk?: (action: ViewAction, items: readonly BulkItem[], picked: number, queued: () => void) => void;
     /**
+     * The item the view is of, which a row's action that names no item targets, alone and in a bulk (ADR-0020 rule 4):
+     * an item's detail's (#2814). Omitted on an adapter page, whose view is of an address.
+     */
+    item?: string;
+    /**
      * A table's row opened (spec #2719, #2733): the rows of its table that have an address, in the order the table drew
      * them, which of them was pressed, and the table's `id` (#2773). The page goes to that row's address, where `J` and
      * `K` step through the rest. `null` where a row opens nothing: an item's detail, which stands on no page, draws every

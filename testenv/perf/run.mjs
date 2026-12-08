@@ -101,6 +101,16 @@ const SCROLL = [
   // every 2 s while it is scrolled, so a read lands during the scroll (ADR-0067: nothing moves under the reader). The
   // fixture's only: the saved database's yard holds the last half hour's hundred or so.
   { name: "adapter-table", fixture: true, setup: `await window.__TAURI_INTERNALS__.invoke("set_page_pace", { id: "yard", pace: "2s" }); await __s.go("#/wasm-fixture.survey-desk/yard", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 10, 20000); await __fr.sleep(2500); return ".tf-kept:not([hidden]) .tf-pv .tf-bmain";` },
+  // A transfer's page (spec #2784, #2806): the yard's failed transfer opened on *Trace*, its head with the steps bar over a
+  // timeline of 500 entries (`?fake-page-trace=500`, a timeline's most), read again every 2 s at the address's own pace
+  // while it is scrolled. The fixture's only, as the yard's table: the fixture's own traces hold a handful of entries.
+  { name: "adapter-trace", fixture: true, setup: `await __s.go("#/wasm-fixture.survey-desk/yard?state=failed", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 0, 20000); const key = __s.vis(".tf-vt-body [role=row]")[0].dataset.key; await __s.go("#/wasm-fixture.survey-desk/yard/transfer/" + key + "?tab=trace", 2500); if (!(await __s.until(() => __s.vis(".tf-tl-e").length >= 500, 20000))) throw new Error("the long trace never drew"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-pv .tf-bmain";` },
+  // The yard's table with three rows picked and the bulk bar over its header (#2799, #2800), scrolled as `adapter-table`
+  // with its reads every 2 s: a picking table keeps its header sticky, and new rows wait while anything is picked. Each box
+  // is ticked as a mouse ticks it, a `pointerdown` before the click: a click alone leaves the hand unknown
+  // (`input-modality.ts`), so when the scroll takes the ticked row out of the window and the list holds its focus, the
+  // keyboard's focus ring came and went on `<html>`, three passes over about 1,700 elements that no mouse press makes.
+  { name: "adapter-picked", fixture: true, setup: `await window.__TAURI_INTERNALS__.invoke("set_page_pace", { id: "yard", pace: "2s" }); await __s.go("#/wasm-fixture.survey-desk/yard", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 10, 20000); await __fr.sleep(1000); for (const box of __s.vis(".tf-vt-body [role=row] input[type=checkbox]").slice(0, 3)) { box.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); box.click(); await __fr.sleep(100); } if (!(await __s.until(() => __s.vis("[role=toolbar][aria-label='Picked rows']").length > 0, 5000))) throw new Error("no bulk bar"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-pv .tf-bmain";` },
   // The board in lanes by assignee, four presses of *Show N more lanes* in, scrolled down the lanes (the list-scroll
   // pass, 2026-11-17).
   { name: "tickets-laned", setup: `await __s.board(); const pick = __s.vis("select[aria-label='Lanes']")[0]; pick.value = "assignee"; pick.dispatchEvent(new Event("change", { bubbles: true })); await __s.until(() => __s.vis(".tf-lane").length > 1, 20000); for (let i = 0; i < 4; i++) { if (!(await __s.click(/^Show \\d+ more lanes?$/))) break; await __fr.sleep(900); } await __fr.sleep(800); return ".tf-board-wrap";` },

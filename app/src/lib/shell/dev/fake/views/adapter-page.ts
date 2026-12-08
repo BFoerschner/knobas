@@ -121,6 +121,24 @@ export function holdYard(count: number): void {
   yardHeld = Math.max(HELD, Math.trunc(count));
 }
 
+/** The most entries a timeline may send, as `knobas_source::view::TIMELINE_ENTRIES` (battery clause 38). */
+const TIMELINE_ENTRIES = 500;
+/** How many entries each transfer's trace holds: 0 for the fixture's own, or more at scale (`?fake-page-trace=<n>`, the frame budget's trace, #2806). */
+let traceLength = 0;
+onFakeReset(() => {
+  traceLength = 0;
+});
+
+/**
+ * Each transfer's trace holds `count` entries (`?fake-page-trace=<n>`), at most a timeline's 500: entries under each
+ * step's heading fill it, so *Trace* is a list to scroll (#2806). Its steps and how it came to rest stay the fixture's.
+ * The entries are spread again at each read, so a running transfer's trace is redrawn rather than grown in place, and its
+ * last step's entries can run past now: the switch is for scrolling a trace that came to rest.
+ */
+export function lengthenTraces(count: number): void {
+  traceLength = Math.min(TIMELINE_ENTRIES, Math.max(0, Math.trunc(count)));
+}
+
 /** How many new transfers join the top of the yard's table at each read (`?fake-page-joins=<n>`, #2773), and so far. */
 let joinsPerRead = 0;
 let joined = 0;
@@ -498,7 +516,24 @@ function traceOf(one: Transfer): Entry[] {
     running: null,
   };
   const ends = rest[one.state];
-  return ends === null ? entries : [...entries, { at, tone: ends[0], heading: false, stepName: name, text: ends[1] }];
+  const long = lengthened(entries, traceLength - entries.length - (ends === null ? 0 : 1));
+  return ends === null ? long : [...long, { at, tone: ends[0], heading: false, stepName: name, text: ends[1] }];
+}
+
+/**
+ * `headings` with `more` entries spread after them, each step's under its heading and before the next step and the
+ * rest (5.6 s into the last step), a millisecond apart or more, so the trace stays oldest first (#2806).
+ */
+function lengthened(headings: Entry[], more: number): Entry[] {
+  if (more <= 0 || headings.length === 0) return headings;
+  const each = Math.ceil(more / headings.length);
+  const gap = Math.max(1, Math.floor(5_400 / (each + 1)));
+  let left = more;
+  return headings.flatMap((heading) => {
+    const lines = Math.min(each, left);
+    left -= lines;
+    return [heading, ...Array.from({ length: lines }, (_, j) => ({ at: heading.at + (j + 1) * gap, tone: "info" as Tone, heading: false, stepName: heading.stepName, text: `Checkpoint ${j + 1} of ${heading.stepName}` }))];
+  });
 }
 
 /**

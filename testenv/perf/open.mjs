@@ -154,6 +154,9 @@ const PLACES = [
   // watched: new transfers join at its top while nobody points (ADR-0067, #2745), which is `joined`, not moved (#2767).
   { name: "adapter-page", start: "#/time", press: nav(PAGE), hash: `#/${PAGE}`, useful: `${shown} .tf-vt-body [role=row]`, min: 5, joins: ".tf-vt-body", away: "time" },
   { name: "adapter-row", rounds: ["first", "return"], start: YARD, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, useful: `${shown} .tf-pv h1`, min: 1, back: "Escape" },
+  // A transfer's *Trace* (spec #2784, #2806): its tab pressed on the address a row opened (`before`), useful once the
+  // timeline's first entry is drawn; *Overview* shows the address again before the return.
+  { name: "adapter-trace", rounds: ["first", "return"], start: YARD, before: `${shown} .tf-vt-body [role=row].tf-row`, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, useful: `${shown} .tf-tl-e`, min: 1, back: `${shown} .tf-tabs a:first-child` },
   { name: "settings", start: "#/time", press: GEAR, hash: "#/settings", useful: ".tf-stg-src", min: 3, back: "Escape" },
   // The parts held unseen until their reads answer (the nothing-moves pass, 2026-11-17): usable once they show, as
   // `open-probe.js` counts no box held unseen. A Settings section is pressed from the rail and comes back from Sources;

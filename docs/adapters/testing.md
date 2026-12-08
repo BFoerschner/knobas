@@ -112,6 +112,13 @@ The battery is safe against a live instance: it never performs a write you decla
 | 32 | each tone a kind counts on the nav is one its own state map draws, named once |
 | 33 | the tables of each view `page-view` answers at a page's first address and at clause 31's addresses name themselves apart: at most one names no `id`, and no two share one ([pages.md](pages.md#table)). knobas' host fails the read of a view that breaks it, so a page's first address whose `page-view` fails fails the clause too |
 | 34 | handed the payload the sync emitted, `view_with_payload`, `view_with_standing_and_payload` and, at the address clause 31 opens, `page_view_with_payload` answer every live item without failing and draw what the source still has as `view`, `view_with_standing` and `page_view` draw it: the same sections, the same standing |
+| 35 | only a table row's action is bulk-able: one marked `bulk` on a toolbar, a page head, an `actions` block, a note or a problem block fails ([pages.md](pages.md#writes)) |
+| 36 | a step of a `steps` block (1.11.0) sets only keys its page names in `state_keys`; on an item's detail, which names no view state, it sets none |
+| 37 | a `problem` block's heading is not blank |
+| 38 | a `timeline` block (1.11.0) keeps its shape: at most 500 entries, a `total` only past what it sent, a `focus` only on an entry it sent, instants RFC 3339 and oldest first, and each chip worded and setting only keys its page names (none on an item's detail) |
+| 39 | an action naming its `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank |
+
+Clauses 35 to 39 hold on the views clause 33 reads, on every tab a page head of those views names, and on every item's detail (`view`), a deferred section's own read included.
 
 ## Writes
 

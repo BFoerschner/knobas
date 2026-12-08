@@ -627,13 +627,11 @@
   <!-- A bulk always asks (#2800), in the shell's sentence with the count; confirmed, its writes queue in one command. -->
   <TfEntityAction
     action={open.action}
-    entityId={open.items[0]!.target.id}
     title={ask.title}
-    what=""
     primary={ask.primary}
     source={source ?? null}
-    submitWrite={ports.submitWrite}
     queue={(values) => writes.sendAll(open, values)}
+    targets={open.items.map((item) => item.target.id)}
     sentences={ask.sentences}
     onclose={() => (writes.bulk = null)}
   />

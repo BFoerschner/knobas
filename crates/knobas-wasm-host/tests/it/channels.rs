@@ -5,42 +5,27 @@
 //! *Start* a stopped one, *Stop…* (asks) or *Reset* a running one. The
 //! 1.11.0 build alone has them.
 
-use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
 use knobas_source::table::TableRow;
 use knobas_source::view::{Block, SourceView, ViewValue};
 use knobas_source::{RefreshAnswer, Source, SourceError, SyncItem, WriteOp};
 use serde_json::json;
 
+use crate::pages::ahead;
+
 const PAGE: &str = "wasm-fixture:survey-desk";
 /// Noon is a turn of the scheduled channel's stop (a multiple of 1 200 s).
 const NOON: &str = "2026-12-01T12:00:00Z";
 
 fn yard_of(adapter: &knobas_wasm_host::WasmAdapter) -> Box<dyn Source> {
-    adapter
-        .build(SourceInstance {
-            id: "yard".to_owned(),
-            kind: "wasm-fixture".to_owned(),
-            display_name: "Harbour yard".to_owned(),
-            base_url: "https://yard.example".to_owned(),
-            auth: None,
-            secret: None,
-            account: None,
-            config: json!({ "lanes": true, "now": NOON, "kept_script": true }),
-        })
-        .expect("the fixture builds")
+    crate::pages::yard(
+        adapter,
+        json!({ "lanes": true, "now": NOON, "kept_script": true }),
+    )
 }
 
 fn yard() -> Box<dyn Source> {
     yard_of(&knobas_wasm_host::load_fixture())
-}
-
-async fn ahead(source: &dyn Source, secs: i64) {
-    let kept = source
-        .reachable_transitions(&format!("kept:set yard-ahead {secs}"))
-        .await
-        .expect("the script runs");
-    assert_eq!(kept, ["ok"]);
 }
 
 /// The yard's *Channels* tab, in `scope` (a lane's key) or the whole yard.

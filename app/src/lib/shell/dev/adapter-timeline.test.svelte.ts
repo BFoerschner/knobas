@@ -7,6 +7,7 @@
 import { expect, test } from "vitest";
 
 import type { SourceView, TimelineEntry } from "../../ipc/entity";
+import { lengthenTraces } from "./fake/views/adapter-page";
 import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, watchScrolls, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
@@ -150,6 +151,26 @@ test("a trace past the source's limit shows the first entries and says how many 
   press(timeline.show("Steps"));
   expect(timeline()).toHaveLength(50);
   expect(timeline.line()).toBe("50 of the first 500 of 1,204 entries.");
+});
+
+test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace holds 500 entries: its steps, entries under each, oldest first, its failure last", async () => {
+  lengthenTraces(500);
+  await openPage(TRACE);
+  await until(() => timeline().length > 3, "the long trace never drew");
+  const entries = timeline();
+  expect(entries).toHaveLength(500);
+  // The steps and the failure stay as the fixture's: the headings in order, the failure last.
+  expect(entries.filter((e) => e.heading).map((e) => e.words.slice(0, 2))).toEqual([
+    ["Unlash", "Step 1 of 3"],
+    ["Lift", "Step 2 of 3"],
+  ]);
+  expect(entries.at(-1)!.words.slice(0, 2)).toEqual(["Lift", FAILURE]);
+  expect(entries[1]!.words.slice(0, 1)).toEqual(["Unlash"]);
+  expect(entries.every((e, i) => i === 0 || e.at > entries[i - 1]!.at), "oldest first, none at the same moment").toBe(true);
+  // The steps bar still opens each step's heading on *Trace*.
+  expect(steps().map((one) => one.pressable)).toEqual([true, true]);
+  press(timeline.show("Steps"));
+  expect(timeline()).toHaveLength(2);
 });
 
 // -- A step's press brings its entry into view (#2810).
