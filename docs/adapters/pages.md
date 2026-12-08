@@ -152,6 +152,8 @@ Each part is bound to a key of your view state. A pill adds its value to the key
 
 A line with a tone and the writes that answer it. `tone` and `actions` may be left out; a note with no tone is the neutral line.
 
+A note over a table is how a page says why rows stopped, one note for each cause. The fixture draws one over its yard's table for each stopped channel a transfer in scope waits on: *Start REF* names the channel's item in its `entity`, and *Recover all N…* names the transfers that wait in its `items` ([Writes](#writes)). Draw one only where your adapter can tell the cause from what it reads; knobas adds no note of its own.
+
 ### Steps
 
 ```json
