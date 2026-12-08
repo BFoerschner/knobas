@@ -187,6 +187,9 @@ const PLACES = [
   { name: "adapter-picked", fixture: true, fake: "fake-page", start: YARD, press: `${shown} .tf-vt-body [role=row] input[type=checkbox]`, hash: null, ready: `${shown} [role=toolbar][aria-label="Picked rows"]`, away: "Escape" },
   // A transfer's step (#2810): its press opens *Trace* at the step's entry, marked and brought to the page's top in the
   // frame it draws, so nothing moves after it. Once: a second press of the same step is the same address.
+  // A failed transfer's *Overview* (#2817, story 79): the yard narrowed to *Failed*, its first row pressed, the problem
+  // block drawn above the facts. The return goes back by the narrowed yard's address, so it presses a failed row again.
+  { name: "adapter-problem", fixture: true, fake: "fake-page", start: `${YARD}?state=failed`, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, ready: `${shown} .tf-problem`, away: `${YARD}?state=failed` },
   { name: "adapter-step", fixture: true, fake: "fake-page", once: true, start: YARD, before: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }], press: `${shown} [aria-label="Steps"] > a`, hash: `${YARD}/transfer/` },
   { name: "code", start: "#/time", nav: "code", hash: "#/code", away: "time", tabs: true },
   { name: "repo", start: "#/code", press: `${shown} a[href^="#/repo/"]`, hash: "#/repo/", away: "Escape", tabs: true },

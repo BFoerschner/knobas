@@ -719,7 +719,8 @@ from its mirror and then from the source's answer, and a row's press. `adapter-s
 that transfer's steps bar, which opens *Trace* at the step's entry, marked and scrolled to in the frame it draws. The fake's yard does not move between reads; the
 real one is in the open budget's places. `adapter-trace` (#2806) presses a transfer's *Trace* tab, where the timeline
 comes in under the head and its steps bar, and `adapter-picked` ticks a row's box, which brings the bulk bar over the
-table's header; nothing else may move.
+table's header; nothing else may move. `adapter-problem` (#2817) narrows the yard to *Failed* and presses its first row,
+drawn once the *Overview*'s problem block is (`.tf-problem`); its return goes back by the narrowed yard's address.
 
 **The anchor case** (`anchor.mjs`, #2773, the final review of spec #2719): #2745's *scrolled down, new rows join above and
 the rows in view keep their place*, which nothing saw before. On the fixture, after the places: the fake yard at 3,000
