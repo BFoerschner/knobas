@@ -6,7 +6,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
-import type { EntityDetail, SourceView } from "../../ipc/entity";
+import type { EntityDetail, SourceView, TableRow, ViewAction } from "../../ipc/entity";
 import type { WriteOpPayload } from "../../ipc/sources";
 import { refreshProbe, type RefreshProbe } from "../refresh.fixture";
 import { toasts } from "../../shell/toasts.svelte";
@@ -58,13 +58,16 @@ const SURVEY_VIEW: SourceView = {
 
 let target: HTMLElement;
 let page: ReturnType<typeof mount> | null = null;
-/** What the page handed the write queue. */
+/** What the page handed the write queue, one write at a time. */
 let writes: WriteOpPayload[] = [];
+/** What the page handed the write queue as one command, each bulk's writes (#2811). */
+let bulks: WriteOpPayload[][] = [];
 
 beforeEach(() => {
   target = document.createElement("div");
   document.body.appendChild(target);
   writes = [];
+  bulks = [];
   probe = refreshProbe();
   toasts.items = [];
 });
@@ -84,13 +87,17 @@ async function settle() {
 let probe: RefreshProbe;
 
 /** The page's reads as given; its writes land in {@link writes}. */
-async function open(reads: Omit<ItemPorts, "submitWrite">, id = ID, back: { hash: string; name: string } | null = null) {
+async function open(reads: Omit<ItemPorts, "submitWrite" | "submitWrites">, id = ID, back: { hash: string; name: string } | null = null) {
   const ports: ItemPorts = {
     refresh: probe.ports,
     ...reads,
     submitWrite: (payload) => {
       writes.push(payload);
       return Promise.resolve({ id: 1 } as Awaited<ReturnType<ItemPorts["submitWrite"]>>);
+    },
+    submitWrites: (payloads) => {
+      bulks.push(payloads);
+      return Promise.resolve(payloads.map((_, at) => ({ id: at + 1 }) as Awaited<ReturnType<ItemPorts["submitWrite"]>>));
     },
   };
   page = mount(TfItem, { target, props: { id, ready: true, back, ports } });
@@ -121,3 +128,76 @@ test("an item opens the block view its source answers: its facts and its text", 
 
 
 
+
+// -- A table's row actions (#2811, ADR-0020 as amended 2026-12-01 and 2026-12-07) --
+
+const LANE = "yard:lane-reefer";
+
+/** A row action the fixture's yard draws on a running transfer: bulk-able, asking nothing of its own. */
+const pause = (over: Partial<ViewAction> = {}): ViewAction => ({
+  write_op: "source_action",
+  label: "Pause",
+  fields: [],
+  confirm: null,
+  primary: false,
+  danger: false,
+  entity: null,
+  values: { id: "pause_transfer" },
+  disabled: null,
+  with_settings: false,
+  line_comments: "none",
+  bulk: true,
+  ...over,
+});
+
+const transfer = (key: string, actions: ViewAction[]): TableRow => ({ key, cells: [{ type: "key", key, second: null }], path: null, entity: `yard:${key}`, actions });
+
+/** A lane's detail: a table of its transfers, each row naming its transfer, two of them pausable. */
+const LANE_VIEW: SourceView = {
+  sections: [
+    {
+      id: "lane",
+      title: "Reefer lane",
+      count: null,
+      deferred: false,
+      blocks: [
+        {
+          type: "table",
+          columns: [{ label: "Transfer", kind: "key", width: null }],
+          rows: [transfer("reefer-1", [pause()]), transfer("reefer-2", [pause()]), transfer("reefer-3", [pause({ disabled: "A waiting transfer can be paused once the yard lets it go." })])],
+          empty: "No transfer in this lane.",
+          no_match: null,
+        },
+      ],
+    },
+  ],
+  actions: [],
+};
+
+const laneDetail = () =>
+  detail({ row: { entity_id: LANE, kind: "lane", source_id: "yard", title: "Reefer lane", updated_at: null, synced_at: "", path: null, state: null }, source: { id: "yard", display_name: "Harbour yard", adapter_kind: "wasm-fixture", enabled: true } } as Partial<EntityDetail>);
+
+async function openLane() {
+  await open({ getEntity: () => Promise.resolve(laneDetail()), entityView: () => Promise.resolve(LANE_VIEW) }, LANE);
+}
+
+/** The drawn row whose key cell starts with `key`. */
+function rowOf(key: string): HTMLElement {
+  const row = [...target.querySelectorAll<HTMLElement>("[role=row]")].find((one) => one.textContent?.includes(key));
+  if (row === undefined) throw new Error(`no row ${key}`);
+  return row;
+}
+
+const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
+const buttonIn = (el: ParentNode | null, words: string) => [...(el?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => one.textContent?.trim() === words);
+
+test("a row's action on a detail targets the row's item, and its dialog names the row", async () => {
+  await openLane();
+  buttonIn(rowOf("reefer-2"), "Pause")!.click();
+  flushSync();
+
+  expect(dialog()?.textContent).toContain("Pause on reefer-2");
+  buttonIn(dialog(), "Pause")!.click();
+  await settle();
+  expect(writes).toEqual([{ SourceAction: { entity: "yard:reefer-2", id: "pause_transfer", fields: {} } }]);
+});

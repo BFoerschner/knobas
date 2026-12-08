@@ -59,7 +59,7 @@
   import TfDetailRefresh from "../TfDetailRefresh.svelte";
   import { createDetailRefresh } from "../refresh.svelte";
   import { untrack } from "svelte";
-  import TfBlocks, { inHeaderOrder, type BlockHost } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { inHeaderOrder, type ActOn, type BlockHost } from "../blocks/TfBlocks.svelte";
   import TfActionButtons from "../blocks/TfActionButtons.svelte";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { onViewFresh } from "../repo/view-fresh.svelte";
@@ -211,12 +211,21 @@
   /** The header runs the primary first, then the others in the source's order (Controls: header order, #2288). */
   const headerActions = $derived(inHeaderOrder(actions));
 
-  /** The action whose dialog is open. */
-  let shown = $state<ViewAction | null>(null);
+  /** The write whose dialog is open: the action, the item it targets, and what the dialog calls it. */
+  let shown = $state<{ action: ViewAction; target: string; title: string } | null>(null);
 
-  /** A press of an action the source draws enabled: the buttons ask nothing for a disabled one. */
-  function press(action: ViewAction) {
-    shown = action;
+  /** Where the header's toolbar and an `actions` block press: the detail's own item, called by its title. */
+  const HEAD: ActOn = { entity: null, title: "", place: "head" };
+
+  /** The item a write pressed at `on` targets (ADR-0020, 2026-12-01): the one the action names, else its row's, else the detail's. */
+  const targetOf = (action: ViewAction, on: ActOn): string => action.entity ?? on.entity ?? id;
+
+  /**
+   * A press of an action the source draws enabled, at `on` (the buttons ask nothing for a disabled one): its dialog,
+   * which asks and queues the write to what it targets (#2811).
+   */
+  function act(action: ViewAction, on: ActOn) {
+    shown = { action, target: targetOf(action, on), title: on.title || (detail?.row.title ?? "") };
   }
 
   /** What the view's blocks may ask of the page: an entity row opens the item's address (#2723). */
@@ -226,7 +235,7 @@
     hrefOfPath: () => null,
     place: null,
     viewState: null,
-    act: press,
+    act,
     openRow: null,
     leftRow: () => null,
   };
@@ -250,7 +259,7 @@
       </div>
       {#if detail.web_url !== null || actions.length > 0 || refresh.offer(detail) !== null}
         <div class="tf-acts">
-          <TfActionButtons actions={headerActions} small={false} onpress={press} />
+          <TfActionButtons actions={headerActions} small={false} onpress={(action) => act(action, HEAD)} />
           {#if detail.web_url !== null}
             <a class="tf-btn tf-ghost" href={detail.web_url} title="Open in {detail.source.display_name} (O)" onclick={openLink} {@attach openKey(() => ({ url: detail?.web_url ?? null, source: detail?.source.id ?? null }))}><span class="tf-cut">Open in {detail.source.display_name}</span></a>
           {/if}
@@ -297,13 +306,13 @@
 </div>
 
 {#if shown !== null && detail !== null}
-  {@const action = shown}
-  {@const name = actionName(action.label)}
+  {@const open = shown}
+  {@const name = actionName(open.action.label)}
   <TfEntityAction
-    {action}
-    entityId={id}
-    title="{name} on {detail.row.title}"
-    what="{name.toLowerCase()} on {detail.row.title}"
+    action={open.action}
+    entityId={open.target}
+    title="{name} on {open.title}"
+    what="{name.toLowerCase()} on {open.title}"
     source={detail.source}
     submitWrite={ports.submitWrite}
     onclose={() => (shown = null)}
