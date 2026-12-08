@@ -2469,7 +2469,10 @@ mod tests {
         assert_eq!(view(vec![head(&retry)]).check_named_items(), Ok(()));
         let read: ViewAction = serde_json::from_value(retry.clone()).unwrap();
         assert_eq!(read.items, ["yard:t-1", "yard:t-2"]);
-        assert_eq!(serde_json::to_value(&read).unwrap()["items"], retry["items"]);
+        assert_eq!(
+            serde_json::to_value(&read).unwrap()["items"],
+            retry["items"]
+        );
         let none = serde_json::to_value(ViewAction::new("source_action", "Pause")).unwrap();
         assert!(none.get("items").is_none(), "{none}");
         let row = view(vec![block(serde_json::json!({
@@ -2499,7 +2502,12 @@ mod tests {
         let mut toolbar = view(vec![]);
         toolbar.actions = vec![serde_json::from_value(retry).unwrap()];
         toolbar.actions[0].bulk = true;
-        assert!(toolbar.check_named_items().unwrap_err().starts_with("the toolbar's"));
+        assert!(
+            toolbar
+                .check_named_items()
+                .unwrap_err()
+                .starts_with("the toolbar's")
+        );
     }
 
     /// #2773: a read by key or past the mirror names the table it is of, so

@@ -764,7 +764,11 @@ fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) ->
         gate_action.clone(),
     ];
     #[cfg(since_1_11)]
-    head_actions.extend(Narrow::of(state).scope.and_then(|lane| retry_all(source, lane, all)));
+    head_actions.extend(
+        Narrow::of(state)
+            .scope
+            .and_then(|lane| retry_all(source, lane, all)),
+    );
     let mut blocks = vec![json!({
         "type": "page_head", "crumbs": [], "title": "Yard", "chip": chip, "tone": chip_tone,
         "sub": format!("{held_count} transfers in {} lanes over the last {} minutes", lanes::LANES.len(), lanes::HELD_SECS / 60),

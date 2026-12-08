@@ -281,7 +281,10 @@ async fn an_action_that_names_its_items_queues_one_write_for_each_and_no_other()
         .expect("queued");
 
     let targets: Vec<_> = queued.iter().map(|w| w.entity_id.clone()).collect();
-    assert_eq!(targets, all.items, "one write for each item, in the order named");
+    assert_eq!(
+        targets, all.items,
+        "one write for each item, in the order named"
+    );
     assert_eq!(
         queued_rows(&state).await,
         all.items.len() as i64,

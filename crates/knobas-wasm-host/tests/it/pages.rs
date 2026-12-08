@@ -288,7 +288,10 @@ async fn a_lane_s_head_names_its_failed_transfers_in_1_11_and_not_before() {
             };
             assert_eq!(named(&view), wanted, "{lane}, 1.11.0 build: {current}");
         }
-        assert!(!current || lanes_with_failed > 0, "a lane holds a failed one at noon");
+        assert!(
+            !current || lanes_with_failed > 0,
+            "a lane holds a failed one at noon"
+        );
     }
 }
 
