@@ -417,7 +417,7 @@ function stepsOf(trace: Entry[]): ViewBlock {
  * step its label; where it failed or waits, a chip of its lane that opens the yard's table scoped to it. It leads to
  * `entry` (#2810), the place a step's press names, where the trace holds it.
  */
-function timelineOf(trace: Entry[], one: Transfer, entry: number | undefined): ViewBlock {
+function timelineOf(trace: Entry[], one: Transfer, focus: number | undefined): ViewBlock {
   const lane = one.head.facts[0]![1];
   return {
     type: "timeline",
@@ -430,7 +430,7 @@ function timelineOf(trace: Entry[], one: Transfer, entry: number | undefined): V
       ...(entry.tone === "err" || entry.tone === "warn" ? { chips: [{ label: lane, path: "", state: { scope: [one.lane] } }] } : {}),
     })),
     // The entry the address leads to (#2810), where it is one the trace holds.
-    ...(entry !== undefined && entry < trace.length ? { focus: entry } : {}),
+    ...(focus !== undefined && focus < trace.length ? { focus } : {}),
   };
 }
 

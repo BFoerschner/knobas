@@ -1024,9 +1024,9 @@ where
     //     blank -- see `SourceView::check_problems`. On the same addresses.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
     //     entries, a `total` only past what it sent, a `focus` only on an
-    //     entry it sent (#2810), instants RFC 3339
-    //     and oldest first, and chips worded and naming only keys its page
-    //     names -- see `SourceView::check_timelines`. On the same addresses,
+    //     entry it sent (#2810), instants RFC 3339 and oldest first, and
+    //     chips worded and naming only keys its page names -- see
+    //     `SourceView::check_timelines`. On the same addresses,
     //     and from 38 on 33 and 35 to 38 hold on every tab a page head of those
     //     addresses names too (a trace stands on its item's *Trace* tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();

@@ -265,10 +265,10 @@ impl SourceView {
     /// Whether every [`Block::Timeline`] of the view, those an arrangement
     /// holds too, keeps its shape (#2794): at most [`TIMELINE_ENTRIES`]
     /// entries, a `total` past what it sent and a `focus` on one it sent
-    /// (#2810), each instant RFC 3339 and
-    /// never before the one before it, and each chip worded and naming only
-    /// keys of `keys`, the view state its page names (a key the page does not
-    /// name is dropped from the address, so such a chip leads nowhere new).
+    /// (#2810), each instant RFC 3339 and never before the one before it,
+    /// and each chip worded and naming only keys of `keys`, the view state
+    /// its page names (a key the page does not name is dropped from the
+    /// address, so such a chip leads nowhere new).
     /// Battery clause 38.
     ///
     /// # Errors
