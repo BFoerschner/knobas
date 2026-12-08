@@ -48,6 +48,20 @@ function stateOf(c: Channel): "running" | "stopped" {
   return STATES.get(c.reference) ?? (c.reference === STOPS ? "stopped" : "running");
 }
 
+/** Whether channel `reference` is stopped at the fake's instant, with the writes that landed (#2802). */
+export function channelStopped(reference: string): boolean {
+  const channel = CHANNELS.find((c) => c.reference === reference);
+  return channel !== undefined && stateOf(channel) === "stopped";
+}
+
+/** The channels in the fixture's order, by reference: the order a page's banners stand in (#2802). */
+export const CHANNEL_ORDER: readonly string[] = CHANNELS.map((c) => c.reference);
+
+/** The lane name and the steps of channel `reference` (#2802), as the fixture's `Channel`. */
+export function channelOf(reference: string): { laneName: string; steps: readonly string[] } | undefined {
+  return CHANNELS.find((c) => c.reference === reference);
+}
+
 function errorOf(c: Channel): string | null {
   return c.reference === ERRS[0] && !RESET.has(c.reference) ? ERRS[1] : null;
 }

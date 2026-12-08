@@ -196,7 +196,11 @@ async fn the_banner_s_writes_recover_what_waited_and_start_the_channel() {
     let (start, recover) = (&banner[0][0], &banner[0][1]);
     assert!(!recover.items.is_empty());
     for item in &recover.items {
-        assert_eq!(mirrored(&state, item).await.as_deref(), Some("waiting"), "{item}");
+        assert_eq!(
+            mirrored(&state, item).await.as_deref(),
+            Some("waiting"),
+            "{item}"
+        );
     }
 
     let payloads = recover.items.iter().map(|item| on(item, recover)).collect();
@@ -204,7 +208,10 @@ async fn the_banner_s_writes_recover_what_waited_and_start_the_channel() {
         .await
         .expect("queued");
     let targets: Vec<_> = queued.iter().map(|w| w.entity_id.clone()).collect();
-    assert_eq!(targets, recover.items, "one write for each, against its item");
+    assert_eq!(
+        targets, recover.items,
+        "one write for each, against its item"
+    );
     for write in &queued {
         assert_eq!(settled(&state, write.id).await, WriteState::Sent);
     }

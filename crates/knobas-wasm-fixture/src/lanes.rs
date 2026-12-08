@@ -44,6 +44,12 @@
 //!   the rest, a step every [`STEP_SECS`], to rest `done`. Every read (the
 //!   page, a refresh, a sync, a run) folds the writes in, so all of them
 //!   agree.
+//! * **A stopped channel** (#2802, the 1.11.0 build's alone): a transfer
+//!   whose walk reaches a step that uses a channel (`channels::of`) while
+//!   that channel is stopped waits there, on it, from the step's middle,
+//!   until a write moves it or the yard lets it go: the channel running
+//!   again does not walk it on. *Recover* runs its step again and walks the
+//!   rest, as *Retry…* does a failed one's; the channel is not asked again.
 //! * **Recovery writes** (#2795): *Skip the step…* walks on from the step
 //!   after the one it stopped at, as if that had worked, to rest `done`;
 //!   *Abort…* ends it where it stands, in a seventh state, [`ABORTED`]
@@ -1193,10 +1199,7 @@ pub fn logged_before(
         all.into_iter()
             .map(|t| {
                 let standing = t.standing(now);
-                (
-                    t.shown_at(&standing),
-                    t.item(source, now),
-                )
+                (t.shown_at(&standing), t.item(source, now))
             })
             .collect(),
     )

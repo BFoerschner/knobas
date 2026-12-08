@@ -61,6 +61,16 @@
 //! that lane as an entity id, in the current build alone. The shell asks
 //! once with the count and writes *Retry…* to each of them.
 //!
+//! **A stopped channel's banner** (#2802, 1.11.0): a transfer that reached
+//! a step whose channel was stopped waits there on it (`lanes.rs`). Over the
+//! yard's table, in the whole yard or the lane the rail scoped, stands a
+//! `note` for each stopped channel that a transfer in scope waits on, with
+//! *Start REF* on the channel's item and *Recover all N…*, which names the
+//! transfers that wait on it. A waiting transfer's problem block names the
+//! channel it waits on and offers *Start REF* while that is stopped, and
+//! *Recover all N…* where others of its lane wait at its step. *Recover*
+//! (on its toolbar too) runs a waiting transfer's step again and walks on.
+//!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
 //! Neither names an item: the yard's gate is no item the fixture syncs, so
@@ -1151,7 +1161,11 @@ fn problem(
     } else {
         waiting(source, t, yard, channels)
     };
-    let actions = if held { actions } else { let_go(actions, &t.key) };
+    let actions = if held {
+        actions
+    } else {
+        let_go(actions, &t.key)
+    };
     let detail = words.or_else(|| lanes::stopped_words(&t.key).map(str::to_owned));
     Some(json!({
         "type": "problem", "heading": step, "detail": detail,
@@ -1210,12 +1224,7 @@ fn waiting(
 
 /// Before 1.11.0 a waiting transfer's problem block has no writes.
 #[cfg(not(since_1_11))]
-fn waiting(
-    _: &str,
-    _: &lanes::Held,
-    _: &[lanes::Held],
-    (): &Channels,
-) -> (Value, Option<String>) {
+fn waiting(_: &str, _: &lanes::Held, _: &[lanes::Held], (): &Channels) -> (Value, Option<String>) {
     (json!([]), None)
 }
 

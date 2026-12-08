@@ -404,12 +404,14 @@ async fn waiting_at(source: &dyn Source, lane: &str, step: &str) -> Vec<String> 
 /// actions' words.
 async fn problem_of(source: &dyn Source, entity: &str) -> (String, Vec<String>) {
     let key = entity.strip_prefix("yard:").unwrap();
-    let view = read(source, &PageAddress::new(PAGE, &format!("transfer/{key}"))).await;
+    let view = read(source, &PageAddress::new(PAGE, format!("transfer/{key}"))).await;
     view.sections[0]
         .blocks
         .iter()
         .find_map(|b| match b {
-            Block::Problem { detail, actions, .. } => Some((
+            Block::Problem {
+                detail, actions, ..
+            } => Some((
                 detail.clone().unwrap_or_default(),
                 actions.iter().map(|a| a.label.clone()).collect(),
             )),
@@ -461,7 +463,10 @@ async fn a_stopped_channel_s_banner_stands_over_every_scope_that_holds_a_transfe
             format!("Recover all {}…", recover.items.len())
         );
         for item in &recover.items {
-            assert!(at_stack.contains(item), "{item} waits at Stack: {at_stack:?}");
+            assert!(
+                at_stack.contains(item),
+                "{item} waits at Stack: {at_stack:?}"
+            );
         }
         assert_eq!(actions.len(), 2);
         assert!(seen.is_none_or(|items: Vec<String>| items == recover.items));
@@ -470,7 +475,11 @@ async fn a_stopped_channel_s_banner_stands_over_every_scope_that_holds_a_transfe
     let items = seen.unwrap();
     for scope in ["feeder", "rail"] {
         let view = read(&*source, &transfers_tab(Some(scope))).await;
-        assert_eq!(notes(&view), [], "no transfer of the {scope} lane waits on a stopped channel");
+        assert_eq!(
+            notes(&view),
+            [],
+            "no transfer of the {scope} lane waits on a stopped channel"
+        );
     }
     for item in &items {
         let (detail, actions) = problem_of(&*source, item).await;

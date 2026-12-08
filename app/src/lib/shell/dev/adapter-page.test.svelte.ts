@@ -32,7 +32,7 @@ test("the yard opened at its address lists its transfers, and the watch reads ag
 test("a pill changes the address, and the narrowed table is drawn", async () => {
   await openPage(YARD);
   await until(() => drawnRows().length === 39, "the table never drew");
-  expect(pills()).toEqual(["Running 3", "Waiting 2", "Failed 1", "Paused 1", "Done 32"]);
+  expect(pills()).toEqual(["Running 3", "Waiting 4", "Failed 1", "Paused 1", "Done 30"]);
 
   press(pill("Failed"));
   await until(() => drawnRows().length === 1, "the failed pill never narrowed the table");
