@@ -232,3 +232,63 @@ async fn a_bulk_over_the_picked_rows_queues_one_write_for_each_row_that_takes_it
     );
     state.scheduler.shutdown().await;
 }
+
+/// **An action that names its items writes to those and no others** (#2801,
+/// spec #2784): the yard's head scoped to a lane carries *Retry all N…*,
+/// naming the lane's failed transfers. The shell queues one write for each
+/// item it names, in one command and in the order named, and the queue
+/// holds exactly those: no failed transfer of another lane, no row of the
+/// table. Each is sent on its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_that_names_its_items_queues_one_write_for_each_and_no_other() {
+    let state = yard("bulk_writes_named").await;
+    let mut found = None;
+    for lane in ["reefer", "feeder", "rail"] {
+        let mut address = PageAddress::new(PAGE, "");
+        address.state.insert("scope".into(), vec![lane.into()]);
+        let view = read(&state, &address).await;
+        let Some(knobas_source::view::Block::PageHead { actions, .. }) =
+            view.sections[0].blocks.first()
+        else {
+            panic!("a head first: {view:?}");
+        };
+        if let Some(all) = actions.iter().find(|a| !a.items.is_empty()) {
+            found = Some(all.clone());
+            break;
+        }
+    }
+    let all = found.expect("a lane's head names its failed transfers at noon");
+    assert!(all.label.starts_with("Retry all"), "{all:?}");
+    let failed: Vec<String> = rows(&read(&state, &PageAddress::new(PAGE, "")).await)
+        .iter()
+        .filter(|row| crate::page_writes::state_of(row) == "failed")
+        .map(|row| row.entity.clone().unwrap())
+        .collect();
+    assert!(
+        all.items.iter().all(|item| failed.contains(item)) && all.items.len() < failed.len(),
+        "it names some of the yard's failed transfers, those of its lane: {:?} of {failed:?}",
+        all.items
+    );
+    // As the shell builds them: the action's fixed answers, against each item.
+    let payloads: Vec<_> = all
+        .items
+        .iter()
+        .map(|item| json!({ "SourceAction": { "entity": item, "id": all.values["id"], "fields": {} } }))
+        .collect();
+
+    let queued = write_queue::submit_all_in_background(&state, payloads)
+        .await
+        .expect("queued");
+
+    let targets: Vec<_> = queued.iter().map(|w| w.entity_id.clone()).collect();
+    assert_eq!(targets, all.items, "one write for each item, in the order named");
+    assert_eq!(
+        queued_rows(&state).await,
+        all.items.len() as i64,
+        "and no write to anything it does not name"
+    );
+    for write in &queued {
+        assert_eq!(settled(&state, write.id).await, WriteState::Sent);
+    }
+    state.scheduler.shutdown().await;
+}
