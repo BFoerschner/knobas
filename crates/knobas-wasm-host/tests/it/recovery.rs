@@ -364,25 +364,28 @@ async fn an_aborted_transfer_ends_where_it_stands() {
 /// recovered"): an aborted transfer's *Restart…* asks in the fixture's
 /// sentence, then walks it again from its first step, a step every 10 s,
 /// and it comes to rest `done`. Its trace says the reader restarted it,
-/// then heads every step again in order, then the rest. A running one is
-/// not restarted.
+/// then heads every step again in order, then the rest. A failed one is
+/// not restarted (it has *Retry…*); one it aborted is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restarted_transfer_walks_from_its_first_step_and_comes_to_rest() {
     let source = movable_yard(NOON);
-    let running = first_in(&*source, "running").await;
-    let entity = running.entity.clone().unwrap();
+    // A failed one stopped at its third step or later, so a walk from the
+    // first is told apart from one where it stood.
+    let failed = first_in(&*source, "failed").await;
+    let entity = failed.entity.clone().unwrap();
+    assert!(refreshed(&*source, &entity).await["step"].as_u64() >= Some(3));
     let refused = source.write(write(&entity, "restart_transfer")).await;
     assert!(
         matches!(&refused, Err(SourceError::Protocol { message, .. })
             if message.contains("takes a done or aborted transfer")),
-        "a running one is not restarted: {refused:?}"
+        "a failed one is not restarted: {refused:?}"
     );
     source
         .write(write(&entity, "abort_transfer"))
         .await
         .expect("it lands");
     ahead(&*source, 30).await;
-    let (_, actions) = toolbar(&*source, &running.key).await;
+    let (_, actions) = toolbar(&*source, &failed.key).await;
     let asks = actions
         .iter()
         .find(|a| a.label == "Restart…")
@@ -399,7 +402,7 @@ async fn a_restarted_transfer_walks_from_its_first_step_and_comes_to_rest() {
         asks,
         format!(
             "Restart {}? It runs again from its first step, {first}: every step runs a second time, and nothing it did the first time is undone.",
-            running.key
+            failed.key
         )
     );
 
@@ -418,7 +421,7 @@ async fn a_restarted_transfer_walks_from_its_first_step_and_comes_to_rest() {
     assert!(!rested["finished"].is_null());
     let steps = rested["steps"].as_u64().unwrap();
 
-    let trace = trace_texts(&*source, &running.key).await;
+    let trace = trace_texts(&*source, &failed.key).await;
     let after: Vec<&str> = trace
         .iter()
         .map(String::as_str)
