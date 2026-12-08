@@ -1080,9 +1080,10 @@ pub(crate) async fn after_landing(
     }
     let item = super::effects::EffectAnswer::of(refreshed);
     // An item it was read back by that has not come to rest (a build it
-    // started) is read on until it rests, beside the run that follows the
-    // write (the TeamCity run fix, 2026-11-25): that run catches the item
-    // where it stands then, and the next scheduled one is minutes away.
+    // started, a transfer still moving) is read on until it rests, beside
+    // the run that follows the write (ADR-0031 as amended 2026-12-07,
+    // #2804): that run catches the item where it stands then, and the next
+    // scheduled one is minutes away.
     let followed =
         super::follow_run::follow_if_unrested(scheduler, &write.source_id, &entity).await;
     // What else the write moved, as its op declares it, each read at its own
@@ -1201,9 +1202,9 @@ pub(crate) struct FollowLandings {
     /// The landed writes whose [`after_landing`] has not ended, counted per
     /// source: what [`sync_after_write`] waits out (#2115).
     following: Following,
-    /// The written items being read until they rest
-    /// ([`super::follow_run`], the TeamCity run fix). Not counted in
-    /// `following`: the run after a write does not wait for an item to rest.
+    /// The written items being read until they rest, of any kind that comes
+    /// to rest ([`super::follow_run`], #2804). Not counted in `following`:
+    /// the run after a write does not wait for an item to rest.
     follows: super::follow_run::ItemFollows,
     /// The scopes looked at again after a branch moved
     /// ([`super::look_again`], #2585).
