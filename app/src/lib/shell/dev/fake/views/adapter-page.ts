@@ -658,10 +658,31 @@ function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[], sourc
 }
 
 /**
+ * When a transfer started and how long it took, as its *Overview*'s facts (story 10, #2817), from its row's *Started* and
+ * *Took*: one that counts on has taken its time so far. The fixture's `family/pages.rs::times` says them the same way.
+ */
+function timesOf(row: TableRow): [string, string][] {
+  const times: [string, string][] = [];
+  for (const cell of row.cells) {
+    if (cell?.type === "instant") times.push(["Started", cell.at]);
+    if (cell?.type === "duration") times.push(["Took", `${lasted(cell.seconds)}${cell.since === null ? "" : " so far"}`]);
+  }
+  return times;
+}
+
+/** `secs` in words, to the second under an hour (`42 s`, `4 min 12 s`, `1 h 4 min`), as the fixture's `lasted`. */
+function lasted(secs: number): string {
+  const [h, m, s] = [Math.floor(secs / 3600), Math.floor((secs % 3600) / 60), secs % 60];
+  if (h > 0) return `${h} h ${m} min`;
+  return m > 0 ? `${m} min ${s} s` : `${s} s`;
+}
+
+/**
  * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
  * as a row read past the mirror does; a key the log does not hold says so. Its head has the tabs *Overview* and *Trace*
  * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
- * (#2792); *Trace* draws the trace as a *Timeline* (#2794). *Overview* opens with a problem block where it stopped (#2793), then its facts.
+ * (#2792); *Trace* draws the trace as a *Timeline* (#2794). *Overview* opens with a problem block where it stopped (#2793), then its facts,
+ * which end with when it started and how long it took (story 10, #2817).
  */
 function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true, entry?: number): SourceView {
   const found = lanes ? held.find((one) => one.row.key === key) : undefined;
@@ -678,7 +699,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   const actions = takes ? own : letGo(own, key);
   // The others it counts are what the yard holds, or on a draw from the mirror what the mirror keeps.
   const problem = problemOf(found, yard, actions, sourceId, takes);
-  const overview: ViewBlock[] = [...(problem === null ? [] : [problem]), { type: "facts", facts: facts.map(([label, value]) => ({ label, value, tone: null })) }];
+  const overview: ViewBlock[] = [...(problem === null ? [] : [problem]), { type: "facts", facts: [...facts, ...timesOf(found.row)].map(([label, value]) => ({ label, value, tone: null })) }];
   return page([
     // A transfer's address names a pace of its own (#2743), as the fixture's does.
     head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], pace: "2s",

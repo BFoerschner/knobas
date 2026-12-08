@@ -304,6 +304,13 @@ or more each read took 30 to 190 ms and the 1x first press went over, while `ada
 no read, held (#2806). Before taking such a miss for the page's, compare the first `page_view` in `--timings` with the
 ticks around it: when they cost the same, the time is the machine's.
 
+**A failed transfer's Overview** (`adapter-problem`, spec #2784, story 79, #2817) starts on the yard narrowed to
+*Failed* (`?state=failed`) and presses its first row, useful once the *Overview*'s problem block (`.tf-problem`) is
+drawn: the step it failed at, the fixture's words for why, how many others of its lane stopped there, and *Retry…*. It
+measures the page where the problem block is drawn, which `adapter-row` passes by, since it is useful at the head's
+title. One transfer in twelve fails, so the yard always holds a few. The return goes back by the narrowed yard's address
+(`backGo`), so it presses a failed row again. It holds the yard's lines.
+
 **Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
 `localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
 `--trace-places` names (every place without it) under a Chrome trace with V8's and Blink's GC events, one file a round

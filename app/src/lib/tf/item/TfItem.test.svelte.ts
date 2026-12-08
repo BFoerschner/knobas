@@ -13,6 +13,7 @@ import { toasts } from "../../shell/toasts.svelte";
 import type { WriteFollower } from "../../shell/follow-write";
 import { echoWrite, forgetEchoes } from "../queued.svelte";
 import TfItem, { type ItemPorts } from "./TfItem.svelte";
+import { dialog } from "../../shell/test-dom";
 
 const ID = "surveys:survey-1";
 const BODY = "quaywright inspection of quay crane 4: hoist brake worn, booked for Tuesday";
@@ -235,7 +236,6 @@ function rowOf(key: string): HTMLElement {
   return row;
 }
 
-const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
 const buttonIn = (el: ParentNode | null, words: string) => [...(el?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => one.textContent?.trim() === words);
 
 test("a row's action on a detail targets the row's item, and its dialog names the row", async () => {

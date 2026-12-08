@@ -19,6 +19,7 @@ import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { until as waitUntil } from "../test-wait";
+import { dialog } from "../test-dom";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
 import { attach as attachMoves } from "./fake/moves";
 
@@ -249,8 +250,7 @@ export const problem = (): { words: string; buttons: string[] } | null => {
   const el = shown()?.querySelector<HTMLElement>(".tf-problem");
   return el === null || el === undefined ? null : { words: text(el), buttons: [...el.querySelectorAll("button")].map(text) };
 };
-/** The open dialog, wherever the app put it. */
-export const dialog = (): HTMLElement | null => document.querySelector<HTMLElement>("[role=dialog]");
+export { dialog };
 /** The open dialog's paragraphs: what it says. */
 export const dialogLines = (): string[] => [...(dialog()?.querySelectorAll("p") ?? [])].map(text);
 /** The filter bar's pill buttons. */

@@ -1,6 +1,7 @@
 /**
  * A *Problem* block over the fake (#2793): a stopped transfer's *Overview* opens with the shared problem block, then its
- * facts; a running one has none. The block's action queues through the write queue and echoes on the page head, and
+ * facts, which end with when it started and how long it took (story 10, #2817); a running one has no problem, and has
+ * taken its time so far. The block's action queues through the write queue and echoes on the page head, and
  * over a draw from the mirror it is disabled.
  */
 import { expect, test } from "vitest";
@@ -19,6 +20,12 @@ const RUNNING = "reefer-89806319";
 const problem = (): HTMLElement | null => shown()?.querySelector("h3")?.parentElement ?? null;
 /** The facts' labels, as drawn. */
 const factLabels = () => [...(shown()?.querySelectorAll("dt") ?? [])].map(text);
+/** The facts' values, as drawn, by label. */
+const factValues = () => Object.fromEntries([...(shown()?.querySelectorAll("dt") ?? [])].map((dt) => [text(dt), text(dt.nextElementSibling as HTMLElement)]));
+/** When the fake's transfers started: an instant to the second. */
+const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+/** How long one took: seconds under a minute, else minutes and seconds (the fake's yard is under an hour old). */
+const TOOK = /^(\d+ min )?\d+ s$/;
 /** The problem block's button whose words are `words`. */
 function problemButton(words: string): HTMLButtonElement {
   const found = [...(problem()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b) === words);
@@ -33,15 +40,21 @@ test("a stopped transfer's Overview opens with its problem, drawn as the run pag
   expect(lines(problem())).toEqual(["Lift", "The crane did not answer within 30 s.", "Retry", "2 other transfers of the Rail lane wait at Lift."]);
   const facts = shown()!.querySelector("dl")!;
   expect(problem()!.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING, "the facts come after it").toBeTruthy();
-  expect(factLabels()).toEqual(["Lane", "Flow", "Container", "Bay"]);
+  expect(factLabels()).toEqual(["Lane", "Flow", "Container", "Bay", "Started", "Took"]);
+  expect(factValues()["Started"]).toMatch(INSTANT);
+  expect(factValues()["Took"], "it has ended, so its time is over").toMatch(TOOK);
 });
 
-test("a running transfer's Overview has no problem block, only its facts", async () => {
+test("a running transfer's Overview has no problem block, only its facts, and has taken its time so far", async () => {
   await openPage(`${YARD}/transfer/${RUNNING}`);
   await until(() => factLabels().length > 0, "the facts never drew");
   expect(problem()).toBeNull();
   expect(shown()!.querySelector("pre")).toBeNull();
-  expect(factLabels()).toEqual(["Lane", "Flow", "Container", "Bay"]);
+  expect(factLabels()).toEqual(["Lane", "Flow", "Container", "Bay", "Started", "Took"]);
+  expect(factValues()["Started"]).toMatch(INSTANT);
+  const took = factValues()["Took"]!;
+  expect(took.endsWith(" so far"), took).toBe(true);
+  expect(took.replace(/ so far$/, "")).toMatch(TOOK);
 });
 
 test("the problem's action asks in the adapter's sentence, queues through the write queue, and echoes on the page head", async () => {

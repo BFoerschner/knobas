@@ -34,7 +34,7 @@ async fn yard_at_noon(name: &str) -> SourcesState {
 }
 
 /// Sync the yard once and wait for the run to end.
-async fn synced(state: &SourcesState) {
+pub(crate) async fn synced(state: &SourcesState) {
     let run = state
         .scheduler
         .trigger("yard", knobas_sync::SyncTrigger::Manual, None)

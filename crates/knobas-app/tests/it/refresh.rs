@@ -1458,7 +1458,8 @@ async fn mirrored_state(pool: &sqlx::PgPool) -> Option<String> {
 }
 
 /// **A run started in knobas moves on in the mirror as it moves at the
-/// source** (the TeamCity run fix, 2026-11-25): queued at the read-back, then
+/// source** (the read-back follow; ruling 2026-11-25, a started run moves
+/// on at once): queued at the read-back, then
 /// running and finished within a read of each, with no run of the source;
 /// then nothing reads it again.
 #[tokio::test(flavor = "multi_thread")]

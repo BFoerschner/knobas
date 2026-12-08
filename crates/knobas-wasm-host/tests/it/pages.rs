@@ -763,7 +763,9 @@ async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
 /// *Overview* opens with one after its head and steps, headed by the step it
 /// failed at, the fixture's words as the detail, how many others of its
 /// lane stopped there as the context, and *Retry…* naming the transfer; then
-/// its facts. A running one has none, nor has its *Trace* tab.
+/// its facts, which end with when it started and how long it took, as its
+/// row says (story 10, #2817). A running one has no problem and has taken
+/// its time so far; nor has its *Trace* tab a problem.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     let source = movable_yard("2026-12-01T12:00:00Z");
@@ -818,7 +820,13 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     let entity = failed.entity.clone().unwrap();
     assert_eq!(labels, [("Retry…", Some(entity.as_str()))]);
     let labels: Vec<&str> = facts.iter().map(|f| f.label.as_str()).collect();
-    assert_eq!(labels, ["Lane", "Flow", "Container", "Bay"]);
+    assert_eq!(
+        labels,
+        ["Lane", "Flow", "Container", "Bay", "Started", "Took"]
+    );
+    let (started, took) = times_of(&failed);
+    assert_eq!(facts[4].value, started, "Started as its row says");
+    assert_eq!(facts[5].value, took, "Took as its row says");
 
     let traced = read(trace_tab(&failed.key)).await;
     assert!(
@@ -830,17 +838,46 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     );
     let running = first_in(source.as_ref(), "running").await;
     let view = read(PageAddress::new(PAGE, format!("transfer/{}", running.key))).await;
-    assert!(
-        matches!(
-            view.sections[0].blocks[..],
-            [
-                Block::PageHead { .. },
-                Block::Steps { .. },
-                Block::Facts { .. }
-            ]
-        ),
-        "a running one has no problem: {view:?}"
+    let [
+        Block::PageHead { .. },
+        Block::Steps { .. },
+        Block::Facts { facts },
+    ] = &view.sections[0].blocks[..]
+    else {
+        panic!("a running one has no problem: {view:?}");
+    };
+    let (started, took) = times_of(&running);
+    let times: Vec<(&str, &str)> = facts[4..]
+        .iter()
+        .map(|f| (f.label.as_str(), f.value.as_str()))
+        .collect();
+    assert_eq!(
+        times,
+        [("Started", started.as_str()), ("Took", took.as_str())],
+        "the clock stands still, so its time so far is its row's"
     );
+    assert!(took.ends_with(" so far"), "{took}");
+}
+
+/// What a transfer's row says of its times (#2817): its *Started* instant,
+/// and its *Took* in an *Overview*'s words, `so far` where it counts on.
+fn times_of(row: &knobas_source::table::TableRow) -> (String, String) {
+    use knobas_source::view::ViewValue;
+    let Some(ViewValue::Instant { at }) = &row.cells[8] else {
+        panic!("Started: {row:?}");
+    };
+    let Some(ViewValue::Duration { seconds, since }) = &row.cells[9] else {
+        panic!("Took: {row:?}");
+    };
+    let (m, s) = (seconds / 60, seconds % 60);
+    assert!(m < 60, "under an hour at noon: {seconds}");
+    let words = if m == 0 {
+        format!("{s} s")
+    } else {
+        format!("{m} min {s} s")
+    };
+    let so_far = if since.is_some() { " so far" } else { "" };
+    (at.clone(), format!("{words}{so_far}"))
 }
 
 /// A write moves the transfer on (#2790): a retried transfer walks its steps

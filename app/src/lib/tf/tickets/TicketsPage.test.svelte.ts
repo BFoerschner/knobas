@@ -14,6 +14,7 @@ import TicketsPage, { type TicketsPorts } from "./TicketsPage.svelte";
 import { sourceRoles } from "../roles.svelte";
 import { LANE_FIELDS, laneOf } from "./tickets";
 import { until } from "../../shell/test-wait";
+import { dialog } from "../../shell/test-dom";
 
 // Every command that reaches the bridge past the page's ports, by name: the
 // page takes its reads through `ports`, so the list stays empty unless a read
@@ -307,8 +308,6 @@ function menuOf(name: string): HTMLButtonElement {
 function menuItem(label: string): HTMLButtonElement {
   return [...target.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find((b) => b.textContent === label)!;
 }
-
-const dialog = () => document.querySelector<HTMLElement>("[role=dialog]");
 
 test("a card counts its comments above zero and names its epic", async () => {
   await open(harness());
