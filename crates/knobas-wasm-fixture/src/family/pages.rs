@@ -37,9 +37,10 @@
 //!
 //! **A transfer's toolbar** (#2795), on its own address, holds the writes
 //! its state allows ([`toolbar`]): its row's, then *Skip the step…*,
-//! *Abort…* and *Delete…*, each asking in a sentence that says what will
-//! not happen afterwards. A landed *Delete…* makes the yard forget the
-//! transfer (`lanes.rs`): its address then says the yard holds none.
+//! *Abort…*, *Restart…* (#2813) and *Delete…*, each asking in a sentence
+//! that says what will not happen afterwards. A landed *Delete…* makes
+//! the yard forget the transfer (`lanes.rs`): its address then says the
+//! yard holds none.
 //!
 //! **A transfer's trace** (#2790): its address answers the trace the
 //! fixture derives from the clock (`lanes::trace`), in the current build
@@ -504,10 +505,13 @@ pub(crate) const RETRY: &str = "retry_transfer";
 /// The recovery writes of a transfer's toolbar (#2795).
 pub(crate) const SKIP: &str = "skip_step";
 pub(crate) const ABORT: &str = "abort_transfer";
+/// Taken on a transfer that has ended and not failed, as the mockup's
+/// *Restart* (#2813): a failed one has *Retry…*.
+pub(crate) const RESTART: &str = "restart_transfer";
 pub(crate) const DELETE: &str = "delete_transfer";
 /// *Recover* (#2802): a waiting transfer runs its step again and walks on.
 pub(crate) const RECOVER: &str = "recover_transfer";
-const ACTS: [(&str, &[&str], lanes::Act); 7] = [
+const ACTS: [(&str, &[&str], lanes::Act); 8] = [
     (PAUSE, &["running"], lanes::Act::Pause),
     (RESUME, &["paused"], lanes::Act::Resume),
     (RETRY, &["failed"], lanes::Act::Retry),
@@ -517,6 +521,7 @@ const ACTS: [(&str, &[&str], lanes::Act); 7] = [
         &["running", "paused", "waiting", "failed"],
         lanes::Act::Abort,
     ),
+    (RESTART, &["done", lanes::ABORTED], lanes::Act::Restart),
     (
         DELETE,
         &[
@@ -1399,10 +1404,11 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Va
 
 /// A transfer's toolbar on its own address (#2795): the writes its state
 /// allows and no other, its row's first, then *Skip the step…* (a waiting
-/// or failed one), *Abort…* (one that has not ended, or failed) and
-/// *Delete…* (any). The three ask in a sentence that says what will not
-/// happen afterwards; *Abort…* and *Delete…* are drawn as a danger. Each
-/// names the transfer, since the address is no item, and none is bulk-able.
+/// or failed one), *Abort…* (one that has not ended, or failed),
+/// *Restart…* (a done or aborted one, #2813) and *Delete…* (any). The four
+/// ask in a sentence that says what will not happen afterwards; *Abort…*
+/// and *Delete…* are drawn as a danger. Each names the transfer, since
+/// the address is no item, and none is bulk-able.
 /// Which states allow which write is [`ACTS`]'. One the yard no longer
 /// `held` draws them all disabled with the reason ([`let_go`]).
 fn toolbar(source: &str, t: &lanes::Held, held: bool) -> Value {
@@ -1435,9 +1441,20 @@ fn toolbar(source: &str, t: &lanes::Held, held: bool) -> Value {
             "Abort…",
             ABORT,
             format!(
-                "Abort {key}? It ends where it stands, at {step}. No step after it happens, and it can't be recovered afterwards."
+                "Abort {key}? It ends where it stands, at {step}. No step after it happens, and it can't be recovered afterwards, only restarted from its first step."
             ),
             true,
+        ));
+    }
+    if allows(RESTART, t.state) {
+        let first = lanes::first_step(t);
+        more.push(ask(
+            "Restart…",
+            RESTART,
+            format!(
+                "Restart {key}? It runs again from its first step, {first}, and each step it already ran runs once more. Nothing it did before is undone."
+            ),
+            false,
         ));
     }
     if allows(DELETE, t.state) {

@@ -2,7 +2,9 @@
 //! the fixture's page, as `page_writes` runs it. A *Delete…* goes through
 //! the write queue like every other write, echoes, and takes the transfer
 //! out of the mirror: the read-back's refresh answers gone, so knobas
-//! tombstones it, and the launcher no longer finds it.
+//! tombstones it, and the launcher no longer finds it. A *Restart…*
+//! (#2813) is queued the same way, echoes, and the transfer it walks again
+//! is followed until it rests.
 
 use knobas_app::sources::{SourcesState, write_queue};
 use knobas_core::write_queue::WriteState;
@@ -10,7 +12,7 @@ use knobas_source::page::PageAddress;
 use knobas_source::view::{Block, ViewAction};
 use serde_json::json;
 
-use crate::page_writes::{PAGE, mirrored, movable, read, rows, state_of};
+use crate::page_writes::{PAGE, ahead, mirrored, movable, read, rows, state_of};
 use crate::refresh::{run_after, settled};
 
 /// The launcher's hits for `raw` among the yard's items.
@@ -134,6 +136,60 @@ async fn a_delete_that_lands_leaves_the_transfer_tombstoned() {
         verbs.first().map(String::as_str) == Some("queued"),
         "echoed: {verbs:?}"
     );
+    state.scheduler.shutdown().await;
+}
+
+/// **A Restart is queued, echoes, and is followed until it rests**
+/// (#2813): a done transfer's toolbar offers *Restart…*, which asks; it is
+/// queued as the page queues it, against the transfer its action names,
+/// sent and echoed. The read-back finds the transfer running again, none of
+/// the states it rests in, so it is followed though no page shows it; once
+/// the clock walks it to `done`, the follow brings that in and ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_is_queued_echoes_and_is_followed_until_it_rests() {
+    let state = movable("page_recovery_restart").await;
+    let done = rows(&read(&state, &PageAddress::new(PAGE, "")).await)
+        .into_iter()
+        .find(|r| state_of(r) == "done")
+        .expect("a done transfer now");
+    let entity = done.entity.clone().unwrap();
+    let restart = toolbar(&state, &done.key)
+        .await
+        .into_iter()
+        .find(|a| a.label == "Restart…")
+        .expect("a done transfer's toolbar offers Restart…");
+    assert!(restart.confirm.is_some(), "it asks");
+    let queued = write_queue::submit_in_background(
+        &state,
+        json!({ "SourceAction": {
+            "entity": restart.entity.clone().expect("it names the transfer"),
+            "id": restart.values["id"],
+            "fields": {},
+        } }),
+    )
+    .await
+    .expect("queued");
+    assert_eq!(queued.entity_id, entity, "held against its item");
+    assert_eq!(settled(&state, queued.id).await, WriteState::Sent);
+    run_after(&state.pool, "yard", queued.id).await;
+    assert_eq!(mirrored(&state, &entity).await.as_deref(), Some("running"));
+    let verbs = echoes(&state, queued.id).await;
+    assert!(
+        verbs.first().map(String::as_str) == Some("queued"),
+        "echoed: {verbs:?}"
+    );
+    let followed = || knobas_app::sources::follow_run::followed(&state.scheduler, "yard");
+    crate::refresh::until("the restarted transfer is followed", || async {
+        followed() == [entity.clone()]
+    })
+    .await;
+
+    ahead(&state, 120).await;
+    crate::refresh::until("the follow brings it rested", || async {
+        mirrored(&state, &entity).await.as_deref() == Some("done")
+    })
+    .await;
+    crate::refresh::until("the follow ends", || async { followed().is_empty() }).await;
     state.scheduler.shutdown().await;
 }
 

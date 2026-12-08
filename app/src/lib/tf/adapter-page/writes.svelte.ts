@@ -33,7 +33,7 @@ import { toastQueued } from "../../shell/queued-toast";
 import { push } from "../../shell/toasts.svelte";
 import type { ActOn, BulkItem } from "../blocks/TfBlocks.svelte";
 import { bulkAsk, bulkQueued, namedItems, namedWrites } from "../blocks/bulk";
-import { echoedEntities, echoesOn, echoWrite, settleEchoes, type Echo } from "../queued.svelte";
+import { echoWords, echoWrite, sentOn, settleSent } from "../queued.svelte";
 import { addressTarget, ON_ITEM, readShows, withAddress } from "./address";
 import { askSentence, asksFirst } from "./asks.svelte";
 
@@ -230,19 +230,12 @@ export class PageWrites {
    * for an action that names none, on the address in front where it was pressed.
    */
   echoAt(actions: readonly ViewAction[], on: ActOn): string | null {
-    const targets = new Map<string, WriteTarget>();
+    const places = new Map<string, { entity: string; kind: string }>();
     for (const action of actions.length === 0 ? [null] : actions) {
       const target = action === null ? (on.entity === null ? null : { id: on.entity, address: null }) : this.targetOf(action, on);
-      if (target !== null) targets.set(`${target.id}\u0000${echoKind(target, on)}`, target);
+      if (target !== null) places.set(`${target.id}\u0000${echoKind(target, on)}`, { entity: target.id, kind: echoKind(target, on) });
     }
-    const surface = this.#host.surface();
-    for (const target of targets.values()) {
-      const mine = echoesOn(target.id, echoKind(target, on))
-        .filter((one: Echo) => one.surface === surface)
-        .at(-1);
-      if (mine !== undefined) return `${mine.text} ${mine.state}`;
-    }
-    return null;
+    return echoWords(this.#host.surface(), places.values());
   }
 
   /**
@@ -252,19 +245,11 @@ export class PageWrites {
    */
   sentBefore(id: string, address: PageAddress): Set<number> {
     const here = addressTarget(id, address);
-    const surface = untrack(() => this.#host.surface());
-    const sent = new Set<number>();
-    for (const entity of untrack(echoedEntities)) {
-      for (const one of untrack(() => echoesOn(entity))) {
-        if (readShows(one.kind, entity, here) && one.surface === surface && one.state === "sent" && one.write !== null) sent.add(one.write);
-      }
-    }
-    return sent;
+    return sentOn(untrack(() => this.#host.surface()), (entity, one) => readShows(one.kind, entity, here));
   }
 
   /** A read asked after `sent` went landed: their echoes go, the read shows the state itself. */
   settle(sent: ReadonlySet<number>): void {
-    if (sent.size === 0) return;
-    for (const entity of echoedEntities()) settleEchoes(entity, (one) => one.write !== null && sent.has(one.write));
+    settleSent(sent);
   }
 }
