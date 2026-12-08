@@ -1,8 +1,10 @@
 //! **Recovery writes on a transfer** (#2795, spec #2784): a transfer's
 //! toolbar on its own address holds the writes its state allows and leaves
 //! the others out; one it allows but cannot take now is drawn disabled with
-//! the fixture's reason. *Skip the step…*, *Abort…* and *Delete…* each ask
-//! in a sentence that says what will not happen afterwards. A landed
+//! the fixture's reason. *Skip the step…*, *Abort…*, *Restart…* (#2813)
+//! and *Delete…* each ask in a sentence that says what will not happen
+//! afterwards. A landed *Restart…* walks the transfer again from its first
+//! step to rest `done`. A landed
 //! *Delete…* takes the transfer out of the yard: its refresh answers gone,
 //! handed the mirror's payload or not, so knobas tombstones it.
 
@@ -129,7 +131,8 @@ fn d(label: &str, id: &str, disabled: Option<&str>, asks: bool, danger: bool) ->
 /// transfer *Pause*, *Abort…* and *Delete…*; a paused one *Resume* in place
 /// of *Pause*; a waiting one *Pause* disabled with the fixture's reason,
 /// *Skip the step…*, *Abort…* and *Delete…*; a failed one *Retry…* in place
-/// of *Pause*; a done one *Delete…* alone. Each names the transfer, since
+/// of *Pause*; a done one *Restart…* (#2813) and *Delete…*. Each names the
+/// transfer, since
 /// the address is no item, and none is bulk-able.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
@@ -137,6 +140,7 @@ async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
     let delete = || d("Delete…", "delete_transfer", None, true, true);
     let abort = || d("Abort…", "abort_transfer", None, true, true);
     let skip = || d("Skip the step…", "skip_step", None, true, false);
+    let restart = || d("Restart…", "restart_transfer", None, true, false);
     let wanted = |word: &str| -> Vec<Drawn> {
         match word {
             "running" => vec![
@@ -167,7 +171,7 @@ async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
                 abort(),
                 delete(),
             ],
-            "done" => vec![delete()],
+            "done" => vec![restart(), delete()],
             other => panic!("no {other} transfer at noon"),
         }
     };
@@ -185,7 +189,12 @@ async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
         }
     }
     let descriptor = source.descriptor();
-    for id in ["skip_step", "abort_transfer", "delete_transfer"] {
+    for id in [
+        "skip_step",
+        "abort_transfer",
+        "restart_transfer",
+        "delete_transfer",
+    ] {
         assert!(
             descriptor.source_actions.iter().any(|a| a == id),
             "{id} is declared"
@@ -220,7 +229,7 @@ async fn each_asking_write_says_what_will_not_happen_afterwards() {
     assert_eq!(
         asks("abort_transfer"),
         format!(
-            "Abort {key}? It ends where it stands, at {step}. No step after it happens, and it can't be recovered afterwards."
+            "Abort {key}? It ends where it stands, at {step}. No step after it happens, and it can't be recovered afterwards, only restarted from its first step."
         )
     );
     assert_eq!(
@@ -325,7 +334,7 @@ async fn a_skipped_step_walks_on_past_it_and_comes_to_rest() {
 
 /// **Abort…** (#2795): a running transfer ends where it stands, `aborted`,
 /// with a finished instant, and stays there as the clock moves; its toolbar
-/// then offers *Delete…* alone.
+/// then offers *Restart…* (#2813) and *Delete…*.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_aborted_transfer_ends_where_it_stands() {
     let source = movable_yard(NOON);
@@ -344,8 +353,103 @@ async fn an_aborted_transfer_ends_where_it_stands() {
     let (_, actions) = toolbar(&*source, &running.key).await;
     assert_eq!(
         drawn(&actions),
-        [d("Delete…", "delete_transfer", None, true, true)]
+        [
+            d("Restart…", "restart_transfer", None, true, false),
+            d("Delete…", "delete_transfer", None, true, true),
+        ]
     );
+}
+
+/// **Restart…** (#2813, spec: "an aborted process can be restarted, not
+/// recovered"): an aborted transfer's *Restart…* asks in the fixture's
+/// sentence, then walks it again from its first step, a step every 10 s,
+/// and it comes to rest `done`. Its trace says the reader restarted it,
+/// then heads every step again in order, then the rest. A running one is
+/// not restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_transfer_walks_from_its_first_step_and_comes_to_rest() {
+    let source = movable_yard(NOON);
+    let running = first_in(&*source, "running").await;
+    let entity = running.entity.clone().unwrap();
+    let refused = source.write(write(&entity, "restart_transfer")).await;
+    assert!(
+        matches!(&refused, Err(SourceError::Protocol { message, .. })
+            if message.contains("takes a done or aborted transfer")),
+        "a running one is not restarted: {refused:?}"
+    );
+    source
+        .write(write(&entity, "abort_transfer"))
+        .await
+        .expect("it lands");
+    ahead(&*source, 30).await;
+    let (_, actions) = toolbar(&*source, &running.key).await;
+    let asks = actions
+        .iter()
+        .find(|a| a.label == "Restart…")
+        .and_then(|a| a.confirm.clone())
+        .expect("Restart… asks");
+    let payload = refreshed(&*source, &entity).await;
+    let first = match payload["flow"].as_str() {
+        Some("Discharge") => "Berth",
+        Some("Load") => "Pick",
+        Some("Restow") => "Unlash",
+        other => panic!("a flow: {other:?}"),
+    };
+    assert_eq!(
+        asks,
+        format!(
+            "Restart {}? It runs again from its first step, {first}: every step runs a second time, and nothing it did the first time is undone.",
+            running.key
+        )
+    );
+
+    source
+        .write(write(&entity, "restart_transfer"))
+        .await
+        .expect("it lands");
+    let after = refreshed(&*source, &entity).await;
+    assert_eq!(after["state"], "running", "{after}");
+    assert_eq!(after["step"], 1, "from its first step: {after}");
+    assert!(after["finished"].is_null(), "it has not ended: {after}");
+
+    ahead(&*source, 120).await;
+    let rested = refreshed(&*source, &entity).await;
+    assert_eq!(rested["state"], "done", "{rested}");
+    assert!(!rested["finished"].is_null());
+    let steps = rested["steps"].as_u64().unwrap();
+
+    let trace = trace_texts(&*source, &running.key).await;
+    let after: Vec<&str> = trace
+        .iter()
+        .map(String::as_str)
+        .skip_while(|what| *what != "Restarted by the reader")
+        .skip(1)
+        .collect();
+    let walked: Vec<String> = (1..=steps)
+        .map(|n| format!("Step {n} of {steps}"))
+        .chain(["Done".to_owned()])
+        .collect();
+    assert_eq!(after, walked, "{trace:?}");
+}
+
+/// The texts of transfer `key`'s trace, as its *Trace* tab draws them.
+async fn trace_texts(source: &dyn Source, key: &str) -> Vec<String> {
+    let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+    address.state.insert("tab".into(), vec!["trace".into()]);
+    let view = source
+        .page_view(&address)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    view.every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Timeline { entries, .. } => {
+                Some(entries.iter().map(|e| e.text.clone()).collect())
+            }
+            _ => None,
+        })
+        .expect("a timeline")
 }
 
 /// **Delete…** (#2795, spec: "the refresh after it answers *gone*"): a

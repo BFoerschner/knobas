@@ -16,8 +16,8 @@
  * *Pause* a running one and *Resume* a paused one ask nothing, *Retry…* a failed one asks in a sentence, a waiting one's
  * *Pause* is disabled with the fixture's reason, a done one has none. Each is bulk-able (#2799). A row action the fake's queue sends
  * ({@link fakeYardAction}) keeps the state it set, so the next read shows it. A transfer's own address carries the
- * toolbar its state allows (#2795): its row's action, then *Skip the step…*, *Abort…* and *Delete…*, each asking in the
- * fixture's sentence; a landed delete makes the yard forget the transfer, so no read and no launcher finds it. The yard's head carries *Close the gate…*
+ * toolbar its state allows (#2795): its row's action, then *Skip the step…*, *Abort…*, *Restart…* (#2813) and *Delete…*,
+ * each asking in the fixture's sentence; a landed delete makes the yard forget the transfer, so no read and no launcher finds it. The yard's head carries *Close the gate…*
  * (a sentence) or *Open the gate* (none), which name no item and so target the address (#2749); the head's fact *gate*
  * says what the last one set.
  */
@@ -200,7 +200,8 @@ keepSeed(HOLDS, GATE);
 
 /**
  * A transfer's source actions (#2748, #2795), as the fixture declares them: the states each is taken in, and the state
- * it sets. A skipped step walks on, running; a delete forgets the transfer.
+ * it sets. A skipped step walks on, running, and so does a restarted one, from its first step (#2813); a delete forgets
+ * the transfer.
  */
 const ACTS: Record<string, [State[], State | "deleted"]> = {
   pause_transfer: [["running"], "paused"],
@@ -208,6 +209,7 @@ const ACTS: Record<string, [State[], State | "deleted"]> = {
   retry_transfer: [["failed"], "running"],
   skip_step: [["waiting", "failed"], "running"],
   abort_transfer: [["running", "paused", "waiting", "failed"], "aborted"],
+  restart_transfer: [["done", "aborted"], "running"],
   delete_transfer: [["running", "paused", "waiting", "failed", "done", "aborted"], "deleted"],
 };
 
@@ -236,7 +238,8 @@ function rowActions(state: State, key: string, at: string): ViewAction[] {
 
 /**
  * A transfer's toolbar on its own address (#2795), as the fixture's `toolbar`: its row's actions, then *Skip the
- * step…* (waiting, failed), *Abort…* (not ended, or failed) and *Delete…* (any), each asking in the fixture's sentence;
+ * step…* (waiting, failed), *Abort…* (not ended, or failed), *Restart…* (done, aborted; #2813) and *Delete…* (any), each
+ * asking in the fixture's sentence;
  * each names the transfer, since the address is no item, and none is bulk-able. One the yard no longer holds (`takes`
  * false) draws them all disabled with the reason.
  */
@@ -251,7 +254,10 @@ function toolbar(one: Transfer, takes: boolean): ViewAction[] {
     more.push(action("Skip the step…", "skip_step", { entity, confirm: `Skip ${step} of ${key}? It goes on at ${next} as if ${step} had worked. What ${step} would have done does not happen.` }));
   }
   if (allows("abort_transfer", one.state)) {
-    more.push(action("Abort…", "abort_transfer", { entity, danger: true, confirm: `Abort ${key}? It ends where it stands, at ${step}. No step after it happens, and it can't be recovered afterwards.` }));
+    more.push(action("Abort…", "abort_transfer", { entity, danger: true, confirm: `Abort ${key}? It ends where it stands, at ${step}. No step after it happens, and it can't be recovered afterwards, only restarted from its first step.` }));
+  }
+  if (allows("restart_transfer", one.state)) {
+    more.push(action("Restart…", "restart_transfer", { entity, confirm: `Restart ${key}? It runs again from its first step, ${one.steps[0]!}: every step runs a second time, and nothing it did the first time is undone.` }));
   }
   if (allows("delete_transfer", one.state)) {
     more.push(action("Delete…", "delete_transfer", { entity, danger: true, confirm: `Delete ${key}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: nothing finds it afterwards, in the yard or in knobas.` }));

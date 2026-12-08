@@ -47,7 +47,9 @@
 //! * **Recovery writes** (#2795): *Skip the step…* walks on from the step
 //!   after the one it stopped at, as if that had worked, to rest `done`;
 //!   *Abort…* ends it where it stands, in a seventh state, [`ABORTED`]
-//!   (`muted`, finished, kept a week); *Delete…* makes the yard forget it:
+//!   (`muted`, finished, kept a week); *Restart…* (#2813) walks an aborted
+//!   or done one again from its first step, to rest `done`; *Delete…*
+//!   makes the yard forget it:
 //!   from the write's instant no read finds it, its log neither, a refresh
 //!   answers gone even handed the mirror's payload, and a run from a cursor
 //!   hands it deleted, so knobas tombstones it.
@@ -251,17 +253,20 @@ pub enum Act {
     Skip,
     /// *Abort…* (#2795): ends it where it stands, `aborted`.
     Abort,
+    /// *Restart…* (#2813): walks it again from its first step.
+    Restart,
     /// *Delete…* (#2795): the yard forgets it.
     Delete,
 }
 
 impl Act {
-    const ALL: [(Act, &'static str); 6] = [
+    const ALL: [(Act, &'static str); 7] = [
         (Act::Pause, "pause"),
         (Act::Resume, "resume"),
         (Act::Retry, "retry"),
         (Act::Skip, "skip"),
         (Act::Abort, "abort"),
+        (Act::Restart, "restart"),
         (Act::Delete, "delete"),
     ];
 
@@ -524,6 +529,10 @@ impl Transfer {
                         finished: Some(*when),
                     }
                 }
+                Act::Restart => {
+                    trace.wrote(*when, "info", step, "Restarted by the reader");
+                    self.run_from(1, *when, until, &mut trace)
+                }
                 // A deleted transfer is read nowhere (`deleted_by`).
                 Act::Delete => standing,
             };
@@ -534,7 +543,7 @@ impl Transfer {
     /// The walk a *Resume* or *Retry…* at `from` starts: `step` again, then
     /// each after it, to rest `done`; where it stands at `until`. A *Skip the
     /// step…* starts it at the step after (#2795): past the last, it rests
-    /// `done` at once.
+    /// `done` at once. A *Restart…* starts it at the first (#2813).
     fn run_from(&self, step: usize, from: i64, until: i64, trace: &mut Trace) -> Standing {
         let steps = self.flow().1.len();
         let secs = |n: usize| i64::try_from(n).unwrap_or(0) * STEP_SECS;
@@ -1103,6 +1112,17 @@ pub fn step_after(t: &Held) -> Option<&'static str> {
         .iter()
         .find(|(flow, _)| *flow == t.flow)
         .and_then(|(_, steps)| steps.get(t.step).copied())
+}
+
+/// The name of `t`'s flow's first step (#2813): where a *Restart…* walks
+/// it from.
+#[cfg_attr(world = "1.8", allow(dead_code))]
+pub fn first_step(t: &Held) -> &'static str {
+    FLOWS
+        .iter()
+        .find(|(flow, _)| *flow == t.flow)
+        .and_then(|(_, steps)| steps.first().copied())
+        .unwrap_or_default()
 }
 
 /// The transfer a key names: its lane and number.

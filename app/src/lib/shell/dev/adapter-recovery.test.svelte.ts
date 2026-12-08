@@ -1,7 +1,8 @@
 /**
  * A transfer's recovery writes over the fake (#2795, spec #2784): its toolbar holds the writes its state allows and
  * leaves the others out, one it allows but cannot take now drawn disabled with the fixture's reason; *Skip the step…*,
- * *Abort…* and *Delete…* ask in the fixture's sentence; each goes through the write queue and echoes on the page head.
+ * *Abort…*, *Restart…* (#2813) and *Delete…* ask in the fixture's sentence; each goes through the write queue and echoes
+ * on the page head.
  */
 import { expect, test } from "vitest";
 
@@ -38,7 +39,7 @@ test.each([
   [PAUSED, ["Resume", "Abort", "Delete"]],
   [WAITING, ["Pause (A waiting transfer can be paused once the yard lets it go.)", "Skip the step", "Abort", "Delete"]],
   [FAILED, ["Retry", "Skip the step", "Abort", "Delete"]],
-  [DONE, ["Delete"]],
+  [DONE, ["Restart", "Delete"]],
 ])("%s's toolbar offers exactly the writes its state allows", async (key, wanted) => {
   await transfer(key);
   expect(toolbar()).toEqual(wanted);
@@ -48,7 +49,7 @@ test("each asking write's dialog says the fixture's sentence, and nothing goes b
   await transfer(FAILED);
   const sentences: Record<string, string> = {
     "Skip the step": `Skip Lift of ${FAILED}? It goes on at Lash as if Lift had worked. What Lift would have done does not happen.`,
-    "Abort": `Abort ${FAILED}? It ends where it stands, at Lift. No step after it happens, and it can't be recovered afterwards.`,
+    "Abort": `Abort ${FAILED}? It ends where it stands, at Lift. No step after it happens, and it can't be recovered afterwards, only restarted from its first step.`,
     "Delete": `Delete ${FAILED}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: nothing finds it afterwards, in the yard or in knobas.`,
   };
   for (const [label, sentence] of Object.entries(sentences)) {
@@ -84,7 +85,24 @@ test("an Abort that lands leaves the transfer aborted, with Delete alone", async
   await advanceWatch(0);
   expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${RUNNING}`, id: "abort_transfer", fields: {} } }]);
   await advanceWatch(2_800);
-  await until(() => toolbar().join() === "Delete", "the aborted transfer's toolbar never drew Delete alone");
+  await until(() => toolbar().join() === "Restart,Delete", "the aborted transfer's toolbar never drew Restart and Delete");
+});
+
+test("an aborted transfer's Restart asks in the fixture's sentence, lands, echoes and runs it again", async () => {
+  await transfer(RUNNING);
+  press(headButton("Abort"));
+  press(dialogButton("Abort"));
+  await advanceWatch(2_800);
+  await until(() => toolbar().join() === "Restart,Delete", "the aborted transfer's toolbar never drew Restart and Delete");
+
+  press(headButton("Restart"));
+  expect(text(dialog())).toContain(`Restart ${RUNNING}? It runs again from its first step, Berth: every step runs a second time, and nothing it did the first time is undone.`);
+  press(dialogButton("Restart"));
+  await advanceWatch(0);
+  expect(writes.at(-1)).toEqual({ SourceAction: { entity: `a-yard:${RUNNING}`, id: "restart_transfer", fields: {} } });
+  expect(text(head()?.querySelector("h1"))).toContain("Restart queued");
+  await advanceWatch(2_800);
+  await until(() => toolbar().join() === "Pause,Abort,Delete", "the restarted transfer never ran again");
 });
 
 test("a transfer the yard let go opens from its log with every write disabled and its reason", async () => {
