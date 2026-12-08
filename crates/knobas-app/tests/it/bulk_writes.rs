@@ -11,7 +11,8 @@ use knobas_source::table::TableRow;
 use serde_json::json;
 
 use crate::page_writes::{PAGE, act, echoes, read, rows, yard};
-use crate::refresh::settled;
+use crate::page_channels::synced;
+use crate::refresh::{settled, until};
 
 /// Three rows whose first action the page offers enabled, in the table's
 /// order.
@@ -25,33 +26,6 @@ async fn three(state: &SourcesState) -> Vec<TableRow> {
         .collect();
     assert_eq!(picked.len(), 3, "three rows with an action at noon");
     picked
-}
-
-/// Sync the yard once and wait for the run to end, so the mirror holds the
-/// items a write is queued against.
-async fn mirrored(state: &SourcesState) {
-    let run = state
-        .scheduler
-        .trigger("yard", knobas_sync::SyncTrigger::Manual, None)
-        .await
-        .expect("a run");
-    tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        loop {
-            let finished: bool = sqlx::query_scalar(
-                "select finished_at is not null from knobas.sync_run where id = $1",
-            )
-            .bind(run)
-            .fetch_one(&state.pool)
-            .await
-            .unwrap();
-            if finished {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the sync ends");
 }
 
 /// How many rows the write queue holds, whatever their state.
@@ -86,21 +60,15 @@ async fn three_writes_queued_in_one_command_are_three_rows_each_sent_and_echoed(
         assert_eq!(settled(&state, write.id).await, WriteState::Sent);
         // The send's echo is recorded after the write's state turns sent, so
         // a read at once may find only *queued* (2 runs in 5 did).
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut echoed = echoes(&state, write.id).await;
-        while !echoed.iter().any(|verb| verb == "sent") && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            echoed = echoes(&state, write.id).await;
-        }
+        until(&format!("write {} echoes its own send", write.id), || async {
+            echoes(&state, write.id).await.iter().any(|verb| verb == "sent")
+        })
+        .await;
+        let echoed = echoes(&state, write.id).await;
         assert_eq!(
             echoed.first().map(String::as_str),
             Some("queued"),
             "write {} echoes its own queuing first: {echoed:?}",
-            write.id
-        );
-        assert!(
-            echoed.iter().any(|verb| verb == "sent"),
-            "write {} echoes its own send: {echoed:?}",
             write.id
         );
     }
@@ -138,7 +106,7 @@ async fn one_write_that_fails_its_check_refuses_the_command_and_queues_nothing()
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_whose_target_changed_is_held_and_the_others_still_go() {
     let state = yard("bulk_writes_held").await;
-    mirrored(&state).await;
+    synced(&state).await;
     let picked = three(&state).await;
     let payloads: Vec<_> = picked.iter().map(|row| act(row, 0)).collect();
 
