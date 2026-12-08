@@ -262,12 +262,16 @@ pub const PAGE: &str = "Survey desk";
 /// the page (`family::pages`): `tab`, the yard's or a transfer's open tab;
 /// `state`, `q` and `range`, its filters (#2734); `scope`, the lane the rail
 /// picked (#2735). From 1.11.0, `entry`: the entry of a transfer's trace a
-/// step of its steps bar opens (#2792).
+/// step of its steps bar opens (#2792). From 1.12.0, `in`: the field the
+/// search reads (#2824).
 #[cfg(not(since_1_11))]
 pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
-/// [`PAGE_STATE_KEYS`] of the current world, with `entry` (#2792).
-#[cfg(since_1_11)]
+/// [`PAGE_STATE_KEYS`] of the 1.11.0 build, with `entry` (#2792).
+#[cfg(all(since_1_11, not(since_1_12)))]
 pub const PAGE_STATE_KEYS: [&str; 6] = ["tab", "state", "q", "range", "scope", "entry"];
+/// [`PAGE_STATE_KEYS`] from the 1.12.0 build on, with `in` (#2824).
+#[cfg(since_1_12)]
+pub const PAGE_STATE_KEYS: [&str; 7] = ["tab", "state", "q", "range", "scope", "entry", "in"];
 
 /// How often the page is read again while it is shown, by default (#2742):
 /// every 5 seconds, the mockup's pace, which is not knobas' own fallback, so
