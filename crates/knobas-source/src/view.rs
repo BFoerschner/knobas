@@ -264,10 +264,11 @@ impl SourceView {
 
     /// Whether every [`Block::Timeline`] of the view, those an arrangement
     /// holds too, keeps its shape (#2794): at most [`TIMELINE_ENTRIES`]
-    /// entries and a `total` past what it sent, each instant RFC 3339 and
-    /// never before the one before it, and each chip worded and naming only
-    /// keys of `keys`, the view state its page names (a key the page does not
-    /// name is dropped from the address, so such a chip leads nowhere new).
+    /// entries, a `total` past what it sent and a `focus` on one it sent
+    /// (#2810), each instant RFC 3339 and never before the one before it,
+    /// and each chip worded and naming only keys of `keys`, the view state
+    /// its page names (a key the page does not name is dropped from the
+    /// address, so such a chip leads nowhere new).
     /// Battery clause 38.
     ///
     /// # Errors
@@ -275,7 +276,12 @@ impl SourceView {
     /// The first entry or count that breaks it, in words.
     pub fn check_timelines(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
-            let Block::Timeline { entries, total } = block else {
+            let Block::Timeline {
+                entries,
+                total,
+                focus,
+            } = block
+            else {
                 continue;
             };
             if entries.len() > TIMELINE_ENTRIES {
@@ -291,6 +297,15 @@ impl SourceView {
                 return Err(format!(
                     "a timeline's `total` is {total} beside {} entries: it is set only where the source \
                      holds more than it sent",
+                    entries.len()
+                ));
+            }
+            if let Some(focus) = focus
+                && *focus >= entries.len() as u64
+            {
+                return Err(format!(
+                    "a timeline's `focus` is {focus} beside {} entries: it is the place of an entry it \
+                     sent, from 0",
                     entries.len()
                 ));
             }
@@ -649,7 +664,10 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   tones, each under the heading it falls under). Read again by the
 ///   watch, the entries drawn keep their place and new ones join at the end.
 ///   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
-///   says how many it holds in `total`. `knobas:adapter@1.11.0` and later.
+///   says how many it holds in `total`. `focus` names the entry the address
+///   leads to (#2810), which the shell marks and brings into view when the
+///   timeline lands or `focus` changes, and shows again where its filter
+///   hid it. `knobas:adapter@1.11.0` and later.
 /// - `steps`: The steps bar Builds draws a run with (spec #2784, #2792): an
 ///   ordered list of [`Step`]s, each a name, a tone and a tip, drawn as one
 ///   segment each, the names fitted to the bar's width. A step that names a
@@ -887,6 +905,16 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         total: Option<u64>,
+        /// The place in `entries` (from 0) of the entry the address leads
+        /// to, which the shell brings into view and marks (#2810): a step
+        /// of a [`Block::Steps`] names it in its view state, and the source
+        /// answers it here. Below `entries.len()` (battery clause 38). The
+        /// shell scrolls to it when the timeline lands or `focus` changes,
+        /// never on a read that leaves it the same. `None`, the default, is
+        /// a timeline that leads to no entry. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        focus: Option<u64>,
     },
     Steps {
         /// In the order drawn, the first at the bar's start.
@@ -2051,6 +2079,7 @@ mod tests {
                     },
                 ],
                 total: Some(1204),
+                focus: Some(1),
             },
             Block::Steps {
                 steps: vec![
@@ -2195,6 +2224,7 @@ mod tests {
                     chips: vec![],
                 }],
                 total: None,
+                focus: None,
             }
         );
         assert_eq!(serde_json::to_value(&block).unwrap(), wire);
@@ -2223,17 +2253,22 @@ mod tests {
             text: format!("at {at}"),
             chips,
         };
-        let view = |entries: Vec<TimelineEntry>, total: Option<u64>| {
+        let focused = |entries: Vec<TimelineEntry>, total: Option<u64>, focus: Option<u64>| {
             SourceView::new(vec![ViewSection {
                 id: "page".into(),
                 title: "Transfer".into(),
                 count: None,
                 deferred: false,
                 blocks: vec![Block::Stack {
-                    blocks: vec![Block::Timeline { entries, total }],
+                    blocks: vec![Block::Timeline {
+                        entries,
+                        total,
+                        focus,
+                    }],
                 }],
             }])
         };
+        let view = |entries: Vec<TimelineEntry>, total: Option<u64>| focused(entries, total, None);
         let chip = |label: &str, key: &str| TimelineChip {
             label: label.into(),
             path: "crane/crane-4".into(),
@@ -2288,6 +2323,14 @@ mod tests {
         );
         let blank = failure(view(vec![entry(same_ms, vec![chip(" ", "tab")])], None));
         assert!(blank.contains("no words"), "{blank}");
+        // #2810: the entry to bring into view is one the timeline sent.
+        let two = || vec![entry(same_ms, vec![]), entry(same_ms, vec![])];
+        assert_eq!(focused(two(), None, Some(1)).check_timelines(&keys), Ok(()));
+        let past = failure(focused(two(), None, Some(2)));
+        assert!(
+            past.contains("`focus` is 2") && past.contains("2 entries"),
+            "{past}"
+        );
     }
 
     /// Spec #2784, #2799: a bulk-able action stands on a table's row; on

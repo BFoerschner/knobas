@@ -411,6 +411,36 @@ export function fakeYardEntries(sources: readonly SourceSummary[], now = Date.no
     );
 }
 
+/** The fixture source holding lane `id` (`<source>:lane-<key>`) with its yard on, and the lane's name, if one does. */
+function laneOf(sources: readonly SourceSummary[], id: string): { source: SourceSummary; key: string; name: string } | null {
+  const at = id.indexOf(":lane-");
+  const source = sources.find((one) => one.id === id.slice(0, at) && one.adapter_kind === "wasm-fixture" && (one.config as Record<string, unknown> | null)?.["lanes"] === true);
+  const name = LANES.find((lane) => lane.split(" ")[0]!.toLowerCase() === id.slice(at + 6));
+  return at <= 0 || source === undefined || name === undefined ? null : { source, key: id.slice(at + 6), name };
+}
+
+/**
+ * A lane as the mirror holds it (#2811), for `get_entity`: a lane's kind opens at no address, so `#/item/<source>:lane-<key>`
+ * draws its detail.
+ */
+export function fakeLaneEntry(sources: readonly SourceSummary[], id: string) {
+  const lane = laneOf(sources, id);
+  if (lane === null) return undefined;
+  return { entity_id: id, kind: "lane", title: lane.name, updated_at: null, body_text: "", author: null, web_url: null, deleted_at: null, payload: { source: lane.source.id } as Record<string, unknown> };
+}
+
+/**
+ * A lane's detail (#2811): its transfers as the yard's table, each row naming its transfer and carrying the yard's row
+ * actions, so the detail's pick boxes and bulk bar can be looked at under `?fake-page`. A deliberate divergence: the
+ * fixture's lanes draw no view.
+ */
+export function fakeLaneView(sources: readonly SourceSummary[], id: string): SourceView | undefined {
+  const lane = laneOf(sources, id);
+  if (lane === null) return undefined;
+  const rows = transfers(Date.now(), lane.source.id).filter((one) => one.lane === lane.key).map((one) => one.row);
+  return { sections: [{ id: "transfers", title: lane.name, count: null, deferred: false, blocks: [yardTable(rows, `No transfer in the ${lane.name.toLowerCase()}.`)] }], actions: [] };
+}
+
 /** One entry of a transfer's trace, as the fixture's `lanes::Entry` (#2790): what its steps bar is drawn from. */
 interface Entry {
   at: number;
@@ -468,9 +498,10 @@ function stepsOf(trace: Entry[]): ViewBlock {
 
 /**
  * A transfer's trace as a *Timeline* (#2794), as the fixture's `timeline`: an entry each, a step's start a heading, the
- * step its label; where it failed or waits, a chip of its lane that opens the yard's table scoped to it.
+ * step its label; where it failed or waits, a chip of its lane that opens the yard's table scoped to it. It leads to
+ * `entry` (#2810), the place a step's press names, where the trace holds it.
  */
-function timelineOf(trace: Entry[], one: Transfer): ViewBlock {
+function timelineOf(trace: Entry[], one: Transfer, focus: number | undefined): ViewBlock {
   const lane = one.head.facts[0]![1];
   return {
     type: "timeline",
@@ -482,6 +513,8 @@ function timelineOf(trace: Entry[], one: Transfer): ViewBlock {
       text: entry.text,
       ...(entry.tone === "err" || entry.tone === "warn" ? { chips: [{ label: lane, path: "", state: { scope: [one.lane] } }] } : {}),
     })),
+    // The entry the address leads to (#2810), where it is one the trace holds.
+    ...(focus !== undefined && focus < trace.length ? { focus } : {}),
   };
 }
 
@@ -507,7 +540,7 @@ function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[]): View
  * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
  * (#2792); *Trace* draws the trace as a *Timeline* (#2794). *Overview* opens with a problem block where it stopped (#2793), then its facts.
  */
-function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true): SourceView {
+function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true, entry?: number): SourceView {
   const found = lanes ? held.find((one) => one.row.key === key) : undefined;
   if (found === undefined) {
     return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
@@ -532,7 +565,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Trace", key: "tab", value: "trace" },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace)]),
-    ...(tab === "trace" ? (trace === null ? [] : [timelineOf(trace, found)]) : overview),
+    ...(tab === "trace" ? (trace === null ? [] : [timelineOf(trace, found, entry)]) : overview),
   ]);
 }
 
@@ -728,7 +761,10 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
   if (config["fault"] === "unreachable") {
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
-  if (address.path.startsWith("transfer/")) return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId, address.state["tab"]?.[0]);
+  if (address.path.startsWith("transfer/")) {
+    const entry = /^\d+$/.test(address.state["entry"]?.[0] ?? "") ? Number(address.state["entry"]![0]) : undefined;
+    return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId, address.state["tab"]?.[0], undefined, true, entry);
+  }
   const state = Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key)));
   if (address.path !== "") {
     const facts = Object.entries(state).map(([label, values]) => ({ label, value: values.join(", "), tone: null }));

@@ -42,6 +42,23 @@ export function shownEntries(entries: readonly TimelineEntry[], show: TimelineSh
   return kept;
 }
 
+/**
+ * Whether `el` stands wholly inside the window and every box that scrolls it up and down, as drawn now (#2810): the
+ * page's scroller, and a side panel's where it stands in one. An entry the address leads to that does is left where it
+ * is. Read once, when `focus` lands or changes, after the layout its scroll would read anyway.
+ */
+export function wholeInView(el: Element): boolean {
+  const box = el.getBoundingClientRect();
+  if (box.top < 0 || box.bottom > window.innerHeight) return false;
+  for (let at = el.parentElement; at !== null; at = at.parentElement) {
+    const y = getComputedStyle(at).overflowY;
+    if (y !== "auto" && y !== "scroll") continue;
+    const port = at.getBoundingClientRect();
+    if (box.top < port.top || box.bottom > port.bottom) return false;
+  }
+  return true;
+}
+
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 
 /**

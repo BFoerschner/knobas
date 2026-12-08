@@ -42,8 +42,8 @@
   table that draws boxes holds its header at the top while the list scrolls, picked or not, so a first pick never draws
   the bar over a row under the pointer. It says how many are picked and offers each bulk-able action they
   carry, each acting on the picked rows whose own action is enabled, in the table's order, and saying how many it leaves
-  out. A press asks first (`host.bulk`); once the writes are queued the picks clear. A table whose host offers no bulk
-  (an item's detail) draws no boxes.
+  out. A press asks first (`host.bulk`); once the writes are queued the picks clear, on an adapter page and on an item's
+  detail alike (#2811). A table whose host offers no bulk draws no boxes.
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
