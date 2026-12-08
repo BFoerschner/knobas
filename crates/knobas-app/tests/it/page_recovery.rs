@@ -111,6 +111,20 @@ async fn a_delete_that_lands_leaves_the_transfer_tombstoned() {
             .await
             .unwrap();
     assert_eq!(deleted, Some(true), "tombstoned");
+    // By the read-back's refresh, which answered gone, not by the run that
+    // followed, which hands it deleted too.
+    let by_the_refresh: Option<bool> = sqlx::query_scalar(
+        "select e.deleted_at < (
+             select min(r.started_at) from knobas.sync_run r, knobas.write_queue w
+              where w.id = $2 and r.source_id = 'yard' and r.started_at > w.settled_at)
+           from knobas.entity e where e.id = $1",
+    )
+    .bind(&entity)
+    .bind(queued.id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap();
+    assert_eq!(by_the_refresh, Some(true), "tombstoned before the run");
     assert!(
         !found(&state, &container).await.contains(&entity),
         "the launcher no longer finds it"
