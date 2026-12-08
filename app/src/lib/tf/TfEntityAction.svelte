@@ -62,7 +62,7 @@
     submitWrite: (payload: WriteOpPayload) => Promise<QueuedWrite>;
     /** Called once the write is queued, with the words of what was chosen, for a page that marks it (the pull request's chip). */
     onqueued?: (write: QueuedWrite, chose: string) => void;
-    queue?: null;
+    queue?: undefined;
     targets?: undefined;
   }
   /** Several writes, one for each item (a bulk, #2800), which `queue` queues. */

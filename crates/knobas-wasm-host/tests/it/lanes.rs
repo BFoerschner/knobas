@@ -432,6 +432,24 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
         .map(|b| b["type"].as_str().unwrap())
         .collect();
     assert_eq!(types, ["page_head", "steps", "facts"], "the Overview");
+    // Its times (#2817): when it started, and how long it took only if it
+    // finished; nothing of it counts on, so no time is "so far".
+    let facts: Vec<(&str, &str)> = blocks[2]["facts"]
+        .as_array()
+        .expect("its facts")
+        .iter()
+        .map(|f| (f["label"].as_str().unwrap(), f["value"].as_str().unwrap()))
+        .collect();
+    let labels: Vec<&str> = facts.iter().map(|(label, _)| *label).collect();
+    assert!(
+        labels == ["Lane", "Flow", "Container", "Bay", "Started"]
+            || labels == ["Lane", "Flow", "Container", "Bay", "Started", "Took"],
+        "{facts:?}"
+    );
+    assert!(
+        facts.iter().all(|(_, value)| !value.ends_with(" so far")),
+        "{facts:?}"
+    );
     let mut on_trace = address.clone();
     on_trace.state.insert("tab".into(), vec!["trace".into()]);
     let traced = gone
