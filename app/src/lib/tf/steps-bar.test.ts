@@ -62,7 +62,7 @@ test("a Steps block's five tones draw five segments: Builds' own where a tone me
   expect(new Set(Object.values(TONE_SEGMENT)).size).toBe(5);
 });
 
-test("each segment's fill is the one builds.css draws, and a block's five are told apart under every colour blindness (#2792)", () => {
+test("each segment's fill is the one builds.css draws, and a block's five and Builds' four are told apart under every colour blindness (#2792, #2809)", () => {
   const css = readFileSync(resolve(process.cwd(), "src/lib/tf/css/builds.css"), "utf8");
   const drawn = (state: SegmentState) => {
     const rule = state === "ok" ? /^\.tf-sbseg \{ fill: var\(--([a-z-]+)\); \}$/m : new RegExp(`^\\.tf-sbseg\\.tf-${state} \\{ fill: var\\(--([a-z-]+)\\); \\}$`, "m");
@@ -73,19 +73,21 @@ test("each segment's fill is the one builds.css draws, and a block's five are to
   const states = Object.keys(SEGMENT_FILL) as SegmentState[];
   expect(states.map(drawn)).toEqual(states.map((state) => property(SEGMENT_FILL[state])));
   // A marked state is drawn with a dashed edge as well as its fill.
-  expect(css).toMatch(/^\.tf-sbseg:is\(\.tf-warn, \.tf-muted\) \{ stroke: var\(--sheet\); stroke-width: 4px; stroke-dasharray: 5 3; \}$/m);
-  expect([...MARKED].sort()).toEqual(["muted", "warn"]);
-  // Every pair of a block's states whose fills read close under a colour blindness is told apart by the mark: one has
-  // it and the other not. Builds' own `wait` is no block's (its run page is as it was).
-  const block = Object.values(TONE_SEGMENT);
+  expect(css).toMatch(/^\.tf-sbseg:is\(\.tf-wait, \.tf-warn, \.tf-muted\) \{ stroke: var\(--sheet\); stroke-width: 4px; stroke-dasharray: 5 3; \}$/m);
+  expect([...MARKED].sort()).toEqual(["muted", "wait", "warn"]);
+  // Every pair of one bar's states whose fills read close under a colour blindness is told apart by the mark: one has
+  // it and the other not. A *Steps* block draws its five, the Builds run page its four (#2809: a passed step and one
+  // not started read alike in knobas Dark under all three, and in knobas Light under tritanopia).
+  const bars = { block: Object.values(TONE_SEGMENT), builds: ["ok", "err", "run", "wait"] as SegmentState[] };
   const close: string[] = [];
-  for (const kind of ["light", "dark"] as const)
-    for (const vision of ["protan", "deutan", "tritan"] as const)
-      for (const [i, a] of block.entries())
-        for (const b of block.slice(i + 1)) {
-          const [ca, cb] = [KNOBAS[kind][SEGMENT_FILL[a]], KNOBAS[kind][SEGMENT_FILL[b]]];
-          if (deltaE(simulate(ca, vision), simulate(cb, vision)) < APART && MARKED.has(a) === MARKED.has(b)) close.push(`${kind} ${vision}: ${a} and ${b}`);
-        }
+  for (const [bar, states] of Object.entries(bars))
+    for (const kind of ["light", "dark"] as const)
+      for (const vision of ["protan", "deutan", "tritan"] as const)
+        for (const [i, a] of states.entries())
+          for (const b of states.slice(i + 1)) {
+            const [ca, cb] = [KNOBAS[kind][SEGMENT_FILL[a]], KNOBAS[kind][SEGMENT_FILL[b]]];
+            if (deltaE(simulate(ca, vision), simulate(cb, vision)) < APART && MARKED.has(a) === MARKED.has(b)) close.push(`${bar}, ${kind} ${vision}: ${a} and ${b}`);
+          }
   expect(close).toEqual([]);
 });
 
