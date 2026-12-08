@@ -179,6 +179,12 @@ const PLACES = [
   // source's answer, its watch reading again every 5 s; and a row's press, a transfer's address.
   { name: "adapter-page", fixture: true, fake: "fake-page", start: "#/time", nav: "wasm-fixture.survey-desk", hash: "#/wasm-fixture.survey-desk", away: "time" },
   { name: "adapter-row", fixture: true, fake: "fake-page", start: YARD, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, away: "Escape" },
+  // A transfer's *Trace* (spec #2784, #2806): the head with its steps bar stays, the timeline comes in under it. Opened
+  // from the first row's address, which `Esc` leaves for the yard and the row's press opens again before the return.
+  { name: "adapter-trace", fixture: true, fake: "fake-page", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
+  // A row's box ticked (#2799, #2800): the bulk bar lands over the table's header, from the pick column on, and nothing
+  // under it moves. `Esc` clears the pick.
+  { name: "adapter-picked", fixture: true, fake: "fake-page", start: YARD, press: `${shown} .tf-vt-body [role=row] input[type=checkbox]`, hash: null, ready: `${shown} [role=toolbar][aria-label="Picked rows"]`, away: "Escape" },
   { name: "code", start: "#/time", nav: "code", hash: "#/code", away: "time", tabs: true },
   { name: "repo", start: "#/code", press: `${shown} a[href^="#/repo/"]`, hash: "#/repo/", away: "Escape", tabs: true },
   // Compare pressed once the landing has been looked at (its tab above, built ahead while the reader is still), and

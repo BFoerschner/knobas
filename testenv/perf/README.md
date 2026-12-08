@@ -69,6 +69,14 @@ transfers (`?fake-page=3000`, which `frame-budget.sh` adds to `?fake-scale`), an
 over 60 ms is the line that the reads landing hold. With the pace at *press* the same scroll measures the table alone.
 The fixture's only: the saved database's yard holds the last half hour, about 150 rows.
 
+**A transfer's page and a picked table** (spec #2784, #2806). `adapter-trace` opens the yard's failed transfer on its
+*Trace* tab and scrolls it: the page head with its steps bar, then a timeline of 500 entries, a timeline's most
+(`?fake-page-trace=500`, which `frame-budget.sh` adds: each step's heading gets log lines under it, and the steps and
+how the transfer came to rest stay the fixture's). The address reads again every 2 s at its own pace, so reads land
+during the scroll. `adapter-picked` is `adapter-table` with three rows' boxes ticked and the bulk bar drawn over the
+header (#2799, #2800): a table that draws boxes keeps its header sticky, and new rows wait while anything is picked.
+Both hold `adapter-table`'s lines and are the fixture's only: the fixture's own traces hold a handful of entries.
+
 It prints the table it checked and leaves the run, the scrollers and `budget.md` in the folder it names. The lines are
 what the branch measured on the Mac (M2 Pro) with margin; a slower machine reads higher, so read a failure against the
 line's measure, then measure the same commit before the change to see what the change cost.
@@ -283,7 +291,9 @@ its table's rows are drawn; `adapter-row` presses a row, a transfer's address. T
 transfer every 20 s in its busiest lane, so a round's read often brings rows the held read or the mirror's draw lacked.
 They join at the table's top at once, since nobody points at it (ADR-0067, #2745). The place names its table's body
 (`joins`), and a row there pushed down by whole rows, with the body where it was and the rows' order kept, has `joined`
-rather than moved (#2767). Any other move of a row is `moved`, and fails.
+rather than moved (#2767). Any other move of a row is `moved`, and fails. `adapter-trace` (#2806) presses the *Trace* tab
+of the address the first row opens (pressed once before the rounds), useful once the timeline's first entry is drawn;
+*Overview* shows the address again before the return.
 
 **Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
 `localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
@@ -675,7 +685,9 @@ just moves --only tickets-key --sizes "1440x868@1 5120x1440@1"
 
 **An adapter page** (`adapter-page`, `adapter-row`, #2755) is a fixture place: the dev fake's yard (`?fake-page`), drawn
 from its mirror and then from the source's answer, and a row's press. The fake's yard does not move between reads; the
-real one is in the open budget's places.
+real one is in the open budget's places. `adapter-trace` (#2806) presses a transfer's *Trace* tab, where the timeline
+comes in under the head and its steps bar, and `adapter-picked` ticks a row's box, which brings the bulk bar over the
+table's header; nothing else may move.
 
 **The anchor case** (`anchor.mjs`, #2773, the final review of spec #2719): #2745's *scrolled down, new rows join above and
 the rows in view keep their place*, which nothing saw before. On the fixture, after the places: the fake yard at 3,000
@@ -746,7 +758,10 @@ the cores. Read a miss of a few ms against the machine's load and the backend's 
 `adapter-pick` picks the next row with `↓`, `adapter-tick` ticks the focused row's box with `x` (#2799), and `adapter-walk-j` and `adapter-walk-k` step from a transfer's address to the
 next and the previous row's. `keys-budget.sh` installs the fixture into the backend's copy first (`fixture-page.mjs`,
 *Opening a page*). Each is timed by a `ready` predicate: a pill's, the table holding other rows than before the key;
-`J`'s and `K`'s, the next transfer's title drawn; `x`'s, the focused row's box ticked. Whichever of the page's reads lands first draws them, and a pill's rows
+`J`'s and `K`'s, the next transfer's title drawn; `x`'s, the focused row's box ticked. `adapter-trace-show` (#2806)
+presses `Enter` on a button of a transfer's *Trace* filter (*Everything*, *Steps*, *Problems*), ready when the
+timeline shows another list than before the key. Its transfer is the first of the yard's rows that came to rest, since a
+running one's *Steps* is its *Everything*. The filter reads nothing. Whichever of the page's reads lands first draws them, and a pill's rows
 were drawn before `page_held` answered in some presses, which timed to its answer then drew nothing. The pill's and the
 pick's table counts a row pushed down by rows joining above it as no move, as `open-probe.js` does (#2767). Their lines
 are Björn's key targets, 100, 200 and 200 ms.
