@@ -91,8 +91,8 @@
     /**
      * A bulk action pressed on a table's bulk bar (spec #2784, #2800): `action` as the bar draws it, and the picked rows
      * it acts on, each with its own action and where it stands, in the table's order, out of `picked` rows picked. It
-     * always asks; `queued` is called once the writes are queued, and not when the reader cancels. Absent on a detail,
-     * which offers no bulk, so its tables draw no pick boxes.
+     * always asks; `queued` is called once the writes are queued, and not when the reader cancels. An item's detail
+     * offers it too (#2811); a host without it draws its tables with no pick boxes.
      */
     bulk?: (action: ViewAction, items: readonly BulkItem[], picked: number, queued: () => void) => void;
     /**

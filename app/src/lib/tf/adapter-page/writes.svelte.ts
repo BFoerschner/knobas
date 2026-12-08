@@ -32,7 +32,7 @@ import { actionName, actionPayload, opensDialog } from "../../detail/view/action
 import { toastQueued } from "../../shell/queued-toast";
 import { push } from "../../shell/toasts.svelte";
 import type { ActOn, BulkItem } from "../blocks/TfBlocks.svelte";
-import { bulkSentence, bulkTitle, namedItems, namedSentence, ownSentences } from "../blocks/bulk";
+import { bulkAsk, bulkQueued, namedItems } from "../blocks/bulk";
 import { echoedEntities, echoesOn, echoWrite, settleEchoes, type Echo } from "../queued.svelte";
 import { addressTarget, ON_ITEM, readShows, withAddress } from "./address";
 import { askSentence, asksFirst } from "./asks.svelte";
@@ -166,10 +166,7 @@ export class PageWrites {
     const name = actionName(open.action.label);
     const source = this.#host.source();
     const to = source === undefined ? "" : source.display_name || source.id;
-    const count = open.items.length;
-    const own = ownSentences(open.items.map((item) => item.action));
-    if (open.picked === null) return { title: name, sentences: [namedSentence(name, count, to), ...own], primary: name };
-    return { title: bulkTitle(name, count), sentences: [bulkSentence(name, count, open.picked, to), ...own], primary: `${name} ${count}` };
+    return bulkAsk(name, open.items.map((item) => item.action), open.picked, to);
   }
 
   /**
@@ -181,7 +178,7 @@ export class PageWrites {
     const name = actionName(open.action.label);
     if (payloads.some((payload) => payload === null)) throw new Error(`the answers do not make a write for ${name.toLowerCase()}`);
     const written = await this.#ports.submitWrites(payloads as WriteOpPayload[]);
-    toastQueued(open.picked === null ? name.toLowerCase() : bulkTitle(name.toLowerCase(), open.items.length), this.#host.source());
+    toastQueued(bulkQueued(name, open.items.length, open.picked), this.#host.source());
     open.items.forEach((item, at) => {
       const write = written[at];
       if (write !== undefined) this.queued(item, write);

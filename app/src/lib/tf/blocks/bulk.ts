@@ -5,8 +5,9 @@
  * where those rows' actions say why, in the words of their disabled reasons. An action no picked row can take is drawn
  * disabled. The words are settled in #2800's ruling against the mockup's bar (`mockups/orchestra/app.js`, `drawBulk`).
  *
- * The ask a bulk opens is built here too ({@link bulkSentence}). An action that names its items (#2801,
- * {@link namedItems}) is a bulk of those items, and asks in {@link namedSentence}: it was not picked.
+ * The ask a bulk opens is built here too ({@link bulkAsk}), so a bulk on an item's detail (#2811) and a bulk of items an
+ * action names (#2801, {@link namedItems}) ask in the same words; the latter was not picked, and says so
+ * ({@link namedSentence}).
  */
 import type { TableRow, ViewAction } from "../../ipc/entity";
 import { actionName } from "../../detail/view/actions";
@@ -135,4 +136,21 @@ export function ownSentences(actions: readonly ViewAction[]): string[] {
   if (distinct.length <= MAX_SENTENCES) return distinct;
   const more = distinct.length - MAX_SENTENCES;
   return [...distinct.slice(0, MAX_SENTENCES), `And ${more} more like ${more === 1 ? "it" : "them"}.`];
+}
+
+/**
+ * A bulk's ask: its title, what it says (the shell's sentence with the count, then the `actions`' own, one for each
+ * item), and its primary button's words, out of `picked` rows picked, the writes going to `source`. `picked` is `null`
+ * for an action that names its items (#2801): titled by its name, which says what it acts on (*Retry all 3*), and asking
+ * in {@link namedSentence}.
+ */
+export function bulkAsk(name: string, actions: readonly ViewAction[], picked: number | null, source: string): { title: string; sentences: string[]; primary: string } {
+  const count = actions.length;
+  if (picked === null) return { title: name, sentences: [namedSentence(name, count, source), ...ownSentences(actions)], primary: name };
+  return { title: bulkTitle(name, count), sentences: [bulkSentence(name, count, picked, source), ...ownSentences(actions)], primary: `${name} ${count}` };
+}
+
+/** What a queued bulk's toast says: *pause on 2 rows*, or the name of an action that names its items (*retry all 3*). */
+export function bulkQueued(name: string, count: number, picked: number | null): string {
+  return picked === null ? name.toLowerCase() : bulkTitle(name.toLowerCase(), count);
 }
