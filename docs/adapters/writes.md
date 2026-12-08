@@ -95,7 +95,7 @@ Three traps:
 - **A state that stops without ending is followed.** A *Pause* leaves its item paused, which is not resting, so it is followed until something else ends it. Unchanged reads cost one refresh each and draw nothing. Do not declare such a state resting to stop that: resting says the item has ended, and the item would expire.
 - **A run follows the run rule alone.** A run kind is followed until its `finished` instant, whatever resting states it also declares.
 
-The local check prints a line for each kind a write is followed on, with the end it is followed to ([testing.md](testing.md#static-what-install-checks)). Read it once after you declare `expiry` or `refreshes`: a kind you expected and do not see is not refreshed by id.
+The local check prints a line for each kind a write is followed on, with the end it is followed to ([testing.md](testing.md#static-what-install-checks)). Read it once after you declare `expiry` or `refreshes`: a kind you expected and do not see is not refreshed by id, or declares neither a run's frame nor `expiry`.
 
 ## Writing what the reader typed
 

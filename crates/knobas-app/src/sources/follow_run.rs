@@ -70,6 +70,10 @@
 //!
 //! Not polling for somebody else's change: the press started a process, and
 //! reading it until it rests is that write's read-back.
+//!
+//! The local check says the same rule from the descriptor alone, before any
+//! sync ([`knobas_wasm_host::manifest::follows`], #2805): a change to which
+//! kinds are followed, or to what ends a follow, changes it too.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
