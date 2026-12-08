@@ -4,9 +4,9 @@
 //! the fixture's reason. *Skip the step…*, *Abort…*, *Restart…* (#2813)
 //! and *Delete…* each ask in a sentence that says what will not happen
 //! afterwards. A landed *Restart…* walks the transfer again from its first
-//! step to rest `done`. A landed
-//! *Delete…* takes the transfer out of the yard: its refresh answers gone,
-//! handed the mirror's payload or not, so knobas tombstones it.
+//! step to rest `done`. A landed *Delete…* takes the transfer out of the
+//! yard: its refresh answers gone, handed the mirror's payload or not, so
+//! knobas tombstones it.
 
 use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
@@ -132,8 +132,7 @@ fn d(label: &str, id: &str, disabled: Option<&str>, asks: bool, danger: bool) ->
 /// of *Pause*; a waiting one *Pause* disabled with the fixture's reason,
 /// *Skip the step…*, *Abort…* and *Delete…*; a failed one *Retry…* in place
 /// of *Pause*; a done one *Restart…* (#2813) and *Delete…*. Each names the
-/// transfer, since
-/// the address is no item, and none is bulk-able.
+/// transfer, since the address is no item, and none is bulk-able.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_transfer_s_toolbar_holds_the_writes_its_state_allows() {
     let source = movable_yard(NOON);
@@ -364,7 +363,7 @@ async fn an_aborted_transfer_ends_where_it_stands() {
 /// recovered"): an aborted transfer's *Restart…* asks in the fixture's
 /// sentence, then walks it again from its first step, a step every 10 s,
 /// and it comes to rest `done`. Its trace says the reader restarted it,
-/// then heads every step again in order, then the rest. A failed one is
+/// then heads every step again in order, then *Done*. A failed one is
 /// not restarted (it has *Retry…*); one it aborted is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restarted_transfer_walks_from_its_first_step_and_comes_to_rest() {
@@ -401,7 +400,7 @@ async fn a_restarted_transfer_walks_from_its_first_step_and_comes_to_rest() {
     assert_eq!(
         asks,
         format!(
-            "Restart {}? It runs again from its first step, {first}: every step runs a second time, and nothing it did the first time is undone.",
+            "Restart {}? It runs again from its first step, {first}, and each step it already ran runs once more. Nothing it did before is undone.",
             failed.key
         )
     );

@@ -38,8 +38,9 @@
 //! **A transfer's toolbar** (#2795), on its own address, holds the writes
 //! its state allows ([`toolbar`]): its row's, then *Skip the step…*,
 //! *Abort…*, *Restart…* (#2813) and *Delete…*, each asking in a sentence
-//! that says what will not happen afterwards. A landed *Delete…* makes the yard forget the
-//! transfer (`lanes.rs`): its address then says the yard holds none.
+//! that says what will not happen afterwards. A landed *Delete…* makes
+//! the yard forget the transfer (`lanes.rs`): its address then says the
+//! yard holds none.
 //!
 //! **A transfer's trace** (#2790): its address answers the trace the
 //! fixture derives from the clock (`lanes::trace`), in the current build
@@ -1236,8 +1237,8 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Va
 /// or failed one), *Abort…* (one that has not ended, or failed),
 /// *Restart…* (a done or aborted one, #2813) and *Delete…* (any). The four
 /// ask in a sentence that says what will not happen afterwards; *Abort…*
-/// and *Delete…* are drawn as a danger. Each
-/// names the transfer, since the address is no item, and none is bulk-able.
+/// and *Delete…* are drawn as a danger. Each names the transfer, since
+/// the address is no item, and none is bulk-able.
 /// Which states allow which write is [`ACTS`]'. One the yard no longer
 /// `held` draws them all disabled with the reason ([`let_go`]).
 fn toolbar(source: &str, t: &lanes::Held, held: bool) -> Value {
@@ -1278,7 +1279,7 @@ fn toolbar(source: &str, t: &lanes::Held, held: bool) -> Value {
             "Restart…",
             RESTART,
             format!(
-                "Restart {key}? It runs again from its first step, {first}: every step runs a second time, and nothing it did the first time is undone."
+                "Restart {key}? It runs again from its first step, {first}, and each step it already ran runs once more. Nothing it did before is undone."
             ),
             false,
         ));

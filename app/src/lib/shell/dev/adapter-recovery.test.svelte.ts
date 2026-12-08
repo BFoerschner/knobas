@@ -96,7 +96,7 @@ test("an aborted transfer's Restart asks in the fixture's sentence, lands, echoe
   await until(() => toolbar().join() === "Restart,Delete", "the aborted transfer's toolbar never drew Restart and Delete");
 
   press(headButton("Restart"));
-  expect(text(dialog())).toContain(`Restart ${RUNNING}? It runs again from its first step, Berth: every step runs a second time, and nothing it did the first time is undone.`);
+  expect(text(dialog())).toContain(`Restart ${RUNNING}? It runs again from its first step, Berth, and each step it already ran runs once more. Nothing it did before is undone.`);
   press(dialogButton("Restart"));
   await advanceWatch(0);
   expect(writes.at(-1)).toEqual({ SourceAction: { entity: `a-yard:${RUNNING}`, id: "restart_transfer", fields: {} } });

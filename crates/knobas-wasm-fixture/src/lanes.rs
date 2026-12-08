@@ -49,10 +49,10 @@
 //!   *Abort…* ends it where it stands, in a seventh state, [`ABORTED`]
 //!   (`muted`, finished, kept a week); *Restart…* (#2813) walks an aborted
 //!   or done one again from its first step, to rest `done`; *Delete…*
-//!   makes the yard forget it:
-//!   from the write's instant no read finds it, its log neither, a refresh
-//!   answers gone even handed the mirror's payload, and a run from a cursor
-//!   hands it deleted, so knobas tombstones it.
+//!   makes the yard forget it: from the write's instant no read finds
+//!   it, its log neither, a refresh answers gone even handed the
+//!   mirror's payload, and a run from a cursor hands it deleted, so
+//!   knobas tombstones it.
 //! * **A transfer's trace** ([`trace`], #2790) is derived from the clock
 //!   and the writes, never kept: an entry heading each step it reached, one
 //!   for each write, and one for how it came to rest (`ok` done, `err`
