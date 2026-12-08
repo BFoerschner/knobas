@@ -674,7 +674,8 @@ just moves --only tickets-key --sizes "1440x868@1 5120x1440@1"
 ```
 
 **An adapter page** (`adapter-page`, `adapter-row`, #2755) is a fixture place: the dev fake's yard (`?fake-page`), drawn
-from its mirror and then from the source's answer, and a row's press. The fake's yard does not move between reads; the
+from its mirror and then from the source's answer, and a row's press. `adapter-step` (#2810) presses the first step of
+that transfer's steps bar, which opens *Trace* at the step's entry, marked and scrolled to in the frame it draws. The fake's yard does not move between reads; the
 real one is in the open budget's places.
 
 **The anchor case** (`anchor.mjs`, #2773, the final review of spec #2719): #2745's *scrolled down, new rows join above and
