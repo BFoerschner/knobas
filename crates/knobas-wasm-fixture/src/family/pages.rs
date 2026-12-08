@@ -136,7 +136,7 @@ pub(crate) fn page_view(
                 key,
                 trace.as_deref(),
                 (tab.map(String::as_str), entry_of(address)),
-                held.map_or(&[][..], |(_, held)| held),
+                held,
                 &channels,
             )
         }
@@ -248,12 +248,14 @@ fn dropped(
     (tab, entry): (Option<&str>, Option<usize>),
 ) -> Value {
     let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
-    let facts = json!([
+    let mut facts = vec![
         fact("Lane", t.lane.to_owned()),
         fact("Flow", t.flow.to_owned()),
         fact("Container", t.container.clone()),
         fact("Bay", t.bay.to_string()),
-    ]);
+    ];
+    // Nothing of it counts on: how long it took only where it finished.
+    facts.extend(times(t, None));
     page(vec![
         json!({
             "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
@@ -381,7 +383,7 @@ pub(crate) fn page_draw(
                 key,
                 None,
                 (tab.map(String::as_str), entry_of(address)),
-                &held,
+                now.map(|now| (now, held.as_slice())),
                 &channels,
             )
         }
@@ -1080,18 +1082,21 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
 /// names in `entry` (#2810), as a press on a step does.
 /// *Overview* opens with a *Problem* block where the transfer stopped
 /// ([`problem`], #2793), then its facts, which an older build draws in the
-/// head. `yard` is what the yard holds, which the problem counts, and
-/// `channels` the yard's channels, which it names where `found` waits on a
-/// stopped one (#2802).
+/// head, with when it started and how long it took, or has taken so far
+/// (story 10, #2817). `yard` is the yard's clock and what it holds, which
+/// the problem counts, and `channels` the yard's channels, which it names
+/// where `found` waits on a stopped one (#2802).
 fn transfer(
     source: &str,
     found: Option<&lanes::Held>,
     key: &str,
     trace: Option<&[lanes::Entry]>,
     (tab, entry): (Option<&str>, Option<usize>),
-    yard: &[lanes::Held],
+    yard: Option<(i64, &[lanes::Held])>,
     channels: &Channels,
 ) -> Value {
+    let now = yard.map(|(now, _)| now);
+    let yard = yard.map_or(&[][..], |(_, held)| held);
     let Some(t) = found else {
         return page(vec![json!({
             "type": "page_head", "crumbs": [{ "name": key, "path": null }], "title": "No such transfer",
@@ -1125,10 +1130,41 @@ fn transfer(
             blocks.extend(trace.map(|trace| timeline(trace, t, entry)));
         } else {
             blocks.extend(problem(source, t, (yard, held), channels));
+            let mut facts = facts;
+            if let Some(facts) = facts.as_array_mut() {
+                facts.extend(times(t, now));
+            }
             blocks.push(json!({ "type": "facts", "facts": facts }));
         }
     }
     page(blocks)
+}
+
+/// When `t` started and how long it took, as an *Overview*'s facts (story
+/// 10, #2817), from the row's *Started* and *Took*: a transfer that has not
+/// finished has taken its time so far at `now`, and with no clock says only
+/// when it started.
+fn times(t: &lanes::Held, now: Option<i64>) -> Vec<Value> {
+    let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+    let took = match (t.finished, now) {
+        (Some(end), _) => Some(lasted(end - t.started)),
+        (None, Some(now)) => Some(format!("{} so far", lasted(now - t.started))),
+        (None, None) => None,
+    };
+    std::iter::once(fact("Started", lanes::spelled(t.started)))
+        .chain(took.map(|took| fact("Took", took)))
+        .collect()
+}
+
+/// `secs` in words, to the second under an hour: `42 s`, `4 min 12 s`,
+/// `1 h 4 min`.
+fn lasted(secs: i64) -> String {
+    let secs = secs.max(0);
+    match (secs / 3600, secs % 3600 / 60, secs % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, s) => format!("{m} min {s} s"),
+        (h, m, _) => format!("{h} h {m} min"),
+    }
 }
 
 /// A stopped transfer's *Problem* block (#2793): `None` for one that has not
