@@ -35,6 +35,12 @@
 //! transfer and the sync all show where it stands, and a retried or resumed
 //! one comes to rest `done`.
 //!
+//! **A transfer's toolbar** (#2795), on its own address, holds the writes
+//! its state allows ([`toolbar`]): its row's, then *Skip the step…*,
+//! *Abort…* and *Delete…*, each asking in a sentence that says what will
+//! not happen afterwards. A landed *Delete…* makes the yard forget the
+//! transfer (`lanes.rs`): its address then says the yard holds none.
+//!
 //! **A transfer's trace** (#2790): its address answers the trace the
 //! fixture derives from the clock (`lanes::trace`), in the current build
 //! alone. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
@@ -430,10 +436,32 @@ const TWO_UNNAMED: &str = "two-unnamed-tables";
 pub(crate) const PAUSE: &str = "pause_transfer";
 pub(crate) const RESUME: &str = "resume_transfer";
 pub(crate) const RETRY: &str = "retry_transfer";
-const ACTS: [(&str, &str, lanes::Act); 3] = [
-    (PAUSE, "running", lanes::Act::Pause),
-    (RESUME, "paused", lanes::Act::Resume),
-    (RETRY, "failed", lanes::Act::Retry),
+/// The recovery writes of a transfer's toolbar (#2795).
+pub(crate) const SKIP: &str = "skip_step";
+pub(crate) const ABORT: &str = "abort_transfer";
+pub(crate) const DELETE: &str = "delete_transfer";
+const ACTS: [(&str, &[&str], lanes::Act); 6] = [
+    (PAUSE, &["running"], lanes::Act::Pause),
+    (RESUME, &["paused"], lanes::Act::Resume),
+    (RETRY, &["failed"], lanes::Act::Retry),
+    (SKIP, &["waiting", "failed"], lanes::Act::Skip),
+    (
+        ABORT,
+        &["running", "paused", "waiting", "failed"],
+        lanes::Act::Abort,
+    ),
+    (
+        DELETE,
+        &[
+            "running",
+            "paused",
+            "waiting",
+            "failed",
+            "done",
+            lanes::ABORTED,
+        ],
+        lanes::Act::Delete,
+    ),
 ];
 
 /// The yard's gate (#2749): source actions on the yard's address, which is
@@ -486,7 +514,12 @@ pub(crate) fn write(
                 "the yard holds no transfer {entity:?}"
             )));
         };
-        if t.state != *from {
+        if !from.contains(&t.state) {
+            let from = match from.split_last() {
+                Some((last, [])) => (*last).to_owned(),
+                Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+                None => String::new(),
+            };
             return Err(SourceError::protocol(format!(
                 "{id} takes a {from} transfer, and {key} is {}",
                 t.state
@@ -920,7 +953,7 @@ fn transfer(
             fact("Container", t.container.clone()),
             fact("Bay", t.bay.to_string()),
         ],
-        "actions": head_actions(source, t),
+        "actions": toolbar(source, t),
         "pace": "2s",
     })];
     if cfg!(since_1_11) {
@@ -1043,9 +1076,61 @@ fn trace_table(trace: &[lanes::Entry]) -> Value {
     })
 }
 
-/// A transfer's toolbar on its own address: its row's actions, each naming
-/// the transfer, since the address is no item, and none bulk-able: only a
-/// row's action is (battery clause 35).
+/// A transfer's toolbar on its own address (#2795): the writes its state
+/// allows and no other, its row's first, then *Skip the step…* (a waiting
+/// or failed one), *Abort…* (one that has not ended, or failed) and
+/// *Delete…* (any). The three ask in a sentence that says what will not
+/// happen afterwards; *Abort…* and *Delete…* are drawn as a danger. Each
+/// names the transfer, since the address is no item, and none is bulk-able.
+fn toolbar(source: &str, t: &lanes::Held) -> Value {
+    let mut actions = head_actions(source, t);
+    let (key, step) = (&t.key, t.step_name);
+    let ask = |label: &str, id: &str, confirm: String, danger: bool| {
+        json!({
+            "write_op": "source_action", "label": label, "fields": [], "confirm": confirm,
+            "danger": danger, "values": { "id": id }, "entity": format!("{source}:{key}"),
+        })
+    };
+    let mut more = Vec::new();
+    if matches!(t.state, "waiting" | "failed") {
+        let next =
+            lanes::step_after(t).map_or_else(|| "its end".to_owned(), |next| next.to_owned());
+        more.push(ask(
+            "Skip the step…",
+            SKIP,
+            format!(
+                "Skip {step} of {key}? It goes on at {next} as if {step} had worked. What {step} would have done does not happen."
+            ),
+            false,
+        ));
+    }
+    if matches!(t.state, "running" | "paused" | "waiting" | "failed") {
+        more.push(ask(
+            "Abort…",
+            ABORT,
+            format!(
+                "Abort {key}? It ends where it stands, at {step}. No step after it happens, and it can't be recovered afterwards."
+            ),
+            true,
+        ));
+    }
+    more.push(ask(
+        "Delete…",
+        DELETE,
+        format!(
+            "Delete {key}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: knobas keeps nothing of a deleted transfer."
+        ),
+        true,
+    ));
+    if let Some(all) = actions.as_array_mut() {
+        all.extend(more);
+    }
+    actions
+}
+
+/// A transfer's row actions on its own address: each naming the transfer,
+/// since the address is no item, and none bulk-able: only a row's action is
+/// (battery clause 35).
 fn head_actions(source: &str, t: &lanes::Held) -> Value {
     let mut actions = row_actions(t);
     if let Some(all) = actions.as_array_mut() {

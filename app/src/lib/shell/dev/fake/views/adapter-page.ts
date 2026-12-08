@@ -15,7 +15,9 @@
  * Writes (#2748): a transfer's row names its item and carries the actions its state may take, as the fixture's do:
  * *Pause* a running one and *Resume* a paused one ask nothing, *Retry…* a failed one asks in a sentence, a waiting one's
  * *Pause* is disabled with the fixture's reason, a done one has none. Each is bulk-able (#2799). A row action the fake's queue sends
- * ({@link fakeYardAction}) keeps the state it set, so the next read shows it. The yard's head carries *Close the gate…*
+ * ({@link fakeYardAction}) keeps the state it set, so the next read shows it. A transfer's own address carries the
+ * toolbar its state allows (#2795): its row's action, then *Skip the step…*, *Abort…* and *Delete…*, each asking in the
+ * fixture's sentence; a landed delete makes the yard forget the transfer, so no read and no launcher finds it. The yard's head carries *Close the gate…*
  * (a sentence) or *Open the gate* (none), which name no item and so target the address (#2749); the head's fact *gate*
  * says what the last one set.
  */
@@ -90,8 +92,8 @@ const LANE_PACES: [string, number][] = [
   ["Rail lane", 90],
 ];
 
-type State = "running" | "waiting" | "failed" | "paused" | "done";
-const TONE: Record<State, Tone> = { running: "info", waiting: "warn", failed: "err", paused: "muted", done: "ok" };
+type State = "running" | "waiting" | "failed" | "paused" | "done" | "aborted";
+const TONE: Record<State, Tone> = { running: "info", waiting: "warn", failed: "err", paused: "muted", done: "ok", aborted: "muted" };
 const LANES = ["Reefer lane", "Feeder lane", "Rail lane"];
 const FLOWS: [string, string[]][] = [
   ["Discharge", ["Berth", "Unlash", "Lift", "Stack"]],
@@ -185,17 +187,26 @@ interface Transfer {
   step: number;
 }
 
-/** The states a landed row action set (#2748), by transfer key: the fixture keeps them in its kept memory. */
-const HOLDS = new Map<string, State>();
+/**
+ * The states a landed row action set (#2748), by transfer key: the fixture keeps them in its kept memory. A deleted
+ * one (#2795) the yard has forgotten: no read finds it.
+ */
+const HOLDS = new Map<string, State | "deleted">();
 /** Whether the yard's gate is closed (#2749): a key in the same kept memory. */
 const GATE = new Set<string>();
 keepSeed(HOLDS, GATE);
 
-/** A row's source actions (#2748), as the fixture declares them: the state each is taken in, and the state it sets. */
-const ACTS: Record<string, [State, State]> = {
-  pause_transfer: ["running", "paused"],
-  resume_transfer: ["paused", "running"],
-  retry_transfer: ["failed", "running"],
+/**
+ * A transfer's source actions (#2748, #2795), as the fixture declares them: the states each is taken in, and the state
+ * it sets. A skipped step walks on, running; a delete forgets the transfer.
+ */
+const ACTS: Record<string, [State[], State | "deleted"]> = {
+  pause_transfer: [["running"], "paused"],
+  resume_transfer: [["paused"], "running"],
+  retry_transfer: [["failed"], "running"],
+  skip_step: [["waiting", "failed"], "running"],
+  abort_transfer: [["running", "paused", "waiting", "failed"], "aborted"],
+  delete_transfer: [["running", "paused", "waiting", "failed", "done", "aborted"], "deleted"],
 };
 
 function action(label: string, id: string, fields: Partial<ViewAction> = {}): ViewAction {
@@ -209,6 +220,28 @@ function rowActions(state: State, key: string, at: string): ViewAction[] {
   if (state === "failed") return [action("Retry…", "retry_transfer", { bulk: true, confirm: `Retry ${key} from ${at}? It runs the step again with what it had.` })];
   if (state === "waiting") return [action("Pause", "pause_transfer", { bulk: true, disabled: "A waiting transfer can be paused once the yard lets it go." })];
   return [];
+}
+
+/**
+ * A transfer's toolbar on its own address (#2795), as the fixture's `toolbar`: its row's actions, then *Skip the
+ * step…* (waiting, failed), *Abort…* (not ended, or failed) and *Delete…* (any), each asking in the fixture's sentence;
+ * each names the transfer, since the address is no item, and none is bulk-able.
+ */
+function toolbar(one: Transfer): ViewAction[] {
+  const entity = one.row.entity ?? null;
+  const key = one.row.key;
+  const step = one.steps[one.step - 1]!;
+  const own = (one.row.actions ?? []).map(({ bulk: _bulk, ...rest }) => ({ ...rest, entity }));
+  const more: ViewAction[] = [];
+  if (one.state === "waiting" || one.state === "failed") {
+    const next = one.steps[one.step] ?? "its end";
+    more.push(action("Skip the step…", "skip_step", { entity, confirm: `Skip ${step} of ${key}? It goes on at ${next} as if ${step} had worked. What ${step} would have done does not happen.` }));
+  }
+  if (one.state === "running" || one.state === "paused" || one.state === "waiting" || one.state === "failed") {
+    more.push(action("Abort…", "abort_transfer", { entity, danger: true, confirm: `Abort ${key}? It ends where it stands, at ${step}. No step after it happens, and it can't be recovered afterwards.` }));
+  }
+  more.push(action("Delete…", "delete_transfer", { entity, danger: true, confirm: `Delete ${key}? The yard aborts it if it still runs and deletes it with its trace. It can't be undone: knobas keeps nothing of a deleted transfer.` }));
+  return [...own, ...more];
 }
 
 /**
@@ -231,7 +264,7 @@ export function fakeYardAction(payload: unknown): { apply: () => void } | { refu
   const found = transfers(Date.now(), "").find((one) => one.row.key === key);
   if (found === undefined) return { refused: `the yard holds no transfer "${op.entity}"` };
   const [from, to] = acts;
-  if (found.state !== from) return { refused: `${op.id} takes a ${from} transfer, and ${key} is ${found.state}` };
+  if (!from.includes(found.state)) return { refused: `${op.id} takes a ${from.join(" or ")} transfer, and ${key} is ${found.state}` };
   return { apply: () => HOLDS.set(key, to) };
 }
 
@@ -293,16 +326,18 @@ function counting(one: Transfer, now: number): Transfer {
 /** The log with the yard's clock at `at0`, every row built. */
 function loggedAt(at0: number, sourceId: string): Transfer[] {
   const now = at0;
-  return Array.from({ length: yardHeld + PAST_HELD }, (_, i) => {
+  return Array.from({ length: yardHeld + PAST_HELD }, (_, i) => i).flatMap((i): Transfer[] => {
     const fate = fateOf(i);
     const [flow, steps] = FLOWS[i % 3]!;
     const lane = LANES[i % 3]!;
     const started = at0 - startedBefore(i) * 1000;
     const key = `${lane.split(" ")[0]!.toLowerCase()}-${89806319 - i}`;
-    // Where its fate left it; a landed row action sets its state, not its step.
-    const state = HOLDS.get(key) ?? fate;
+    // Where its fate left it; a landed row action sets its state, not its step. A deleted one is gone (#2795).
+    const held = HOLDS.get(key);
+    if (held === "deleted") return [];
+    const state = held ?? fate;
     const step = fate === "done" ? steps.length : fate === "running" ? Math.min(steps.length, 1 + (i % 3)) : steps.length - 1;
-    const ended = state === "done" || state === "failed";
+    const ended = state === "done" || state === "failed" || state === "aborted";
     const took = ended ? step * 10 : Math.round((now - started) / 1000);
     const at = new Date(started).toISOString().replace(/\.\d{3}Z$/, "Z");
     const container = `QWRU ${String(1234567 + i * 7919).padStart(7, "0")}`;
@@ -331,7 +366,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
     };
-    return { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), steps, step };
+    return [{ row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), steps, step }];
   });
 }
 
@@ -388,6 +423,7 @@ function traceOf(one: Transfer): Entry[] {
     failed: ["err", `${name} failed. ${STOPPED.failed}`],
     waiting: ["warn", `Waits at ${name}. ${STOPPED.waiting}`],
     paused: ["muted", `Paused at ${name}. ${STOPPED.paused}`],
+    aborted: ["muted", `Aborted at ${name}.`],
     running: null,
   };
   const ends = rest[one.state];
@@ -463,14 +499,14 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   const { title, chip, sub, facts } = found.head;
   const trace = traced ? traceOf(found) : null;
   // Its row's actions, each naming the transfer, since the address is no item (#2748).
-  const actions = (found.row.actions ?? []).map((one) => ({ ...one, entity: found.row.entity ?? null }));
+  const actions = (found.row.actions ?? []).map(({ bulk: _bulk, ...one }) => ({ ...one, entity: found.row.entity ?? null }));
   // The others it counts are what the yard holds, or on a draw from the mirror what the mirror keeps.
   const problem = problemOf(found, traced ? transfers(Date.now(), sourceId) : held, actions);
   const overview: ViewBlock[] = [...(problem === null ? [] : [problem]), { type: "facts", facts: facts.map(([label, value]) => ({ label, value, tone: null })) }];
   return page([
     // A transfer's address names a pace of its own (#2743), as the fixture's does.
     head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], pace: "2s",
-      actions,
+      actions: toolbar(found),
       tabs: [
         { name: "Overview", key: "tab", value: null },
         { name: "Trace", key: "tab", value: "trace" },
