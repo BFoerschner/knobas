@@ -12,8 +12,8 @@
 //! page anonymous cannot see as gone. A token that belongs to another
 //! account reads that account's corpus, with the same result.
 //!
-//! So the answer is checked: anonymous, or naming no username, or naming
-//! another account than the configured `username`, fails as
+//! So the answer is checked: anonymous (no username), or naming another
+//! account than the configured `username`, fails as
 //! [`SourceError::Unauthorized`] with the 401 the credential stands for.
 
 use knobas_source::SourceError;
@@ -49,18 +49,22 @@ pub(crate) async fn confirm(
     }
 }
 
-/// `me`, unless it is the anonymous user: `"type": "anonymous"`, or no
-/// username at all.
+/// `me`, unless it is the anonymous user, which names no username.
+///
+/// Measured on Confluence 9.2.21 with anonymous access on, for no
+/// credential and for a dead bearer token alike: `200` and
+/// `{"type":"anonymous","profilePicture":{…},"displayName":"Anonymous"}`.
+/// Every signed-in account has a username, so its absence is the test,
+/// whatever `type` says.
 ///
 /// # Errors
 ///
 /// [`SourceError::Unauthorized`] with status 401 for the anonymous user.
 pub(crate) fn signed_in(me: CurrentUser) -> Result<CurrentUser, SourceError> {
-    let anonymous = me.user_type.as_deref() == Some("anonymous")
-        || me
-            .username
-            .as_deref()
-            .is_none_or(|name| name.trim().is_empty());
+    let anonymous = me
+        .username
+        .as_deref()
+        .is_none_or(|name| name.trim().is_empty());
     if anonymous { Err(refused()) } else { Ok(me) }
 }
 

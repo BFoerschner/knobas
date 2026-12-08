@@ -332,11 +332,6 @@ pub(crate) struct CurrentUser {
     /// (`storage::mentioned_name`).
     #[serde(default, rename = "userKey")]
     pub user_key: Option<String>,
-    /// `"known"` for an account, `"anonymous"` for the user Confluence
-    /// answers a request it serves anonymously as (#2705,
-    /// `crate::identity`).
-    #[serde(default, rename = "type")]
-    pub user_type: Option<String>,
 }
 
 #[cfg(test)]

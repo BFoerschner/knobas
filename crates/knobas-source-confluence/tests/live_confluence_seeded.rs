@@ -2384,3 +2384,342 @@ async fn a_new_page_reads_back_at_once_and_a_deleted_one_reads_as_gone() {
         "a purged page is gone, not {purged:?}"
     );
 }
+
+// ---- who answers (#2705) ----
+
+/// One JSON-RPC call as the seed's administrator. Confluence 9.2 has no REST
+/// resource for the global *Use Confluence* permission, and still answers
+/// `confluenceservice-v2` (measured on 9.2.21).
+async fn rpc(
+    http: &reqwest::Client,
+    (url, user, password): (&str, &str, &str),
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let response = http
+        .post(format!("{url}/rpc/json-rpc/confluenceservice-v2/{method}"))
+        .basic_auth(user, Some(password))
+        .json(&params)
+        .send()
+        .await
+        .map_err(|e| format!("{method}: {e}"))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    if status != 200 {
+        return Err(format!("{method} -> {status}: {text}"));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("{method}: {e}: {text}"))
+}
+
+/// Anonymous access off again: `space`'s anonymous *View* revoked, the global
+/// *Use Confluence* taken from anonymous, and both checked.
+async fn close_to_anonymous(
+    http: &reqwest::Client,
+    login: (&str, &str, &str),
+    space: &str,
+) -> Result<(), String> {
+    let (url, user, password) = login;
+    let response = http
+        .put(format!(
+            "{url}/rest/api/space/{space}/permissions/anonymous/revoke"
+        ))
+        .basic_auth(user, Some(password))
+        .json(&serde_json::json!([{ "targetType": "space", "operationKey": "read" }]))
+        .send()
+        .await
+        .map_err(|e| format!("revoking anonymous View on {space}: {e}"))?;
+    let status = response.status().as_u16();
+    // 204 revoked; 400 when there was no such grant to revoke.
+    if status != 204 && status != 400 {
+        return Err(format!(
+            "revoking anonymous View on {space} -> {status}: {}",
+            response.text().await.unwrap_or_default()
+        ));
+    }
+    rpc(
+        http,
+        login,
+        "removeAnonymousUsePermission",
+        serde_json::json!([]),
+    )
+    .await?;
+    // Checked, not assumed.
+    let sets = rpc(
+        http,
+        login,
+        "getSpacePermissionSets",
+        serde_json::json!([space]),
+    )
+    .await?;
+    let anonymous: Vec<&serde_json::Value> = sets
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|set| set["spacePermissions"].as_array().into_iter().flatten())
+        .filter(|grant| grant["userName"].is_null() && grant["groupName"].is_null())
+        .collect();
+    if !anonymous.is_empty() {
+        return Err(format!("{space} still grants anonymous {anonymous:?}"));
+    }
+    let status = http
+        .get(format!("{url}/rest/api/user/current"))
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("user/current: {e}"))?
+        .status()
+        .as_u16();
+    if status != 401 {
+        return Err(format!(
+            "an anonymous user/current answers {status}, not 401: anonymous access is still on"
+        ));
+    }
+    Ok(())
+}
+
+/// Anonymous access on: the global *Use Confluence* for anonymous, and
+/// anonymous *View* on the seeded space; taken back by `Drop`.
+struct OpenToAnonymous {
+    url: String,
+    user: String,
+    password: String,
+    space: String,
+}
+
+impl OpenToAnonymous {
+    async fn new(seeded: &Seeded) -> OpenToAnonymous {
+        let space = seeded.seed.space.clone();
+        let login = (
+            seeded.url.as_str(),
+            seeded.user.as_str(),
+            seeded.password.as_str(),
+        );
+        // A killed run's switch first.
+        close_to_anonymous(&client(), login, &space)
+            .await
+            .unwrap_or_else(|e| panic!("switching a killed run's anonymous access off: {e}"));
+        let guard = OpenToAnonymous {
+            url: seeded.url.clone(),
+            user: seeded.user.clone(),
+            password: seeded.password.clone(),
+            space: space.clone(),
+        };
+        let on = rpc(
+            &client(),
+            login,
+            "addAnonymousUsePermission",
+            serde_json::json!([]),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("anonymous Use Confluence: {e}"));
+        assert_eq!(on, serde_json::json!(true), "anonymous Use Confluence");
+        let (status, body) = seeded
+            .request(
+                reqwest::Method::PUT,
+                &format!("rest/api/space/{space}/permissions/anonymous/grant"),
+                Some(serde_json::json!([{ "targetType": "space", "operationKey": "read" }])),
+            )
+            .await;
+        assert_eq!(status, 204, "anonymous View on {space}: {body}");
+        guard
+    }
+}
+
+impl Drop for OpenToAnonymous {
+    fn drop(&mut self) {
+        let (url, user, password, space) = (
+            self.url.clone(),
+            self.user.clone(),
+            self.password.clone(),
+            self.space.clone(),
+        );
+        Cleanup::new(
+            "the live suite did not switch off the anonymous access it switched on, so the \
+             server is no longer in the plain-seed state",
+            format!(
+                "anonymous users may still use Confluence and view {space}; the next run of \
+                 this test switches it off"
+            ),
+        )
+        .run(move || async move {
+            close_to_anonymous(&client(), (&url, &user, &password), &space).await
+        });
+    }
+}
+
+/// `raw` percent-encoded for a query string.
+fn url_encode(raw: &str) -> String {
+    raw.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// One request with no credential, or with a bearer token Confluence cannot
+/// resolve: the status and the body.
+async fn unsigned(
+    seeded: &Seeded,
+    path_and_query: &str,
+    token: Option<&str>,
+) -> (u16, serde_json::Value) {
+    let mut request = seeded
+        .http
+        .get(format!("{}/{path_and_query}", seeded.url))
+        .header("Accept", "application/json");
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.expect("Confluence answered");
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+    )
+}
+
+/// **A dead token on a Confluence open to anonymous is refused before
+/// anything is read** (#2705). With anonymous access on, `user/current`
+/// answers a dead bearer token `200` with the anonymous user, and the content
+/// search answers it with what anonymous may view. A run under that token
+/// would walk anonymous's corpus whole and the engine would sweep every page
+/// anonymous cannot see; a refresh would read such a page as gone. The run
+/// from nothing and from a cursor, the refresh and the connection test are
+/// each refused as unauthorized, and the sink is handed nothing.
+///
+/// Measured, and printed, on the way: what `user/current` and the search
+/// answer the dead token.
+#[tokio::test]
+#[ignore = "needs testenv's seeded Confluence: `just confluence-live`"]
+async fn a_dead_token_on_a_confluence_open_to_anonymous_is_refused_before_anything_is_read() {
+    let seeded = seeded();
+    seeded.clear_leftovers().await;
+    let (items, cursor) = full(&*seeded.source(seeded.scoped())).await;
+    let page = items
+        .first()
+        .unwrap_or_else(|| panic!("a seeded page"))
+        .entity
+        .to_string();
+
+    let open = OpenToAnonymous::new(&seeded).await;
+    let token = bad_token();
+    let (whoami, me) = unsigned(&seeded, "rest/api/user/current", Some(&token)).await;
+    let cql = format!(
+        "rest/api/content/search?cql={}&limit=1",
+        url_encode(&format!(
+            "space = \"{}\" and type = page",
+            seeded.seed.space
+        ))
+    );
+    // The index may take a moment to answer the new grant.
+    let deadline = tokio::time::Instant::now() + INDEX_BUDGET;
+    let (search, found) = loop {
+        let (status, body) = unsigned(&seeded, &cql, Some(&token)).await;
+        if body["size"].as_u64().unwrap_or(0) > 0 || tokio::time::Instant::now() >= deadline {
+            break (status, body);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    println!(
+        "MEASURED a dead token on a Confluence open to anonymous: user/current {whoami} {me}; \
+         search {search} size {}",
+        found["size"]
+    );
+    assert_eq!(whoami, 200, "the premise: anonymous is answered, {me}");
+    assert!(
+        me.get("username").is_none(),
+        "the premise: the anonymous user names no username, {me}"
+    );
+    assert!(
+        found["size"].as_u64().unwrap_or(0) > 0,
+        "the premise: a dead token reads {} once anonymous may view it -- {search} {found}",
+        seeded.seed.space
+    );
+
+    let dead = seeded.refused_source(seeded.scoped());
+    for previous in [None, Some(cursor.clone())] {
+        let mut sink = Walking::default();
+        let got = dead.sync(previous.clone(), &mut sink).await;
+        assert!(
+            matches!(got, Err(SourceError::Unauthorized { .. })),
+            "a run from {previous:?}: {got:?}"
+        );
+        assert!(sink.items.is_empty(), "{:?}", ids(&sink.items));
+        assert!(sink.whole.is_empty(), "{:?}", sink.whole);
+    }
+    let refreshed = dead.refresh(&page).await;
+    assert!(
+        matches!(refreshed, Err(SourceError::Unauthorized { .. })),
+        "{page}: {refreshed:?}"
+    );
+    let tested = dead.test_connection().await;
+    assert!(
+        matches!(tested, Err(SourceError::Unauthorized { .. })),
+        "{tested:?}"
+    );
+    drop(open); // anonymous access, checked off
+    println!(
+        "SEEDED dead token on a Confluence open to anonymous: sync, incremental sync, refresh \
+         of {page} and test connection refused as unauthorized, nothing delivered"
+    );
+}
+
+/// **A token that is another account's is refused** (#2705). The minted
+/// viewer's personal access token, pasted into a source configured for the
+/// seed's administrator, signs in fine -- as the viewer, who reads another
+/// corpus -- and is refused as unauthorized before anything is read. The
+/// control: the same token under the viewer's own name syncs the viewer's
+/// space.
+#[tokio::test]
+#[ignore = "needs testenv's seeded Confluence: `just confluence-live`"]
+async fn a_token_that_signs_in_as_another_account_is_refused() {
+    let seeded = seeded();
+    let (mut minted, _) = Minted::new(&seeded).await;
+    let token = minted.token(&seeded).await;
+    let under = |username: &str| match knobas_source_confluence::build(SourceInstance {
+        id: "confluence".to_owned(),
+        kind: knobas_source_confluence::ADAPTER_KIND.to_owned(),
+        display_name: "Tidewater Confluence (minted token)".to_owned(),
+        base_url: seeded.url.clone(),
+        auth: Some(AuthMethod::Pat),
+        secret: Some(token.clone()),
+        account: None,
+        config: serde_json::json!({ "username": username, "spaces": [VIEWER_SPACE] }),
+    }) {
+        Ok(s) => s,
+        Err(e) => panic!("the adapter must build: {e:?}"),
+    };
+
+    let mut sink = Walking::default();
+    let got = under(&seeded.user).sync(None, &mut sink).await;
+    assert!(
+        matches!(got, Err(SourceError::Unauthorized { .. })),
+        "{VIEWER}'s token under {}: {got:?}",
+        seeded.user
+    );
+    assert!(sink.items.is_empty() && sink.whole.is_empty());
+
+    // The space is new: its home page reaches the search index a moment on.
+    let deadline = tokio::time::Instant::now() + INDEX_BUDGET;
+    let items = loop {
+        let (items, _) = full(&*under(VIEWER)).await;
+        if !items.is_empty() {
+            break items;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "{VIEWER}'s token under its own name reads {VIEWER_SPACE}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    drop(minted); // the token, the space and the viewer, checked gone
+    println!(
+        "SEEDED another account's token: refused under {}, {} items under {VIEWER}",
+        seeded.user,
+        items.len()
+    );
+}
