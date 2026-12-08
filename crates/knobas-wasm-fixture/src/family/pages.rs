@@ -45,6 +45,11 @@
 //! transfer failed or waits carries a chip of its lane, which opens the
 //! yard's table scoped to it.
 //!
+//! **An action that names its items** (#2801): scoped to a lane, the
+//! yard's head carries *Retry all N…*, which names every failed transfer of
+//! that lane as an entity id, in the current build alone. The shell asks
+//! once with the count and writes *Retry…* to each of them.
+//!
 //! **A write to the address** (#2749): the yard's head carries *Close the
 //! gate…*, which asks in a sentence, or *Open the gate*, which asks nothing.
 //! Neither names an item: the yard's gate is no item the fixture syncs, so
@@ -749,15 +754,22 @@ fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) ->
         json!({ "write_op": "source_action", "label": "Close the gate…", "fields": [],
                 "confirm": "Close the yard's gate? No transfer starts until it is opened again.", "values": { "id": CLOSE_GATE } })
     };
+    #[cfg_attr(not(since_1_11), allow(unused_mut))]
+    let mut head_actions = vec![
+        json!({
+            "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
+            "disabled": "Pick a transfer to book its repair.",
+            "values": { "id": crate::BOOK_REPAIR },
+        }),
+        gate_action.clone(),
+    ];
+    #[cfg(since_1_11)]
+    head_actions.extend(Narrow::of(state).scope.and_then(|lane| retry_all(source, lane, all)));
     let mut blocks = vec![json!({
         "type": "page_head", "crumbs": [], "title": "Yard", "chip": chip, "tone": chip_tone,
         "sub": format!("{held_count} transfers in {} lanes over the last {} minutes", lanes::LANES.len(), lanes::HELD_SECS / 60),
         "facts": facts,
-        "actions": [{
-            "write_op": "source_action", "label": "Book repair…", "fields": [], "confirm": null,
-            "disabled": "Pick a transfer to book its repair.",
-            "values": { "id": crate::BOOK_REPAIR },
-        }, gate_action.clone()],
+        "actions": head_actions,
         "tabs": tabs(),
     })];
     if tab == Some("lanes") {
@@ -788,6 +800,29 @@ fn yard(source: &str, yard: Option<(i64, &[lanes::Held])>, state: &ViewState) ->
         blocks.push(table);
     }
     page(blocks)
+}
+
+/// *Retry all N…* on the yard's head while it is scoped to `lane` (#2801):
+/// an action that names its items, every failed transfer of that lane the
+/// yard holds, as entity ids. Pressed, the shell asks once with the count
+/// and writes *Retry…* to each, as a bulk of those rows would; a transfer
+/// that fails after the press is not among them. `None` where the lane holds
+/// no failed transfer. The 1.11.0 build's alone.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+fn retry_all(source: &str, lane: &str, all: &[lanes::Held]) -> Option<Value> {
+    let items: Vec<String> = all
+        .iter()
+        .filter(|t| t.lane_key == lane && t.state == "failed")
+        .map(|t| format!("{source}:{}", t.key))
+        .collect();
+    if items.is_empty() {
+        return None;
+    }
+    Some(json!({
+        "write_op": "source_action", "label": format!("Retry all {}…", items.len()), "fields": [],
+        "confirm": "Each runs the step it failed at again with what it had.",
+        "values": { "id": RETRY }, "items": items,
+    }))
 }
 
 /// The *Lanes* tab (#2731), arranged: a side panel holding the yard's facts,
