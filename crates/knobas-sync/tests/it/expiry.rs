@@ -802,3 +802,49 @@ async fn a_run_that_only_expired_items_says_it_changed_the_mirror() {
         "one live copy expired on arrival, and nothing was written"
     );
 }
+
+/// The kind's kept counts (#2828) follow what expires: an item that expires
+/// after the run that finds it past its keep time leaves them in that run's
+/// transaction, and so does one that expires on arrival.
+#[tokio::test]
+async fn the_kept_counts_follow_what_expires() {
+    let f = Fixture::new().await;
+    let by = vec![vec!["state".to_owned()]];
+    let kept = || async {
+        let mut kept: Vec<(String, u64)> =
+            knobas_sync::kind_count::read(&f.pool, &[f.source.id.as_str()], "run", &by)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| {
+                    let state = row.vals[0].as_ref().and_then(|v| v.as_str()).unwrap_or("");
+                    (state.to_owned(), row.items)
+                })
+                .collect();
+        kept.sort();
+        kept
+    };
+    let at = |pairs: &[(&str, u64)]| -> Vec<(String, u64)> {
+        pairs.iter().map(|(s, n)| ((*s).to_owned(), *n)).collect()
+    };
+    f.hands(vec![
+        run("done", "done", Some(noon())),
+        run("failed", "failed", Some(noon())),
+        run("running", "running", None),
+    ]);
+    f.run_at(noon() + Duration::hours(1)).await.unwrap();
+    assert_eq!(
+        kept().await,
+        at(&[("done", 1), ("failed", 1), ("running", 1)])
+    );
+
+    // Past the done run's day, handed nothing: it expires after the run.
+    f.hands(Vec::new());
+    f.run_at(noon() + Duration::days(1)).await.unwrap();
+    assert_eq!(kept().await, at(&[("failed", 1), ("running", 1)]));
+
+    // Past the failed run's week, handed again: it expires on arrival.
+    f.hands(vec![run("failed", "failed", Some(noon()))]);
+    f.run_at(noon() + Duration::days(8)).await.unwrap();
+    assert_eq!(kept().await, at(&[("running", 1)]));
+}
