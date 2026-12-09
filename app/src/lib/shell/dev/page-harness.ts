@@ -355,6 +355,46 @@ export function press(el: Element): void {
   flushSync();
 }
 
+/** The shown page's select named `name` (its `aria-label`). Throws with the names there when none is. */
+function selectNamed(name: string): HTMLSelectElement {
+  const all = [...(shown()?.querySelectorAll<HTMLSelectElement>("select") ?? [])];
+  const found = all.find((one) => one.getAttribute("aria-label") === name);
+  if (!found) throw new Error(`no select "${name}" among ${JSON.stringify(all.map((one) => one.getAttribute("aria-label")))}`);
+  return found;
+}
+
+/** The words of the shown page's select named `name`: its options, the chosen one marked `*` (#2824). */
+export function choice(name: string): string[] {
+  const select = selectNamed(name);
+  return [...select.options].map((option) => `${text(option)}${option.selected ? "*" : ""}`);
+}
+
+/** Picks the option with exactly the words `option` in the shown page's select named `name`, as a reader does (#2824). */
+export function choose(name: string, option: string): void {
+  const select = selectNamed(name);
+  const found = [...select.options].find((one) => text(one) === option);
+  if (!found) throw new Error(`no option "${option}" in "${name}": ${JSON.stringify(choice(name))}`);
+  select.value = found.value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+}
+
+/** The shown page's search field: the filter bar's text field (#2824). */
+export const searchField = (): HTMLInputElement | null => shown()?.querySelector<HTMLInputElement>(".tf-fbar .tf-fsearch input") ?? null;
+
+/**
+ * Types `words` into the shown page's search field in one go (#2824). The field sets its key after its pause
+ * (`SEARCH_PAUSE_MS`): under {@link fakeClock}, `advanceWatch` past it. `Enter` would open the one row that matches.
+ */
+export function typeSearch(words: string): void {
+  const field = searchField();
+  if (field === null) throw new Error("no search field on the shown page");
+  field.focus();
+  field.value = words;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+
 /** A shift-click on `el` (a range of rows' boxes, #2799), then the draw flushed. */
 export function shiftPress(el: HTMLElement): void {
   el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true }));

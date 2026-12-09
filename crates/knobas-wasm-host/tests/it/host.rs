@@ -278,5 +278,10 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
             ["1.11.0", "1.12.0"].contains(&version),
             "{version} exports payload-views"
         );
+        assert_eq!(
+            adapter.syncs_anew(),
+            version == "1.12.0",
+            "{version} exports backfill"
+        );
     }
 }

@@ -63,6 +63,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in a step's or a chip's state, a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
 - [ ] Only a table row's action says `"bulk": true` (1.11.0), and its `confirm` reads after knobas' sentence with the count ([writes.md](writes.md#many-items-at-once)); the battery's clause 35 passes.
 - [ ] An action that names `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank; the battery's clause 39 passes.
+- [ ] If your cursor follows items, `sync_anew` (1.12.0) hands each one the walk from the top no longer lists, as it stands now; it walks from the top whatever cursor it is handed, and one it cannot read is no failure. The battery's clause 40 passes.
 - [ ] `knobas-adapter-check` passes, names the page, and prints a line for each kind you expect a write to be followed on ([testing.md](testing.md#static-what-install-checks)).
 
 ## The gate

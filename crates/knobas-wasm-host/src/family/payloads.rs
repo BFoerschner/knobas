@@ -14,6 +14,11 @@
 //! `page-views.page-view`) and its answer decoded as that one's. A
 //! component that does not export them, any built against 1.10.0 or
 //! earlier, is asked the counterparts instead.
+//!
+//! `backfill.sync-anew` (1.12.0, #2821) is a run's walk, made as
+//! `source.sync` is (`WasmSource::sync_anew`), with the engine's sink: only
+//! its lookup is here. A component that does not export it, any built
+//! against 1.11.0 or earlier, is asked `source.sync` with no cursor.
 
 use knobas_source::page::PageAddress;
 use knobas_source::view::{SourceView, WithStanding};
@@ -29,6 +34,10 @@ const PAYLOAD_REFRESH_EXPORT: &str = "knobas:adapter/payload-refresh";
 /// The interface the views handed a payload are in (1.11.0, #2808).
 const PAYLOAD_VIEWS_EXPORT: &str = "knobas:adapter/payload-views";
 
+/// The interface the backfill handed its discarded position is in (1.12.0,
+/// #2821).
+const BACKFILL_EXPORT: &str = "knobas:adapter/backfill";
+
 /// The family's optional exports, as the component exports them.
 #[derive(Debug, Default)]
 pub(crate) struct Exports {
@@ -40,6 +49,8 @@ pub(crate) struct Exports {
     view_with_standing_and_payload: Option<ComponentExportIndex>,
     /// `payload-views.page-view-with-payload` (1.11.0, #2808).
     page_view_with_payload: Option<ComponentExportIndex>,
+    /// `backfill.sync-anew` (1.12.0, #2821).
+    sync_anew: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -48,6 +59,11 @@ impl Exports {
         self.view_with_payload.is_some()
             && self.view_with_standing_and_payload.is_some()
             && self.page_view_with_payload.is_some()
+    }
+
+    /// `backfill.sync-anew`, where the component exports it.
+    pub(crate) fn sync_anew(&self) -> Option<ComponentExportIndex> {
+        self.sync_anew
     }
 
     /// Find the family's exports in `component` (`crate::optional_export`).
@@ -73,6 +89,7 @@ impl Exports {
                 PAYLOAD_VIEWS_EXPORT,
                 "page-view-with-payload",
             )?,
+            sync_anew: crate::optional_export(component, BACKFILL_EXPORT, "sync-anew")?,
         })
     }
 }

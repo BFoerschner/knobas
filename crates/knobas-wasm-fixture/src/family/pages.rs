@@ -19,7 +19,9 @@
 //! unset: the line, the filters and the table) and *Lanes* (`tab=lanes`),
 //! which draws a line per lane. The filters (#2734): `state`, a pill per
 //! state, several at once; `q`, words a transfer's key holds; `range`, how
-//! far back (`10m`, `5m`; unset is all the yard holds). The rail (#2735):
+//! far back (`10m`, `5m`; unset is all the yard holds). From the 1.12.0
+//! build on, `in` chooses the field `q` searches (#2824): unset is the
+//! transfer's key, `container` its container's number. The rail (#2735):
 //! `scope`, the lane whose transfers the table lists, which a lane's row in
 //! the rail opens ([`page_rail`]). The fixture keeps nothing of the view
 //! state between two reads: every answer is the address's, read from the
@@ -752,6 +754,10 @@ struct Narrow<'a> {
     scope: Option<&'a str>,
     states: &'a [String],
     search: Option<String>,
+    /// Whether the search reads the container's number, not the key: `in`
+    /// is `container` (#2824). Only the 1.12.0 build on names `in`, so an
+    /// older build is never handed it.
+    in_container: bool,
     range: (Option<&'static str>, &'static str, i64),
 }
 
@@ -771,6 +777,7 @@ impl<'a> Narrow<'a> {
             search: one("q")
                 .map(|words| words.trim().to_lowercase())
                 .filter(|words| !words.is_empty()),
+            in_container: one("in").is_some_and(|field| field == "container"),
             range,
         }
     }
@@ -786,10 +793,13 @@ impl<'a> Narrow<'a> {
     fn counts(&self, t: &lanes::Held, now: i64) -> bool {
         self.scope.is_none_or(|lane| t.lane_key == lane)
             && t.started >= now - self.range.2
-            && self
-                .search
-                .as_ref()
-                .is_none_or(|words| t.key.contains(words.as_str()))
+            && self.search.as_ref().is_none_or(|words| {
+                if self.in_container {
+                    t.container.to_lowercase().contains(words.as_str())
+                } else {
+                    t.key.contains(words.as_str())
+                }
+            })
     }
 
     /// Whether `t` is a row of the narrowed table.
@@ -813,12 +823,28 @@ fn filters(counted: &[&lanes::Held]) -> Value {
         .iter()
         .map(|(value, label, _)| json!({ "label": label, "value": value }))
         .collect();
+    // From the 1.12.0 build on, the search offers its field (#2824).
+    #[cfg(since_1_12)]
+    let (search, note) = (
+        json!({ "key": "q", "label": "Find a transfer", "field": {
+            "key": "in", "label": "Search in", "options": [
+                { "label": "Key", "value": null },
+                { "label": "Container", "value": "container" },
+            ],
+        } }),
+        "The search matches a part of the field chosen before it.",
+    );
+    #[cfg(not(since_1_12))]
+    let (search, note) = (
+        json!({ "key": "q", "label": "Find a transfer by its key" }),
+        "The search matches a part of a transfer's key.",
+    );
     json!({
         "type": "filters",
         "pills": pills,
-        "search": { "key": "q", "label": "Find a transfer by its key" },
+        "search": search,
         "range": { "key": "range", "label": "Started", "options": options },
-        "note": "The search matches a part of a transfer's key.",
+        "note": note,
     })
 }
 

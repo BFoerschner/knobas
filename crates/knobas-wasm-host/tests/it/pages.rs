@@ -1247,6 +1247,80 @@ async fn the_filters_narrow_the_yard_s_table() {
     );
 }
 
+/// The yard's search offers its field from the 1.12.0 build on (#2824): a
+/// choice on `in`, a key the page names, *Key* unset and *Container* on
+/// `container`, which battery clause 41 passes. Chosen, the words typed are
+/// matched against a transfer's container, not its key. The 1.11.0 build
+/// offers no choice and names no `in`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_yard_s_search_offers_its_field_in_1_12_and_not_before() {
+    use knobas_source::view::ViewValue;
+    let keys = |adapter: &WasmAdapter| -> Vec<String> {
+        adapter
+            .template()
+            .roles
+            .into_iter()
+            .find_map(|claim| claim.page)
+            .expect("the page")
+            .state_keys
+    };
+    let search_of = |filters: Block| {
+        let Block::Filters { search, .. } = filters else {
+            unreachable!()
+        };
+        search.expect("a search")
+    };
+
+    let adapter = knobas_wasm_host::load_fixture();
+    let source = yard(&adapter, at_noon());
+    let (all, _, filters) = narrowed(source.as_ref(), &[]).await;
+    let page_keys = keys(&adapter);
+    let view = knobas_source::view::SourceView::new(vec![knobas_source::view::ViewSection {
+        id: "page".into(),
+        title: "Yard".into(),
+        count: None,
+        deferred: false,
+        blocks: vec![filters.clone()],
+    }]);
+    view.check_search_fields(&page_keys)
+        .expect("clause 41 passes the fixture's choice");
+    let field = search_of(filters)
+        .field
+        .expect("a choice of field from 1.12.0");
+    assert_eq!(field.key, "in");
+    assert_eq!(
+        field
+            .options
+            .iter()
+            .map(|o| (o.label.as_str(), o.value.as_deref()))
+            .collect::<Vec<_>>(),
+        [("Key", None), ("Container", Some("container"))]
+    );
+
+    // A part of one row's container, lowercased: no key holds it.
+    let Some(ViewValue::Mono { text }) = &all[5].cells[2] else {
+        panic!("a container cell: {:?}", all[5].cells[2]);
+    };
+    let words = text[..7].to_lowercase();
+    let (rows, _, _) = narrowed(
+        source.as_ref(),
+        &[("in", &["container"]), ("q", &[words.as_str()])],
+    )
+    .await;
+    assert!(
+        rows.iter().any(|r| r.key == all[5].key),
+        "{words:?} finds {} by its container: {rows:?}",
+        all[5].key
+    );
+    let (rows, _, _) = narrowed(source.as_ref(), &[("q", &[words.as_str()])]).await;
+    assert!(rows.is_empty(), "{words:?} is in no key: {rows:?}");
+
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_11());
+    let (_, _, filters) = narrowed(yard(&older, at_noon()).as_ref(), &[]).await;
+    assert_eq!(search_of(filters).field, None, "1.11.0 offers no choice");
+    assert!(!keys(&older).contains(&"in".to_owned()));
+}
+
 /// The rail of a source's page crosses (#2735): a group *Lanes* that
 /// opens the *Lanes* tab, a row per lane under it that opens the table
 /// scoped to that lane, each marked by the tone of what most asks for a

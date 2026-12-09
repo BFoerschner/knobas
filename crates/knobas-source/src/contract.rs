@@ -1080,6 +1080,9 @@ where
                 if let Err(error) = view.check_named_items() {
                     panic!("page_view of {address:?}: clause 39: {error}");
                 }
+                if let Err(error) = view.check_search_fields(keys) {
+                    panic!("page_view of {address:?}: clause 41: {error}");
+                }
             }
             Ok(None) => {}
             Err(error) => panic!("page_view of {address:?} fails: {error}"),
@@ -1105,6 +1108,48 @@ where
     //     each item once, none blank -- see `SourceView::check_named_items`.
     //     Held where 35 is: in clause 33's loop above, the tabs it reads
     //     included, and on every item's detail (`check_views`).
+    // 40. The backfill's walk (#2821): what a backfill asks once a position
+    //     is stored. Handed the position the full sync returned, on a source
+    //     nothing changed, `sync_anew` succeeds and hands again every item
+    //     the full sync emitted live, none of them tombstoned: it is a walk
+    //     from the top, not a run from the position. A run from the position
+    //     it returns then hands nothing, as clause 2's does.
+    check_sync_anew(&*s, &sink.0, &cursor).await;
+    // 41. A search's choice of field works (#2824, interface 1.12.0): on a
+    //     key the page names in `state_keys`, not the search's own, with at
+    //     least one option, each worded, no two setting the same value and
+    //     none a blank one -- see `SourceView::check_search_fields`. Held in
+    //     clause 33's loop above, the tabs it reads included. Not on a
+    //     detail: a detail has no view state, and its filters draw nothing.
+}
+
+/// Clause 40: a backfill handed the position it discards walks from the top.
+async fn check_sync_anew(s: &dyn crate::Source, items: &[crate::SyncItem], cursor: &str) {
+    let mut walked = VecSink(Vec::new());
+    let next = s
+        .sync_anew(cursor.to_owned(), &mut walked)
+        .await
+        .unwrap_or_else(|error| {
+            panic!("sync_anew, handed the position the full sync returned, fails: {error}")
+        });
+    for item in items.iter().filter(|item| !item.deleted) {
+        let again = walked.0.iter().find(|w| w.entity == item.entity);
+        assert!(
+            again.is_some_and(|again| !again.deleted),
+            "sync_anew, handed the position the full sync returned, must hand {} again, live: \
+             a backfill walks from the top, whatever position it is handed",
+            item.entity
+        );
+    }
+    let mut idle = VecSink(Vec::new());
+    s.sync(Some(next), &mut idle)
+        .await
+        .expect("a run from the position sync_anew returned must succeed");
+    assert!(
+        idle.0.is_empty(),
+        "a run from the position sync_anew returned, on a source nothing changed, must hand \
+         nothing"
+    );
 }
 
 /// Clause 34: the reads handed the payload agree with the reads without it
@@ -3733,6 +3778,18 @@ mod tests {
         /// The same timeline, oldest first, its `focus` on a third entry it
         /// did not send (clause 38, #2810).
         DrawsATimelineFocusedPastItsEntries,
+        /// Claims `test:thing` with a page that names the keys `q` and `in`,
+        /// whose first address draws a filters block, its search on `q`
+        /// with a choice of field on `in`: conforming (clause 41, #2824).
+        DrawsASearchFieldOnItsKeys,
+        /// The same choice of field on `at`, a key the page does not name
+        /// (clause 41).
+        DrawsASearchFieldOnAKeyItsPageLacks,
+        /// The same choice of field on `q`, the search's own key (clause 41).
+        DrawsASearchFieldOnItsSearchKey,
+        /// The same choice of field, two of its options unsetting `in`
+        /// (clause 41).
+        DrawsASearchFieldWithTwoDefaults,
         /// Declares `Capability::Refresh` and reads its item back as the
         /// sync emitted it: the conforming case of clause 13.
         Refreshes,
@@ -3761,6 +3818,10 @@ mod tests {
         /// draws it as one the source dropped (#2808), in a section of its
         /// own, though the source still has it.
         ViewsWithThePayloadAsDropped,
+        /// Handed the position it discards, its backfill walks from that
+        /// position rather than from the top, and so hands nothing on a
+        /// source nothing changed (#2821).
+        BackfillsFromTheDiscardedPosition,
         /// Reads nothing by id and walks its item with what stands under it
         /// (ADR-0047), finding nothing on a source nothing changed: the
         /// conforming case of the walk.
@@ -3908,6 +3969,15 @@ mod tests {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
+                            ]
+                        }
+                        Behavior::DrawsASearchFieldOnItsKeys
+                        | Behavior::DrawsASearchFieldOnAKeyItsPageLacks
+                        | Behavior::DrawsASearchFieldOnItsSearchKey
+                        | Behavior::DrawsASearchFieldWithTwoDefaults => {
+                            vec![
+                                RoleClaim::new("test:thing", [])
+                                    .with_page_state_keys("Things", &["q", "in"]),
                             ]
                         }
                         Behavior::ClaimsAnotherAdaptersCustomRole => {
@@ -4566,6 +4636,44 @@ mod tests {
                     },
                 ])));
             }
+            let field = match self.behavior {
+                Behavior::DrawsASearchFieldOnItsKeys => Some(("in", "customer")),
+                Behavior::DrawsASearchFieldOnAKeyItsPageLacks => Some(("at", "customer")),
+                Behavior::DrawsASearchFieldOnItsSearchKey => Some(("q", "customer")),
+                Behavior::DrawsASearchFieldWithTwoDefaults => Some(("in", "")),
+                _ => None,
+            };
+            if let Some((key, second)) = field
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                // `""` stands for the second option's value left `null`.
+                let second = (!second.is_empty()).then_some(second);
+                let filters = serde_json::from_value::<crate::view::Block>(serde_json::json!({
+                    "type": "filters",
+                    "search": { "key": "q", "label": "Find an order", "field": {
+                        "key": key, "label": "Search in", "options": [
+                            { "label": "Order number", "value": null },
+                            { "label": "Customer", "value": second },
+                        ],
+                    } },
+                }))
+                .expect("a filters block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![crate::view::Block::Columns {
+                            columns: vec![crate::view::Column {
+                                width: None,
+                                block: Box::new(filters),
+                            }],
+                        }],
+                    },
+                ])));
+            }
             let heading = match self.behavior {
                 Behavior::DrawsAProblem => Some("Lift"),
                 Behavior::DrawsAProblemWithABlankHeading => Some(" "),
@@ -4914,6 +5022,19 @@ mod tests {
                 unreachable!("battery must not perform a source action the descriptor declares");
             }
             Err(SourceError::protocol(format!("unsupported op: {op:?}")))
+        }
+
+        /// The adapter that walks its backfill from the discarded position
+        /// asks `sync` from it (#2821); every other one asks `sync(None)`.
+        async fn sync_anew(
+            &self,
+            discarded: Cursor,
+            sink: &mut (dyn Sink + Send),
+        ) -> Result<Cursor, SourceError> {
+            if self.behavior == Behavior::BackfillsFromTheDiscardedPosition {
+                return self.sync(Some(discarded), sink).await;
+            }
+            self.sync(None, sink).await
         }
 
         /// Handed the payload, the adapter that draws a live item as dropped
@@ -5417,6 +5538,43 @@ mod tests {
         rejects(
             Behavior::DrawsAStepOnAKeyItsPageLacks,
             "clause 36: step \"Load\" sets key \"at\", which its page does not name",
+        )
+        .await;
+    }
+
+    // -- clause 41: a search's choice of field (#2824) -----------------------
+
+    /// The filters block stands inside a column: the clause finds it there.
+    #[tokio::test]
+    async fn accepts_a_search_whose_field_choice_is_on_its_page_s_keys() {
+        run(Behavior::DrawsASearchFieldOnItsKeys)
+            .await
+            .expect("a choice of field on `in`, which the page names, beside a search on `q`");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_field_choice_on_a_key_its_page_does_not_name() {
+        rejects(
+            Behavior::DrawsASearchFieldOnAKeyItsPageLacks,
+            "clause 41: the search \"Find an order\" chooses its field on key \"at\", which its page does not name",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_field_choice_on_the_search_s_own_key() {
+        rejects(
+            Behavior::DrawsASearchFieldOnItsSearchKey,
+            "clause 41: the search \"Find an order\" chooses its field on its own key \"q\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_field_choice_with_two_defaults() {
+        rejects(
+            Behavior::DrawsASearchFieldWithTwoDefaults,
+            "clause 41: the search \"Find an order\"'s field option \"Customer\" sets the value null, as an option before it does",
         )
         .await;
     }
@@ -6910,6 +7068,18 @@ mod tests {
             Behavior::ViewsWithThePayloadAsDropped,
             "view_with_payload of test:1, an item the source still has, must draw the sections \
              view draws",
+        )
+        .await;
+    }
+
+    /// What a backfill asks once a position is stored (#2821, clause 40):
+    /// handed the position it discards, the walk is still from the top, so
+    /// it hands again every item the full sync emitted.
+    #[tokio::test]
+    async fn rejects_a_backfill_that_walks_from_the_position_it_discards() {
+        rejects(
+            Behavior::BackfillsFromTheDiscardedPosition,
+            "sync_anew, handed the position the full sync returned, must hand test:1 again",
         )
         .await;
     }

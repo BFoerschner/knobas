@@ -2316,7 +2316,14 @@ export type FilterSearch = { key: string,
  * The field's placeholder and its name for a screen reader: `Find a
  * transfer by its key`.
  */
-label: string, };
+label: string, 
+/**
+ * What the typed words are matched against, chosen beside the field
+ * (#2824, interface 1.12.0 only): one of the [`SearchField`]'s
+ * options. `None`, the default and all an older component sends, is a
+ * search with no choice. Left out on the wire when `None`.
+ */
+field?: SearchField, };
 
 /**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
@@ -4924,6 +4931,38 @@ tests: Array<RunTest>,
  * The run has more tests than [`tests`](Self::tests) holds.
  */
 truncated: boolean, };
+
+/**
+ * The choice of field of a [`FilterSearch`] (#2824, interface 1.12.0
+ * only): one of `options`, key `key`'s one value, drawn joined to the
+ * search field before it. A source that filters by a named field (a
+ * business key's name, say) offers the names here and reads the typed words
+ * against the one chosen. Battery clause 41 holds its shape.
+ */
+export type SearchField = { 
+/**
+ * A key the page names in `state_keys`, not the search's own.
+ */
+key: string, 
+/**
+ * The choice's name for a screen reader: `Search in`.
+ */
+label: string, 
+/**
+ * In the order drawn, at least one. The one whose `value` is `None` is
+ * the field the address has with the key unset.
+ */
+options: Array<SearchFieldOption>, };
+
+/**
+ * One option of a [`SearchField`]: its words and the value it sets, `None`
+ * for the key unset (the adapter's default field).
+ */
+export type SearchFieldOption = { 
+/**
+ * `Order number`.
+ */
+label: string, value: string | null, };
 
 /**
  * Why a section is edited in the source and not in knobas (R-10.13): a text

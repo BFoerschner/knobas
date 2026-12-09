@@ -352,6 +352,8 @@ export type {
   RailRow,
   RailCount,
   FilterSearch,
+  SearchField,
+  SearchFieldOption,
   FilterRange,
   RangeOption,
   RuleTicket,

@@ -262,12 +262,16 @@ pub const PAGE: &str = "Survey desk";
 /// the page (`family::pages`): `tab`, the yard's or a transfer's open tab;
 /// `state`, `q` and `range`, its filters (#2734); `scope`, the lane the rail
 /// picked (#2735). From 1.11.0, `entry`: the entry of a transfer's trace a
-/// step of its steps bar opens (#2792).
+/// step of its steps bar opens (#2792). From 1.12.0, `in`: the field the
+/// search reads (#2824).
 #[cfg(not(since_1_11))]
 pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
-/// [`PAGE_STATE_KEYS`] of the current world, with `entry` (#2792).
-#[cfg(since_1_11)]
+/// [`PAGE_STATE_KEYS`] of the 1.11.0 build, with `entry` (#2792).
+#[cfg(all(since_1_11, not(since_1_12)))]
 pub const PAGE_STATE_KEYS: [&str; 6] = ["tab", "state", "q", "range", "scope", "entry"];
+/// [`PAGE_STATE_KEYS`] from the 1.12.0 build on, with `in` (#2824).
+#[cfg(since_1_12)]
+pub const PAGE_STATE_KEYS: [&str; 7] = ["tab", "state", "q", "range", "scope", "entry", "in"];
 
 /// How often the page is read again while it is shown, by default (#2742):
 /// every 5 seconds, the mockup's pace, which is not knobas' own fallback, so
@@ -817,6 +821,123 @@ fn hog() -> ! {
     }
 }
 
+impl Fixture {
+    /// A run's walk: [`Adapter::sync`] from `cursor`, and with `followed`, a
+    /// backfill's handed the instant its discarded cursor read (#2821).
+    #[cfg_attr(not(since_1_8), allow(unused_variables))]
+    fn walk(
+        &self,
+        cursor: Option<Cursor>,
+        followed: Option<i64>,
+        sink: &mut Sink,
+    ) -> Result<Cursor, SourceError> {
+        self.healthy()?;
+        match self.fault {
+            Ok(Fault::Spin) => spin(),
+            Ok(Fault::Hog) => hog(),
+            _ => {}
+        }
+        #[cfg(since_1_8)]
+        let gone = self.unlisted()?;
+        #[cfg(not(since_1_8))]
+        let gone: Vec<&str> = Vec::new();
+        // `<items>`, or with the yard `<items>@<seconds>`: the instant the
+        // run that wrote it read (#2724).
+        #[cfg_attr(not(since_1_8), allow(unused_variables))]
+        let (from, read_at) = match cursor.as_deref() {
+            None => (0, None),
+            Some(c) => {
+                let bad =
+                    || SourceError::protocol(format!("cursor {c:?} is not one the fixture wrote"));
+                let (count, at) = match c.split_once('@') {
+                    Some((count, at)) => (count, Some(at)),
+                    None => (c, None),
+                };
+                let from = count
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n <= self.corpus().len())
+                    .ok_or_else(bad)?;
+                let read_at = at
+                    .map(|at| at.parse::<i64>().map_err(|_| bad()))
+                    .transpose()?;
+                (from, read_at)
+            }
+        };
+        self.client.before_sync()?;
+        let swallow = matches!(self.fault, Ok(Fault::SwallowSink));
+        let corpus = self.corpus();
+        let total = corpus.len();
+        #[cfg_attr(not(since_1_8), allow(unused_mut))]
+        let mut walk = self.sink_notes.walk(corpus, from);
+        // The yard's transfers (#2724): what a full sync keeps, or what moved
+        // since the instant the cursor was read, the landed row actions
+        // folded in (#2790).
+        #[cfg(since_1_8)]
+        if let Some(now) = self.lanes {
+            walk.extend(match (read_at, followed) {
+                (Some(at), _) => lanes::since(&self.id, at, now),
+                // A backfill handed the cursor it discards (#2821).
+                #[cfg(since_1_12)]
+                (None, Some(at)) => lanes::anew(&self.id, at, now),
+                _ => lanes::full(&self.id, now),
+            });
+            // Its channels (#2796): all of them, or the ones that changed.
+            #[cfg(since_1_11)]
+            walk.extend(match read_at {
+                Some(at) => channels::since(&self.id, at, now),
+                None => channels::full(&self.id, now),
+            });
+        }
+        let of = walk.len() as u64;
+        #[cfg_attr(not(since_1_8), allow(unused_variables))]
+        let quiet = walk.is_empty() && gone.is_empty();
+        for (done, item) in (0u64..).zip(walk) {
+            if item.kind == "survey" && gone.contains(&item.entity.key.as_str()) {
+                continue;
+            }
+            if let Some(url) = &self.sync_fetch {
+                let trace = fetch::get(url, &fetch::Options::default());
+                if trace.error.is_some() {
+                    return Err(SourceError::Unreachable(trace.to_json().to_string()));
+                }
+            }
+            sink.walked(done, Some(of), "items");
+            #[cfg(since_1_8)]
+            let key = family::passwords::key_beside(self, &item).map(|k| (item.entity.clone(), k));
+            match sink.item(item).map_err(refused) {
+                Err(_) if swallow => {}
+                answer => answer?,
+            }
+            // Beside its entry, never in its payload (#2669).
+            #[cfg(since_1_8)]
+            if let Some((entity, key)) = key {
+                sink.otp_key(&entity, &key);
+            }
+        }
+        for key in gone {
+            if let Some(survey) = SURVEYS.iter().find(|(k, _, _)| *k == key) {
+                let mut tombstone = self.survey(*survey);
+                tombstone.deleted = true;
+                sink.item(tombstone).map_err(refused)?;
+            }
+        }
+        sink.walked(of, Some(of), "items");
+        #[cfg(since_1_8)]
+        self.sink_notes.tell(sink);
+        // With the yard, a run that handed nothing hands its cursor back, as
+        // battery clause 2 asks; any other carries the instant it read.
+        #[cfg(since_1_8)]
+        if let Some(now) = self.lanes {
+            return Ok(match cursor {
+                Some(cursor) if quiet => cursor,
+                _ => format!("{total}@{now}"),
+            });
+        }
+        Ok(total.to_string())
+    }
+}
+
 impl Adapter for Fixture {
     fn new(instance: Instance) -> Self {
         let config = &instance.config;
@@ -1239,107 +1360,19 @@ impl Adapter for Fixture {
     /// The walk's outer unit is the item itself (#1380): `walked` before
     /// each and once after the last, which the 1.0.0 build's sink drops.
     fn sync(&self, cursor: Option<Cursor>, sink: &mut Sink) -> Result<Cursor, SourceError> {
-        self.healthy()?;
-        match self.fault {
-            Ok(Fault::Spin) => spin(),
-            Ok(Fault::Hog) => hog(),
-            _ => {}
-        }
-        #[cfg(since_1_8)]
-        let gone = self.unlisted()?;
-        #[cfg(not(since_1_8))]
-        let gone: Vec<&str> = Vec::new();
-        // `<items>`, or with the yard `<items>@<seconds>`: the instant the
-        // run that wrote it read (#2724).
-        #[cfg_attr(not(since_1_8), allow(unused_variables))]
-        let (from, read_at) = match cursor.as_deref() {
-            None => (0, None),
-            Some(c) => {
-                let bad =
-                    || SourceError::protocol(format!("cursor {c:?} is not one the fixture wrote"));
-                let (count, at) = match c.split_once('@') {
-                    Some((count, at)) => (count, Some(at)),
-                    None => (c, None),
-                };
-                let from = count
-                    .parse::<usize>()
-                    .ok()
-                    .filter(|n| *n <= self.corpus().len())
-                    .ok_or_else(bad)?;
-                let read_at = at
-                    .map(|at| at.parse::<i64>().map_err(|_| bad()))
-                    .transpose()?;
-                (from, read_at)
-            }
-        };
-        self.client.before_sync()?;
-        let swallow = matches!(self.fault, Ok(Fault::SwallowSink));
-        let corpus = self.corpus();
-        let total = corpus.len();
-        #[cfg_attr(not(since_1_8), allow(unused_mut))]
-        let mut walk = self.sink_notes.walk(corpus, from);
-        // The yard's transfers (#2724): what a full sync keeps, or what moved
-        // since the instant the cursor was read, the landed row actions
-        // folded in (#2790).
-        #[cfg(since_1_8)]
-        if let Some(now) = self.lanes {
-            walk.extend(match read_at {
-                Some(at) => lanes::since(&self.id, at, now),
-                None => lanes::full(&self.id, now),
-            });
-            // Its channels (#2796): all of them, or the ones that changed.
-            #[cfg(since_1_11)]
-            walk.extend(match read_at {
-                Some(at) => channels::since(&self.id, at, now),
-                None => channels::full(&self.id, now),
-            });
-        }
-        let of = walk.len() as u64;
-        #[cfg_attr(not(since_1_8), allow(unused_variables))]
-        let quiet = walk.is_empty() && gone.is_empty();
-        for (done, item) in (0u64..).zip(walk) {
-            if item.kind == "survey" && gone.contains(&item.entity.key.as_str()) {
-                continue;
-            }
-            if let Some(url) = &self.sync_fetch {
-                let trace = fetch::get(url, &fetch::Options::default());
-                if trace.error.is_some() {
-                    return Err(SourceError::Unreachable(trace.to_json().to_string()));
-                }
-            }
-            sink.walked(done, Some(of), "items");
-            #[cfg(since_1_8)]
-            let key = family::passwords::key_beside(self, &item).map(|k| (item.entity.clone(), k));
-            match sink.item(item).map_err(refused) {
-                Err(_) if swallow => {}
-                answer => answer?,
-            }
-            // Beside its entry, never in its payload (#2669).
-            #[cfg(since_1_8)]
-            if let Some((entity, key)) = key {
-                sink.otp_key(&entity, &key);
-            }
-        }
-        for key in gone {
-            if let Some(survey) = SURVEYS.iter().find(|(k, _, _)| *k == key) {
-                let mut tombstone = self.survey(*survey);
-                tombstone.deleted = true;
-                sink.item(tombstone).map_err(refused)?;
-            }
-        }
-        sink.walked(of, Some(of), "items");
-        #[cfg(since_1_8)]
-        self.sink_notes.tell(sink);
-        // With the yard, a run that handed nothing hands its cursor back, as
-        // battery clause 2 asks; any other carries the instant it read.
-        #[cfg(since_1_8)]
-        if let Some(now) = self.lanes {
-            return Ok(match cursor {
-                Some(cursor) if quiet => cursor,
-                _ => format!("{total}@{now}"),
-            });
-        }
-        Ok(total.to_string())
+        self.walk(cursor, None, sink)
+    }
+
+    /// The yard's backfill also hands what the discarded cursor followed
+    /// and a full sync no longer keeps (#2821, [`lanes::anew`]). A cursor
+    /// that is not one the yard wrote is no reason to fail: it walks
+    /// without it, as a full sync.
+    #[cfg(since_1_12)]
+    fn sync_anew(&self, discarded: Cursor, sink: &mut Sink) -> Result<Cursor, SourceError> {
+        let followed = discarded
+            .split_once('@')
+            .and_then(|(_, at)| at.parse::<i64>().ok());
+        self.walk(None, followed, sink)
     }
 
     /// [`BOOK_REPAIR`] on a survey answers a receipt and changes nothing;

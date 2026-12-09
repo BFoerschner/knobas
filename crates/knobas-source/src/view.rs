@@ -21,7 +21,9 @@ pub use crate::arrange::Column;
 pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
-pub use crate::filters::{FilterPill, FilterRange, FilterSearch, RangeOption};
+pub use crate::filters::{
+    FilterPill, FilterRange, FilterSearch, RangeOption, SearchField, SearchFieldOption,
+};
 pub use crate::table::{ColumnKind, Size, TableColumn, TableOlder, TableRow, ViewValue};
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
@@ -516,6 +518,75 @@ impl SourceView {
                 | Block::SidePanel { .. }
                 | Block::Steps { .. }
                 | Block::Timeline { .. } => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every search of the view's [`Block::Filters`], those an
+    /// arrangement holds too, that offers a choice of field
+    /// ([`SearchField`], #2824) offers one that works: on a key of `keys`,
+    /// the view state its page names (a key the page does not name is
+    /// dropped from the address, so the choice changes nothing), and not
+    /// the search's own key, which holds the words typed; with at least one
+    /// option, each worded, and no two setting the same value (`null`, the
+    /// key unset, included), since the shell shows the option whose value
+    /// the address holds. A blank value is refused too: it reads as the key
+    /// unset. Battery clause 41.
+    ///
+    /// # Errors
+    ///
+    /// The first choice that breaks one of these, in words.
+    pub fn check_search_fields(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Filters {
+                search: Some(search),
+                ..
+            } = block
+            else {
+                continue;
+            };
+            let Some(field) = &search.field else {
+                continue;
+            };
+            let said = format!("the search {:?}", search.label);
+            if field.key == search.key {
+                return Err(format!(
+                    "{said} chooses its field on its own key {:?}: that key holds the words typed",
+                    field.key
+                ));
+            }
+            if !keys.contains(&field.key) {
+                return Err(format!(
+                    "{said} chooses its field on key {:?}, which its page does not name in \
+                     `state_keys` ({keys:?})",
+                    field.key
+                ));
+            }
+            if field.options.is_empty() {
+                return Err(format!("{said}'s choice of field has no option"));
+            }
+            let mut seen = Vec::new();
+            for (at, option) in field.options.iter().enumerate() {
+                if option.label.trim().is_empty() {
+                    return Err(format!("{said}'s field option {at} has no words"));
+                }
+                let value = option.value.as_deref();
+                if value.is_some_and(|value| value.trim().is_empty()) {
+                    return Err(format!(
+                        "{said}'s field option {:?} sets a blank value: `null` is the key unset",
+                        option.label
+                    ));
+                }
+                if seen.contains(&value) {
+                    let shown =
+                        value.map_or_else(|| "null".to_owned(), |value| format!("{value:?}"));
+                    return Err(format!(
+                        "{said}'s field option {:?} sets the value {shown}, as an option before it does",
+                        option.label
+                    ));
+                }
+                seen.push(value);
             }
         }
         Ok(())
@@ -2096,6 +2167,20 @@ mod tests {
                 search: Some(FilterSearch {
                     key: "q".into(),
                     label: "Find a transfer by its key".into(),
+                    field: Some(SearchField {
+                        key: "in".into(),
+                        label: "Search in".into(),
+                        options: vec![
+                            SearchFieldOption {
+                                label: "Key".into(),
+                                value: None,
+                            },
+                            SearchFieldOption {
+                                label: "Lane".into(),
+                                value: Some("lane".into()),
+                            },
+                        ],
+                    }),
                 }),
                 range: Some(FilterRange {
                     key: "range".into(),
@@ -2245,6 +2330,55 @@ mod tests {
         assert!(matches!(&block, Block::PageHead { tabs, .. } if tabs.is_empty()));
         assert!(matches!(&block, Block::PageHead { pace: None, .. }));
         assert_eq!(serde_json::to_value(&block).unwrap(), older);
+    }
+
+    /// Clause 41 (#2824): the rules the battery's adapters do not each
+    /// break, on a search inside a stack. Each view breaks one.
+    #[test]
+    fn a_search_s_field_choice_has_options_each_worded_and_none_blank() {
+        let keys = ["q".to_owned(), "in".to_owned()];
+        let with = |options: serde_json::Value| {
+            let filters: Block = serde_json::from_value(serde_json::json!({
+                "type": "filters",
+                "search": { "key": "q", "label": "Find an order",
+                    "field": { "key": "in", "label": "Search in", "options": options } },
+            }))
+            .unwrap();
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Orders".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![filters],
+                }],
+            }])
+            .check_search_fields(&keys)
+        };
+        assert_eq!(
+            with(
+                serde_json::json!([{ "label": "Order number" }, { "label": "Customer", "value": "customer" }])
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            with(serde_json::json!([])),
+            Err("the search \"Find an order\"'s choice of field has no option".into())
+        );
+        assert_eq!(
+            with(
+                serde_json::json!([{ "label": "Order number" }, { "label": " ", "value": "customer" }])
+            ),
+            Err("the search \"Find an order\"'s field option 1 has no words".into())
+        );
+        assert_eq!(
+            with(serde_json::json!([{ "label": "Order number" }, { "label": "Customer", "value": " " }])),
+            Err("the search \"Find an order\"'s field option \"Customer\" sets a blank value: `null` is the key unset".into())
+        );
+        assert_eq!(
+            with(serde_json::json!([{ "label": "Customer", "value": "customer" }, { "label": "Client", "value": "customer" }])),
+            Err("the search \"Find an order\"'s field option \"Client\" sets the value \"customer\", as an option before it does".into())
+        );
     }
 
     /// A page head may name a pace of its own (#2743): `"pace": "2s"` on the
