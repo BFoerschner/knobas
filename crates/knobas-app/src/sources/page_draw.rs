@@ -183,21 +183,18 @@ pub(crate) async fn older_rows(
 /// as the nav counts them ([`super::nav::page_counts`]). `None` on a failed
 /// read.
 ///
-/// One statement per kind, the nav's ([`super::nav::count_statement`]):
-/// read by kind and source through `item_ticket_brief_idx`, each item's
-/// tombstone probed by its key, grouped by the values at the kind's state
-/// candidates and at its parent's key paths, so a busy kind's rows are its
-/// distinct values and not its items. Each group's parent and tone are
-/// resolved here, by the rules the records are read by
-/// ([`knobas_core::payload::resolve_state`] and
-/// [`resolve_parent_key`](knobas_core::payload::resolve_parent_key)'s).
+/// Read from the counts the mirror keeps ([`knobas_sync::kind_count`],
+/// #2828): per kind, one stored row per combination of values at its state
+/// candidates and at its parent's key paths, kept by the runs and refreshes
+/// that change them. Each row's parent and tone are resolved here, by the
+/// rules the records are read by ([`knobas_core::payload::resolve_state`]
+/// and [`resolve_parent_key`](knobas_core::payload::resolve_parent_key)'s).
 pub(crate) async fn counts(
     pool: &PgPool,
     source_id: &str,
     kinds: &[String],
     paths: &[knobas_source::KindPaths],
 ) -> Option<Vec<RecordCount>> {
-    use sqlx::Row as _;
     let overrides = knobas_core::state_colours::overrides(pool).await.ok()?;
     let declared: Vec<knobas_source::KindPaths> = paths
         .iter()
@@ -214,64 +211,34 @@ pub(crate) async fn counts(
         let state = paths
             .map(|paths| paths.state.as_slice())
             .unwrap_or_default();
-        // Each parent candidate's key paths, where `at` leads to an object
-        // and where it leads to an array (its last element, the direct
-        // parent), in declaration order: `declared_parent_key!`'s.
-        let parents: Vec<[Vec<String>; 2]> = paths
-            .map(|paths| paths.parent.as_slice())
-            .unwrap_or_default()
-            .iter()
-            .filter(|parent| !parent.at.segments().is_empty())
-            .flat_map(|parent| {
-                parent.key.iter().map(|key| {
-                    let at = parent.at.segments();
-                    let object = [at, key.segments()].concat();
-                    let array = [at, &["-1".to_owned()], key.segments()].concat();
-                    [object, array]
-                })
-            })
-            .collect();
-        let sql = super::nav::count_statement(state.len() + 2 * parents.len());
-        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(kind)
-            .bind([source_id]);
-        for candidate in state {
-            query = query.bind(candidate.at.segments());
-        }
-        for [object, array] in &parents {
-            query = query.bind(object).bind(array);
-        }
-        let rows = query.fetch_all(pool).await.ok()?;
+        let by = knobas_sync::kind_count::paths_of(paths);
+        let rows = knobas_sync::kind_count::read(pool, &[source_id], kind, &by)
+            .await
+            .ok()?;
         for row in rows {
             let mut payload = serde_json::Value::Object(serde_json::Map::new());
-            for (n, candidate) in state.iter().enumerate() {
-                if let Some(value) = row.try_get::<Option<serde_json::Value>, _>(n).ok()? {
-                    super::nav::put(&mut payload, candidate.at.segments(), value);
+            for (candidate, value) in state.iter().zip(&row.vals) {
+                if let Some(value) = value {
+                    super::nav::put(&mut payload, candidate.at.segments(), value.clone());
                 }
             }
             let tone =
                 knobas_core::payload::resolve_state(&payload, state).and_then(|chip| chip.tone);
-            let mut parent = None;
-            for n in state.len()..state.len() + 2 * parents.len() {
-                let value = row.try_get::<Option<serde_json::Value>, _>(n).ok()?;
-                if let Some(key) = value
-                    .as_ref()
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|key| !key.is_empty())
-                {
-                    parent = Some(format!("{source_id}:{key}"));
-                    break;
-                }
-            }
-            let n: i64 = row.try_get(state.len() + 2 * parents.len()).ok()?;
-            RecordCount::add(
-                &mut counts,
-                kind,
-                parent,
-                tone,
-                u64::try_from(n).unwrap_or_default(),
-            );
+            // The parent's key paths follow the state's, each candidate's
+            // object path before its chain's, in declaration order.
+            let parent = row
+                .vals
+                .iter()
+                .skip(state.len())
+                .find_map(|value| {
+                    value
+                        .as_ref()
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|key| !key.is_empty())
+                })
+                .map(|key| format!("{source_id}:{key}"));
+            RecordCount::add(&mut counts, kind, parent, tone, row.items);
         }
     }
     RecordCount::sort(&mut counts, kinds);
@@ -343,6 +310,20 @@ pub(crate) async fn draw(
 
 #[cfg(test)]
 mod tests {
+    /// A source row for `source`: the kept counts (#2828) go with their
+    /// source.
+    async fn configured(pool: &sqlx::PgPool, source: &str) {
+        sqlx::query(
+            "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+             values ($1, 'page-draw-test', $1, 'http://localhost', 'none')
+             on conflict (id) do nothing",
+        )
+        .bind(source)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     /// The mirror's counts (#2826) are every live item of the kinds, by
     /// the key of the parent each names (an object, or the last of a chain)
     /// and by its chip's tone with the reader's tone for a word over it; a
@@ -357,6 +338,7 @@ mod tests {
         knobas_db::migrate::run(&pool).await.expect("migrations");
         let pid = std::process::id();
         let (source, kind) = (format!("draw-count-{pid}"), format!("job-{pid}"));
+        configured(&pool, &source).await;
         let payloads = [
             (
                 serde_json::json!({"lane": {"key": "a"}, "state": "failed"}),
@@ -454,6 +436,99 @@ mod tests {
                 count(Some("a"), Some(Tone::Err), 3),
                 count(Some("b"), Some(Tone::Info), 1),
             ]
+        );
+    }
+
+    /// The counts are kept, not read from the payloads (#2828): a reader's
+    /// tone for a word moves the kept count at once, with no recount, and
+    /// a change written past the engine stays out of them until the kind is
+    /// counted again, as a run that changed the mirror counts it.
+    #[tokio::test]
+    async fn the_kept_counts_take_the_reader_s_tones_without_a_recount() {
+        use knobas_source::page::RecordCount;
+        use knobas_source::{KindPaths, PayloadPath, StatePath, StateValue, Tone};
+        let pool = knobas_db::test_util::test_pool().await;
+        knobas_db::migrate::run(&pool).await.expect("migrations");
+        let pid = std::process::id();
+        let (source, kind) = (format!("kept-count-{pid}"), format!("kept-{pid}"));
+        configured(&pool, &source).await;
+        for (n, state) in ["waiting", "waiting", "failed"].iter().enumerate() {
+            let id = format!("{source}:{n}");
+            sqlx::query("insert into knobas.entity (id, kind) values ($1, $2)")
+                .bind(&id)
+                .bind(&kind)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "insert into sync.item (entity_id, source_id, kind, payload) values ($1, $2, $3, $4)",
+            )
+            .bind(&id)
+            .bind(&source)
+            .bind(&kind)
+            .bind(serde_json::json!({ "state": state }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let paths = [KindPaths {
+            kind: kind.clone(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                open: false,
+                text_at: None,
+                values: vec![
+                    StateValue::of("waiting", Tone::Warn),
+                    StateValue::of("failed", Tone::Err),
+                ],
+            }],
+            ..KindPaths::default()
+        }];
+        let kinds = [kind.clone()];
+        let count = |tone, count| RecordCount {
+            kind: kind.clone(),
+            parent: None,
+            tone: Some(tone),
+            count,
+        };
+        assert_eq!(
+            super::counts(&pool, &source, &kinds, &paths).await,
+            Some(vec![count(Tone::Warn, 2), count(Tone::Err, 1)]),
+            "the first read counts the kind"
+        );
+
+        // Written past the engine: no run, no refresh, so no recount.
+        sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
+            .bind(format!("{source}:0"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "insert into knobas.state_tone (kind, word, tone) values ($1, 'waiting', 'err')",
+        )
+        .bind(&kind)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let overridden = super::counts(&pool, &source, &kinds, &paths).await;
+        knobas_sync::kind_count::recount(&pool, &source)
+            .await
+            .unwrap();
+        let recounted = super::counts(&pool, &source, &kinds, &paths).await;
+        sqlx::query("delete from knobas.state_tone where kind = $1")
+            .bind(&kind)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            overridden,
+            Some(vec![count(Tone::Err, 3)]),
+            "the reader's red moves the kept count, as it stood"
+        );
+        assert_eq!(
+            recounted,
+            Some(vec![count(Tone::Err, 2)]),
+            "counted again, the tombstone is left out"
         );
     }
 

@@ -1,0 +1,427 @@
+//! A kind's counts, kept where the mirror changes (#2828, migration `0111`).
+//!
+//! How many live items of a kind hold each combination of values at its
+//! state candidates and its parent's key paths: what the nav's counts
+//! (#2741) and the rail drawn from the mirror (#2826) resolve to tones and
+//! parents. Before #2828 both read every live payload of the kind each time
+//! they were asked (1.8 to 2.3 s for a kind of 500,000 items); now they read
+//! the rows here.
+//!
+//! - **A read** ([`read`]) counts a kind of a source first where it was
+//!   never counted, or counted under other paths, then answers its rows.
+//! - **A run** that changed the mirror counts its source's counted kinds
+//!   again ([`recount_in`]), in its own transaction.
+//! - **A refresh** moves the rows of the items it writes by what each held
+//!   before ([`Shares::before`]) and after ([`Shares::settle`]), in its own
+//!   transaction.
+//!
+//! Values are stored, never tones: the reader's tone for a word is applied
+//! when the rows are read. Each element of a row's `vals` is `null` where
+//! the item holds nothing at that path and `[value]` where it does, so a
+//! JSON `null` held at a path stays apart from no value at all, as the
+//! statement's columns kept them.
+
+use std::collections::BTreeMap;
+
+use knobas_source::KindPaths;
+use sqlx::{PgConnection, PgPool, Row as _};
+
+/// The paths a kind's count is grouped by, in order: each state candidate's
+/// path, then for each key path of each parent candidate with a non-empty
+/// `at`, the key where `at` leads to an object and where it leads to an
+/// array (its last element, the direct parent). A kind that declares no
+/// paths is counted by none: one row of all its live items.
+#[must_use]
+pub fn paths_of(paths: Option<&KindPaths>) -> Vec<Vec<String>> {
+    let Some(paths) = paths else {
+        return Vec::new();
+    };
+    let state = paths.state.iter().map(|c| c.at.segments().to_vec());
+    let parents = paths
+        .parent
+        .iter()
+        .filter(|parent| !parent.at.segments().is_empty())
+        .flat_map(|parent| {
+            parent.key.iter().flat_map(|key| {
+                let at = parent.at.segments();
+                let object = [at, key.segments()].concat();
+                let array = [at, &["-1".to_owned()], key.segments()].concat();
+                [object, array]
+            })
+        });
+    state.chain(parents).collect()
+}
+
+/// One stored row: the values at the kind's paths ([`paths_of`]'s order),
+/// `None` where the items hold nothing there, and how many live items hold
+/// exactly those.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Counted {
+    /// One per path.
+    pub vals: Vec<Option<serde_json::Value>>,
+    /// How many live items.
+    pub items: u64,
+}
+
+/// The statement that counts a kind's live items of the sources `$2` by the
+/// values at `candidates` paths (`$3`, `$4`, ...), one row per combination
+/// of values; with `by_ids`, only the items whose entity is among the last
+/// parameter. The mirror is read by kind and source
+/// (`item_ticket_brief_idx`), never by payload, and each item's tombstone is
+/// probed by its key: joined as `sync.live_item` joins it, an analyzed
+/// mirror hashed every entity of every kind (the nav's statement, #2741).
+fn statement(candidates: usize, by_ids: bool) -> String {
+    use std::fmt::Write as _;
+    let mut columns = String::new();
+    for n in 0..candidates {
+        let _ = write!(columns, "i.payload #> ${}::text[], ", n + 3);
+    }
+    let ids = if by_ids {
+        format!(" and i.entity_id = any(${}::text[])", candidates + 3)
+    } else {
+        String::new()
+    };
+    let grouped = if candidates == 0 {
+        String::new()
+    } else {
+        let groups = (1..=candidates)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(" group by {groups}")
+    };
+    format!(
+        "select {columns}count(*) from sync.item i \
+          where i.kind = $1 and i.source_id = any($2){ids} \
+            and (select e.deleted_at is null from knobas.entity e where e.id = i.entity_id)\
+         {grouped}"
+    )
+}
+
+/// Count `kind` of `source_id` by `paths`, from the mirror as `conn` sees
+/// it; only `ids` where given.
+async fn count(
+    conn: &mut PgConnection,
+    source_id: &str,
+    kind: &str,
+    paths: &[Vec<String>],
+    ids: Option<&[String]>,
+) -> Result<Vec<Counted>, sqlx::Error> {
+    let sql = statement(paths.len(), ids.is_some());
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(kind)
+        .bind([source_id]);
+    for path in paths {
+        query = query.bind(path);
+    }
+    if let Some(ids) = ids {
+        query = query.bind(ids);
+    }
+    let rows = query.fetch_all(&mut *conn).await?;
+    let mut counted = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut vals = Vec::with_capacity(paths.len());
+        for n in 0..paths.len() {
+            vals.push(row.try_get::<Option<serde_json::Value>, _>(n)?);
+        }
+        let items: i64 = row.try_get(paths.len())?;
+        counted.push(Counted {
+            vals,
+            items: u64::try_from(items).unwrap_or_default(),
+        });
+    }
+    Ok(counted)
+}
+
+/// A row's values as stored: `null` for none, `[value]` for a value.
+fn stored(vals: &[Option<serde_json::Value>]) -> serde_json::Value {
+    serde_json::Value::Array(
+        vals.iter()
+            .map(|val| match val {
+                Some(val) => serde_json::Value::Array(vec![val.clone()]),
+                None => serde_json::Value::Null,
+            })
+            .collect(),
+    )
+}
+
+/// [`stored`] read back; `None` for a row no writer here wrote.
+fn unstored(vals: serde_json::Value) -> Option<Vec<Option<serde_json::Value>>> {
+    let serde_json::Value::Array(vals) = vals else {
+        return None;
+    };
+    vals.into_iter()
+        .map(|val| match val {
+            serde_json::Value::Null => Some(None),
+            serde_json::Value::Array(mut one) if one.len() == 1 => Some(one.pop()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Hold the counts of `source_id` until the transaction ends: a read's
+/// first count, a run's recount and a refresh's move take turns. The
+/// two-key form, in a space of its own, never the run's lock: a read that
+/// counts does not wait out a run's network work.
+async fn lock(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("select pg_advisory_xact_lock(hashtext('sync.kind_count'), hashtext($1))")
+        .bind(source_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Count `kind` of `source_id` by `paths` and store it in place of its last
+/// count, under those paths.
+async fn store(
+    conn: &mut PgConnection,
+    source_id: &str,
+    kind: &str,
+    paths: &[Vec<String>],
+) -> Result<(), sqlx::Error> {
+    let counted = count(&mut *conn, source_id, kind, paths, None).await?;
+    sqlx::query(
+        "insert into sync.kind_count_paths (source_id, kind, paths) values ($1, $2, $3)
+         on conflict (source_id, kind) do update set paths = excluded.paths, counted_at = now()",
+    )
+    .bind(source_id)
+    .bind(kind)
+    .bind(serde_json::json!(paths))
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("delete from sync.kind_count where source_id = $1 and kind = $2")
+        .bind(source_id)
+        .bind(kind)
+        .execute(&mut *conn)
+        .await?;
+    let (vals, items): (Vec<serde_json::Value>, Vec<i64>) = counted
+        .iter()
+        .map(|row| {
+            (
+                stored(&row.vals),
+                i64::try_from(row.items).unwrap_or(i64::MAX),
+            )
+        })
+        .unzip();
+    sqlx::query(
+        "insert into sync.kind_count (source_id, kind, vals, items)
+         select $1, $2, v, n from unnest($3::jsonb[], $4::bigint[]) as u(v, n)",
+    )
+    .bind(source_id)
+    .bind(kind)
+    .bind(&vals)
+    .bind(&items)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The stored paths of each counted kind of `source_id`.
+async fn marks(
+    conn: &mut PgConnection,
+    source_id: &str,
+) -> Result<Vec<(String, Vec<Vec<String>>)>, sqlx::Error> {
+    let rows: Vec<(String, serde_json::Value)> =
+        sqlx::query_as("select kind, paths from sync.kind_count_paths where source_id = $1")
+            .bind(source_id)
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(kind, paths)| Some((kind, serde_json::from_value(paths).ok()?)))
+        .collect())
+}
+
+/// `kind`'s stored rows over `sources`, each source's count made first where
+/// it has none under `paths` ([`paths_of`]). Rows of two sources holding the
+/// same values come apart; the caller sums them.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn read(
+    pool: &PgPool,
+    sources: &[&str],
+    kind: &str,
+    paths: &[Vec<String>],
+) -> Result<Vec<Counted>, sqlx::Error> {
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let want = serde_json::json!(paths);
+    let marked: Vec<String> = sqlx::query_scalar(
+        "select source_id from sync.kind_count_paths
+          where kind = $1 and source_id = any($2) and paths = $3",
+    )
+    .bind(kind)
+    .bind(sources)
+    .bind(&want)
+    .fetch_all(pool)
+    .await?;
+    for source_id in sources.iter().filter(|id| !marked.iter().any(|m| m == *id)) {
+        let mut tx = pool.begin().await?;
+        lock(&mut tx, source_id).await?;
+        // Another read may have counted it while this one waited.
+        let counted: bool = sqlx::query_scalar(
+            "select exists (select 1 from sync.kind_count_paths
+                             where source_id = $1 and kind = $2 and paths = $3)",
+        )
+        .bind(source_id)
+        .bind(kind)
+        .bind(&want)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !counted {
+            store(&mut tx, source_id, kind, paths).await?;
+        }
+        tx.commit().await?;
+    }
+    let rows: Vec<(serde_json::Value, i64)> = sqlx::query_as(
+        "select vals, items from sync.kind_count where kind = $1 and source_id = any($2)",
+    )
+    .bind(kind)
+    .bind(sources)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|(_, items)| *items > 0)
+        .filter_map(|(vals, items)| {
+            Some(Counted {
+                vals: unstored(vals)?,
+                items: u64::try_from(items).ok()?,
+            })
+        })
+        .collect())
+}
+
+/// Count every counted kind of `source_id` again under its stored paths, in
+/// `conn`'s transaction: a run that changed the mirror, and anything else
+/// that wrote it by other means (a test's hand-written rows).
+///
+/// # Errors
+///
+/// The database's.
+pub async fn recount_in(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+    lock(&mut *conn, source_id).await?;
+    for (kind, paths) in marks(&mut *conn, source_id).await? {
+        store(&mut *conn, source_id, &kind, &paths).await?;
+    }
+    Ok(())
+}
+
+/// [`recount_in`] in a transaction of its own.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn recount(pool: &PgPool, source_id: &str) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    recount_in(&mut tx, source_id).await?;
+    tx.commit().await
+}
+
+/// What some items of a source held in the counted kinds before a write:
+/// the write's rows move by the difference ([`Shares::settle`]).
+#[derive(Debug)]
+pub(crate) struct Shares {
+    marks: Vec<(String, Vec<Vec<String>>)>,
+    before: BTreeMap<(String, String), i64>,
+}
+
+impl Shares {
+    /// What `ids` of `source_id` hold now, live, in each counted kind. Takes
+    /// the counts' lock until the transaction ends, so no read counts the
+    /// kind between this and [`Self::settle`].
+    pub(crate) async fn before(
+        conn: &mut PgConnection,
+        source_id: &str,
+        ids: &[String],
+    ) -> Result<Shares, sqlx::Error> {
+        lock(&mut *conn, source_id).await?;
+        let marks = marks(&mut *conn, source_id).await?;
+        let before = tally(&mut *conn, source_id, &marks, ids).await?;
+        Ok(Shares { marks, before })
+    }
+
+    /// Move the stored rows by what `ids` hold now against what they held
+    /// [`Self::before`].
+    pub(crate) async fn settle(
+        self,
+        conn: &mut PgConnection,
+        source_id: &str,
+        ids: &[String],
+    ) -> Result<(), sqlx::Error> {
+        let mut moved = tally(&mut *conn, source_id, &self.marks, ids).await?;
+        for (key, n) in self.before {
+            *moved.entry(key).or_default() -= n;
+        }
+        moved.retain(|_, n| *n != 0);
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let (mut kinds, mut vals, mut ns) = (Vec::new(), Vec::new(), Vec::new());
+        for ((kind, at), n) in moved {
+            kinds.push(kind);
+            vals.push(serde_json::from_str::<serde_json::Value>(&at).unwrap_or_default());
+            ns.push(n);
+        }
+        sqlx::query(
+            "with d(kind, vals, n) as (select * from unnest($2::text[], $3::jsonb[], $4::bigint[])),
+                  up as (update sync.kind_count c set items = c.items + d.n
+                           from d
+                          where c.source_id = $1 and c.kind = d.kind and c.vals = d.vals
+                         returning c.kind, c.vals)
+             insert into sync.kind_count (source_id, kind, vals, items)
+             select $1, d.kind, d.vals, d.n from d
+              where d.n > 0 and not exists (select 1 from up where up.kind = d.kind and up.vals = d.vals)",
+        )
+        .bind(source_id)
+        .bind(&kinds)
+        .bind(&vals)
+        .bind(&ns)
+        .execute(&mut *conn)
+        .await?;
+        sqlx::query("delete from sync.kind_count where source_id = $1 and items <= 0")
+            .bind(source_id)
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
+    }
+}
+
+/// `ids`' live items in each of `marks`' kinds, by kind and stored values.
+async fn tally(
+    conn: &mut PgConnection,
+    source_id: &str,
+    marks: &[(String, Vec<Vec<String>>)],
+    ids: &[String],
+) -> Result<BTreeMap<(String, String), i64>, sqlx::Error> {
+    let mut tally = BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(tally);
+    }
+    for (kind, paths) in marks {
+        for row in count(&mut *conn, source_id, kind, paths, Some(ids)).await? {
+            *tally
+                .entry((kind.clone(), stored(&row.vals).to_string()))
+                .or_default() += i64::try_from(row.items).unwrap_or(i64::MAX);
+        }
+    }
+    Ok(tally)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_value_and_no_value_are_stored_apart() {
+        let vals = vec![
+            Some(serde_json::json!("failed")),
+            None,
+            Some(serde_json::Value::Null),
+        ];
+        let stored = super::stored(&vals);
+        assert_eq!(stored, serde_json::json!([["failed"], null, [null]]));
+        assert_eq!(super::unstored(stored), Some(vals));
+    }
+}

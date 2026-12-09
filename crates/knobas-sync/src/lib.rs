@@ -67,6 +67,7 @@ pub mod expiry;
 pub mod health;
 pub mod held_read;
 pub mod held_sections;
+pub mod kind_count;
 pub mod pipeline_logs;
 pub mod progress;
 pub mod refresh;
@@ -853,6 +854,7 @@ async fn run_locked(
         cursor,
         upserted,
         deleted,
+        rewritten,
         expired_on_arrival,
         emitted,
         whole,
@@ -879,6 +881,7 @@ async fn run_locked(
             cursor,
             sink.upserted,
             sink.deleted,
+            sink.rewritten,
             sink.expired,
             sink.emitted,
             sink.whole,
@@ -990,6 +993,14 @@ async fn run_locked(
     // activity line and its "removed" see a run that only expired items
     // (#2770). Counted after the hold, which never counts expiry.
     let swept = swept + expired_on_arrival + expired_after;
+
+    // The kinds' counts (#2828), counted again where this run changed the
+    // mirror: an item rewritten, handed as a tombstone, swept or expired.
+    // In this transaction, so no reader sees the run's items with the
+    // counts from before it.
+    if rewritten > 0 || deleted > 0 || swept > 0 {
+        kind_count::recount_in(&mut **tx, source_id).await?;
+    }
 
     // A run's per-item work, over the mirror this run left: also a
     // refresh's, for its one item (ADR-0031).

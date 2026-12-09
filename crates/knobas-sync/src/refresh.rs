@@ -28,8 +28,8 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted, keep_hold, live_per_kind,
-    per_item_work, role_check, would_hold,
+    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted, keep_hold,
+    kind_count::Shares, live_per_kind, per_item_work, role_check, would_hold,
 };
 
 /// What a refresh did.
@@ -397,10 +397,14 @@ async fn refresh_locked(
             }
         }
         RefreshAnswer::Gone => {
+            // The kinds' counts move with the tombstone (#2828).
+            let ids = [entity.to_owned()];
+            let shares = Shares::before(&mut **tx, source_id, &ids).await?;
             sqlx::query(TOMBSTONE)
                 .bind(entity)
                 .execute(&mut **tx)
                 .await?;
+            shares.settle(&mut **tx, source_id, &ids).await?;
             RefreshOutcome::Gone
         }
         RefreshAnswer::Item(item) => {
@@ -548,6 +552,11 @@ async fn write_items(
     let role_check = (!role_check.is_empty() && role_check::wanted(&role_check, &kept_roles))
         .then_some(role_check);
     let enforce = crate::expiry::Enforce::load(tx, source_id, payload_paths).await?;
+    // The kinds' counts move by what the items held before the write and
+    // after it (#2828): written, tombstoned or expired on arrival, each is
+    // one of these.
+    let ids: Vec<String> = items.iter().map(|item| item.entity.to_string()).collect();
+    let shares = Shares::before(&mut **tx, source_id, &ids).await?;
     let (roles, rewritten) = {
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
             .with_private_titles(private_titles.clone())
@@ -558,6 +567,7 @@ async fn write_items(
         sink.flush().await?;
         (sink.roles, sink.rewritten)
     };
+    shares.settle(&mut **tx, source_id, &ids).await?;
     if let Some(check) = roles {
         role_check::record(tx, source_id, &kept_roles, &check.finish()).await?;
     }

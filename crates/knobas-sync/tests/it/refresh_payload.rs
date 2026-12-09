@@ -279,3 +279,73 @@ async fn an_item_the_mirror_holds_no_live_payload_of_is_refreshed_without_one() 
     assert_eq!(f.row("p-1").await.map(|(live, _)| live), Some(false));
     assert_eq!(f.row("p-9").await, None);
 }
+
+/// The kind's kept counts (#2828) follow what the engine writes: a run that
+/// changed the mirror counts the kind again, and a refresh moves its item
+/// from the values it held to the ones it holds, each in its own
+/// transaction, so a read after either answers the mirror as it is.
+#[tokio::test]
+async fn a_run_and_a_refresh_move_the_kind_s_kept_counts() {
+    let f = Fixture::new().await;
+    let by = vec![vec!["state".to_owned()]];
+    let counts = || async {
+        let mut counts: Vec<(String, u64)> =
+            knobas_sync::kind_count::read(&f.pool, &[f.server.id.as_str()], "process", &by)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|row| {
+                    let state = row.vals[0].as_ref().and_then(Value::as_str).unwrap_or("");
+                    (state.to_owned(), row.items)
+                })
+                .collect();
+        counts.sort();
+        counts
+    };
+    let at = |pairs: &[(&str, u64)]| -> Vec<(String, u64)> {
+        pairs.iter().map(|(s, n)| ((*s).to_owned(), *n)).collect()
+    };
+    f.has(vec![
+        ("p-1", "running"),
+        ("p-2", "waiting"),
+        ("p-3", "waiting"),
+    ]);
+    f.run().await;
+    assert_eq!(
+        counts().await,
+        at(&[("running", 1), ("waiting", 2)]),
+        "the first read counts"
+    );
+
+    f.has(vec![
+        ("p-1", "waiting"),
+        ("p-2", "waiting"),
+        ("p-3", "failed"),
+    ]);
+    f.run().await;
+    assert_eq!(
+        counts().await,
+        at(&[("failed", 1), ("waiting", 2)]),
+        "a run that changed the mirror counted again"
+    );
+
+    f.has(vec![("p-3", "running")]);
+    assert_eq!(f.refresh("p-3").await, RefreshOutcome::Refreshed);
+    assert_eq!(
+        counts().await,
+        at(&[("running", 1), ("waiting", 2)]),
+        "a refresh moved its item"
+    );
+    // Dropped by the server, kept from the mirror's payload as `removed`.
+    assert_eq!(f.refresh("p-1").await, RefreshOutcome::Refreshed);
+    assert_eq!(
+        counts().await,
+        at(&[("removed", 1), ("running", 1), ("waiting", 1)])
+    );
+    // Unchanged, nothing moves.
+    assert_eq!(f.refresh("p-1").await, RefreshOutcome::Unchanged);
+    assert_eq!(
+        counts().await,
+        at(&[("removed", 1), ("running", 1), ("waiting", 1)])
+    );
+}
