@@ -59,7 +59,7 @@ pub struct FilterSearch {
 /// only): one of `options`, key `key`'s one value, drawn joined to the
 /// search field before it. A source that filters by a named field (a
 /// business key's name, say) offers the names here and reads the typed words
-/// against the one chosen. Battery clause 40 holds its shape.
+/// against the one chosen. Battery clause 41 holds its shape.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct SearchField {

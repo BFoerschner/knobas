@@ -2,7 +2,8 @@
 //! the payload the mirror holds for an item.
 //!
 //! The SDK's glue for `wit/payloads.wit`, compiled only against the current
-//! world (not 1.9.0 or earlier).
+//! world (not 1.9.0 or earlier). The backfill handed the position it
+//! discards (`backfill`) joined in 1.12.0 (#2821).
 
 use crate::Adapter;
 use crate::bindings::exports::knobas::adapter::payload_refresh::{Guest, RefreshAnswer};
@@ -90,6 +91,30 @@ mod views {
                 &payload,
             )
             .map(|answer| answer.as_ref().map(to_json))
+            .map_err(error_to_wit)
+        }
+    }
+}
+
+/// `backfill.sync-anew` (1.12.0, #2821): [`Adapter::sync_anew`], with the
+/// host's sink as `source.sync` has it.
+#[cfg(since_1_12)]
+mod backfill {
+    use crate::bindings::exports::knobas::adapter::backfill::Guest;
+    use crate::bindings::knobas::adapter::types as wit;
+    use crate::convert::{self, error_to_wit};
+    use crate::{Adapter, Sink};
+
+    impl<A: Adapter> Guest for A {
+        fn sync_anew(
+            instance: wit::Instance,
+            discarded: String,
+        ) -> Result<String, wit::SourceError> {
+            Adapter::sync_anew(
+                &A::new(convert::instance(instance)),
+                discarded,
+                &mut Sink { _host: () },
+            )
             .map_err(error_to_wit)
         }
     }

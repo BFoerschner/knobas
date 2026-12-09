@@ -406,8 +406,10 @@ pub async fn run_from_stored_cursor(
     run_inner(pool, Host::Dedicated(conn), source, CursorSource::Stored).await
 }
 
-/// **Backfill** `source`: hand the adapter no position at all, whatever is
-/// stored, and do not sweep.
+/// **Backfill** `source`: walk it from the top, whatever is stored, and do
+/// not sweep. The position stored is handed to the adapter all the same,
+/// through [`Source::sync_anew`], so it can bring to rest what that position
+/// followed and the walk no longer lists (#2821).
 ///
 /// A backfill is a deliberate full sync whose purpose is re-fetching *unchanged*
 /// items after the fetched payload widened (CONTEXT.md). It exists because
@@ -420,10 +422,13 @@ pub async fn run_from_stored_cursor(
 ///
 /// # Why it does not sweep
 ///
-/// This is the one way a backfill is not simply [`run_once`] with `None`, and
-/// it is deliberate. The sweep tombstones every row of an exhaustive kind that
-/// a cursor-less run did not return (ADR-0003) -- right for a source's *first*
-/// sync, wrong here for two reasons that compound:
+/// This is the one way a backfill's *writes* differ from [`run_once`] with
+/// `None`, and it is deliberate. (The other difference is what the adapter is
+/// asked: [`Source::sync_anew`], handed the stored position, where one is
+/// stored. Its default is `sync(None)`.) The sweep tombstones every row of
+/// an exhaustive kind that a cursor-less run did not return (ADR-0003) --
+/// right for a source's *first* sync, wrong here for two reasons that
+/// compound:
 ///
 /// * **It is not what was asked for.** An operator asking for a wider payload
 ///   is not asking the engine to judge which items still exist. A backfill that
@@ -508,7 +513,9 @@ enum CursorSource {
     Stored,
     /// [`run_backfill`]: the stored row is read (for the same
     /// [`SyncError::NotConfigured`] refusal `Stored` makes) and then
-    /// deliberately not used, and the sweep is off.
+    /// deliberately not resumed from, and the sweep is off. A stored
+    /// position is handed to [`Source::sync_anew`] as the discarded one
+    /// (#2821); the run is still a walk from the top.
     ///
     /// This is what splits two things that were one: *the adapter was handed
     /// no position* and *this run may reconcile*. `Explicit(None)` and
@@ -857,7 +864,14 @@ async fn run_locked(
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
             .with_private_titles(private_titles)
             .with_expiry(enforce.clone(), expiry_check);
-        let cursor = source.sync(cursor, &mut sink).await?;
+        // A backfill that found a stored position hands it to the adapter
+        // it does not resume from (#2821): the walk is still from the top,
+        // and the adapter brings to rest what that position followed and
+        // the walk no longer lists. With nothing stored, the walk alone.
+        let cursor = match (discards_the_stored_position, &previous) {
+            (true, Some(discarded)) => source.sync_anew(discarded.clone(), &mut sink).await?,
+            _ => source.sync(cursor, &mut sink).await?,
+        };
         // The adapter is done, so whatever is still buffered belongs to this
         // run: flush it before the cursor claims to cover it.
         sink.flush().await?;

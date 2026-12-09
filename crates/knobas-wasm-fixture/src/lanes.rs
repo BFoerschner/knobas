@@ -37,6 +37,12 @@
 //!   is `<items>@<unix seconds>`, the static corpus's count and the instant
 //!   the run read; a run that hands nothing hands its cursor back. It also
 //!   hands each transfer a write landed on that has moved since.
+//! * **A backfill** (#2821, from the 1.12.0 build on) is handed the cursor
+//!   it discards, and hands a full sync's transfers and then each one a run
+//!   from that cursor would hand that the full sync does not ([`anew`]): a
+//!   transfer it was following that ended out of the full sync's keep, or
+//!   that the yard let go (`removed`). A cursor it cannot read, it walks
+//!   without.
 //! * **A write that lands** (#2748, #2790) is kept in the source's kept
 //!   memory as what it did and its instant ([`land`]), never as a state.
 //!   From that instant the transfer walks on by the clock: *Pause* holds it
@@ -1074,6 +1080,25 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
             }
             if t.held(now) && t.standing(now) != t.standing(since) {
                 items.push(t.item(source, now));
+            }
+        }
+        items
+    })
+}
+
+/// A backfill's transfers at `now`, handed the cursor it discards, read at
+/// `since` (#2821): a full sync's, then each one a run from that cursor
+/// would hand that the full sync does not, as such a run hands it. A
+/// transfer that was running at `since` and that the yard let go, or that
+/// ended among more than the newest few done, is no full sync's: without
+/// this the mirror keeps it `running`, for a backfill sweeps nothing.
+#[cfg_attr(not(since_1_12), allow(dead_code))]
+pub fn anew(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
+    once(|| {
+        let mut items = full(source, now);
+        for item in self::since(source, since, now) {
+            if !items.iter().any(|kept| kept.entity == item.entity) {
+                items.push(item);
             }
         }
         items

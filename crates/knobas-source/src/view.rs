@@ -532,7 +532,7 @@ impl SourceView {
     /// option, each worded, and no two setting the same value (`null`, the
     /// key unset, included), since the shell shows the option whose value
     /// the address holds. A blank value is refused too: it reads as the key
-    /// unset. Battery clause 40.
+    /// unset. Battery clause 41.
     ///
     /// # Errors
     ///
@@ -2332,7 +2332,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&block).unwrap(), older);
     }
 
-    /// Clause 40 (#2824): the rules the battery's adapters do not each
+    /// Clause 41 (#2824): the rules the battery's adapters do not each
     /// break, on a search inside a stack. Each view breaks one.
     #[test]
     fn a_search_s_field_choice_has_options_each_worded_and_none_blank() {

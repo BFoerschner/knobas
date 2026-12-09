@@ -2390,6 +2390,37 @@ pub trait Source: Send + Sync {
         cursor: Option<Cursor>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError>;
+    /// A **backfill**'s walk from the top (`CONTEXT.md`, #2821), handed
+    /// `discarded`, the position the source had stored, which the backfill
+    /// does not resume from. The engine asks this in place of
+    /// [`sync`](Source::sync)`(None, sink)` when a backfill finds a stored
+    /// position; a backfill with none stored asks `sync(None, sink)`.
+    ///
+    /// For an adapter whose position follows items, as an integration
+    /// server's cursor holds every process that has not ended: the walk from
+    /// the top lists what the source lists now, and an item the old position
+    /// followed that the walk no longer lists would stay in the mirror as the
+    /// last run left it, for good, because a backfill does not sweep. Hand
+    /// each such item as it stands now, from what `discarded` keeps of it
+    /// where the source dropped it, as a run from that position would have.
+    /// Then return a new position, as `sync(None, sink)` does. A
+    /// `discarded` it cannot read is no reason to fail: a backfill is also
+    /// the way out of a position the adapter refuses to sync on from
+    /// (`CONTEXT.md` *Backfill*), so walk without it.
+    ///
+    /// The engine runs it as the backfill it stands in for: under the run
+    /// lock, no sweep, the position it returns stored. The default asks
+    /// `sync(None, sink)` and ignores `discarded`, so an adapter whose
+    /// position follows nothing walks as before. [`contract::battery`]
+    /// clause 40 asks it, handed the position the full sync returned.
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        let _ = discarded;
+        self.sync(None, sink).await
+    }
     /// Perform a write on the remote system. Ops absent from
     /// [`SourceDescriptor::write_ops`] must be refused with
     /// [`SourceError::Protocol`] rather than attempted. The write queue's

@@ -487,3 +487,78 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
         .expect("a view");
     assert_eq!(head(&older)["title"], "No such transfer");
 }
+
+/// A backfill handed the cursor it discards (#2821): an hour after a full
+/// sync at noon, the yard has let go of what was running then, so the walk
+/// from the top lists none of it. `sync_anew`, handed noon's cursor, hands
+/// each `removed` from what the cursor followed, as a run from it would,
+/// and everything the walk from the top hands besides. A component built
+/// against 1.11.0 exports no `backfill`, and the host asks it `sync` with
+/// no cursor, which hands none of them.
+#[tokio::test]
+async fn a_backfill_handed_the_cursor_it_discards_brings_what_it_followed_to_rest() {
+    let (items, cursor) = synced(yard(Some(noon())).as_ref(), None).await;
+    let running: Vec<&SyncItem> = transfers(&items)
+        .into_iter()
+        .filter(|t| state(t) == "running")
+        .collect();
+    assert!(!running.is_empty(), "something is running at noon");
+    let an_hour_on = noon() + Duration::hours(1);
+
+    let later = yard(Some(an_hour_on));
+    let (full, _) = synced(later.as_ref(), None).await;
+    for was in &running {
+        assert!(
+            !full.iter().any(|i| i.entity == was.entity),
+            "{} is let go: the walk from the top no longer lists it",
+            was.entity
+        );
+    }
+    let mut sink = VecSink(Vec::new());
+    let next = later
+        .sync_anew(cursor.clone(), &mut sink)
+        .await
+        .expect("the yard's backfill walks");
+    for was in &running {
+        let now = sink
+            .0
+            .iter()
+            .find(|i| i.entity == was.entity)
+            .unwrap_or_else(|| panic!("the backfill hands {} again", was.entity));
+        assert_eq!(state(now), "removed", "{}", was.entity);
+        assert!(!now.deleted, "{}", was.entity);
+    }
+    for item in &full {
+        assert!(
+            sink.0.iter().any(|i| i.entity == item.entity),
+            "the backfill hands {}, as the walk from the top does",
+            item.entity
+        );
+    }
+    assert_ne!(next, cursor, "the backfill returns its own cursor");
+
+    // A cursor it cannot read is no reason to fail: it walks without it.
+    let mut blind = VecSink(Vec::new());
+    later
+        .sync_anew("not the yard's".into(), &mut blind)
+        .await
+        .expect("a cursor the yard did not write still walks");
+    assert_eq!(blind.0.len(), full.len());
+
+    let config = json!({ "lanes": true, "now": an_hour_on.to_rfc3339() });
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_11())
+        .build(instance(config))
+        .expect("the 1.11.0 build builds");
+    let mut old = VecSink(Vec::new());
+    older
+        .sync_anew(cursor, &mut old)
+        .await
+        .expect("the 1.11.0 build walks");
+    for was in &running {
+        assert!(
+            !old.0.iter().any(|i| i.entity == was.entity),
+            "the 1.11.0 build is asked sync(None), which lists no {}",
+            was.entity
+        );
+    }
+}

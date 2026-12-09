@@ -1249,7 +1249,7 @@ async fn the_filters_narrow_the_yard_s_table() {
 
 /// The yard's search offers its field from the 1.12.0 build on (#2824): a
 /// choice on `in`, a key the page names, *Key* unset and *Container* on
-/// `container`, which battery clause 40 passes. Chosen, the words typed are
+/// `container`, which battery clause 41 passes. Chosen, the words typed are
 /// matched against a transfer's container, not its key. The 1.11.0 build
 /// offers no choice and names no `in`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1283,7 +1283,7 @@ async fn the_yard_s_search_offers_its_field_in_1_12_and_not_before() {
         blocks: vec![filters.clone()],
     }]);
     view.check_search_fields(&page_keys)
-        .expect("clause 40 passes the fixture's choice");
+        .expect("clause 41 passes the fixture's choice");
     let field = search_of(filters)
         .field
         .expect("a choice of field from 1.12.0");

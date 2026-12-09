@@ -73,7 +73,7 @@ knobas_source::contract::battery(|fault| checked.adapter.build(instance(fault)).
 - **Unreachable**: a base URL nothing listens on, `http://127.0.0.1:9`.
 - **Unauthorized**: a credential the instance refuses. Prefer a user that does not exist to a wrong password for a real one: products lock accounts after failed logins. XWiki does after three in five minutes, and a locked account is served as the guest with the right password too.
 
-The battery is safe against a live instance: it never performs a write you declare. It does run every read: two syncs, `view` of every item, a refresh of every item. It needs an instance that does not change between its first sync and its second. The XWiki adapter's first battery run failed clause 2 because a background job edited pages outside the synced spaces and its cursor moved for them; the fix was in the adapter, not the test ([sync.md](sync.md#cursors)).
+The battery is safe against a live instance: it never performs a write you declare. It does run every read: three syncs and a backfill's walk, `view` of every item, a refresh of every item. It needs an instance that does not change between its first sync and its second. The XWiki adapter's first battery run failed clause 2 because a background job edited pages outside the synced spaces and its cursor moved for them; the fix was in the adapter, not the test ([sync.md](sync.md#cursors)).
 
 ### The battery's clauses
 
@@ -117,9 +117,10 @@ The battery is safe against a live instance: it never performs a write you decla
 | 37 | a `problem` block's heading is not blank |
 | 38 | a `timeline` block (1.11.0) keeps its shape: at most 500 entries, a `total` only past what it sent, a `focus` only on an entry it sent, instants RFC 3339 and oldest first, and each chip worded and setting only keys its page names (none on an item's detail) |
 | 39 | an action naming its `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank |
-| 40 | a search's choice of `field` (1.12.0) is on a key its page names in `state_keys`, not the search's own, with at least one option, each worded, no two setting the same value (`null` included) and none a blank one ([pages.md](pages.md#filters)) |
+| 40 | handed the cursor the full sync returned, `sync_anew` (1.12.0) hands again every item the full sync emitted live, none tombstoned, and a run from the cursor it returns hands nothing: a backfill walks from the top whatever cursor it is handed ([sync.md](sync.md#a-backfill-and-the-cursor-it-discards)) |
+| 41 | a search's choice of `field` (1.12.0) is on a key its page names in `state_keys`, not the search's own, with at least one option, each worded, no two setting the same value (`null` included) and none a blank one ([pages.md](pages.md#filters)) |
 
-Clauses 35 to 39 hold on the views clause 33 reads, on every tab a page head of those views names, and on every item's detail (`view`), a deferred section's own read included. Clause 40 holds on the views clause 33 reads and their tabs only: a detail has no view state, and its filters draw nothing.
+Clauses 35 to 39 hold on the views clause 33 reads, on every tab a page head of those views names, and on every item's detail (`view`), a deferred section's own read included. Clause 41 holds on the views clause 33 reads and their tabs only: a detail has no view state, and its filters draw nothing.
 
 ## Writes
 

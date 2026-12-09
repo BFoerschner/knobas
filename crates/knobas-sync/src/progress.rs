@@ -352,6 +352,46 @@ impl<'a> Observed<'a> {
             sink,
         }
     }
+
+    /// The sink a run's walk is handed: `sink`, counting what it accepts.
+    fn counting<'s>(&self, sink: &'s mut (dyn Sink + Send)) -> Counting<'s> {
+        Counting {
+            inner: sink,
+            // So the first accepted item reports at once: a wizard that
+            // attached a channel should see the bar move, not wait 250 ms to
+            // learn the run started.
+            reported_at: std::time::Instant::now() - THROTTLE,
+            seen: 0,
+            reading: None,
+            run_id: self.run_id,
+            source_id: self.source_id.clone(),
+            started: self.started,
+            sink: std::sync::Arc::clone(&self.sink),
+        }
+    }
+
+    /// What a walk reports once the adapter has returned `result`.
+    fn counted(
+        mut counting: Counting<'_>,
+        result: Result<Cursor, SourceError>,
+    ) -> Result<Cursor, SourceError> {
+        // One final `Fetching` either way, so the bar reaches the count the run
+        // actually pushed instead of stopping at the last throttled sample --
+        // and so a run that pushed nothing still says so. It carries the last
+        // walk reading for the same reason.
+        counting.emit();
+
+        // **`Writing` here, and only on success, because here is where it
+        // becomes true.** The adapter has returned, so nothing is left to
+        // fetch; what the engine does next is flush the tail of the batch,
+        // sweep, and commit. An earlier version sent this from the scheduler
+        // *after* the whole run had finished, including on the failure path --
+        // a phase that named work already over, or work that never happened.
+        if result.is_ok() {
+            counting.phase(SyncPhase::Writing);
+        }
+        result
+    }
 }
 
 #[async_trait::async_trait]
@@ -373,36 +413,21 @@ impl Source for Observed<'_> {
         cursor: Option<Cursor>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError> {
-        let mut counting = Counting {
-            inner: sink,
-            // So the first accepted item reports at once: a wizard that
-            // attached a channel should see the bar move, not wait 250 ms to
-            // learn the run started.
-            reported_at: std::time::Instant::now() - THROTTLE,
-            seen: 0,
-            reading: None,
-            run_id: self.run_id,
-            source_id: self.source_id.clone(),
-            started: self.started,
-            sink: std::sync::Arc::clone(&self.sink),
-        };
+        let mut counting = self.counting(sink);
         let result = self.inner.sync(cursor, &mut counting).await;
-        // One final `Fetching` either way, so the bar reaches the count the run
-        // actually pushed instead of stopping at the last throttled sample --
-        // and so a run that pushed nothing still says so. It carries the last
-        // walk reading for the same reason.
-        counting.emit();
+        Self::counted(counting, result)
+    }
 
-        // **`Writing` here, and only on success, because here is where it
-        // becomes true.** The adapter has returned, so nothing is left to
-        // fetch; what the engine does next is flush the tail of the batch,
-        // sweep, and commit. An earlier version sent this from the scheduler
-        // *after* the whole run had finished, including on the failure path --
-        // a phase that named work already over, or work that never happened.
-        if result.is_ok() {
-            counting.phase(SyncPhase::Writing);
-        }
-        result
+    /// A backfill's walk (#2821), reported as [`Self::sync`] reports a run:
+    /// it is the run's walk, handed the position the backfill discards.
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        let mut counting = self.counting(sink);
+        let result = self.inner.sync_anew(discarded, &mut counting).await;
+        Self::counted(counting, result)
     }
 
     async fn write(

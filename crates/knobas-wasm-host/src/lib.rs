@@ -552,6 +552,15 @@ impl WasmAdapter {
         self.inner.families.payloads.views()
     }
 
+    /// Whether the component exports the backfill handed the position it
+    /// discards (`backfill.sync-anew`, 1.12.0, #2821). A source of one that
+    /// does not is asked `source.sync` with no cursor in its place, and
+    /// never sees the position.
+    #[must_use]
+    pub fn syncs_anew(&self) -> bool {
+        self.inner.families.payloads.sync_anew().is_some()
+    }
+
     /// Whether the host reads the descriptor's `web_sign_in` (1.7.0,
     /// ADR-0050): where the source's own website shows its sign-in form, so
     /// a saved web sign-in is filled there by itself. A component built
