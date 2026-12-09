@@ -3348,10 +3348,10 @@ pub trait Source: Send + Sync {
     /// names in its declaration ([`RolePage::draws`](role::RolePage::draws)),
     /// as the sync wrote them, newest first, at most
     /// [`page::PAGE_DRAW_RECORDS`] of each kind (#2823); the view state is
-    /// `address`'s. Drawn
-    /// with the blocks the source's read draws, so where nothing moved
-    /// since the sync its answer lands on the same view. knobas offers no
-    /// action of a drawn view until the source has answered.
+    /// `address`'s. Drawn with the blocks the source's read draws, so where
+    /// nothing moved since the sync its answer lands on the same view.
+    /// knobas offers no action of a drawn view until the source has
+    /// answered.
     ///
     /// `None`, the default, is an adapter that draws nothing from the
     /// mirror: the page waits for the source, as before. Pure.

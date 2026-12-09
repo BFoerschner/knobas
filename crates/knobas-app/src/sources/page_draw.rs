@@ -238,8 +238,9 @@ mod tests {
         let pool = knobas_db::test_util::test_pool().await;
         knobas_db::migrate::run(&pool).await.expect("migrations");
         let source = format!("draw-merge-{}", std::process::id());
-        // (key, kind, item instant in hours before now, synced hours before
-        // now, tombstoned)
+        // (key, kind, item instant in hours before noon, synced hours before
+        // noon, tombstoned): `p3` and `s2` stand at the same instant, so the
+        // id breaks their tie.
         let items: [(&str, &str, Option<i32>, i32, bool); 6] = [
             ("p1", "process", Some(1), 9, false),
             ("s1", "scenario", Some(2), 9, false),
@@ -262,8 +263,9 @@ mod tests {
             .unwrap();
             sqlx::query(
                 "insert into sync.item (entity_id, source_id, kind, payload, item_updated_at, synced_at)
-                 values ($1, $2, $3, '{}', now() - make_interval(hours => $4),
-                         now() - make_interval(hours => $5))",
+                 values ($1, $2, $3, '{}',
+                         timestamptz '2026-12-01T12:00:00Z' - make_interval(hours => $4),
+                         timestamptz '2026-12-01T12:00:00Z' - make_interval(hours => $5))",
             )
             .bind(&id)
             .bind(&source)
