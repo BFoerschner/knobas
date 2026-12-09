@@ -119,6 +119,7 @@ The battery is safe against a live instance: it never performs a write you decla
 | 39 | an action naming its `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank |
 | 40 | handed the cursor the full sync returned, `sync_anew` (1.12.0) hands again every item the full sync emitted live, none tombstoned, and a run from the cursor it returns hands nothing: a backfill walks from the top whatever cursor it is handed ([sync.md](sync.md#a-backfill-and-the-cursor-it-discards)) |
 | 41 | a search's choice of `field` (1.12.0) is on a key its page names in `state_keys`, not the search's own, with at least one option, each worded, no two setting the same value (`null` included) and none a blank one ([pages.md](pages.md#filters)) |
+| 42 | handed the full sync's live records of each kind a page `draws` and the counts of exactly those records, `rail_draw_with_counts` (1.12.0) draws what `rail_draw` draws from the records alone: the counts add only the items past the records ([pages.md](pages.md#reads-and-draws)) |
 
 Clauses 35 to 39 hold on the views clause 33 reads, on every tab a page head of those views names, and on every item's detail (`view`), a deferred section's own read included. Clause 41 holds on the views clause 33 reads and their tabs only: a detail has no view state, and its filters draw nothing.
 
