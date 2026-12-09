@@ -205,12 +205,12 @@ pub struct ToneCount {
 /// per combination of values: what the nav's counts resolve to tones, and
 /// with the parent's key paths among the candidates, what a rail drawn
 /// from the mirror is handed (#2826, [`super::page_draw::counts`]); with
-/// none, the one row of the kind's live items. The
-/// mirror is read by kind and source (`item_ticket_brief_idx`), never by
-/// payload, and each item's tombstone is probed by its key: joined as
-/// `sync.live_item` joins it, an analyzed mirror hashed every entity of
-/// every kind (`tests/it/page_counts_plan.rs`). The sources are enabled
-/// ones already ([`super::crud::installed_pages`]' fillers).
+/// none, the one row of the kind's live items. The mirror is read by kind
+/// and source (`item_ticket_brief_idx`), never by payload, and each item's
+/// tombstone is probed by its key: joined as `sync.live_item` joins it, an
+/// analyzed mirror hashed every entity of every kind
+/// (`tests/it/page_counts_plan.rs`). The sources are enabled ones already
+/// ([`super::crud::installed_pages`]' fillers).
 #[must_use]
 pub fn count_statement(candidates: usize) -> String {
     use std::fmt::Write as _;

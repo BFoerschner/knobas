@@ -49,7 +49,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 
 ## A page
 
-Only for a custom role that brings a page ([pages.md](pages.md)); every function and key here is new at 1.9.0, except those marked 1.11.0.
+Only for a custom role that brings a page ([pages.md](pages.md)); every function and key here is new at 1.9.0, except those marked 1.11.0 or 1.12.0.
 
 - [ ] The claim's `page` has a `name`; `state_keys` names every key a tab, pill, search, range, rail row or count sets; `pace` is one the server bears; `draws` names the kinds the page is drawn from ([reference/descriptor.md](reference/descriptor.md#a-custom-roles-page)).
 - [ ] `page-view` answers the page's first address, every path you hand out, and an unknown path with a head of its own, a page head first; none only for another role's page.
@@ -58,6 +58,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] `page-rows` answers each key you still know as the table `table` names draws its row, whatever the address's view state narrows, and leaves out a key you no longer know.
 - [ ] `page-older`, if a table names `older`, answers the items of the table `table` names before `before`, newest first, narrowed as that table is, and fewer than `count` at the start.
 - [ ] `page-draw` and `rail-draw` draw from the records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
+- [ ] `rail-draw-with-counts` (1.12.0) counts the rail from the counts it is handed, not the records, and draws its rows as `rail-draw` does; the battery's clause 42 passes ([pages.md](pages.md#reads-and-draws)).
 - [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
 - [ ] A kind's `opens_at`, `nav_counts` and `expiry` keep their rules (below), and `page-view` answers each such kind's address.
 - [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in a step's or a chip's state, a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
