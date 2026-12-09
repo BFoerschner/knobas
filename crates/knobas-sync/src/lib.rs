@@ -583,7 +583,11 @@ async fn run_inner(
         Ok(()) => ahead.commit().await?,
         Err(error) => {
             tracing::warn!(source_id, %error, "counting the kinds ahead of the run failed");
-            ahead.rollback().await?;
+            // Not raised either: a connection that cannot roll back fails the
+            // run's own `begin` below, with that error.
+            if let Err(rollback) = ahead.rollback().await {
+                tracing::warn!(source_id, %rollback, "rolling the count ahead back failed");
+            }
         }
     }
 
