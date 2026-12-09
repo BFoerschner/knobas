@@ -58,6 +58,9 @@ struct PausingSource {
     after: Vec<String>,
     reached: Mutex<Option<oneshot::Sender<()>>>,
     release: tokio::sync::Mutex<Option<oneshot::Receiver<()>>>,
+    /// Whether the nav counts its tickets ([`ticket_paths`]), so a run
+    /// counts them ahead of its batches (#2830).
+    counted: bool,
 }
 
 impl PausingSource {
@@ -74,7 +77,32 @@ impl PausingSource {
             after,
             reached: Mutex::new(reached),
             release: tokio::sync::Mutex::new(release),
+            counted: false,
         }
+    }
+
+    /// The same source, its tickets counted on the nav.
+    fn counted(self) -> PausingSource {
+        PausingSource {
+            counted: true,
+            ..self
+        }
+    }
+}
+
+/// Tickets by `state`, a failed one counted on the nav.
+fn ticket_paths() -> knobas_source::KindPaths {
+    use knobas_source::{PayloadPath, StatePath, StateValue, Tone};
+    knobas_source::KindPaths {
+        kind: "ticket".into(),
+        state: vec![StatePath {
+            at: PayloadPath::of(["state"]),
+            open: false,
+            text_at: None,
+            values: vec![StateValue::of("failed", Tone::Err)],
+        }],
+        nav_counts: vec![Tone::Err],
+        ..knobas_source::KindPaths::default()
     }
 }
 
@@ -146,7 +174,11 @@ impl Source for PausingSource {
                 title_stays_in_mirror: false,
             }],
             config_schema: serde_json::json!({ "type": "object", "properties": {} }),
-            payload_paths: Vec::new(),
+            payload_paths: if self.counted {
+                vec![ticket_paths()]
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -606,4 +638,128 @@ async fn a_first_read_does_not_wait_out_a_run_that_holds_the_counts() {
         .await
         .unwrap();
     assert_eq!(total(after), 2 * knobas_sync::BATCH as u64);
+}
+
+/// What `read` answers for the counted tickets of `id`, summed.
+async fn counted_tickets(pool: &PgPool, id: &str) -> u64 {
+    let by = knobas_sync::kind_count::paths_of(Some(&ticket_paths()));
+    knobas_sync::kind_count::read(pool, &[id], "ticket", &by)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.items)
+        .sum()
+}
+
+/// Forget every kept count of `id`, as an upgrade to #2828 leaves a mirror.
+async fn forget_counts(pool: &PgPool, id: &str) {
+    for table in ["kind_count_paths", "kind_count"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "delete from sync.{table} where source_id = $1"
+        )))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+/// **A run counts its kinds before a read during it needs them (#2830).** A
+/// mirror no count was ever kept of, as an upgrade leaves it: the run counts
+/// the kind the nav asks for before its first batch holds the counts, so a
+/// read during the run finds it stored and counts nothing. After the run
+/// the kept count is the mirror's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_counts_its_kinds_before_a_read_during_it_needs_them() {
+    let _serial = SERIAL.lock().await;
+    let pool = knobas_db::test_util::test_pool().await;
+    knobas_db::migrate::run(&pool).await.unwrap();
+    let id = configure(&pool).await;
+    let a = keys("OLD", 0..knobas_sync::BATCH);
+    let seed = PausingSource::new(&id, a.clone(), Vec::new(), None, None).counted();
+    knobas_sync::run_once(&pool, &seed, None).await.unwrap();
+    forget_counts(&pool, &id).await;
+
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let b = keys("NEW", 0..knobas_sync::BATCH);
+    let source = PausingSource::new(&id, b, a, Some(reached_tx), Some(release_rx)).counted();
+    let run_pool = pool.clone();
+    let run = tokio::spawn(async move { knobas_sync::run_once(&run_pool, &source, None).await });
+    tokio::time::timeout(Duration::from_secs(10), reached_rx)
+        .await
+        .expect("the run never reached its pause")
+        .unwrap();
+
+    let kept: i64 = sqlx::query_scalar(
+        "select count(*) from sync.kind_count_paths where source_id = $1 and kind = 'ticket'",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let during =
+        tokio::time::timeout(Duration::from_secs(5), counted_tickets(&pool, &id)).await;
+    let _ = release_tx.send(());
+    let report = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .expect("the run never ended after its release")
+        .unwrap();
+    assert_eq!(kept, 1, "the run counted the tickets before its first batch");
+    assert_eq!(
+        during.expect("the read waited for the paused run"),
+        knobas_sync::BATCH as u64,
+        "what was committed"
+    );
+    report.unwrap();
+    assert_eq!(counted_tickets(&pool, &id).await, 2 * knobas_sync::BATCH as u64);
+}
+
+/// **A read waits for a run's count ahead, never counts past it (#2830).**
+/// The count ahead holds the kept counts only while it counts, before the
+/// run's first batch; a read that finds it counting waits for it and reads
+/// what it stored. The stored rows carry a mark the mirror does not, so a
+/// read past the count would miss it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_waits_for_a_run_s_count_ahead_and_reads_what_it_stored() {
+    let _serial = SERIAL.lock().await;
+    let pool = knobas_db::test_util::test_pool().await;
+    knobas_db::migrate::run(&pool).await.unwrap();
+    let id = configure(&pool).await;
+    seed_mirror(&pool, &id, keys("OLD", 0..10)).await;
+
+    let wanted = vec![(
+        "ticket".to_owned(),
+        knobas_sync::kind_count::paths_of(Some(&ticket_paths())),
+    )];
+    let mut ahead = pool.begin().await.unwrap();
+    knobas_sync::kind_count::count_ahead(&mut ahead, &id, &wanted)
+        .await
+        .unwrap();
+    sqlx::query("update sync.kind_count set items = items + 1000 where source_id = $1")
+        .bind(&id)
+        .execute(&mut *ahead)
+        .await
+        .unwrap();
+
+    let (read_pool, read_id) = (pool.clone(), id.clone());
+    let read = tokio::spawn(async move { counted_tickets(&read_pool, &read_id).await });
+    let mut waits = false;
+    for _ in 0..50 {
+        if read.is_finished() {
+            break;
+        }
+        if somebody_waits_on_a_lock(&pool).await {
+            waits = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    ahead.commit().await.unwrap();
+    let read = tokio::time::timeout(Duration::from_secs(10), read)
+        .await
+        .expect("the read never ended after the count ahead")
+        .unwrap();
+    assert!(waits, "the read waited for the count ahead");
+    assert_eq!(read, 1010, "the read answered what the count ahead stored");
 }

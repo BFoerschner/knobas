@@ -254,6 +254,103 @@ async fn try_lock(conn: &mut PgConnection, source_id: &str) -> Result<bool, sqlx
     .await
 }
 
+/// Whether no run of `source_id` is counting ahead ([`count_ahead`]); if
+/// none is, none starts until the transaction ends.
+async fn try_ahead(conn: &mut PgConnection, source_id: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "select pg_try_advisory_xact_lock_shared(hashtext('sync.kind_count.ahead'), hashtext($1))",
+    )
+    .bind(source_id)
+    .fetch_one(conn)
+    .await
+}
+
+/// Wait until no run of `source_id` is counting ahead: as long as one
+/// count of its kinds, never a run's network work.
+async fn wait_ahead(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "select pg_advisory_xact_lock_shared(hashtext('sync.kind_count.ahead'), hashtext($1))",
+    )
+    .bind(source_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The kinds a reader asks the counts of, each with its [`paths_of`]: each
+/// kind a page `draws` (the rail, #2826), under the first paths declared
+/// for it or none, then each kind whose state the nav counts (#2741).
+/// Once each, in that order.
+#[must_use]
+pub fn wanted(
+    roles: &[knobas_source::role::RoleClaim],
+    payload_paths: &[KindPaths],
+) -> Vec<(String, Vec<Vec<String>>)> {
+    let drawn = roles
+        .iter()
+        .filter_map(|claim| claim.page.as_ref())
+        .flat_map(|page| page.draws.iter())
+        .map(|kind| {
+            let paths = payload_paths.iter().find(|paths| &paths.kind == kind);
+            (kind.clone(), paths_of(paths))
+        });
+    let counted = payload_paths
+        .iter()
+        .filter(|paths| !paths.nav_counts.is_empty() && !paths.state.is_empty())
+        .map(|paths| (paths.kind.clone(), paths_of(Some(paths))));
+    let mut wanted: Vec<(String, Vec<Vec<String>>)> = Vec::new();
+    for (kind, paths) in drawn.chain(counted) {
+        if !wanted.iter().any(|(k, _)| *k == kind) {
+            wanted.push((kind, paths));
+        }
+    }
+    wanted
+}
+
+/// Count each of `wanted` ([`wanted`]) that `source_id` has no count of
+/// under its paths, in `conn`'s transaction, which the caller commits at
+/// once: a run does this as it begins (#2830), so a read during the run
+/// finds the counts it asks for stored, even on a mirror no count was kept
+/// of yet (an upgrade, a changed declaration). Nothing to count, it takes no
+/// lock. Otherwise it holds the source's run lock, so no batch moves the
+/// counts under it, and a lock of its own that a read waits on ([`read`]):
+/// the read waits out this count, never a run.
+///
+/// # Errors
+///
+/// The database's.
+pub async fn count_ahead(
+    conn: &mut PgConnection,
+    source_id: &str,
+    wanted: &[(String, Vec<Vec<String>>)],
+) -> Result<(), sqlx::Error> {
+    let missing = |marks: &[(String, Vec<Vec<String>>)]| -> Vec<(String, Vec<Vec<String>>)> {
+        wanted
+            .iter()
+            .filter(|(kind, paths)| !marks.iter().any(|(k, p)| k == kind && p == paths))
+            .cloned()
+            .collect()
+    };
+    if missing(&marks(&mut *conn, source_id).await?).is_empty() {
+        return Ok(());
+    }
+    // The run's own lock (`run_locked`), so no other run, refresh or expiry
+    // of the source moves the counts while they are made.
+    sqlx::query("select pg_advisory_xact_lock(hashtext($1::text))")
+        .bind(source_id)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query("select pg_advisory_xact_lock(hashtext('sync.kind_count.ahead'), hashtext($1))")
+        .bind(source_id)
+        .execute(&mut *conn)
+        .await?;
+    lock(&mut *conn, source_id).await?;
+    for (kind, paths) in missing(&marks(&mut *conn, source_id).await?) {
+        store(&mut *conn, source_id, &kind, &paths).await?;
+    }
+    Ok(())
+}
+
 /// Count `kind` of `source_id` by `paths` and store it in place of its last
 /// count, under those paths.
 async fn store(
@@ -322,9 +419,12 @@ async fn marks(
 /// **A read never waits out a run.** A run moves the counts under their lock
 /// from its first batch to its commit, which is after its network work
 /// (contract section 10.6(c)), so a read that must count first only tries
-/// the lock. Held, it counts the source from the mirror as committed, the
-/// way the readers did before #2828, and stores nothing; the next read after
-/// the run stores the count.
+/// the lock. A run counts the kinds a reader asks for before that
+/// ([`count_ahead`], #2830), so a read during it finds them stored; one that
+/// comes while the run counts them waits for that count alone. Only a kind
+/// no run counts ahead, read while a run holds the lock, is counted from
+/// the mirror as committed, the way the readers did before #2828, and
+/// stored by the next read after the run.
 ///
 /// # Errors
 ///
@@ -356,18 +456,15 @@ pub async fn read(
             continue;
         }
         let mut tx = pool.begin().await?;
-        if !try_lock(&mut tx, source_id).await? {
-            // A run holds the counts: count past them, store nothing.
-            answer.extend(
-                count(&mut tx, source_id, kind, paths, None)
-                    .await?
-                    .into_iter()
-                    .filter(|row| row.items > 0),
-            );
-            tx.commit().await?;
-            continue;
+        let mut locked = try_lock(&mut tx, source_id).await?;
+        if !locked && !try_ahead(&mut tx, source_id).await? {
+            // A run is counting its kinds before its first batch: wait for
+            // that count, then read what it stored.
+            wait_ahead(&mut tx, source_id).await?;
+            locked = try_lock(&mut tx, source_id).await?;
         }
-        // Another read may have counted it while this one asked.
+        // Another read or a run's count ahead may have counted it while this
+        // one asked.
         let counted: bool = sqlx::query_scalar(
             "select exists (select 1 from sync.kind_count_paths
                              where source_id = $1 and kind = $2 and paths = $3)",
@@ -377,6 +474,18 @@ pub async fn read(
         .bind(&want)
         .fetch_one(&mut *tx)
         .await?;
+        if !counted && !locked {
+            // A run holds the counts and counted no such kind ahead: count
+            // past them, store nothing.
+            answer.extend(
+                count(&mut tx, source_id, kind, paths, None)
+                    .await?
+                    .into_iter()
+                    .filter(|row| row.items > 0),
+            );
+            tx.commit().await?;
+            continue;
+        }
         if !counted {
             store(&mut tx, source_id, kind, paths).await?;
         }
@@ -579,6 +688,48 @@ mod tests {
             ],
             ..knobas_source::KindPaths::default()
         }
+    }
+
+    /// A run counts what a reader will ask for (#2830): each kind a page
+    /// draws, under its declared paths or none, then each kind the nav
+    /// counts; once each, and nothing else the source declares.
+    #[test]
+    fn a_run_counts_the_kinds_its_pages_draw_and_its_nav_counts() {
+        use knobas_source::{PayloadPath, StatePath, StateValue, Tone};
+        let roles: Vec<knobas_source::role::RoleClaim> = serde_json::from_value(serde_json::json!([
+            { "role": "integration", "page": { "name": "Yard", "draws": ["scenario", "process"] } },
+            { "role": "ci", "page": { "name": "Lanes", "draws": ["process"] } },
+            { "role": "tickets" }
+        ]))
+        .unwrap();
+        let transfer = knobas_source::KindPaths {
+            kind: "transfer".into(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["status"]),
+                open: false,
+                text_at: None,
+                values: vec![StateValue::of("failed", Tone::Err)],
+            }],
+            nav_counts: vec![Tone::Err],
+            ..knobas_source::KindPaths::default()
+        };
+        let quiet = knobas_source::KindPaths {
+            kind: "lane".into(),
+            ..transfer.clone()
+        };
+        let quiet = knobas_source::KindPaths {
+            nav_counts: Vec::new(),
+            ..quiet
+        };
+        let declared = [quiet, process(), transfer.clone()];
+        assert_eq!(
+            super::wanted(&roles, &declared),
+            [
+                ("scenario".to_owned(), Vec::<Vec<String>>::new()),
+                ("process".to_owned(), super::paths_of(Some(&process()))),
+                ("transfer".to_owned(), super::paths_of(Some(&transfer))),
+            ]
+        );
     }
 
     /// The tone and the parent key of a kept row are what the record's

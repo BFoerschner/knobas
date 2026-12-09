@@ -564,7 +564,28 @@ async fn run_inner(
     // (`knobas_wasm_host`'s `WasmSource::descriptor`).
     let descriptor = source.descriptor();
     check_source_id(&descriptor.id)?;
+    let wanted = kind_count::wanted(&descriptor.roles, &descriptor.payload_paths);
     let (source_id, declared) = Declared::of(descriptor);
+
+    // The kinds' counts a reader asks for (#2830), counted where they are
+    // not yet, in a transaction of their own committed before the run's: the
+    // run holds the counts from its first batch to its commit, after its
+    // network work, and a read never waits that out, so it must find them
+    // stored. Nothing to count, this is one read. A failure here leaves the
+    // read to count, as before; it fails no run. Rolled back by hand, as
+    // below.
+    let mut host = host;
+    let mut ahead = match &mut host {
+        Host::Pool(pool) => pool.begin().await?,
+        Host::Dedicated(conn) => conn.begin().await?,
+    };
+    match kind_count::count_ahead(&mut ahead, &source_id, &wanted).await {
+        Ok(()) => ahead.commit().await?,
+        Err(error) => {
+            tracing::warn!(source_id, %error, "counting the kinds ahead of the run failed");
+            ahead.rollback().await?;
+        }
+    }
 
     let mut tx = match host {
         Host::Pool(pool) => pool.begin().await?,
