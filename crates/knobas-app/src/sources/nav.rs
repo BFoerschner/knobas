@@ -202,7 +202,10 @@ pub struct ToneCount {
 
 /// The statement that counts a kind's live items of the sources `$2` by the
 /// values at its `candidates` state candidates (`$3`, `$4`, ...), one row
-/// per combination of values: what the nav's counts resolve to tones. The
+/// per combination of values: what the nav's counts resolve to tones, and
+/// with the parent's key paths among the candidates, what a rail drawn
+/// from the mirror is handed (#2826, [`super::page_draw::counts`]); with
+/// none, the one row of the kind's live items. The
 /// mirror is read by kind and source (`item_ticket_brief_idx`), never by
 /// payload, and each item's tombstone is probed by its key: joined as
 /// `sync.live_item` joins it, an analyzed mirror hashed every entity of
@@ -219,11 +222,16 @@ pub fn count_statement(candidates: usize) -> String {
         .map(|n| n.to_string())
         .collect::<Vec<_>>()
         .join(", ");
+    let grouped = if candidates == 0 {
+        String::new()
+    } else {
+        format!(" group by {groups}")
+    };
     format!(
         "select {columns}count(*) from sync.item i \
           where i.kind = $1 and i.source_id = any($2) \
-            and (select e.deleted_at is null from knobas.entity e where e.id = i.entity_id) \
-          group by {groups}"
+            and (select e.deleted_at is null from knobas.entity e where e.id = i.entity_id)\
+         {grouped}"
     )
 }
 
@@ -328,7 +336,7 @@ async fn kind_tones(
 
 /// `value` written into `payload` at `segments`, the objects on the way
 /// made where missing: a record holding only what the candidates read.
-fn put(payload: &mut serde_json::Value, segments: &[String], value: serde_json::Value) {
+pub(crate) fn put(payload: &mut serde_json::Value, segments: &[String], value: serde_json::Value) {
     let Some((last, way)) = segments.split_last() else {
         return;
     };

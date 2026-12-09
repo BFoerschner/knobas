@@ -5,14 +5,15 @@
 //! The page names the kinds it draws from
 //! ([`RolePage::draws`](knobas_source::role::RolePage::draws)); an address
 //! is drawn from the live records of those kinds of its source, newest
-//! first, at most [`PAGE_DRAW_RECORDS`] of each kind (#2823). Nothing here
-//! asks the source.
+//! first, at most [`PAGE_DRAW_RECORDS`] of each kind (#2823). The rail is
+//! handed the mirror's [`counts`] of those kinds beside them (#2826).
+//! Nothing here asks the source.
 
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use knobas_source::Source;
-use knobas_source::page::{PAGE_DRAW_RECORDS, PageAddress, PageRecord};
+use knobas_source::page::{PAGE_DRAW_RECORDS, PageAddress, PageRecord, RecordCount};
 use knobas_source::view::SourceView;
 use sqlx::PgPool;
 
@@ -174,11 +175,114 @@ pub(crate) async fn older_rows(
         .unwrap_or_default()
 }
 
+/// The live items of `kinds` of source `source_id` counted by kind, by the
+/// parent they name and by the tone of their state chip (#2826,
+/// [`RecordCount`]): every one the mirror holds, not only the newest
+/// [`PAGE_DRAW_RECORDS`] [`records`] hands. Tones as `paths` (the kinds'
+/// payload paths) say them with the reader's tone for a word over them,
+/// as the nav counts them ([`super::nav::page_counts`]). `None` on a failed
+/// read.
+///
+/// One statement per kind, the nav's ([`super::nav::count_statement`]):
+/// read by kind and source through `item_ticket_brief_idx`, each item's
+/// tombstone probed by its key, grouped by the values at the kind's state
+/// candidates and at its parent's key paths, so a busy kind's rows are its
+/// distinct values and not its items. Each group's parent and tone are
+/// resolved here, by the rules the records are read by
+/// ([`knobas_core::payload::resolve_state`] and
+/// [`resolve_parent_key`](knobas_core::payload::resolve_parent_key)'s).
+pub(crate) async fn counts(
+    pool: &PgPool,
+    source_id: &str,
+    kinds: &[String],
+    paths: &[knobas_source::KindPaths],
+) -> Option<Vec<RecordCount>> {
+    use sqlx::Row as _;
+    let overrides = knobas_core::state_colours::overrides(pool).await.ok()?;
+    let declared: Vec<knobas_source::KindPaths> = paths
+        .iter()
+        .filter(|paths| kinds.contains(&paths.kind))
+        .cloned()
+        .collect();
+    let declared = knobas_core::state_colours::merged(declared, &overrides);
+    let mut counts = Vec::new();
+    for (at, kind) in kinds.iter().enumerate() {
+        if kinds[..at].contains(kind) {
+            continue;
+        }
+        let paths = declared.iter().find(|paths| &paths.kind == kind);
+        let state = paths.map(|paths| paths.state.as_slice()).unwrap_or_default();
+        // Each parent candidate's key paths, where `at` leads to an object
+        // and where it leads to an array (its last element, the direct
+        // parent), in declaration order: `declared_parent_key!`'s.
+        let parents: Vec<[Vec<String>; 2]> = paths
+            .map(|paths| paths.parent.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter(|parent| !parent.at.segments().is_empty())
+            .flat_map(|parent| {
+                parent.key.iter().map(|key| {
+                    let at = parent.at.segments();
+                    let object = [at, key.segments()].concat();
+                    let array = [at, &["-1".to_owned()], key.segments()].concat();
+                    [object, array]
+                })
+            })
+            .collect();
+        let sql = super::nav::count_statement(state.len() + 2 * parents.len());
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(kind)
+            .bind([source_id]);
+        for candidate in state {
+            query = query.bind(candidate.at.segments());
+        }
+        for [object, array] in &parents {
+            query = query.bind(object).bind(array);
+        }
+        let rows = query.fetch_all(pool).await.ok()?;
+        for row in rows {
+            let mut payload = serde_json::Value::Object(serde_json::Map::new());
+            for (n, candidate) in state.iter().enumerate() {
+                if let Some(value) = row.try_get::<Option<serde_json::Value>, _>(n).ok()? {
+                    super::nav::put(&mut payload, candidate.at.segments(), value);
+                }
+            }
+            let tone =
+                knobas_core::payload::resolve_state(&payload, state).and_then(|chip| chip.tone);
+            let mut parent = None;
+            for n in state.len()..state.len() + 2 * parents.len() {
+                let value = row.try_get::<Option<serde_json::Value>, _>(n).ok()?;
+                if let Some(key) = value
+                    .as_ref()
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                {
+                    parent = Some(format!("{source_id}:{key}"));
+                    break;
+                }
+            }
+            let n: i64 = row.try_get(state.len() + 2 * parents.len()).ok()?;
+            RecordCount::add(
+                &mut counts,
+                kind,
+                parent,
+                tone,
+                u64::try_from(n).unwrap_or_default(),
+            );
+        }
+    }
+    RecordCount::sort(&mut counts, kinds);
+    Some(counts)
+}
+
 /// The rail of page `role` of source `source_id` drawn from the mirror's
-/// records of the page's kinds (#2739): `None` where the page draws from no
-/// kind, the source never synced and the mirror holds none of its records,
-/// or the adapter draws nothing; the source's row then stands alone. Off
-/// the async workers, as [`draw`].
+/// records of the page's kinds and their [`counts`] (#2739, #2826): `None`
+/// where the page draws from no kind, the source never synced and the
+/// mirror holds none of its records, or the adapter draws nothing; the
+/// source's row then stands alone. Where the counts cannot be read, the
+/// rail is drawn from the records alone, as a component built against
+/// 1.11.0 or earlier draws it. Off the async workers, as [`draw`].
 pub(crate) async fn rail(
     pool: &PgPool,
     source: &Arc<dyn Source>,
@@ -189,15 +293,22 @@ pub(crate) async fn rail(
     if kinds.is_empty() {
         return None;
     }
-    let (records, synced) =
-        tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
+    let paths = source.descriptor().payload_paths;
+    let (records, synced, counts) = tokio::join!(
+        records(pool, source_id, &kinds),
+        synced_at(pool, source_id),
+        counts(pool, source_id, &kinds, &paths)
+    );
     if records.is_empty() && synced.is_none() {
         return None;
     }
     let (source, role) = (Arc::clone(source), role.to_owned());
-    tokio::task::spawn_blocking(move || source.rail_draw(&role, &records))
-        .await
-        .ok()?
+    tokio::task::spawn_blocking(move || match counts {
+        Some(counts) => source.rail_draw_with_counts(&role, &records, &counts),
+        None => source.rail_draw(&role, &records),
+    })
+    .await
+    .ok()?
 }
 
 /// `address` drawn from the mirror's records of the page's kinds, and the
@@ -230,6 +341,100 @@ pub(crate) async fn draw(
 
 #[cfg(test)]
 mod tests {
+    /// The mirror's counts (#2826) are every live item of the kinds, by
+    /// the key of the parent each names (an object, or the last of a chain)
+    /// and by its chip's tone with the reader's tone for a word over it; a
+    /// tombstone is left out, and an item naming no parent or drawing no
+    /// tone is counted under none. Counted as the records are by the rule in
+    /// `RecordCount::of`.
+    #[tokio::test]
+    async fn the_mirror_s_counts_are_by_parent_and_tone_with_the_reader_s_tones() {
+        use knobas_source::page::RecordCount;
+        use knobas_source::{KindPaths, ParentPath, PayloadPath, StatePath, StateValue, Tone};
+        let pool = knobas_db::test_util::test_pool().await;
+        knobas_db::migrate::run(&pool).await.expect("migrations");
+        let pid = std::process::id();
+        let (source, kind) = (format!("draw-count-{pid}"), format!("job-{pid}"));
+        let payloads = [
+            (serde_json::json!({"lane": {"key": "a"}, "state": "failed"}), false),
+            (serde_json::json!({"lane": [{"key": "b"}, {"key": "a"}], "state": "failed"}), false),
+            (serde_json::json!({"lane": {"key": "a"}, "state": "waiting"}), false),
+            (serde_json::json!({"lane": {"key": "b"}, "state": "running"}), false),
+            (serde_json::json!({"lane": {"key": " "}, "state": "lost"}), false),
+            (serde_json::json!({"lane": {"key": "a"}, "state": "failed"}), true),
+        ];
+        for (n, (payload, tombstoned)) in payloads.iter().enumerate() {
+            let id = format!("{source}:{n}");
+            sqlx::query(
+                "insert into knobas.entity (id, kind, deleted_at)
+                 values ($1, $2, case when $3 then now() end)",
+            )
+            .bind(&id)
+            .bind(&kind)
+            .bind(tombstoned)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "insert into sync.item (entity_id, source_id, kind, payload) values ($1, $2, $3, $4)",
+            )
+            .bind(&id)
+            .bind(&source)
+            .bind(&kind)
+            .bind(payload)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        // The reader draws `waiting` as an error.
+        sqlx::query("insert into knobas.state_tone (kind, word, tone) values ($1, 'waiting', 'err')")
+            .bind(&kind)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let paths = [KindPaths {
+            kind: kind.clone(),
+            parent: vec![ParentPath {
+                kind: "lane".into(),
+                at: PayloadPath::of(["lane"]),
+                names: Vec::new(),
+                key: vec![PayloadPath::of(["key"])],
+            }],
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                open: false,
+                text_at: None,
+                values: vec![
+                    StateValue::of("running", Tone::Info),
+                    StateValue::of("waiting", Tone::Warn),
+                    StateValue::of("failed", Tone::Err),
+                ],
+            }],
+            ..KindPaths::default()
+        }];
+        let kinds = [kind.clone(), "nothing".to_owned()];
+        let counted = super::counts(&pool, &source, &kinds, &paths).await;
+        sqlx::query("delete from knobas.state_tone where kind = $1")
+            .bind(&kind)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let count = |parent: Option<&str>, tone, count| RecordCount {
+            kind: kind.clone(),
+            parent: parent.map(|key| format!("{source}:{key}")),
+            tone,
+            count,
+        };
+        assert_eq!(
+            counted.expect("counted"),
+            [
+                count(None, None, 1),
+                count(Some("a"), Some(Tone::Err), 3),
+                count(Some("b"), Some(Tone::Info), 1),
+            ]
+        );
+    }
+
     /// The kinds' records are merged newest first, by the item's own
     /// instant else its sync's, ties by id, with no tombstone among them
     /// and a kind named twice handed once (#2823).
