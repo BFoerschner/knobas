@@ -399,12 +399,12 @@ async fn refresh_locked(
         RefreshAnswer::Gone => {
             // The kinds' counts move with the tombstone (#2828).
             let ids = [entity.to_owned()];
-            let shares = Shares::before(&mut **tx, source_id, &ids).await?;
+            let shares = Shares::before(tx, source_id, &ids).await?;
             sqlx::query(TOMBSTONE)
                 .bind(entity)
                 .execute(&mut **tx)
                 .await?;
-            shares.settle(&mut **tx, source_id, &ids).await?;
+            shares.settle(tx, source_id, &ids).await?;
             RefreshOutcome::Gone
         }
         RefreshAnswer::Item(item) => {

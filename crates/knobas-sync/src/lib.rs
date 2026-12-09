@@ -967,7 +967,7 @@ async fn run_locked(
     // run that swept counts the source's counted kinds again; it walked the
     // source whole, so the count is the size of what it read anyway.
     if swept > 0 {
-        kind_count::recount_in(&mut **tx, source_id).await?;
+        kind_count::recount_in(tx, source_id).await?;
     }
 
     // The tombstone hold (#2702): after the sweep and the adapter's own
@@ -1493,16 +1493,14 @@ impl<'t, 'c> PgSink<'t, 'c> {
         // before it and hold after it: written, tombstoned, raised from a
         // tombstone or expired on arrival, each is one of these.
         let moved: Vec<String> = batch.keys().cloned().collect();
-        let shares = kind_count::Shares::before(&mut **self.tx, &self.source_id, &moved).await?;
+        let shares = kind_count::Shares::before(self.tx, &self.source_id, &moved).await?;
         // Expiry on arrival (#2751): an item past its keep time is not
         // written. Its kind still arrived, for the sweep's emptiness guard.
         let arrived = self.expiry.arrived(self.tx, &mut batch).await?;
         self.emitted.extend(arrived.kinds);
         self.expired += arrived.expired;
         if batch.is_empty() {
-            shares
-                .settle(&mut **self.tx, &self.source_id, &moved)
-                .await?;
+            shares.settle(self.tx, &self.source_id, &moved).await?;
             return Ok(());
         }
 
@@ -1562,9 +1560,7 @@ impl<'t, 'c> PgSink<'t, 'c> {
             .bind(&ids)
             .execute(&mut **self.tx)
             .await?;
-        shares
-            .settle(&mut **self.tx, &self.source_id, &moved)
-            .await?;
+        shares.settle(self.tx, &self.source_id, &moved).await?;
 
         // Counted only once the rows are actually in the transaction.
         for (id, tombstoned) in ids.iter().zip(&deleted) {
