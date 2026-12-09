@@ -65,6 +65,76 @@ pub struct Counted {
     pub items: u64,
 }
 
+/// What a [`Counted`] row's items draw (#2830): their state chip's tone and
+/// the key of the parent they name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolved {
+    /// [`resolve_state`](knobas_core::payload::resolve_state)'s tone.
+    pub tone: Option<knobas_source::Tone>,
+    /// [`resolve_parent_key`](knobas_core::payload::resolve_parent_key)'s key.
+    pub parent_key: Option<String>,
+}
+
+impl Counted {
+    /// The tone and parent key of this row's items, read from the record
+    /// its values stand for by the rules the records are read by. `paths`
+    /// is the kind's declaration this row was counted by ([`paths_of`]),
+    /// the reader's tones merged in: the rail and the nav both resolve
+    /// through here.
+    #[must_use]
+    pub fn resolve(&self, paths: Option<&KindPaths>) -> Resolved {
+        let Some(paths) = paths else {
+            return Resolved {
+                tone: None,
+                parent_key: None,
+            };
+        };
+        let mut record = serde_json::Value::Object(serde_json::Map::new());
+        for (at, value) in paths_of(Some(paths)).iter().zip(&self.vals) {
+            if let Some(value) = value {
+                put(&mut record, at, value.clone());
+            }
+        }
+        Resolved {
+            tone: knobas_core::payload::resolve_state(&record, &paths.state)
+                .and_then(|chip| chip.tone),
+            parent_key: knobas_core::payload::resolve_parent_key(&record, &paths.parent),
+        }
+    }
+}
+
+/// `value` written into `record` at `segments`, what is on the way made
+/// where missing. A `-1` segment where nothing is yet makes a chain of one
+/// and goes into it, as the counting statement's `#>` reads `-1` of an
+/// array as its last element; of an object, `-1` is a key, as there.
+fn put(record: &mut serde_json::Value, segments: &[String], value: serde_json::Value) {
+    let Some((first, rest)) = segments.split_first() else {
+        *record = value;
+        return;
+    };
+    if record.is_null() {
+        *record = if first == "-1" {
+            serde_json::Value::Array(Vec::new())
+        } else {
+            serde_json::Value::Object(serde_json::Map::new())
+        };
+    }
+    let next = match record {
+        serde_json::Value::Object(map) => map
+            .entry(first.clone())
+            .or_insert(serde_json::Value::Null),
+        serde_json::Value::Array(chain) if first == "-1" => {
+            if chain.is_empty() {
+                chain.push(serde_json::Value::Null);
+            }
+            let last = chain.len() - 1;
+            &mut chain[last]
+        }
+        _ => return,
+    };
+    put(next, rest, value);
+}
+
 /// The statement that counts a kind's live items of the sources `$2` by the
 /// values at `candidates` paths (`$3`, `$4`, ...), one row per combination
 /// of values; with `by_ids`, only the items whose entity is among the last
@@ -476,5 +546,87 @@ mod tests {
         let stored = super::stored(&vals);
         assert_eq!(stored, serde_json::json!([["failed"], null, [null]]));
         assert_eq!(super::unstored(stored), Some(vals));
+    }
+
+    /// A process under a scenario object or a chain of stages, by `state`,
+    /// with a tone the reader turned to red.
+    fn process() -> knobas_source::KindPaths {
+        use knobas_source::{ParentPath, PayloadPath, StatePath, StateValue, Tone};
+        knobas_source::KindPaths {
+            kind: "process".into(),
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                open: false,
+                text_at: None,
+                values: vec![
+                    StateValue::of("running", Tone::Info),
+                    StateValue::of("waiting", Tone::Err),
+                ],
+            }],
+            parent: vec![
+                ParentPath {
+                    kind: "scenario".into(),
+                    at: PayloadPath::of(["scenario"]),
+                    names: Vec::new(),
+                    key: vec![PayloadPath::of(["key"]), PayloadPath::of(["id"])],
+                },
+                ParentPath {
+                    kind: "stage".into(),
+                    at: PayloadPath::of(["stages"]),
+                    names: Vec::new(),
+                    key: vec![PayloadPath::of(["key"])],
+                },
+            ],
+            ..knobas_source::KindPaths::default()
+        }
+    }
+
+    /// The tone and the parent key of a kept row are what the record's
+    /// state chip and parent declaration read (#2830): one helper for the
+    /// rail and the nav. Values at the paths in `paths_of`'s order: state,
+    /// then scenario `key` (object, chain), scenario `id` (object, chain),
+    /// stage `key` (object, chain).
+    #[test]
+    fn a_kept_row_resolves_its_tone_and_parent_key_as_its_record_would() {
+        use knobas_source::Tone;
+        use serde_json::json;
+        let paths = process();
+        assert_eq!(super::paths_of(Some(&paths)).len(), 7);
+        let row = |vals: Vec<Option<serde_json::Value>>| super::Counted { vals, items: 1 };
+        let cases = [
+            // An object parent's key.
+            (
+                vec![Some(json!("running")), Some(json!(" s1 ")), None, None, None, None, None],
+                Some(Tone::Info),
+                Some("s1"),
+            ),
+            // A blank key passes to the object's next key path.
+            (
+                vec![Some(json!("waiting")), Some(json!(" ")), None, Some(json!("s2")), None, None, None],
+                Some(Tone::Err),
+                Some("s2"),
+            ),
+            // A scenario with no usable key passes to the next candidate, a
+            // chain: its last stage.
+            (
+                vec![None, Some(json!(7)), None, None, None, None, Some(json!("g3"))],
+                None,
+                Some("g3"),
+            ),
+            // A word the state map does not name, and no parent.
+            (
+                vec![Some(json!("gone")), None, None, None, None, None, None],
+                None,
+                None,
+            ),
+        ];
+        for (vals, tone, parent) in cases {
+            let resolved = row(vals.clone()).resolve(Some(&paths));
+            assert_eq!(resolved.tone, tone, "{vals:?}");
+            assert_eq!(resolved.parent_key.as_deref(), parent, "{vals:?}");
+        }
+        // A kind that declares no paths: one row, no tone, no parent.
+        let none = row(Vec::new()).resolve(None);
+        assert_eq!((none.tone, none.parent_key), (None, None));
     }
 }

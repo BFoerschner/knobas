@@ -208,37 +208,16 @@ pub(crate) async fn counts(
             continue;
         }
         let paths = declared.iter().find(|paths| &paths.kind == kind);
-        let state = paths
-            .map(|paths| paths.state.as_slice())
-            .unwrap_or_default();
         let by = knobas_sync::kind_count::paths_of(paths);
         let rows = knobas_sync::kind_count::read(pool, &[source_id], kind, &by)
             .await
             .ok()?;
         for row in rows {
-            let mut payload = serde_json::Value::Object(serde_json::Map::new());
-            for (candidate, value) in state.iter().zip(&row.vals) {
-                if let Some(value) = value {
-                    super::nav::put(&mut payload, candidate.at.segments(), value.clone());
-                }
-            }
-            let tone =
-                knobas_core::payload::resolve_state(&payload, state).and_then(|chip| chip.tone);
-            // The parent's key paths follow the state's, each candidate's
-            // object path before its chain's, in declaration order.
-            let parent = row
-                .vals
-                .iter()
-                .skip(state.len())
-                .find_map(|value| {
-                    value
-                        .as_ref()
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|key| !key.is_empty())
-                })
+            let resolved = row.resolve(paths);
+            let parent = resolved
+                .parent_key
                 .map(|key| format!("{source_id}:{key}"));
-            RecordCount::add(&mut counts, kind, parent, tone, row.items);
+            RecordCount::add(&mut counts, kind, parent, resolved.tone, row.items);
         }
     }
     RecordCount::sort(&mut counts, kinds);

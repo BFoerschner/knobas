@@ -267,47 +267,22 @@ pub async fn page_counts(
     Ok(answer)
 }
 
-/// `kind`'s live items of `sources` by the tone their state chip draws
-/// ([`knobas_core::payload::resolve_state`] over the values the mirror's
-/// kept counts hold, [`knobas_sync::kind_count`], #2828).
+/// `kind`'s live items of `sources` by the tone their state chip draws, from
+/// the mirror's kept counts ([`knobas_sync::kind_count`], #2828), each row
+/// resolved as the rail resolves it
+/// ([`Counted::resolve`](knobas_sync::kind_count::Counted::resolve), #2830).
 async fn kind_tones(
     pool: &PgPool,
     paths: &knobas_source::KindPaths,
     sources: &[&str],
 ) -> Result<Vec<(Option<knobas_source::Tone>, u32)>, sqlx::Error> {
-    let state = &paths.state;
     let by = knobas_sync::kind_count::paths_of(Some(paths));
     let rows = knobas_sync::kind_count::read(pool, sources, &paths.kind, &by).await?;
-    let mut tones = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut payload = serde_json::Value::Object(serde_json::Map::new());
-        for (candidate, value) in state.iter().zip(&row.vals) {
-            if let Some(value) = value {
-                put(&mut payload, candidate.at.segments(), value.clone());
-            }
-        }
-        let tone = knobas_core::payload::resolve_state(&payload, state).and_then(|chip| chip.tone);
-        tones.push((tone, u32::try_from(row.items).unwrap_or(u32::MAX)));
-    }
-    Ok(tones)
-}
-
-/// `value` written into `payload` at `segments`, the objects on the way
-/// made where missing: a record holding only what the candidates read.
-pub(crate) fn put(payload: &mut serde_json::Value, segments: &[String], value: serde_json::Value) {
-    let Some((last, way)) = segments.split_last() else {
-        return;
-    };
-    let mut at = payload;
-    for segment in way {
-        let serde_json::Value::Object(map) = at else {
-            return;
-        };
-        at = map
-            .entry(segment.clone())
-            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    }
-    if let serde_json::Value::Object(map) = at {
-        map.insert(last.clone(), value);
-    }
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let tone = row.resolve(Some(paths)).tone;
+            (tone, u32::try_from(row.items).unwrap_or(u32::MAX))
+        })
+        .collect())
 }
