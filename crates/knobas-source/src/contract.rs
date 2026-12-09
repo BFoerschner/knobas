@@ -1150,8 +1150,7 @@ fn check_rail_counts(
                 payload: item.payload.clone(),
             })
             .collect();
-        let counts =
-            crate::page::RecordCount::of(&d.id, &page.draws, &records, &d.payload_paths);
+        let counts = crate::page::RecordCount::of(&d.id, &page.draws, &records, &d.payload_paths);
         assert_eq!(
             s.rail_draw_with_counts(&claim.role, &records, &counts),
             s.rail_draw(&claim.role, &records),

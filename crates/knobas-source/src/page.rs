@@ -460,9 +460,18 @@ mod tests {
             payload,
         };
         let records = [
-            record("transfer", serde_json::json!({"lane": {"key": "lane-a"}, "state": "failed"})),
-            record("transfer", serde_json::json!({"lane": [{"key": "x"}, {"key": " lane-a "}], "state": "failed"})),
-            record("transfer", serde_json::json!({"lane": {"key": "lane-b"}, "state": "running"})),
+            record(
+                "transfer",
+                serde_json::json!({"lane": {"key": "lane-a"}, "state": "failed"}),
+            ),
+            record(
+                "transfer",
+                serde_json::json!({"lane": [{"key": "x"}, {"key": " lane-a "}], "state": "failed"}),
+            ),
+            record(
+                "transfer",
+                serde_json::json!({"lane": {"key": "lane-b"}, "state": "running"}),
+            ),
             record("transfer", serde_json::json!({"state": "lost"})),
             record("lane", serde_json::json!({"key": "lane-a"})),
             record("other", serde_json::json!({"state": "failed"})),

@@ -211,7 +211,9 @@ pub(crate) async fn counts(
             continue;
         }
         let paths = declared.iter().find(|paths| &paths.kind == kind);
-        let state = paths.map(|paths| paths.state.as_slice()).unwrap_or_default();
+        let state = paths
+            .map(|paths| paths.state.as_slice())
+            .unwrap_or_default();
         // Each parent candidate's key paths, where `at` leads to an object
         // and where it leads to an array (its last element, the direct
         // parent), in declaration order: `declared_parent_key!`'s.
@@ -356,12 +358,30 @@ mod tests {
         let pid = std::process::id();
         let (source, kind) = (format!("draw-count-{pid}"), format!("job-{pid}"));
         let payloads = [
-            (serde_json::json!({"lane": {"key": "a"}, "state": "failed"}), false),
-            (serde_json::json!({"lane": [{"key": "b"}, {"key": "a"}], "state": "failed"}), false),
-            (serde_json::json!({"lane": {"key": "a"}, "state": "waiting"}), false),
-            (serde_json::json!({"lane": {"key": "b"}, "state": "running"}), false),
-            (serde_json::json!({"lane": {"key": " "}, "state": "lost"}), false),
-            (serde_json::json!({"lane": {"key": "a"}, "state": "failed"}), true),
+            (
+                serde_json::json!({"lane": {"key": "a"}, "state": "failed"}),
+                false,
+            ),
+            (
+                serde_json::json!({"lane": [{"key": "b"}, {"key": "a"}], "state": "failed"}),
+                false,
+            ),
+            (
+                serde_json::json!({"lane": {"key": "a"}, "state": "waiting"}),
+                false,
+            ),
+            (
+                serde_json::json!({"lane": {"key": "b"}, "state": "running"}),
+                false,
+            ),
+            (
+                serde_json::json!({"lane": {"key": " "}, "state": "lost"}),
+                false,
+            ),
+            (
+                serde_json::json!({"lane": {"key": "a"}, "state": "failed"}),
+                true,
+            ),
         ];
         for (n, (payload, tombstoned)) in payloads.iter().enumerate() {
             let id = format!("{source}:{n}");
@@ -387,11 +407,13 @@ mod tests {
             .unwrap();
         }
         // The reader draws `waiting` as an error.
-        sqlx::query("insert into knobas.state_tone (kind, word, tone) values ($1, 'waiting', 'err')")
-            .bind(&kind)
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "insert into knobas.state_tone (kind, word, tone) values ($1, 'waiting', 'err')",
+        )
+        .bind(&kind)
+        .execute(&pool)
+        .await
+        .unwrap();
         let paths = [KindPaths {
             kind: kind.clone(),
             parent: vec![ParentPath {

@@ -455,7 +455,10 @@ pub(crate) fn rail_counted(
     }
     let source = &fixture.id;
     let n = |lane: Option<&str>, state: &str| {
-        let (tone, parent) = (state_tone(state), lane.map(|key| format!("{source}:lane-{key}")));
+        let (tone, parent) = (
+            state_tone(state),
+            lane.map(|key| format!("{source}:lane-{key}")),
+        );
         counts
             .iter()
             .filter(|count| count.kind == lanes::TRANSFER && count.tone == Some(tone))

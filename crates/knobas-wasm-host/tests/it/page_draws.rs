@@ -206,7 +206,12 @@ async fn the_rail_drawn_with_the_mirror_s_counts_counts_from_them() {
     let lanes = &busy.rows[0].rows;
     for (lane, was) in lanes.iter().zip(&read.rows[0].rows) {
         let more = if lane.key == "reefer" { 1200 } else { 0 };
-        assert_eq!(failed(&lane.counts), failed(&was.counts) + more, "{}", lane.key);
+        assert_eq!(
+            failed(&lane.counts),
+            failed(&was.counts) + more,
+            "{}",
+            lane.key
+        );
         assert_eq!(lane.counts[..2], was.counts[..2], "{}", lane.key);
     }
     assert_eq!(
