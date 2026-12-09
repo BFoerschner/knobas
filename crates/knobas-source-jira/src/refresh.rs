@@ -21,6 +21,10 @@
 //! leave them. An issue the index holds fresh outside this source's scope
 //! (its filter, its projects) is gone too: a run would not read it.
 //!
+//! Before any of it, `/myself` says Jira answers as the configured account
+//! ([`crate::identity`], #2704): an anonymous answer would read every issue
+//! anonymous cannot see as gone.
+//!
 //! An index that does not catch up within [`PATIENCE`] is a failed read
 //! ([`SourceError::Unreachable`]), never *gone*: the issue is there.
 
@@ -63,6 +67,9 @@ impl SyncRun<'_> {
         key: &str,
         patience: Patience,
     ) -> Result<RefreshAnswer, SourceError> {
+        // A 404 below reads as gone, and an issue anonymous may not see
+        // answers 404: who answers is asked first (#2704).
+        crate::identity::confirm(self.api, self.cfg).await?;
         let Some(stamp) = self.api.issue_stamp(key).await? else {
             return Ok(RefreshAnswer::Gone);
         };
@@ -184,6 +191,9 @@ mod tests {
         moved: HashMap<String, String>,
         index: Mutex<HashMap<String, Value>>,
         catch_up_after: Option<usize>,
+        /// `/myself` answers 401 (#2704), and every issue reads as anonymous
+        /// sees it: not there.
+        anonymous: bool,
         calls: Mutex<Vec<String>>,
     }
 
@@ -216,13 +226,19 @@ mod tests {
             unreachable!("a refresh reads no server info")
         }
         async fn myself(&self) -> Result<Myself, SourceError> {
-            unreachable!()
+            if self.anonymous {
+                return Err(SourceError::Unauthorized { status: Some(401) });
+            }
+            Ok(serde_json::from_value(json!({ "name": "mara.lindqvist" })).unwrap())
         }
         async fn fields(&self) -> Result<Vec<crate::model::FieldMeta>, SourceError> {
             unreachable!()
         }
         async fn issue_stamp(&self, key: &str) -> Result<Option<Issue>, SourceError> {
             self.calls.lock().unwrap().push(format!("issue:{key}"));
+            if self.anonymous {
+                return Ok(None);
+            }
             let now = self.moved.get(key).map_or(key, String::as_str);
             Ok(self.db.get(now).map(|r| {
                 // The database keeps milliseconds.
@@ -311,6 +327,26 @@ mod tests {
             RefreshAnswer::Gone
         ));
         assert_eq!(jira.calls(), ["issue:PAY-999"]);
+    }
+
+    /// #2704: an issue anonymous may not see answers 404, which reads as
+    /// gone. A refresh answered anonymously fails as unauthorized before it
+    /// asks for the issue.
+    #[tokio::test]
+    async fn a_refresh_answered_anonymously_fails_as_unauthorized() {
+        let mut jira = Jira::holding(&[record("PAY-231", "held", "2026-08-22T11:48:05.000+0000")]);
+        jira.anonymous = true;
+        let got = refresh(
+            &jira,
+            &cfg(json!({ "username": "mara.lindqvist" })),
+            "PAY-231",
+        )
+        .await;
+        assert!(
+            matches!(got, Err(SourceError::Unauthorized { status: Some(401) })),
+            "{got:?}"
+        );
+        assert!(jira.calls().is_empty(), "{:?}", jira.calls());
     }
 
     /// An issue moved to another project answers under its new key, so the

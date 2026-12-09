@@ -18,7 +18,8 @@ export type SegmentState = "err" | "run" | "ok" | "wait" | "warn" | "muted";
 /**
  * The fill each state's segment takes, as the theme's colour key (`builds.css`
  * draws `.tf-sbseg.tf-<state>` with it; `steps-bar.test.ts` holds the two
- * equal and the five apart under each colour blindness).
+ * equal, and a block's five and Builds' four apart under each colour
+ * blindness, by fill or by `MARKED`).
  */
 export const SEGMENT_FILL: Record<SegmentState, "okBg" | "err" | "info" | "rule" | "warn"> = {
   ok: "okBg",
@@ -31,11 +32,12 @@ export const SEGMENT_FILL: Record<SegmentState, "okBg" | "err" | "info" | "rule"
 
 /**
  * The states drawn with a mark beside their fill, a dashed edge, so a reader tells them apart without their colour
- * (#2792): `warn`'s amber reads close to `err`'s red under protanopia and deuteranopia in knobas Light, and `muted`'s
- * quiet grey close to `ok`'s pale green. Every pair of a block's states that reads close by its fills has one marked
- * and one not (`steps-bar.test.ts`).
+ * (#2792): `warn`'s amber reads close to `err`'s red under protanopia and deuteranopia in knobas Light, and the quiet
+ * grey of `muted` and of Builds' `wait` close to `ok`'s pale green (#2809). Every pair of one bar's states that reads
+ * close by its fills has one marked and one not (`steps-bar.test.ts`). `wait` and `muted` draw alike; they never share
+ * a bar.
  */
-export const MARKED: ReadonlySet<SegmentState> = new Set(["warn", "muted"]);
+export const MARKED: ReadonlySet<SegmentState> = new Set(["wait", "warn", "muted"]);
 
 /**
  * The segment a *Steps* block's tone draws (#2792): Builds' passed, failed and

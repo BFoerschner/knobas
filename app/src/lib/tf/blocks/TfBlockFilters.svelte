@@ -7,6 +7,10 @@
   takes it away, so several can be on. The search sets its key after a short pause or on `Enter`; the words typed in one
   go are one step back, not one a letter. `/` outside a field goes to the search. `Enter` in it asks the table to open
   the one row that matches, or to pick the first of several, once the answer for those words is drawn (`entered`).
+
+  A search may offer the field it reads (#2824, interface 1.12.0): a choice drawn inside the search's box, before the
+  glass, bound to its own key. A choice changes the address and the page reads it again; the words typed stay. Being a
+  native select, it keeps its longest option's width, so a choice moves nothing beside it.
 -->
 <script module lang="ts">
   /** How long the search waits after the last key before it changes the address. */
@@ -91,6 +95,10 @@
     send(true);
   }
 
+  // ---- the search's field (#2824) ----
+  const choice = $derived(search?.field ?? null);
+  const chosen = $derived(choice === null ? "" : (place.values(choice.key)[0] ?? ""));
+
   // ---- the range ----
   const range = $derived(block.range);
   const ranged = $derived(range === null ? "" : (place.values(range.key)[0] ?? ""));
@@ -115,24 +123,41 @@
 </script>
 
 <div class="tf-fbar tf-vf">
-  {#if search !== null}
-    <label class="tf-fsearch" class:tf-has={text !== ""}>
-      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"
-        ><circle cx="7" cy="7" r="5" /><path d="M11 11l3.5 3.5" /></svg
+  <!-- The glass and the field, alone in the search's box or after its choice of field. -->
+  {#snippet query(label: string)}
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"
+      ><circle cx="7" cy="7" r="5" /><path d="M11 11l3.5 3.5" /></svg
+    >
+    <input
+      bind:this={field}
+      {@attach filterKeys()}
+      value={text}
+      oninput={typed}
+      {onkeydown}
+      onblur={() => (burst = false)}
+      placeholder={label}
+      aria-label={label}
+      autocomplete="off"
+      spellcheck="false"
+    />
+  {/snippet}
+  {#if search !== null && choice !== null}
+    <div class="tf-fsearch tf-fsearch-in" class:tf-has={text !== ""}>
+      <select
+        class="tf-ffield"
+        aria-label={choice.label}
+        class:tf-set={chosen !== ""}
+        value={chosen}
+        onchange={(event) => place.go(choice.key, event.currentTarget.value === "" ? [] : [event.currentTarget.value])}
       >
-      <input
-        bind:this={field}
-        {@attach filterKeys()}
-        value={text}
-        oninput={typed}
-        {onkeydown}
-        onblur={() => (burst = false)}
-        placeholder={search.label}
-        aria-label={search.label}
-        autocomplete="off"
-        spellcheck="false"
-      />
-    </label>
+        {#each choice.options as option (option.value ?? "")}
+          <option value={option.value ?? ""}>{option.label}</option>
+        {/each}
+      </select>
+      <label class="tf-fsearch-q">{@render query(search.label)}</label>
+    </div>
+  {:else if search !== null}
+    <label class="tf-fsearch" class:tf-has={text !== ""}>{@render query(search.label)}</label>
   {/if}
   {#each groups as group (group.key)}
     {@const on = place.values(group.key)}

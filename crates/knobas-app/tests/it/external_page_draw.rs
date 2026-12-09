@@ -349,3 +349,108 @@ async fn an_expired_transfer_is_found_by_searching_the_page_read_from_the_source
         "the source's answer to the search finds it"
     );
 }
+
+/// Each kind the page draws is handed its own newest records (#2823): a
+/// busy source whose mirror holds more than 1,000 transfers newer than
+/// any channel still draws its *Channels* tab from the mirror, as a busy
+/// Orchestra server's processes would otherwise bury its scenarios. The
+/// transfers are still capped at 1,000, but the rail is handed the
+/// mirror's counts beside them (#2826): it counts every running, waiting
+/// and failed transfer the mirror holds, in each lane and in the yard, the
+/// 1,200 newer than the rest among them.
+#[tokio::test]
+async fn a_kind_with_few_items_is_drawn_however_many_newer_items_another_kind_has() {
+    let yard = Yard::new("page-draw-per-kind").await;
+    yard.sync().await;
+    let channels_tab = at("", &[("tab", &["channels"])]);
+    let drawn = || async {
+        let shown = yard
+            .first(&channels_tab)
+            .await
+            .expect("drawn from the mirror");
+        assert!(shown.drawn, "the mirror's draw, not a held read");
+        row_keys(&shown.view)
+    };
+    let before = drawn().await;
+    assert_eq!(before.len(), 7, "the fixture's seven channels: {before:?}");
+
+    // 1,200 failed transfers newer than everything the sync wrote, copied
+    // from one the sync kept under keys of their own (`<lane>-<number>`).
+    sqlx::query(
+        "with one as (select payload, split_part(payload->>'key', '-', 1) as lane
+                        from sync.item
+                       where source_id = 'yard' and kind = 'transfer'
+                         and payload->>'state' = 'failed' limit 1),
+              keys as (select one.lane || '-' || (1000000 + n) as key
+                         from one, generate_series(1, 1200) n),
+              made as (insert into knobas.entity (id, kind)
+                       select 'yard:' || key, 'transfer' from keys returning id)
+         insert into sync.item (entity_id, source_id, kind, payload, item_updated_at)
+         select made.id, 'yard', 'transfer',
+                one.payload || jsonb_build_object('key', substr(made.id, 6)),
+                now() + interval '1 hour'
+           from made, one",
+    )
+    .execute(&yard.pool)
+    .await
+    .unwrap();
+    // Written past the engine, which keeps the counts as it writes: the sync
+    // counted the page's kinds ahead of its batches (#2830), so count them
+    // again as a run that wrote these would have.
+    knobas_sync::kind_count::recount(&yard.pool, "yard")
+        .await
+        .unwrap();
+    assert_eq!(drawn().await, before);
+
+    let rail = knobas_app::sources::crud::page_rail_drawn(
+        &yard.pool,
+        &Yard::secrets(),
+        &yard.registry,
+        &yard.live,
+        "yard",
+        PAGE,
+    )
+    .await
+    .expect("the draw runs")
+    .expect("drawn from the mirror");
+    // What the mirror holds live, per lane (`None` for the yard) and state.
+    let pool = &yard.pool;
+    let held = |lane: Option<&'static str>, state: &'static str| async move {
+        let n: i64 = sqlx::query_scalar(
+            "select count(*) from sync.item i join knobas.entity e on e.id = i.entity_id
+              where i.source_id = 'yard' and i.kind = 'transfer' and e.deleted_at is null
+                and i.payload->>'state' = $1
+                and ($2::text is null or i.payload->'lane'->>'key' = 'lane-' || $2)",
+        )
+        .bind(state)
+        .bind(lane)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        u64::try_from(n).unwrap()
+    };
+    let counted = |counts: &[knobas_source::page::RailCount]| {
+        counts.iter().map(|count| count.count).collect::<Vec<u64>>()
+    };
+    let mut yard_wide = Vec::new();
+    for state in ["running", "waiting", "failed"] {
+        yard_wide.push(held(None, state).await);
+    }
+    assert!(yard_wide[2] > 1200, "the busy yard: {yard_wide:?}");
+    assert_eq!(counted(&rail.counts), yard_wide, "the yard's counts");
+    let lanes = &rail.rows[0].rows;
+    assert_eq!(lanes.len(), 3);
+    for lane in lanes {
+        let key: &'static str = match lane.key.as_str() {
+            "reefer" => "reefer",
+            "feeder" => "feeder",
+            "rail" => "rail",
+            other => panic!("no lane {other}"),
+        };
+        let mut want = Vec::new();
+        for state in ["running", "waiting", "failed"] {
+            want.push(held(Some(key), state).await);
+        }
+        assert_eq!(counted(&lane.counts), want, "{key}'s counts");
+    }
+}

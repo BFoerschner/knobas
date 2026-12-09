@@ -2,6 +2,8 @@
 //!
 //! The shape, and why each part is there:
 //!
+//! 0. `GET myself` -- that Jira answers as the configured account, not
+//!    anonymously and not as another one ([`crate::identity`], #2704).
 //! 1. `GET serverInfo` -- the server's UTC offset, because JQL date literals
 //!    carry no zone.
 //! 2. **The ceiling probe** ([`SyncRun::ceiling`], #1622): one row, the same
@@ -200,6 +202,8 @@ impl SyncRun<'_> {
         cursor: Option<String>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<String, SourceError> {
+        // Who answers, before anything is read (#2704, `crate::identity`).
+        crate::identity::confirm(self.api, self.cfg).await?;
         let server: ServerInfo = self.api.server_info().await?;
         let offset = server.offset_secs();
         let ceiling = self.ceiling().await?;
@@ -602,6 +606,11 @@ mod tests {
         /// fresh issue and a `total` the walk can never reach.
         endless: bool,
         unauthorized: bool,
+        /// Who `/myself` says the credential is; `None` is the anonymous
+        /// answer, a 401 (measured on Jira 10.3.24, `live_jira_seeded`'s
+        /// `a_rejected_credential_is_a_real_401…`), while every other call
+        /// answers as anonymous may.
+        answered_as: Option<&'static str>,
         /// Edits made while the walk pages: `(key, updated)` applied to every
         /// page after the first, so an issue the walk has not reached yet
         /// arrives edited and one it already passed does not.
@@ -623,6 +632,7 @@ mod tests {
                 offset_secs: 2 * 3600,
                 endless: false,
                 unauthorized: false,
+                answered_as: Some("mara.lindqvist"),
                 edited_mid_walk: Vec::new(),
                 worklog_ms: HashMap::new(),
                 failing_worklogs: None,
@@ -724,7 +734,11 @@ mod tests {
         }
 
         async fn myself(&self) -> Result<Myself, SourceError> {
-            Ok(serde_json::from_value(serde_json::json!({ "name": "mara.lindqvist" })).unwrap())
+            self.calls.lock().unwrap().push("myself".to_owned());
+            let Some(name) = self.answered_as else {
+                return Err(SourceError::Unauthorized { status: Some(401) });
+            };
+            Ok(serde_json::from_value(serde_json::json!({ "name": name })).unwrap())
         }
 
         /// A Jira Software with no boards: it answers, and the call is counted.
@@ -1998,6 +2012,99 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(got, SourceError::Unauthorized { .. }), "{got:?}");
+    }
+
+    /// #2704: a credential Jira serves anonymously, on an instance that lets
+    /// anonymous users reach `/serverInfo` and search. Anonymous sees no
+    /// issue, so a whole walk would hand the engine an empty corpus to
+    /// reconcile against. The run fails as unauthorized and asks nothing but
+    /// who it is, on a first sync and on an incremental one alike.
+    #[tokio::test]
+    async fn a_sync_answered_anonymously_fails_as_unauthorized_before_it_walks() {
+        let configured = FakeApi {
+            issues: five_issues(),
+            ..FakeApi::default()
+        };
+        let config = cfg(serde_json::json!({ "username": "mara.lindqvist" }));
+        let (_, cursor) = keys_of(&configured, &config, None).await;
+        let anonymous = FakeApi {
+            answered_as: None,
+            ..FakeApi::default()
+        };
+        for previous in [None, Some(cursor)] {
+            let mut sink = Walking::default();
+            let got = run(&anonymous, &config, previous.clone(), &mut sink).await;
+            assert!(
+                matches!(got, Err(SourceError::Unauthorized { status: Some(401) })),
+                "from {previous:?}: {got:?}"
+            );
+            assert!(sink.items.is_empty(), "{:?}", sink.items);
+            assert!(
+                sink.whole.is_empty(),
+                "nothing walked whole: {:?}",
+                sink.whole
+            );
+        }
+        assert!(
+            anonymous.calls().iter().all(|c| c == "myself"),
+            "nothing is asked before the identity is: {:?}",
+            anonymous.calls()
+        );
+    }
+
+    /// #2704: a credential that is another account's -- a PAT pasted from the
+    /// wrong profile, a username changed since -- reads what that account
+    /// sees, which is not this source's corpus. The run fails as the
+    /// anonymous one does. Jira's usernames are case-blind, so a configured
+    /// name in other letters is still the account.
+    #[tokio::test]
+    async fn a_sync_answered_as_another_user_fails_as_unauthorized() {
+        let config = cfg(serde_json::json!({ "username": "mara.lindqvist" }));
+        let another = FakeApi {
+            issues: five_issues(),
+            answered_as: Some("pia.berg"),
+            ..FakeApi::default()
+        };
+        let mut sink = Walking::default();
+        let got = run(&another, &config, None, &mut sink).await;
+        assert!(
+            matches!(got, Err(SourceError::Unauthorized { status: Some(401) })),
+            "{got:?}"
+        );
+        assert!(sink.items.is_empty() && sink.whole.is_empty());
+        assert_eq!(another.calls(), ["myself"]);
+
+        let same = FakeApi {
+            issues: five_issues(),
+            answered_as: Some("Mara.Lindqvist"),
+            ..FakeApi::default()
+        };
+        let (keys, _) = keys_of(&same, &config, None).await;
+        assert_eq!(keys.len(), 5, "the configured account, in other letters");
+    }
+
+    /// A source saved with no username (a bearer token needs none) has no
+    /// account to compare: any signed-in answer is taken, the anonymous one
+    /// still is not.
+    #[tokio::test]
+    async fn a_source_with_no_username_still_refuses_the_anonymous_answer() {
+        let config = cfg(serde_json::json!({}));
+        let signed_in = FakeApi {
+            issues: five_issues(),
+            answered_as: Some("pia.berg"),
+            ..FakeApi::default()
+        };
+        let (keys, _) = keys_of(&signed_in, &config, None).await;
+        assert_eq!(keys.len(), 5);
+        let anonymous = FakeApi {
+            answered_as: None,
+            ..FakeApi::default()
+        };
+        let got = run(&anonymous, &config, None, &mut Walking::default()).await;
+        assert!(
+            matches!(got, Err(SourceError::Unauthorized { .. })),
+            "{got:?}"
+        );
     }
 
     /// Jira's golden records -- the two issues of a real `/search` page and

@@ -1956,11 +1956,12 @@ async fn a_rejected_credential_is_a_real_401_and_only_basic_auth_carries_the_ser
 /// run that started at `/search` would therefore answer a bad credential by
 /// deleting the corpus.
 ///
-/// It does not, because the sync run asks `/serverInfo` first -- for the
-/// server's UTC offset, which JQL date literals are read in -- and that call
-/// is a 401 for the same credential. The ordering was chosen for the timezone
-/// and is load-bearing for this; this test is what stops a later reordering (a
-/// cached offset, say) from quietly removing the guard.
+/// It does not, because the sync run asks `/myself` first (#2704), and that
+/// call is a 401 for the same credential whatever anonymous may do on the
+/// instance. This test is what stops a later reordering from quietly
+/// removing the guard; [`a_dead_token_on_a_jira_open_to_anonymous_is_refused_before_anything_is_read`]
+/// is the same on an instance where `/serverInfo` and `/search` answer
+/// anonymous.
 #[tokio::test]
 #[ignore = "needs testenv's seeded Jira: `just atlassian-live`"]
 async fn the_search_that_reads_as_an_empty_corpus_is_never_the_first_call() {
@@ -2021,7 +2022,7 @@ async fn the_search_that_reads_as_an_empty_corpus_is_never_the_first_call() {
         keys(&sink.0)
     );
     println!(
-        "SEEDED anonymous /search: 200 with total 0 -- refused at /serverInfo before the run \
+        "SEEDED anonymous /search: 200 with total 0 -- refused at /myself before the run \
          could report an empty corpus"
     );
 }
@@ -5697,4 +5698,319 @@ async fn a_board_read_by_its_key_drops_a_ticket_a_transition_took_out_of_its_que
     seeded.move_to(&key, &was).await;
     drop(probes); // the board, then its filter, each checked gone
     println!("SEEDED walked board: {probe} dropped {key} once it was Done, without a run");
+}
+
+// ---- who answers (#2704) ----
+
+/// The grant [`OpenToAnonymous`] adds: *Browse Projects* for anyone on the
+/// web, on the scheme PAY is on.
+const ANYONE_BROWSES: &str = "BROWSE_PROJECTS";
+
+/// Take back every grant to `anyone` on `scheme`, and check none is left.
+async fn close_to_anonymous(
+    http: &reqwest::Client,
+    login: (&str, &str, &str),
+    scheme: u64,
+) -> Result<(), String> {
+    let path = format!("rest/api/2/permissionscheme/{scheme}/permission");
+    let anyone = |body: &serde_json::Value| -> Vec<u64> {
+        body["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|grant| grant["holder"]["type"] == "anyone")
+            .filter_map(|grant| grant["id"].as_u64())
+            .collect()
+    };
+    let (_, grants) = admin(http, login, reqwest::Method::GET, &path, None).await?;
+    for id in anyone(&grants) {
+        let (status, body) = admin(
+            http,
+            login,
+            reqwest::Method::DELETE,
+            &format!("{path}/{id}"),
+            None,
+        )
+        .await?;
+        if status != 204 {
+            return Err(format!("deleting grant {id} -> {status}: {body}"));
+        }
+    }
+    // Checked, not assumed.
+    let (_, grants) = admin(http, login, reqwest::Method::GET, &path, None).await?;
+    let left = anyone(&grants);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("scheme {scheme} still grants anyone {left:?}"))
+    }
+}
+
+/// PAY's permission scheme granting [`ANYONE_BROWSES`] to anyone on the web,
+/// so an anonymous request reads PAY; taken back by `Drop`.
+struct OpenToAnonymous {
+    url: String,
+    user: String,
+    password: String,
+    scheme: u64,
+}
+
+impl OpenToAnonymous {
+    async fn new(seeded: &Seeded) -> OpenToAnonymous {
+        let (status, on) = seeded.get("rest/api/2/project/PAY/permissionscheme").await;
+        assert_eq!(status, 200, "{on}");
+        let scheme = on["id"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("PAY's scheme: {on}"));
+        let login = (
+            seeded.url.as_str(),
+            seeded.user.as_str(),
+            seeded.password.as_str(),
+        );
+        // A killed run's grant first.
+        close_to_anonymous(&client(), login, scheme)
+            .await
+            .unwrap_or_else(|e| panic!("taking back a killed run's anonymous grant: {e}"));
+        let guard = OpenToAnonymous {
+            url: seeded.url.clone(),
+            user: seeded.user.clone(),
+            password: seeded.password.clone(),
+            scheme,
+        };
+        let (status, body) = seeded
+            .request(
+                reqwest::Method::POST,
+                &format!("rest/api/2/permissionscheme/{scheme}/permission"),
+                Some(serde_json::json!({
+                    "holder": { "type": "anyone" },
+                    "permission": ANYONE_BROWSES,
+                })),
+            )
+            .await;
+        assert!(
+            status == 200 || status == 201,
+            "granting anyone {ANYONE_BROWSES} on scheme {scheme}: {status} {body}"
+        );
+        guard
+    }
+}
+
+impl Drop for OpenToAnonymous {
+    fn drop(&mut self) {
+        let (url, user, password, scheme) = (
+            self.url.clone(),
+            self.user.clone(),
+            self.password.clone(),
+            self.scheme,
+        );
+        Cleanup::new(
+            "the live suite did not take back the anonymous grant it made, so the server is no \
+             longer in the plain-seed state",
+            format!(
+                "scheme {scheme} may still grant anyone {ANYONE_BROWSES}; the next run of this \
+                 test takes it back"
+            ),
+        )
+        .run(move || async move {
+            close_to_anonymous(&client(), (&url, &user, &password), scheme).await
+        });
+    }
+}
+
+/// One request with no credential, or with a bearer token Jira cannot
+/// resolve: the status and the body.
+async fn unsigned(
+    seeded: &Seeded,
+    path_and_query: &str,
+    token: Option<&str>,
+) -> (u16, serde_json::Value) {
+    let mut request = seeded
+        .http
+        .get(format!("{}/{path_and_query}", seeded.url))
+        .header("Accept", "application/json");
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.expect("Jira answered");
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap_or_default();
+    (
+        status,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+    )
+}
+
+/// **A dead token on a Jira open to anonymous is refused before anything is
+/// read** (#2704). With PAY browsable by anyone, an anonymous request -- and
+/// a bearer token Jira cannot resolve, which goes on anonymously -- reads
+/// PAY. A run under that token would walk anonymous's corpus whole and the
+/// engine would sweep every ticket anonymous cannot see; an incremental run
+/// would send every board as gone; a refresh or a board's walk would read a
+/// ticket or a board anonymous cannot see as gone. Each is refused as
+/// unauthorized at `/myself`, which Jira answers 401 to anonymous whatever
+/// anonymous may browse, and the sink is handed nothing.
+///
+/// Measured, and printed, on the way: what `/serverInfo`, `/myself` and
+/// `/search` answer anonymous on the open instance.
+#[tokio::test]
+#[ignore = "needs testenv's seeded Jira: `just jira-live`"]
+async fn a_dead_token_on_a_jira_open_to_anonymous_is_refused_before_anything_is_read() {
+    let seeded = seeded();
+    seeded.clear_leftovers().await;
+    let config = serde_json::json!({ "projects": ["PAY"], "boards": "synced" });
+    // The cursor a good run hands back, an hour on so the boards are due.
+    let (items, cursor) = full(&*seeded.source(config.clone())).await;
+    let board = items
+        .iter()
+        .find(|i| i.kind == "jira_view")
+        .unwrap_or_else(|| panic!("a board on PAY among {:?}", keys(&items)))
+        .entity
+        .to_string();
+    let ticket = items
+        .iter()
+        .find(|i| i.kind != "jira_view")
+        .expect("a PAY ticket")
+        .entity
+        .to_string();
+    let cursor = an_hour_on(&cursor);
+
+    let open = OpenToAnonymous::new(&seeded).await;
+    let pay = format!(
+        "rest/api/2/search?jql={}&maxResults=1&fields=key",
+        url_encode("project = PAY")
+    );
+    // The index may take a moment to answer the new grant.
+    let deadline = tokio::time::Instant::now() + INDEX_BUDGET;
+    let (search, search_page) = loop {
+        let (status, page) = unsigned(&seeded, &pay, None).await;
+        if page["total"].as_u64().unwrap_or(0) > 0 || tokio::time::Instant::now() >= deadline {
+            break (status, page);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    let (server_info, _) = unsigned(&seeded, "rest/api/2/serverInfo", None).await;
+    let (myself, _) = unsigned(&seeded, "rest/api/2/myself", None).await;
+    let (dead_search, dead_page) = unsigned(&seeded, &pay, Some(&bad_token())).await;
+    let (dead_myself, _) = unsigned(&seeded, "rest/api/2/myself", Some(&bad_token())).await;
+    println!(
+        "MEASURED anonymous on PAY open to anyone: serverInfo {server_info}, myself {myself}, \
+         search {search} total {}; a dead bearer token: myself {dead_myself}, search \
+         {dead_search} total {}",
+        search_page["total"], dead_page["total"]
+    );
+    assert_eq!(
+        server_info, 200,
+        "the premise (#2704): anonymous reaches /serverInfo, the call that used to refuse a \
+         dead token"
+    );
+    assert!(
+        dead_page["total"].as_u64().unwrap_or(0) > 0,
+        "the premise: a dead token reads PAY once anyone may browse it -- {dead_search} \
+         {dead_page}"
+    );
+
+    let dead = seeded.refused_source(config);
+    for previous in [None, Some(cursor.clone())] {
+        let mut sink = Walking::default();
+        let got = dead.sync(previous.clone(), &mut sink).await;
+        assert!(
+            matches!(got, Err(SourceError::Unauthorized { .. })),
+            "a run from {previous:?}: {got:?}"
+        );
+        assert!(sink.items.is_empty(), "{:?}", keys(&sink.items));
+        assert!(sink.whole.is_empty(), "{:?}", sink.whole);
+    }
+    let refreshed = dead.refresh(&ticket).await;
+    assert!(
+        matches!(refreshed, Err(SourceError::Unauthorized { .. })),
+        "{ticket}: {refreshed:?}"
+    );
+    let walked = dead.refresh_under(&board, Some(&cursor)).await;
+    assert!(
+        matches!(walked, Err(SourceError::Unauthorized { .. })),
+        "{board}: {walked:?}"
+    );
+    drop(open); // the grant, checked gone
+    println!(
+        "SEEDED dead token on PAY open to anyone: sync, incremental sync, refresh of {ticket} \
+         and the walk of {board} refused as unauthorized, nothing delivered"
+    );
+}
+
+/// **A token that is another account's is refused** (#2704). A personal
+/// access token minted for another user, pasted into a source configured
+/// for the seed's administrator, signs in fine -- as that user, who reads
+/// another corpus -- and is refused as unauthorized before anything is
+/// read. The control: the same token under its own account's name syncs.
+/// The minted user, and with it the token, is gone after the test.
+#[tokio::test]
+#[ignore = "needs testenv's seeded Jira: `just jira-live`"]
+async fn a_token_that_signs_in_as_another_account_is_refused() {
+    let seeded = seeded();
+    seeded.clear_leftovers().await;
+    let minted = Narrowed::new(&seeded, &[]).await;
+    let response = seeded
+        .http
+        .post(format!("{}/rest/pat/latest/tokens", seeded.url))
+        .header("Accept", "application/json")
+        .basic_auth(MINTED, Some(MINTED_PASSWORD))
+        .json(&serde_json::json!({ "name": "knobas live suite (#2704)", "expirationDuration": 1 }))
+        .send()
+        .await
+        .expect("Jira answered");
+    let status = response.status().as_u16();
+    let body: serde_json::Value = response.json().await.unwrap_or_default();
+    assert_eq!(status, 201, "a token for {MINTED}: {body}");
+    let token = body["rawToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the raw token: {body}"))
+        .to_owned();
+    let under = |username: &str| match knobas_source_jira::build(SourceInstance {
+        id: "jira".to_owned(),
+        kind: knobas_source_jira::ADAPTER_KIND.to_owned(),
+        display_name: "Tidewater Jira (minted token)".to_owned(),
+        base_url: seeded.url.clone(),
+        auth: Some(AuthMethod::Pat),
+        secret: Some(token.clone()),
+        account: None,
+        config: serde_json::json!({
+            "username": username,
+            "projects": ["PAY"],
+            "boards": "none",
+            "favourite_filters": false,
+        }),
+    }) {
+        Ok(s) => s,
+        Err(e) => panic!("the adapter must build: {e:?}"),
+    };
+
+    let mut sink = Walking::default();
+    let got = under(&seeded.user).sync(None, &mut sink).await;
+    assert!(
+        matches!(got, Err(SourceError::Unauthorized { .. })),
+        "{MINTED}'s token under {}: {got:?}",
+        seeded.user
+    );
+    assert!(sink.items.is_empty() && sink.whole.is_empty());
+    // Test connection says which account it is and which is configured.
+    match under(&seeded.user).test_connection().await {
+        Err(SourceError::Protocol { message, .. }) => assert!(
+            message.contains(&format!("signs in as {MINTED}"))
+                && message.contains(&format!("configured username {}", seeded.user)),
+            "{message}"
+        ),
+        other => panic!("{MINTED}'s token under {}: {other:?}", seeded.user),
+    }
+
+    let (items, _) = full(&*under(MINTED)).await;
+    assert!(
+        !items.is_empty(),
+        "{MINTED}'s token under its own name reads PAY"
+    );
+    drop(minted); // the user and its token, checked gone
+    println!(
+        "SEEDED another account's token: refused under {}, {} items under {MINTED}",
+        seeded.user,
+        items.len()
+    );
 }

@@ -200,38 +200,12 @@ pub struct ToneCount {
     pub count: u32,
 }
 
-/// The statement that counts a kind's live items of the sources `$2` by the
-/// values at its `candidates` state candidates (`$3`, `$4`, ...), one row
-/// per combination of values: what the nav's counts resolve to tones. The
-/// mirror is read by kind and source (`item_ticket_brief_idx`), never by
-/// payload, and each item's tombstone is probed by its key: joined as
-/// `sync.live_item` joins it, an analyzed mirror hashed every entity of
-/// every kind (`tests/it/page_counts_plan.rs`). The sources are enabled
-/// ones already ([`super::crud::installed_pages`]' fillers).
-#[must_use]
-pub fn count_statement(candidates: usize) -> String {
-    use std::fmt::Write as _;
-    let mut columns = String::new();
-    for n in 0..candidates {
-        let _ = write!(columns, "i.payload #> ${}::text[], ", n + 3);
-    }
-    let groups = (1..=candidates)
-        .map(|n| n.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "select {columns}count(*) from sync.item i \
-          where i.kind = $1 and i.source_id = any($2) \
-            and (select e.deleted_at is null from knobas.entity e where e.id = i.entity_id) \
-          group by {groups}"
-    )
-}
-
 /// Every installed page's counts (spec #2719, #2741): each kind of its
 /// adapter that declares tones that count on the nav, its live items in
 /// the mirror counted by the tone their state chip draws, the reader's
 /// tone for a word included, over the page's enabled sources whose switch
-/// is on. Read from the mirror alone: no source is asked.
+/// is on. Read from the counts the mirror keeps ([`knobas_sync::kind_count`],
+/// #2828), a few rows a kind: no source is asked, and no payload is read.
 ///
 /// # Errors
 ///
@@ -276,7 +250,7 @@ pub async fn page_counts(
             if sources.is_empty() {
                 continue;
             }
-            for (tone, n) in kind_tones(pool, &paths.kind, &paths.state, &sources).await? {
+            for (tone, n) in kind_tones(pool, paths, &sources).await? {
                 if let Some(count) = counts
                     .iter_mut()
                     .find(|c| Some(c.tone) == tone && paths.nav_counts.contains(&c.tone))
@@ -293,55 +267,22 @@ pub async fn page_counts(
     Ok(answer)
 }
 
-/// `kind`'s live items of `sources` by the tone their state chip draws
-/// ([`knobas_core::payload::resolve_state`] over the values the statement groups
-/// by).
+/// `kind`'s live items of `sources` by the tone their state chip draws, from
+/// the mirror's kept counts ([`knobas_sync::kind_count`], #2828), each row
+/// resolved as the rail resolves it
+/// ([`Counted::resolve`](knobas_sync::kind_count::Counted::resolve), #2830).
 async fn kind_tones(
     pool: &PgPool,
-    kind: &str,
-    state: &[knobas_source::StatePath],
+    paths: &knobas_source::KindPaths,
     sources: &[&str],
 ) -> Result<Vec<(Option<knobas_source::Tone>, u32)>, sqlx::Error> {
-    use sqlx::Row as _;
-    let sql = count_statement(state.len());
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(kind)
-        .bind(sources);
-    for candidate in state {
-        query = query.bind(candidate.at.segments());
-    }
-    let rows = query.fetch_all(pool).await?;
-    let mut tones = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut payload = serde_json::Value::Object(serde_json::Map::new());
-        for (n, candidate) in state.iter().enumerate() {
-            if let Some(value) = row.try_get::<Option<serde_json::Value>, _>(n)? {
-                put(&mut payload, candidate.at.segments(), value);
-            }
-        }
-        let n: i64 = row.try_get(state.len())?;
-        let tone = knobas_core::payload::resolve_state(&payload, state).and_then(|chip| chip.tone);
-        tones.push((tone, u32::try_from(n).unwrap_or(u32::MAX)));
-    }
-    Ok(tones)
-}
-
-/// `value` written into `payload` at `segments`, the objects on the way
-/// made where missing: a record holding only what the candidates read.
-fn put(payload: &mut serde_json::Value, segments: &[String], value: serde_json::Value) {
-    let Some((last, way)) = segments.split_last() else {
-        return;
-    };
-    let mut at = payload;
-    for segment in way {
-        let serde_json::Value::Object(map) = at else {
-            return;
-        };
-        at = map
-            .entry(segment.clone())
-            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    }
-    if let serde_json::Value::Object(map) = at {
-        map.insert(last.clone(), value);
-    }
+    let by = knobas_sync::kind_count::paths_of(Some(paths));
+    let rows = knobas_sync::kind_count::read(pool, sources, &paths.kind, &by).await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            let tone = row.resolve(Some(paths)).tone;
+            (tone, u32::try_from(row.items).unwrap_or(u32::MAX))
+        })
+        .collect())
 }

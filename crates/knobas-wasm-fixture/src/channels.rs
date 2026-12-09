@@ -4,7 +4,7 @@
 //! state, a name with its reference, a type and a direction, the steps of
 //! the yard's flows that use it, and its last error.
 //!
-//! Synced when the config says `"lanes": true`, in the 1.11.0 build alone.
+//! Synced when the config says `"lanes": true`, in the 1.11.0 build on.
 //! Nothing is stored but the writes that landed: every channel is a
 //! function of the yard's clock ([`crate::lanes::now`]) and those writes.
 //!

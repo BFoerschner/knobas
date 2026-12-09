@@ -1,9 +1,11 @@
-package knobas:adapter@1.11.0;
+package knobas:adapter@1.12.0;
 
 /// Payloads, a family of `knobas:adapter@1.10.0` (#2778): the reads handed
 /// the payload the mirror holds for an item, the payload the last sync or
 /// refresh wrote, for a source that drops an item the mirror is to keep.
-/// The views handed it (`payload-views`) joined in 1.11.0 (#2808).
+/// The views handed it (`payload-views`) joined in 1.11.0 (#2808), and in
+/// 1.12.0 the backfill handed the position it discards (`backfill`, #2821),
+/// which follows what such a source dropped as the mirror's payload does.
 ///
 /// Its interfaces are declared in this file, and its functions join the two
 /// worlds below.
@@ -20,6 +22,7 @@ world payloads-imports {
 world payloads-exports {
     export payload-refresh;
     export payload-views;
+    export backfill;
 }
 
 /// A refresh handed the payload the mirror holds (#2778, ADR-0031):
@@ -82,4 +85,30 @@ interface payload-views {
     /// opens at (the descriptor's `opens_at`), the item's key in place of
     /// `{key}`. A `SourceView`'s JSON, or none for no page.
     page-view-with-payload: func(instance: instance, address: json, payload: json) -> result<option<json>, source-error>;
+}
+
+/// A backfill handed the position it discards (#2821, 1.12.0):
+/// `knobas_source::Source::sync_anew`. A component that does not export it,
+/// any built against 1.11.0 or earlier, is asked `source.sync` with no
+/// cursor in its place and never sees the position.
+interface backfill {
+    use types.{cursor, instance, source-error};
+
+    /// A backfill's walk from the top, handed `discarded`, the cursor the
+    /// source had stored, which the backfill does not resume from. knobas
+    /// asks this in place of `source.sync` with no cursor when a backfill
+    /// finds a cursor stored; with none stored it asks `source.sync`.
+    ///
+    /// Push every item the walk from the top lists through `sink.item`, as
+    /// `source.sync` with no cursor does. Where the cursor follows items (an
+    /// integration server's holds every process that has not ended), also
+    /// push each item it followed that the walk no longer lists, as it
+    /// stands now, from what `discarded` keeps of it where the source
+    /// dropped it: a backfill sweeps nothing, so the mirror would keep such
+    /// an item as the last run left it, for good. Then return the new
+    /// cursor, which knobas stores. A `discarded` the component cannot read
+    /// is no reason to fail: a backfill is also the way out of a cursor
+    /// `source.sync` refuses, so walk without it. The sink, the deadline
+    /// and the fault classification are `source.sync`'s.
+    sync-anew: func(instance: instance, discarded: cursor) -> result<cursor, source-error>;
 }

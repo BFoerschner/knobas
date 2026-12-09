@@ -698,3 +698,48 @@ async fn a_source_may_not_mirror_a_kind_knobas_owns() {
         .unwrap();
     assert_eq!(rows, 0);
 }
+
+/// **The kind's kept counts (#2828) follow the sweep**: it tombstones items
+/// no batch handed, so a run that swept counts the kind again in its
+/// transaction, and an item handed live again moves back in with its batch.
+#[tokio::test]
+async fn the_kept_counts_follow_the_sweep_and_a_resurrection() {
+    let pool = pool().await;
+    let id = unique();
+    sqlx::query(
+        "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
+         values ($1, 'shrinking', $1, 'http://localhost', 'none')",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let kept = || async {
+        knobas_sync::kind_count::read(&pool, &[id.as_str()], "ticket", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.items)
+            .sum::<u64>()
+    };
+    let (src, keys) = source(&id, &["K-1", "K-2", "K-3"]);
+    knobas_sync::run_once(&pool, &src, None).await.unwrap();
+    assert_eq!(kept().await, 3, "the first read counts");
+
+    *keys.lock().unwrap() = tickets(&["K-1"]);
+    a_moment_passes().await;
+    assert_eq!(
+        knobas_sync::run_once(&pool, &src, None)
+            .await
+            .unwrap()
+            .swept,
+        2
+    );
+    assert_eq!(kept().await, 1, "the sweep's tombstones left the count");
+
+    *keys.lock().unwrap() = tickets(&["K-1", "K-3"]);
+    a_moment_passes().await;
+    let back = knobas_sync::run_once(&pool, &src, None).await.unwrap();
+    assert_eq!(back.swept, 0);
+    assert_eq!(kept().await, 2, "handed live again, it counts again");
+}

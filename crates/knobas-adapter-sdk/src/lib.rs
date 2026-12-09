@@ -164,6 +164,16 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
+    #[cfg(world = "1.11")]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.11.0",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
     #[cfg(world = "1.10")]
     wit_bindgen::generate!({
         world: "adapter",
@@ -396,6 +406,30 @@ pub trait Adapter: Sized + 'static {
     /// Hand every item changed since `cursor` to `sink` (`None` is a full
     /// sync), then return the new cursor.
     fn sync(&self, cursor: Option<Cursor>, sink: &mut Sink) -> Result<Cursor, SourceError>;
+
+    /// A backfill's walk from the top, handed `discarded`, the cursor knobas
+    /// had stored and does not resume from (1.12.0, #2821):
+    /// `knobas_source::Source::sync_anew`. knobas asks it in place of
+    /// `sync(None, sink)` when a backfill finds a cursor stored.
+    ///
+    /// Hand what the walk from the top lists, as `sync(None, sink)` does.
+    /// If your cursor follows items (an integration server's holds every
+    /// process that has not ended), also hand each item it followed that
+    /// the walk no longer lists, as it stands now, from what `discarded`
+    /// keeps of it where the source dropped it: a backfill sweeps nothing,
+    /// so knobas would keep such an item as your last run left it, for good.
+    /// Then return the new cursor. A `discarded` you cannot read is no
+    /// reason to fail: a backfill is also how a reader gets past a cursor
+    /// your `sync` refuses, so walk without it. Battery clause 40 holds
+    /// that the walk is from the top.
+    ///
+    /// The default asks `sync(None, sink)`. Built against 1.11.0 or
+    /// earlier, it does not exist: knobas asks `sync` with no cursor.
+    #[cfg(since_1_12)]
+    fn sync_anew(&self, discarded: Cursor, sink: &mut Sink) -> Result<Cursor, SourceError> {
+        let _ = discarded;
+        self.sync(None, sink)
+    }
 
     fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError>;
 
@@ -1252,6 +1286,51 @@ pub trait Adapter: Sized + 'static {
         let _ = (page, records);
         None
     }
+
+    /// [`rail_draw`](Adapter::rail_draw) handed the mirror's `counts`
+    /// beside its `records` (1.12.0, #2826):
+    /// `knobas_source::Source::rail_draw_with_counts`. knobas asks it in
+    /// place of `rail_draw`. Each count is how many live items of a kind
+    /// your page `draws` name one parent (its entity id) and draw their
+    /// state chip in one tone, the reader's tones included, over every such
+    /// item the mirror holds: past 1,000 of a kind the records are its
+    /// newest, the counts every one. Count your rail from them, and draw
+    /// its rows as `rail_draw` does. Battery clause 42 holds that handed
+    /// the counts of the records it is handed, it draws what `rail_draw`
+    /// draws from them.
+    ///
+    /// A pure call. The default draws from the records alone, as
+    /// `rail_draw`. Built against 1.11.0 or earlier, it is never called:
+    /// knobas asks `rail_draw`.
+    #[cfg(since_1_12)]
+    fn rail_draw_with_counts(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+        counts: &[knobas_source::page::RecordCount],
+    ) -> Option<knobas_source::page::PageRail> {
+        let _ = counts;
+        self.rail_draw(page, records)
+    }
+}
+
+/// Holds [`Adapter::sync_anew`] to 1.12.0 and later (#2830). Built against
+/// an older world, the trait has no such method, so this probe's own
+/// `sync_anew` is the one `adapter.sync_anew()` names. With the trait's
+/// method there, the bound's method takes the call, its arguments and answer
+/// don't fit, and every frozen world's fixture build (`just wasm-fixture`)
+/// fails to compile (E0061, E0308), rather than an override knobas never
+/// calls compiling.
+#[cfg(not(since_1_12))]
+#[allow(dead_code)]
+fn no_sync_anew_before_1_12<A: Adapter>(adapter: &A) -> bool {
+    trait Probe {
+        fn sync_anew(&self) -> bool {
+            true
+        }
+    }
+    impl<T: ?Sized> Probe for T {}
+    adapter.sync_anew()
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

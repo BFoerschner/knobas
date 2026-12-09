@@ -2390,6 +2390,37 @@ pub trait Source: Send + Sync {
         cursor: Option<Cursor>,
         sink: &mut (dyn Sink + Send),
     ) -> Result<Cursor, SourceError>;
+    /// A **backfill**'s walk from the top (`CONTEXT.md`, #2821), handed
+    /// `discarded`, the position the source had stored, which the backfill
+    /// does not resume from. The engine asks this in place of
+    /// [`sync`](Source::sync)`(None, sink)` when a backfill finds a stored
+    /// position; a backfill with none stored asks `sync(None, sink)`.
+    ///
+    /// For an adapter whose position follows items, as an integration
+    /// server's cursor holds every process that has not ended: the walk from
+    /// the top lists what the source lists now, and an item the old position
+    /// followed that the walk no longer lists would stay in the mirror as the
+    /// last run left it, for good, because a backfill does not sweep. Hand
+    /// each such item as it stands now, from what `discarded` keeps of it
+    /// where the source dropped it, as a run from that position would have.
+    /// Then return a new position, as `sync(None, sink)` does. A
+    /// `discarded` it cannot read is no reason to fail: a backfill is also
+    /// the way out of a position the adapter refuses to sync on from
+    /// (`CONTEXT.md` *Backfill*), so walk without it.
+    ///
+    /// The engine runs it as the backfill it stands in for: under the run
+    /// lock, no sweep, the position it returns stored. The default asks
+    /// `sync(None, sink)` and ignores `discarded`, so an adapter whose
+    /// position follows nothing walks as before. [`contract::battery`]
+    /// clause 40 asks it, handed the position the full sync returned.
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        let _ = discarded;
+        self.sync(None, sink).await
+    }
     /// Perform a write on the remote system. Ops absent from
     /// [`SourceDescriptor::write_ops`] must be refused with
     /// [`SourceError::Protocol`] rather than attempted. The write queue's
@@ -3347,10 +3378,11 @@ pub trait Source: Send + Sync {
     /// lands over it. `records` are the live records of the kinds the page
     /// names in its declaration ([`RolePage::draws`](role::RolePage::draws)),
     /// as the sync wrote them, newest first, at most
-    /// [`page::PAGE_DRAW_RECORDS`]; the view state is `address`'s. Drawn
-    /// with the blocks the source's read draws, so where nothing moved
-    /// since the sync its answer lands on the same view. knobas offers no
-    /// action of a drawn view until the source has answered.
+    /// [`page::PAGE_DRAW_RECORDS`] of each kind (#2823); the view state is
+    /// `address`'s. Drawn with the blocks the source's read draws, so where
+    /// nothing moved since the sync its answer lands on the same view.
+    /// knobas offers no action of a drawn view until the source has
+    /// answered.
     ///
     /// `None`, the default, is an adapter that draws nothing from the
     /// mirror: the page waits for the source, as before. Pure.
@@ -3377,6 +3409,31 @@ pub trait Source: Send + Sync {
     fn rail_draw(&self, page: &str, records: &[page::PageRecord]) -> Option<page::PageRail> {
         let _ = (page, records);
         None
+    }
+
+    /// [`rail_draw`](Source::rail_draw) handed the mirror's counts beside
+    /// its records (#2826, interface 1.12.0): what knobas asks for the rail
+    /// drawn from the mirror. `counts` are the live items of each kind the
+    /// page [`draws`](role::RolePage::draws), every one the mirror holds and
+    /// not only the newest [`page::PAGE_DRAW_RECORDS`], by parent and by the
+    /// tone of their state chip, the reader's tones included, as the nav
+    /// counts them ([`page::RecordCount`]). Count from them rather than the
+    /// records: past 1,000 of a kind the records are its newest, not every
+    /// one. The rows and counts are still [`page_rail`](Source::page_rail)'s,
+    /// as for `rail_draw`.
+    ///
+    /// The default draws from the records alone, as `rail_draw` does, and
+    /// so does a component built against 1.11.0 or earlier. Battery clause
+    /// 42 holds that handed the counts of the records it is handed, it draws
+    /// what `rail_draw` draws from them. Pure.
+    fn rail_draw_with_counts(
+        &self,
+        page: &str,
+        records: &[page::PageRecord],
+        counts: &[page::RecordCount],
+    ) -> Option<page::PageRail> {
+        let _ = counts;
+        self.rail_draw(page, records)
     }
 }
 

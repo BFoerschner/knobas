@@ -28,8 +28,8 @@ use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 use crate::scheduler::SchedulerDeps;
 use crate::{
-    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted, keep_hold, live_per_kind,
-    per_item_work, role_check, would_hold,
+    Declared, PerItem, PgSink, SyncError, check_source_id, hold_accepted, keep_hold,
+    kind_count::Shares, live_per_kind, per_item_work, role_check, would_hold,
 };
 
 /// What a refresh did.
@@ -397,10 +397,14 @@ async fn refresh_locked(
             }
         }
         RefreshAnswer::Gone => {
+            // The kinds' counts move with the tombstone (#2828).
+            let ids = [entity.to_owned()];
+            let shares = Shares::before(tx, source_id, &ids).await?;
             sqlx::query(TOMBSTONE)
                 .bind(entity)
                 .execute(&mut **tx)
                 .await?;
+            shares.settle(tx, source_id, &ids).await?;
             RefreshOutcome::Gone
         }
         RefreshAnswer::Item(item) => {

@@ -149,6 +149,11 @@ async fn the_nav_counts_the_mirror_s_waiting_and_failed_transfers_of_the_sources
     .execute(&pool)
     .await
     .unwrap();
+    // Expired by hand, so counted again by hand: the engine expires in a
+    // run, which moves the kept counts with what expires (#2828).
+    knobas_sync::kind_count::recount(&pool, "yard")
+        .await
+        .unwrap();
     assert_eq!(
         counts(&pool, &registry).await,
         (waiting, failed - 1),

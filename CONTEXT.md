@@ -189,7 +189,7 @@ An item that is not tombstoned and whose source is enabled, which is what a read
 A sync position that only advances as work completes. Its **ceiling** is the newest position the run witnessed at its start, which the watermark may never pass within that run. A ceiling below where the watermark already stands holds it there.
 
 **Backfill**:
-A deliberate full sync whose purpose is re-fetching unchanged items after the fetched payload widened. It runs with no stored position and keeps the one it ends on, so it is also the way out when an adapter refuses to sync on from a position the server no longer has or one too far behind to catch up. There is no separate cursor reset.
+A deliberate full sync whose purpose is re-fetching unchanged items after the fetched payload widened. It walks from the top, not from the stored position, sweeps nothing, and keeps the position it ends on, so it is also the way out when an adapter refuses to sync on from a position the server no longer has or one too far behind to catch up. The adapter is still handed the stored position it does not resume from, so that what that position followed and the walk no longer lists comes to rest rather than staying as the last run left it (#2821). There is no separate cursor reset.
 _Avoid_: refetch
 
 **Refresh**:

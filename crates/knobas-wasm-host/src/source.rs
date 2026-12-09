@@ -1154,23 +1154,10 @@ impl WasmSource {
     ) -> Result<Option<T>, SourceError> {
         answer.map(|text| convert::json(&text, what)).transpose()
     }
-}
 
-#[async_trait::async_trait]
-impl Source for WasmSource {
-    fn descriptor(&self) -> SourceDescriptor {
-        self.descriptor.clone()
-    }
-
-    async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
-        convert::connection_info(call!(self, call_test_connection)?)
-    }
-
-    async fn sync(
-        &self,
-        cursor: Option<Cursor>,
-        sink: &mut (dyn Sink + Send),
-    ) -> Result<Cursor, SourceError> {
+    /// A run's walk: `walk`'s guest call, with `sink` the engine's, each item
+    /// handed on as the component pushes it.
+    async fn walk(&self, walk: Walk, sink: &mut (dyn Sink + Send)) -> Result<Cursor, SourceError> {
         // The component waits on each item until the sink has answered it, so
         // a refused item stops the sync where it stood; one item is in flight
         // at a time. The channel holds walk readings beside it (#1380), so a
@@ -1184,20 +1171,45 @@ impl Source for WasmSource {
                 items: Some(items),
                 failure: None,
             };
-            let (mut store, bindings, resource) = open(
-                &self.adapter,
-                &self.instance,
-                slot,
-                Arc::clone(&self.policy),
-                Some(&self.origin),
-            )
-            .await?;
-            let answer = bindings
-                .knobas_adapter_source()
-                .adapter()
-                .call_sync(&mut store, resource, cursor.as_ref())
-                .await
-                .map_err(|e| failed(&self.adapter, &e))?;
+            let (answer, mut store) = match walk {
+                Walk::From(cursor) => {
+                    let (mut store, bindings, resource) = open(
+                        &self.adapter,
+                        &self.instance,
+                        slot,
+                        Arc::clone(&self.policy),
+                        Some(&self.origin),
+                    )
+                    .await?;
+                    let answer = bindings
+                        .knobas_adapter_source()
+                        .adapter()
+                        .call_sync(&mut store, resource, cursor.as_ref())
+                        .await
+                        .map_err(|e| failed(&self.adapter, &e))?;
+                    (answer, store)
+                }
+                Walk::Anew(index, discarded) => {
+                    let mut store = self.store(slot);
+                    let instance = self
+                        .adapter
+                        .inner
+                        .pre
+                        .instance_pre()
+                        .instantiate_async(&mut store)
+                        .await
+                        .map_err(|e| failed(&self.adapter, &e))?;
+                    type Answer = (Result<Cursor, wit::SourceError>,);
+                    let func = instance
+                        .get_typed_func::<(wit::Instance, &str), Answer>(&mut store, index)
+                        .map_err(|e| failed(&self.adapter, &e))?;
+                    let (answer,) = func
+                        .call_async(&mut store, (self.instance.clone(), discarded.as_str()))
+                        .await
+                        .map_err(|e| failed(&self.adapter, &e))?;
+                    (answer, store)
+                }
+            };
             let failure = store.data_mut().sink.failure.take();
             // Dropping the store closes the channel, which ends the pump.
             drop(store);
@@ -1238,6 +1250,50 @@ impl Source for WasmSource {
             result
         })
         .await
+    }
+}
+
+/// Which guest call a run's walk is ([`WasmSource::walk`]).
+enum Walk {
+    /// `source.sync` from the cursor, `None` for a full sync.
+    From(Option<Cursor>),
+    /// `backfill.sync-anew`, handed the position a backfill discards
+    /// (1.12.0, #2821).
+    Anew(ComponentExportIndex, Cursor),
+}
+
+#[async_trait::async_trait]
+impl Source for WasmSource {
+    fn descriptor(&self) -> SourceDescriptor {
+        self.descriptor.clone()
+    }
+
+    async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
+        convert::connection_info(call!(self, call_test_connection)?)
+    }
+
+    async fn sync(
+        &self,
+        cursor: Option<Cursor>,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        self.walk(Walk::From(cursor), sink).await
+    }
+
+    /// `backfill.sync-anew` where the component exports it (1.12.0, #2821),
+    /// handed the position the backfill discards, a walk as `sync`'s is:
+    /// the same sink, deadline and fault classification. Otherwise `sync`
+    /// with no cursor, as the trait's default asks: a component built
+    /// against 1.11.0 or earlier never sees the position.
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        match self.adapter.inner.families.payloads.sync_anew() {
+            Some(index) => self.walk(Walk::Anew(index, discarded), sink).await,
+            None => self.sync(None, sink).await,
+        }
     }
 
     /// Battery clause 5, held by the host (#1950): an installed guest is not
@@ -1859,6 +1915,17 @@ impl Source for WasmSource {
         records: &[knobas_source::page::PageRecord],
     ) -> Option<knobas_source::page::PageRail> {
         crate::family::pages::rail_draw(self, page, records)
+    }
+
+    /// `rail-counts.rail-draw-with-counts` (1.12.0, #2826), else
+    /// `page-draws.rail-draw` from the records alone: `family::pages`.
+    fn rail_draw_with_counts(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+        counts: &[knobas_source::page::RecordCount],
+    ) -> Option<knobas_source::page::PageRail> {
+        crate::family::pages::rail_draw_with_counts(self, page, records, counts)
     }
 }
 

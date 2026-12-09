@@ -116,7 +116,7 @@ use knobas_source::AuthMethod;
 use knobas_sync::SyncTrigger;
 use knobas_sync::health::AuthState;
 use knobas_sync::scheduler::{Scheduler, SchedulerDeps, SyncEvents};
-use live_digest::{Connections, Ending, day_window, sync};
+use live_digest::{Connections, day_window, sync, sync_as};
 use serde_json::json;
 
 /// The source id, which is also the `EntityRef` namespace every mirrored
@@ -1133,13 +1133,7 @@ async fn app_over(
 /// backfill alike until the CQL index catches up. It takes the source for that
 /// reason.
 async fn backfill(state: &SourcesState, source: &str) {
-    let (sink, wait) = Ending::for_run();
-    state
-        .scheduler
-        .trigger(source, SyncTrigger::Backfill, Some(sink))
-        .await
-        .expect("the backfill starts");
-    wait.await.expect("the run reports its ending");
+    sync_as(state, source, SyncTrigger::Backfill).await;
 }
 
 /// The keys the mirror holds live for this source -- the thing a wrongly
@@ -5766,17 +5760,6 @@ async fn a_second_page_with_one_title_in_one_space_is_refused() {
     assert_eq!(named, [id.as_str()], "one page, not two");
 }
 
-/// One *Sync now*, waited for to its ending.
-async fn sync_now(state: &SourcesState, source: &str) {
-    let (sink, wait) = Ending::for_run();
-    state
-        .scheduler
-        .trigger(source, SyncTrigger::Manual, Some(sink))
-        .await
-        .expect("the sync starts");
-    wait.await.expect("the run reports its ending");
-}
-
 /// Tickets in the mirror whose `sprints` carry an active sprint.
 async fn in_an_active_sprint(pool: &sqlx::PgPool) -> i64 {
     sqlx::query_scalar(
@@ -5823,7 +5806,7 @@ async fn a_saved_source_without_field_ids_gets_them_at_its_next_sync_and_stores_
     assert!(before.config.get("epic_link_field").is_none(), "{before:?}");
 
     // The source as #811 found it: a position, no ids, no sprints mirrored.
-    sync_now(&state, JIRA).await;
+    sync(&state, JIRA).await;
     sqlx::query(
         "update knobas.source_config
             set config = config - 'sprint_field' - 'epic_link_field'
@@ -5846,7 +5829,7 @@ async fn a_saved_source_without_field_ids_gets_them_at_its_next_sync_and_stores_
     assert!(saved.config.get("sprint_field").is_none(), "{saved:?}");
     assert_eq!(in_an_active_sprint(&state.pool).await, 0);
 
-    sync_now(&state, JIRA).await;
+    sync(&state, JIRA).await;
 
     let trigger: String = sqlx::query_scalar(
         "select trigger from knobas.sync_run where source_id = $1 order by id desc limit 1",

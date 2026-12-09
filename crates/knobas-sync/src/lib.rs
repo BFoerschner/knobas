@@ -67,6 +67,7 @@ pub mod expiry;
 pub mod health;
 pub mod held_read;
 pub mod held_sections;
+pub mod kind_count;
 pub mod pipeline_logs;
 pub mod progress;
 pub mod refresh;
@@ -406,8 +407,10 @@ pub async fn run_from_stored_cursor(
     run_inner(pool, Host::Dedicated(conn), source, CursorSource::Stored).await
 }
 
-/// **Backfill** `source`: hand the adapter no position at all, whatever is
-/// stored, and do not sweep.
+/// **Backfill** `source`: walk it from the top, whatever is stored, and do
+/// not sweep. The position stored is handed to the adapter all the same,
+/// through [`Source::sync_anew`], so it can bring to rest what that position
+/// followed and the walk no longer lists (#2821).
 ///
 /// A backfill is a deliberate full sync whose purpose is re-fetching *unchanged*
 /// items after the fetched payload widened (CONTEXT.md). It exists because
@@ -420,10 +423,13 @@ pub async fn run_from_stored_cursor(
 ///
 /// # Why it does not sweep
 ///
-/// This is the one way a backfill is not simply [`run_once`] with `None`, and
-/// it is deliberate. The sweep tombstones every row of an exhaustive kind that
-/// a cursor-less run did not return (ADR-0003) -- right for a source's *first*
-/// sync, wrong here for two reasons that compound:
+/// This is the one way a backfill's *writes* differ from [`run_once`] with
+/// `None`, and it is deliberate. (The other difference is what the adapter is
+/// asked: [`Source::sync_anew`], handed the stored position, where one is
+/// stored. Its default is `sync(None)`.) The sweep tombstones every row of
+/// an exhaustive kind that a cursor-less run did not return (ADR-0003) --
+/// right for a source's *first* sync, wrong here for two reasons that
+/// compound:
 ///
 /// * **It is not what was asked for.** An operator asking for a wider payload
 ///   is not asking the engine to judge which items still exist. A backfill that
@@ -508,7 +514,9 @@ enum CursorSource {
     Stored,
     /// [`run_backfill`]: the stored row is read (for the same
     /// [`SyncError::NotConfigured`] refusal `Stored` makes) and then
-    /// deliberately not used, and the sweep is off.
+    /// deliberately not resumed from, and the sweep is off. A stored
+    /// position is handed to [`Source::sync_anew`] as the discarded one
+    /// (#2821); the run is still a walk from the top.
     ///
     /// This is what splits two things that were one: *the adapter was handed
     /// no position* and *this run may reconcile*. `Explicit(None)` and
@@ -556,7 +564,32 @@ async fn run_inner(
     // (`knobas_wasm_host`'s `WasmSource::descriptor`).
     let descriptor = source.descriptor();
     check_source_id(&descriptor.id)?;
+    let wanted = kind_count::wanted(&descriptor.roles, &descriptor.payload_paths);
     let (source_id, declared) = Declared::of(descriptor);
+
+    // The kinds' counts a reader asks for (#2830), counted where they are
+    // not yet, in a transaction of their own committed before the run's: the
+    // run holds the counts from its first batch to its commit, after its
+    // network work, and a read never waits that out, so it must find them
+    // stored. Nothing to count, this is one read. A failure here leaves the
+    // read to count, as before; it fails no run. Rolled back by hand, as
+    // below.
+    let mut host = host;
+    let mut ahead = match &mut host {
+        Host::Pool(pool) => pool.begin().await?,
+        Host::Dedicated(conn) => conn.begin().await?,
+    };
+    match kind_count::count_ahead(&mut ahead, &source_id, &wanted).await {
+        Ok(()) => ahead.commit().await?,
+        Err(error) => {
+            tracing::warn!(source_id, %error, "counting the kinds ahead of the run failed");
+            // Not raised either: a connection that cannot roll back fails the
+            // run's own `begin` below, with that error.
+            if let Err(rollback) = ahead.rollback().await {
+                tracing::warn!(source_id, %rollback, "rolling the count ahead back failed");
+            }
+        }
+    }
 
     let mut tx = match host {
         Host::Pool(pool) => pool.begin().await?,
@@ -857,7 +890,14 @@ async fn run_locked(
         let mut sink = PgSink::new(tx, source_id.to_owned(), kinds, role_check)
             .with_private_titles(private_titles)
             .with_expiry(enforce.clone(), expiry_check);
-        let cursor = source.sync(cursor, &mut sink).await?;
+        // A backfill that found a stored position hands it to the adapter
+        // it does not resume from (#2821): the walk is still from the top,
+        // and the adapter brings to rest what that position followed and
+        // the walk no longer lists. With nothing stored, the walk alone.
+        let cursor = match (discards_the_stored_position, &previous) {
+            (true, Some(discarded)) => source.sync_anew(discarded.clone(), &mut sink).await?,
+            _ => source.sync(cursor, &mut sink).await?,
+        };
         // The adapter is done, so whatever is still buffered belongs to this
         // run: flush it before the cursor claims to cover it.
         sink.flush().await?;
@@ -946,6 +986,14 @@ async fn run_locked(
     } else {
         0
     };
+    // The kinds' counts (#2828): every item the adapter handed moved its own
+    // rows as its batch was written, and an item that expired moves its
+    // rows as it expires. The sweep tombstones items nobody handed, so a
+    // run that swept counts the source's counted kinds again; it walked the
+    // source whole, so the count is the size of what it read anyway.
+    if swept > 0 {
+        kind_count::recount_in(tx, source_id).await?;
+    }
 
     // The tombstone hold (#2702): after the sweep and the adapter's own
     // tombstones are in, before anything is built on them. `deleted` counts
@@ -1466,12 +1514,18 @@ impl<'t, 'c> PgSink<'t, 'c> {
             .drain(..)
             .map(|item| (item.entity.to_string(), item))
             .collect();
+        // The kinds' counts (#2828) move by what the batch's items held
+        // before it and hold after it: written, tombstoned, raised from a
+        // tombstone or expired on arrival, each is one of these.
+        let moved: Vec<String> = batch.keys().cloned().collect();
+        let shares = kind_count::Shares::before(self.tx, &self.source_id, &moved).await?;
         // Expiry on arrival (#2751): an item past its keep time is not
         // written. Its kind still arrived, for the sweep's emptiness guard.
         let arrived = self.expiry.arrived(self.tx, &mut batch).await?;
         self.emitted.extend(arrived.kinds);
         self.expired += arrived.expired;
         if batch.is_empty() {
+            shares.settle(self.tx, &self.source_id, &moved).await?;
             return Ok(());
         }
 
@@ -1531,6 +1585,7 @@ impl<'t, 'c> PgSink<'t, 'c> {
             .bind(&ids)
             .execute(&mut **self.tx)
             .await?;
+        shares.settle(self.tx, &self.source_id, &moved).await?;
 
         // Counted only once the rows are actually in the transaction.
         for (id, tombstoned) in ids.iter().zip(&deleted) {

@@ -453,6 +453,31 @@ const PURGE_ITEMS: &str = r#"with taken as (
      from gone
     where e.id = gone.entity_id"#;
 
+/// Drop one source's kept counts (#2828, migration `0111`): its
+/// `sync.kind_count_paths` and `sync.kind_count` rows.
+///
+/// **It takes only the rows nobody holds**, as [`PURGE_ITEMS`] does and for
+/// the same reason. A run moves the counts in its transaction, which commits
+/// only after its network work (contract section 10.6(c)), and row-locks each
+/// count it moved until then. A delete that waited on those rows held
+/// `delete_source` for the rest of the run and then deadlocked with it: the
+/// run's closing cursor update waits on the delete's lock on the source's
+/// row (#2828's review). So the tables have no foreign keys to cascade, and
+/// this skips what a run holds. What it skips is taken when that run settles
+/// ([`purge_items`]); a count it leaves without its paths row is replaced by
+/// the next read's first count, which deletes the kind's rows before it
+/// stores its own.
+const FORGET_COUNTS: &str = r#"with paths as (
+     delete from sync.kind_count_paths p
+      using (select source_id, kind from sync.kind_count_paths
+              where source_id = $1 for update skip locked) t
+      where p.source_id = t.source_id and p.kind = t.kind
+   )
+   delete from sync.kind_count c
+    using (select ctid from sync.kind_count
+            where source_id = $1 for update skip locked) t
+    where c.ctid = t.ctid"#;
+
 /// Apply [`PURGE_ITEMS`] on its own, outside any transaction of the caller's.
 ///
 /// The scheduler's half of #127: `delete_source` purged already, but the run
@@ -463,6 +488,8 @@ const PURGE_ITEMS: &str = r#"with taken as (
 /// [`sqlx::Error`] if the statement fails.
 pub async fn purge_items(pool: &PgPool, id: &str) -> Result<(), sqlx::Error> {
     sqlx::query(PURGE_ITEMS).bind(id).execute(pool).await?;
+    // The counts a run in flight at the delete still held (#2828).
+    sqlx::query(FORGET_COUNTS).bind(id).execute(pool).await?;
     Ok(())
 }
 
@@ -524,6 +551,11 @@ pub async fn delete(pool: &PgPool, id: &str, purge_items: bool) -> Result<bool, 
     if purge_items {
         sqlx::query(PURGE_ITEMS).bind(id).execute(&mut *tx).await?;
     }
+    // Its kept counts (#2828): no foreign key drops them with the row.
+    sqlx::query(FORGET_COUNTS)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     let removed = sqlx::query("delete from knobas.source_config where id = $1")
         .bind(id)
         .execute(&mut *tx)

@@ -308,3 +308,238 @@ async fn a_backfill_rewrites_the_payload_of_an_item_nobody_touched() {
         "a backfill hands the adapter no position, whatever is stored: {seen:?}"
     );
 }
+
+/// An integration server's shape (#2821): its position follows every
+/// process that has not ended. A walk from the top lists only what the
+/// server still holds, so a process that ended and was let go between two
+/// runs is listed by no walk, and only the position knows it was running.
+///
+/// The position is the keys it follows, comma-separated. A run from it
+/// hands each followed process as it stands now (`ended` where the server
+/// no longer holds it) and each new one; [`Source::sync_anew`] hands what
+/// the walk from the top lists and then each followed one the walk missed.
+struct Following {
+    id: String,
+    /// What the server holds now, with each one's state.
+    held: Arc<Mutex<Vec<(&'static str, &'static str)>>>,
+    /// Every position `sync_anew` was handed, in order.
+    anew: Arc<Mutex<Vec<Cursor>>>,
+    /// Every position `sync` was handed, in order.
+    seen: Arc<Mutex<Vec<Option<Cursor>>>>,
+}
+
+impl Following {
+    async fn hand(
+        &self,
+        sink: &mut (dyn Sink + Send),
+        key: &str,
+        state: &str,
+    ) -> Result<(), SourceError> {
+        sink.item(SyncItem {
+            entity: knobas_core::entity::EntityRef::new(&self.id, key),
+            kind: "process".into(),
+            title: format!("{key} title"),
+            body_text: String::new(),
+            author: None,
+            updated_at: None,
+            payload: serde_json::json!({ "key": key, "state": state }),
+            web_url: None,
+            deleted: false,
+        })
+        .await
+    }
+
+    /// The position after a walk: what is still running.
+    fn position(&self) -> Cursor {
+        let held = self.held.lock().unwrap().clone();
+        held.iter()
+            .filter(|(_, state)| *state == "running")
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// The walk from the top: what the server holds now.
+    async fn walk(&self, sink: &mut (dyn Sink + Send)) -> Result<Vec<&'static str>, SourceError> {
+        let held = self.held.lock().unwrap().clone();
+        for (key, state) in &held {
+            self.hand(sink, key, state).await?;
+        }
+        Ok(held.iter().map(|(key, _)| *key).collect())
+    }
+}
+
+#[async_trait]
+impl Source for Following {
+    fn descriptor(&self) -> SourceDescriptor {
+        let mut descriptor = Widening {
+            id: self.id.clone(),
+            corpus: Arc::default(),
+            changed: Arc::default(),
+            payload_version: Arc::default(),
+            seen: Arc::default(),
+        }
+        .descriptor();
+        // Exhaustive, so a backfill that swept would tombstone the ended
+        // process the walk no longer lists: the sweep is what stays off.
+        descriptor.entity_kinds[0].id = "process".into();
+        descriptor
+    }
+
+    async fn test_connection(&self) -> Result<ConnectionInfo, SourceError> {
+        Ok(ConnectionInfo::default())
+    }
+
+    async fn sync(
+        &self,
+        cursor: Option<Cursor>,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        self.seen.lock().unwrap().push(cursor.clone());
+        match cursor {
+            None => {
+                self.walk(sink).await?;
+            }
+            Some(followed) => {
+                let held = self.held.lock().unwrap().clone();
+                for key in followed.split(',').filter(|k| !k.is_empty()) {
+                    match held.iter().find(|(k, _)| *k == key) {
+                        Some((_, state)) => self.hand(sink, key, state).await?,
+                        None => self.hand(sink, key, "ended").await?,
+                    }
+                }
+            }
+        }
+        Ok(self.position())
+    }
+
+    async fn sync_anew(
+        &self,
+        discarded: Cursor,
+        sink: &mut (dyn Sink + Send),
+    ) -> Result<Cursor, SourceError> {
+        self.anew.lock().unwrap().push(discarded.clone());
+        let listed = self.walk(sink).await?;
+        for key in discarded.split(',').filter(|k| !k.is_empty()) {
+            if !listed.contains(&key) {
+                self.hand(sink, key, "ended").await?;
+            }
+        }
+        Ok(self.position())
+    }
+
+    async fn write(&self, _op: WriteOp) -> Result<knobas_source::WriteReceipt, SourceError> {
+        Err(SourceError::protocol("read-only"))
+    }
+
+    async fn reachable_transitions(
+        &self,
+        entity: &str,
+    ) -> Result<Vec<String>, knobas_source::SourceError> {
+        Err(knobas_source::SourceError::protocol(format!(
+            "this fake has no workflow, so there are no reachable transitions for {entity:?}"
+        )))
+    }
+
+    async fn view(
+        &self,
+        _entity: &str,
+        _section: Option<&str>,
+    ) -> Result<Option<knobas_source::view::SourceView>, knobas_source::SourceError> {
+        Ok(None)
+    }
+}
+
+fn following(id: &str, held: &[(&'static str, &'static str)]) -> Following {
+    Following {
+        id: id.to_owned(),
+        held: Arc::new(Mutex::new(held.to_vec())),
+        anew: Arc::default(),
+        seen: Arc::default(),
+    }
+}
+
+/// The state the mirror holds for one entity, and whether it is live.
+async fn stored_state(pool: &PgPool, entity_id: &str) -> (Option<String>, bool) {
+    let (payload, deleted): (serde_json::Value, bool) = sqlx::query_as(
+        "select i.payload, e.deleted_at is not null
+           from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.entity_id = $1",
+    )
+    .bind(entity_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (payload["state"].as_str().map(str::to_owned), deleted)
+}
+
+/// **#2821**: a backfill hands the adapter the position it discards, so a
+/// process the old position followed, which ended and which the walk from
+/// the top no longer lists, is brought to rest in the mirror. Without it
+/// the mirror keeps it `running` for good: the backfill does not sweep, and
+/// the position the next run resumes from no longer follows it.
+#[tokio::test]
+async fn a_backfill_hands_the_adapter_the_position_it_discards() {
+    let pool = pool().await;
+    let id = unique();
+    configure(&pool, &id).await;
+    let src = following(&id, &[("P-1", "running"), ("P-2", "running")]);
+
+    let mut conn = dedicated().await;
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, &src)
+        .await
+        .unwrap();
+    assert_eq!(
+        stored_state(&pool, &format!("{id}:P-1")).await,
+        (Some("running".into()), false)
+    );
+
+    // P-1 ends and the server lets it go before the backfill.
+    *src.held.lock().unwrap() = vec![("P-2", "running"), ("P-3", "running")];
+    knobas_sync::run_backfill(&mut conn, &pool, &src)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        src.anew.lock().unwrap().clone(),
+        vec!["P-1,P-2".to_owned()],
+        "the backfill hands the adapter the stored position it does not resume from"
+    );
+    assert_eq!(
+        stored_state(&pool, &format!("{id}:P-1")).await,
+        (Some("ended".into()), false),
+        "the process the old position followed comes to rest, live: no sweep"
+    );
+    assert_eq!(
+        stored_state(&pool, &format!("{id}:P-3")).await,
+        (Some("running".into()), false)
+    );
+    // The walk from the top is the run's: no `sync` was asked from a position.
+    assert_eq!(src.seen.lock().unwrap().clone(), vec![None]);
+
+    // The position it came back with is stored: the next run resumes there.
+    knobas_sync::run_from_stored_cursor(&mut conn, &pool, &src)
+        .await
+        .unwrap();
+    assert_eq!(
+        src.seen.lock().unwrap().last().cloned().flatten(),
+        Some("P-2,P-3".to_owned())
+    );
+}
+
+/// A backfill of a source that has stored no position yet has nothing to
+/// hand: it asks `sync(None)`, as before #2821.
+#[tokio::test]
+async fn a_backfill_with_no_stored_position_asks_the_walk_from_the_top() {
+    let pool = pool().await;
+    let id = unique();
+    configure(&pool, &id).await;
+    let src = following(&id, &[("P-1", "running")]);
+
+    let mut conn = dedicated().await;
+    knobas_sync::run_backfill(&mut conn, &pool, &src)
+        .await
+        .unwrap();
+    assert!(src.anew.lock().unwrap().is_empty());
+    assert_eq!(src.seen.lock().unwrap().clone(), vec![None]);
+}

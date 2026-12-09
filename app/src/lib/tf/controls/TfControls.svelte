@@ -83,6 +83,13 @@
     <label class="tf-fsearch">
       <input type="text" placeholder="Filter" aria-label="Filter" {@attach filterKeys()} />
     </label>
+    <div class="tf-fsearch tf-fsearch-in">
+      <select class="tf-ffield" aria-label="Search in">
+        <option>Order number</option>
+        <option>Customer</option>
+      </select>
+      <label class="tf-fsearch-q"><input type="text" placeholder="Find an order" aria-label="Find an order" /></label>
+    </div>
     <label class="tf-fsel">
       Branch
       <select aria-label="Branch">

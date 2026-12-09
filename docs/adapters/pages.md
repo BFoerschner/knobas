@@ -47,7 +47,7 @@ An address is the page (your custom role), the source, a path you own, and the v
 
 ## Reads and draws
 
-Six exports, each optional, each answering none by default in the SDK's `Adapter` ([interface.md](reference/interface.md#interface-page-views-exported-optional-since-190)):
+Seven exports, each optional, each answering none by default in the SDK's `Adapter` ([interface.md](reference/interface.md#interface-page-views-exported-optional-since-190)):
 
 | Export | SDK | Reads the source? | What it answers |
 |---|---|---|---|
@@ -57,8 +57,11 @@ Six exports, each optional, each answering none by default in the SDK's `Adapter
 | `page-views.page-rows` | `page_rows(&self, &PageAddress, table, &[String])` | yes | a table's rows by key, whatever the view state narrows |
 | `page-draws.page-draw` | `page_draw(&self, &PageAddress, &[PageRecord])` | no | the view of an address from mirrored records |
 | `page-draws.rail-draw` | `rail_draw(&self, page, &[PageRecord])` | no | the rail from mirrored records |
+| `rail-counts.rail-draw-with-counts` (1.12.0) | `rail_draw_with_counts(&self, page, &[PageRecord], &[RecordCount])` | no | the rail from mirrored records and the mirror's counts; defaults to `rail_draw` |
 
-The two draws are what a page opens with. An address is drawn from the mirror first, from the records of your `draws` kinds (newest first, at most 1,000, each `{"id", "kind", "payload"}` as your sync emitted it), and says it is as of the last sync; then `page-view` lands over it. A draw is a pure call: no HTTP, no kept memory, the docs projection's deadline. Draw with the same blocks and the same code as `page-view`, so that where nothing changed the source's answer lands on the same picture and nothing moves. Answer none for an address the records cannot draw, such as an item the mirror does not hold; the page then waits for the source.
+The two draws are what a page opens with. An address is drawn from the mirror first, from the records of your `draws` kinds (newest first, at most 1,000 of each kind, each `{"id", "kind", "payload"}` as your sync emitted it), and says it is as of the last sync; then `page-view` lands over it. Each kind is capped on its own, so a kind of few items, such as the scenarios a busy server's processes run under, is handed whole however many newer processes there are. Past 1,000 of a kind you hold its newest, not every one, so the rail is handed counts beside them (1.12.0, below). A draw is a pure call: no HTTP, no kept memory, the docs projection's deadline. Draw with the same blocks and the same code as `page-view`, so that where nothing changed the source's answer lands on the same picture and nothing moves. Answer none for an address the records cannot draw, such as an item the mirror does not hold; the page then waits for the source.
+
+The rail drawn from the mirror is handed the mirror's counts beside the records (1.12.0, `rail-draw-with-counts`, #2826): each `{"kind", "parent", "tone", "count"}`, how many live items of a kind your page `draws` name that parent and draw their state chip in that tone, over every such item the mirror holds, not only the 1,000 newest. `parent` is the parent's entity id (`yard:lane-reefer`), its key read as your kind's `parent` declares it ([descriptor.md](reference/descriptor.md)), the last of a chain; `tone` is the chip's tone as your `state` map draws it, with the reader's own tone for a word over it, as the nav counts it ([The counts](#the-counts)). Either is left out for items that name no parent key or draw no tone, and a parent and tone no item stands in has no count. Count your rail from them, and draw its rows as `rail-draw` does. They say tones, not state words: a rail column that keeps two words of one tone apart can't be counted from them, so count that column from the records, as `rail-draw` does. Where the reader gave a word another tone, the counts follow the reader, so the drawn column can differ from what your `page-rail` answers until it lands. Handed the counts of exactly the records it is handed, it must draw what `rail-draw` draws (battery clause 42). knobas asks it in place of `rail-draw`, and asks `rail-draw` of a component built against 1.11.0 or earlier.
 
 knobas holds the last answer of each address it read, by its address and view state, and draws that instead of the mirror where it is newer than the source's last change ([ADR-0042](../adr/0042-a-page-shows-what-knobas-last-read-and-reads-the-source-behind-it.md)).
 
@@ -142,6 +145,16 @@ knobas draws the page's name and the source's before your `crumbs`; each crumb's
 ```
 
 Each part is bound to a key of your view state. A pill adds its value to the key's values or takes it away, so several can be on; the search's words are its key's one value; a range option of `null` unsets its key. Count the pills over the rows the other filters leave, and answer the narrowed view for the state you are handed.
+
+From 1.12.0 the search may name the field its words are read against, when your source filters by a named field (a business key's name, say). knobas draws the choice inside the search's box, before the glass, and keeps the words typed when the reader changes it:
+
+```json
+"search": {"key": "q", "label": "Find an order",
+           "field": {"key": "in", "label": "Search in",
+                     "options": [{"label": "Order number", "value": null}, {"label": "Customer", "value": "customer"}]}}
+```
+
+The choice is its key's one value, as a range is: the option whose `value` is `null` is the field with the key unset, your default. Name the key in `state_keys`, apart from the search's own, and give each option its words and its own value. Battery clause 41 holds this. A component built before 1.12.0 cannot send `field`; where it drew a second filters block with a `range` of field names for the same job, the one search now carries it.
 
 ### Note
 
@@ -239,7 +252,7 @@ Such an item opens there from the launcher, a job's row and a link. Keep answeri
 
 ## The counts
 
-A kind's `nav_counts` names the tones of its state chip that count on the page's nav entry: `"nav_counts": ["warn", "err"]`, each a tone the kind's own `state` map draws ([descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)). knobas counts the mirror's live items of the kind per tone, over the sources whose count switch is on, and asks your adapter nothing. The rail's counts are separate: you answer them in `page-rail`.
+A kind's `nav_counts` names the tones of its state chip that count on the page's nav entry: `"nav_counts": ["warn", "err"]`, each a tone the kind's own `state` map draws ([descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)). knobas counts the mirror's live items of the kind per tone, over the sources whose count switch is on, and asks your adapter nothing. The rail's counts are separate: you answer them in `page-rail`, and draw them from the mirror's counts in `rail-draw-with-counts` (1.12.0), which knobas counts as it counts these, by tone with the reader's tones over yours, and also by parent and over every kind the page draws.
 
 ## Expiry
 
@@ -261,7 +274,7 @@ Read the source first. Draw from the payload only when the source answers that i
 
 ## What knobas checks
 
-Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 36, on the same views, holds that a step of a `steps` block (1.11.0) sets only keys the page names in `state_keys`. Clause 37 holds that a `problem` block's heading is not blank. Clause 38 holds a `timeline` block (1.11.0) to its shape: at most 500 entries, a `total` only past what it sent, a `focus` only on an entry it sent, instants RFC 3339 and oldest first, and each chip worded and setting only keys the page names. Clause 39 holds that an action naming its `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank. Clauses 33 and 35 to 39 also read every tab a page head of those views names, so a block that stands on a tab is held too, and 35 to 39 hold on every item's detail as well, where a step or a chip sets no key: a detail names no view state.
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 36, on the same views, holds that a step of a `steps` block (1.11.0) sets only keys the page names in `state_keys`. Clause 37 holds that a `problem` block's heading is not blank. Clause 38 holds a `timeline` block (1.11.0) to its shape: at most 500 entries, a `total` only past what it sent, a `focus` only on an entry it sent, instants RFC 3339 and oldest first, and each chip worded and setting only keys the page names. Clause 39 holds that an action naming its `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank. Clause 41 holds that a search's choice of `field` (1.12.0) is on a key the page names, not the search's own, with at least one option, each worded, no two setting the same value and none a blank one. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone. Clauses 33, 35 to 39 and 41 also read every tab a page head of those views names, so a block that stands on a tab is held too, and 35 to 39 hold on every item's detail as well, where a step or a chip sets no key: a detail names no view state.
 
 Run the local check over your release before you publish it ([testing.md](testing.md#static-what-install-checks)):
 
@@ -277,6 +290,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] Every key a tab, pill, search, range, rail row or count sets is in `state_keys`.
 - [ ] `page-view` answers the empty path, each path you hand out, and an unknown path with a head of its own; a page head is the first block.
 - [ ] `page-draw` and `rail-draw` draw from records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
+- [ ] From 1.12.0, `rail-draw-with-counts` counts the rail from the counts it is handed, not the records; the battery's clause 42 passes.
 - [ ] A row's `key` is stable across reads and unique within its table; `no_match` is set only while a filter is.
 - [ ] A view with several tables gives every table but one an `id`, each its own.
 - [ ] `page-older` reads the table it names, narrows by the view state as that table does, and answers fewer than asked at the start.
@@ -284,6 +298,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
 - [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 33 pass.
 - [ ] A `steps`, `problem` or `timeline` block sets only `state_keys` in a step's or a chip's state, and a timeline's `focus` comes from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too.
+- [ ] A search's `field`, where you send one, is on a key of `state_keys` other than the search's, each option worded and its own value, none blank; clause 41 passes.
 - [ ] Only a table row's action says `"bulk": true`, and its `confirm` reads after knobas' sentence with the count; an action that names `items` stands off a table row and names no `entity`; clauses 35 and 39 pass.
 - [ ] A kind whose items move after a write declares where they rest and is refreshed by id ([writes.md](writes.md#followed-until-it-rests)).
 - [ ] The local check passes, names your page and names each kind you expect a write to be followed on.

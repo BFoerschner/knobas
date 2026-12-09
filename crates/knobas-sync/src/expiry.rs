@@ -508,7 +508,14 @@ impl Enforce {
             .filter(|(_, kind, payload)| self.past(kind, payload))
             .map(|(id, _, _)| id)
             .collect();
-        expire(conn, &gone).await
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        // The kinds' counts move with what expires (#2828).
+        let shares = crate::kind_count::Shares::before(&mut *conn, source_id, &gone).await?;
+        let expired = expire(&mut *conn, &gone).await?;
+        shares.settle(&mut *conn, source_id, &gone).await?;
+        Ok(expired)
     }
 }
 

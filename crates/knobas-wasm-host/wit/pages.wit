@@ -1,4 +1,4 @@
-package knobas:adapter@1.11.0;
+package knobas:adapter@1.12.0;
 
 /// Pages, a family of `knobas:adapter@1.9.0` (spec #2719): a custom role's
 /// page, which the adapter composes from blocks and knobas draws.
@@ -93,10 +93,32 @@ interface page-draws {
     rail-draw: func(instance: instance, page: string, records: list<json>) -> option<json>;
 }
 
+/// The rail drawn from the mirror handed the mirror's counts beside its
+/// records (1.12.0, #2826): `knobas_source::Source::rail_draw_with_counts`.
+/// A pure drawing call, as `page-draws.rail-draw` is. A component that does
+/// not export it, any built against 1.11.0 or earlier, is asked `rail-draw`
+/// with the records alone.
+interface rail-counts {
+    use types.{json, instance};
+
+    /// `page-draws.rail-draw` of page `page` handed `counts` beside
+    /// `records`: each a `RecordCount`'s JSON,
+    /// `{"kind": "transfer", "parent": "yard:lane-reefer", "tone": "err",
+    /// "count": 1203}`, the live items of a kind the page draws that name
+    /// that parent (by entity id) and draw a state chip in that tone, the
+    /// reader's tones included, counted over every such item the mirror
+    /// holds, not only the records. `parent` and `tone` are left out for
+    /// none. A `PageRail`'s JSON, with the rows and counts `page-rail`
+    /// answers; none draws nothing.
+    rail-draw-with-counts: func(instance: instance, page: string, records: list<json>, counts: list<json>) -> option<json>;
+}
+
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
-/// 1.0 to 1.8 still loads.
+/// 1.0 to 1.8 still loads (and one built against 1.11.0 or earlier without
+/// `rail-counts`).
 world pages-exports {
     export page-views;
     export page-draws;
+    export rail-counts;
 }

@@ -770,6 +770,9 @@ pub(crate) async fn walk(
     if position.board_read.as_ref().map(|read| read.scope.as_str()) != Some(&scope(cfg)) {
         return Ok(knobas_source::UnderAnswer::NotOffered);
     }
+    // A board anonymous cannot see reads as gone: who answers is asked
+    // first (#2704, `crate::identity`).
+    crate::identity::confirm(api, cfg).await?;
     let held = position.views.iter().position(|seen| seen.k == key);
     let (item, moved) = match read_one(api, cfg, base_url, key).await? {
         Some(view) => {
@@ -843,6 +846,9 @@ mod tests {
         board_pages: std::sync::atomic::AtomicU32,
         /// Jira Software refuses the account: an expired licence (#2374).
         software_refused: bool,
+        /// The credential is answered anonymously: `/myself` is a 401
+        /// (#2704), and the listings answer what anonymous may see.
+        anonymous: bool,
     }
 
     impl Agile {
@@ -880,7 +886,10 @@ mod tests {
             Ok(serde_json::from_value(json!({ "serverTime": time })).unwrap())
         }
         async fn myself(&self) -> Result<Myself, SourceError> {
-            unreachable!("a sync run does not ask")
+            if self.anonymous {
+                return Err(SourceError::Unauthorized { status: Some(401) });
+            }
+            Ok(serde_json::from_value(json!({ "name": "mara.lindqvist" })).unwrap())
         }
         async fn fields(&self) -> Result<Vec<crate::model::FieldMeta>, SourceError> {
             unreachable!("a sync run does not ask")
@@ -1531,6 +1540,47 @@ mod tests {
         assert_eq!(
             again[0].payload["keys"],
             json!(["WEB-5", "PAY-240", "PAY-231"])
+        );
+    }
+
+    /// #2704: a credential answered anonymously sees no board, and a run
+    /// that diffed that listing against the delivered views would send every
+    /// one as gone. The run fails as unauthorized instead, and so does a
+    /// view's own walk, which would read the board it walks as gone.
+    #[tokio::test]
+    async fn an_anonymous_answer_takes_no_view_away() {
+        let mut api = seeded();
+        let (_, first) = sync(&api, None).await;
+        api.anonymous = true;
+        api.boards.clear(); // what anonymous is shown
+        api.clock_minutes = 120; // an hour on: the boards are due again
+        let mut sink = VecSink(Vec::new());
+        let got = crate::sync::SyncRun {
+            api: &api,
+            cfg: &cfg(),
+            source_id: "jira",
+            base_url: "https://jira.example/",
+        }
+        .run(Some(first.clone()), &mut sink)
+        .await;
+        assert!(
+            matches!(got, Err(SourceError::Unauthorized { status: Some(401) })),
+            "{got:?}"
+        );
+        assert!(sink.0.is_empty(), "{:?}", sink.0);
+
+        let walked = walk(
+            &api,
+            &cfg(),
+            "jira",
+            "https://jira.example/",
+            "board-21",
+            Some(&first),
+        )
+        .await;
+        assert!(
+            matches!(walked, Err(SourceError::Unauthorized { status: Some(401) })),
+            "{walked:?}"
         );
     }
 

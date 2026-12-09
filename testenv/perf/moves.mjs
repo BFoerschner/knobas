@@ -190,6 +190,9 @@ const PLACES = [
   // A failed transfer's *Overview* (#2817, story 79): the yard narrowed to *Failed*, its first row pressed, the problem
   // block drawn above the facts. The return goes back by the narrowed yard's address, so it presses a failed row again.
   { name: "adapter-problem", fixture: true, fake: "fake-page", start: `${YARD}?state=failed`, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, ready: `${shown} .tf-problem`, away: `${YARD}?state=failed` },
+  // A search's choice of field (#2824): *Container* chosen sets `in=container` on the yard's address, as the select does,
+  // and the page reads it again. The table, the search's box and the bar keep their places while the answer lands.
+  { name: "adapter-field", fixture: true, fake: "fake-page", start: YARD, go: `${YARD}?in=container`, hash: `${YARD}?in=container`, away: YARD },
   { name: "adapter-step", fixture: true, fake: "fake-page", once: true, start: YARD, before: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }], press: `${shown} [aria-label="Steps"] > a`, hash: `${YARD}/transfer/` },
   { name: "code", start: "#/time", nav: "code", hash: "#/code", away: "time", tabs: true },
   { name: "repo", start: "#/code", press: `${shown} a[href^="#/repo/"]`, hash: "#/repo/", away: "Escape", tabs: true },

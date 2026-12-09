@@ -129,9 +129,20 @@ async fn a_refused_board_listing_keeps_the_issues_and_is_not_a_sign_in_failure()
     );
 }
 
-/// A Jira that answers `route` with `status` and serves no other path.
+/// A Jira that answers `route` with `status`, and otherwise serves only
+/// `serverInfo` and `myself` as the signed-in account (a run asks `myself`
+/// first, #2704).
 async fn refusing(route: &str, status: u16) -> MockServer {
     let server = MockServer::builder().start().await;
+    if route != "/rest/api/2/myself" {
+        Mock::given(method("GET"))
+            .and(path("/rest/api/2/myself"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "name": "knobas" })),
+            )
+            .mount(&server)
+            .await;
+    }
     Mock::given(method("GET"))
         .and(path("/rest/api/2/serverInfo"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({

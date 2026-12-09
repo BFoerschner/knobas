@@ -37,6 +37,12 @@
 //!   is `<items>@<unix seconds>`, the static corpus's count and the instant
 //!   the run read; a run that hands nothing hands its cursor back. It also
 //!   hands each transfer a write landed on that has moved since.
+//! * **A backfill** (#2821, from the 1.12.0 build on) is handed the cursor
+//!   it discards, and hands a full sync's transfers and then each one a run
+//!   from that cursor would hand that the full sync does not ([`anew`]): a
+//!   transfer it was following that ended out of the full sync's keep, or
+//!   that the yard let go (`removed`). A cursor it cannot read, it walks
+//!   without.
 //! * **A write that lands** (#2748, #2790) is kept in the source's kept
 //!   memory as what it did and its instant ([`land`]), never as a state.
 //!   From that instant the transfer walks on by the clock: *Pause* holds it
@@ -44,7 +50,7 @@
 //!   the rest, a step every [`STEP_SECS`], to rest `done`. Every read (the
 //!   page, a refresh, a sync, a run) folds the writes in, so all of them
 //!   agree.
-//! * **A stopped channel** (#2802, the 1.11.0 build's alone): a transfer
+//! * **A stopped channel** (#2802, from the 1.11.0 build on): a transfer
 //!   whose walk reaches a step that uses a channel (`channels::of`) while
 //!   that channel is stopped waits there, on it, from the step's middle,
 //!   until a write moves it or the yard lets it go: the channel running
@@ -633,7 +639,7 @@ impl Transfer {
     /// step…* starts it at the step after (#2795): past the last, it rests
     /// `done` at once. A *Restart…* starts it at the first (#2813). A step
     /// whose channel is stopped at its middle stops the walk there, waiting
-    /// on it, as the clock's walk does (#2802, the 1.11.0 build's alone),
+    /// on it, as the clock's walk does (#2802, from the 1.11.0 build on),
     /// except the step a *Recover* runs again (`recovers`): the reader sent
     /// it through.
     fn run_from(
@@ -1074,6 +1080,25 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
             }
             if t.held(now) && t.standing(now) != t.standing(since) {
                 items.push(t.item(source, now));
+            }
+        }
+        items
+    })
+}
+
+/// A backfill's transfers at `now`, handed the cursor it discards, read at
+/// `since` (#2821): a full sync's, then each one a run from that cursor
+/// would hand that the full sync does not, as such a run hands it. A
+/// transfer that was running at `since` and that the yard let go, or that
+/// ended among more than the newest few done, is no full sync's: without
+/// this the mirror keeps it `running`, for a backfill sweeps nothing.
+#[cfg_attr(not(since_1_12), allow(dead_code))]
+pub fn anew(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
+    once(|| {
+        let mut items = full(source, now);
+        for item in self::since(source, since, now) {
+            if !items.iter().any(|kept| kept.entity == item.entity) {
+                items.push(item);
             }
         }
         items

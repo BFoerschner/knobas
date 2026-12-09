@@ -6,7 +6,8 @@
 //!
 //! - carried: `impl Source for WasmSource` overrides it, or, for a `Sink`
 //!   method, the WIT `sink` import takes it (`impl sink::Host`) and the
-//!   host's sync hands it to the engine's sink (`sink.<name>(`);
+//!   host's walk, which `sync` and `sync_anew` share, hands it to the
+//!   engine's sink (`sink.<name>(`);
 //! - open: a known gap, tracked by #2445. This list only shrinks: a new
 //!   method never goes into it (`docs/contract.md` §10.8);
 //! - excepted: does not cross, and the entry names the ADR that says why.
@@ -18,6 +19,7 @@ const SOURCE: Lists<'static> = Lists {
         "descriptor",
         "test_connection",
         "sync",
+        "sync_anew",
         "write",
         "refresh",
         "refresh_with_payload",
@@ -69,6 +71,7 @@ const SOURCE: Lists<'static> = Lists {
         "page_rail",
         "page_draw",
         "rail_draw",
+        "rail_draw_with_counts",
         "page_older",
         "page_rows",
     ],
@@ -225,9 +228,17 @@ fn every_source_and_sink_method_reaches_an_external_adapter_or_is_listed() {
         "impl sink::Host for HostState",
         "src/source.rs",
     ));
+    // The walk `sync` and `sync_anew` share (#2821) is where an item and its
+    // notes reach the engine's sink.
+    let inherent = found(&host, "impl WasmSource", "src/source.rs");
+    let walk = inherent
+        .split("\n    async fn walk(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n    }").next())
+        .unwrap_or_else(|| panic!("`WasmSource::walk` is no longer in src/source.rs"));
     let sink_forwarded: Vec<String> = sink_host
         .into_iter()
-        .filter(|m| wasm_source.contains(&format!("sink.{m}(")))
+        .filter(|m| walk.contains(&format!("sink.{m}(")))
         .collect();
     let adrs = adrs();
 
