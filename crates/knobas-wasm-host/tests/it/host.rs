@@ -254,8 +254,10 @@ fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
 
 /// The fixture is built against every frozen world as well as the current
 /// one, and each build loads as the version it was built against (#2648).
-/// Only the current build exports the views handed the payload (#2808): a
-/// build against a frozen world is asked the views without it.
+/// The 1.11.0 build and the current one export the views handed the
+/// payload (#2808, frozen in 1.11.0 by #2825): a build against an older
+/// world is asked the views without it. Only the current build exports
+/// `backfill` and `rail-counts` (#2821, #2826).
 #[test]
 fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
     for (path, version) in [
