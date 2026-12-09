@@ -214,9 +214,7 @@ pub(crate) async fn counts(
             .ok()?;
         for row in rows {
             let resolved = row.resolve(paths);
-            let parent = resolved
-                .parent_key
-                .map(|key| format!("{source_id}:{key}"));
+            let parent = resolved.parent_key.map(|key| format!("{source_id}:{key}"));
             RecordCount::add(&mut counts, kind, parent, resolved.tone, row.items);
         }
     }

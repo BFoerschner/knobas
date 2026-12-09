@@ -120,9 +120,9 @@ fn put(record: &mut serde_json::Value, segments: &[String], value: serde_json::V
         };
     }
     let next = match record {
-        serde_json::Value::Object(map) => map
-            .entry(first.clone())
-            .or_insert(serde_json::Value::Null),
+        serde_json::Value::Object(map) => {
+            map.entry(first.clone()).or_insert(serde_json::Value::Null)
+        }
         serde_json::Value::Array(chain) if first == "-1" => {
             if chain.is_empty() {
                 chain.push(serde_json::Value::Null);
@@ -747,20 +747,44 @@ mod tests {
         let cases = [
             // An object parent's key.
             (
-                vec![Some(json!("running")), Some(json!(" s1 ")), None, None, None, None, None],
+                vec![
+                    Some(json!("running")),
+                    Some(json!(" s1 ")),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ],
                 Some(Tone::Info),
                 Some("s1"),
             ),
             // A blank key passes to the object's next key path.
             (
-                vec![Some(json!("waiting")), Some(json!(" ")), None, Some(json!("s2")), None, None, None],
+                vec![
+                    Some(json!("waiting")),
+                    Some(json!(" ")),
+                    None,
+                    Some(json!("s2")),
+                    None,
+                    None,
+                    None,
+                ],
                 Some(Tone::Err),
                 Some("s2"),
             ),
             // A scenario with no usable key passes to the next candidate, a
             // chain: its last stage.
             (
-                vec![None, Some(json!(7)), None, None, None, None, Some(json!("g3"))],
+                vec![
+                    None,
+                    Some(json!(7)),
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(json!("g3")),
+                ],
                 None,
                 Some("g3"),
             ),

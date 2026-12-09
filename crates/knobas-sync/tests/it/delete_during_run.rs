@@ -698,21 +698,26 @@ async fn a_run_counts_its_kinds_before_a_read_during_it_needs_them() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let during =
-        tokio::time::timeout(Duration::from_secs(5), counted_tickets(&pool, &id)).await;
+    let during = tokio::time::timeout(Duration::from_secs(5), counted_tickets(&pool, &id)).await;
     let _ = release_tx.send(());
     let report = tokio::time::timeout(Duration::from_secs(30), run)
         .await
         .expect("the run never ended after its release")
         .unwrap();
-    assert_eq!(kept, 1, "the run counted the tickets before its first batch");
+    assert_eq!(
+        kept, 1,
+        "the run counted the tickets before its first batch"
+    );
     assert_eq!(
         during.expect("the read waited for the paused run"),
         knobas_sync::BATCH as u64,
         "what was committed"
     );
     report.unwrap();
-    assert_eq!(counted_tickets(&pool, &id).await, 2 * knobas_sync::BATCH as u64);
+    assert_eq!(
+        counted_tickets(&pool, &id).await,
+        2 * knobas_sync::BATCH as u64
+    );
 }
 
 /// **A read waits for a run's count ahead, never counts past it (#2830).**
