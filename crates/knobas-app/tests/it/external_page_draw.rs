@@ -394,6 +394,12 @@ async fn a_kind_with_few_items_is_drawn_however_many_newer_items_another_kind_ha
     .execute(&yard.pool)
     .await
     .unwrap();
+    // Written past the engine, which keeps the counts as it writes: the sync
+    // counted the page's kinds ahead of its batches (#2830), so count them
+    // again as a run that wrote these would have.
+    knobas_sync::kind_count::recount(&yard.pool, "yard")
+        .await
+        .unwrap();
     assert_eq!(drawn().await, before);
 
     let rail = knobas_app::sources::crud::page_rail_drawn(
