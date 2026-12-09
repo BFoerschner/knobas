@@ -709,7 +709,7 @@ A backfill's walk from the top, handed `discarded`, the cursor your last run ret
 
 Hand what the walk from the top lists, as `sync` with no cursor does. It is for a cursor that follows items, as an integration server's holds every process that has not ended. A backfill sweeps nothing, so an item that cursor followed and the walk no longer lists (the process ended, or the server let it go) would stay in the mirror as your last run left it, for good. Hand each such item as it stands now, from what `discarded` keeps of it where the source dropped it, as a run from that cursor would have. A `discarded` you cannot read is no reason to fail: a backfill is also how a reader gets past a cursor `sync` refuses, so walk without it. The contract battery's clause 40 hands it the cursor of the full sync it just ran, on a source nothing changed, and holds that it hands every item that sync handed, none tombstoned, and that a run from the cursor it returns hands nothing.
 
-A component that does not export it, any built against 1.11.0 or earlier, is asked `source.sync` with no cursor and never sees the cursor it discards. The Rust SDK's `Adapter::sync_anew` defaults to `sync(None, sink)`.
+A component that does not export it, any built against 1.11.0 or earlier, is asked `source.sync` with no cursor and never sees the cursor it discards. The Rust SDK's `Adapter::sync_anew` defaults to `sync(None, sink)`, and an SDK built against 1.11.0 or earlier has no such method to override.
 
 Source: `family::payloads` and `WasmSource::sync_anew` in `crates/knobas-wasm-host/src/`, `Source::sync_anew` in `crates/knobas-source/src/lib.rs`, `run_backfill` in `crates/knobas-sync/src/lib.rs`, #2821.
 

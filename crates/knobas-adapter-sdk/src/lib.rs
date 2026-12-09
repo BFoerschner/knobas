@@ -424,7 +424,8 @@ pub trait Adapter: Sized + 'static {
     /// that the walk is from the top.
     ///
     /// The default asks `sync(None, sink)`. Built against 1.11.0 or
-    /// earlier, it is never called: knobas asks `sync` with no cursor.
+    /// earlier, it does not exist: knobas asks `sync` with no cursor.
+    #[cfg(since_1_12)]
     fn sync_anew(&self, discarded: Cursor, sink: &mut Sink) -> Result<Cursor, SourceError> {
         let _ = discarded;
         self.sync(None, sink)
@@ -1311,6 +1312,25 @@ pub trait Adapter: Sized + 'static {
         let _ = counts;
         self.rail_draw(page, records)
     }
+}
+
+/// Holds [`Adapter::sync_anew`] to 1.12.0 and later (#2830). Built against
+/// an older world, the trait has no such method, so this probe's own
+/// `sync_anew` is the one `adapter.sync_anew()` names. With the trait's
+/// method there, the bound's method takes the call, its arguments and answer
+/// don't fit, and every frozen world's fixture build (`just wasm-fixture`)
+/// fails to compile (E0061, E0308), rather than an override knobas never
+/// calls compiling.
+#[cfg(not(since_1_12))]
+#[allow(dead_code)]
+fn no_sync_anew_before_1_12<A: Adapter>(adapter: &A) -> bool {
+    trait Probe {
+        fn sync_anew(&self) -> bool {
+            true
+        }
+    }
+    impl<T: ?Sized> Probe for T {}
+    adapter.sync_anew()
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a
