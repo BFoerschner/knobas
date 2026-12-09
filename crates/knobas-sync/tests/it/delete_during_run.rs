@@ -466,3 +466,144 @@ async fn the_rows_a_purge_skipped_are_purged_once_the_run_settles() {
         .unwrap();
     assert_eq!(present, named.len() as i64, "tombstoned, never deleted");
 }
+
+/// **A delete does not wait on a run that moved a kind's kept counts
+/// (#2828).** The run's batch moves the counts in its transaction, which
+/// commits only after the rest of the run. With a key from the counts to the
+/// source's row, the delete's cascade waited on the run's row locks and the
+/// run's closing cursor update then waited on the delete: PostgreSQL aborted
+/// the run as a deadlock. The delete returns while the run is paused, and
+/// the run then ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_does_not_wait_on_a_run_that_moved_the_kept_counts() {
+    let _serial = SERIAL.lock().await;
+    let pool = knobas_db::test_util::test_pool().await;
+    knobas_db::migrate::run(&pool).await.unwrap();
+    let id = configure(&pool).await;
+    let a = keys("OLD", 0..knobas_sync::BATCH);
+    seed_mirror(&pool, &id, a.clone()).await;
+    let by = vec![vec!["key".to_owned()]];
+    let first = knobas_sync::kind_count::read(&pool, &[id.as_str()], "ticket", &by)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), knobas_sync::BATCH, "the kind is counted");
+
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    // New keys, so the paused batch moves the counts.
+    let b = keys("NEW", 0..knobas_sync::BATCH);
+    let source = PausingSource::new(&id, b, a, Some(reached_tx), Some(release_rx));
+    let run_pool = pool.clone();
+    let run = tokio::spawn(async move { knobas_sync::run_once(&run_pool, &source, None).await });
+    tokio::time::timeout(Duration::from_secs(10), reached_rx)
+        .await
+        .expect("the run never reached its pause")
+        .unwrap();
+
+    let deleted = tokio::time::timeout(
+        Duration::from_secs(10),
+        knobas_sync::config::delete(&pool, &id, true),
+    )
+    .await;
+    let _ = release_tx.send(());
+    let report = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .expect("the run never ended after its release")
+        .unwrap();
+    assert!(
+        deleted
+            .expect("the delete waited for the paused run")
+            .unwrap(),
+        "the configuration row was there to remove"
+    );
+    let report = report.unwrap_or_else(|e| panic!("the run failed: {e}"));
+    assert_eq!(report.upserted, 2 * knobas_sync::BATCH as u64);
+
+    // The delete took the counts no run held; the purge after the run takes
+    // what the run wrote.
+    let rows = |table: &'static str| {
+        let (pool, id) = (pool.clone(), id.clone());
+        async move {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                "select count(*) from sync.{table} where source_id = $1"
+            )))
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(
+        rows("kind_count_paths").await,
+        0,
+        "the delete took the paths"
+    );
+    assert!(
+        knobas_sync::config::purge_if_gone(&pool, &id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        rows("kind_count").await,
+        0,
+        "the purge took the run's counts"
+    );
+}
+
+/// **A first read does not wait out a run (#2828).** A run holds the kept
+/// counts' lock from its first batch to its commit, after its network work.
+/// A read that finds the kind never counted while a run is paused answers
+/// from the mirror as committed, stores nothing, and the read after the run
+/// stores the count the run left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_read_does_not_wait_out_a_run_that_holds_the_counts() {
+    let _serial = SERIAL.lock().await;
+    let pool = knobas_db::test_util::test_pool().await;
+    knobas_db::migrate::run(&pool).await.unwrap();
+    let id = configure(&pool).await;
+    let a = keys("OLD", 0..knobas_sync::BATCH);
+    seed_mirror(&pool, &id, a.clone()).await;
+
+    let (reached_tx, reached_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let b = keys("NEW", 0..knobas_sync::BATCH);
+    let source = PausingSource::new(&id, b, a, Some(reached_tx), Some(release_rx));
+    let run_pool = pool.clone();
+    let run = tokio::spawn(async move { knobas_sync::run_once(&run_pool, &source, None).await });
+    tokio::time::timeout(Duration::from_secs(10), reached_rx)
+        .await
+        .expect("the run never reached its pause")
+        .unwrap();
+
+    let total = |rows: Vec<knobas_sync::kind_count::Counted>| -> u64 {
+        rows.iter().map(|row| row.items).sum()
+    };
+    let during = tokio::time::timeout(
+        Duration::from_secs(5),
+        knobas_sync::kind_count::read(&pool, &[id.as_str()], "ticket", &[]),
+    )
+    .await;
+    let _ = release_tx.send(());
+    let report = tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .expect("the run never ended after its release")
+        .unwrap();
+    let during = during.expect("the read waited for the paused run").unwrap();
+    assert_eq!(
+        total(during),
+        knobas_sync::BATCH as u64,
+        "what was committed"
+    );
+    report.unwrap();
+    let stored: i64 =
+        sqlx::query_scalar("select count(*) from sync.kind_count_paths where source_id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 0, "the read past the run's lock stored nothing");
+    let after = knobas_sync::kind_count::read(&pool, &[id.as_str()], "ticket", &[])
+        .await
+        .unwrap();
+    assert_eq!(total(after), 2 * knobas_sync::BATCH as u64);
+}

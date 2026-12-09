@@ -39,8 +39,20 @@
 --   whole, so the count costs what it read anyway.
 -- * **A read** that finds a kind of a source never counted, or counted
 --   under other paths, counts it before it answers.
--- * Removing the source cascades. A backup rebuilds it, never carries it:
---   the `sync` schema is not in an archive (section 16.12).
+-- * Removing the source deletes its rows (`knobas_sync::config::delete`),
+--   and the purge a run in flight leaves behind deletes them again once that
+--   run settles. A backup rebuilds them, never carries them: the `sync`
+--   schema is not in an archive (section 16.12).
+--
+-- ## No foreign keys
+--
+-- A run moves these rows inside its transaction, which stays open across
+-- its network work (contract section 10.6(c)). A key to the source's row,
+-- or from a count to its paths row, would make deleting the source wait on
+-- that run's row locks, and then deadlock with the run's closing cursor
+-- update, which waits on the delete's lock on the source's row (#632's
+-- shape, found in #2828's review). So nothing cascades: the delete takes
+-- the rows no run holds, `skip locked`, as it takes the mirror's.
 --
 -- ## What it costs
 --
@@ -50,7 +62,7 @@
 -- instead of once per read.
 
 create table sync.kind_count_paths (
-  source_id  text        not null references knobas.source_config (id) on delete cascade,
+  source_id  text        not null,
   kind       text        not null,
   paths      jsonb       not null,
   counted_at timestamptz not null default now(),
@@ -62,8 +74,7 @@ create table sync.kind_count (
   source_id text   not null,
   kind      text   not null,
   vals      jsonb  not null,
-  items     bigint not null,
-  foreign key (source_id, kind) references sync.kind_count_paths (source_id, kind) on delete cascade
+  items     bigint not null
 );
 
 create index kind_count_source_kind_idx on sync.kind_count (source_id, kind);

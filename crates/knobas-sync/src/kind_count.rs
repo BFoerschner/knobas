@@ -162,15 +162,26 @@ fn unstored(vals: serde_json::Value) -> Option<Vec<Option<serde_json::Value>>> {
 }
 
 /// Hold the counts of `source_id` until the transaction ends: a read's
-/// first count, a run's recount and a refresh's move take turns. The
-/// two-key form, in a space of its own, never the run's lock: a read that
-/// counts does not wait out a run's network work.
+/// first count, a run's recount and a batch's move take turns. The two-key
+/// form, in a space of its own, never the run's lock. A run holds this one
+/// from its first batch to its commit, so a read only tries it
+/// ([`try_lock`], [`read`]).
 async fn lock(conn: &mut PgConnection, source_id: &str) -> Result<(), sqlx::Error> {
     sqlx::query("select pg_advisory_xact_lock(hashtext('sync.kind_count'), hashtext($1))")
         .bind(source_id)
         .execute(conn)
         .await?;
     Ok(())
+}
+
+/// [`lock`] if no one holds it, and whether it was taken.
+async fn try_lock(conn: &mut PgConnection, source_id: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "select pg_try_advisory_xact_lock(hashtext('sync.kind_count'), hashtext($1))",
+    )
+    .bind(source_id)
+    .fetch_one(conn)
+    .await
 }
 
 /// Count `kind` of `source_id` by `paths` and store it in place of its last
@@ -238,6 +249,13 @@ async fn marks(
 /// it has none under `paths` ([`paths_of`]). Rows of two sources holding the
 /// same values come apart; the caller sums them.
 ///
+/// **A read never waits out a run.** A run moves the counts under their lock
+/// from its first batch to its commit, which is after its network work
+/// (contract section 10.6(c)), so a read that must count first only tries
+/// the lock. Held, it counts the source from the mirror as committed, the
+/// way the readers did before #2828, and stores nothing; the next read after
+/// the run stores the count.
+///
 /// # Errors
 ///
 /// The database's.
@@ -260,10 +278,26 @@ pub async fn read(
     .bind(&want)
     .fetch_all(pool)
     .await?;
-    for source_id in sources.iter().filter(|id| !marked.iter().any(|m| m == *id)) {
+    let mut stored_for: Vec<&str> = Vec::with_capacity(sources.len());
+    let mut answer = Vec::new();
+    for source_id in sources.iter().copied() {
+        if marked.iter().any(|m| m == source_id) {
+            stored_for.push(source_id);
+            continue;
+        }
         let mut tx = pool.begin().await?;
-        lock(&mut tx, source_id).await?;
-        // Another read may have counted it while this one waited.
+        if !try_lock(&mut tx, source_id).await? {
+            // A run holds the counts: count past them, store nothing.
+            answer.extend(
+                count(&mut tx, source_id, kind, paths, None)
+                    .await?
+                    .into_iter()
+                    .filter(|row| row.items > 0),
+            );
+            tx.commit().await?;
+            continue;
+        }
+        // Another read may have counted it while this one asked.
         let counted: bool = sqlx::query_scalar(
             "select exists (select 1 from sync.kind_count_paths
                              where source_id = $1 and kind = $2 and paths = $3)",
@@ -277,24 +311,35 @@ pub async fn read(
             store(&mut tx, source_id, kind, paths).await?;
         }
         tx.commit().await?;
+        stored_for.push(source_id);
     }
+    if stored_for.is_empty() {
+        return Ok(answer);
+    }
+    // Only rows stored under these paths: a reader of other paths may have
+    // counted the kind again since the check above.
     let rows: Vec<(serde_json::Value, i64)> = sqlx::query_as(
-        "select vals, items from sync.kind_count where kind = $1 and source_id = any($2)",
+        "select c.vals, c.items
+           from sync.kind_count c
+           join sync.kind_count_paths p on p.source_id = c.source_id and p.kind = c.kind
+          where c.kind = $1 and c.source_id = any($2) and p.paths = $3",
     )
     .bind(kind)
-    .bind(sources)
+    .bind(&stored_for)
+    .bind(&want)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .filter(|(_, items)| *items > 0)
-        .filter_map(|(vals, items)| {
-            Some(Counted {
-                vals: unstored(vals)?,
-                items: u64::try_from(items).ok()?,
-            })
-        })
-        .collect())
+    answer.extend(
+        rows.into_iter()
+            .filter(|(_, items)| *items > 0)
+            .filter_map(|(vals, items)| {
+                Some(Counted {
+                    vals: unstored(vals)?,
+                    items: u64::try_from(items).ok()?,
+                })
+            }),
+    );
+    Ok(answer)
 }
 
 /// Count every counted kind of `source_id` again under its stored paths, in
@@ -370,7 +415,12 @@ impl Shares {
             ns.push(n);
         }
         sqlx::query(
-            "with d(kind, vals, n) as (select * from unnest($2::text[], $3::jsonb[], $4::bigint[])),
+            // Summed by value in SQL: two spellings of one JSON value (`1`
+            // and `1.0`) are two keys in Rust but one row here, and an
+            // `update ... from` applies only one of two matching rows.
+            "with d(kind, vals, n) as (select k, v, sum(n)::bigint
+                                         from unnest($2::text[], $3::jsonb[], $4::bigint[]) as u(k, v, n)
+                                        group by k, v),
                   up as (update sync.kind_count c set items = c.items + d.n
                            from d
                           where c.source_id = $1 and c.kind = d.kind and c.vals = d.vals

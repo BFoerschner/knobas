@@ -310,20 +310,6 @@ pub(crate) async fn draw(
 
 #[cfg(test)]
 mod tests {
-    /// A source row for `source`: the kept counts (#2828) go with their
-    /// source.
-    async fn configured(pool: &sqlx::PgPool, source: &str) {
-        sqlx::query(
-            "insert into knobas.source_config (id, kind, display_name, base_url, auth_kind)
-             values ($1, 'page-draw-test', $1, 'http://localhost', 'none')
-             on conflict (id) do nothing",
-        )
-        .bind(source)
-        .execute(pool)
-        .await
-        .unwrap();
-    }
-
     /// The mirror's counts (#2826) are every live item of the kinds, by
     /// the key of the parent each names (an object, or the last of a chain)
     /// and by its chip's tone with the reader's tone for a word over it; a
@@ -338,7 +324,6 @@ mod tests {
         knobas_db::migrate::run(&pool).await.expect("migrations");
         let pid = std::process::id();
         let (source, kind) = (format!("draw-count-{pid}"), format!("job-{pid}"));
-        configured(&pool, &source).await;
         let payloads = [
             (
                 serde_json::json!({"lane": {"key": "a"}, "state": "failed"}),
@@ -451,7 +436,6 @@ mod tests {
         knobas_db::migrate::run(&pool).await.expect("migrations");
         let pid = std::process::id();
         let (source, kind) = (format!("kept-count-{pid}"), format!("kept-{pid}"));
-        configured(&pool, &source).await;
         for (n, state) in ["waiting", "waiting", "failed"].iter().enumerate() {
             let id = format!("{source}:{n}");
             sqlx::query("insert into knobas.entity (id, kind) values ($1, $2)")
