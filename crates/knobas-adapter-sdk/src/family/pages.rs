@@ -101,6 +101,41 @@ impl<A: Adapter> DrawsGuest for A {
     }
 }
 
+/// `rail-counts.rail-draw-with-counts` (1.12.0, #2826): the records and
+/// the counts decoded, the adapter's rail encoded as `PageRail`'s JSON. A
+/// record or a count that does not decode draws nothing.
+#[cfg(since_1_12)]
+mod rail_counts {
+    use crate::Adapter;
+    use crate::bindings::exports::knobas::adapter::rail_counts::Guest;
+    use crate::bindings::knobas::adapter::types as wit;
+    use crate::convert::{self, to_json};
+
+    impl<A: Adapter> Guest for A {
+        fn rail_draw_with_counts(
+            instance: wit::Instance,
+            page: String,
+            records: Vec<String>,
+            counts: Vec<String>,
+        ) -> Option<String> {
+            let records = super::page_records(&records)?;
+            let counts: Vec<knobas_source::page::RecordCount> = counts
+                .iter()
+                .map(|count| serde_json::from_str(count))
+                .collect::<Result<_, _>>()
+                .ok()?;
+            Adapter::rail_draw_with_counts(
+                &A::new(convert::instance(instance)),
+                &page,
+                &records,
+                &counts,
+            )
+            .as_ref()
+            .map(to_json)
+        }
+    }
+}
+
 /// The mirror's records a draw is handed, each `PageRecord`'s JSON: none
 /// where one does not decode, which draws nothing.
 fn page_records(records: &[String]) -> Option<Vec<knobas_source::page::PageRecord>> {

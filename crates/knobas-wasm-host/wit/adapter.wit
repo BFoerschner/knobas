@@ -23,7 +23,8 @@
 /// adds `pages.wit` (spec #2719) and 1.10.0 `payloads.wit` (#2778); 1.11.0
 /// adds no file, only `payload-views` to `payloads.wit` (#2808) and blocks
 /// and action fields that cross inside a view's JSON (spec #2784). 1.12.0
-/// adds no file, only `backfill` to `payloads.wit` (#2821). Each
+/// adds no file, only `backfill` to `payloads.wit` (#2821) and
+/// `rail-counts` to `pages.wit` (#2826). Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the

@@ -283,5 +283,10 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
             version == "1.12.0",
             "{version} exports backfill"
         );
+        assert_eq!(
+            adapter.draws_rail_with_counts(),
+            version == "1.12.0",
+            "{version} exports rail-counts"
+        );
     }
 }

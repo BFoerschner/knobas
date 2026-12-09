@@ -6,9 +6,11 @@
 //! built before [`PAGES_FROM`], which could not have declared it. The page's
 //! reads and draws join [`Exports`] as they cross: the view of an address
 //! (#2726) first, then the rail of a source's page (#2735), and the rows a
-//! filter left out, read by their keys (#2766).
+//! filter left out, read by their keys (#2766). The rail drawn handed the
+//! mirror's counts beside its records (`rail-counts`, 1.12.0, #2826) is
+//! asked in place of `rail-draw` where the component exports it.
 
-use knobas_source::page::{PageAddress, PageRail, PageRecord};
+use knobas_source::page::{PageAddress, PageRail, PageRecord, RecordCount};
 use knobas_source::table::TableRow;
 use knobas_source::view::SourceView;
 use knobas_source::{SourceDescriptor, SourceError};
@@ -22,6 +24,10 @@ const PAGE_VIEWS_EXPORT: &str = "knobas:adapter/page-views";
 
 /// The interface the page's draws from the mirror are exported in (#2738).
 const PAGE_DRAWS_EXPORT: &str = "knobas:adapter/page-draws";
+
+/// The interface the rail drawn handed the mirror's counts is exported in
+/// (1.12.0, #2826).
+const RAIL_COUNTS_EXPORT: &str = "knobas:adapter/rail-counts";
 
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
@@ -47,6 +53,8 @@ pub(crate) struct Exports {
     page_draw: Option<ComponentExportIndex>,
     /// `page-draws.rail-draw` (1.9.0, #2739).
     rail_draw: Option<ComponentExportIndex>,
+    /// `rail-counts.rail-draw-with-counts` (1.12.0, #2826).
+    rail_draw_with_counts: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -59,7 +67,18 @@ impl Exports {
             page_rows: crate::optional_export(component, PAGE_VIEWS_EXPORT, "page-rows")?,
             page_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "page-draw")?,
             rail_draw: crate::optional_export(component, PAGE_DRAWS_EXPORT, "rail-draw")?,
+            rail_draw_with_counts: crate::optional_export(
+                component,
+                RAIL_COUNTS_EXPORT,
+                "rail-draw-with-counts",
+            )?,
         })
+    }
+
+    /// Whether the component draws its rail handed the mirror's counts
+    /// (`rail-counts`, 1.12.0, #2826).
+    pub(crate) fn draws_rail_with_counts(&self) -> bool {
+        self.rail_draw_with_counts.is_some()
     }
 }
 
@@ -242,6 +261,35 @@ pub(crate) fn rail_draw(
         "rail-draw",
         params,
         &format!("drawing the rail of page {page:?} from the mirror"),
+        "the source's row stands alone until it answers",
+    )
+}
+
+/// `rail-counts.rail-draw-with-counts` of page `page` from `records` and
+/// the mirror's `counts` (1.12.0, #2826), a pure drawing call as
+/// [`rail_draw`] is; [`rail_draw`] from the records alone where the
+/// component exports none, as one built against 1.11.0 or earlier.
+pub(crate) fn rail_draw_with_counts(
+    source: &WasmSource,
+    page: &str,
+    records: &[PageRecord],
+    counts: &[RecordCount],
+) -> Option<PageRail> {
+    let Some(index) = source.adapter().inner.families.pages.rail_draw_with_counts else {
+        return rail_draw(source, page, records);
+    };
+    let params = (
+        source.instance().clone(),
+        page.to_owned(),
+        records.iter().map(convert::to_json).collect::<Vec<_>>(),
+        counts.iter().map(convert::to_json).collect::<Vec<_>>(),
+    );
+    super::code_reads::pure(
+        source,
+        Some(index),
+        "rail-draw-with-counts",
+        params,
+        &format!("drawing the rail of page {page:?} from the mirror's counts"),
         "the source's row stands alone until it answers",
     )
 }

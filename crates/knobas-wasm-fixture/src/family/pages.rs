@@ -418,7 +418,7 @@ pub(crate) fn page_rail(fixture: &Fixture, page: &str) -> Result<Option<PageRail
     let Some(now) = fixture.lanes else {
         return Ok(Some(PageRail::default()));
     };
-    Ok(Some(rail(&fixture.id, &lanes::held(now))))
+    Ok(Some(held_rail(&fixture.id, &lanes::held(now))))
 }
 
 /// The rail of the fixture's page drawn from `records`, the mirror's
@@ -436,48 +436,97 @@ pub(crate) fn rail_draw(fixture: &Fixture, page: &str, records: &[PageRecord]) -
             .filter(|record| record.kind == lanes::TRANSFER)
             .map(|record| &record.payload),
     );
-    Some(rail(&fixture.id, &held))
+    Some(held_rail(&fixture.id, &held))
+}
+
+/// The yard's rail drawn from the mirror's `counts` (#2826): the rows and
+/// counts [`page_rail`] answers, each count the transfers of the mirror in
+/// the lane (their parent, `<source>:lane-<key>`) whose chip draws that
+/// state's tone, however many records the draw is handed. `None` for a page
+/// that is not the fixture's.
+#[cfg(since_1_12)]
+pub(crate) fn rail_counted(
+    fixture: &Fixture,
+    page: &str,
+    counts: &[knobas_adapter_sdk::spi::page::RecordCount],
+) -> Option<PageRail> {
+    if page != ROLE {
+        return None;
+    }
+    let source = &fixture.id;
+    let n = |lane: Option<&str>, state: &str| {
+        let (tone, parent) = (state_tone(state), lane.map(|key| format!("{source}:lane-{key}")));
+        counts
+            .iter()
+            .filter(|count| count.kind == lanes::TRANSFER && count.tone == Some(tone))
+            .filter(|count| parent.is_none() || count.parent == parent)
+            .map(|count| usize::try_from(count.count).unwrap_or(usize::MAX))
+            .sum()
+    };
+    Some(rail(source, &n))
+}
+
+/// The tone of a state the rail counts, as the transfer's `state` map
+/// draws it (`lanes::payload_paths`).
+#[cfg(since_1_12)]
+fn state_tone(state: &str) -> knobas_adapter_sdk::spi::Tone {
+    match state {
+        "running" => knobas_adapter_sdk::spi::Tone::Info,
+        "waiting" => knobas_adapter_sdk::spi::Tone::Warn,
+        _ => knobas_adapter_sdk::spi::Tone::Err,
+    }
 }
 
 /// The yard's rail over `held`: the group *Lanes*, and under it a row per
 /// lane, each with its mark and its counts.
-fn rail(source: &str, held: &[lanes::Held]) -> PageRail {
-    let mark = |of: &[&lanes::Held]| {
+fn held_rail(source: &str, held: &[lanes::Held]) -> PageRail {
+    let n = |lane: Option<&str>, state: &str| {
+        held.iter()
+            .filter(|t| lane.is_none_or(|key| t.lane_key == key) && t.state == state)
+            .count()
+    };
+    rail(source, &n)
+}
+
+/// The yard's rail where `n(lane, state)` is how many transfers of `lane`
+/// (by its key; `None` for the whole yard) are in `state`: the group
+/// *Lanes*, and under it a row per lane, each with its mark and its counts.
+fn rail(source: &str, n: &dyn Fn(Option<&str>, &str) -> usize) -> PageRail {
+    let mark = |lane: Option<&str>| {
         ["failed", "waiting", "running"]
             .into_iter()
-            .find(|state| of.iter().any(|t| t.state == *state))
+            .find(|state| n(lane, state) > 0)
             .map(tone)
     };
     let rows: Vec<Value> = lanes::LANES
         .iter()
         .map(|(key, name, _)| {
-            let in_lane: Vec<&lanes::Held> = held.iter().filter(|t| t.lane_key == *key).collect();
             json!({
-                "key": key, "label": name, "tone": mark(&in_lane), "path": "", "state": { "scope": [key] },
-                "counts": counts(&in_lane, Some((key, name))),
+                "key": key, "label": name, "tone": mark(Some(*key)), "path": "", "state": { "scope": [key] },
+                "counts": counts(&|state| n(Some(*key), state), Some((key, name))),
                 // The lane is the transfers' parent (#2753): its menu offers *Keep finished…*.
                 "entity": format!("{source}:lane-{key}"),
             })
         })
         .collect();
-    let all: Vec<&lanes::Held> = held.iter().collect();
+    let all = |state: &str| n(None, state);
     decoded(json!({
         "rows": [{
-            "key": "lanes", "label": "Lanes", "tone": mark(&all), "path": "", "state": { "tab": ["lanes"] },
+            "key": "lanes", "label": "Lanes", "tone": mark(None), "path": "", "state": { "tab": ["lanes"] },
             "rows": rows, "folded": false, "counts": counts(&all, None),
         }],
         "counts": counts(&all, None),
     }))
 }
 
-/// The rail's three counts of `of` (#2736), in fixed columns: running,
-/// waiting, failed. Each opens the yard's table in `lane` (its key and
-/// name; `None` for the whole yard) with that state's pill on.
-fn counts(of: &[&lanes::Held], lane: Option<(&str, &str)>) -> Vec<Value> {
+/// The rail's three counts (#2736), in fixed columns: running, waiting,
+/// failed, `n(state)` of each. Each opens the yard's table in `lane` (its
+/// key and name; `None` for the whole yard) with that state's pill on.
+fn counts(n: &dyn Fn(&str) -> usize, lane: Option<(&str, &str)>) -> Vec<Value> {
     ["running", "waiting", "failed"]
         .into_iter()
         .map(|state| {
-            let n = of.iter().filter(|t| t.state == state).count();
+            let n = n(state);
             let noun = if n == 1 { "transfer" } else { "transfers" };
             let (title, scope) = match lane {
                 Some((key, name)) => (

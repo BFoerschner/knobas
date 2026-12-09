@@ -164,6 +164,71 @@ async fn the_rail_drawn_from_the_mirror_is_the_rail_the_source_answers() {
     );
 }
 
+/// The rail drawn handed the mirror's counts (#2826,
+/// `rail-counts.rail-draw-with-counts`): handed the counts of the records,
+/// the 1.12.0 component draws the source's rail; handed counts of more than
+/// the records hold, it counts from the counts, lane by lane. A component
+/// built against 1.11.0 exports none, and the host asks it `rail-draw`
+/// with the records alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rail_drawn_with_the_mirror_s_counts_counts_from_them() {
+    use knobas_source::Tone;
+    use knobas_source::page::RecordCount;
+    let source = yard(&knobas_wasm_host::load_fixture());
+    let records = records(source.as_ref(), "transfer").await;
+    let d = source.descriptor();
+    let kinds = vec!["transfer".to_owned()];
+    let counts = RecordCount::of("yard", &kinds, &records, &d.payload_paths);
+    let read = source
+        .page_rail(PAGE)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has a rail");
+    assert_eq!(
+        source.rail_draw_with_counts(PAGE, &records, &counts),
+        Some(read.clone())
+    );
+
+    // 1,200 more failed transfers in the reefer lane than the records hold.
+    let mut more = counts.clone();
+    RecordCount::add(
+        &mut more,
+        "transfer",
+        Some("yard:lane-reefer".to_owned()),
+        Some(Tone::Err),
+        1200,
+    );
+    let busy = source
+        .rail_draw_with_counts(PAGE, &records, &more)
+        .expect("drawn");
+    let failed = |counts: &[knobas_source::page::RailCount]| counts[2].count;
+    assert_eq!(failed(&busy.counts), failed(&read.counts) + 1200);
+    let lanes = &busy.rows[0].rows;
+    for (lane, was) in lanes.iter().zip(&read.rows[0].rows) {
+        let more = if lane.key == "reefer" { 1200 } else { 0 };
+        assert_eq!(failed(&lane.counts), failed(&was.counts) + more, "{}", lane.key);
+        assert_eq!(lane.counts[..2], was.counts[..2], "{}", lane.key);
+    }
+    assert_eq!(
+        source.rail_draw_with_counts("wasm-fixture:another", &records, &more),
+        None
+    );
+
+    let older = yard(&knobas_wasm_host::load_fixture_at(
+        &knobas_wasm_host::fixture_component_v1_11(),
+    ));
+    assert_eq!(
+        older.rail_draw_with_counts(PAGE, &records, &more),
+        older.rail_draw(PAGE, &records),
+        "the 1.11.0 build draws from the records alone"
+    );
+    assert_eq!(
+        older.rail_draw(PAGE, &records),
+        Some(read),
+        "which count what they hold"
+    );
+}
+
 // -- Rows past what the mirror keeps (#2747): `page-views.page-older`.
 
 /// The started instant a transfer row's key names, in unix seconds: the

@@ -561,6 +561,15 @@ impl WasmAdapter {
         self.inner.families.payloads.sync_anew().is_some()
     }
 
+    /// Whether the component draws its page's rail handed the mirror's
+    /// counts (`rail-counts.rail-draw-with-counts`, 1.12.0, #2826). A
+    /// source of one that does not is asked `page-draws.rail-draw` with the
+    /// records alone.
+    #[must_use]
+    pub fn draws_rail_with_counts(&self) -> bool {
+        self.inner.families.pages.draws_rail_with_counts()
+    }
+
     /// Whether the host reads the descriptor's `web_sign_in` (1.7.0,
     /// ADR-0050): where the source's own website shows its sign-in form, so
     /// a saved web sign-in is filled there by itself. A component built

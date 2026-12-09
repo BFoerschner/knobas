@@ -1285,6 +1285,32 @@ pub trait Adapter: Sized + 'static {
         let _ = (page, records);
         None
     }
+
+    /// [`rail_draw`](Adapter::rail_draw) handed the mirror's `counts`
+    /// beside its `records` (1.12.0, #2826):
+    /// `knobas_source::Source::rail_draw_with_counts`. knobas asks it in
+    /// place of `rail_draw`. Each count is how many live items of a kind
+    /// your page `draws` name one parent (its entity id) and draw their
+    /// state chip in one tone, the reader's tones included, over every such
+    /// item the mirror holds: past 1,000 of a kind the records are its
+    /// newest, the counts every one. Count your rail from them, and draw
+    /// its rows as `rail_draw` does. Battery clause 42 holds that handed
+    /// the counts of the records it is handed, it draws what `rail_draw`
+    /// draws from them.
+    ///
+    /// A pure call. The default draws from the records alone, as
+    /// `rail_draw`. Built against 1.11.0 or earlier, it is never called:
+    /// knobas asks `rail_draw`.
+    #[cfg(since_1_12)]
+    fn rail_draw_with_counts(
+        &self,
+        page: &str,
+        records: &[knobas_source::page::PageRecord],
+        counts: &[knobas_source::page::RecordCount],
+    ) -> Option<knobas_source::page::PageRail> {
+        let _ = counts;
+        self.rail_draw(page, records)
+    }
 }
 
 /// The editor's plain text as plain HTML, every character of it text: a

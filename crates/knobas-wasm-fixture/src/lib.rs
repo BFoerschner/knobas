@@ -2001,6 +2001,19 @@ impl Adapter for Fixture {
         family::pages::rail_draw(self, page, records)
     }
 
+    /// The yard's rail counted from the mirror's counts (#2826), from the
+    /// 1.12.0 build on.
+    #[cfg(since_1_12)]
+    fn rail_draw_with_counts(
+        &self,
+        page: &str,
+        records: &[knobas_adapter_sdk::spi::page::PageRecord],
+        counts: &[knobas_adapter_sdk::spi::page::RecordCount],
+    ) -> Option<knobas_adapter_sdk::spi::page::PageRail> {
+        let _ = records;
+        family::pages::rail_counted(self, page, counts)
+    }
+
     /// The notes a view left under `"behind"` (#2666).
     #[cfg(since_1_8)]
     fn follow_up(&self, note: &str) -> Result<(), SourceError> {
