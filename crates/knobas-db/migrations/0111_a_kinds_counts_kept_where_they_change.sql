@@ -37,12 +37,17 @@
 -- * **A run whose sweep tombstoned** items nobody handed counts its
 --   source's counted kinds again, in its transaction: it walked the source
 --   whole, so the count costs what it read anyway.
+-- * **A run, before its own transaction**, counts each kind its pages
+--   draw or its nav counts that has no count under its paths (#2830), so a
+--   read during the run finds it stored and never waits out the run.
 -- * **A read** that finds a kind of a source never counted, or counted
 --   under other paths, counts it before it answers.
 -- * Removing the source deletes its rows (`knobas_sync::config::delete`),
 --   and the purge a run in flight leaves behind deletes them again once that
---   run settles. A backup rebuilds them, never carries them: the `sync`
---   schema is not in an archive (section 16.12).
+--   run settles.
+-- * A backup never carries them: the `sync` schema is not in an archive
+--   (section 16.12). After a restore, the first run or read of each kind
+--   counts it again.
 --
 -- ## No foreign keys
 --
