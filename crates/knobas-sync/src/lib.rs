@@ -854,7 +854,6 @@ async fn run_locked(
         cursor,
         upserted,
         deleted,
-        rewritten,
         expired_on_arrival,
         emitted,
         whole,
@@ -881,7 +880,6 @@ async fn run_locked(
             cursor,
             sink.upserted,
             sink.deleted,
-            sink.rewritten,
             sink.expired,
             sink.emitted,
             sink.whole,
@@ -963,6 +961,14 @@ async fn run_locked(
     } else {
         0
     };
+    // The kinds' counts (#2828): every item the adapter handed moved its own
+    // rows as its batch was written, and an item that expired moves its
+    // rows as it expires. The sweep tombstones items nobody handed, so a
+    // run that swept counts the source's counted kinds again; it walked the
+    // source whole, so the count is the size of what it read anyway.
+    if swept > 0 {
+        kind_count::recount_in(&mut **tx, source_id).await?;
+    }
 
     // The tombstone hold (#2702): after the sweep and the adapter's own
     // tombstones are in, before anything is built on them. `deleted` counts
@@ -993,14 +999,6 @@ async fn run_locked(
     // activity line and its "removed" see a run that only expired items
     // (#2770). Counted after the hold, which never counts expiry.
     let swept = swept + expired_on_arrival + expired_after;
-
-    // The kinds' counts (#2828), counted again where this run changed the
-    // mirror: an item rewritten, handed as a tombstone, swept or expired.
-    // In this transaction, so no reader sees the run's items with the
-    // counts from before it.
-    if rewritten > 0 || deleted > 0 || swept > 0 {
-        kind_count::recount_in(&mut **tx, source_id).await?;
-    }
 
     // A run's per-item work, over the mirror this run left: also a
     // refresh's, for its one item (ADR-0031).
@@ -1491,12 +1489,20 @@ impl<'t, 'c> PgSink<'t, 'c> {
             .drain(..)
             .map(|item| (item.entity.to_string(), item))
             .collect();
+        // The kinds' counts (#2828) move by what the batch's items held
+        // before it and hold after it: written, tombstoned, raised from a
+        // tombstone or expired on arrival, each is one of these.
+        let moved: Vec<String> = batch.keys().cloned().collect();
+        let shares = kind_count::Shares::before(&mut **self.tx, &self.source_id, &moved).await?;
         // Expiry on arrival (#2751): an item past its keep time is not
         // written. Its kind still arrived, for the sweep's emptiness guard.
         let arrived = self.expiry.arrived(self.tx, &mut batch).await?;
         self.emitted.extend(arrived.kinds);
         self.expired += arrived.expired;
         if batch.is_empty() {
+            shares
+                .settle(&mut **self.tx, &self.source_id, &moved)
+                .await?;
             return Ok(());
         }
 
@@ -1555,6 +1561,9 @@ impl<'t, 'c> PgSink<'t, 'c> {
         sqlx::query(ITEM_STAMP)
             .bind(&ids)
             .execute(&mut **self.tx)
+            .await?;
+        shares
+            .settle(&mut **self.tx, &self.source_id, &moved)
             .await?;
 
         // Counted only once the rows are actually in the transaction.

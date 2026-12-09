@@ -9,11 +9,13 @@
 //!
 //! - **A read** ([`read`]) counts a kind of a source first where it was
 //!   never counted, or counted under other paths, then answers its rows.
-//! - **A run** that changed the mirror counts its source's counted kinds
-//!   again ([`recount_in`]), in its own transaction.
-//! - **A refresh** moves the rows of the items it writes by what each held
-//!   before ([`Shares::before`]) and after ([`Shares::settle`]), in its own
-//!   transaction.
+//! - **Every batch of items** a run or a refresh writes moves the rows by
+//!   what its items held before ([`Shares::before`]) and after
+//!   ([`Shares::settle`]), in the writer's transaction; so does an item
+//!   that expires after a run, and a refresh's tombstone.
+//! - **A run whose sweep tombstoned** items nobody handed counts its
+//!   source's counted kinds again ([`recount_in`]): it walked the source
+//!   whole, so the count costs what it read anyway.
 //!
 //! Values are stored, never tones: the reader's tone for a word is applied
 //! when the rows are read. Each element of a row's `vals` is `null` where
@@ -296,8 +298,9 @@ pub async fn read(
 }
 
 /// Count every counted kind of `source_id` again under its stored paths, in
-/// `conn`'s transaction: a run that changed the mirror, and anything else
-/// that wrote it by other means (a test's hand-written rows).
+/// `conn`'s transaction: a run whose sweep tombstoned items nobody handed,
+/// and anything that wrote the mirror past the engine (a test's
+/// hand-written rows).
 ///
 /// # Errors
 ///

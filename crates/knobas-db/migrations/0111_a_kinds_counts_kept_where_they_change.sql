@@ -30,11 +30,13 @@
 --
 -- ## When it is written
 --
--- * **A run** that changed the mirror (rewrote an item, tombstoned or
---   expired one) counts its source's counted kinds again, in its own
---   transaction (`knobas_sync::kind_count`).
--- * **A refresh** and a direct write move the rows of the items they wrote
---   by what each held before and after, in their own transaction.
+-- * **Every batch of items** a run, a refresh or a direct write writes
+--   moves the rows by what its items held before and after, in the
+--   writer's transaction (`knobas_sync::kind_count`); so does an item that
+--   expires after a run, and a refresh's tombstone.
+-- * **A run whose sweep tombstoned** items nobody handed counts its
+--   source's counted kinds again, in its transaction: it walked the source
+--   whole, so the count costs what it read anyway.
 -- * **A read** that finds a kind of a source never counted, or counted
 --   under other paths, counts it before it answers.
 -- * Removing the source cascades. A backup rebuilds it, never carries it:
@@ -42,8 +44,10 @@
 --
 -- ## What it costs
 --
--- Nothing at the migration: two empty tables. A count is the statement the
--- readers ran before, once per changing run instead of once per read.
+-- Nothing at the migration: two empty tables. A batch's move is the
+-- readers' old statement over the batch's items, before and after; a
+-- whole count is that statement over the kind, once per sweeping run
+-- instead of once per read.
 
 create table sync.kind_count_paths (
   source_id  text        not null references knobas.source_config (id) on delete cascade,
