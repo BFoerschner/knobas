@@ -3410,6 +3410,31 @@ pub trait Source: Send + Sync {
         let _ = (page, records);
         None
     }
+
+    /// [`rail_draw`](Source::rail_draw) handed the mirror's counts beside
+    /// its records (#2826, interface 1.12.0): what knobas asks for the rail
+    /// drawn from the mirror. `counts` are the live items of each kind the
+    /// page [`draws`](role::RolePage::draws), every one the mirror holds and
+    /// not only the newest [`page::PAGE_DRAW_RECORDS`], by parent and by the
+    /// tone of their state chip, the reader's tones included, as the nav
+    /// counts them ([`page::RecordCount`]). Count from them rather than the
+    /// records: past 1,000 of a kind the records are its newest, not every
+    /// one. The rows and counts are still [`page_rail`](Source::page_rail)'s,
+    /// as for `rail_draw`.
+    ///
+    /// The default draws from the records alone, as `rail_draw` does, and
+    /// so does a component built against 1.11.0 or earlier. Battery clause
+    /// 42 holds that handed the counts of the records it is handed, it draws
+    /// what `rail_draw` draws from them. Pure.
+    fn rail_draw_with_counts(
+        &self,
+        page: &str,
+        records: &[page::PageRecord],
+        counts: &[page::RecordCount],
+    ) -> Option<page::PageRail> {
+        let _ = counts;
+        self.rail_draw(page, records)
+    }
 }
 
 /// Where a syncing adapter hands its items. Implemented by the sync engine;

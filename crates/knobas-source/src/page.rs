@@ -204,6 +204,119 @@ pub struct PageRecord {
 /// whole however many newer items another kind has.
 pub const PAGE_DRAW_RECORDS: usize = 1000;
 
+/// One count of the mirror a rail drawn from it is handed beside its
+/// records (#2826, [`Source::rail_draw_with_counts`](crate::Source::rail_draw_with_counts)):
+/// how many live items of `kind` name `parent` and draw a state chip in
+/// `tone`, over every such item the mirror holds, however many records the
+/// draw is handed. Plain serde data: on the WIT, one JSON per count,
+/// `{"kind": "transfer", "parent": "yard:lane-reefer", "tone": "err",
+/// "count": 1203}`, `parent` and `tone` left out when `None`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordCount {
+    /// One of the page's `draws`.
+    pub kind: String,
+    /// The entity id of the parent the items name, `<source>:<key>` in
+    /// their own source, the key read as the kind's `parent` declaration
+    /// reads it ([`ParentPath::key`](crate::ParentPath::key),
+    /// [`resolve_parent_key`](knobas_spi_types::payload::resolve_parent_key)).
+    /// `None` for the items that name no parent key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// The tone the items' state chip draws, as the kind's `state` map
+    /// says it with the reader's tone for a word over it, as the nav counts
+    /// it. `None` for the items whose chip draws no tone, or none at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<crate::Tone>,
+    /// How many, never zero: a parent and tone no item stands in is left
+    /// out.
+    pub count: u64,
+}
+
+impl RecordCount {
+    /// The counts of `records` of source `source`, by kind, parent and tone
+    /// as `paths` (the kinds' payload paths, the reader's tones merged in)
+    /// say them: what knobas hands a rail drawn from the mirror, counted
+    /// there over every live item rather than these records. In the order
+    /// knobas hands them: by kind as `kinds` lists them, then by parent
+    /// (`None` first), then by tone (`ok`, `warn`, `err`, `info`, `muted`,
+    /// none). A record of a kind not in `kinds` is not counted.
+    #[must_use]
+    pub fn of(
+        source: &str,
+        kinds: &[String],
+        records: &[PageRecord],
+        paths: &[crate::KindPaths],
+    ) -> Vec<Self> {
+        let mut counts: Vec<Self> = Vec::new();
+        for record in records {
+            if !kinds.contains(&record.kind) {
+                continue;
+            }
+            let declared = paths.iter().find(|paths| paths.kind == record.kind);
+            let parent = declared
+                .and_then(|paths| {
+                    knobas_spi_types::payload::resolve_parent_key(&record.payload, &paths.parent)
+                })
+                .map(|key| format!("{source}:{key}"));
+            let tone = declared
+                .and_then(|paths| {
+                    knobas_spi_types::payload::resolve_state(&record.payload, &paths.state)
+                })
+                .and_then(|chip| chip.tone);
+            Self::add(&mut counts, &record.kind, parent, tone, 1);
+        }
+        Self::sort(&mut counts, kinds);
+        counts
+    }
+
+    /// `n` more items of `kind` under `parent` in `tone`, joined to the
+    /// count of the same three in `counts`.
+    pub fn add(
+        counts: &mut Vec<Self>,
+        kind: &str,
+        parent: Option<String>,
+        tone: Option<crate::Tone>,
+        n: u64,
+    ) {
+        if n == 0 {
+            return;
+        }
+        match counts
+            .iter_mut()
+            .find(|c| c.kind == kind && c.parent == parent && c.tone == tone)
+        {
+            Some(count) => count.count = count.count.saturating_add(n),
+            None => counts.push(Self {
+                kind: kind.to_owned(),
+                parent,
+                tone,
+                count: n,
+            }),
+        }
+    }
+
+    /// `counts` in the order [`RecordCount::of`] names.
+    pub fn sort(counts: &mut [Self], kinds: &[String]) {
+        fn rank(tone: Option<crate::Tone>) -> u8 {
+            match tone {
+                Some(crate::Tone::Ok) => 0,
+                Some(crate::Tone::Warn) => 1,
+                Some(crate::Tone::Err) => 2,
+                Some(crate::Tone::Info) => 3,
+                Some(crate::Tone::Muted) => 4,
+                None => 5,
+            }
+        }
+        let at = |kind: &str| kinds.iter().position(|k| k == kind).unwrap_or(usize::MAX);
+        counts.sort_by(|a, b| {
+            at(&a.kind)
+                .cmp(&at(&b.kind))
+                .then_with(|| a.parent.cmp(&b.parent))
+                .then_with(|| rank(a.tone).cmp(&rank(b.tone)))
+        });
+    }
+}
+
 /// The most characters one value of the view state has (#2729): a search's
 /// words, a picked row's key. A longer value is dropped before the read.
 pub const STATE_VALUE_MAX: usize = 256;
@@ -333,6 +446,63 @@ pub fn check_opens_at(descriptor: &crate::SourceDescriptor) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2826: records are counted by kind, by the key of the parent they
+    /// name (the direct one, the last of a chain), and by their chip's
+    /// tone; a word no value names draws no tone, and a kind the page does
+    /// not draw is not counted.
+    #[test]
+    fn records_are_counted_by_kind_parent_and_tone() {
+        use crate::{KindPaths, ParentPath, PayloadPath, StatePath, StateValue, Tone};
+        let record = |kind: &str, payload: serde_json::Value| PageRecord {
+            id: format!("yard:{kind}"),
+            kind: kind.to_owned(),
+            payload,
+        };
+        let records = [
+            record("transfer", serde_json::json!({"lane": {"key": "lane-a"}, "state": "failed"})),
+            record("transfer", serde_json::json!({"lane": [{"key": "x"}, {"key": " lane-a "}], "state": "failed"})),
+            record("transfer", serde_json::json!({"lane": {"key": "lane-b"}, "state": "running"})),
+            record("transfer", serde_json::json!({"state": "lost"})),
+            record("lane", serde_json::json!({"key": "lane-a"})),
+            record("other", serde_json::json!({"state": "failed"})),
+        ];
+        let paths = [KindPaths {
+            kind: "transfer".into(),
+            parent: vec![ParentPath {
+                kind: "lane".into(),
+                at: PayloadPath::of(["lane"]),
+                names: Vec::new(),
+                key: vec![PayloadPath::of(["key"])],
+            }],
+            state: vec![StatePath {
+                at: PayloadPath::of(["state"]),
+                open: false,
+                text_at: None,
+                values: vec![
+                    StateValue::of("running", Tone::Info),
+                    StateValue::of("failed", Tone::Err),
+                ],
+            }],
+            ..KindPaths::default()
+        }];
+        let kinds = ["lane", "transfer"].map(String::from);
+        let count = |kind: &str, parent: Option<&str>, tone, count| RecordCount {
+            kind: kind.to_owned(),
+            parent: parent.map(str::to_owned),
+            tone,
+            count,
+        };
+        assert_eq!(
+            RecordCount::of("yard", &kinds, &records, &paths),
+            [
+                count("lane", None, None, 1),
+                count("transfer", None, None, 1),
+                count("transfer", Some("yard:lane-a"), Some(Tone::Err), 2),
+                count("transfer", Some("yard:lane-b"), Some(Tone::Info), 1),
+            ]
+        );
+    }
 
     /// #2749: a write pressed on an address targets the place, by one
     /// spelling the shell builds too (`addressTarget` in

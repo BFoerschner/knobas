@@ -1121,6 +1121,45 @@ where
     //     none a blank one -- see `SourceView::check_search_fields`. Held in
     //     clause 33's loop above, the tabs it reads included. Not on a
     //     detail: a detail has no view state, and its filters draw nothing.
+    // 42. The rail drawn handed the mirror's counts (#2826, interface
+    //     1.12.0): for each page that `draws` kinds, handed the full sync's
+    //     live records of them and the counts of exactly those records
+    //     (`RecordCount::of`), `rail_draw_with_counts` draws what
+    //     `rail_draw` draws from the records alone. The counts add only what
+    //     the records cannot say: every item past the newest 1,000 of a kind.
+    check_rail_counts(&*s, &d, &sink.0);
+}
+
+/// Clause 42: handed the counts of the records it is handed, the rail drawn
+/// with counts is the rail drawn from the records alone.
+fn check_rail_counts(
+    s: &dyn crate::Source,
+    d: &crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) {
+    for claim in &d.roles {
+        let Some(page) = claim.page.as_ref().filter(|page| !page.draws.is_empty()) else {
+            continue;
+        };
+        let records: Vec<crate::page::PageRecord> = items
+            .iter()
+            .filter(|item| !item.deleted && page.draws.contains(&item.kind))
+            .map(|item| crate::page::PageRecord {
+                id: item.entity.to_string(),
+                kind: item.kind.clone(),
+                payload: item.payload.clone(),
+            })
+            .collect();
+        let counts =
+            crate::page::RecordCount::of(&d.id, &page.draws, &records, &d.payload_paths);
+        assert_eq!(
+            s.rail_draw_with_counts(&claim.role, &records, &counts),
+            s.rail_draw(&claim.role, &records),
+            "clause 42: rail_draw_with_counts of page {:?}, handed the counts of the records it \
+             is handed, must draw what rail_draw draws from those records",
+            claim.role
+        );
+    }
 }
 
 /// Clause 40: a backfill handed the position it discards walks from the top.
@@ -3822,6 +3861,13 @@ mod tests {
         /// position rather than from the top, and so hands nothing on a
         /// source nothing changed (#2821).
         BackfillsFromTheDiscardedPosition,
+        /// Claims `test:thing` with a page drawn from its tickets, whose rail
+        /// drawn from the mirror counts them, from the counts where it is
+        /// handed them (#2826): conforming.
+        DrawsItsRailWithCounts,
+        /// The same, but its rail drawn with counts counts one more ticket
+        /// than the counts of the records it is handed say (#2826).
+        DrawsItsRailWithCountsUnlikeItsRecords,
         /// Reads nothing by id and walks its item with what stands under it
         /// (ADR-0047), finding nothing on a source nothing changed: the
         /// conforming case of the walk.
@@ -3849,6 +3895,26 @@ mod tests {
                 }
                 Fault::Unreachable => Some(SourceError::Unreachable("connection refused".into())),
             }
+        }
+
+        /// The rail of page `page` of the adapters that draw theirs
+        /// (#2826): one top count of `n` tickets; `None` for every other
+        /// adapter or page.
+        fn ticket_rail(&self, page: &str, n: u64) -> Option<crate::page::PageRail> {
+            let draws = matches!(
+                self.behavior,
+                Behavior::DrawsItsRailWithCounts | Behavior::DrawsItsRailWithCountsUnlikeItsRecords
+            );
+            (draws && page == "test:thing").then(|| crate::page::PageRail {
+                rows: Vec::new(),
+                counts: vec![crate::page::RailCount {
+                    tone: crate::Tone::Info,
+                    count: n,
+                    title: format!("{n} tickets"),
+                    path: String::new(),
+                    state: crate::page::ViewState::new(),
+                }],
+            })
         }
     }
 
@@ -3957,6 +4023,14 @@ mod tests {
                         | Behavior::OpensItsTicketsWhereItAnswersNoPage
                         | Behavior::OpensItsTicketsAtAPathWithoutTheKey => {
                             vec![RoleClaim::new("test:thing", []).with_page("Things")]
+                        }
+                        Behavior::DrawsItsRailWithCounts
+                        | Behavior::DrawsItsRailWithCountsUnlikeItsRecords => {
+                            vec![
+                                RoleClaim::new("test:thing", [])
+                                    .with_page("Things")
+                                    .with_page_draws(&["ticket"]),
+                            ]
                         }
                         Behavior::DeclaresAPageWithABlankName => {
                             vec![RoleClaim::new("test:thing", []).with_page(" ")]
@@ -5035,6 +5109,35 @@ mod tests {
                 return self.sync(Some(discarded), sink).await;
             }
             self.sync(None, sink).await
+        }
+
+        /// The rail drawn from the mirror (#2739) of the adapters that draw
+        /// theirs: one top count, of every ticket it is handed.
+        fn rail_draw(
+            &self,
+            page: &str,
+            records: &[crate::page::PageRecord],
+        ) -> Option<crate::page::PageRail> {
+            let n = records.iter().filter(|r| r.kind == "ticket").count();
+            self.ticket_rail(page, u64::try_from(n).unwrap_or(u64::MAX))
+        }
+
+        /// Handed the counts (#2826), the same rail counted from them; the
+        /// adapter that counts unlike its records counts one more.
+        fn rail_draw_with_counts(
+            &self,
+            page: &str,
+            records: &[crate::page::PageRecord],
+            counts: &[crate::page::RecordCount],
+        ) -> Option<crate::page::PageRail> {
+            let _ = records;
+            let n: u64 = counts
+                .iter()
+                .filter(|c| c.kind == "ticket")
+                .map(|c| c.count)
+                .sum();
+            let more = u64::from(self.behavior == Behavior::DrawsItsRailWithCountsUnlikeItsRecords);
+            self.ticket_rail(page, n + more)
         }
 
         /// Handed the payload, the adapter that draws a live item as dropped
@@ -7068,6 +7171,24 @@ mod tests {
             Behavior::ViewsWithThePayloadAsDropped,
             "view_with_payload of test:1, an item the source still has, must draw the sections \
              view draws",
+        )
+        .await;
+    }
+
+    /// The rail drawn from the mirror handed its counts (#2826, clause 42)
+    /// draws what the records alone draw where the counts are theirs.
+    #[tokio::test]
+    async fn accepts_a_rail_drawn_with_the_counts_of_its_records() {
+        run(Behavior::DrawsItsRailWithCounts)
+            .await
+            .expect("the rail counted from the counts is the rail counted from the records");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_rail_drawn_with_counts_unlike_its_records() {
+        rejects(
+            Behavior::DrawsItsRailWithCountsUnlikeItsRecords,
+            "clause 42: rail_draw_with_counts of page \"test:thing\"",
         )
         .await;
     }
