@@ -89,32 +89,48 @@ pub(crate) async fn synced_at(pool: &PgPool, source_id: &str) -> Option<DateTime
 /// per kind (#2823), so a kind of few items, such as the scenarios a busy
 /// server's processes run under, is handed whole however many newer items
 /// another kind has. Empty on a failed read, which draws nothing.
+///
+/// One query per kind, merged here, rather than one `lateral` over the
+/// kinds: a kind bound as a value is planned for its own rows, so a kind of
+/// few items is read through `item_ticket_brief_idx` and a busy one as the
+/// single query read every kind before #2823, with the newest rows sorted
+/// first and only those looked up in `knobas.entity`. A `lateral` takes the
+/// kind as a parameter it can't plan for: on a mirror of 1.5 M items it
+/// scanned `sync.item` and the whole of `knobas.entity` once per kind, with
+/// twice the buffers of the query before it.
 pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) -> Vec<PageRecord> {
-    if kinds.is_empty() {
-        return Vec::new();
+    let limit = i64::try_from(PAGE_DRAW_RECORDS).unwrap_or(i64::MAX);
+    let mut drawn: Vec<(DateTime<Utc>, PageRecord)> = Vec::new();
+    for (at, kind) in kinds.iter().enumerate() {
+        if kinds[..at].contains(kind) {
+            continue;
+        }
+        let Ok(rows) = sqlx::query_as::<_, (String, String, serde_json::Value, DateTime<Utc>)>(
+            "select i.entity_id, i.kind, i.payload,
+                    coalesce(i.item_updated_at, i.synced_at) as newest
+               from sync.item i
+               join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
+              where i.source_id = $1 and i.kind = $2
+              order by newest desc, i.entity_id
+              limit $3",
+        )
+        .bind(source_id)
+        .bind(kind)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+        else {
+            return Vec::new();
+        };
+        drawn.extend(
+            rows.into_iter()
+                .map(|(id, kind, payload, newest)| (newest, PageRecord { id, kind, payload })),
+        );
     }
-    let rows: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
-        "select r.entity_id, r.kind, r.payload
-           from (select distinct kind from unnest($2::text[]) kind) k
-           cross join lateral (
-                 select i.entity_id, i.kind, i.payload,
-                        coalesce(i.item_updated_at, i.synced_at) as newest
-                   from sync.item i
-                   join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
-                  where i.source_id = $1 and i.kind = k.kind
-                  order by newest desc, i.entity_id
-                  limit $3) r
-          order by r.newest desc, r.entity_id",
-    )
-    .bind(source_id)
-    .bind(kinds)
-    .bind(i64::try_from(PAGE_DRAW_RECORDS).unwrap_or(i64::MAX))
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    rows.into_iter()
-        .map(|(id, kind, payload)| PageRecord { id, kind, payload })
-        .collect()
+    // Newest first across the kinds, ties by id as the query breaks them
+    // (`entity_id` compares bytewise, as `str` does).
+    drawn.sort_by(|(a_at, a), (b_at, b)| b_at.cmp(a_at).then_with(|| a.id.cmp(&b.id)));
+    drawn.into_iter().map(|(_, record)| record).collect()
 }
 
 /// The most rows one read past the mirror asks for (#2747).
@@ -210,4 +226,65 @@ pub(crate) async fn draw(
         .await
         .ok()??;
     Some((view, at))
+}
+
+#[cfg(test)]
+mod tests {
+    /// The kinds' records are merged newest first, by the item's own
+    /// instant else its sync's, ties by id, with no tombstone among them
+    /// and a kind named twice handed once (#2823).
+    #[tokio::test]
+    async fn the_kinds_records_are_handed_newest_first_and_live_only() {
+        let pool = knobas_db::test_util::test_pool().await;
+        knobas_db::migrate::run(&pool).await.expect("migrations");
+        let source = format!("draw-merge-{}", std::process::id());
+        // (key, kind, item instant in hours before now, synced hours before
+        // now, tombstoned)
+        let items: [(&str, &str, Option<i32>, i32, bool); 6] = [
+            ("p1", "process", Some(1), 9, false),
+            ("s1", "scenario", Some(2), 9, false),
+            ("p2", "process", None, 3, false),
+            ("s2", "scenario", Some(4), 9, false),
+            ("p3", "process", Some(4), 9, false),
+            ("p0", "process", Some(0), 9, true),
+        ];
+        for (key, kind, at, synced, tombstoned) in items {
+            let id = format!("{source}:{key}");
+            sqlx::query(
+                "insert into knobas.entity (id, kind, deleted_at)
+                 values ($1, $2, case when $3 then now() end)",
+            )
+            .bind(&id)
+            .bind(kind)
+            .bind(tombstoned)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "insert into sync.item (entity_id, source_id, kind, payload, item_updated_at, synced_at)
+                 values ($1, $2, $3, '{}', now() - make_interval(hours => $4),
+                         now() - make_interval(hours => $5))",
+            )
+            .bind(&id)
+            .bind(&source)
+            .bind(kind)
+            .bind(at)
+            .bind(synced)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let kinds = ["scenario", "process", "scenario"].map(String::from);
+        let handed: Vec<String> = super::records(&pool, &source, &kinds)
+            .await
+            .into_iter()
+            .map(|record| {
+                record
+                    .id
+                    .trim_start_matches(&format!("{source}:"))
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(handed, ["p1", "s1", "p2", "p3", "s2"]);
+    }
 }
