@@ -848,3 +848,162 @@ async fn the_kept_counts_follow_what_expires() {
     f.run_at(noon() + Duration::days(8)).await.unwrap();
     assert_eq!(kept().await, at(&[("running", 1)]));
 }
+
+/// What the readers' statement before #2828 answers for `kind` of `source`
+/// by `by`, from every live payload: the truth the kept counts must hold.
+async fn counted_from_the_payloads(
+    pool: &PgPool,
+    source: &str,
+    kind: &str,
+    by: &[Vec<String>],
+) -> Vec<(String, u64)> {
+    use sqlx::Row as _;
+    let columns: String = (0..by.len())
+        .map(|n| format!("i.payload #> ${}::text[], ", n + 3))
+        .collect();
+    let groups = (1..=by.len())
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let grouped = if by.is_empty() {
+        String::new()
+    } else {
+        format!(" group by {groups}")
+    };
+    let sql = format!(
+        "select {columns}count(*) from sync.item i join knobas.entity e on e.id = i.entity_id
+          where i.kind = $1 and i.source_id = $2 and e.deleted_at is null{grouped}"
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(kind)
+        .bind(source);
+    for path in by {
+        query = query.bind(path);
+    }
+    let mut rows: Vec<(String, u64)> = query
+        .fetch_all(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| {
+            let vals: Vec<Option<serde_json::Value>> =
+                (0..by.len()).map(|n| row.try_get(n).unwrap()).collect();
+            let n: i64 = row.try_get(by.len()).unwrap();
+            (
+                serde_json::json!(vals).to_string(),
+                u64::try_from(n).unwrap(),
+            )
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// **The kept counts never drift from the payloads (#2828).** A seeded
+/// random sequence of runs (items written, changed, tombstoned by the
+/// source, expired after the run and on arrival, lanes swept) and refreshes
+/// (an item read again, or gone), each followed by the kept counts of both
+/// kinds held to what the readers' old statement answers from every live
+/// payload.
+#[tokio::test]
+async fn the_kept_counts_match_the_payloads_over_a_random_sequence() {
+    let f = Fixture::new().await;
+    let source = f.source.id.clone();
+    let declared = f.source.descriptor().payload_paths;
+    let by_run = knobas_sync::kind_count::paths_of(declared.iter().find(|p| p.kind == "run"));
+    assert_eq!(
+        by_run.len(),
+        3,
+        "the state, and the lane's key as an object and a chain"
+    );
+    let by_lane = vec![vec!["key".to_owned()]];
+    let kept = |kind: &'static str, by: Vec<Vec<String>>| {
+        let (pool, source) = (f.pool.clone(), source.clone());
+        async move {
+            let mut rows: Vec<(String, u64)> =
+                knobas_sync::kind_count::read(&pool, &[source.as_str()], kind, &by)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| (serde_json::json!(row.vals).to_string(), row.items))
+                    .collect();
+            rows.sort();
+            rows
+        }
+    };
+
+    // A fixed seed: a failure replays.
+    let mut seed: u64 = 0x2828_2026_1209;
+    let mut next = move |n: u64| -> u64 {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    const STATES: [&str; 3] = ["running", "done", "failed"];
+    const LANES: [&str; 4] = ["north", "south", "east", "west"];
+    let mut clock = noon();
+    let (mut swept, mut refreshed, mut gone, mut runs) = (0u64, 0u32, 0u32, 0u32);
+    for step in 0..60 {
+        clock += Duration::hours(i64::try_from(next(30)).unwrap());
+        if step > 0 && next(4) == 0 {
+            // The source moved on since the run: some of what it holds
+            // changed state, so a refresh reads it anew.
+            for r in f.source.next.lock().unwrap().iter_mut() {
+                if next(2) == 0 {
+                    r.state = STATES[usize::try_from(next(3)).unwrap()];
+                    r.finished = (r.state != "running").then_some(clock);
+                }
+            }
+            let key = format!("R-{}", next(12));
+            match f.refresh_at(clock, &key).await.unwrap() {
+                knobas_sync::refresh::RefreshOutcome::Refreshed => refreshed += 1,
+                knobas_sync::refresh::RefreshOutcome::Gone => gone += 1,
+                _ => {}
+            }
+        } else {
+            let mut hand = Vec::new();
+            for n in 0..12 {
+                if next(3) == 0 {
+                    continue;
+                }
+                let state = STATES[usize::try_from(next(3)).unwrap()];
+                let finished = (state != "running")
+                    .then(|| clock - Duration::hours(i64::try_from(next(24 * 10)).unwrap()));
+                hand.push(Run {
+                    deleted: next(10) == 0,
+                    lane: LANES[usize::try_from(next(4)).unwrap()],
+                    ..run(&format!("R-{n}"), state, finished)
+                });
+            }
+            f.hands(hand);
+            *f.source.lanes.lock().unwrap() =
+                LANES.iter().copied().filter(|_| next(4) != 0).collect();
+            if let Ok(report) = f.run_at(clock).await {
+                swept += report.swept;
+                runs += 1;
+            }
+        }
+        assert_eq!(
+            kept("run", by_run.clone()).await,
+            counted_from_the_payloads(&f.pool, &source, "run", &by_run).await,
+            "the runs' kept counts after step {step}"
+        );
+        assert_eq!(
+            kept("lane", by_lane.clone()).await,
+            counted_from_the_payloads(&f.pool, &source, "lane", &by_lane).await,
+            "the lanes' kept counts after step {step}"
+        );
+    }
+    let expired: i64 = sqlx::query_scalar(
+        "select count(*) from knobas.entity e join sync.item i on i.entity_id = e.id
+          where i.source_id = $1 and e.expired",
+    )
+    .bind(&source)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    eprintln!("runs {runs}, swept {swept}, refreshed {refreshed}, gone {gone}, expired {expired}");
+    assert!(runs > 20 && swept > 0 && refreshed > 0 && gone > 0 && expired > 0);
+}
