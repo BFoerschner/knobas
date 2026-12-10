@@ -211,3 +211,19 @@ test("a side whose chain fails is named with its reason in place of the diff", a
   );
   expect(viewer()!.querySelector(".tf-xsd-crow")).toBeNull();
 });
+
+test("a version whose read is refused is named in the comparison's place, beside the one before", async () => {
+  await openPage(picking(5), (handlers) => ({
+    ...handlers,
+    loose_bytes: (args) => {
+      if (args["key"] === `${TRANSFER}-m5`) throw { code: "invalid", message: "the server no longer has it", source_id: null };
+      return handlers["loose_bytes"]!(args);
+    },
+  }));
+  await until(() => drawnAs() === "refused" && compare() !== null, "the refused read was never said");
+  press(compare()!);
+  await until(() => viewer()!.querySelector(".tf-lcmp [role=alert]") !== null, "the comparison never named its sides");
+  expect(text(viewer()!.querySelector(".tf-lcmp [role=alert]"))).toBe(
+    "Could not compare the two versions. The version before: it is binary, with no text to compare: put a step that decodes it on the pipeline. This version: it could not be read: the server no longer has it.",
+  );
+});

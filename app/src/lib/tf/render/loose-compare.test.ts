@@ -59,6 +59,13 @@ describe("what two sides compare as", () => {
     expect(got.kind === "compared" && got.as).toBe("xml");
   });
 
+  test("an ending the viewer reads as XML or JSON names the kind before the content type does", () => {
+    const named = (name: string, type: string | null) => compareSides(name, sideOfBytes(utf8("<a/>"), name, type), sideOfBytes(utf8("<a/>"), name, type));
+    expect(named("Shipping/app.config", null)).toMatchObject({ as: "xml" });
+    expect(named("Shipping/order.geojson", "application/xml")).toMatchObject({ as: "json" });
+    expect(named("Shipping/order.txt", "application/xml")).toMatchObject({ as: null });
+  });
+
   test("anything else, or XML beside JSON, compares by line", () => {
     const plain = (text: string) => sideOfBytes(utf8(text), "Restow/desadvOut.idoc", "text/plain");
     const got = compareSides("Restow/desadvOut.idoc", plain("EDI_DC40 1"), plain("EDI_DC40 2"));

@@ -7,6 +7,7 @@
  */
 import type { DiffFile, PipeRun } from "../../ipc/entity";
 import { contentEnding } from "../../render/defaults";
+import { XML_ENDINGS } from "../../render/languages";
 import { sized } from "../../render/pipeline";
 import { lineDiff } from "../diff/line-diff";
 
@@ -25,6 +26,12 @@ export type Comparison =
 /** A last line's newline ends that line, as git reads a file; it is not one more empty line. */
 const endless = (text: string) => (text.endsWith("\n") ? text.slice(0, -1) : text);
 
+/** A side whose read was refused, named with the reason. */
+export const unread = (why: string): CompareSide => ({ kind: "failed", why: `it could not be read: ${why}` });
+
+/** A side whose chain the app could not run, named with the reason. */
+export const unpiped = (why: string): CompareSide => ({ kind: "failed", why: `its pipeline could not read it: ${why}` });
+
 /** A loose file's bytes as read, with no chain: its text, named by its path and content type. */
 export function sideOfBytes(bytes: Uint8Array, path: string, contentType: string | null): CompareSide {
   // A NUL byte is what makes a file binary, as the backend tells one (`file_text::is_binary`).
@@ -39,13 +46,19 @@ export function sideOfRun(run: PipeRun): CompareSide {
   return { kind: "text", text: endless(run.output.text), name: run.name, contentType: null };
 }
 
-/** What a side is by element: by its name's ending, else by its content type. */
+/** The endings a JSON document is named by, as the diff's *Rendered* plans one (`rendered.ts` `docHint`). */
+const JSON_ENDINGS: readonly string[] = ["json", "geojson", "webmanifest", "har"];
+
+/** What a side is by element: by its name's ending, as the viewer reads an XML file by it, else by its content type. */
 function docKind(name: string, contentType: string | null): "xml" | "json" | null {
-  if (/\.(xml|xsl|xslt|pom|wsdl|xsd)$/i.test(name)) return "xml";
-  if (/\.json$/i.test(name)) return "json";
-  if (/\.[a-z0-9]+$/i.test(name.slice(name.lastIndexOf("/") + 1))) return null;
-  const ending = contentEnding(contentType);
-  return ending === ".xml" ? "xml" : ending === ".json" ? "json" : null;
+  const base = name.slice(name.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  const ending = dot > 0 ? base.slice(dot + 1).toLowerCase() : null;
+  if (ending !== null && XML_ENDINGS.includes(ending)) return "xml";
+  if (ending !== null && JSON_ENDINGS.includes(ending)) return "json";
+  if (ending !== null) return null;
+  const typed = contentEnding(contentType);
+  return typed === ".xml" ? "xml" : typed === ".json" ? "json" : null;
 }
 
 /** The comparison of `before` and `after`, the loose file at `path` and the one it follows. */
@@ -54,6 +67,6 @@ export function compareSides(path: string, before: CompareSide, after: CompareSi
   if (before.kind === "failed" || after.kind === "failed") {
     return { kind: "failed", before: before.kind === "failed" ? before.why : null, after: after.kind === "failed" ? after.why : null };
   }
-  const kinds = [docKind(before.name, before.contentType), docKind(after.name, after.contentType)];
-  return { kind: "compared", as: kinds[0] === kinds[1] ? kinds[0]! : null, before: before.text, after: after.text, lines: lineDiff(path, before.text, after.text) };
+  const [was, is] = [docKind(before.name, before.contentType), docKind(after.name, after.contentType)];
+  return { kind: "compared", as: was === is ? was : null, before: before.text, after: after.text, lines: lineDiff(path, before.text, after.text) };
 }

@@ -41,7 +41,7 @@
   import { inputOf, pipedFile, sized, stepName, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
-  import { sideOfBytes, sideOfRun, type CompareSide } from "./loose-compare";
+  import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
   import TfLooseCompare from "./TfLooseCompare.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
   import { push } from "../../shell/toasts.svelte";
@@ -150,9 +150,11 @@
   const beforeKey = $derived(before?.key ?? null);
   const beforePath = $derived(before?.path ?? null);
   const beforeType = $derived(before?.content_type ?? null);
+  /** Comparing, while the list still holds the one it follows: a watch read that drops it shows this version again. */
+  const compared = $derived(comparing && beforeKey !== null);
   let earlier = $state.raw<CompareSide>({ kind: "reading" });
   $effect(() => {
-    if (!comparing || beforeKey === null || beforePath === null) return;
+    if (!compared || beforeKey === null || beforePath === null) return;
     const [now, at, named, type] = [chain, beforeKey, beforePath, beforeType];
     earlier = { kind: "reading" };
     let live = true;
@@ -161,9 +163,9 @@
       now === null
         ? from.bytes(at).then(
             (bytes) => sideOfBytes(bytes, named, type),
-            (cause: unknown) => ({ kind: "failed", why: `it could not be read: ${ipcErrorMessage(cause)}` }),
+            (cause: unknown) => unread(ipcErrorMessage(cause)),
           )
-        : from.piped(at, named, now).then(sideOfRun, (cause: unknown) => ({ kind: "failed", why: `its pipeline could not read it: ${ipcErrorMessage(cause)}` }));
+        : from.piped(at, named, now).then(sideOfRun, (cause: unknown) => unpiped(ipcErrorMessage(cause)));
     void asked.then((side) => live && (earlier = side));
     return () => {
       live = false;
@@ -172,9 +174,9 @@
   /** This file's side: what it read, or what its chain gave. */
   const later = $derived.by((): CompareSide => {
     if (read.kind === "reading") return { kind: "reading" };
-    if (read.kind === "refused") return { kind: "failed", why: `it could not be read: ${read.why}` };
+    if (read.kind === "refused") return unread(read.why);
     if (chain === null) return sideOfBytes(read.bytes, path, contentType);
-    if (pipeRefused !== null) return { kind: "failed", why: `its pipeline could not read it: ${pipeRefused}` };
+    if (pipeRefused !== null) return unpiped(pipeRefused);
     return ran === null ? { kind: "reading" } : sideOfRun(ran);
   });
 
@@ -256,11 +258,7 @@
       {/if}
     </span>
   </header>
-  {#if read.kind === "reading"}
-    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {path.slice(cut)}…</p>
-  {:else if read.kind === "refused"}
-    <div class="tf-banner tf-err" role="alert">Could not read {path.slice(cut)}: {read.why}</div>
-  {:else}
+  {#if read.kind === "read"}
     {#if offer !== null}
       {@const step = offer.step}
       <TfPipeOffer
@@ -299,12 +297,18 @@
         <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
       {/if}
     {/if}
-    {#if comparing}
-      <TfLooseCompare {path} before={earlier} after={later} />
-    {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
-      <p class="tf-empty tf-dim tf-fpad" role="status">Running {chain.map((s) => stepName(s, stepCommands.list)).join(" → ")}…</p>
-    {:else if drawn !== null}
-      <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
-    {/if}
+  {/if}
+  <!-- The comparison stands in the file's place whatever this version's read did, so a side refused is named there
+       with its reason (#2848); the bar above stays put as it is toggled. -->
+  {#if compared}
+    <TfLooseCompare {path} before={earlier} after={later} />
+  {:else if read.kind === "reading"}
+    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {path.slice(cut)}…</p>
+  {:else if read.kind === "refused"}
+    <div class="tf-banner tf-err" role="alert">Could not read {path.slice(cut)}: {read.why}</div>
+  {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
+    <p class="tf-empty tf-dim tf-fpad" role="status">Running {chain.map((s) => stepName(s, stepCommands.list)).join(" → ")}…</p>
+  {:else if drawn !== null}
+    <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
   {/if}
 </article>
