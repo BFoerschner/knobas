@@ -291,5 +291,9 @@ async fn take_and_base64_on_the_xml_message_s_value_give_a_pdf() {
         "{:?}",
         String::from_utf8_lossy(&pdf[..16.min(pdf.len())])
     );
-    assert!(pdf.ends_with(b"%%EOF\n"), "{}", String::from_utf8_lossy(&pdf));
+    assert!(
+        pdf.ends_with(b"%%EOF\n"),
+        "{}",
+        String::from_utf8_lossy(&pdf)
+    );
 }
