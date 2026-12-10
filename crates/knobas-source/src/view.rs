@@ -2514,6 +2514,55 @@ mod tests {
         probes
     }
 
+    /// A `follows` names a loose file of the same view (#2848, clause 43):
+    /// one listed after it and one in another file list of the view stand,
+    /// a key no file list of the view names is refused.
+    #[test]
+    fn a_loose_file_follows_any_loose_file_of_its_view() {
+        let list = |files: &[(&str, Option<&str>)]| Block::FileList {
+            files: files
+                .iter()
+                .map(|&(key, follows)| FileListEntry {
+                    file: LooseFile {
+                        key: key.into(),
+                        path: format!("Shipping/{key}.json"),
+                        content_type: None,
+                        size: None,
+                        unchanging: true,
+                        follows: follows.map(Into::into),
+                    },
+                    line: None,
+                })
+                .collect(),
+            pick: "message".into(),
+        };
+        let view = |blocks: Vec<Block>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks,
+            }])
+        };
+        let keys = ["message".to_owned()];
+        let later = view(vec![list(&[("m-1", Some("m-2")), ("m-2", None)])]);
+        assert_eq!(later.check_file_lists(&keys), Ok(()));
+        let across = view(vec![
+            list(&[("m-1", None)]),
+            Block::Stack {
+                blocks: vec![list(&[("m-2", Some("m-1"))])],
+            },
+        ]);
+        assert_eq!(across.check_file_lists(&keys), Ok(()));
+        let lacking = view(vec![list(&[("m-1", None), ("m-2", Some("m-3"))])]);
+        let error = lacking.check_file_lists(&keys).unwrap_err();
+        assert!(
+            error.starts_with(r#"loose file "m-2" follows "m-3", which no file list"#),
+            "{error}"
+        );
+    }
+
     /// A page head written before tabs (#2726) reads with none and writes
     /// back without the key, so an older adapter's answer is unchanged
     /// (#2729).
