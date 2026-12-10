@@ -1032,6 +1032,12 @@ where
     //     item's detail, which names no keys. 33 and 35 to 39 hold on every
     //     tab a page head of those addresses names too (a trace stands on its
     //     item's *Trace* tab).
+    // 43. A file list keeps its shape (spec #2838, #2842, interface
+    //     1.13.0): each loose file's key and path not empty, no two keys
+    //     alike in a view, and its pick a key the page names -- see
+    //     `SourceView::check_file_lists`. Held in this loop, the tabs it
+    //     reads included (a transfer's messages stand on its *Messages*
+    //     tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1082,6 +1088,9 @@ where
                 }
                 if let Err(error) = view.check_search_fields(keys) {
                     panic!("page_view of {address:?}: clause 41: {error}");
+                }
+                if let Err(error) = view.check_file_lists(keys) {
+                    panic!("page_view of {address:?}: clause 43: {error}");
                 }
             }
             Ok(None) => {}
@@ -3816,6 +3825,16 @@ mod tests {
         /// The same timeline, oldest first, its `focus` on a third entry it
         /// did not send (clause 38, #2810).
         DrawsATimelineFocusedPastItsEntries,
+        /// Claims `test:thing` with a page that names the keys `tab` and
+        /// `file`, whose first address draws a head with the tabs
+        /// *Overview* and *Files* (`tab=files`), and whose *Files* draws a
+        /// file list of two loose files picked by `file`: conforming
+        /// (clause 43, #2842).
+        DrawsAFileListOnATab,
+        /// The same, its second loose file's path blank (clause 43).
+        DrawsAFileListWithABlankPath,
+        /// The same, both loose files keyed alike (clause 43).
+        DrawsAFileListKeyedTwice,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4051,6 +4070,14 @@ mod tests {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["q", "in"]),
+                            ]
+                        }
+                        Behavior::DrawsAFileListOnATab
+                        | Behavior::DrawsAFileListWithABlankPath
+                        | Behavior::DrawsAFileListKeyedTwice => {
+                            vec![
+                                RoleClaim::new("test:thing", [])
+                                    .with_page_state_keys("Things", &["tab", "file"]),
                             ]
                         }
                         Behavior::ClaimsAnotherAdaptersCustomRole => {
@@ -4744,6 +4771,48 @@ mod tests {
                                 block: Box::new(filters),
                             }],
                         }],
+                    },
+                ])));
+            }
+            let second_file = match self.behavior {
+                Behavior::DrawsAFileListOnATab => Some(("m-2", "Shipping/statusIn.json")),
+                Behavior::DrawsAFileListWithABlankPath => Some(("m-2", " ")),
+                Behavior::DrawsAFileListKeyedTwice => Some(("m-1", "Shipping/statusIn.json")),
+                _ => None,
+            };
+            if let Some((key, path)) = second_file
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let on_files = address
+                    .state
+                    .get("tab")
+                    .is_some_and(|tab| tab == &["files"]);
+                let block = if on_files {
+                    serde_json::json!({ "type": "file_list", "pick": "file", "files": [
+                        { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml",
+                                    "content_type": "application/xml", "size": 812, "unchanging": true },
+                          "line": "Map to DESADV" },
+                        { "file": { "key": key, "path": path } },
+                    ] })
+                } else {
+                    serde_json::json!({
+                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
+                        "sub": null, "facts": [], "actions": [],
+                        "tabs": [
+                            { "name": "Overview", "key": "tab", "value": null },
+                            { "name": "Files", "key": "tab", "value": "files" },
+                        ],
+                    })
+                };
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
                     },
                 ])));
             }
@@ -5798,6 +5867,36 @@ mod tests {
         rejects(
             Behavior::DrawsATimelineGoingBackOnItsDetail,
             "the source view of test:1, which names no view state: clause 38: timeline entry 1 (\"Lift failed.\")",
+        )
+        .await;
+    }
+
+    // -- clause 43: a file list keeps its shape, on a tab too (#2842) -------
+
+    #[tokio::test]
+    async fn accepts_a_files_tab_whose_file_list_keeps_its_shape() {
+        run(Behavior::DrawsAFileListOnATab)
+            .await
+            .expect("two loose files keyed apart, each with a path, picked by a key the page names");
+    }
+
+    /// The viewer shows the path and the defaults match it, so a blank one
+    /// is refused, on the tab the first address's head names.
+    #[tokio::test]
+    async fn rejects_a_loose_file_with_a_blank_path() {
+        rejects(
+            Behavior::DrawsAFileListWithABlankPath,
+            "clause 43: loose file \"m-2\" has a blank path",
+        )
+        .await;
+    }
+
+    /// The byte read is asked by the key, so two alike are refused.
+    #[tokio::test]
+    async fn rejects_two_loose_files_keyed_alike() {
+        rejects(
+            Behavior::DrawsAFileListKeyedTwice,
+            "clause 43: two loose files of the view share the key \"m-1\"",
         )
         .await;
     }

@@ -222,7 +222,9 @@ impl SourceView {
                 // What it arranges is walked on its own.
                 | Block::Columns { .. }
                 | Block::Stack { .. }
-                | Block::SidePanel { .. } => {}
+                | Block::SidePanel { .. }
+                // A loose file is read on a press; it writes nothing.
+                | Block::FileList { .. } => {}
             }
         });
     }
@@ -395,6 +397,53 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether every [`Block::FileList`] of the view, those an arrangement
+    /// holds too, keeps its shape (spec #2838, #2842): each loose file's key
+    /// and path not empty, no two keys alike in the view (the byte read is
+    /// asked by the key), and its `pick` a key of `keys`, the view state its
+    /// page names (a key the page does not name is dropped from the address,
+    /// so no pick would stand). Battery clause 43.
+    ///
+    /// # Errors
+    ///
+    /// The first loose file or pick that breaks it, in words.
+    pub fn check_file_lists(&self, keys: &[String]) -> Result<(), String> {
+        let mut seen: Vec<&str> = Vec::new();
+        for block in self.every_block() {
+            let Block::FileList { files, pick } = block else {
+                continue;
+            };
+            if !keys.contains(pick) {
+                return Err(format!(
+                    "a file list picks by key {pick:?}, which its page does not name in `state_keys` ({keys:?})"
+                ));
+            }
+            for entry in files {
+                let file = &entry.file;
+                if file.key.trim().is_empty() {
+                    return Err(format!(
+                        "a loose file at {:?} has a blank key: the byte read is asked by it",
+                        file.path
+                    ));
+                }
+                if file.path.trim().is_empty() {
+                    return Err(format!(
+                        "loose file {:?} has a blank path: the viewer shows it and the defaults match it",
+                        file.key
+                    ));
+                }
+                if seen.contains(&file.key.as_str()) {
+                    return Err(format!(
+                        "two loose files of the view share the key {:?}: the byte read could not tell them apart",
+                        file.key
+                    ));
+                }
+                seen.push(&file.key);
+            }
+        }
+        Ok(())
+    }
+
     /// Whether only the view's table rows carry a bulk-able action (spec
     /// #2784, #2799): [`ViewAction::bulk`] picks rows to act on together, so
     /// on the toolbar, an actions block, a page head, a note or a problem
@@ -437,7 +486,8 @@ impl SourceView {
                 | Block::Stack { .. }
                 | Block::SidePanel { .. }
                 | Block::Steps { .. }
-                | Block::Timeline { .. } => None,
+                | Block::Timeline { .. }
+                | Block::FileList { .. } => None,
             };
             if let Some(error) = found {
                 return Err(error);
@@ -517,7 +567,8 @@ impl SourceView {
                 | Block::Stack { .. }
                 | Block::SidePanel { .. }
                 | Block::Steps { .. }
-                | Block::Timeline { .. } => {}
+                | Block::Timeline { .. }
+                | Block::FileList { .. } => {}
             }
         }
         Ok(())
@@ -830,6 +881,16 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   `context` a quiet line (how many others stopped there); `actions`
 ///   the writes that answer it, each queued as an actions block's is.
 ///   `None` and empty draw none. `knobas:adapter@1.11.0` and later.
+/// - `file_list`: Loose files in the order the adapter gives (spec #2838,
+///   #2842, ADR-0069; CONTEXT.md *file list*), each a [`FileListEntry`]: a
+///   [`LooseFile`] and a line drawn under its name. The shell draws the
+///   viewer beside the picked one, reading its bytes on the press
+///   ([`Source::loose_bytes`](crate::Source::loose_bytes)); the view carries
+///   none of them. `pick` is the key of the view state that names the picked
+///   file's key: with none set the first is picked, and that pick is not
+///   written to the address; a key the list does not hold draws a line in
+///   the viewer saying so. Battery clause 43. `knobas:adapter@1.13.0` and
+///   later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -1080,6 +1141,14 @@ pub enum Block {
         #[serde(default)]
         actions: Vec<ViewAction>,
     },
+    FileList {
+        /// In the adapter's order, the first picked where `pick` names none.
+        files: Vec<FileListEntry>,
+        /// The view-state key that holds the picked file's key: one its page
+        /// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
+        /// battery clause 43).
+        pick: String,
+    },
 }
 
 impl Block {
@@ -1109,7 +1178,8 @@ impl Block {
             | Block::Note { .. }
             | Block::Timeline { .. }
             | Block::Steps { .. }
-            | Block::Problem { .. } => Vec::new(),
+            | Block::Problem { .. }
+            | Block::FileList { .. } => Vec::new(),
         }
     }
 
@@ -1136,7 +1206,8 @@ impl Block {
             | Block::Note { .. }
             | Block::Timeline { .. }
             | Block::Steps { .. }
-            | Block::Problem { .. } => Vec::new(),
+            | Block::Problem { .. }
+            | Block::FileList { .. } => Vec::new(),
         }
     }
 
@@ -1279,6 +1350,79 @@ pub enum FileBytes {
     /// external adapter's byte read that the host's cap stopped, #2672), how
     /// much it read: only a lower bound.
     TooLarge { size: u64 },
+}
+
+/// A loose file (spec #2838, ADR-0069; CONTEXT.md *loose file*): a file in no
+/// repository that a view names and the source hands over only on a press,
+/// through [`Source::loose_bytes`](crate::Source::loose_bytes). A view never
+/// carries a byte of its content, so a held read (`sync.held_read`) keeps
+/// its name, path and size and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct LooseFile {
+    /// The adapter's own name for it, which the byte read is handed back:
+    /// for an integration server's message, its id. Not empty, and apart
+    /// from every other loose file of the view (battery clause 43).
+    pub key: String,
+    /// The path the adapter composes, which the viewer shows and the
+    /// renderer defaults match as a file's: for a message, its scenario,
+    /// its variable and an ending from its content type
+    /// (`Shipping/desadvIn.xml`). Not empty (battery clause 43).
+    pub path: String,
+    /// Its media type where known (`application/xml`): the renderer it opens
+    /// with where no default's pattern matches its path. Left out when
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub content_type: Option<String>,
+    /// Its size in bytes where known. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub size: Option<u64>,
+    /// Whether its bytes never change: a message once written is never
+    /// written again, and a new version is a new loose file. Left out when
+    /// `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub unchanging: bool,
+}
+
+/// One row of a [`Block::FileList`] (spec #2838, #2842): the loose file and
+/// the line drawn under its name (for a message, the step that wrote it).
+/// Every string is source text, interpolated.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct FileListEntry {
+    pub file: LooseFile,
+    /// Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub line: Option<String>,
+}
+
+/// What a view that names a loose file answered for (spec #2838, #2842): an
+/// address on the adapter's page (`{"page": PageAddress}`), or an item's
+/// detail (`{"item": "<source>:<key>"}`). [`Source::loose_bytes`](crate::Source::loose_bytes)
+/// is handed it back with the loose file's key.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "entity.ts")]
+pub enum LooseAt {
+    Page(crate::page::PageAddress),
+    Item(String),
+}
+
+/// What [`Source::loose_bytes`](crate::Source::loose_bytes) answers for one
+/// loose file (spec #2838, #2842). Never on the wire as data: the app hands
+/// the bytes to the shell raw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LooseBytes {
+    /// The whole file, read from the server now, at most the cap asked for.
+    Read(Vec<u8>),
+    /// The file is longer than the cap, and none of it was kept: its size
+    /// where known (from a read the host's cap stopped, how much was
+    /// offered, a lower bound).
+    TooLarge { size: Option<u64> },
 }
 
 /// One step of a [`Block::Tree`]'s or [`Block::File`]'s trail: a
@@ -2290,6 +2434,31 @@ mod tests {
                     ..ViewAction::new(crate::SOURCE_ACTION, "Retry…")
                 }],
             },
+            Block::FileList {
+                files: vec![
+                    FileListEntry {
+                        file: LooseFile {
+                            key: "m-1".into(),
+                            path: "Shipping/desadvIn.xml".into(),
+                            content_type: Some("application/xml".into()),
+                            size: Some(812),
+                            unchanging: true,
+                        },
+                        line: Some("Map to DESADV".into()),
+                    },
+                    FileListEntry {
+                        file: LooseFile {
+                            key: "m-2".into(),
+                            path: "Shipping/statusIn".into(),
+                            content_type: None,
+                            size: None,
+                            unchanging: false,
+                        },
+                        line: None,
+                    },
+                ],
+                pick: "message".into(),
+            },
         ];
         for block in &probes {
             match block {
@@ -2311,7 +2480,8 @@ mod tests {
                 | Block::Settings { .. }
                 | Block::Actions { .. }
                 | Block::Tree { .. }
-                | Block::File { .. } => {}
+                | Block::File { .. }
+                | Block::FileList { .. } => {}
             }
         }
         probes
@@ -2426,7 +2596,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 19, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 20, "a block lost its probe");
     }
 
     /// #2794: a timeline entry's `heading` and `chips`, a chip's `state` and

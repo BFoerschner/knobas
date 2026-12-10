@@ -3257,6 +3257,35 @@ pub trait Source: Send + Sync {
         let _ = (entity, url, name, sink);
         Ok(false)
     }
+    /// The bytes of the [loose file](view::LooseFile) keyed `key` that the
+    /// view of `at` named (spec #2838, #2842, ADR-0069), read whole up to
+    /// `cap` bytes, the pipeline's input cap ([`view::BYTES_CAP`]). Asked
+    /// only on a person's press to open it, never by the watch: knobas reads
+    /// it in the interactive lane.
+    ///
+    /// `payload` is the payload the mirror holds live of the item the loose
+    /// file names, where it names one, so the adapter can answer once its
+    /// server no longer has the file; knobas never reads it itself
+    /// (ADR-0007). `None` where it names none, or the mirror holds nothing
+    /// live of it.
+    ///
+    /// A file longer than `cap` is
+    /// [`LooseBytes::TooLarge`](view::LooseBytes::TooLarge); the adapter
+    /// stops reading past the cap and never answers a cut file. A key the
+    /// view did not name is a [`SourceError::Protocol`].
+    ///
+    /// `Ok(None)`, the default, is **this adapter reads no loose files**:
+    /// such an adapter names none in its views.
+    async fn loose_bytes(
+        &self,
+        at: &view::LooseAt,
+        key: &str,
+        payload: Option<&serde_json::Value>,
+        cap: u64,
+    ) -> Result<Option<view::LooseBytes>, SourceError> {
+        let _ = (at, key, payload, cap);
+        Ok(None)
+    }
     /// The view of one address on this adapter's page (spec #2719,
     /// ADR-0066): `address`'s path, which this adapter owns, on the page its
     /// custom role's claim declares, with the view state knobas keeps in the
