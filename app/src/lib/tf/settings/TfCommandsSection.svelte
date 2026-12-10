@@ -152,7 +152,7 @@
 <div class="tf-stg-sec">
   <h2>Last runs</h2>
   <p class="tf-stg-p">
-    The last 200 runs, kept in a file of knobas's own that no backup carries. What a run printed is kept only until knobas quits, and a run on a message is listed only until then.
+    The last 200 runs, kept in a file of knobas's own that no backup carries. What a run printed is kept only until knobas quits, and a run on a loose file is listed only until then.
   </p>
   {#if store.rows.length > 0}
     <table class="tf-tbl tf-rnd-tbl tf-oo-runs">

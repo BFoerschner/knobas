@@ -38,9 +38,9 @@
 .tf-vt-right { text-align: right; font-variant-numeric: tabular-nums; }
 /* A row's actions and the echo of a write pressed there (#2748): at the row's end, in the room of one row. */
 .tf-vt-acts { display: flex; justify-content: flex-end; align-items: center; gap: var(--control-gap); }
-/* A row's links (#2869): before its actions, each a ghost link cut to the column's fixed width. */
+/* A row's links (#2869): before its actions, each a ghost link, its words (`.tf-cut`) cut to the column's fixed width. */
 .tf-vt-links { display: flex; align-items: center; gap: var(--control-gap); overflow: hidden; }
-.tf-vt-links > a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-vt-links > a { min-width: 0; }
 /* A row's pick box (#2799), at its start, and the header's, which picks every drawn row. */
 .tf-vt-pick { display: flex; align-items: center; justify-content: center; padding: 0; }
 .tf-vt-pick input { margin: 0; }

@@ -37,6 +37,8 @@
  *   thing in all of them (the key table);
  * - (p) a rule hides a row's value on `:focus-within`: focus on a row's link reveals nothing, and only `row-room.ts` knows
  *   what the group covers;
+ * - (q) two stylesheets each style one block's root (a rule whose whole selector is one `tf-` class): the name is taken,
+ *   and the block that stands first is drawn by the other's rules (#2891). The stylesheets every page stands on may;
  * - (d) an allowlist entry has no reason;
  * - (e) an allowlist entry matches nothing.
  *
@@ -927,4 +929,44 @@ test("the ticket page card's copy button and foot button keep the three sizes: t
   expect(sized).toEqual([]);
   // The two lists of rows (`.tf-tksecs`, `.tf-tkacts`) are links and buttons drawn as rows, not `.tf-btn`: they take
   // no control size, so the gate does not size them (design system, *The ticket page's card*).
+});
+
+/** The stylesheets every page stands on: they say the shared half of a block its own stylesheet lays out. */
+const SHARED_SHEETS = new Set(["tokens.css", "chrome.css", "layers.css", "narrow.css"]);
+
+/** Each class whose own rule (`.tf-x { … }`, that selector whole) stands in two or more of `sheets`, with their names. */
+function rootsStyledTwice(sheets: { name: string; css: string }[]): string[] {
+  const by = new Map<string, Set<string>>();
+  for (const { name, css } of sheets) {
+    if (SHARED_SHEETS.has(name)) continue;
+    for (const { selectors } of rules(css)) {
+      const root = selectors.length === 1 ? /^\.(tf-[\w-]+)$/.exec(selectors[0]!)?.[1] : undefined;
+      if (root !== undefined) by.set(root, (by.get(root) ?? new Set()).add(name));
+    }
+  }
+  return [...by].filter(([, names]) => names.size > 1).map(([root, names]) => `${root}: ${[...names].join(" ")}`);
+}
+
+// The file list block took `tf-flist`, the changed-files rail's name, and broke both (#2891, F1 and F2). No test draws
+// the stylesheets, so this reads their names.
+test("(q) no two stylesheets style one block's root, but for the three that did before the rule", () => {
+  const dir = join(ROOT, "lib/tf/css");
+  const sheets = readdirSync(dir).filter((name) => name.endsWith(".css")).sort().map((name) => ({ name, css: readFileSync(join(dir, name), "utf8") }));
+  expect(sheets.length).toBeGreaterThan(30);
+  expect(rootsStyledTwice(sheets), "a block's class is another block's: give the new one a name of its own").toEqual([
+    // The find bar of a doc is drawn over the code's own: one block on two pages.
+    "tf-findbar: code.css docs.css",
+    "tf-dnote: connections.css pr.css",
+    "tf-pane-h: dialogs.css tickets.css",
+  ]);
+});
+
+test("(q) a root styled in two stylesheets fails, and a part of it, a list of selectors and a shared stylesheet pass", () => {
+  const sheets = (blocks: string) => [
+    { name: "code.css", css: ".tf-flist { overflow: auto; } .tf-flist button { width: 100%; }" },
+    { name: "blocks.css", css: blocks },
+    { name: "chrome.css", css: ".tf-flist { scrollbar-width: thin; }" },
+  ];
+  expect(rootsStyledTwice(sheets("@media (max-width: 1180px) { .tf-flist { display: grid; } }"))).toEqual(["tf-flist: code.css blocks.css"]);
+  expect(rootsStyledTwice(sheets(".tf-filelist { display: grid; } .tf-dgrid .tf-flist { gap: 0; } .tf-flist, .tf-ftree { gap: 0; }"))).toEqual([]);
 });

@@ -498,12 +498,14 @@
             <a
               class="tf-btn tf-sm tf-ghost"
               {href}
+              title={link.label}
               onclick={(event) => {
-                if (link.path !== path) return;
+                // A modified press keeps the link's own way.
+                if (link.path !== path || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
                 picked = row.key;
                 open(row, link.state ?? {});
-              }}>{link.label}</a
+              }}><span class="tf-cut">{link.label}</span></a
             >
           {/if}
         {/each}

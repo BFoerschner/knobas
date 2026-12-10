@@ -119,7 +119,7 @@
   import { filesDeclaring, jsonQueryOpen, xmlCheck, xsdLocations } from "../../ipc/api";
   import type { Elsewhere } from "../../render/xsd-locate";
   import { elsewhereOf } from "../render/xsd/xsd-point";
-  import { pipedFile, pipelinePattern, savedAs, suggestion } from "../../render/pipeline";
+  import { isBinary, pipedFile, pipelinePattern, savedAs, suggestion } from "../../render/pipeline";
   import {
     commandSteps as appCommandSteps,
     namedPipelines as appPipelines,
@@ -445,7 +445,7 @@
   /** The bytes knobas reads of a working file (ADR-0049) as the file block the tab draws: text where it is UTF-8, else binary. */
   function diskBlock(full: string, bytes: Uint8Array): FileBlock {
     let text = "";
-    let binary = bytes.includes(0);
+    let binary = isBinary(bytes);
     if (!binary) {
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
