@@ -3,18 +3,22 @@
 //! answers on a press.
 //!
 //! Every transfer carries the same five invented messages, written in this
-//! order by the first steps of its flow, as the mockup's process did:
+//! order by the first steps of its flow, as the mockup's process did. A
+//! message's path is the flow and the variable and has no ending (#2891), so
+//! one variable has one path in every transfer and on every read:
 //!
-//! - `statusIn.json.gz`: 213 bytes of gzip with JSON inside.
-//! - `ordersOut.edi`: a one-line EDIFACT interchange in ISO 8859-1, its
+//! - `statusIn`: 213 bytes of gzip with JSON inside.
+//! - `ordersOut`: a one-line EDIFACT interchange in ISO 8859-1, its
 //!   buyer `Müller GmbH`.
-//! - `invoiceOut`: XML with a PDF in base64 inside. Its path has no ending
-//!   and its text no XML declaration, so the viewer opens it in the XML view
-//!   by its content type and by nothing else.
-//! - `desadvOut.idoc`: a one-line IDoc.
-//! - `statusIn.json.gz` again (#2848): the gzip variable written a second
-//!   time, its JSON's `status` changed, following the first, so the viewer
-//!   offers *Compare with before* on it and compares two JSON bodies.
+//! - `invoiceOut`: XML with a PDF in base64 inside, its text with no XML
+//!   declaration. The yard learns its content type and its size from the
+//!   first read of its bytes, as a real server tells them, so the list names
+//!   neither until then ([`learned`], #2891).
+//! - `desadvOut`: a one-line IDoc.
+//! - `statusIn` again (#2848): the gzip variable written a second
+//!   time, its JSON's `status` changed, at the same path, following the
+//!   first, so the viewer offers *Compare with before* on it and compares two
+//!   JSON bodies.
 //!
 //! A message once written never changes, so each is marked as never
 //! changing: one written again is a new message. But for the IDoc (#2844),
@@ -34,15 +38,15 @@
 //! A **failed** transfer wrote three more (#2843), one for each other
 //! outcome of the byte read:
 //!
-//! - `manifestOut.xml` (`<transfer>-big`): [`BIG`] bytes, past the yard's
+//! - `manifestOut` (`<transfer>-big`): [`BIG`] bytes, past the yard's
 //!   own limit, [`LIMIT`], so the read answers *too large* with its size.
-//! - `statusOut.xml` (`<transfer>-kept`): the yard no longer has it, but
+//! - `statusOut` (`<transfer>-kept`): the yard no longer has it, but
 //!   kept it as an item of the kind [`MESSAGE`] (`message-<transfer>`),
 //!   whose payload holds its bytes in hex and when it was kept, the
 //!   transfer's end. Every sync that hands a failed transfer hands that
 //!   item too ([`kept_items`]). Handed the payload, the read answers the
 //!   bytes as kept; handed none, as no longer there.
-//! - `ackIn.json` (`<transfer>-gone`): no longer there and never kept.
+//! - `ackIn` (`<transfer>-gone`): no longer there and never kept.
 //!
 //! The byte read does not look up whether the transfer it is asked about
 //! failed: a key of these shapes is answered for any transfer.
@@ -50,7 +54,7 @@
 use knobas_adapter_sdk::spi::page::PageAddress;
 use knobas_adapter_sdk::spi::view::LooseAt;
 use knobas_adapter_sdk::spi::{EntityRef, KindInfo};
-use knobas_adapter_sdk::{ByteSink, LooseAnswer, SourceError, SyncItem};
+use knobas_adapter_sdk::{ByteSink, LooseAnswer, SourceError, SyncItem, memory};
 use serde_json::{Value, json};
 
 /// The kind a kept message is an item of (#2843).
@@ -73,30 +77,34 @@ pub(crate) const PICK: &str = "message";
 pub(crate) const TAB: &str = "messages";
 
 /// One message: its name after the flow's, its content type, its bytes,
-/// whether the yard marks it as never changing, and the place (from 1) of
-/// the message it follows, where it is one written again.
+/// whether the yard marks it as never changing, the place (from 1) of
+/// the message it follows, where it is one written again, and whether its
+/// content type and size are known only once its bytes were read.
 struct Message {
     name: &'static str,
     content_type: &'static str,
     bytes: &'static [u8],
     unchanging: bool,
     follows: Option<usize>,
+    late: bool,
 }
 
 const MESSAGES: [Message; 5] = [
     Message {
-        name: "statusIn.json.gz",
+        name: "statusIn",
         content_type: "application/gzip",
         bytes: include_bytes!("messages/status.json.gz"),
         unchanging: true,
         follows: None,
+        late: false,
     },
     Message {
-        name: "ordersOut.edi",
+        name: "ordersOut",
         content_type: "application/edifact",
         bytes: include_bytes!("messages/orders.edi"),
         unchanging: true,
         follows: None,
+        late: false,
     },
     Message {
         name: "invoiceOut",
@@ -104,26 +112,35 @@ const MESSAGES: [Message; 5] = [
         bytes: include_bytes!("messages/invoice.xml"),
         unchanging: true,
         follows: None,
+        late: true,
     },
     Message {
-        name: "desadvOut.idoc",
+        name: "desadvOut",
         content_type: "text/plain",
         bytes: include_bytes!("messages/desadv.idoc"),
         unchanging: false,
         follows: None,
+        late: false,
     },
     Message {
-        name: "statusIn.json.gz",
+        name: "statusIn",
         content_type: "application/gzip",
         bytes: include_bytes!("messages/status-again.json.gz"),
         unchanging: true,
         follows: Some(1),
+        late: false,
     },
 ];
 
 /// The key of transfer `transfer`'s message at `place` (from 1).
 fn key(transfer: &str, place: usize) -> String {
     format!("{transfer}-m{place}")
+}
+
+/// What the kept memory holds the message keyed `key` under once its bytes
+/// were read: from then on the list names its content type and size (#2891).
+fn learned(key: &str) -> String {
+    format!("loose-learned:{key}")
 }
 
 /// The *Messages* tab of transfer `transfer` of flow `flow`, whose steps are
@@ -139,15 +156,19 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str], failed: bool
                 .get(at % steps.len().max(1))
                 .copied()
                 .unwrap_or("Start");
+            let key = key(transfer, at + 1);
+            let known = !message.late || memory::get_text(&learned(&key)).is_some();
             let mut file = json!({
-                "key": key(transfer, at + 1),
+                "key": key,
                 "path": format!("{flow}/{}", message.name),
-                "content_type": message.content_type,
-                "size": message.bytes.len(),
                 "unchanging": message.unchanging,
             });
+            if known {
+                file["content_type"] = json!(message.content_type);
+                file["size"] = json!(message.bytes.len());
+            }
             if let Some(place) = message.follows {
-                file["follows"] = json!(key(transfer, place));
+                file["follows"] = json!(self::key(transfer, place));
             }
             json!({ "file": file, "line": format!("Written by {step}") })
         })
@@ -158,14 +179,14 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str], failed: bool
         files.extend([
             json!({
                 "file": {
-                    "key": format!("{transfer}-big"), "path": format!("{flow}/manifestOut.xml"),
+                    "key": format!("{transfer}-big"), "path": format!("{flow}/manifestOut"),
                     "content_type": "application/xml", "size": BIG, "unchanging": true,
                 },
                 "line": format!("Written by {last}"),
             }),
             json!({
                 "file": {
-                    "key": format!("{transfer}-kept"), "path": format!("{flow}/statusOut.xml"),
+                    "key": format!("{transfer}-kept"), "path": format!("{flow}/statusOut"),
                     "content_type": "application/xml", "size": kept.len(), "unchanging": true,
                     "item": { "kind": MESSAGE, "key": item_key(transfer) },
                 },
@@ -173,7 +194,7 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str], failed: bool
             }),
             json!({
                 "file": {
-                    "key": format!("{transfer}-gone"), "path": format!("{flow}/ackIn.json"),
+                    "key": format!("{transfer}-gone"), "path": format!("{flow}/ackIn"),
                     "content_type": "application/json", "unchanging": true,
                 },
                 "line": format!("Written by {last}"),
@@ -210,7 +231,7 @@ pub(crate) fn is_kept_item(key: &str) -> bool {
     key.starts_with(ITEM_PREFIX)
 }
 
-/// The bytes of transfer `transfer`'s kept message, `statusOut.xml`.
+/// The bytes of transfer `transfer`'s kept message, `statusOut`.
 fn kept_bytes(transfer: &str) -> Vec<u8> {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<status transfer=\"{transfer}\">\n  <state>held at the quay</state>\n</status>\n"
@@ -237,8 +258,8 @@ pub(crate) fn kept_items(source: &str, walk: &[SyncItem]) -> Vec<SyncItem> {
             SyncItem {
                 entity: EntityRef::new(source, &item_key(transfer)),
                 kind: MESSAGE.into(),
-                title: format!("statusOut.xml of {transfer}"),
-                body_text: format!("statusOut.xml, written by transfer {transfer}"),
+                title: format!("statusOut of {transfer}"),
+                body_text: format!("statusOut, written by transfer {transfer}"),
                 author: None,
                 updated_at: item.updated_at,
                 payload: json!({
@@ -391,5 +412,10 @@ pub(crate) fn loose_bytes(
         }));
     }
     sink.write(message.bytes)?;
+    if message.late {
+        // A few bytes a message opened. A memory that is full leaves the
+        // list as it was: the message is read all the same.
+        let _ = memory::set_text(&learned(key), "read");
+    }
     Ok(Some(LooseAnswer::Read))
 }
