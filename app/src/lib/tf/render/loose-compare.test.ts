@@ -1,0 +1,77 @@
+import { describe, expect, test } from "vitest";
+
+import type { PipeRun } from "../../ipc/entity";
+import { compareSides, sideOfBytes, sideOfRun } from "./loose-compare";
+
+const utf8 = (text: string) => new TextEncoder().encode(text);
+const done = (name: string, text: string): PipeRun => ({ outcome: "done", name, output: { kind: "text", text } });
+
+describe("a side of the comparison", () => {
+  test("a read with no chain is its text, named by the loose file's path and content type", () => {
+    expect(sideOfBytes(utf8("<a/>\n"), "Shipping/invoiceOut", "application/xml")).toEqual({
+      kind: "text",
+      text: "<a/>",
+      name: "Shipping/invoiceOut",
+      contentType: "application/xml",
+    });
+  });
+
+  test("a read that holds a NUL byte is binary, with no text to compare", () => {
+    expect(sideOfBytes(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]), "Shipping/statusIn.json.gz", "application/gzip")).toEqual({
+      kind: "failed",
+      why: "it is binary, with no text to compare: put a step that decodes it on the pipeline",
+    });
+  });
+
+  test("a chain's text is the side, named by what the chain named it", () => {
+    expect(sideOfRun(done("statusIn.json", '{"a":1}\n'))).toEqual({ kind: "text", text: '{"a":1}', name: "statusIn.json", contentType: null });
+  });
+
+  test("a chain that failed, or gave bytes, says why", () => {
+    const failed: PipeRun = {
+      outcome: "failed",
+      failure: { index: 1, name: "jq", why: "error", error: "not JSON", input: { size: 4, head: "", binary: false } },
+    };
+    expect(sideOfRun(failed)).toEqual({ kind: "failed", why: "its pipeline failed at step 2, jq: not JSON" });
+    expect(sideOfRun({ outcome: "done", name: "a.bin", output: { kind: "bytes", base64: "AAEC", size: 3 } })).toEqual({
+      kind: "failed",
+      why: "its pipeline gave 3 B of bytes, not text",
+    });
+  });
+});
+
+describe("what two sides compare as", () => {
+  test("two JSON texts compare by element, and their lines are diffed too", () => {
+    const got = compareSides("Restow/statusIn.json.gz", sideOfRun(done("statusIn.json", '{"status":"delivered"}')), sideOfRun(done("statusIn.json", '{"status":"returned"}')));
+    expect(got.kind).toBe("compared");
+    if (got.kind !== "compared") return;
+    expect(got.as).toBe("json");
+    expect([got.before, got.after]).toEqual(['{"status":"delivered"}', '{"status":"returned"}']);
+    expect(got.lines.hunks.flatMap((hunk) => hunk.lines.map((line) => `${line.kind} ${line.text}`))).toEqual([
+      'del {"status":"delivered"}',
+      'add {"status":"returned"}',
+    ]);
+  });
+
+  test("XML named only by its content type compares by element", () => {
+    const side = (text: string) => sideOfBytes(utf8(text), "Restow/invoiceOut", "application/xml");
+    const got = compareSides("Restow/invoiceOut", side("<a>1</a>"), side("<a>2</a>"));
+    expect(got.kind === "compared" && got.as).toBe("xml");
+  });
+
+  test("anything else, or XML beside JSON, compares by line", () => {
+    const plain = (text: string) => sideOfBytes(utf8(text), "Restow/desadvOut.idoc", "text/plain");
+    const got = compareSides("Restow/desadvOut.idoc", plain("EDI_DC40 1"), plain("EDI_DC40 2"));
+    expect(got.kind === "compared" && got.as).toBeNull();
+    const mixed = compareSides("x", sideOfRun(done("a.xml", "<a/>")), sideOfRun(done("a.json", "{}")));
+    expect(mixed.kind === "compared" && mixed.as).toBeNull();
+  });
+
+  test("a side that failed is named with its reason in place of the diff, once both have answered", () => {
+    const ok = sideOfRun(done("a.json", "{}"));
+    const bad = { kind: "failed", why: "it could not be read: gone" } as const;
+    expect(compareSides("a", bad, { kind: "reading" })).toEqual({ kind: "waiting" });
+    expect(compareSides("a", bad, ok)).toEqual({ kind: "failed", before: "it could not be read: gone", after: null });
+    expect(compareSides("a", ok, bad)).toEqual({ kind: "failed", before: null, after: "it could not be read: gone" });
+  });
+});
