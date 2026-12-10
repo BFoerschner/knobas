@@ -533,8 +533,8 @@ impl SourceView {
                 }
                 if file.path.trim().is_empty() {
                     return Err(format!(
-                        "loose file {:?} has a blank path: give it one with an ending, such as \
-                         \"Shipping/statusIn.json\"; the viewer shows it and the renderer defaults match it",
+                        "loose file {:?} has a blank path: give it one that is the same on every read, \
+                         such as \"Shipping/statusIn\"; the viewer shows it and the renderer defaults match it",
                         file.key
                     ));
                 }
@@ -1534,9 +1534,11 @@ pub struct LooseFile {
     /// from every other loose file of the view (battery clause 43).
     pub key: String,
     /// The path the adapter composes, which the viewer shows and the
-    /// renderer defaults match as a file's: for a message, its scenario,
-    /// its variable and an ending from its content type
-    /// (`Shipping/desadvIn.xml`). Not empty (battery clause 43).
+    /// renderer defaults match as a file's: for a message, its scenario and
+    /// its variable (`Shipping/desadvIn`). The same on every read and for
+    /// every item that has the file, since a step from item to item keeps the
+    /// file at the path shown: so it has an ending only where that is known
+    /// before the bytes are read. Not empty (battery clause 43).
     pub path: String,
     /// Its media type where known (`application/xml`): the renderer it opens
     /// with where no default's pattern matches its path. Left out when
@@ -2640,7 +2642,7 @@ mod tests {
                     ..ViewAction::new(crate::SOURCE_ACTION, "Retry…")
                 }],
                 links: vec![PageLink {
-                    label: "Message read: statusIn.json.gz".into(),
+                    label: "Message read: statusIn".into(),
                     path: "transfer/rail-1".into(),
                     state: [
                         ("message".to_owned(), vec!["rail-1-m1".to_owned()]),
@@ -2654,7 +2656,7 @@ mod tests {
                     FileListEntry {
                         file: LooseFile {
                             key: "m-1".into(),
-                            path: "Shipping/desadvIn.xml".into(),
+                            path: "Shipping/desadvIn".into(),
                             content_type: Some("application/xml".into()),
                             size: Some(812),
                             unchanging: true,
@@ -2814,7 +2816,7 @@ mod tests {
         let list = |total: Option<u64>| {
             let mut block = serde_json::json!({ "type": "file_list", "pick": "message", "files": [
                 { "file": { "key": "m-1", "path": "Shipping/statusIn.json" } },
-                { "file": { "key": "m-2", "path": "Shipping/ordersOut.edi" } },
+                { "file": { "key": "m-2", "path": "Shipping/ordersOut" } },
             ] });
             if let Some(total) = total {
                 block["total"] = total.into();

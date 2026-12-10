@@ -4876,7 +4876,7 @@ mod tests {
                     .is_some_and(|tab| tab == &["files"]);
                 let blocks = if on_files {
                     serde_json::json!([{ "type": "file_list", "pick": pick, "files": [
-                        { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml",
+                        { "file": { "key": "m-1", "path": "Shipping/desadvIn",
                                     "content_type": "application/xml", "size": 812, "unchanging": true,
                                     "item": { "kind": "ticket", "key": "1" } },
                           "line": "Map to DESADV" },
@@ -4891,7 +4891,7 @@ mod tests {
                             { "name": "Files", "key": "tab", "value": "files" },
                         ],
                     }, { "type": "file_list", "pick": pick, "opens": opens, "total": total, "files": [
-                        { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml" } },
+                        { "file": { "key": "m-1", "path": "Shipping/desadvIn" } },
                     ] }])
                 };
                 let blocks =
@@ -6012,7 +6012,7 @@ mod tests {
     async fn rejects_a_loose_file_with_a_blank_path() {
         rejects(
             Behavior::DrawsAFileListWithABlankPath,
-            "clause 43: loose file \"m-2\" has a blank path: give it one with an ending, such as \"Shipping/statusIn.json\"",
+            "clause 43: loose file \"m-2\" has a blank path: give it one that is the same on every read, such as \"Shipping/statusIn\"",
         )
         .await;
     }

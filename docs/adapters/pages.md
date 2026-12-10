@@ -302,25 +302,29 @@ A loose file stands in a [file list](#file-list) block, one `file` of each entry
 | Field | What it is |
 |---|---|
 | `key` | yours, not blank, and no other loose file of the view has it. knobas hands it back to the byte read. A key you mark `unchanging` names one file for the whole session, wherever your views name it, so make it name that file and nothing else: the fixture's is the transfer's key and the message's place, `rail-89806311-m1` |
-| `path` | not blank. The viewer shows it and the reader's renderer defaults match it, so compose it as a file's path with an ending: the fixture's is the flow and the message's name, `Restow/statusIn.json.gz`. Give a loose file the same `path` on every item of the same kind: `J` and `K` keep the file whose path was shown |
-| `content_type` | where you know it. It picks the renderer where no default takes the path: the fixture's `invoiceOut` has no ending and opens in the XML view because its type is `application/xml` |
-| `size` | in bytes, where you know it. Past 50 MiB, the pipeline's input cap, knobas says the file is too large without asking you |
+| `path` | not blank. The viewer shows it and the reader's renderer defaults match it, so compose it as a file's path: the fixture's is the flow and the message's name, `Restow/statusIn`. Give a loose file the same `path` on every read and on every item of the same kind: `J` and `K` keep the file whose path was shown, and a saved default finds it by its path. So leave an ending off unless you know it for every such file before you read its bytes. A path that gained one once its content type was known would no longer match the same file on the next item. A reader's default for `Restow/statusIn.*` takes `Restow/statusIn` too |
+| `content_type` | where you know it, which may be only after a first read of the bytes: leave it out until then and send it from the next view on, as the fixture does with `invoiceOut`. The file a reader has open is not drawn anew when the type arrives. It picks the renderer where no default takes the path, and ends the name *Download* saves a file with no pipeline under. Where the path has no ending and the type is unknown, knobas opens a text that is XML or JSON as that |
+| `size` | in bytes, where you know it, so it too may come after a first read. Past 50 MiB, the pipeline's input cap, knobas says the file is too large without asking you |
 | `unchanging` | `true` where the file never changes once written. knobas then keeps its bytes, and what each pipeline gave over them, for the session by your `key`. Left out, the file is read again on each press. A message written a second time is a new loose file with a key of its own |
 | `item` | `{"kind": …, "key": …}`, the item the file is where your sync keeps it as one. Where knobas' mirror holds that item live, it hands the item's payload to the byte read ([The payload](#the-payload)). Left out where you keep none |
 | `follows` | the key of the loose file this one follows, such as the earlier version of a message written again ([A file written again](#a-file-written-again)) |
 
-Only `key` and `path` are required. The fixture builds each message's entry from its table of messages:
+Only `key` and `path` are required. The fixture builds each message's entry from its table of messages. It names a `late` one's type and size only once its byte read left a note in the [kept memory](reference/interface.md#interface-memory-imported-since-180):
 
 ```rust
+let key = key(transfer, at + 1);
+let known = !message.late || memory::get_text(&learned(&key)).is_some();
 let mut file = json!({
-    "key": key(transfer, at + 1),
+    "key": key,
     "path": format!("{flow}/{}", message.name),
-    "content_type": message.content_type,
-    "size": message.bytes.len(),
     "unchanging": message.unchanging,
 });
+if known {
+    file["content_type"] = json!(message.content_type);
+    file["size"] = json!(message.bytes.len());
+}
 if let Some(place) = message.follows {
-    file["follows"] = json!(key(transfer, place));
+    file["follows"] = json!(self::key(transfer, place));
 }
 json!({ "file": file, "line": format!("Written by {step}") })
 // …
@@ -399,6 +403,11 @@ pub(crate) fn loose_bytes(
         }));
     }
     sink.write(message.bytes)?;
+    if message.late {
+        // A few bytes a message opened. A memory that is full leaves the
+        // list as it was: the message is read all the same.
+        let _ = memory::set_text(&learned(key), "read");
+    }
     Ok(Some(LooseAnswer::Read))
 }
 ```
@@ -407,12 +416,12 @@ pub(crate) fn loose_bytes(
 
 A server forgets files, and your sync may keep some as items of a kind of yours. Name that item in the loose file's `item`, and while the mirror holds it live, knobas hands the byte read the payload your sync last emitted for it, as it hands a view the payload of an item the source no longer has ([An item the source no longer has](#an-item-the-source-no-longer-has)). knobas never reads the payload's bytes itself. Read your server first, and answer from the payload only when the server no longer has the file. Where the mirror holds no such item, expired or never synced, you are handed `None`: answer `Gone`.
 
-The fixture syncs a failed transfer's `statusOut.xml` as an item of its kind `message`, its bytes in hex in the payload with when they were kept (`kept_items`), and names that item in the entry:
+The fixture syncs a failed transfer's `statusOut` as an item of its kind `message`, its bytes in hex in the payload with when they were kept (`kept_items`), and names that item in the entry:
 
 ```rust
 json!({
     "file": {
-        "key": format!("{transfer}-kept"), "path": format!("{flow}/statusOut.xml"),
+        "key": format!("{transfer}-kept"), "path": format!("{flow}/statusOut"),
         "content_type": "application/xml", "size": kept.len(), "unchanging": true,
         "item": { "kind": MESSAGE, "key": item_key(transfer) },
     },
@@ -424,9 +433,9 @@ The item's kind must be one of your `entity_kinds`: knobas looks the item up in 
 
 ### A file written again
 
-Where your server writes a message a second time, as an integration server writes a variable again, name the new one as a loose file of its own and set its `follows` to the key of the one before. The viewer then offers *Compare with before* in its header: it runs the reader's pipeline over both files and compares what each gave, so two gzipped JSON bodies compare as JSON. knobas offers it where the same file list holds the file followed, so list both in one block. The fixture's fifth message is `statusIn.json.gz` written again, following the first.
+Where your server writes a message a second time, as an integration server writes a variable again, name the new one as a loose file of its own and set its `follows` to the key of the one before. The viewer then offers *Compare with before* in its header: it runs the reader's pipeline over both files and compares what each gave, so two gzipped JSON bodies compare as JSON. knobas offers it where the same file list holds the file followed, so list both in one block. The fixture's fifth message is `statusIn` written again, following the first.
 
-Give a version written again the same `path` as the one it follows, so the reader's defaults match it, and `J` and `K` land on the newest, the last of the list with that path. knobas tells the versions apart when the reader saves one with *Download*: it counts each by its place in the chain of `follows` and puts the count before the name's first dot. The second `statusIn.json.gz` saves as `statusIn-2.json.gz`, or as `statusIn-2.json` through gunzip, and the third takes `-3`. The first keeps the plain name (#2869). From its `follows`, the list also says *written again* on its row.
+Give a version written again the same `path` as the one it follows, so the reader's defaults match it, and `J` and `K` land on the newest, the last of the list with that path. knobas tells files at one path apart when the reader saves one with *Download*: it counts each by its place among the files of the list at that path, whether or not they follow one another. The first `statusIn` keeps the plain name, the second saves as `statusIn-2`, and the third as `statusIn-3`. An ending comes after the count: the one the pipeline's last step gives, or with no pipeline the one the content type names (`statusIn-2.gz`), and none where neither is known. From its `follows`, the list also says *written again* on its row.
 
 ### Opening one from elsewhere
 
@@ -461,7 +470,7 @@ The contract battery's clause 43 holds every `file_list` block of the views it r
 | The battery's message, after `clause 43:` | What to do |
 |---|---|
 | `a loose file at "…" has a blank key: give it a key of your own that names this file, …` | set `key`, such as the id your server gives the file |
-| `loose file "…" has a blank path: give it one with an ending, …` | compose `path` from what names the file, with an ending |
+| `loose file "…" has a blank path: give it one that is the same on every read, …` | compose `path` from what names the file on every read |
 | `two loose files of the view share the key "…": …` | make each key name one file across every file list of the view. Each tab is a view of its own, so a tab may list a key the next tab lists too |
 | ``loose file "…" follows "…", which no file list of the view names: list the file it follows in the same view, or leave out `follows`; …`` | list the earlier file in the same block, or drop `follows` |
 | ``loose file "…" names an item of kind "…", which is not one of the source's entity_kinds (…): name a kind your descriptor declares, or leave out `item`; …`` | declare the kind in `entity_kinds`, or drop `item` |
@@ -500,5 +509,5 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] A search's `field`, where you send one, is on a key of `state_keys` other than the search's, each option worded and its own value, none blank; clause 41 passes.
 - [ ] Only a table row's action says `"bulk": true`, and its `confirm` reads after knobas' sentence with the count; an action that names `items` stands off a table row and names no `entity`; clauses 35 and 39 pass.
 - [ ] A kind whose items move after a write declares where they rest and is refreshed by id ([writes.md](writes.md#followed-until-it-rests)).
-- [ ] Each loose file has a key of your own and a path with an ending, marks `unchanging` only a file that never changes, names an `item` only of a kind you declare and `follows` only a file of the same list, and `loose_bytes` answers it whole or not at all; clause 43 passes ([Loose files](#loose-files)).
+- [ ] Each loose file has a key of your own and a path that is the same on every read and every item, marks `unchanging` only a file that never changes, names an `item` only of a kind you declare and `follows` only a file of the same list, and `loose_bytes` answers it whole or not at all; clause 43 passes ([Loose files](#loose-files)).
 - [ ] The local check passes, names your page and names each kind you expect a write to be followed on.

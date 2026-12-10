@@ -14,7 +14,7 @@ An integration server's message is a file in all but one way: it is in no reposi
 
 **A view names a [loose file](../../CONTEXT.md#loose-file) by a key its adapter owns, and knobas reads its bytes from the adapter only when a person presses to open it.**
 
-- **What a view carries.** The key, a path the adapter composes (for a message: its scenario, its variable, an ending from its content type), the content type, the size where known, whether it ever changes, the item it is where the mirror holds one, and the loose file it follows where there is one. Never a byte of its content. So a held read keeps the name and the size and nothing else.
+- **What a view carries.** The key, a path the adapter composes (for a message: its scenario and its variable, with no ending, so it is the same on every read and in every process), the content type and the size where known, whether it ever changes, the item it is where the mirror holds one, and the loose file it follows where there is one. Never a byte of its content. So a held read keeps the name and the size and nothing else.
 - **The read.** One new byte read of the interface, by the item or page address the view answered for and the key, into the host's byte sink, under a cap. Where the loose file names an item, knobas hands that item's payload to the read, as `view-with-payload` does (#2808). The adapter answers from its server while the server has the file and from the payload after, and says which. knobas never reads the payload's bytes itself (ADR-0007).
 - **Whole or not at all.** A loose file is read up to the pipeline's input cap and the adapter's own limit. Over either, the viewer says its size and why it was not read. Nothing is read in part.
 - **Kept for the session where it never changes.** A loose file the view marks as unchanging has its bytes and each chain's result kept in the read cache (ADR-0032), by the source and its key, for the session. Any other is read again on each press. Neither goes to `sync.held_read` or anywhere else on disk.
@@ -33,3 +33,9 @@ An integration server's message is a file in all but one way: it is in no reposi
 - One new byte read and the fields above in a new minor version of the interface, after the version before it is frozen in the SDK. A component built against an older version keeps loading and names no loose file.
 - The pipeline's kept runs gain a second key beside (entity, path, commit, steps): (source, key, steps).
 - ADR-0059 is amended for loose files: a default may be scoped to the page it was saved on and match a loose file's path, and an unscoped default matches one too. ADR-0060 is amended for a command with no checkout. ADR-0020 is amended for the file list, the block that lists loose files beside the viewer. Each with a dated note, by the ticket that changes it.
+
+## Corrected 2026-12-11: a path has no ending (#2891, spec #2838)
+
+This ADR first had a message's path end in what its content type names (`Shipping/desadvIn.xml`). A server names the type of some messages only once their bytes are read, so such a path would change after the first read, and `J` and `K` and a saved default would lose the variable in the next process (spec #2838, its comment of 2026-12-10, 11:26Z). The path stays the same on every read. It has an ending only where the adapter knows one for every such file before it reads a byte.
+
+The viewer makes up for the missing ending. The content type names the renderer where it is known, and where it is not, a text that is XML or JSON is opened as that, after a pipeline too. A default saved for `Shipping/desadvIn.*` takes `Shipping/desadvIn` on its page. The type the source learns from the first read redraws nothing in the file that is open.

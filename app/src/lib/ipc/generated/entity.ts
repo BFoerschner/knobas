@@ -3340,9 +3340,11 @@ export type LooseFile = {
 key: string, 
 /**
  * The path the adapter composes, which the viewer shows and the
- * renderer defaults match as a file's: for a message, its scenario,
- * its variable and an ending from its content type
- * (`Shipping/desadvIn.xml`). Not empty (battery clause 43).
+ * renderer defaults match as a file's: for a message, its scenario and
+ * its variable (`Shipping/desadvIn`). The same on every read and for
+ * every item that has the file, since a step from item to item keeps the
+ * file at the path shown: so it has an ending only where that is known
+ * before the bytes are read. Not empty (battery clause 43).
  */
 path: string, 
 /**
