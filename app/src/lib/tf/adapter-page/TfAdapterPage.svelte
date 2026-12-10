@@ -501,6 +501,9 @@
       get id() {
         return `loose:${source?.id ?? sourceId ?? ""}`;
       },
+      get page() {
+        return page?.role ?? "";
+      },
       bytes: (key) => {
         const [id, at] = [source?.id, here];
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));

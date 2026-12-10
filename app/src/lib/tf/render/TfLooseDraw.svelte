@@ -10,6 +10,10 @@
     its content type names; else what its path does. *Render as* switches as on the Code page.
   - **The pipeline bar** is the Code page's. A default that names a pipeline for its path runs it; *Pipeline* opens an
     empty one. The chain runs in the backend over the bytes it reads itself (`reads.piped`).
+  - **Defaults kept for the page** (#2850, ADR-0059): the bar saves a chain as *Save as default for `<name>` in
+    `<folder>`…* or *…in every folder* (`looseSaves`), each scoped to the page (`reads.page`), so it takes that page's
+    loose files and never a repository's file. Defaults with no scope take a loose file as they take a file. The bar
+    says which default ran, and *on this page* for a scoped one.
   - ***Download*** (#2849, ADR-0059): what the chain gave, or the bytes as read where there is no chain, saved to the
     Downloads folder by the backend under the name the run gives (`statusIn.json` from `statusIn.json.gz` through
     gunzip). The backend runs the chain again where it runs it here, so nothing decoded crosses back. Off while the
@@ -25,6 +29,8 @@
   export interface LooseReads {
     /** What the views keep their state by for this source's loose files (`FileDrawFrom.id`). */
     readonly id: string;
+    /** The adapter page it is read on, by its custom role: what a default saved here is kept for (#2850). */
+    readonly page: string;
     bytes: (key: string) => Promise<Uint8Array>;
     piped: (key: string, path: string, steps: PipeStep[]) => Promise<PipeRun>;
     /** *Download* (#2849): what `steps` gave, saved to the Downloads folder by the backend; answers the path. */
@@ -39,9 +45,9 @@
   import { folderRenderFrame } from "../../ipc/app";
   import { ipcErrorMessage } from "../../ipc";
   import { ipcCommands, type CommandPort } from "../../render/command";
-  import { defaultPipeline, makeDefaultPattern, openLoose, openWith, withDefault } from "../../render/defaults";
+  import { defaultPipeline, looseSaves, makeDefaultPattern, openLoose, openWith, withDefault, withPipeline } from "../../render/defaults";
   import { rendererDefaults as appDefaults, type RendererDefaults } from "../../render/defaults.svelte";
-  import { inputOf, pipedFile, sized, stepName, suggestion } from "../../render/pipeline";
+  import { inputOf, pipedFile, savedAs, sized, stepName, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { renderPort, type RenderPort } from "../../render/port";
@@ -104,7 +110,8 @@
   // -- the pipeline ------------------------------------------------------------------------------------------------
 
   /** The default's pipeline for the file's path, where one names one. */
-  const fromDefault = $derived(defaultPipeline(path, defaults.list, pipelines.list));
+  const page = $derived(reads.page);
+  const fromDefault = $derived(defaultPipeline(path, defaults.list, pipelines.list, page));
   /** The reader's steps for this file, `null` until they open or change the bar; the default's stand until then. */
   let edited = $state<PipeStep[] | null>(null);
   /** *Not now* pressed on this file's offer. */
@@ -154,7 +161,7 @@
     return ran !== null && ran.outcome === "done" ? pipedFile(ran) : null;
   });
   const opened = $derived(
-    drawn === null ? null : drawn === asRead ? openLoose(drawn, contentType, allRenderers(), defaults.list) : openWith(drawn, allRenderers(), defaults.list),
+    drawn === null ? null : drawn === asRead ? openLoose(drawn, contentType, allRenderers(), defaults.list, page) : openWith(drawn, allRenderers(), defaults.list, page),
   );
   /** The renderer picked in the header's switch, for this file. */
   let switched = $state<string | null>(null);
@@ -176,10 +183,27 @@
 
   async function makeDefault(chosen: Renderer) {
     try {
-      await defaults.save(withDefault(defaults.list, switchPattern, chosen.id));
+      // The page's own row where the pattern is one, so a scoped default is changed and not shadowed.
+      const scope = defaults.list.some((d) => d.scope === page && d.pattern.toLowerCase() === switchPattern.toLowerCase()) ? page : null;
+      await defaults.save(withDefault(defaults.list, switchPattern, chosen.id, scope));
       switched = null;
     } catch (cause) {
       push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
+    }
+  }
+
+  /** The bar's steps saved as named pipeline `name`, the default for `pattern` on this page (#2850). */
+  async function savePipeline(name: string, pattern: string) {
+    const chain = $state.snapshot(edited ?? []);
+    try {
+      const stored = await pipelines.save(savedAs(pipelines.list, name, chain));
+      const id = stored.find((p) => p.name.toLowerCase() === name.toLowerCase())?.id;
+      if (id === undefined) throw new Error(`${name} was not stored`);
+      await defaults.save(withPipeline(defaults.list, pattern, id, page));
+      edited = null;
+    } catch (cause) {
+      push({ text: `Could not save the pipeline: ${ipcErrorMessage(cause)}`, tone: "err" });
+      throw cause;
     }
   }
 
@@ -253,7 +277,12 @@
       <TfFilePipeline
         {steps}
         commands={stepCommands.list}
-        saved={edited === null && fromDefault !== null ? { name: fromDefault.pipeline.name, pattern: fromDefault.pattern } : null}
+        saved={edited === null && fromDefault !== null
+          ? { name: fromDefault.pipeline.name, pattern: fromDefault.scope === null ? fromDefault.pattern : `${fromDefault.pattern} on this page` }
+          : null}
+        saves={looseSaves(path)}
+        savedName={fromDefault?.pipeline.name ?? ""}
+        onsave={savePipeline}
         {path}
         shownAs={shown?.name ?? "Source"}
         failedAt={failure?.index ?? null}

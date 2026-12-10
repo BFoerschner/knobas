@@ -240,7 +240,7 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
     set_diff_pipelines: (args) => (diffPipelinesOn = args["on"] as boolean),
     renderer_defaults: () => defaults,
     set_renderer_defaults: (args) => {
-      defaults = (args["defaults"] as RendererDefault[]).map((d) => ({ pattern: d.pattern.trim(), renderer: d.renderer.trim(), pipeline: d.pipeline?.trim() || null }));
+      defaults = (args["defaults"] as RendererDefault[]).map((d) => ({ pattern: d.pattern.trim(), renderer: d.renderer.trim(), pipeline: d.pipeline?.trim() || null, ...(d.scope?.trim() ? { scope: d.scope.trim() } : {}) }));
       return defaults;
     },
     user_renderers: () => renderers,

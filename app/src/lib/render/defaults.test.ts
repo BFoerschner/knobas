@@ -48,7 +48,7 @@ describe("defaultPipeline (#2265)", () => {
   test("the most specific pattern naming a pipeline decides; a row naming none, or a deleted one, is passed over", () => {
     const list = [row("*.gz", "b64"), row("events.json.gz", null, "source"), row("*.json.gz", "gone"), row("logs/*.json.gz", "gz-json")];
     expect(defaultPipeline("logs/events.json.gz", list, [gz, b64])?.pipeline).toBe(gz);
-    expect(defaultPipeline("events.json.gz", list, [gz, b64])).toEqual({ pipeline: b64, pattern: "*.gz" });
+    expect(defaultPipeline("events.json.gz", list, [gz, b64])).toEqual({ pipeline: b64, pattern: "*.gz", scope: null });
   });
 });
 
@@ -75,5 +75,22 @@ describe("openLoose", () => {
     expect(openLoose(invoice, null, ALL, []).renderer?.id).toBe("source");
     // JSON named for text that is no JSON is not drawn as JSON.
     expect(openLoose(invoice, "application/json", ALL, []).renderer?.id).toBe("source");
+  });
+});
+
+describe("a default scoped to a page (#2850)", () => {
+  const unwrap = { id: "unwrap", name: "Unwrap", steps: [{ step: "gunzip" as const }] };
+  const scoped: RendererDefault[] = [{ pattern: "Restow/desadvOut.idoc", renderer: "source", pipeline: "unwrap", scope: "wasm-fixture:survey-desk" }];
+
+  test("takes a loose file of its page, and neither a repository's file of the same path nor another page's", () => {
+    expect(defaultPipeline("Restow/desadvOut.idoc", scoped, [unwrap], "wasm-fixture:survey-desk")).toEqual({
+      pipeline: unwrap,
+      pattern: "Restow/desadvOut.idoc",
+      scope: "wasm-fixture:survey-desk",
+    });
+    expect(defaultPipeline("Restow/desadvOut.idoc", scoped, [unwrap])).toBeNull();
+    expect(defaultPipeline("Restow/desadvOut.idoc", scoped, [unwrap], "other:page")).toBeNull();
+    expect(openWith(text("Restow/desadvOut.idoc"), BUILT_IN, scoped).pattern).toBeNull();
+    expect(openWith(text("Restow/desadvOut.idoc"), BUILT_IN, scoped, "wasm-fixture:survey-desk").pattern).toBe("Restow/desadvOut.idoc");
   });
 });
