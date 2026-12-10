@@ -6,7 +6,7 @@
  */
 import { expect, test } from "vitest";
 
-import { openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+import { key, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -96,4 +96,20 @@ test("an address naming a key the list does not hold says so in the viewer's pla
   expect(text(shown()!.querySelector(".tf-flist-view"))).toBe("This list holds no file “rail-1-m9”.");
   expect(viewer()).toBeNull();
   expect(files().some((row) => row.endsWith("*"))).toBe(false);
+});
+
+test("Zen works on a message as on a file: Z draws the page in Zen mode while the viewer stands, and not elsewhere", async () => {
+  const zen = () => document.querySelector("main.tf-main")?.classList.contains("tf-zen") ?? false;
+  await openPage(AT);
+  await until(() => shown()?.querySelector("h1") !== null, "the transfer never drew");
+  key("z");
+  expect(zen()).toBe(false);
+  location.hash = MESSAGES;
+  await until(() => viewer() !== null, "the viewer never drew");
+  key("z");
+  await until(zen, "Z never turned Zen mode on");
+  expect(viewer()).not.toBeNull();
+  location.hash = AT;
+  await until(() => viewer() === null, "the viewer stayed");
+  await until(() => !zen(), "Zen mode outlived the viewer");
 });

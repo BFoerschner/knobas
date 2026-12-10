@@ -10,9 +10,12 @@
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
 -->
 <script lang="ts">
+  import { untrack } from "svelte";
+
   import type { FileListEntry } from "../../ipc/entity";
   import { sized } from "../../render/pipeline";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
+  import { zen } from "../zen.svelte";
   import type { ViewStateHost } from "./TfBlocks.svelte";
 
   let {
@@ -35,6 +38,11 @@
   /** The file drawn: the one the address picks, else the first; `null` for a pick the list does not hold. */
   const shown = $derived(named === null ? (files[0] ?? null) : (files.find((entry) => entry.file.key === named) ?? null));
   const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+  // Zen works on the viewer as on a file (#2842): the page is Zen's while the viewer stands.
+  $effect(() => {
+    if (reads === null) return;
+    return untrack(() => zen.viewer());
+  });
 </script>
 
 <div class="tf-flist">

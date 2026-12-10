@@ -846,6 +846,9 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 .tf-main.tf-zen :is(.tf-dgrid > .tf-dnav, .tf-dgrid > .tf-sedge, .tf-dgrid > .tf-railbar) { display: none; }
 .tf-main.tf-zen :is(.tf-rbv > .tf-rbrail, .tf-rbv > .tf-sedge) { display: none; }
 .tf-main.tf-zen :is(.tf-repo, .tf-dgrid, .tf-rbv) { grid-template-columns: minmax(0, 1fr); }
+/* A loose file's viewer (#2842): the page's rail, every block but the file list, and the list beside the file. */
+.tf-main.tf-zen :is(.tf-pv:has(.tf-flist-view) > :not(.tf-bmain), .tf-full:has(.tf-flist-view) .tf-blk:not(:has(.tf-flist)), .tf-flist > .tf-flist-files) { display: none; }
+.tf-main.tf-zen :is(.tf-pv:has(.tf-flist-view), .tf-flist) { grid-template-columns: minmax(0, 1fr); }
 /* An API spec in a comparison (ux31, `TfOasDiff`): each side's inline form scrolls on its own inside the stage's
    height, so the stage itself does not scroll; *Show all of it* gives it a tall fixed box, not its content's height. */
 .tf-rstage[data-renderer="openapi"] { overflow: hidden; }

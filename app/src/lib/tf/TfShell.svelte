@@ -887,9 +887,9 @@
   // ---- Zen mode, everywhere in Code (Z1, `zen.svelte.ts`): the shell owns its key and its `Esc` rung ----
   // It holds while the reader moves between Code's pages, and ends on leaving Code.
   $effect(() => {
-    const inCode = sectionOf(route) === "code";
-    zen.here = inCode;
-    if (!inCode) zen.on = false;
+    // A page that draws a loose file's viewer is Zen's too (#2842): the viewer says so while it stands.
+    zen.code = sectionOf(route) === "code";
+    if (!zen.here) zen.on = false;
   });
   /** Turns Zen mode on or off with the topmost row the reader sees kept where it stands. */
   const toggleZen = () => flipZen(mainEl ?? null, flushSync);
