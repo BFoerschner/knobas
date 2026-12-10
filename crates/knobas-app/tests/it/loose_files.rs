@@ -518,9 +518,9 @@ fn written_since(
 /// read and decoded (gunzip, then jq), no file written under the profile's
 /// store or the temp folder since holds its bytes or what they decode to,
 /// nor does the page's held read. The scan reads files written since the
-/// test started, four folders deep, but for components (`.wasm`, `.cwasm`):
-/// the fixture's own build carries its messages' bytes, and every test that
-/// installs it writes one.
+/// test started, four folders deep, but for components (`.wasm`, `.cwasm`,
+/// or anything that starts as one): the fixture's own build carries its
+/// messages' bytes, and every test that installs it writes one.
 #[tokio::test]
 async fn after_a_decode_nothing_of_the_message_is_on_disk() {
     let since = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
@@ -555,6 +555,12 @@ async fn after_a_decode_nothing_of_the_message_is_on_disk() {
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
+            // A component on its way in, such as another test's install
+            // spooling the fixture under a name with no ending, or compiled
+            // (wasmtime's `.cwasm` is an ELF file).
+            if bytes.starts_with(b"\0asm") || bytes.starts_with(b"\x7fELF") {
+                continue;
+            }
             for mark in marks {
                 assert!(
                     !bytes.windows(mark.len()).any(|w| w == mark),
