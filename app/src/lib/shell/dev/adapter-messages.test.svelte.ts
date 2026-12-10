@@ -490,4 +490,12 @@ test("at the frame budget's scale (`?fake-page-message=2000`) the invoice holds 
   // The list says the size the read gave, past the fixture's own 710 B.
   expect(files().filter((row) => row.endsWith("*"))).toEqual([`invoiceOut Written by Lash ${sized(read!.length)} *`]);
   expect(read!.length).toBeGreaterThan(100_000);
+  // The invoice alone: the messages beside it stay the fixture's.
+  expect(files().slice(0, 2)).toEqual(["statusIn.json.gz Written by Unlash 213 B", "ordersOut.edi Written by Lift 185 B"]);
+});
+
+test("the long invoice is one window's: the next one holds the fixture's own", async () => {
+  await openPage(picking(3));
+  await until(() => drawnAs() === "xml", "the invoice never opened in the XML view");
+  expect(files().filter((row) => row.endsWith("*"))).toEqual(["invoiceOut Written by Lash 710 B *"]);
 });
