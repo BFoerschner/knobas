@@ -43,32 +43,35 @@ const MESSAGES: readonly Message[] = [
 
 /** The goods a long invoice's lines name, in turn. */
 const GOODS = ["Lashing rod, galvanised", "Twistlock, semi-automatic", "Turnbuckle, 70 t", "Reefer plug cover", "Corner casting guard"];
-/** How many lines of goods the invoice holds: none for the fixture's own, or more at scale (`?fake-page-message=<n>`, #2853). */
-let invoiceLines = 0;
+/**
+ * The long invoice at scale (`?fake-page-message=<n>`, #2853); `null` for the fixture's own. Made once: every read of a
+ * transfer's address says its size, and making it there would land in the scroll the frame budget measures.
+ */
+let longInvoice: Uint8Array | null = null;
 onFakeReset(() => {
-  invoiceLines = 0;
+  longInvoice = null;
 });
 
 /** The invoice holds `count` lines of goods (`?fake-page-message=<n>`): the frame budget's message to scroll (#2853). */
 export function lengthenInvoices(count: number): void {
-  invoiceLines = Math.max(0, Math.trunc(count));
+  const lines = Math.max(0, Math.trunc(count));
+  const own = MESSAGES.find((message) => message.name === "invoiceOut");
+  longInvoice = lines === 0 || own === undefined ? null : lengthened(decoded(own), lines);
 }
 
-/** The invoice's XML with {@link invoiceLines} lines of goods after its attachment, before its end tag. */
-function lengthened(bytes: Uint8Array): Uint8Array {
+/** The invoice's XML with `count` lines of goods after its attachment, before its end tag. */
+function lengthened(bytes: Uint8Array, count: number): Uint8Array {
   const xml = new TextDecoder().decode(bytes);
   const end = xml.lastIndexOf("</invoice>");
-  const lines = Array.from({ length: invoiceLines }, (_, at) => {
+  const lines = Array.from({ length: count }, (_, at) => {
     const no = at + 1;
     return `    <line no="${no}" sku="SKU-${String(no).padStart(5, "0")}" qty="${(no % 9) + 1}" unit="EA" price="${((no * 37) % 900 + 10).toFixed(2)}">${GOODS[at % GOODS.length]}</line>\n`;
   });
   return new TextEncoder().encode(`${xml.slice(0, end)}  <lines>\n${lines.join("")}  </lines>\n${xml.slice(end)}`);
 }
 
-const bytesOf = (message: Message) => {
-  const bytes = Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
-  return message.name === "invoiceOut" && invoiceLines > 0 ? lengthened(bytes) : bytes;
-};
+const decoded = (message: Message) => Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
+const bytesOf = (message: Message) => (message.name === "invoiceOut" && longInvoice !== null ? longInvoice : decoded(message));
 
 /** The size of a failed transfer's message past the yard's own limit: 3 MiB, as the fixture's `BIG`. */
 const BIG = 3 * 1024 * 1024;

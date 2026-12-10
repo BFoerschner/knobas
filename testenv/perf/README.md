@@ -83,8 +83,8 @@ of messages. At scale the invoice holds 2,000 lines of goods after its attachmen
 during the scroll, and the viewer reads nothing again for it. Its lines are `adapter-table`'s, and it misses them at 4x
 and 6x (issue #2887), so the default run leaves it out, and says so, until that is fixed: a run that always fails hides
 the next miss. `just frame-budget --only adapter-messages` runs it. The same XML on the Code page misses them too: 49
-and 50 fps at 4x, 36 and 37 at 6x, in two runs on 2026-12-10. The tab ran at 44 and 50, and 32 and 43, between them, but
-in a layout #2891 changes, so its numbers are taken again after that.
+and 50 fps at 4x, 36 and 37 at 6x, in two runs on 2026-12-10. The tab ran at 44 and 50, and at 32 and 43, in the same
+ABBA order, but in a layout #2891 changes, so its numbers are taken again after that.
 
 It prints the table it checked and leaves the run, the scrollers and `budget.md` in the folder it names. The lines are
 what the branch measured on the Mac (M2 Pro) with margin; a slower machine reads higher, so read a failure against the
@@ -321,14 +321,16 @@ title. One transfer in twelve fails, so the yard always holds a few. The return 
 (`backGo`), so it presses a failed row again. It holds the yard's lines.
 
 **A transfer's messages** (`adapter-messages`, spec #2838, #2853) presses the *Messages* tab of the address the first
-row opens (pressed once before the rounds), useful once the first message is read and drawn in the viewer beside the
-list: the viewer neither reading nor running a chain, and something drawn under its header. The list comes with the
-address's read; the message's bytes are read live on the first press, through the fixture's `loose-bytes`, and the
-return meets them kept (#2844). It misses its line in some runs, as `adapter-trace` does (issue #2890, which has the
-numbers; this place's were taken in a layout #2891 changes, and are taken again after it). A front from before spec
-#2838 misses on `adapter-trace` too, and its presses take as long. No more is installed for it than for the yard:
-`fixture-page.mjs` stages the fixture's current build, which is the one that names messages (1.13.0 and on), so every
-transfer of `perf-yard` has its *Messages* tab on the saved database's copy. Its lines are the yard's.
+row opens (pressed once before the rounds), useful once the first message is read and the viewer beside the list says
+what it is: the viewer neither reading nor running a chain, and something drawn under its header. That message is a gzip,
+so what is drawn is its offer and that a binary file is not drawn. `adapter-message-xml` presses the invoice's row in
+*Overview*'s short list instead, which opens the tab on it, and is useful once the XML view shows its lines. The list
+comes with the address's read; a message's bytes are read live on the first press, through the fixture's `loose-bytes`,
+and the return meets them kept (#2844). `adapter-messages` misses its line in some runs, as `adapter-trace` does (issue
+#2890, which has the numbers; those of *Messages* were taken in a layout #2891 changes, and are taken again after it). A
+front from before spec #2838 misses on `adapter-trace` too, and its presses take as long. No more is installed for these
+than for the yard: `fixture-page.mjs` stages the fixture's current build, which is the one that names messages (1.13.0
+and on), so every transfer of `perf-yard` has its *Messages* tab on the saved database's copy. Their lines are the yard's.
 
 **Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
 `localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
@@ -823,10 +825,10 @@ on a transfer's *Messages* tab with a message open: `]` opens the next message, 
 and the viewer draws the new one (neither reading nor running a chain); `J` walks to the next row of the yard, keeping
 the message, ready once the next transfer's title is drawn and so is its message of the same path. `J` starts on a
 row whose next row runs the same flow, since a message's path names its flow and the walk carries the path. The backend
-keeps a message that never changes for the session (#2844), so a press that met one read before would time memory:
-each press reads a message no press before it read, the keys of those read kept in the tab's `sessionStorage` across
-the cases and throttles (`READ_MESSAGES`). That holds within one size's run on a backend just started: the next size
-starts a browser of its own, and may meet messages the backend kept. Both cases pick from the yard's drawn rows. `J`
+keeps a message that never changes for the session (#2844), so a press that met one read before would time memory: no
+press goes to a kept message, the keys of those read held in the tab's `sessionStorage` across the cases and throttles
+(`READ_MESSAGES`). That holds within one size's run on a backend just started: the next size starts a browser of its
+own, and a case the watchdog tries again starts a tab of its own, and either may meet messages the backend kept. Both cases pick from the yard's drawn rows. `J`
 carries message 2, 3 or 4, and where a message has run out of rows it takes another: message 4 may change, so it is
 never kept and never runs out. Their lines are the yard's keys'.
 

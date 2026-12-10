@@ -382,7 +382,8 @@ const TICKED = `document.activeElement?.querySelector?.("input[type=checkbox]")?
 const WALKED = `(() => { const h = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1"); return !!h && h.textContent.trim() !== "" && h.textContent !== window.__walkFrom; })()`;
 /**
  * A loose file drawn in a file list's viewer (#2853): what stands under its header once its bytes are read and any chain
- * has run, never the line that it is reading, running or refused.
+ * has run, never the line that it is reading or running, or that its read was refused. A file too large or gone, whose
+ * words stand there too, would count: no case opens one.
  */
 const MESSAGE_DRAWN = ".tf-kept:not([hidden]) .tf-loose:not([data-shows=reading]):not([data-shows=refused]):not(:has(> [role=status].tf-empty)) > :not(header)";
 /** The file list's current row. */
@@ -461,7 +462,7 @@ const CASES = [
   { name: "adapter-trace-show", presses: [["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"]], setup: traceShow, root: TRACE_ROOT, reads: [], ready: TRACED },
   { name: "adapter-walk-j", presses: [["0", "j"], ["4", "j"], ["8", "j"], ["2", "j"], ["6", "j"], ["10", "j"], ["12", "j"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   // A transfer's *Messages* tab with a message open (spec #2838, #2853): `]` from message 1, 2 or 3 to the next, and `J` to
-  // the next transfer with message 3, 2 or 4 kept. Each press reads a message no press before it read (`READ_MESSAGES`).
+  // the next transfer with message 3, 2 or 4 kept. No press meets a message the backend keeps from one before (`READ_MESSAGES`).
   { name: "adapter-message-next", presses: [["1", "]"], ["2", "]"], ["3", "]"], ["2", "]"], ["1", "]"], ["2", "]"], ["3", "]"]], setup: messageNext, root: ADAPTER_ROOT, reads: [["loose_bytes"]], ready: MESSAGE_SHOWN },
   { name: "adapter-message-walk-j", presses: [["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"]], setup: messageWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: MESSAGE_WALKED },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },

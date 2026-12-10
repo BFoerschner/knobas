@@ -6,8 +6,8 @@
 #   testenv/perf/frame-budget.sh [--real <port>] [--throttle 1,4,6] [--only a,b | --all] [--sizes "WxH@s ..." | --sizes none]
 #                                [--out <dir>]
 #
-# By default the lists and moments the smoothness targets name (`only` below, about 15 minutes), and a sidebar's edge
-# dragged on the busiest pages (`drag-`, the sidebar-resize pass); --all runs every
+# By default the lists and moments the smoothness targets name (`default` below, about 15 minutes; a known miss is left out
+# and named), and a sidebar's edge dragged on the busiest pages (`drag-`, the sidebar-resize pass); --all runs every
 # scenario of run.mjs, an hour or more on the fixture, whose own query engine runs in the page. A pipeline's runs
 # (`builds-main`, `pipeline-history`) are held on the saved database (`--real`), at 1x, 4x and 6x; the fixture's
 # pipelines are short, and its own query engine's tasks fall in the scroll, so it holds no line for them.
@@ -36,7 +36,7 @@ while [ $# -gt 0 ]; do
     --all) only=""; shift ;;
     --out) out=$2; shift 2 ;;
     --sizes) sizes=$2; shift 2 ;;
-    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 done
 out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/knobas-frame-budget.XXXXXX")}
