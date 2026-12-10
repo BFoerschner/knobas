@@ -1178,6 +1178,7 @@ async fn a_page_reads_with_its_context_and_sections() {
         [from.as_str()]
     );
     assert_eq!(doc.backlinks[0].title, "Payout design");
+    assert_eq!(doc.backlinks[0].space_key.as_deref(), Some("ENG"));
     let work: Vec<(&str, &str, Option<&str>, bool)> = doc
         .work
         .iter()
