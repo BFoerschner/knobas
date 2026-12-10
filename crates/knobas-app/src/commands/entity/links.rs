@@ -991,6 +991,10 @@ pub(crate) async fn save_run_in(
     file.write_all(&bytes)
         .await
         .map_err(|error| IpcError::internal(format!("{}: {error}", saved.display())))?;
+    // A tokio file writes on a worker: flushed, the bytes are there when the path is answered.
+    file.flush()
+        .await
+        .map_err(|error| IpcError::internal(format!("{}: {error}", saved.display())))?;
     Ok(saved)
 }
 

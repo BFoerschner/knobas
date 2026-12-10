@@ -309,6 +309,10 @@ pub async fn oneoff_save(
     out.write_all(&bytes)
         .await
         .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
+    // A tokio file writes on a worker: flushed, the bytes are there when the path is answered.
+    out.flush()
+        .await
+        .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
     Ok(path.display().to_string())
 }
 
