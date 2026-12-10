@@ -38,7 +38,7 @@
   import { ipcErrorMessage } from "../../ipc";
   import { defaultPipeline, makeDefaultPattern, openWith } from "../../render/defaults";
   import { saveAsDefault } from "../../render/defaults.svelte";
-  import { pipedFile, sized, stepName } from "../../render/pipeline";
+  import { pipedFile, sized } from "../../render/pipeline";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { renderPort, type RenderPort } from "../../render/port";
   import { isText, tryName } from "../settings/try-on";
@@ -46,6 +46,8 @@
   import TfFilePipeline from "./TfFilePipeline.svelte";
   import TfRendererSwitch from "./TfRendererSwitch.svelte";
   import TfStepFailure from "./TfStepFailure.svelte";
+  import TfPipeState from "./TfPipeState.svelte";
+  import { pipeRun } from "../../render/pipe-run.svelte";
 
   const realPorts: TryDrawPorts = { bytes: tryBytes, piped: tryPiped, commands: ipcCommands, frame: folderRenderFrame };
 
@@ -121,39 +123,14 @@
   });
   const steps = $derived(edited ?? named.steps);
 
-  let ran = $state.raw<PipeRun | null>(null);
-  let running = $state(false);
-  let pipeRefused = $state<string | null>(null);
-  $effect(() => {
-    const chain = steps;
-    const at = on;
-    ran = null;
-    pipeRefused = null;
-    if (chain.length === 0) {
-      running = false;
-      return;
-    }
-    let live = true;
-    running = true;
-    untrack(() => ports)
-      .piped(at, chain)
-      .then(
-        (answer) => {
-          if (!live) return;
-          running = false;
-          ran = answer;
-        },
-        (cause: unknown) => {
-          if (!live) return;
-          running = false;
-          pipeRefused = ipcErrorMessage(cause);
-        },
-      );
-    return () => {
-      live = false;
-    };
+  const piped = pipeRun(() => {
+    const [chain, at] = [steps, on];
+    return chain.length === 0 ? null : () => ports.piped(at, chain);
   });
-  const failure = $derived(ran !== null && ran.outcome === "failed" ? ran.failure : null);
+  const ran = $derived(piped.ran);
+  const running = $derived(piped.running);
+  const pipeRefused = $derived(piped.refused);
+  const failure = $derived(piped.failure);
 
   // -- what is drawn ---------------------------------------------------------------------------------------------------
 
@@ -220,11 +197,11 @@
     {:else if read.kind === "refused"}
       <div class="tf-banner tf-err" role="alert">Could not read {name}: {read.why}</div>
     {:else if pipeRefused !== null}
-      <div class="tf-banner tf-err" role="alert">The pipeline could not read {name}: {pipeRefused}</div>
+      <TfPipeState what={name} refused={pipeRefused} />
     {:else if failure !== null}
       <TfStepFailure {failure} {steps} commands={commandSteps} />
     {:else if drawn === null}
-      <p class="tf-empty tf-dim" role="status">Running {steps.map((s) => stepName(s, commandSteps)).join(" → ")}…</p>
+      <TfPipeState what={name} running={steps} commands={commandSteps} />
     {:else}
       {#if notTaken !== null}<div class="tf-banner tf-info" role="status">{notTaken} does not take {drawn.path}: it is drawn as the Code page would draw it.</div>{/if}
       <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} commands={ports.commands} frame={(doc) => ports.frame(doc)} room=".tf-try-view" />

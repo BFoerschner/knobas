@@ -404,3 +404,17 @@ test("the value viewer's Download on a message saves what its chain gave, Take f
   await until(() => saved.length === 1, "Download never asked the backend");
   expect(saved).toEqual([{ key: `${TRANSFER}-m3`, path: "Restow/invoiceOut", steps: ["take", "base64_decode"], name: "attachment-invoiceOut.pdf" }]);
 });
+
+test("a chain the backend refuses says why in the bar's place, and nothing is drawn as run", async () => {
+  await openPage(MESSAGES, (handlers) => ({
+    ...handlers,
+    loose_piped: () => {
+      throw { code: "unreachable", message: "the yard did not answer within 30 s", source_id: "a-yard" };
+    },
+  }));
+  await until(() => offer() !== "", "the offer never came");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
+  await until(() => viewer()?.querySelector(".tf-banner.tf-err") != null, "the refusal was never said");
+  expect(text(viewer()!.querySelector(".tf-banner.tf-err"))).toBe("The pipeline could not read the file: the yard did not answer within 30 s");
+  expect(viewer()!.querySelector("[role=status]")?.textContent ?? "").not.toMatch(/^Running/);
+});

@@ -61,7 +61,7 @@
   import { ipcCommands, type CommandPort } from "../../render/command";
   import { defaultPipeline, looseSaves, makeDefaultPattern, openLoose, openWith, withPipeline } from "../../render/defaults";
   import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
-  import { pipedFile, savedAs, sized, stepName, suggestion } from "../../render/pipeline";
+  import { pipedFile, savedAs, sized, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
@@ -75,6 +75,8 @@
   import TfPipeOffer from "./TfPipeOffer.svelte";
   import TfRendererSwitch from "./TfRendererSwitch.svelte";
   import TfStepFailure from "./TfStepFailure.svelte";
+  import TfPipeState from "./TfPipeState.svelte";
+  import { pipeRun } from "../../render/pipe-run.svelte";
 
   let {
     file,
@@ -160,30 +162,16 @@
   const steps = $derived(edited ?? fromDefault?.pipeline.steps ?? null);
   const chain = $derived(steps !== null && steps.length > 0 ? steps : null);
 
-  let ran = $state.raw<PipeRun | null>(null);
-  let pipeRefused = $state<string | null>(null);
-  $effect(() => {
+  // Asked anew when the chain or the file's key changes, never when a watch landing brings the file as a new object.
+  const piped = pipeRun(() => {
     const now = chain;
     void key;
-    ran = null;
-    pipeRefused = null;
-    if (now === null) return;
-    let live = true;
-    untrack(() => reads)
-      .piped(
-        untrack(() => file),
-        now,
-      )
-      .then(
-        (answer) => live && (ran = answer),
-        (cause: unknown) => live && (pipeRefused = ipcErrorMessage(cause)),
-      );
-    return () => {
-      live = false;
-    };
+    return now === null ? null : () => reads.piped(file, now);
   });
-  const running = $derived(chain !== null && ran === null && pipeRefused === null);
-  const failure = $derived(ran !== null && ran.outcome === "failed" ? ran.failure : null);
+  const ran = $derived(piped.ran);
+  const pipeRefused = $derived(piped.refused);
+  const running = $derived(piped.running);
+  const failure = $derived(piped.failure);
 
   // -- compare with before: the one it follows, read and run through the same chain on the press --------------------
 
@@ -399,8 +387,8 @@
       />
       {#if failure !== null}
         <TfStepFailure {failure} {steps} commands={stepCommands.list} />
-      {:else if pipeRefused !== null}
-        <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
+      {:else}
+        <TfPipeState what="the file" refused={pipeRefused} />
       {/if}
     {/if}
   {/if}
@@ -420,7 +408,7 @@
   {:else if read.kind === "gone"}
     <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read)}</p>
   {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
-    <p class="tf-empty tf-dim tf-fpad" role="status">Running {chain.map((s) => stepName(s, stepCommands.list)).join(" → ")}…</p>
+    <TfPipeState what="the file" running={chain} commands={stepCommands.list} pad />
   {:else if drawn !== null}
     <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
   {/if}
