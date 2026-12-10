@@ -332,7 +332,8 @@
       {#if read.kind === "read"}
         <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? "Save what it shows to Downloads"} onclick={() => void download()}>Download</button>
       {/if}
-      {#if runTarget !== null && reads.runs !== undefined}
+      <!-- With *Download*, once read: drawn before it, it would move when *Download* lands. -->
+      {#if read.kind === "read" && runTarget !== null && reads.runs !== undefined}
         <TfRunMenu entityId={reads.runs.source} repo={reads.runs.name} target={runTarget} checkout={null} />
       {/if}
     </span>
