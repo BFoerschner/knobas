@@ -716,7 +716,8 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
             4,
             Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
             "message".to_owned(),
-            Some(5),
+            // Its five, and a failed transfer's three more (#2843).
+            Some(8),
         )
     );
     let (entries, _) = timeline_of(source.as_ref(), &key).await;

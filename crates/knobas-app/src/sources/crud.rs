@@ -1801,12 +1801,33 @@ pub async fn page_view(
         .map(|(view, _)| Some(view))
 }
 
-/// The bytes of the loose file keyed `key` that source `source_id`'s view
-/// of `at` named (spec #2838, #2842, ADR-0069): that source asked live,
+/// A loose file as a read asks for it (#2843): the source whose view named
+/// it, the address or item that view answered for, and the loose file as
+/// it named it.
+#[derive(Debug, Clone, Copy)]
+pub struct LooseRef<'a> {
+    pub source_id: &'a str,
+    pub at: &'a knobas_source::view::LooseAt,
+    pub file: &'a knobas_source::view::LooseFile,
+}
+
+/// The bytes of loose file `file` that source `source_id`'s view of `at`
+/// named (spec #2838, #2842, #2843, ADR-0069): that source asked live,
 /// whole up to the pipeline's input cap ([`BYTES_CAP`](knobas_source::view::BYTES_CAP)),
-/// and nothing kept or written anywhere. A person's read: the command that
-/// asks it runs in the interactive lane, and the page counts it among the
-/// source's four in flight.
+/// and nothing written anywhere. A person's read: the command that asks it
+/// runs in the interactive lane, and the page counts it among the source's
+/// four in flight.
+///
+/// - **Over the cap by the view's own size**, it is too large, and the
+///   source is not asked.
+/// - **The item it names** (`file.item`): where the mirror holds that item
+///   live, its payload is handed to the read, so the adapter can answer
+///   from it once its server no longer has the file. knobas never reads the
+///   payload's bytes itself (ADR-0007).
+/// - **Kept for the session where it never changes** (#2844, ADR-0032): a
+///   file its view marks `unchanging` is answered from the read cache once
+///   its bytes were read through this build of the source. Any other is
+///   read on each press.
 ///
 /// `Ok(None)` is a source whose adapter reads no loose files.
 ///
@@ -1819,17 +1840,56 @@ pub async fn loose_bytes(
     secrets: &Arc<dyn SecretStore>,
     registry: &Arc<dyn AdapterRegistry>,
     live: &LiveSources,
-    source_id: &str,
-    at: &knobas_source::view::LooseAt,
-    key: &str,
+    loose: LooseRef<'_>,
 ) -> Result<Option<knobas_source::view::LooseBytes>, SourcesError> {
     let lent = live
-        .source_of(pool, secrets, registry, source_id.to_owned())
+        .source_of(pool, secrets, registry, loose.source_id.to_owned())
         .await?;
-    Ok(lent
+    read_loose(pool, live, &lent, loose).await
+}
+
+/// [`loose_bytes`] through `lent`, the source as built: what
+/// `file_pipeline::run_on_loose` reads its bytes with.
+///
+/// # Errors
+///
+/// The adapter's own failure.
+pub(crate) async fn read_loose(
+    pool: &PgPool,
+    live: &LiveSources,
+    lent: &super::live::Lent,
+    LooseRef {
+        source_id,
+        at,
+        file,
+    }: LooseRef<'_>,
+) -> Result<Option<knobas_source::view::LooseBytes>, SourcesError> {
+    use knobas_source::view::{BYTES_CAP, LooseBytes};
+    if let Some(size) = file.size.filter(|size| *size > BYTES_CAP) {
+        return Ok(Some(LooseBytes::TooLarge { size: Some(size) }));
+    }
+    if file.unchanging
+        && let Some(kept) = live.kept_loose(lent, &file.key)
+    {
+        return Ok(Some(kept.as_ref().clone()));
+    }
+    let payload = match &file.item {
+        Some(item) => {
+            let entity = knobas_core::entity::EntityRef::new(source_id, &item.key).to_string();
+            super::live::live_payload(pool, source_id, &entity, Some(&item.kind)).await
+        }
+        None => None,
+    };
+    let read = lent
         .source
-        .loose_bytes(at, key, None, knobas_source::view::BYTES_CAP)
-        .await?)
+        .loose_bytes(at, &file.key, payload.as_ref(), BYTES_CAP)
+        .await?;
+    if file.unchanging
+        && let Some(read) = &read
+    {
+        live.keep_loose(lent, &file.key, read);
+    }
+    Ok(read)
 }
 
 /// The payload the mirror holds live of the item `address` shows on source

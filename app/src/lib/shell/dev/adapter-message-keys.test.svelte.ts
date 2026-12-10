@@ -13,7 +13,7 @@ import { drawnRows, key, keyOn, lines, cells, openPage, press, shown, text, unti
 
 usePageHarness();
 
-/** The yard's failed *Restow* transfer, as the Messages tests use it. */
+/** The yard's failed *Restow* transfer, as the Messages tests use it: its five messages, then a failed one's three more (#2843). */
 const TRANSFER = "rail-89806311";
 const AT = `${YARD}/transfer/${TRANSFER}`;
 const MESSAGES = `${AT}?tab=messages`;
@@ -32,7 +32,7 @@ const viewed = () => text(viewer()?.querySelector("header .tf-p"));
 
 test("] and [ move the pick to the next and the previous message and write it to the address, and stop at the ends", async () => {
   await openPage(MESSAGES);
-  await until(() => files().length === 5 && viewer() !== null, "the messages never drew");
+  await until(() => files().length === 8 && viewer() !== null, "the messages never drew");
   expect(picked()).toBe("statusIn.json.gz");
 
   key("[");
@@ -44,10 +44,18 @@ test("] and [ move the pick to the next and the previous message and write it to
   key("]");
   key("]");
   expect(location.hash).toBe(picking(5));
-  // The last is statusIn.json.gz written again (#2848).
-  await until(() => files()[4] === "statusIn.json.gz *", "] never reached the last");
+  // The fifth is statusIn.json.gz written again (#2848); the failed transfer's three more follow it (#2843).
+  await until(() => files()[4] === "statusIn.json.gz *", "] never reached the fifth");
   key("]");
-  expect(location.hash, "nothing after the last").toBe(picking(5));
+  key("]");
+  key("]");
+  const last = `${AT}?message=${TRANSFER}-gone&tab=messages`;
+  expect(location.hash).toBe(last);
+  await until(() => picked() === "ackIn.json", "] never reached the last");
+  key("]");
+  expect(location.hash, "nothing after the last").toBe(last);
+  location.hash = picking(5);
+  await until(() => files()[4] === "statusIn.json.gz *", "the fifth was never picked again");
   key("[");
   expect(location.hash).toBe(picking(4));
   await until(() => picked() === "desadvOut.idoc" && viewed() === "Restow/desadvOut.idoc", "[ never moved the pick back");
@@ -96,7 +104,7 @@ async function onMessage(n: number, change: (handlers: Handlers) => Handlers): P
   const tab = () => shown()?.querySelector<HTMLAnchorElement>('a[href$="tab=messages"]:not(.tf-vt-links a)') ?? null;
   await until(() => location.hash === AT && tab() !== null, "the transfer never opened");
   press(tab()!);
-  await until(() => files().length === 5 && viewer() !== null, "the messages never drew");
+  await until(() => files().length === 8 && viewer() !== null, "the messages never drew");
   press(shown()!.querySelectorAll(".tf-flist-file")[n - 1]!);
   await until(() => location.hash === picking(n) && files()[n - 1]!.endsWith(" *") && viewed().endsWith(`/${picked()}`), "the message never opened");
   return [keys[at + 1]!, keys[at + 2]!];
@@ -161,7 +169,7 @@ test("[ and ] do nothing where no file list is drawn, nor in a text field", asyn
   expect(location.hash).toBe(AT);
 
   location.hash = MESSAGES;
-  await until(() => files().length === 5 && viewer() !== null, "the messages never drew");
+  await until(() => files().length === 8 && viewer() !== null, "the messages never drew");
   const field = document.createElement("input");
   shown()!.append(field);
   keyOn(field, "]");

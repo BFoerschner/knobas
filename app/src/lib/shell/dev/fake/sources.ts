@@ -10,7 +10,7 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { LooseAt, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
+import type { LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
 import { fakeLooseBytes, fakeLoosePiped } from "./views/messages";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
@@ -998,18 +998,18 @@ export function handlers(): Handlers {
     loose_bytes: (args) => {
       const at = args["at"] as LooseAt;
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
-      return fakeLooseBytes(at.page.path, String(args["key"] ?? ""));
+      return fakeLooseBytes(at.page.path, args["file"] as LooseFile);
     },
     loose_piped: (args) => {
       const at = args["at"] as LooseAt;
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
-      return fakeLoosePiped(at.page.path, String(args["key"] ?? ""), String(args["path"] ?? ""), (args["steps"] ?? []) as PipeStep[]);
+      return fakeLoosePiped(at.page.path, args["file"] as LooseFile, (args["steps"] ?? []) as PipeStep[]);
     },
     // Its *Download* (#2849): the run's name, as the backend saves it; a failed run is refused with its step.
     loose_piped_save: (args) => {
       const at = args["at"] as LooseAt;
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
-      const run = fakeLoosePiped(at.page.path, String(args["key"] ?? ""), String(args["path"] ?? ""), (args["steps"] ?? []) as PipeStep[]);
+      const run = fakeLoosePiped(at.page.path, args["file"] as LooseFile, (args["steps"] ?? []) as PipeStep[]);
       if (run.outcome === "failed") throw { code: "invalid", message: `step ${run.failure.index + 1}, ${run.failure.name}, failed: ${run.failure.error}`, source_id: null };
       const own = run.name.slice(run.name.lastIndexOf("/") + 1);
       // A version written again saves under its count (#2869), as the backend's `counted`: before the first dot past the start.

@@ -124,7 +124,8 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
                 "desadvOut.idoc",
                 Some("text/plain"),
                 Some(121),
-                true
+                // The one the yard marks as may-change (#2844).
+                false
             ),
             (
                 m5.as_str(),
@@ -312,4 +313,84 @@ async fn a_1_12_component_names_no_loose_file_and_reads_none() {
         .await
         .expect("the default answers");
     assert_eq!(read, None);
+}
+
+/// A failed transfer's three more messages (#2843) cross as the byte read's
+/// other outcomes: one past the yard's own limit is too large with its
+/// size, below knobas' cap; one gone and never kept is no longer there; and
+/// the one the yard kept as an item of its `message` kind, named by the
+/// loose file, is answered from the payload the sync emitted for that item,
+/// with when it was kept, and is no longer there handed none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_transfer_s_messages_answer_too_large_gone_and_kept() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let mut sink = knobas_source::contract::VecSink(Vec::new());
+    source.sync(None, &mut sink).await.expect("the yard syncs");
+    let failed = sink
+        .0
+        .iter()
+        .find(|item| item.kind == "transfer" && item.payload["state"] == "failed")
+        .expect("the yard holds a failed transfer at noon")
+        .entity
+        .key
+        .clone();
+    let (lists, _) = file_lists(source.as_ref(), &messages_tab(&failed)).await;
+    let [(_, files)] = lists.as_slice() else {
+        panic!("one file list: {lists:?}");
+    };
+    let kept_file = files
+        .iter()
+        .find(|entry| entry.file.key == format!("{failed}-kept"))
+        .expect("the kept message is listed")
+        .file
+        .clone();
+    let item = kept_file.item.clone().expect("it names its item");
+    assert_eq!(item.kind, "message");
+    let synced = sink
+        .0
+        .iter()
+        .find(|i| i.kind == item.kind && i.entity.key == item.key)
+        .expect("the sync emits the item the loose file names");
+    assert!(
+        source
+            .descriptor()
+            .entity_kinds
+            .iter()
+            .any(|k| k.id == "message"),
+        "the kind is declared"
+    );
+
+    let at = LooseAt::Page(messages_tab(&failed));
+    let read = |key: String, payload: Option<serde_json::Value>| {
+        let (source, at) = (&source, &at);
+        async move {
+            source
+                .loose_bytes(at, &key, payload.as_ref(), BYTES_CAP)
+                .await
+                .expect("the read crosses")
+        }
+    };
+    assert_eq!(
+        read(format!("{failed}-big"), None).await,
+        Some(LooseBytes::TooLarge {
+            size: Some(3 * 1024 * 1024)
+        })
+    );
+    assert_eq!(
+        read(format!("{failed}-gone"), None).await,
+        Some(LooseBytes::Gone)
+    );
+    assert_eq!(
+        read(format!("{failed}-kept"), None).await,
+        Some(LooseBytes::Gone)
+    );
+    match read(format!("{failed}-kept"), Some(synced.payload.clone())).await {
+        Some(LooseBytes::Kept { bytes, at }) => {
+            assert_eq!(Some(bytes.len() as u64), kept_file.size);
+            assert!(bytes.starts_with(b"<?xml"), "{bytes:?}");
+            assert_eq!(Some(at.as_str()), synced.payload["kept_at"].as_str());
+            assert!(chrono::DateTime::parse_from_rfc3339(&at).is_ok(), "{at}");
+        }
+        other => panic!("kept: {other:?}"),
+    }
 }

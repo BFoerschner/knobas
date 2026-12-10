@@ -95,7 +95,9 @@ pub enum Target {
     Loose {
         source_id: String,
         at: knobas_source::view::LooseAt,
-        file: knobas_source::view::LooseFile,
+        // Boxed, as the variant would otherwise outweigh the rest (#2843:
+        // a loose file names its item).
+        file: Box<knobas_source::view::LooseFile>,
         #[serde(default)]
         steps: Vec<crate::file_pipeline::PipeStep>,
     },

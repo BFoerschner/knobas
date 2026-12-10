@@ -113,6 +113,7 @@
   import TfFilePipeline from "../render/TfFilePipeline.svelte";
   import TfPipeOffer from "../render/TfPipeOffer.svelte";
   import TfStepFailure from "../render/TfStepFailure.svelte";
+  import TfPipeState from "../render/TfPipeState.svelte";
   import type { PipeRun, PipeStep } from "../../ipc/entity";
   import { entityFilePipedSave } from "../../ipc/entity";
   import { filesDeclaring, jsonQueryOpen, xmlCheck, xsdLocations } from "../../ipc/api";
@@ -2899,8 +2900,8 @@
         />
         {#if pipeFailure !== null}
           <TfStepFailure failure={pipeFailure} {steps} commands={stepCommands.list} />
-        {:else if pipeRefused !== null}
-          <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
+        {:else}
+          <TfPipeState what="the file" refused={pipeRefused} />
         {/if}
       {/if}
       <!-- The leaf that draws the file, shared with Settings' *Try it on* (#2581). -->

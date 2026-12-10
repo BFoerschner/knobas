@@ -58,8 +58,8 @@ test("Overview lists the first messages short, says how many there are, with no 
   await openPage(AT);
   await until(() => files().length === 4, "the short list never drew");
   expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc"]);
-  // Cut at a limit (#2869), the list says so, as a timeline does.
-  expect(text(shown()!.querySelector(".tf-flist-cut"))).toBe("Showing the first 4 of 5 files.");
+  // Cut at a limit (#2869), the list says so, as a timeline does: a failed transfer wrote eight (#2843).
+  expect(text(shown()!.querySelector(".tf-flist-cut"))).toBe("Showing the first 4 of 8 files.");
   expect(viewer()).toBeNull();
   const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[2]!;
   expect(row.getAttribute("href")).toBe(picking(3));
@@ -76,7 +76,7 @@ test("a yard row's Messages link opens the transfer's Messages tab in one press,
   expect(text(link)).toBe("Messages");
   expect(link.getAttribute("href")).toBe(`${AT}?tab=messages`);
   press(link);
-  await until(() => location.hash === `${AT}?tab=messages` && files().length === 5 && viewer() !== null, "the Messages tab never opened");
+  await until(() => location.hash === `${AT}?tab=messages` && files().length === 8 && viewer() !== null, "the Messages tab never opened");
   expect(writes, "a link writes nothing").toEqual([]);
   // Opened from the row, the yard is the list `J` walks, and the next transfer opens on its tab.
   key("j");

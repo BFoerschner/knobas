@@ -16,6 +16,7 @@ import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { firstPlaceholder } from "../../../render/oneoff";
 import { fakeLooseBytes, fakeLoosePiped } from "./views/messages";
+import { unframeLoose } from "../../../ipc/sources";
 
 /** Where the fake runs a command: the checkout, or `?fake-long-paths`' long Windows one with spaces. */
 const SHORT_ROOT = "/Users/mara/code/payout-service";
@@ -112,9 +113,11 @@ function looseLines(command: OneOff, target: Extract<OneOffTarget, { kind: "loos
   const placeholder = firstPlaceholder(command.command);
   if (placeholder !== null) throw refuse(`${command.name} holds ${placeholder}, and a loose file is handed to a command on stdin only`);
   if (!("page" in target.at)) throw refuse(`${target.source_id}'s adapter reads no loose files`);
-  let bytes = fakeLooseBytes(target.at.page.path, target.file.key);
+  const got = unframeLoose(fakeLooseBytes(target.at.page.path, target.file));
+  if (got.read.outcome === "too_large" || got.read.outcome === "gone") throw refuse(`${target.file.path} has no bytes to run a command on`);
+  let bytes = got.bytes;
   if (target.steps.length > 0) {
-    const ran = fakeLoosePiped(target.at.page.path, target.file.key, target.file.path, target.steps);
+    const ran = fakeLoosePiped(target.at.page.path, target.file, target.steps);
     if (ran.outcome === "failed") throw refuse(`step ${ran.failure.index + 1}, ${ran.failure.name}, failed: ${ran.failure.error}`);
     bytes = ran.output.kind === "text" ? enc(ran.output.text) : Uint8Array.from(atob(ran.output.base64), (c) => c.charCodeAt(0));
   }

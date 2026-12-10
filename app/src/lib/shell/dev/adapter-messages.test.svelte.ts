@@ -1,12 +1,13 @@
 /**
- * A transfer's *Messages* tab over the fake (spec #2838, #2842): a *file list* block of its five messages, in the order
- * written, each with the step that wrote it and its size, and beside the picked one the Code page's viewer on it. The
+ * A transfer's *Messages* tab over the fake (spec #2838, #2842, #2843): a *file list* block of its five messages, and a
+ * failed one's three more (too large, kept, gone), in the order written, each with the step that wrote it and its size, and beside the picked one the Code page's viewer on it. The
  * pick is in the address; with none the first is picked. The fake runs no real pipeline, so these check the viewer is
  * wired up (what opens it, the offer, the bar), not what a chain decodes: the app's tests run the real one.
  */
 import { expect, test } from "vitest";
 
-import type { SourceView, ViewBlock } from "../../ipc/entity";
+import type { LooseFile, SourceView, ViewBlock } from "../../ipc/entity";
+import { frameLoose } from "../../ipc/sources";
 import { advanceWatch, fakeClock, key, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
@@ -31,12 +32,15 @@ const viewed = () => text(viewer()?.querySelector("header .tf-p"));
 const drawnAs = () => viewer()?.dataset["shows"] ?? null;
 const offer = () => text(viewer()?.querySelector(".tf-suggest b"));
 
+/** The line the viewer draws in a file's place, or above a kept one. */
+const why = () => text(viewer()?.querySelector(".tf-loose-why, .tf-loose-kept"));
+
 /** `handlers` with every byte read counted, by key. */
 function countingBytes(asked: string[]): (handlers: Handlers) => Handlers {
   return (handlers) => ({
     ...handlers,
     loose_bytes: (args) => {
-      asked.push(String(args["key"]));
+      asked.push((args["file"] as { key: string }).key);
       return handlers["loose_bytes"]!(args);
     },
   });
@@ -45,7 +49,7 @@ function countingBytes(asked: string[]): (handlers: Handlers) => Handlers {
 test("Messages lists the five messages in order with their steps and sizes, the second statusIn.json.gz marked written again, and the first is picked and shown", async () => {
   const asked: string[] = [];
   await openPage(MESSAGES, countingBytes(asked));
-  await until(() => files().length === 5, "the messages never drew");
+  await until(() => files().length === 8, "the messages never drew");
   expect(files()).toEqual([
     "statusIn.json.gz Written by Unlash 213 B *",
     "ordersOut.edi Written by Lift 185 B",
@@ -53,6 +57,10 @@ test("Messages lists the five messages in order with their steps and sizes, the 
     "desadvOut.idoc Written by Unlash 121 B",
     // It follows the first (#2848): the list says so, from `follows` alone (story 5, #2869).
     "statusIn.json.gz Written by Lift · written again 210 B",
+    // The failed transfer's three more (#2843): the last has no size its view knows.
+    "manifestOut.xml Written by Lash 3.0 MB",
+    "statusOut.xml Written by Lash 117 B",
+    "ackIn.json Written by Lash",
   ]);
   await until(() => drawnAs() !== "reading", "the first message was never read");
   expect(viewed()).toBe("Restow/statusIn.json.gz");
@@ -74,7 +82,7 @@ test("a pick in the address opens that message, and the XML one opens in the XML
 
 test("a row is a link to its message's address, and pressed it opens that message", async () => {
   await openPage(MESSAGES);
-  await until(() => files().length === 5, "the messages never drew");
+  await until(() => files().length === 8, "the messages never drew");
   const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[1]!;
   expect(row.getAttribute("href")).toBe(picking(2));
   press(row);
@@ -103,7 +111,7 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
     return {
       ...counted,
       loose_piped: (args) => {
-        piped.push(String(args["key"]));
+        piped.push((args["file"] as { key: string }).key);
         return counted["loose_piped"]!(args);
       },
       // Each read of the transfer after the first finds a sixth message, every answer new objects as from the bridge.
@@ -124,7 +132,7 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
   expect([asked, piped]).toEqual([[`${TRANSFER}-m1`], [`${TRANSFER}-m1`]]);
 
   await advanceWatch(2_000);
-  await until(() => files().length === 6, "the watch never brought the sixth message");
+  await until(() => files().length === 9, "the watch never brought another message");
   expect(files().at(-1)).toBe("ackIn.xml Written by Lash 64 B");
   const now = [...shown()!.querySelectorAll(".tf-flist-file")];
   expect(rows.filter((row, at) => row !== now[at]), "the drawn rows are the same nodes, not drawn anew").toEqual([]);
@@ -135,7 +143,7 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
 
 test("an address naming a key the list does not hold says so in the viewer's place", async () => {
   await openPage(picking("rail-1-m9"));
-  await until(() => files().length === 5, "the messages never drew");
+  await until(() => files().length === 8, "the messages never drew");
   await until(() => text(shown()?.querySelector(".tf-flist-view")) !== "", "nothing was said");
   expect(text(shown()!.querySelector(".tf-flist-view"))).toBe("This list holds no file “rail-1-m9”.");
   expect(viewer()).toBeNull();
@@ -158,6 +166,73 @@ test("Zen works on a message as on a file: Z draws the page in Zen mode while th
   await until(() => !zen(), "Zen mode outlived the viewer");
 });
 
+test("a message too large says its size and whose limit, one gone says so, and one kept draws under when it was kept", async () => {
+  await openPage(picking(`${TRANSFER}-big`));
+  await until(() => why() !== "", "the large message said nothing");
+  expect(why()).toBe("Not read: manifestOut.xml is 3.0 MB, more than the source hands over (its own limit or its server's).");
+  expect(drawnAs()).toBe("large");
+  expect(text(viewer()!.querySelector("header .tf-fmeta"))).toBe("3.0 MB · application/xml");
+
+  location.hash = picking(`${TRANSFER}-gone`);
+  await until(() => viewed() === "Restow/ackIn.json" && drawnAs() === "gone", "the gone message never said so");
+  expect(why()).toBe("ackIn.json is no longer on the server, and nothing kept it.");
+
+  location.hash = picking(`${TRANSFER}-kept`);
+  await until(() => drawnAs() === "xml", "the kept message was never drawn as XML");
+  expect(why()).toMatch(/^The server no longer has statusOut\.xml\. This is the copy the source kept \S.* \d{2}:\d{2}\.$/);
+});
+
+test("past knobas' own cap the viewer says so with the cap, and the Pipeline offers nothing to run", async () => {
+  await openPage(picking(4), (handlers) => ({
+    ...handlers,
+    loose_bytes: () => frameLoose({ outcome: "too_large", size: 60 * 1024 * 1024, cap: 50 * 1024 * 1024 }),
+  }));
+  await until(() => why() !== "", "the large message said nothing");
+  expect(why()).toBe("Not read: desadvOut.idoc is 60.0 MB, more than knobas reads of a loose file (50.0 MB).");
+  expect([...viewer()!.querySelectorAll("button")].map(text)).not.toContain("Pipeline");
+});
+
+test("a read that failed says why and offers Read again, which reads it again", async () => {
+  let failing = true;
+  await openPage(MESSAGES, (handlers) => ({
+    ...handlers,
+    loose_bytes: (args) => {
+      if (failing) throw { code: "unreachable", message: "the yard did not answer within 30 s", source_id: "a-yard" };
+      return handlers["loose_bytes"]!(args);
+    },
+  }));
+  await until(() => drawnAs() === "refused", "the failure was never drawn");
+  expect(text(viewer()!.querySelector("[role=alert]"))).toBe("Could not read statusIn.json.gz: the yard did not answer within 30 s Read again");
+  failing = false;
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Read again")!);
+  await until(() => offer() !== "", "the message was never read again");
+  expect(drawnAs()).not.toBe("refused");
+});
+
+test("Read again on a message a default's chain runs over runs the chain again too", async () => {
+  const hex = { id: "hex-it", name: "Hex it", steps: [{ step: "hex_decode" }] };
+  let failing = true;
+  const refused = { code: "unreachable", message: "the yard did not answer within 30 s", source_id: "a-yard" };
+  await openPage(picking(4), (handlers) => ({
+    ...handlers,
+    named_pipelines: () => [hex],
+    renderer_defaults: () => [{ pattern: "*.idoc", renderer: "text", pipeline: "hex-it" }],
+    loose_bytes: (args) => {
+      if (failing) throw refused;
+      return handlers["loose_bytes"]!(args);
+    },
+    loose_piped: (args) => {
+      if (failing) throw refused;
+      return handlers["loose_piped"]!(args);
+    },
+  }));
+  await until(() => drawnAs() === "refused", "the failure was never drawn");
+  failing = false;
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Read again")!);
+  await until(() => viewer()?.querySelector(".tf-stepfail") != null, "the chain never ran again");
+  expect(viewer()!.querySelector(".tf-banner.tf-err")).toBeNull();
+});
+
 /** The viewer's header choice between the message and *Compare with before*, `null` where it offers none. */
 const compare = () => [...(viewer()?.querySelectorAll<HTMLButtonElement>("header .tf-seg button") ?? [])].find((b) => text(b) === "Compare with before") ?? null;
 const unwrap = () => press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
@@ -167,7 +242,7 @@ test("Compare with before shows only on a message written again, and runs gunzip
   await openPage(picking(1), (handlers) => ({
     ...handlers,
     loose_piped: (args) => {
-      piped.push(String(args["key"]));
+      piped.push(String((args["file"] as LooseFile).key));
       return handlers["loose_piped"]!(args);
     },
   }));
@@ -202,7 +277,7 @@ test("a side whose chain fails is named with its reason in place of the diff", a
   await openPage(picking(5), (handlers) => ({
     ...handlers,
     loose_piped: (args) =>
-      args["key"] === `${TRANSFER}-m1`
+      (args["file"] as LooseFile).key === `${TRANSFER}-m1`
         ? { outcome: "failed", failure: { index: 0, name: "gunzip", why: "error", error: "invalid gzip header", input: { size: 213, head: "", binary: true } } }
         : handlers["loose_piped"]!(args),
   }));
@@ -221,7 +296,7 @@ test("a version whose read is refused is named in the comparison's place, beside
   await openPage(picking(5), (handlers) => ({
     ...handlers,
     loose_bytes: (args) => {
-      if (args["key"] === `${TRANSFER}-m5`) throw { code: "invalid", message: "the server no longer has it", source_id: null };
+      if ((args["file"] as LooseFile).key === `${TRANSFER}-m5`) throw { code: "invalid", message: "the server no longer has it", source_id: null };
       return handlers["loose_bytes"]!(args);
     },
   }));
@@ -238,7 +313,7 @@ test("Download saves what the chain gave, asked of the backend by the message's 
   await openPage(MESSAGES, (handlers) => ({
     ...handlers,
     loose_piped_save: (args) => {
-      saved.push({ key: args["key"], path: args["path"], steps: args["steps"], version: args["version"] });
+      saved.push({ key: (args["file"] as LooseFile).key, path: (args["file"] as LooseFile).path, steps: args["steps"], version: args["version"] });
       return handlers["loose_piped_save"]!(args);
     },
   }));
@@ -256,7 +331,7 @@ test("Download of the message written again asks for it as the second version, a
   await openPage(picking(5), (handlers) => ({
     ...handlers,
     loose_piped_save: (args) => {
-      saved.push({ key: args["key"], version: args["version"] });
+      saved.push({ key: (args["file"] as LooseFile).key, version: args["version"] });
       return handlers["loose_piped_save"]!(args);
     },
   }));
@@ -293,7 +368,7 @@ test("the XML message's base64 value has its chip, and pressed it opens the valu
   await openPage(picking(3), (handlers) => ({
     ...handlers,
     loose_piped: (args) => {
-      piped.push({ key: String(args["key"]), steps: (args["steps"] as { step: string }[]).map((s) => s.step) });
+      piped.push({ key: String((args["file"] as LooseFile).key), steps: (args["steps"] as { step: string }[]).map((s) => s.step) });
       return handlers["loose_piped"]!(args);
     },
   }));
@@ -364,7 +439,7 @@ test("the value viewer's Download on a message saves what its chain gave, Take f
   await openPage(picking(3), (handlers) => ({
     ...handlers,
     loose_piped_save: (args) => {
-      saved.push({ key: args["key"], path: args["path"], steps: (args["steps"] as { step: string }[]).map((s) => s.step), name: args["name"] });
+      saved.push({ key: (args["file"] as LooseFile).key, path: (args["file"] as LooseFile).path, steps: (args["steps"] as { step: string }[]).map((s) => s.step), name: args["name"] });
       return handlers["loose_piped_save"]!(args);
     },
   }));
@@ -376,4 +451,18 @@ test("the value viewer's Download on a message saves what its chain gave, Take f
   press(download!);
   await until(() => saved.length === 1, "Download never asked the backend");
   expect(saved).toEqual([{ key: `${TRANSFER}-m3`, path: "Restow/invoiceOut", steps: ["take", "base64_decode"], name: "attachment-invoiceOut.pdf" }]);
+});
+
+test("a chain the backend refuses says why in the bar's place, and nothing is drawn as run", async () => {
+  await openPage(MESSAGES, (handlers) => ({
+    ...handlers,
+    loose_piped: () => {
+      throw { code: "unreachable", message: "the yard did not answer within 30 s", source_id: "a-yard" };
+    },
+  }));
+  await until(() => offer() !== "", "the offer never came");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
+  await until(() => viewer()?.querySelector(".tf-banner.tf-err") != null, "the refusal was never said");
+  expect(text(viewer()!.querySelector(".tf-banner.tf-err"))).toBe("The pipeline could not read the file: the yard did not answer within 30 s");
+  expect(viewer()!.querySelector("[role=status]")?.textContent ?? "").not.toMatch(/^Running/);
 });

@@ -5,8 +5,13 @@
  * answers the steps a message needs from what it holds (gunzip's JSON, the EDIFACT read as Windows-1252, the
  * invoice's attachment taken and base64-decoded), which checks
  * the viewer is wired up, not what a chain decodes. The real chain runs in the app's tests.
+ *
+ * A failed transfer wrote three more (#2843), as the fixture's: `manifestOut.xml`, past the yard's own limit;
+ * `statusOut.xml`, which the yard no longer has and kept (the fake answers it as kept, at {@link KEPT_AT}, with no
+ * mirror behind it); and `ackIn.json`, gone and never kept.
  */
-import type { FileListEntry, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock } from "../../../../ipc/entity";
+import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock } from "../../../../ipc/entity";
+import { frameLoose } from "../../../../ipc/sources";
 
 /** The view-state key of the *Messages* tab's pick, and the tab's value of `tab`. */
 export const MESSAGE_PICK = "message";
@@ -18,6 +23,8 @@ interface Message {
   base64: string;
   /** What gunzip gives, for the gzip ones. */
   unwrapped?: string;
+  /** The IDoc is marked as one that may change (#2844), as the fixture's. */
+  changes?: boolean;
   /** The place (from 1) of the message this one follows (#2848): the gzip one written again. */
   follows?: number;
 }
@@ -26,25 +33,44 @@ const MESSAGES: readonly Message[] = [
   { name: "statusIn.json.gz", contentType: "application/gzip", base64: "H4sIAAAAAAAA/3XNzarCMBAF4P19Cpl1CzPpn3SvCKII6uaKi3Az0oCmkkYRSt/d0WW4Wc45H3NGGDp7v7EL0I5gDbSwX+1yhaomhZQjlgoyGIIOj0FKw1f7ZM9Gwj/tvWUv6bb3ptMXdrMls5FIyt4Fbd233uzXx1nTFKiolIqfMifPTiNomYXPWE4qRzoQtRW2iL/fD4alXSDClP1PKaaUpCqmKkmLmBZJWsa0TNIqplWS1jGtk7SJaZOk85jOYTpn4PrwOV8vmKafNyyQrkIPAgAA", unwrapped: '{"shipment":{"id":"SHP-20261201-0042","status":"delivered","carrier":"Nordhafen Feeder","container":"MSKU 7730214","events":[{"at":"2026-12-01T11:50:00Z","code":"E00"},{"at":"2026-12-01T11:51:00Z","code":"E01"},{"at":"2026-12-01T11:52:00Z","code":"E02"},{"at":"2026-12-01T11:53:00Z","code":"E03"},{"at":"2026-12-01T11:54:00Z","code":"E04"},{"at":"2026-12-01T11:55:00Z","code":"E05"},{"at":"2026-12-01T11:56:00Z","code":"E06"},{"at":"2026-12-01T11:57:00Z","code":"E07"},{"at":"2026-12-01T11:58:00Z","code":"E08"}],"note":"xx"}}' },
   { name: "ordersOut.edi", contentType: "application/edifact", base64: "VU5BOisuPyAnVU5CK1VOT0M6Mys0MDEyMzQ1MDAwMDA5OjE0KzQwOTg3NjUwMDAwMDQ6MTQrMjYxMjAxOjExNTkrNDInVU5IKzErT1JERVJTOkQ6OTZBOlVOJ0JHTSsyMjArUE8tMDA0Mis5J05BRCtCWSsrK038bGxlciBHbWJIK0hhZmVuc3RyYd9lIDEyK0JyZW1lbisrMjgxOTUrREUnVU5TK1MnVU5UKzYrMSdVTlorMSs0Mic=" },
   { name: "invoiceOut", contentType: "application/xml", base64: "PGludm9pY2UgbnVtYmVyPSJJTlYtMDA0MiIgY3VycmVuY3k9IkVVUiI+CiAgPGJ1eWVyPk5vcmRoYWZlbiBMb2dpc3RpazwvYnV5ZXI+CiAgPHRvdGFsPjE4NDAuMDA8L3RvdGFsPgogIDxhdHRhY2htZW50IG5hbWU9Imludm9pY2UtMDA0Mi5wZGYiIHR5cGU9ImFwcGxpY2F0aW9uL3BkZiI+SlZCRVJpMHhMalFLTVNBd0lHOWlhanc4TDFSNWNHVXZRMkYwWVd4dlp5OVFZV2RsY3lBeUlEQWdVajQrWlc1a2IySnFDaklnTUNCdlltbzhQQzlVZVhCbEwxQmhaMlZ6TDB0cFpITmJNeUF3SUZKZEwwTnZkVzUwSURFK1BtVnVaRzlpYWdveklEQWdiMkpxUER3dlZIbHdaUzlRWVdkbEwxQmhjbVZ1ZENBeUlEQWdVaTlOWldScFlVSnZlRnN3SURBZ01qQXdJREV3TUYwdlEyOXVkR1Z1ZEhNZ05DQXdJRkl2VW1WemIzVnlZMlZ6UER3dlJtOXVkRHc4TDBZeElEVWdNQ0JTUGo0K1BqNCtaVzVrYjJKcUNqUWdNQ0J2WW1vOFBDOU1aVzVuZEdnZ05EUStQbk4wY21WaGJRcENWQ0F2UmpFZ01UZ2dWR1lnTWpBZ05EQWdWR1FnS0VsdWRtOXBZMlVnTURBME1pa2dWR29nUlZRS1pXNWtjM1J5WldGdElHVnVaRzlpYWdvMUlEQWdiMkpxUER3dlZIbHdaUzlHYjI1MEwxTjFZblI1Y0dVdlZIbHdaVEV2UW1GelpVWnZiblF2U0dWc2RtVjBhV05oUGo1bGJtUnZZbW9LZEhKaGFXeGxjanc4TDFKdmIzUWdNU0F3SUZJK1Bnb2xKVVZQUmdvPTwvYXR0YWNobWVudD4KPC9pbnZvaWNlPgo=" },
-  { name: "desadvOut.idoc", contentType: "text/plain", base64: "RURJX0RDNDAgODAwIDAwMDAwMDAwMDA0MjAwNDIgMzAgREVTQURWIERFTFZSWTA3IFNBUE5ITCBMUyBOSExDTE5UODAwIEUxRURMMjAgMDA4MDAwNDIwMCBFMUVETDI0IDAwMDAxMCBNU0tVNzczMDIxNCAxIFNUCg==" },
+  { name: "desadvOut.idoc", contentType: "text/plain", changes: true, base64: "RURJX0RDNDAgODAwIDAwMDAwMDAwMDA0MjAwNDIgMzAgREVTQURWIERFTFZSWTA3IFNBUE5ITCBMUyBOSExDTE5UODAwIEUxRURMMjAgMDA4MDAwNDIwMCBFMUVETDI0IDAwMDAxMCBNU0tVNzczMDIxNCAxIFNUCg==" },
   { name: "statusIn.json.gz", contentType: "application/gzip", follows: 1, base64: "H4sIAAAAAAAC/3XNPwvCMBAF8N1PITe3cJf+k+6KIIpQXRSHYE7sYCpplELpd/d0DGa8937cG6G/t88HWw/1CK2BGpr1PlWoSlJIKWKuIIHea//qpXTsX86ykeyqnWvZSbjrnLnrG9v5itlIJGVnvW7tr942m+O8qjJUlEvFb1mTX+cRtKzCdysllSIdiOoCa8TT74NhaZeIMCX/KYWUolSFVEVpFtIsSvOQ5lFahLSI0jKkZZRWIa2idBHSBUyXBGznv+cwwDTNPsaZKOsOAgAA", unwrapped: '{"shipment":{"id":"SHP-20261201-0042","status":"returned","carrier":"Nordhafen Feeder","container":"MSKU 7730214","events":[{"at":"2026-12-01T11:50:00Z","code":"E00"},{"at":"2026-12-01T11:51:00Z","code":"E01"},{"at":"2026-12-01T11:52:00Z","code":"E02"},{"at":"2026-12-01T11:53:00Z","code":"E03"},{"at":"2026-12-01T11:54:00Z","code":"E04"},{"at":"2026-12-01T11:55:00Z","code":"E05"},{"at":"2026-12-01T11:56:00Z","code":"E06"},{"at":"2026-12-01T11:57:00Z","code":"E07"},{"at":"2026-12-01T11:58:00Z","code":"E08"}],"note":"xx"}}' },
 ];
 
 const bytesOf = (message: Message) => Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
 
-/** Transfer `transfer`'s *Messages* tab of flow `flow`, whose steps are `steps`, as the fixture's `file_list`. */
-export function messagesOf(transfer: string, flow: string, steps: readonly string[]): ViewBlock {
+/** The size of a failed transfer's message past the yard's own limit: 3 MiB, as the fixture's `BIG`. */
+const BIG = 3 * 1024 * 1024;
+/** When the fake's source kept a failed transfer's `statusOut.xml`. */
+export const KEPT_AT = "2026-12-01T11:58:20Z";
+/** The bytes of transfer `transfer`'s kept message, as the fixture's `kept_bytes`. */
+const keptBytes = (transfer: string) =>
+  new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>\n<status transfer="${transfer}">\n  <state>held at the quay</state>\n</status>\n`);
+
+/**
+ * Transfer `transfer`'s *Messages* tab of flow `flow`, whose steps are `steps`, as the fixture's `file_list`; a failed
+ * one's three more after them (#2843).
+ */
+export function messagesOf(transfer: string, flow: string, steps: readonly string[], failed = false): ViewBlock {
   const files: FileListEntry[] = MESSAGES.map((message, at) => ({
     file: {
       key: `${transfer}-m${at + 1}`,
       path: `${flow}/${message.name}`,
       content_type: message.contentType,
       size: bytesOf(message).length,
-      unchanging: true,
+      unchanging: message.changes !== true,
       ...(message.follows === undefined ? {} : { follows: `${transfer}-m${message.follows}` }),
     },
     line: `Written by ${steps[at % Math.max(1, steps.length)] ?? "Start"}`,
   }));
+  if (failed) {
+    const line = `Written by ${steps.at(-1) ?? "Start"}`;
+    files.push(
+      { file: { key: `${transfer}-big`, path: `${flow}/manifestOut.xml`, content_type: "application/xml", size: BIG, unchanging: true }, line },
+      { file: { key: `${transfer}-kept`, path: `${flow}/statusOut.xml`, content_type: "application/xml", size: keptBytes(transfer).length, unchanging: true, item: { kind: "message", key: `message-${transfer}` } }, line },
+      { file: { key: `${transfer}-gone`, path: `${flow}/ackIn.json`, content_type: "application/json", unchanging: true }, line },
+    );
+  }
   return { type: "file_list", files, pick: MESSAGE_PICK };
 }
 
@@ -56,8 +82,8 @@ const SHORT = 4;
  * list drawn short, each row opening that tab with its message picked, cut at the first {@link SHORT} with how many
  * there are (#2869).
  */
-export function shortMessagesOf(transfer: string, flow: string, steps: readonly string[]): ViewBlock {
-  const list = messagesOf(transfer, flow, steps) as Extract<ViewBlock, { type: "file_list" }>;
+export function shortMessagesOf(transfer: string, flow: string, steps: readonly string[], failed = false): ViewBlock {
+  const list = messagesOf(transfer, flow, steps, failed) as Extract<ViewBlock, { type: "file_list" }>;
   const cut = list.files.length > SHORT ? { files: list.files.slice(0, SHORT), total: list.files.length } : {};
   return { ...list, opens: { tab: [MESSAGES_TAB] }, ...cut };
 }
@@ -96,16 +122,43 @@ function messageAt(path: string, key: string): Message {
   return message;
 }
 
-/** `loose_bytes`: the message's bytes. */
-export function fakeLooseBytes(path: string, key: string): Uint8Array {
-  return bytesOf(messageAt(path, key));
+/** The transfer whose address `path` is, and the outcome of its message keyed `key` that is no message of the four. */
+function otherAt(path: string, key: string): Uint8Array | null {
+  const transfer = path.startsWith("transfer/") ? path.slice("transfer/".length) : null;
+  if (transfer === null) return null;
+  if (key === `${transfer}-big`) return frameLoose({ outcome: "too_large", size: BIG, cap: null });
+  if (key === `${transfer}-gone`) return frameLoose({ outcome: "gone" });
+  if (key === `${transfer}-kept`) return frameLoose({ outcome: "kept", at: KEPT_AT }, keptBytes(transfer));
+  return null;
+}
+
+/** `loose_bytes`: the message's outcome and bytes, framed as the backend answers them. */
+export function fakeLooseBytes(path: string, file: LooseFile): Uint8Array {
+  return otherAt(path, file.key) ?? frameLoose({ outcome: "read" }, bytesOf(messageAt(path, file.key)));
+}
+
+/**
+ * The message a chain runs over (#2843): the kept one's bytes as the source kept them; one too large or gone is refused
+ * with the backend's words, as it has no bytes to run over.
+ */
+function pipedAt(path: string, file: LooseFile): Message {
+  const transfer = path.startsWith("transfer/") ? path.slice("transfer/".length) : null;
+  const none = (why: string) => ({ code: "invalid", message: `${file.path} has no bytes to run a pipeline over: ${why}`, source_id: null });
+  if (file.key === `${transfer}-big`) throw none("it is too large to read");
+  if (file.key === `${transfer}-gone`) throw none("it is no longer there");
+  if (file.key === `${transfer}-kept`) {
+    let raw = "";
+    for (const b of keptBytes(transfer!)) raw += String.fromCharCode(b);
+    return { name: "statusOut.xml", contentType: "application/xml", base64: btoa(raw) };
+  }
+  return messageAt(path, file.key);
 }
 
 /** `loose_piped`: the steps the fake knows on a message, as the backend would answer them. */
-export function fakeLoosePiped(path: string, key: string, name: string, steps: readonly PipeStep[]): PipeRun {
-  const message = messageAt(path, key);
+export function fakeLoosePiped(path: string, file: LooseFile, steps: readonly PipeStep[]): PipeRun {
+  const message = pipedAt(path, file);
   let bytes = bytesOf(message);
-  let named = name;
+  let named = file.path;
   for (const [index, step] of steps.entries()) {
     if (step.step === "gunzip" && message.unwrapped !== undefined) {
       bytes = new TextEncoder().encode(message.unwrapped);

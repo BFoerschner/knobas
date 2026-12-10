@@ -55,7 +55,7 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import type { PageAddress } from "../../ipc/entity";
+  import type { LooseAt, PageAddress } from "../../ipc/entity";
   import TfBlocks, { type BlockHost, type FileListKeys } from "../blocks/TfBlocks.svelte";
   import TfEntityAction from "../TfEntityAction.svelte";
   import { actionName } from "../../detail/view/actions";
@@ -445,6 +445,16 @@
   /** The address in front, as the page reads it; `null` while it names no source that fills the page. */
   const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: place.state });
 
+  /**
+   * A read of a loose file on the address in front (#2842, #2843): `read` asked of the page's source at that address, a
+   * person's read, one of the source's four in flight.
+   */
+  function looseInFlight<T>(read: (id: string, at: LooseAt) => Promise<T>): Promise<T> {
+    const [id, at] = [source?.id, here];
+    if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
+    return heldInFlight(id, () => read(id, { page: at }));
+  }
+
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path, state = {}) => (source === undefined ? null : pageHash(section, source.id, path, state)),
@@ -505,21 +515,9 @@
       get page() {
         return page?.role ?? "";
       },
-      bytes: (key) => {
-        const [id, at] = [source?.id, here];
-        if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
-        return heldInFlight(id, () => ports.looseBytes(id, { page: at }, key));
-      },
-      piped: (key, path, steps) => {
-        const [id, at] = [source?.id, here];
-        if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
-        return heldInFlight(id, () => ports.loosePiped(id, { page: at }, key, path, steps));
-      },
-      save: (key, path, steps, name, version) => {
-        const [id, at] = [source?.id, here];
-        if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
-        return heldInFlight(id, () => ports.loosePipedSave(id, { page: at }, key, path, steps, name ?? null, version ?? null));
-      },
+      bytes: (file) => looseInFlight((id, at) => ports.looseBytes(id, at, file)),
+      piped: (file, steps) => looseInFlight((id, at) => ports.loosePiped(id, at, file, steps)),
+      save: (file, steps, name, version) => looseInFlight((id, at) => ports.loosePipedSave(id, at, file, steps, name ?? null, version ?? null)),
       // *Run…* on a loose file (#2851): the backend reads it again for the run, from this source for the address in front.
       get runs() {
         const one = source;

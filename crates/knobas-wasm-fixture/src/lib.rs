@@ -891,6 +891,13 @@ impl Fixture {
                 (None, Some(at)) => lanes::anew(&self.id, at, now),
                 _ => lanes::full(&self.id, now),
             });
+            // What it kept of each failed transfer's message it no longer
+            // has (#2843).
+            #[cfg(since_1_13)]
+            {
+                let kept = messages::kept_items(&self.id, &walk);
+                walk.extend(kept);
+            }
             // Its channels (#2796): all of them, or the ones that changed.
             #[cfg(since_1_11)]
             walk.extend(match read_at {
@@ -1181,6 +1188,9 @@ impl Adapter for Fixture {
                 .clone()
                 .with_page_draws(&[lanes::TRANSFER, channels::CHANNEL]);
         }
+        // The messages it keeps once gone from it (#2843).
+        #[cfg(since_1_13)]
+        entity_kinds.push(messages::kind());
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
@@ -1892,6 +1902,11 @@ impl Adapter for Fixture {
         {
             return Ok(RefreshAnswer::Item(found));
         }
+        // A kept message is not refreshed (#2843, `messages::kind`).
+        #[cfg(since_1_13)]
+        if messages::is_kept_item(key) {
+            return Ok(RefreshAnswer::NotOffered);
+        }
         // A lane or a transfer of the yard, as it stands now (#2724), the
         // landed row actions folded in (#2790).
         #[cfg(since_1_8)]
@@ -2020,9 +2035,16 @@ impl Adapter for Fixture {
         payload: Option<&serde_json::Value>,
         sink: &mut knobas_adapter_sdk::ByteSink,
     ) -> Result<Option<knobas_adapter_sdk::LooseAnswer>, SourceError> {
-        let _ = payload;
         self.healthy()?;
-        messages::loose_bytes(at, key, sink)
+        // Counted where a test reads it back (#2844).
+        if self.kept_script {
+            let asked: u64 = knobas_adapter_sdk::memory::get_text(messages::ASKS)
+                .and_then(|n| n.trim().parse().ok())
+                .unwrap_or(0);
+            knobas_adapter_sdk::memory::set_text(messages::ASKS, &(asked + 1).to_string())
+                .map_err(SourceError::protocol)?;
+        }
+        messages::loose_bytes(at, key, payload, sink)
     }
 
     /// The yard's rail counted from the mirror's counts (#2826), from the

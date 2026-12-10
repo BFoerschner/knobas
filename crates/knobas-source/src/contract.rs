@@ -1041,7 +1041,9 @@ where
     //     (#2848), its pick a key the page names, a short list's
     //     `opens` (#2847) naming only keys the page names, and a `total`
     //     only past the files it sent (#2869) -- see
-    //     `SourceView::check_file_lists`. Held in this loop, the tabs it
+    //     `SourceView::check_file_lists`; and an item a loose file names
+    //     of one of the source's `entity_kinds` (#2843) -- see
+    //     `SourceView::check_loose_items`. Held in this loop, the tabs it
     //     reads included (a transfer's messages stand on its *Messages*
     //     tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
@@ -1099,6 +1101,10 @@ where
                     panic!("page_view of {address:?}: clause 41: {error}");
                 }
                 if let Err(error) = view.check_file_lists(keys) {
+                    panic!("page_view of {address:?}: clause 43: {error}");
+                }
+                let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
+                if let Err(error) = view.check_loose_items(&kinds) {
                     panic!("page_view of {address:?}: clause 43: {error}");
                 }
             }
@@ -3869,6 +3875,9 @@ mod tests {
         /// source holds 1, where the conforming one says 2 (clause 43,
         /// #2869): a `total` at what it sent cuts nothing.
         DrawsAFileListCutAtWhatItSent,
+        /// The same, its second loose file naming an item of kind `parcel`,
+        /// which the descriptor does not declare (clause 43, #2843).
+        DrawsAFileListNamingAnItemOfNoKind,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4115,7 +4124,8 @@ mod tests {
                         | Behavior::DrawsAFileListPickedByAKeyThePageLacks
                         | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
                         | Behavior::DrawsAFileListFollowingAFileItLacks
-                        | Behavior::DrawsAFileListCutAtWhatItSent => {
+                        | Behavior::DrawsAFileListCutAtWhatItSent
+                        | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab", "file"]),
@@ -4823,7 +4833,8 @@ mod tests {
                 Behavior::DrawsAFileListPickedByAKeyThePageLacks
                 | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
                 | Behavior::DrawsAFileListFollowingAFileItLacks
-                | Behavior::DrawsAFileListCutAtWhatItSent => {
+                | Behavior::DrawsAFileListCutAtWhatItSent
+                | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
                     Some(("m-2", "Shipping/statusIn.json"))
                 }
                 _ => None,
@@ -4846,6 +4857,10 @@ mod tests {
                 Behavior::DrawsAFileListFollowingAFileItLacks => "m-9",
                 _ => "m-1",
             };
+            // The first names an item of a declared kind, which stands; the
+            // second, where asked, one of a kind nobody declared (#2843).
+            let second_item = (self.behavior == Behavior::DrawsAFileListNamingAnItemOfNoKind)
+                .then(|| serde_json::json!({ "kind": "parcel", "key": "p-2" }));
             let pick = if self.behavior == Behavior::DrawsAFileListPickedByAKeyThePageLacks {
                 "message"
             } else {
@@ -4862,9 +4877,10 @@ mod tests {
                 let blocks = if on_files {
                     serde_json::json!([{ "type": "file_list", "pick": pick, "files": [
                         { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml",
-                                    "content_type": "application/xml", "size": 812, "unchanging": true },
+                                    "content_type": "application/xml", "size": 812, "unchanging": true,
+                                    "item": { "kind": "ticket", "key": "1" } },
                           "line": "Map to DESADV" },
-                        { "file": { "key": key, "path": path, "follows": follows } },
+                        { "file": { "key": key, "path": path, "follows": follows, "item": second_item } },
                     ] }])
                 } else {
                     serde_json::json!([{
@@ -6061,6 +6077,17 @@ mod tests {
         rejects(
             Behavior::DrawsAFileListCutAtWhatItSent,
             "clause 43: a file list's `total` is 1 beside 1 files",
+        )
+        .await;
+    }
+
+    /// knobas finds the item a loose file names in the mirror by its kind,
+    /// so an item of a kind the source never declared is refused (#2843).
+    #[tokio::test]
+    async fn rejects_a_loose_file_naming_an_item_of_no_declared_kind() {
+        rejects(
+            Behavior::DrawsAFileListNamingAnItemOfNoKind,
+            "clause 43: loose file \"m-2\" names an item of kind \"parcel\"",
         )
         .await;
     }

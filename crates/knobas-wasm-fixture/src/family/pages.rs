@@ -1488,7 +1488,12 @@ fn kept_tabs() -> Value {
 /// messages it wrote, as a file list. Nothing in an older build.
 #[cfg(since_1_13)]
 fn messages_tab(t: &lanes::Held) -> Option<Value> {
-    Some(crate::messages::file_list(&t.key, t.flow, flow_steps(t)))
+    Some(crate::messages::file_list(
+        &t.key,
+        t.flow,
+        flow_steps(t),
+        t.state == "failed",
+    ))
 }
 #[cfg(not(since_1_13))]
 fn messages_tab(_: &lanes::Held) -> Option<Value> {
@@ -1508,7 +1513,12 @@ fn flow_steps(t: &lanes::Held) -> &'static [&'static str] {
 /// the 1.13.0 build on: each row opens the *Messages* tab with it picked.
 #[cfg(since_1_13)]
 fn short_messages(t: &lanes::Held) -> Option<Value> {
-    Some(crate::messages::short_list(&t.key, t.flow, flow_steps(t)))
+    Some(crate::messages::short_list(
+        &t.key,
+        t.flow,
+        flow_steps(t),
+        t.state == "failed",
+    ))
 }
 #[cfg(not(since_1_13))]
 fn short_messages(_: &lanes::Held) -> Option<Value> {

@@ -751,8 +751,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         ? []
         : [timelineOf(trace, found, entry)]
       : tab === MESSAGES_TAB
-        ? [messagesOf(key, flowOf(found), found.steps)]
-        : [...overview, shortMessagesOf(key, flowOf(found), found.steps)]),
+        ? [messagesOf(key, flowOf(found), found.steps, chip === "failed")]
+        : [...overview, shortMessagesOf(key, flowOf(found), found.steps, chip === "failed")]),
   ]);
 }
 

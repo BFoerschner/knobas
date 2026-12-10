@@ -3367,7 +3367,22 @@ unchanging?: boolean,
  * viewer offers *Compare with before* on it (#2848). A loose file of the
  * same view (battery clause 43). Left out when `None`.
  */
-follows?: string, };
+follows?: string, 
+/**
+ * The item it is, where the source keeps it as one (#2843): for a
+ * message a server no longer has, the item of a message kind whose
+ * payload holds its bytes. Where the mirror holds that item live,
+ * knobas hands its payload to the byte read, and never reads it itself
+ * (ADR-0007). Its kind is one of the descriptor's `entity_kinds`
+ * (battery clause 43). Left out when `None`.
+ */
+item?: LooseItem, };
+
+/**
+ * The item a [`LooseFile`] is (#2843): its kind, one of the source's, and
+ * its key, as the sync emits it (`EntityRef::key`).
+ */
+export type LooseItem = { kind: string, key: string, };
 
 /**
  * What a *Mark … as read* covers (ADR-0063): every run, the runs of a set of

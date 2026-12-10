@@ -125,7 +125,11 @@ pub async fn oneoff_run<R: tauri::Runtime>(
             &state.secrets,
             &state.registry,
             &state.live,
-            (source_id, at, file),
+            crate::sources::crud::LooseRef {
+                source_id,
+                at,
+                file,
+            },
             steps,
             &commands,
         );
@@ -165,31 +169,31 @@ pub async fn loose_input(
     secrets: &Arc<dyn knobas_secrets::SecretStore>,
     registry: &Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
     live: &crate::sources::live::LiveSources,
-    (source_id, at, file): (
-        &str,
-        &knobas_source::view::LooseAt,
-        &knobas_source::view::LooseFile,
-    ),
+    loose: crate::sources::crud::LooseRef<'_>,
     steps: &[crate::file_pipeline::PipeStep],
     commands: &[crate::file_pipeline::saved::CommandStep],
 ) -> Result<Vec<u8>, IpcError> {
+    use crate::commands::sources::LooseRead;
     use crate::file_pipeline::{PipeOutput, PipeRun};
     use base64::Engine as _;
     if steps.is_empty() {
-        return crate::commands::sources::loose_bytes_inner(
-            pool, secrets, registry, live, source_id, at, &file.key,
-        )
-        .await;
+        let (read, bytes) =
+            crate::commands::sources::loose_bytes_inner(pool, secrets, registry, live, loose)
+                .await?;
+        return match read {
+            LooseRead::Read | LooseRead::Kept { .. } => Ok(bytes),
+            LooseRead::TooLarge { .. } => Err(IpcError::invalid(format!(
+                "{} is too large to read, so no command runs on it",
+                loose.file.path
+            ))),
+            LooseRead::Gone => Err(IpcError::invalid(format!(
+                "{} is no longer there, so no command runs on it",
+                loose.file.path
+            ))),
+        };
     }
     let run = crate::commands::sources::loose_piped_inner(
-        pool,
-        secrets,
-        registry,
-        live,
-        (source_id, at, &file.key),
-        &file.path,
-        steps,
-        commands,
+        pool, secrets, registry, live, loose, steps, commands,
     )
     .await?;
     match run {

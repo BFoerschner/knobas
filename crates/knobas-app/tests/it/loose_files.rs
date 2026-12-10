@@ -1,17 +1,22 @@
-//! **A loose file on an adapter page** (spec #2838, #2842, ADR-0069): the
-//! fixture installed from its manifest, a source of it added with its yard on
-//! and its clock pinned, a transfer's *Messages* tab read through
+//! **A loose file on an adapter page** (spec #2838, #2842, #2843, ADR-0069):
+//! the fixture installed from its manifest, a source of it added with its
+//! yard on and its clock pinned, a transfer's *Messages* tab read through
 //! `sources::crud::page_view` as the page asks it, and a message's bytes read
 //! through the commands' bodies (`loose_bytes_inner`, `loose_piped_inner`),
-//! with the real pipeline behind them.
+//! with the real pipeline behind them. The fixture counts the byte reads it
+//! is asked in its kept memory (`"kept_script": true`), read back with
+//! `kept:get loose-asks`.
 
 use std::sync::Arc;
 
+use knobas_app::commands::sources::LooseRead;
+use knobas_app::file_pipeline::saved::CommandStep;
 use knobas_app::file_pipeline::{PipeOutput, PipeRun, PipeStep};
 use knobas_app::sources::Registry;
+use knobas_app::sources::crud::LooseRef;
 use knobas_secrets::{MemoryStore, SecretStore};
 use knobas_source::page::PageAddress;
-use knobas_source::view::{Block, LooseAt};
+use knobas_source::view::{Block, LooseAt, LooseFile};
 use knobas_sync::scheduler::AdapterRegistry;
 use sqlx::PgPool;
 
@@ -24,7 +29,15 @@ pub(crate) struct Yard {
     pub(crate) registry: Arc<dyn AdapterRegistry>,
     pub(crate) secrets: Arc<dyn SecretStore>,
     pub(crate) live: knobas_app::sources::live::LiveSources,
-    _store: tempfile::TempDir,
+    /// The source as `add_source` built it, which a sync runs through.
+    built: Box<dyn knobas_source::Source>,
+    /// The profile's store, where the installed adapter rests.
+    store: tempfile::TempDir,
+}
+
+/// The yard's config: its clock pinned at noon, its byte reads counted.
+fn at_noon() -> serde_json::Value {
+    serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z", "kept_script": true })
 }
 
 /// The fixture installed and its yard added as source `yard`, keyless, in a
@@ -37,13 +50,7 @@ pub(crate) async fn yard(label: &str) -> Yard {
     let store = tempfile::tempdir().unwrap();
     let registry = Registry::default();
     install_fixture(&pool, &registry, store.path()).await;
-    add_source(
-        &pool,
-        &registry,
-        "yard",
-        serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
-    )
-    .await;
+    let built = add_source(&pool, &registry, "yard", at_noon()).await;
     sqlx::query("update knobas.source_config set auth_kind = 'none' where id = 'yard'")
         .execute(&pool)
         .await
@@ -55,7 +62,8 @@ pub(crate) async fn yard(label: &str) -> Yard {
         registry: Arc::new(registry),
         secrets: Arc::new(MemoryStore::new()),
         live,
-        _store: store,
+        built,
+        store,
     }
 }
 
@@ -87,33 +95,128 @@ impl Yard {
             .expect("the yard holds a transfer at noon")
     }
 
-    async fn bytes(&self, at: &LooseAt, key: &str) -> Vec<u8> {
+    /// The loose files transfer `transfer`'s *Messages* tab names.
+    async fn files(&self, transfer: &str) -> Vec<LooseFile> {
+        self.view(&messages_tab(transfer))
+            .await
+            .every_block()
+            .into_iter()
+            .find_map(|block| match block {
+                Block::FileList { files, .. } => {
+                    Some(files.iter().map(|entry| entry.file.clone()).collect())
+                }
+                _ => None,
+            })
+            .expect("a file list")
+    }
+
+    /// Transfer `transfer`'s loose file keyed `<transfer>-<suffix>`.
+    async fn file(&self, transfer: &str, suffix: &str) -> LooseFile {
+        let key = format!("{transfer}-{suffix}");
+        self.files(transfer)
+            .await
+            .into_iter()
+            .find(|file| file.key == key)
+            .unwrap_or_else(|| panic!("{transfer}'s messages name {key}"))
+    }
+
+    async fn read(&self, at: &LooseAt, file: &LooseFile) -> (LooseRead, Vec<u8>) {
         knobas_app::commands::sources::loose_bytes_inner(
             &self.pool,
             &self.secrets,
             &self.registry,
             &self.live,
-            "yard",
-            at,
-            key,
+            loose("yard", at, file),
         )
         .await
         .expect("the byte read runs")
     }
 
-    async fn piped(&self, at: &LooseAt, key: &str, path: &str, steps: &[PipeStep]) -> PipeRun {
+    async fn bytes(&self, at: &LooseAt, file: &LooseFile) -> Vec<u8> {
+        match self.read(at, file).await {
+            (LooseRead::Read, bytes) => bytes,
+            other => panic!("{}'s bytes: {other:?}", file.key),
+        }
+    }
+
+    async fn piped(&self, at: &LooseAt, file: &LooseFile, steps: &[PipeStep]) -> PipeRun {
+        self.piped_with(at, file, steps, &[]).await
+    }
+
+    /// [`Self::piped`] with `commands`, the saved command steps.
+    async fn piped_with(
+        &self,
+        at: &LooseAt,
+        file: &LooseFile,
+        steps: &[PipeStep],
+        commands: &[CommandStep],
+    ) -> PipeRun {
         knobas_app::commands::sources::loose_piped_inner(
             &self.pool,
             &self.secrets,
             &self.registry,
             &self.live,
-            ("yard", at, key),
-            path,
+            loose("yard", at, file),
             steps,
-            &[],
+            commands,
         )
         .await
         .expect("the pipeline runs")
+    }
+
+    /// How many byte reads the fixture was asked so far, as its kept memory
+    /// counts them.
+    async fn asked(&self) -> u64 {
+        let kept = knobas_app::sources::crud::reachable_transitions(
+            &self.pool,
+            &self.secrets,
+            &self.registry,
+            &self.live,
+            "yard:kept:get loose-asks",
+        )
+        .await
+        .expect("the script runs");
+        match kept.as_slice() {
+            [n] if n == "none" => 0,
+            [n] => n.parse().expect("a count"),
+            other => panic!("one answer: {other:?}"),
+        }
+    }
+
+    /// One sync of the yard into the mirror.
+    async fn sync(&self) {
+        let mut conn = self.pool.acquire().await.unwrap();
+        knobas_sync::run_from_stored_cursor(&mut conn, &self.pool, self.built.as_ref())
+            .await
+            .expect("the yard syncs");
+    }
+
+    /// A transfer the yard holds failed at noon, as its page lists it.
+    async fn failed(&self) -> String {
+        self.view(&PageAddress::new(PAGE, ""))
+            .await
+            .every_block()
+            .into_iter()
+            .find_map(|block| match block {
+                Block::Table { rows, .. } => rows
+                    .iter()
+                    .find(|row| {
+                        serde_json::to_string(&row.cells.first())
+                            .is_ok_and(|cell| cell.contains("\"failed\""))
+                    })
+                    .map(|row| row.key.clone()),
+                _ => None,
+            })
+            .expect("the yard holds a failed transfer at noon")
+    }
+}
+
+/// A loose file as the commands ask for it.
+fn loose<'a>(source_id: &'a str, at: &'a LooseAt, file: &'a LooseFile) -> LooseRef<'a> {
+    LooseRef {
+        source_id,
+        at,
+        file,
     }
 }
 
@@ -187,14 +290,14 @@ async fn a_message_s_bytes_are_read_and_a_real_chain_decodes_them() {
     let y = yard("loose-files-bytes").await;
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
-    let gzip = y.bytes(&at, &format!("{key}-m1")).await;
+    let file = y.file(&key, "m1").await;
+    let gzip = y.bytes(&at, &file).await;
     assert_eq!((gzip.len(), &gzip[..2]), (213, &[0x1f, 0x8b][..]));
 
     let run = y
         .piped(
             &at,
-            &format!("{key}-m1"),
-            "Discharge/statusIn.json.gz",
+            &file,
             &[
                 PipeStep::Gunzip,
                 PipeStep::Jq {
@@ -246,10 +349,7 @@ async fn gunzip_on_a_message_and_the_one_it_follows_gives_the_two_texts_compared
     let at = LooseAt::Page(address);
     let mut texts = Vec::new();
     for file in [before, after] {
-        match y
-            .piped(&at, &file.key, &file.path, &[PipeStep::Gunzip])
-            .await
-        {
+        match y.piped(&at, file, &[PipeStep::Gunzip]).await {
             PipeRun::Done {
                 output: PipeOutput::Text { text },
                 ..
@@ -272,18 +372,285 @@ async fn gunzip_on_a_message_and_the_one_it_follows_gives_the_two_texts_compared
 async fn a_key_no_view_named_is_refused() {
     let y = yard("loose-files-refused").await;
     let key = y.transfer().await;
+    let mut file = y.file(&key, "m1").await;
+    file.key = "elsewhere-m1".into();
+    let at = LooseAt::Page(messages_tab(&key));
     let error = knobas_app::commands::sources::loose_bytes_inner(
         &y.pool,
         &y.secrets,
         &y.registry,
         &y.live,
-        "yard",
-        &LooseAt::Page(messages_tab(&key)),
-        "elsewhere-m1",
+        loose("yard", &at, &file),
     )
     .await
     .expect_err("no such message");
     assert!(error.message.contains("wrote no message"), "{error:?}");
+}
+
+/// A failed transfer's three more messages (#2843), each read through the
+/// app's command: one past the fixture's own limit is too large with its
+/// size and no cap of knobas', since the source refused it; one never kept
+/// is no longer there; and the one the fixture kept as an item is no longer
+/// there before a sync brings that item into the mirror, and after it is
+/// answered from the item's payload, with when it was kept.
+#[tokio::test]
+async fn a_message_too_large_gone_or_kept_says_so() {
+    let y = yard("loose-files-outcomes").await;
+    let transfer = y.failed().await;
+    let at = LooseAt::Page(messages_tab(&transfer));
+
+    let big = y.file(&transfer, "big").await;
+    assert_eq!(
+        y.read(&at, &big).await,
+        (
+            LooseRead::TooLarge {
+                size: Some(3 * 1024 * 1024),
+                cap: None
+            },
+            Vec::new()
+        )
+    );
+    let gone = y.file(&transfer, "gone").await;
+    assert_eq!(y.read(&at, &gone).await, (LooseRead::Gone, Vec::new()));
+
+    let kept = y.file(&transfer, "kept").await;
+    assert!(
+        kept.item.is_some(),
+        "it names the item it is kept as: {kept:?}"
+    );
+    assert_eq!(
+        y.read(&at, &kept).await,
+        (LooseRead::Gone, Vec::new()),
+        "the mirror holds no item yet, so nothing is handed"
+    );
+    y.sync().await;
+    let (read, bytes) = y.read(&at, &kept).await;
+    let LooseRead::Kept { at: kept_at } = read else {
+        panic!("answered from the payload: {read:?}");
+    };
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&kept_at).is_ok(),
+        "{kept_at}"
+    );
+    assert_eq!(Some(bytes.len() as u64), kept.size);
+    assert!(
+        String::from_utf8_lossy(&bytes).contains(&format!("transfer=\"{transfer}\"")),
+        "the kept message's own bytes"
+    );
+}
+
+/// Over knobas' cap of 50 MiB by the size its view gave, a loose file is too
+/// large, said with that cap, and the fixture is never asked.
+#[tokio::test]
+async fn a_loose_file_over_the_cap_is_too_large_without_asking() {
+    let y = yard("loose-files-cap").await;
+    let key = y.transfer().await;
+    let mut file = y.file(&key, "m1").await;
+    let size = 60 * 1024 * 1024;
+    file.size = Some(size);
+    let before = y.asked().await;
+    assert_eq!(
+        y.read(&LooseAt::Page(messages_tab(&key)), &file).await,
+        (
+            LooseRead::TooLarge {
+                size: Some(size),
+                cap: Some(knobas_source::view::BYTES_CAP)
+            },
+            Vec::new()
+        )
+    );
+    assert_eq!(y.asked().await, before, "the fixture was not asked");
+}
+
+/// A command step that logs each run to `log`, a line each, and passes its
+/// input on: how many times a chain ran, as a person's own command would
+/// show it.
+fn counting(log: &std::path::Path) -> CommandStep {
+    CommandStep {
+        id: "count".into(),
+        name: "Count".into(),
+        command: format!("sh -c \"echo ran >> {}; cat\"", log.display()),
+        timeout_secs: 10,
+    }
+}
+
+fn runs(log: &std::path::Path) -> usize {
+    std::fs::read_to_string(log).map_or(0, |text| text.lines().count())
+}
+
+/// **Read once a session where it never changes** (#2844, ADR-0032): the
+/// gzip message, which the fixture marks as never changing, opened twice
+/// asks the fixture once, and the same chain over it run twice runs once,
+/// both answered alike.
+#[tokio::test]
+async fn a_never_changing_message_is_read_once_and_its_chain_run_once() {
+    let y = yard("loose-files-kept-once").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let file = y.file(&key, "m1").await;
+    assert!(file.unchanging, "{file:?}");
+    let first = y.bytes(&at, &file).await;
+    assert_eq!(y.bytes(&at, &file).await, first);
+    assert_eq!(
+        y.asked().await,
+        1,
+        "a second press asks the fixture nothing"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("ran");
+    let steps = [PipeStep::Gunzip, PipeStep::Command { id: "count".into() }];
+    let commands = [counting(&log)];
+    let once = y.piped_with(&at, &file, &steps, &commands).await;
+    assert!(matches!(once, PipeRun::Done { .. }), "{once:?}");
+    assert_eq!(y.piped_with(&at, &file, &steps, &commands).await, once);
+    assert_eq!(runs(&log), 1, "the chain's result was kept");
+    assert_eq!(y.asked().await, 1, "the chain ran over the kept bytes");
+}
+
+/// A message the fixture marks as may-change (the IDoc) is asked for on
+/// each press, and its chain runs on each, whatever an earlier press on
+/// the same key was marked.
+#[tokio::test]
+async fn a_message_that_may_change_is_read_on_each_press() {
+    let y = yard("loose-files-may-change").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let file = y.file(&key, "m4").await;
+    assert!(!file.unchanging, "{file:?}");
+    y.bytes(&at, &file).await;
+    y.bytes(&at, &file).await;
+    assert_eq!(y.asked().await, 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("ran");
+    let steps = [PipeStep::Command { id: "count".into() }];
+    let commands = [counting(&log)];
+    y.piped_with(&at, &file, &steps, &commands).await;
+    y.piped_with(&at, &file, &steps, &commands).await;
+    assert_eq!(runs(&log), 2);
+    assert_eq!(y.asked().await, 4);
+
+    // The mark is the view's at each press: the may-change reads kept
+    // nothing a press on it marked unchanging could be answered with, and
+    // what that press kept answers no later press marked may-change.
+    let marked = LooseFile {
+        unchanging: true,
+        ..file.clone()
+    };
+    y.bytes(&at, &marked).await;
+    assert_eq!(y.asked().await, 5, "nothing was kept to answer it");
+    y.bytes(&at, &file).await;
+    assert_eq!(y.asked().await, 6, "a may-change press is asked again");
+}
+
+/// The kept bytes go with the built source (ADR-0032): a changed config
+/// builds it anew, and the next press asks the fixture again.
+#[tokio::test]
+async fn a_changed_config_drops_what_was_kept() {
+    let y = yard("loose-files-config").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let file = y.file(&key, "m1").await;
+    y.bytes(&at, &file).await;
+    y.bytes(&at, &file).await;
+    assert_eq!(y.asked().await, 1);
+    sqlx::query(
+        "update knobas.source_config set config = config || '{\"walks\": false}' where id = 'yard'",
+    )
+    .execute(&y.pool)
+    .await
+    .unwrap();
+    let before = y.asked().await;
+    y.bytes(&at, &file).await;
+    assert_eq!(y.asked().await, before + 1, "the rebuilt source is asked");
+}
+
+/// Every file under `dir`, to `depth` folders down, written since `since`.
+fn written_since(
+    dir: &std::path::Path,
+    since: std::time::SystemTime,
+    depth: u8,
+) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() && depth > 0 {
+            found.extend(written_since(&entry.path(), since, depth - 1));
+        } else if meta.is_file() && meta.modified().is_ok_and(|at| at >= since) {
+            found.push(entry.path());
+        }
+    }
+    found
+}
+
+/// **Nothing decoded rests** (ADR-0069, #2844): after the gzip message is
+/// read and decoded (gunzip, then jq), no file written under the profile's
+/// store or the temp folder since holds its bytes or what they decode to,
+/// nor does the page's held read. The scan reads files written since the
+/// test started, four folders deep, but for components (`.wasm`, `.cwasm`,
+/// or anything that starts as one): the fixture's own build carries its
+/// messages' bytes, and every test that installs it writes one.
+#[tokio::test]
+async fn after_a_decode_nothing_of_the_message_is_on_disk() {
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+    let y = yard("loose-files-nothing-rests").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let file = y.file(&key, "m1").await;
+    let gzip = y.bytes(&at, &file).await;
+    let run = y
+        .piped(
+            &at,
+            &file,
+            &[
+                PipeStep::Gunzip,
+                PipeStep::Jq {
+                    filter: ".shipment.id".to_owned(),
+                },
+            ],
+        )
+        .await;
+    assert!(matches!(run, PipeRun::Done { .. }), "{run:?}");
+
+    let marks: [&[u8]; 3] = [&gzip[..64], b"SHP-20261201-0042", b"Nordhafen Feeder"];
+    for dir in [y.store.path(), std::env::temp_dir().as_path()] {
+        for path in written_since(dir, since, 4) {
+            let component = path
+                .extension()
+                .is_some_and(|ending| ending == "wasm" || ending == "cwasm");
+            if component {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            // A component on its way in, such as another test's install
+            // spooling the fixture under a name with no ending, or compiled
+            // (wasmtime's `.cwasm` is an ELF file).
+            if bytes.starts_with(b"\0asm") || bytes.starts_with(b"\x7fELF") {
+                continue;
+            }
+            for mark in marks {
+                assert!(
+                    !bytes.windows(mark.len()).any(|w| w == mark),
+                    "{} holds the message",
+                    path.display()
+                );
+            }
+        }
+    }
+    let held: Vec<String> = sqlx::query_scalar("select answer::text from sync.held_read")
+        .fetch_all(&y.pool)
+        .await
+        .unwrap();
+    assert!(
+        held.iter().all(|answer| !answer.contains("SHP-20261201")),
+        "{held:?}"
+    );
 }
 
 /// *Download* (#2849): what gunzip gave the gzip message is saved under the
@@ -296,15 +663,14 @@ async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
     let downloads = tempfile::tempdir().unwrap();
-    let m1 = format!("{key}-m1");
+    let m1 = y.file(&key, "m1").await;
     let save = |name: Option<&'static str>| {
         knobas_app::commands::sources::loose_piped_save_inner(
             &y.pool,
             &y.secrets,
             &y.registry,
             &y.live,
-            ("yard", &at, &m1),
-            "Discharge/statusIn.json.gz",
+            loose("yard", &at, &m1),
             &[PipeStep::Gunzip],
             &[],
             name,
@@ -344,40 +710,36 @@ async fn download_of_a_message_written_again_saves_under_its_count() {
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
     let downloads = tempfile::tempdir().unwrap();
-    let save = |message: String, version: Option<u32>| {
-        let at = at.clone();
-        let dir = downloads.path().to_owned();
-        let y = &y;
-        async move {
-            knobas_app::commands::sources::loose_piped_save_inner(
-                &y.pool,
-                &y.secrets,
-                &y.registry,
-                &y.live,
-                ("yard", &at, &message),
-                "Discharge/statusIn.json.gz",
-                &[PipeStep::Gunzip],
-                &[],
-                None,
-                version,
-                &dir,
-            )
-            .await
-        }
+    let (m1, m5) = (y.file(&key, "m1").await, y.file(&key, "m5").await);
+    assert_eq!(m1.path, m5.path, "both versions share one path");
+    let mut saved = Vec::new();
+    for (file, version) in [(&m1, 1), (&m5, 2)] {
+        let at = knobas_app::commands::sources::loose_piped_save_inner(
+            &y.pool,
+            &y.secrets,
+            &y.registry,
+            &y.live,
+            loose("yard", &at, file),
+            &[PipeStep::Gunzip],
+            &[],
+            None,
+            Some(version),
+            downloads.path(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{} is saved: {error:?}", file.key));
+        saved.push(at);
+    }
+    let [first, again] = &saved[..] else {
+        panic!("two saves: {saved:?}");
     };
-    let first = save(format!("{key}-m1"), Some(1))
-        .await
-        .expect("m1 is saved");
-    let again = save(format!("{key}-m5"), Some(2))
-        .await
-        .expect("m5 is saved");
     let name = |at: &std::path::Path| at.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(
-        (name(&first), name(&again)),
+        (name(first), name(again)),
         ("statusIn.json".to_owned(), "statusIn-2.json".to_owned())
     );
     let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&again).unwrap()).expect("JSON was saved");
+        serde_json::from_str(&std::fs::read_to_string(again).unwrap()).expect("JSON was saved");
     assert_eq!(json["shipment"]["status"], "returned");
 }
 
@@ -389,13 +751,13 @@ async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
     let at = LooseAt::Page(messages_tab(&key));
     let downloads = tempfile::tempdir().unwrap();
     // The EDIFACT message is no gzip.
+    let m2 = y.file(&key, "m2").await;
     let error = knobas_app::commands::sources::loose_piped_save_inner(
         &y.pool,
         &y.secrets,
         &y.registry,
         &y.live,
-        ("yard", &at, &format!("{key}-m2")),
-        "Discharge/ordersOut.edi",
+        loose("yard", &at, &m2),
         &[PipeStep::Gunzip],
         &[],
         None,
@@ -420,7 +782,7 @@ async fn take_and_base64_on_the_xml_message_s_value_give_a_pdf() {
     let y = yard("loose-files-value").await;
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
-    let message = format!("{key}-m3");
+    let message = y.file(&key, "m3").await;
     let xml = y.bytes(&at, &message).await;
     let open = b"type=\"application/pdf\">";
     let from = xml
@@ -438,7 +800,6 @@ async fn take_and_base64_on_the_xml_message_s_value_give_a_pdf() {
         .piped(
             &at,
             &message,
-            "Restow/invoiceOut",
             &[
                 PipeStep::Take {
                     from: from as u64,
