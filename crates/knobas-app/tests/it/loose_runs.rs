@@ -92,7 +92,7 @@ fn loose(transfer: &str, file: LooseFile, steps: Vec<PipeStep>) -> Target {
     Target::Loose {
         source_id: "yard".to_owned(),
         at: LooseAt::Page(messages_tab(transfer)),
-        file,
+        file: Box::new(file),
         steps,
     }
 }
