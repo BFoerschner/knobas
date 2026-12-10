@@ -88,7 +88,7 @@
         <option>Order number</option>
         <option>Customer</option>
       </select>
-      <label class="tf-fsearch-q"><input type="text" placeholder="Find an order" aria-label="Find an order" /></label>
+      <label class="tf-fsearch-q"><input type="text" placeholder="Find an order" aria-label="Find an order" {@attach filterKeys()} /></label>
     </div>
     <label class="tf-fsel">
       Branch
