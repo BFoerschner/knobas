@@ -71,9 +71,16 @@ impl Yard {
             &[],
         );
         let sink = Arc::new(Collect::default());
-        knobas_app::oneoff::start_loose_in(runs, &self.pool, command, target.clone(), read, sink.clone())
-            .await
-            .map(|started| (sink, started))
+        knobas_app::oneoff::start_loose_in(
+            runs,
+            &self.pool,
+            command,
+            target.clone(),
+            read,
+            sink.clone(),
+        )
+        .await
+        .map(|started| (sink, started))
     }
 }
 
@@ -144,7 +151,10 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
         .run(&runs, "cat", loose(&transfer, gzip.clone(), chain))
         .await
         .expect("cat starts");
-    assert_eq!(sink.wait(Duration::from_secs(20)).await, Ended::Exit { code: 0 });
+    assert_eq!(
+        sink.wait(Duration::from_secs(20)).await,
+        Ended::Exit { code: 0 }
+    );
     assert_eq!(sink.texts(), ["\"delivered\""]);
 
     // No chain: the raw bytes, the EDIFACT message in ISO 8859-1 as written.
@@ -154,7 +164,10 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
         .run(&runs, "cat", loose(&transfer, edi.clone(), Vec::new()))
         .await
         .expect("cat starts");
-    assert_eq!(sink.wait(Duration::from_secs(20)).await, Ended::Exit { code: 0 });
+    assert_eq!(
+        sink.wait(Duration::from_secs(20)).await,
+        Ended::Exit { code: 0 }
+    );
     let printed = runs
         .get(&started.run)
         .expect("the run is kept")
@@ -172,7 +185,10 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
         .run(&runs, "where", loose(&transfer, edi.clone(), Vec::new()))
         .await
         .expect("the listing starts");
-    assert_eq!(sink.wait(Duration::from_secs(20)).await, Ended::Exit { code: 0 });
+    assert_eq!(
+        sink.wait(Duration::from_secs(20)).await,
+        Ended::Exit { code: 0 }
+    );
     let texts = sink.texts();
     let [folder, listed] = texts.as_slice() else {
         panic!("pwd, nothing listed, then the word: {texts:?}");
@@ -199,7 +215,10 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
         .run(&runs, "names", loose(&transfer, edi.clone(), Vec::new()))
         .await
         .expect("the namer starts");
-    assert_eq!(sink.wait(Duration::from_secs(20)).await, Ended::Exit { code: 0 });
+    assert_eq!(
+        sink.wait(Duration::from_secs(20)).await,
+        Ended::Exit { code: 0 }
+    );
     assert_eq!(sink.texts(), ["found.edi:1:1: error: bad segment"]);
     assert_eq!(sink.places(), 0, "a place on a loose file is text");
 
@@ -207,7 +226,13 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
     // bytes, what the chain gave or its key, and the list names no such run.
     for (path, bytes) in every_file(profile.path()) {
         let text = String::from_utf8_lossy(&bytes);
-        for held in [edi.key.as_str(), gzip.key.as_str(), "delivered", "UNH", "ller"] {
+        for held in [
+            edi.key.as_str(),
+            gzip.key.as_str(),
+            "delivered",
+            "UNH",
+            "ller",
+        ] {
             assert!(!text.contains(held), "{path} holds {held:?}: {text}");
         }
     }
