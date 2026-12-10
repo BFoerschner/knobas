@@ -327,9 +327,11 @@ pub async fn loose_bytes<R: tauri::Runtime>(
         &state.secrets,
         &state.registry,
         &state.live,
-        &source_id,
-        &at,
-        &file,
+        crud::LooseRef {
+            source_id: &source_id,
+            at: &at,
+            file: &file,
+        },
     )
     .await?;
     let mut answer = serde_json::to_vec(&read).map_err(IpcError::internal)?;
@@ -351,12 +353,11 @@ pub async fn loose_bytes_inner(
     secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
     registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
     live: &crate::sources::live::LiveSources,
-    source_id: &str,
-    at: &knobas_source::view::LooseAt,
-    file: &knobas_source::view::LooseFile,
+    loose: crud::LooseRef<'_>,
 ) -> Result<(LooseRead, Vec<u8>), IpcError> {
     use knobas_source::view::{BYTES_CAP, LooseBytes};
-    let read = crud::loose_bytes(pool, secrets, registry, live, source_id, at, file)
+    let source_id = loose.source_id;
+    let read = crud::loose_bytes(pool, secrets, registry, live, loose)
         .await
         .map_err(|error| crate::sources::to_ipc(&error, Some(source_id)))?;
     Ok(match read {
@@ -408,7 +409,11 @@ pub async fn loose_piped<R: tauri::Runtime>(
         &state.secrets,
         &state.registry,
         &state.live,
-        (&source_id, &at, &file),
+        crud::LooseRef {
+            source_id: &source_id,
+            at: &at,
+            file: &file,
+        },
         &steps,
         &commands,
     )
@@ -426,21 +431,20 @@ pub async fn loose_piped_inner(
     secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
     registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
     live: &crate::sources::live::LiveSources,
-    (source_id, at, file): (
-        &str,
-        &knobas_source::view::LooseAt,
-        &knobas_source::view::LooseFile,
-    ),
+    loose: crud::LooseRef<'_>,
     steps: &[crate::file_pipeline::PipeStep],
     commands: &[crate::file_pipeline::saved::CommandStep],
 ) -> Result<crate::file_pipeline::PipeRun, IpcError> {
     use crate::file_pipeline::LoosePiped;
+    let crud::LooseRef {
+        source_id, file, ..
+    } = loose;
     let piped = crate::file_pipeline::run_on_loose(
         pool,
         secrets,
         registry,
         live,
-        (source_id, at, file),
+        loose,
         steps,
         commands,
         crate::file_pipeline::Limits::default(),
@@ -499,7 +503,11 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
         &state.secrets,
         &state.registry,
         &state.live,
-        (&source_id, &at, &file),
+        crud::LooseRef {
+            source_id: &source_id,
+            at: &at,
+            file: &file,
+        },
         &steps,
         &commands,
         name.as_deref(),
@@ -521,11 +529,7 @@ pub async fn loose_piped_save_inner(
     secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
     registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
     live: &crate::sources::live::LiveSources,
-    loose: (
-        &str,
-        &knobas_source::view::LooseAt,
-        &knobas_source::view::LooseFile,
-    ),
+    loose: crud::LooseRef<'_>,
     steps: &[crate::file_pipeline::PipeStep],
     commands: &[crate::file_pipeline::saved::CommandStep],
     name: Option<&str>,
@@ -535,7 +539,7 @@ pub async fn loose_piped_save_inner(
     let name = match (name, &run) {
         (Some(name), _) => name.to_owned(),
         (None, crate::file_pipeline::PipeRun::Done { name, .. }) => name.clone(),
-        (None, crate::file_pipeline::PipeRun::Failed { .. }) => loose.2.path.clone(),
+        (None, crate::file_pipeline::PipeRun::Failed { .. }) => loose.file.path.clone(),
     };
     crate::commands::entity::save_run_in(run, dir, &name).await
 }

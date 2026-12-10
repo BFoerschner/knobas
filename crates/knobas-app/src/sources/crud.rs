@@ -1801,6 +1801,16 @@ pub async fn page_view(
         .map(|(view, _)| Some(view))
 }
 
+/// A loose file as a read asks for it (#2843): the source whose view named
+/// it, the address or item that view answered for, and the loose file as
+/// it named it.
+#[derive(Debug, Clone, Copy)]
+pub struct LooseRef<'a> {
+    pub source_id: &'a str,
+    pub at: &'a knobas_source::view::LooseAt,
+    pub file: &'a knobas_source::view::LooseFile,
+}
+
 /// The bytes of loose file `file` that source `source_id`'s view of `at`
 /// named (spec #2838, #2842, #2843, ADR-0069): that source asked live,
 /// whole up to the pipeline's input cap ([`BYTES_CAP`](knobas_source::view::BYTES_CAP)),
@@ -1830,14 +1840,12 @@ pub async fn loose_bytes(
     secrets: &Arc<dyn SecretStore>,
     registry: &Arc<dyn AdapterRegistry>,
     live: &LiveSources,
-    source_id: &str,
-    at: &knobas_source::view::LooseAt,
-    file: &knobas_source::view::LooseFile,
+    loose: LooseRef<'_>,
 ) -> Result<Option<knobas_source::view::LooseBytes>, SourcesError> {
     let lent = live
-        .source_of(pool, secrets, registry, source_id.to_owned())
+        .source_of(pool, secrets, registry, loose.source_id.to_owned())
         .await?;
-    read_loose(pool, live, &lent, source_id, at, file).await
+    read_loose(pool, live, &lent, loose).await
 }
 
 /// [`loose_bytes`] through `lent`, the source as built: what
@@ -1850,9 +1858,11 @@ pub(crate) async fn read_loose(
     pool: &PgPool,
     live: &LiveSources,
     lent: &super::live::Lent,
-    source_id: &str,
-    at: &knobas_source::view::LooseAt,
-    file: &knobas_source::view::LooseFile,
+    LooseRef {
+        source_id,
+        at,
+        file,
+    }: LooseRef<'_>,
 ) -> Result<Option<knobas_source::view::LooseBytes>, SourcesError> {
     use knobas_source::view::{BYTES_CAP, LooseBytes};
     if let Some(size) = file.size.filter(|size| *size > BYTES_CAP) {

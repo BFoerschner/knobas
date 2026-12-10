@@ -13,6 +13,7 @@ use knobas_app::commands::sources::LooseRead;
 use knobas_app::file_pipeline::saved::CommandStep;
 use knobas_app::file_pipeline::{PipeOutput, PipeRun, PipeStep};
 use knobas_app::sources::Registry;
+use knobas_app::sources::crud::LooseRef;
 use knobas_secrets::{MemoryStore, SecretStore};
 use knobas_source::page::PageAddress;
 use knobas_source::view::{Block, LooseAt, LooseFile};
@@ -125,9 +126,7 @@ impl Yard {
             &self.secrets,
             &self.registry,
             &self.live,
-            "yard",
-            at,
-            file,
+            loose("yard", at, file),
         )
         .await
         .expect("the byte read runs")
@@ -157,7 +156,7 @@ impl Yard {
             &self.secrets,
             &self.registry,
             &self.live,
-            ("yard", at, file),
+            loose("yard", at, file),
             steps,
             commands,
         )
@@ -209,6 +208,15 @@ impl Yard {
                 _ => None,
             })
             .expect("the yard holds a failed transfer at noon")
+    }
+}
+
+/// A loose file as the commands ask for it.
+fn loose<'a>(source_id: &'a str, at: &'a LooseAt, file: &'a LooseFile) -> LooseRef<'a> {
+    LooseRef {
+        source_id,
+        at,
+        file,
     }
 }
 
@@ -366,14 +374,13 @@ async fn a_key_no_view_named_is_refused() {
     let key = y.transfer().await;
     let mut file = y.file(&key, "m1").await;
     file.key = "elsewhere-m1".into();
+    let at = LooseAt::Page(messages_tab(&key));
     let error = knobas_app::commands::sources::loose_bytes_inner(
         &y.pool,
         &y.secrets,
         &y.registry,
         &y.live,
-        "yard",
-        &LooseAt::Page(messages_tab(&key)),
-        &file,
+        loose("yard", &at, &file),
     )
     .await
     .expect_err("no such message");
@@ -663,7 +670,7 @@ async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
             &y.secrets,
             &y.registry,
             &y.live,
-            ("yard", &at, &m1),
+            loose("yard", &at, &m1),
             &[PipeStep::Gunzip],
             &[],
             name,
@@ -704,7 +711,7 @@ async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
         &y.secrets,
         &y.registry,
         &y.live,
-        ("yard", &at, &m2),
+        loose("yard", &at, &m2),
         &[PipeStep::Gunzip],
         &[],
         None,

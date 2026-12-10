@@ -738,18 +738,15 @@ pub async fn run_on_loose(
     secrets: &Arc<dyn SecretStore>,
     registry: &Arc<dyn AdapterRegistry>,
     live: &LiveSources,
-    (source_id, at, file): (
-        &str,
-        &knobas_source::view::LooseAt,
-        &knobas_source::view::LooseFile,
-    ),
+    loose: crate::sources::crud::LooseRef<'_>,
     steps: &[PipeStep],
     commands: &[saved::CommandStep],
     limits: Limits,
 ) -> Result<LoosePiped, SourcesError> {
     use knobas_source::view::LooseBytes;
+    let file = loose.file;
     let lent = live
-        .source_of(pool, secrets, registry, source_id.to_owned())
+        .source_of(pool, secrets, registry, loose.source_id.to_owned())
         .await?;
     // The path names the run's output, and the value viewer hands one of its
     // own, so it is part of what the run is kept by.
@@ -759,7 +756,7 @@ pub async fn run_on_loose(
     {
         return Ok(LoosePiped::Ran(kept));
     }
-    let read = crate::sources::crud::read_loose(pool, live, &lent, source_id, at, file).await?;
+    let read = crate::sources::crud::read_loose(pool, live, &lent, loose).await?;
     let bytes = match read {
         Some(LooseBytes::Read(bytes) | LooseBytes::Kept { bytes, .. }) => bytes,
         Some(LooseBytes::TooLarge { .. }) => return Ok(LoosePiped::TooLarge),
