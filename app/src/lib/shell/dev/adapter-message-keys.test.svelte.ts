@@ -33,32 +33,32 @@ const viewed = () => text(viewer()?.querySelector("header .tf-p"));
 test("] and [ move the pick to the next and the previous message and write it to the address, and stop at the ends", async () => {
   await openPage(MESSAGES);
   await until(() => files().length === 8 && viewer() !== null, "the messages never drew");
-  expect(picked()).toBe("statusIn.json.gz");
+  expect(picked()).toBe("statusIn");
 
   key("[");
   expect(location.hash, "nothing before the first").toBe(MESSAGES);
   key("]");
   expect(location.hash).toBe(picking(2));
-  await until(() => picked() === "ordersOut.edi" && viewed() === "Restow/ordersOut.edi", "] never moved the pick");
+  await until(() => picked() === "ordersOut" && viewed() === "Restow/ordersOut", "] never moved the pick");
   key("]");
   key("]");
   key("]");
   expect(location.hash).toBe(picking(5));
-  // The fifth is statusIn.json.gz written again (#2848); the failed transfer's three more follow it (#2843).
-  await until(() => files()[4] === "statusIn.json.gz *", "] never reached the fifth");
+  // The fifth is statusIn written again (#2848); the failed transfer's three more follow it (#2843).
+  await until(() => files()[4] === "statusIn *", "] never reached the fifth");
   key("]");
   key("]");
   key("]");
   const last = `${AT}?message=${TRANSFER}-gone&tab=messages`;
   expect(location.hash).toBe(last);
-  await until(() => picked() === "ackIn.json", "] never reached the last");
+  await until(() => picked() === "ackIn", "] never reached the last");
   key("]");
   expect(location.hash, "nothing after the last").toBe(last);
   location.hash = picking(5);
-  await until(() => files()[4] === "statusIn.json.gz *", "the fifth was never picked again");
+  await until(() => files()[4] === "statusIn *", "the fifth was never picked again");
   key("[");
   expect(location.hash).toBe(picking(4));
-  await until(() => picked() === "desadvOut.idoc" && viewed() === "Restow/desadvOut.idoc", "[ never moved the pick back");
+  await until(() => picked() === "desadvOut" && viewed() === "Restow/desadvOut", "[ never moved the pick back");
 });
 
 /**
@@ -110,13 +110,13 @@ async function onMessage(n: number, change: (handlers: Handlers) => Handlers): P
   return [keys[at + 1]!, keys[at + 2]!];
 }
 
-test("J from a transfer with ordersOut.edi picked lands on the next transfer's Messages tab with its ordersOut.edi, the address picking nothing", async () => {
+test("J from a transfer with ordersOut picked lands on the next transfer's Messages tab with its ordersOut, the address picking nothing", async () => {
   const [next] = await onMessage(2, oneFlow());
-  expect(viewed()).toBe("Flow/ordersOut.edi");
+  expect(viewed()).toBe("Flow/ordersOut");
   key("j");
   expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=messages`);
-  await until(() => crumbs().includes(`›${next}`) && viewer() !== null && viewed() === "Flow/ordersOut.edi", "the next transfer's ordersOut.edi was never shown");
-  expect(files()).toEqual(["statusIn.json.gz", "ordersOut.edi *", "invoiceOut", "desadvOut.idoc", "statusIn.json.gz"]);
+  await until(() => crumbs().includes(`›${next}`) && viewer() !== null && viewed() === "Flow/ordersOut", "the next transfer's ordersOut was never shown");
+  expect(files()).toEqual(["statusIn", "ordersOut *", "invoiceOut", "desadvOut", "statusIn"]);
   expect(location.hash, "the pick is not written").toBe(`${YARD}/transfer/${next}?tab=messages`);
   // `]` moves on from the message shown, and writes it.
   key("]");
@@ -131,7 +131,7 @@ test("J from a transfer with ordersOut.edi picked lands on the next transfer's M
 test("the launcher to the transfer the walk stands at is another way in: J does nothing there", async () => {
   await onMessage(2, oneFlow());
   goLaunched(MESSAGES);
-  await until(() => location.hash === MESSAGES && picked() === "statusIn.json.gz", "the launcher never opened the tab");
+  await until(() => location.hash === MESSAGES && picked() === "statusIn", "the launcher never opened the tab");
   key("j");
   expect(location.hash, "no walk from the launcher's address").toBe(MESSAGES);
 });
@@ -139,17 +139,71 @@ test("the launcher to the transfer the walk stands at is another way in: J does 
 test("J lands on the later of two messages with the path picked, and on the first message where none has it", async () => {
   const edits = new Map<string, (paths: string[]) => string[]>();
   const [next, after] = await onMessage(2, oneFlow(edits));
-  // The next transfer wrote ordersOut.edi twice, the one after it never.
-  edits.set(next, (paths) => paths.map((path, at) => (at === 3 ? "Flow/ordersOut.edi" : path)));
+  // The next transfer wrote ordersOut twice, the one after it never.
+  edits.set(next, (paths) => paths.map((path, at) => (at === 3 ? "Flow/ordersOut" : path)));
   edits.set(after, (paths) => paths.map((path) => path.replace("ordersOut", "ordersIn")));
   key("j");
-  await until(() => crumbs().includes(`›${next}`) && viewer() !== null && files()[3] === "ordersOut.edi *", "the later ordersOut.edi was never picked");
+  await until(() => crumbs().includes(`›${next}`) && viewer() !== null && files()[3] === "ordersOut *", "the later ordersOut was never picked");
   expect(files().filter((row) => row.endsWith("*"))).toHaveLength(1);
   key("j");
   expect(location.hash).toBe(`${YARD}/transfer/${after}?tab=messages`);
-  await until(() => crumbs().includes(`›${after}`) && viewer() !== null && files()[1] === "ordersIn.edi", "the transfer after it never drew");
-  expect(files()).toEqual(["statusIn.json.gz *", "ordersIn.edi", "invoiceOut", "desadvOut.idoc", "statusIn.json.gz"]);
-  expect(viewed()).toBe("Flow/statusIn.json.gz");
+  await until(() => crumbs().includes(`›${after}`) && viewer() !== null && files()[1] === "ordersIn", "the transfer after it never drew");
+  expect(files()).toEqual(["statusIn *", "ordersIn", "invoiceOut", "desadvOut", "statusIn"]);
+  expect(viewed()).toBe("Flow/statusIn");
+});
+
+/** `handlers` with every view of a transfer but {@link TRANSFER}'s held until `land` is called. */
+function slow(held: (() => void)[]): (handlers: Handlers) => Handlers {
+  return (handlers) => {
+    const view = handlers["page_view"]!;
+    return {
+      ...handlers,
+      page_view: async (args) => {
+        const path = (args["address"] as { path: string }).path;
+        if (path.startsWith("transfer/") && path !== `transfer/${TRANSFER}`) await new Promise<void>((land) => held.push(land));
+        return view(args);
+      },
+    };
+  };
+}
+
+test("J pressed again before the next transfer landed keeps the Messages tab and the message: two presses are two transfers on", async () => {
+  const held: (() => void)[] = [];
+  const [next, after] = await onMessage(2, (handlers) => slow(held)(oneFlow()(handlers)));
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=messages`);
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${after}?tab=messages`);
+  // And from a page that has landed on its address with nothing drawn yet.
+  await until(() => held.length > 0 && viewer() === null, "the next transfer was drawn from nothing");
+  key("k");
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${after}?tab=messages`);
+  await until(() => {
+    for (const land of held.splice(0)) land();
+    return crumbs().includes(`›${after}`) && viewer() !== null && viewed() === "Flow/ordersOut";
+  }, "the message was lost on the way");
+  expect(picked()).toBe("ordersOut");
+});
+
+test("J pressed at once on a transfer a yard row's Messages link opened steps on with the tab", async () => {
+  const held: (() => void)[] = [];
+  await openPage(YARD, (handlers) => {
+    const view = handlers["page_view"]!;
+    return {
+      ...handlers,
+      page_view: async (args) => {
+        if ((args["address"] as { path: string }).path.startsWith("transfer/")) await new Promise<void>((land) => held.push(land));
+        return view(args);
+      },
+    };
+  });
+  await until(() => rowKeys().includes(TRANSFER), "the yard never drew the transfer");
+  const keys = rowKeys();
+  press(drawnRows()[keys.indexOf(TRANSFER)]!.querySelector(".tf-vt-links a")!);
+  await until(() => location.hash === MESSAGES && drawnRows().length === 0 && held.length > 0, "the link never opened the tab");
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${keys[keys.indexOf(TRANSFER) + 1]!}?tab=messages`);
 });
 
 test("[ and ] do nothing where no file list is drawn, nor in a text field", async () => {

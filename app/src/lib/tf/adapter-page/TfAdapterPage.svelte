@@ -82,7 +82,7 @@
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { carriedAt, currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
+  import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
   import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
@@ -561,12 +561,20 @@
   const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
   /** The file lists that draw a viewer (#2846), in the order they joined: the keys move the last. */
   const fileLists: FileListKeys[] = [];
-  /** The view state a step of the walk keeps (#2846): the open tab, each key the page head's tabs set. */
+  /** The keys the tabs of the last row stepped from set, for a step from one whose page has not landed. */
+  let tabKeys: string[] | null = null;
+  /**
+   * The view state a step of the walk keeps (#2846): the open tab, each key the page head's tabs set. Pressed again
+   * before the page landed (#2891) there is no head to read, so the last row's keys stand, and with none seen the whole
+   * view state, which the row or the last step wrote.
+   */
   function keptTab(): ViewState {
+    const keys = view === null ? tabKeys : (tabKeys = (pageHead(view)?.tabs ?? []).map((tab) => tab.key));
+    if (keys === null) return place.state;
     const kept: ViewState = {};
-    for (const tab of pageHead(view)?.tabs ?? []) {
-      const values = place.state[tab.key];
-      if (values !== undefined && values.length > 0) kept[tab.key] = values;
+    for (const key of keys) {
+      const values = place.state[key];
+      if (values !== undefined && values.length > 0) kept[key] = values;
     }
     return kept;
   }
@@ -611,11 +619,13 @@
         list.step(key === "]" ? 1 : -1);
         return;
       }
-      const on = walk;
+      const on = source === undefined ? null : walkOn(section, source.id, place.path);
       if (on === null) return;
       event.preventDefault();
       const tab = keptTab();
-      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path, tab), fileLists.at(-1)?.path() ?? null);
+      // The path shown, or where no list is drawn yet, the one the last step carried (#2891): `J` pressed faster than a
+      // page lands loses nothing.
+      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path, tab), fileLists.at(-1)?.path() ?? carriedOn(on));
     };
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);

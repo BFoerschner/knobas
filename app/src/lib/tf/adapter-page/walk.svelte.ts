@@ -71,6 +71,16 @@ export function walkAt(section: string, source: string, path: string): Walk | nu
 }
 
 /**
+ * The walk a key press on the address at `path` steps along: the one it stands at, or while the walk's own step from
+ * this row has not landed, the one that step is on, so `J` pressed again at once is one row further (#2891).
+ */
+export function walkOn(section: string, source: string, path: string): Walk | null {
+  const at = walk;
+  const leaving = at !== null && going !== null && going === location.hash && at.section === section && at.source === source;
+  return walkAt(section, source, path) ?? (leaving && at.rows.some((row) => row.path === path) ? at : null);
+}
+
+/**
  * The page arrived at the address `hash`, on `section` and `source` at `path`: the walk follows it there when the walk
  * took the step, or history stepped back or forth to one of its rows or its list, and ends on any other arrival.
  */
@@ -100,7 +110,12 @@ export function settleWalk(section: string, source: string, path: string, hash: 
  */
 export function carriedAt(section: string, source: string, path: string): string | null {
   const at = walkAt(section, source, path);
-  return at?.carried?.at === at?.at ? (at?.carried?.path ?? null) : null;
+  return at === null ? null : carriedOn(at);
+}
+
+/** The path the step to the row `on` stands at carried, if it carried one. */
+export function carriedOn(on: Walk): string | null {
+  return on.carried?.at === on.at ? on.carried.path : null;
 }
 
 /**
