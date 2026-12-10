@@ -212,6 +212,14 @@ afterEach(() => {
   observers.clear();
 });
 
+test("a backlink the answer names twice draws the page, listed and counted once (#2711)", async () => {
+  const twice = { ...RICH, backlinks: [...RICH.backlinks, ...RICH.backlinks] };
+  await draw(["confluence:2"], ports({ docsPage: vi.fn(async () => twice) }));
+  const foot = target.querySelector(".tf-rd-linked")!;
+  expect(foot.querySelector("h3")?.textContent).toBe("Linked from 1 page");
+  expect([...foot.querySelectorAll("a")].map((a) => a.textContent?.trim())).toEqual(["Payout design"]);
+});
+
 // -- below 900px the tree is a drawer over the page (#2084) --
 
 test("Edit section opens the text, saves it through the queue against the version read; a refused one says why", async () => {
