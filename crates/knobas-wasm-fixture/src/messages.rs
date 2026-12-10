@@ -72,7 +72,10 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
         .iter()
         .enumerate()
         .map(|(at, message)| {
-            let step = steps.get(at % steps.len().max(1)).copied().unwrap_or("Start");
+            let step = steps
+                .get(at % steps.len().max(1))
+                .copied()
+                .unwrap_or("Start");
             json!({
                 "file": {
                     "key": key(transfer, at + 1),

@@ -468,7 +468,9 @@ pub(crate) async fn loose_bytes(
         return Ok(None);
     };
     let at = serde_json::to_string(at).map_err(|error| {
-        SourceError::protocol(format!("knobas could not say where the loose file is: {error}"))
+        SourceError::protocol(format!(
+            "knobas could not say where the loose file is: {error}"
+        ))
     })?;
     let payload = payload.map(serde_json::Value::to_string);
     let key = key.to_owned();

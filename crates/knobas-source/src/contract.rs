@@ -5875,9 +5875,9 @@ mod tests {
 
     #[tokio::test]
     async fn accepts_a_files_tab_whose_file_list_keeps_its_shape() {
-        run(Behavior::DrawsAFileListOnATab)
-            .await
-            .expect("two loose files keyed apart, each with a path, picked by a key the page names");
+        run(Behavior::DrawsAFileListOnATab).await.expect(
+            "two loose files keyed apart, each with a path, picked by a key the page names",
+        );
     }
 
     /// The viewer shows the path and the defaults match it, so a blank one

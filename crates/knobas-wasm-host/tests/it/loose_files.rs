@@ -62,6 +62,10 @@ async fn file_lists(
     (lists, serde_json::to_string(&view).expect("a view"))
 }
 
+/// A loose file as the test reads it: key, name, content type, size, and
+/// whether it never changes.
+type Shown<'a> = (&'a str, &'a str, Option<&'a str>, Option<u64>, bool);
+
 /// The *Messages* tab crosses as one file list of the four messages, in the
 /// order written, each a loose file with its key, path, content type, size
 /// and a line under its name, picked by `message`; the view holds not a byte
@@ -75,12 +79,18 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
         panic!("one file list: {lists:?}");
     };
     assert_eq!(pick, "message");
-    let shown: Vec<(&str, &str, Option<&str>, Option<u64>, bool)> = files
+    let shown: Vec<Shown> = files
         .iter()
         .map(|entry| {
             let f = &entry.file;
             let name = f.path.rsplit('/').next().unwrap_or_default();
-            (f.key.as_str(), name, f.content_type.as_deref(), f.size, f.unchanging)
+            (
+                f.key.as_str(),
+                name,
+                f.content_type.as_deref(),
+                f.size,
+                f.unchanging,
+            )
         })
         .collect();
     let m = |n: u8| format!("{key}-m{n}");
@@ -88,10 +98,34 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
     assert_eq!(
         shown,
         [
-            (m1.as_str(), "statusIn.json.gz", Some("application/gzip"), Some(213), true),
-            (m2.as_str(), "ordersOut.edi", Some("application/edifact"), Some(185), true),
-            (m3.as_str(), "invoiceOut", Some("application/xml"), Some(710), true),
-            (m4.as_str(), "desadvOut.idoc", Some("text/plain"), Some(121), true),
+            (
+                m1.as_str(),
+                "statusIn.json.gz",
+                Some("application/gzip"),
+                Some(213),
+                true
+            ),
+            (
+                m2.as_str(),
+                "ordersOut.edi",
+                Some("application/edifact"),
+                Some(185),
+                true
+            ),
+            (
+                m3.as_str(),
+                "invoiceOut",
+                Some("application/xml"),
+                Some(710),
+                true
+            ),
+            (
+                m4.as_str(),
+                "desadvOut.idoc",
+                Some("text/plain"),
+                Some(121),
+                true
+            ),
         ]
     );
     assert!(
@@ -101,8 +135,18 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
             .is_some_and(|line| line.starts_with("Written by "))),
         "{files:?}"
     );
-    for content in ["delivered", "Müller", "M\\u00fcller", "JVBERi0", "EDI_DC40", "INV-0042"] {
-        assert!(!json.contains(content), "the view carries {content:?}: {json}");
+    for content in [
+        "delivered",
+        "Müller",
+        "M\\u00fcller",
+        "JVBERi0",
+        "EDI_DC40",
+        "INV-0042",
+    ] {
+        assert!(
+            !json.contains(content),
+            "the view carries {content:?}: {json}"
+        );
     }
     let (_, overview) = file_lists(
         source.as_ref(),
@@ -165,7 +209,12 @@ async fn a_key_no_view_named_fails_the_read() {
     let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
     let key = some_transfer(source.as_ref()).await;
     let error = source
-        .loose_bytes(&LooseAt::Page(messages_tab(&key)), "elsewhere-m1", None, BYTES_CAP)
+        .loose_bytes(
+            &LooseAt::Page(messages_tab(&key)),
+            "elsewhere-m1",
+            None,
+            BYTES_CAP,
+        )
         .await
         .expect_err("no such message");
     assert!(error.to_string().contains("wrote no message"), "{error}");

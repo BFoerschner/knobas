@@ -117,10 +117,10 @@ mod glue;
 pub mod http;
 pub mod markdown;
 
-#[cfg(since_1_8)]
-pub use family::byte_reads::{ByteAnswer, ByteSink};
 #[cfg(since_1_13)]
 pub use family::byte_reads::LooseAnswer;
+#[cfg(since_1_8)]
+pub use family::byte_reads::{ByteAnswer, ByteSink};
 #[cfg(since_1_8)]
 pub use family::code_reads::HeldTrees;
 

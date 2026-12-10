@@ -150,7 +150,12 @@ async fn the_messages_tab_names_four_loose_files_and_holds_no_content() {
         .collect();
     assert_eq!(
         names,
-        ["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc"]
+        [
+            "statusIn.json.gz",
+            "ordersOut.edi",
+            "invoiceOut",
+            "desadvOut.idoc"
+        ]
     );
 
     let held: Vec<String> = sqlx::query_scalar(
@@ -162,9 +167,15 @@ async fn the_messages_tab_names_four_loose_files_and_holds_no_content() {
     let [held] = held.as_slice() else {
         panic!("the tab's answer is held once: {held:?}");
     };
-    assert!(held.contains("statusIn.json.gz") && held.contains("213"), "{held}");
+    assert!(
+        held.contains("statusIn.json.gz") && held.contains("213"),
+        "{held}"
+    );
     for content in ["delivered", "Müller", "JVBERi0", "EDI_DC40", "INV-0042"] {
-        assert!(!held.contains(content), "the held read keeps {content:?}: {held}");
+        assert!(
+            !held.contains(content),
+            "the held read keeps {content:?}: {held}"
+        );
     }
 }
 
