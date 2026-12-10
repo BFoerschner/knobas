@@ -70,6 +70,19 @@
     return follows === undefined ? null : (files.find((entry) => entry.file.key === follows)?.file ?? null);
   });
   const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+  /**
+   * The shown file's place from 1 in its chain of `follows` within the list (ruling S5, #2869): every version shares one
+   * path, so *Download* names a second one `<stem>-2<ending>`. A chain that loops stops where it would come back.
+   */
+  const version = $derived.by(() => {
+    const seen = new Set<string>();
+    let at = shown?.file;
+    while (at?.follows !== undefined && !seen.has(at.key)) {
+      seen.add(at.key);
+      at = files.find((entry) => entry.file.key === at!.follows)?.file;
+    }
+    return seen.size + (at === undefined ? 0 : 1);
+  });
   /** Whether `entry` follows a file of this list (story 5, #2869): a version written again, which its row says. */
   const again = (entry: FileListEntry) => entry.file.follows !== undefined && files.some((one) => one.file.key === entry.file.follows);
   // Zen works on the viewer as on a file (#2842): the page is Zen's while the viewer stands.
@@ -130,7 +143,7 @@
   {#if reads !== null}
     <div class="tf-flist-view">
       {#if shown !== null}
-        <TfLooseDraw file={shown.file} {before} {reads} />
+        <TfLooseDraw file={shown.file} {before} {version} {reads} />
       {:else if named !== null}
         <p class="tf-banner tf-info" role="status">This list holds no file “{named}”.</p>
       {/if}

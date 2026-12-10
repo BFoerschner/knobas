@@ -515,10 +515,10 @@
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
         return heldInFlight(id, () => ports.loosePiped(id, { page: at }, key, path, steps));
       },
-      save: (key, path, steps, name) => {
+      save: (key, path, steps, name, version) => {
         const [id, at] = [source?.id, here];
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
-        return heldInFlight(id, () => ports.loosePipedSave(id, { page: at }, key, path, steps, name ?? null));
+        return heldInFlight(id, () => ports.loosePipedSave(id, { page: at }, key, path, steps, name ?? null, version ?? null));
       },
     },
     // The page's keys on a file list's viewer (#2846): `[` and `]`, and the path `J` and `K` carry.

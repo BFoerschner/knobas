@@ -234,7 +234,7 @@ test("Download saves what the chain gave, asked of the backend by the message's 
   await openPage(MESSAGES, (handlers) => ({
     ...handlers,
     loose_piped_save: (args) => {
-      saved.push({ key: args["key"], path: args["path"], steps: args["steps"] });
+      saved.push({ key: args["key"], path: args["path"], steps: args["steps"], version: args["version"] });
       return handlers["loose_piped_save"]!(args);
     },
   }));
@@ -243,8 +243,27 @@ test("Download saves what the chain gave, asked of the backend by the message's 
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
   press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Download")!);
   await until(() => saved.length === 1 && text(document.querySelector(".tf-toasts")).includes("Saved"), "Download never saved");
-  expect(saved).toEqual([{ key: `${TRANSFER}-m1`, path: "Restow/statusIn.json.gz", steps: [{ step: "gunzip" }] }]);
+  expect(saved).toEqual([{ key: `${TRANSFER}-m1`, path: "Restow/statusIn.json.gz", steps: [{ step: "gunzip" }], version: 1 }]);
   expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn.json to Downloads");
+});
+
+test("Download of the message written again asks for it as the second version, and it saves as statusIn-2.json", async () => {
+  const saved: unknown[] = [];
+  await openPage(picking(5), (handlers) => ({
+    ...handlers,
+    loose_piped_save: (args) => {
+      saved.push({ key: args["key"], version: args["version"] });
+      return handlers["loose_piped_save"]!(args);
+    },
+  }));
+  await until(() => offer() !== "", "the offer never came");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
+  await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Download")!);
+  await until(() => saved.length === 1 && text(document.querySelector(".tf-toasts")).includes("Saved"), "Download never saved");
+  // Both versions share one path (ruling S5, #2869): the count tells the two files apart.
+  expect(saved).toEqual([{ key: `${TRANSFER}-m5`, version: 2 }]);
+  expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn-2.json to Downloads");
 });
 
 test("Download on a chain that failed is off and says why", async () => {

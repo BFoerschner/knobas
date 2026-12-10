@@ -2734,7 +2734,9 @@ mod tests {
             error.starts_with(r#"link "Messages" of row "rail-1" sets key "view""#),
             "{error}"
         );
-        let error = table("Messages", "tab").check_problem_links(&[]).unwrap_err();
+        let error = table("Messages", "tab")
+            .check_problem_links(&[])
+            .unwrap_err();
         assert!(error.contains(r#"sets key "tab""#), "{error}");
     }
 

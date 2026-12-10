@@ -43,7 +43,7 @@
      * *Download* (#2849): what `steps` gave, saved to the Downloads folder by the backend under `name`, or the last
      * part of the name the run gives where there is none (the value viewer's names its own); answers the path.
      */
-    save: (key: string, path: string, steps: PipeStep[], name?: string) => Promise<string>;
+    save: (key: string, path: string, steps: PipeStep[], name?: string, version?: number) => Promise<string>;
   }
 </script>
 
@@ -73,6 +73,7 @@
   let {
     file,
     before = null,
+    version = 1,
     reads,
     defaults = appDefaults,
     pipelines = appPipelines,
@@ -84,6 +85,8 @@
     file: LooseFile;
     /** The loose file it follows (`file.follows`), where its list holds one: *Compare with before* compares the two. */
     before?: LooseFile | null;
+    /** Its place from 1 in its list's chain of `follows` (#2869): *Download* names a version written again by its count. */
+    version?: number;
     reads: LooseReads;
     defaults?: RendererDefaults;
     pipelines?: NamedPipelines;
@@ -267,7 +270,7 @@
   );
   async function download() {
     try {
-      const saved = await reads.save(key, path, $state.snapshot(chain) ?? []);
+      const saved = await reads.save(key, path, $state.snapshot(chain) ?? [], undefined, version);
       push({ text: `Saved ${saved.slice(Math.max(saved.lastIndexOf("/"), saved.lastIndexOf("\\")) + 1)} to Downloads` });
     } catch (cause) {
       push({ text: `Could not save it: ${ipcErrorMessage(cause)}`, tone: "err" });

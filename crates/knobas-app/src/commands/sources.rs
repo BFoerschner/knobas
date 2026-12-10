@@ -440,6 +440,7 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
     path: String,
     steps: Vec<crate::file_pipeline::PipeStep>,
     name: Option<String>,
+    version: Option<u32>,
 ) -> Result<String, IpcError> {
     let state = crate::sources::state(&app)?;
     let commands = crate::commands::api::commands_for(&app, &steps).await?;
@@ -459,6 +460,7 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
         &steps,
         &commands,
         name.as_deref(),
+        version,
         &dir,
     )
     .await?;
@@ -467,6 +469,10 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
 
 /// [`loose_piped_save`]'s body, reachable from a test: `dir` is the folder
 /// it saves into, `name` the name it saves under where one is given.
+/// Where none is, the run's name, and `version`, the loose file's place
+/// from 1 in its chain of `follows` (spec #2838, ruling S5, #2869), counts
+/// a version written again: the second saves as `<stem>-2<ending>`. Every
+/// version shares one path, so the name alone could not tell them apart.
 ///
 /// # Errors
 ///
@@ -482,15 +488,34 @@ pub async fn loose_piped_save_inner(
     steps: &[crate::file_pipeline::PipeStep],
     commands: &[crate::file_pipeline::saved::CommandStep],
     name: Option<&str>,
+    version: Option<u32>,
     dir: &std::path::Path,
 ) -> Result<std::path::PathBuf, IpcError> {
     let run = loose_piped_inner(pool, secrets, registry, live, file, path, steps, commands).await?;
     let name = match (name, &run) {
         (Some(name), _) => name.to_owned(),
-        (None, crate::file_pipeline::PipeRun::Done { name, .. }) => name.clone(),
+        (None, crate::file_pipeline::PipeRun::Done { name, .. }) => counted(name, version),
         (None, crate::file_pipeline::PipeRun::Failed { .. }) => path.to_owned(),
     };
     crate::commands::entity::save_run_in(run, dir, &name).await
+}
+
+/// `name` with `version`'s count before its ending (#2869): `statusIn.json`
+/// at 2 is `statusIn-2.json`, `statusIn.json.gz` `statusIn-2.json.gz`, and a
+/// name with no ending takes the count at its end. The first version, and
+/// one with no place, keeps the plain name.
+fn counted(name: &str, version: Option<u32>) -> String {
+    let Some(version) = version.filter(|version| *version > 1) else {
+        return name.to_owned();
+    };
+    let last = name.rfind('/').map_or(0, |slash| slash + 1);
+    // The ending starts at the last part's first dot, past a leading one.
+    let ending = name[last..]
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| *c == '.')
+        .map_or(name.len(), |(at, _)| last + at);
+    format!("{}-{version}{}", &name[..ending], &name[ending..])
 }
 
 /// The rail of source `source_id`'s adapter page `page`, the custom role
