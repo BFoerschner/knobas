@@ -5,8 +5,12 @@
  * Settings › Renderers alike. What it means is `defaults.ts`. It is a saved
  * list like the pipelines' (`pipelines.svelte.ts`).
  */
+import { ipcErrorMessage } from "../ipc";
 import { rendererDefaults as readDefaults, setRendererDefaults, type RendererDefault } from "../ipc/app";
+import { push } from "../shell/toasts.svelte";
+import { withDefault } from "./defaults";
 import { createSaved, type SavedList, type SavedPort } from "./pipelines.svelte";
+import type { Renderer } from "./registry";
 
 export type DefaultsPort = SavedPort<RendererDefault, RendererDefault>;
 
@@ -20,3 +24,17 @@ export function createRendererDefaults(port: DefaultsPort = ipcDefaults): Render
 
 /** The app's one copy. */
 export const rendererDefaults = createRendererDefaults();
+
+/**
+ * *Make default* in a viewer's *Render as* (the Code page, Settings' *Try it on*, a loose file): `chosen` saved through
+ * `save` as the default for `pattern`, over `list`. Answers whether it was saved; a failure is said in a toast.
+ */
+export async function saveAsDefault(save: (list: RendererDefault[]) => Promise<unknown>, list: readonly RendererDefault[], pattern: string, chosen: Renderer): Promise<boolean> {
+  try {
+    await save(withDefault(list, pattern, chosen.id));
+    return true;
+  } catch (cause) {
+    push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
+    return false;
+  }
+}

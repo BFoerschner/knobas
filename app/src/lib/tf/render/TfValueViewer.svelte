@@ -290,7 +290,7 @@
   {layers}
   className="tf-viewer tf-xv-dialog"
   closeButton
-  actions={save === null ? undefined : downloadButton}
+  {...save === null ? {} : { actions: downloadButton }}
 >
   {#snippet body()}
     <TfFilePipeline

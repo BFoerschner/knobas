@@ -190,3 +190,16 @@ test("a chain kept for the field, with a pattern that takes the message's path, 
   await until(() => valueShows() === "pdf", `the kept chain never drew the PDF (${valueShows() ?? "no viewer"})`);
   expect(text(valueViewer()!.querySelector(".tf-xv-flow"))).toContain("Kept as Attachment as PDF.");
 });
+
+test("a default's pipeline that fails on a message says which step failed, what it said and its input", async () => {
+  const hex = { id: "hex-it", name: "Hex it", steps: [{ step: "hex_decode" }] };
+  await openPage(picking(4), (handlers) => ({
+    ...handlers,
+    named_pipelines: () => [hex],
+    renderer_defaults: () => [{ pattern: "*.idoc", renderer: "text", pipeline: "hex-it" }],
+  }));
+  await until(() => viewer()?.querySelector(".tf-stepfail") != null, "the failed step was never said");
+  const said = viewer()!.querySelector(".tf-stepfail")!;
+  expect(text(said.querySelector(":scope > b"))).toBe("Step 1, hex_decode, failed.");
+  expect([...said.querySelectorAll(".tf-sfcols b")].map(text)).toEqual(["What it said", "Its input, the file's bytes, 121 B"]);
+});
