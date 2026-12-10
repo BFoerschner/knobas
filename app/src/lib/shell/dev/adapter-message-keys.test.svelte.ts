@@ -8,6 +8,7 @@
 import { expect, test } from "vitest";
 
 import type { SourceView, ViewBlock } from "../../ipc/entity";
+import { goLaunched } from "../../tf/opener";
 import { drawnRows, key, keyOn, lines, cells, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
@@ -109,6 +110,19 @@ test("J from a transfer with ordersOut.edi picked lands on the next transfer's M
   // `]` moves on from the message shown, and writes it.
   key("]");
   expect(location.hash).toBe(picking(3, next));
+  await until(() => picked() === "invoiceOut", "] never moved the pick");
+  // `K` goes back on the same tab and carries the message shown now.
+  key("k");
+  expect(location.hash).toBe(MESSAGES);
+  await until(() => crumbs().includes(`›${TRANSFER}`) && viewer() !== null && viewed() === "Flow/invoiceOut", "K never carried invoiceOut back");
+});
+
+test("the launcher to the transfer the walk stands at is another way in: J does nothing there", async () => {
+  await onMessage(2, oneFlow());
+  goLaunched(MESSAGES);
+  await until(() => location.hash === MESSAGES && picked() === "statusIn.json.gz", "the launcher never opened the tab");
+  key("j");
+  expect(location.hash, "no walk from the launcher's address").toBe(MESSAGES);
 });
 
 test("J lands on the later of two messages with the path picked, and on the first message where none has it", async () => {
@@ -128,11 +142,19 @@ test("J lands on the later of two messages with the path picked, and on the firs
 });
 
 test("[ and ] do nothing where no file list is drawn, nor in a text field", async () => {
-  await openPage(AT);
-  await until(() => crumbs().includes(`›${TRANSFER}`) && shown()?.querySelector(".tf-item-facts") != null, "the transfer's Overview never drew");
-  const unmoved = new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true });
-  window.dispatchEvent(unmoved);
-  expect(unmoved.defaultPrevented, "the key is left to others").toBe(false);
+  const unmoved = (name: string) => {
+    const event = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    return !event.defaultPrevented;
+  };
+  await openPage(`${AT}?tab=trace`);
+  await until(() => crumbs().includes(`›${TRANSFER}`) && shown()?.querySelector(".tf-tl-chip") != null, "the transfer's Trace never drew");
+  expect(unmoved("]") && unmoved("["), "the keys are left to others").toBe(true);
+  expect(location.hash).toBe(`${AT}?tab=trace`);
+  // *Overview*'s short list has no viewer, so the keys pass it by too.
+  location.hash = AT;
+  await until(() => shown()?.querySelector(".tf-item-facts") != null && files().length === 4, "the transfer's Overview never drew");
+  expect(unmoved("]"), "the key is left to others").toBe(true);
   expect(location.hash).toBe(AT);
 
   location.hash = MESSAGES;

@@ -543,7 +543,7 @@
 
   /**
    * The list this address was opened from (#2733), when it was: `J` and `K` step through its rows, and `Esc` goes back
-   * to it. An address reached another way (the launcher, a link) has none, and the keys do nothing.
+   * to it. An address reached another way (the launcher, a link to another row) has none, and the keys do nothing.
    */
   const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
   /** The file lists that draw a viewer (#2846), in the order they joined: the keys move the last. */

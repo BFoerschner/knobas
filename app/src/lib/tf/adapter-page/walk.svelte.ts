@@ -5,9 +5,10 @@
  *
  * One walk at a time: the rows that have an address, as the table drew them when one was opened, and which of them
  * stands open. The walk holds while the reader moves along it: its own steps, a step through history (`⌘[`, `⌘]`,
- * `Esc`) to its rows or its list, and another tab or pick on the row it stands at (#2846). Any other arrival ends it ({@link settleWalk}): an address reached another way (the
- * launcher, a nav entry, a link, a typed address) is not on the walk, even a row's, and there `J` and `K` do nothing.
- * The keys are the shell's: nothing here comes from an adapter's answer.
+ * `Esc`) to its rows or its list, and a press on the row it stands at that changes only its view state, a tab or a pick
+ * (#2846). Any other arrival ends it ({@link settleWalk}): an address reached another way (the launcher, a nav entry, a
+ * link to another row, a typed address) is not on the walk, even a row's, and there `J` and `K` do nothing. The keys
+ * are the shell's: nothing here comes from an adapter's answer.
  *
  * A step carries the path of the loose file the address it left showed (spec #2838, #2846), so the next transfer's
  * file list shows the same message: the walk holds it for the row the step went to, and only there.
@@ -85,8 +86,10 @@ export function settleWalk(section: string, source: string, path: string, hash: 
     return;
   }
   const index = at.section === section && at.source === source ? at.rows.findIndex((row) => row.path === path) : -1;
-  // The row it stands at with other view state, a tab or a pick, is the same row (#2846): the walk holds.
-  if (index === at.at) return;
+  // A press on the row it stands at for another tab or pick stays on that row (#2846): the walk holds. The launcher and
+  // a nav entry come from outside, to that row as to any (as Docs' rail tells them apart).
+  const outside = arrival?.how === "launched" || arrival?.how === "unopened";
+  if (index === at.at && !outside) return;
   if (index < 0 || !(own || returned)) walk = null;
   else walk = { ...at, at: index };
 }
