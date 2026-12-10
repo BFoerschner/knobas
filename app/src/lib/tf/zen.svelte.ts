@@ -27,9 +27,9 @@ export const ZEN_KEY_LABEL = ZEN_KEY.toUpperCase();
  * and the rails on a page's left with their side edges.
  */
 export const ZEN_HIDES = [
-  ".tf-pv:has(.tf-flist-view) > :not(.tf-bmain)",
-  ".tf-full:has(.tf-flist-view) .tf-blk:not(:has(.tf-flist))",
-  ".tf-flist > .tf-flist-files",
+  ".tf-pv:has(.tf-filelist-view) > :not(:has(> .tf-bmain))",
+  ".tf-full:has(.tf-filelist-view) .tf-blk:not(:has(.tf-filelist))",
+  ".tf-filelist > .tf-filelist-files",
   ".tf-full > .tf-crumbs",
   ".tf-full > .tf-fhead",
   ".tf-full > .tf-tabs",

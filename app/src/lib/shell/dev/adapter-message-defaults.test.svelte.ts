@@ -56,7 +56,7 @@ async function saveCharset(words: string, name: string): Promise<void> {
 /** Opens `hash` and waits for its message, at `path`, to be read. */
 async function open(hash: string, path: string): Promise<void> {
   location.hash = hash;
-  const picked = () => shown()?.querySelector(".tf-flist-file[aria-current=true]")?.getAttribute("href");
+  const picked = () => shown()?.querySelector(".tf-filelist-file[aria-current=true]")?.getAttribute("href");
   await until(() => picked() === hash && viewed() === path && drawnAs() !== "reading", `${hash} never opened`);
 }
 

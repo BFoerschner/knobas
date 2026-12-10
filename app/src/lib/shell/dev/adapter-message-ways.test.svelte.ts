@@ -22,7 +22,7 @@ const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
 const viewed = () => text(viewer()?.querySelector("header .tf-p"));
 /** The file list's rows by name, the picked one marked `*`. */
 const files = () =>
-  [...(shown()?.querySelectorAll(".tf-flist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-flist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
+  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-filelist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
 const problem = () => shown()?.querySelector<HTMLElement>(".tf-problem") ?? null;
 /** The problem block's links, by their words. */
 const links = () => [...(problem()?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? [])];
@@ -59,9 +59,9 @@ test("Overview lists the first messages short, says how many there are, with no 
   await until(() => files().length === 4, "the short list never drew");
   expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc"]);
   // Cut at a limit (#2869), the list says so, as a timeline does: a failed transfer wrote eight (#2843).
-  expect(text(shown()!.querySelector(".tf-flist-cut"))).toBe("Showing the first 4 of 8 files.");
+  expect(text(shown()!.querySelector(".tf-filelist-cut"))).toBe("Showing the first 4 of 8 files.");
   expect(viewer()).toBeNull();
-  const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[2]!;
+  const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-filelist-file")[2]!;
   expect(row.getAttribute("href")).toBe(picking(3));
   press(row);
   await opened(3, "invoiceOut");

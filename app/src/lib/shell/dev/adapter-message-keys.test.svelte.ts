@@ -22,7 +22,7 @@ const picking = (n: number, transfer = TRANSFER) => `${YARD}/transfer/${transfer
 
 /** The list's rows by name, the picked one marked `*`. */
 const files = () =>
-  [...(shown()?.querySelectorAll(".tf-flist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-flist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
+  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-filelist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
 const picked = () => files().find((row) => row.endsWith(" *"))?.slice(0, -2) ?? null;
 const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
 /** The crumbs of the page drawn, the transfer's key last of them. */
@@ -105,7 +105,7 @@ async function onMessage(n: number, change: (handlers: Handlers) => Handlers): P
   await until(() => location.hash === AT && tab() !== null, "the transfer never opened");
   press(tab()!);
   await until(() => files().length === 8 && viewer() !== null, "the messages never drew");
-  press(shown()!.querySelectorAll(".tf-flist-file")[n - 1]!);
+  press(shown()!.querySelectorAll(".tf-filelist-file")[n - 1]!);
   await until(() => location.hash === picking(n) && files()[n - 1]!.endsWith(" *") && viewed().endsWith(`/${picked()}`), "the message never opened");
   return [keys[at + 1]!, keys[at + 2]!];
 }

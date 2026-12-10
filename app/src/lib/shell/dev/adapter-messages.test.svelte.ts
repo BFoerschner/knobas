@@ -21,8 +21,8 @@ const picking = (n: number | string) => `${AT}?message=${typeof n === "number" ?
 
 /** The list's rows: name, line and size, the picked one marked `*`. */
 const files = () =>
-  [...(shown()?.querySelectorAll(".tf-flist-file") ?? [])].map((row) => {
-    const parts = [...row.querySelectorAll(".tf-flist-name > *, .tf-flist-size")].map(text);
+  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => {
+    const parts = [...row.querySelectorAll(".tf-filelist-name > *, .tf-filelist-size")].map(text);
     return `${parts.join(" ")}${row.getAttribute("aria-current") === "true" ? " *" : ""}`;
   });
 const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
@@ -83,7 +83,7 @@ test("a pick in the address opens that message, and the XML one opens in the XML
 test("a row is a link to its message's address, and pressed it opens that message", async () => {
   await openPage(MESSAGES);
   await until(() => files().length === 8, "the messages never drew");
-  const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[1]!;
+  const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-filelist-file")[1]!;
   expect(row.getAttribute("href")).toBe(picking(2));
   press(row);
   await until(() => viewed() === "Restow/ordersOut.edi" && drawnAs() !== "reading", "the EDIFACT message never opened");
@@ -128,13 +128,13 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
   await until(() => offer() !== "", "the offer never came");
   press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
-  const rows = [...shown()!.querySelectorAll(".tf-flist-file")];
+  const rows = [...shown()!.querySelectorAll(".tf-filelist-file")];
   expect([asked, piped]).toEqual([[`${TRANSFER}-m1`], [`${TRANSFER}-m1`]]);
 
   await advanceWatch(2_000);
   await until(() => files().length === 9, "the watch never brought another message");
   expect(files().at(-1)).toBe("ackIn.xml Written by Lash 64 B");
-  const now = [...shown()!.querySelectorAll(".tf-flist-file")];
+  const now = [...shown()!.querySelectorAll(".tf-filelist-file")];
   expect(rows.filter((row, at) => row !== now[at]), "the drawn rows are the same nodes, not drawn anew").toEqual([]);
   await advanceWatch(2_000);
   expect(drawnAs()).toBe("json");
@@ -144,8 +144,8 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
 test("an address naming a key the list does not hold says so in the viewer's place", async () => {
   await openPage(picking("rail-1-m9"));
   await until(() => files().length === 8, "the messages never drew");
-  await until(() => text(shown()?.querySelector(".tf-flist-view")) !== "", "nothing was said");
-  expect(text(shown()!.querySelector(".tf-flist-view"))).toBe("This list holds no file “rail-1-m9”.");
+  await until(() => text(shown()?.querySelector(".tf-filelist-view")) !== "", "nothing was said");
+  expect(text(shown()!.querySelector(".tf-filelist-view"))).toBe("This list holds no file “rail-1-m9”.");
   expect(viewer()).toBeNull();
   expect(files().some((row) => row.endsWith("*"))).toBe(false);
 });
