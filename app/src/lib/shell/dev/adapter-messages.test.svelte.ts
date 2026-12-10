@@ -155,3 +155,38 @@ test("Zen works on a message as on a file: Z draws the page in Zen mode while th
   await until(() => viewer() === null, "the viewer stayed");
   await until(() => !zen(), "Zen mode outlived the viewer");
 });
+
+/** The value viewer, where it stands: its dialog. */
+const valueViewer = () => document.querySelector<HTMLElement>(".tf-xv-dialog");
+/** What the value viewer draws its output as, or how its run stands. */
+const valueShows = () => valueViewer()?.querySelector<HTMLElement>(".tf-vstage")?.dataset["shows"] ?? null;
+const chips = () => [...(viewer()?.querySelectorAll<HTMLElement>(".tf-xv-chip") ?? [])];
+
+test("the XML message's base64 value has its chip, and pressed it opens the value viewer on the PDF, Take first", async () => {
+  const piped: { key: string; steps: string[] }[] = [];
+  await openPage(picking(3), (handlers) => ({
+    ...handlers,
+    loose_piped: (args) => {
+      piped.push({ key: String(args["key"]), steps: (args["steps"] as { step: string }[]).map((s) => s.step) });
+      return handlers["loose_piped"]!(args);
+    },
+  }));
+  await until(() => chips().length > 0, "the attachment's chip never drew");
+  const [chip] = chips();
+  expect([text(chip!.querySelector("span")), text(chip!.querySelector("b"))]).toEqual(["base64", "PDF"]);
+  press(chip!);
+  await until(() => valueShows() === "pdf", `the value viewer never drew the PDF (${valueShows() ?? "no viewer"})`);
+  // The chain ran in the backend over the message's own bytes: the web view named a range, and `Take` came first.
+  expect(piped).toEqual([{ key: `${TRANSFER}-m3`, steps: ["take", "base64_decode"] }]);
+});
+
+test("a chain kept for the field, with a pattern that takes the message's path, is offered on its value", async () => {
+  const kept = { id: "attachment-pdf", name: "Attachment as PDF", steps: [{ step: "base64_decode" }], fields: [{ files: "*/invoiceOut", field: "invoice/attachment", end: "pdf" }] };
+  await openPage(picking(3), (handlers) => ({ ...handlers, named_pipelines: () => [kept] }));
+  await until(() => chips().length > 0, "the attachment's chip never drew");
+  const [chip] = chips();
+  expect(text(chip)).toBe("Attachment as PDF");
+  press(chip!);
+  await until(() => valueShows() === "pdf", `the kept chain never drew the PDF (${valueShows() ?? "no viewer"})`);
+  expect(text(valueViewer()!.querySelector(".tf-xv-flow"))).toContain("Kept as Attachment as PDF.");
+});

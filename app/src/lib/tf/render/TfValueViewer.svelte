@@ -84,8 +84,8 @@
     commands?: readonly CommandStep[];
     /** Runs `steps` over the file: the value pipeline, `Take` first. */
     run: (steps: PipeStep[]) => Promise<PipeRun>;
-    /** *Download*: the output saved to Downloads as `name`; answers the path. */
-    save: (steps: PipeStep[], name: string) => Promise<string>;
+    /** *Download*: the output saved to Downloads as `name`; answers the path. `null` where nothing saves it: no *Download*. */
+    save: ((steps: PipeStep[], name: string) => Promise<string>) | null;
     /** Stores the named pipelines. */
     keep: (list: ReturnType<typeof savedAs>) => Promise<unknown>;
     render: RenderPort;
@@ -266,6 +266,7 @@
     return `${value.name.replace(/^@/, "")}-${file}.${ext}`;
   }
   async function download() {
+    if (save === null) return;
     try {
       const at = await save([take, ...steps], downloadName());
       push({ text: `Saved to ${at}.` });
@@ -282,8 +283,15 @@
   </button>
 {/snippet}
 
-<TfDialog title={value.name} subtitle={value.line === null ? path : `${path}, line ${value.line.toLocaleString("en")}`} {onclose} {layers} className="tf-viewer tf-xv-dialog" closeButton>
-  {#snippet actions()}{@render downloadButton()}{/snippet}
+<TfDialog
+  title={value.name}
+  subtitle={value.line === null ? path : `${path}, line ${value.line.toLocaleString("en")}`}
+  {onclose}
+  {layers}
+  className="tf-viewer tf-xv-dialog"
+  closeButton
+  actions={save === null ? undefined : downloadButton}
+>
   {#snippet body()}
     <TfFilePipeline
       {steps}

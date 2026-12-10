@@ -229,3 +229,67 @@ async fn a_key_no_view_named_is_refused() {
     .expect_err("no such message");
     assert!(error.message.contains("wrote no message"), "{error:?}");
 }
+
+/// The value viewer inside a message (#2845, ADR-0059): `Take` cuts the XML
+/// message's attachment out of the bytes the backend reads itself, and
+/// base64 decode gives a PDF's bytes. The web view names the byte range,
+/// never the value.
+#[tokio::test]
+async fn take_and_base64_on_the_xml_message_s_value_give_a_pdf() {
+    let y = yard("loose-files-value").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let message = format!("{key}-m3");
+    let xml = y.bytes(&at, &message).await;
+    let open = b"type=\"application/pdf\">";
+    let from = xml
+        .windows(open.len())
+        .position(|w| w == open)
+        .expect("the attachment's start tag")
+        + open.len();
+    let to = from
+        + xml[from..]
+            .iter()
+            .position(|b| *b == b'<')
+            .expect("the attachment's end tag");
+
+    let run = y
+        .piped(
+            &at,
+            &message,
+            "Restow/invoiceOut",
+            &[
+                PipeStep::Take {
+                    from: from as u64,
+                    to: to as u64,
+                    read: knobas_app::file_pipeline::TakeAs::XmlText,
+                },
+                PipeStep::Base64Decode,
+            ],
+        )
+        .await;
+    // The fixture's PDF is written in ASCII alone, so the run answers it as
+    // text; a PDF with binary bytes would come as bytes. Either is the PDF.
+    let pdf = match run {
+        PipeRun::Done {
+            output: PipeOutput::Text { text },
+            ..
+        } => text.into_bytes(),
+        PipeRun::Done {
+            output: PipeOutput::Bytes { base64, .. },
+            ..
+        } => {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD
+                .decode(base64)
+                .expect("the output's base64")
+        }
+        other => panic!("the chain ran: {other:?}"),
+    };
+    assert!(
+        pdf.starts_with(b"%PDF-1.4"),
+        "{:?}",
+        String::from_utf8_lossy(&pdf[..16.min(pdf.len())])
+    );
+    assert!(pdf.ends_with(b"%%EOF\n"), "{}", String::from_utf8_lossy(&pdf));
+}
