@@ -3362,6 +3362,13 @@ size?: number,
  */
 unchanging?: boolean, 
 /**
+ * The key of the loose file this one follows, where there is one: a
+ * message written again follows the one written before it, and the
+ * viewer offers *Compare with before* on it (#2848). A loose file of the
+ * same view (battery clause 43). Left out when `None`.
+ */
+follows?: string, 
+/**
  * The item it is, where the source keeps it as one (#2843): for a
  * message a server no longer has, the item of a message kind whose
  * payload holds its bytes. Where the mirror holds that item live,

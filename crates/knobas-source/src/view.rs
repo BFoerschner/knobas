@@ -429,9 +429,11 @@ impl SourceView {
     /// Whether every [`Block::FileList`] of the view, those an arrangement
     /// holds too, keeps its shape (spec #2838, #2842): each loose file's key
     /// and path not empty, no two keys alike in the view (the byte read is
-    /// asked by the key), and its `pick` a key of `keys`, the view state its
-    /// page names (a key the page does not name is dropped from the address,
-    /// so no pick would stand). Battery clause 43.
+    /// asked by the key), a `follows` naming a loose file of the view (#2848:
+    /// *Compare with before* reads it from there), and its `pick` a key of
+    /// `keys`, the view state its page names (a key the page does not name
+    /// is dropped from the address, so no pick would stand). Battery clause
+    /// 43.
     ///
     /// # Errors
     ///
@@ -468,6 +470,22 @@ impl SourceView {
                     ));
                 }
                 seen.push(&file.key);
+            }
+        }
+        // Once every key is seen: a loose file may follow one listed after it.
+        for block in self.every_block() {
+            let Block::FileList { files, .. } = block else {
+                continue;
+            };
+            for file in files.iter().map(|entry| &entry.file) {
+                if let Some(follows) = &file.follows
+                    && !seen.contains(&follows.as_str())
+                {
+                    return Err(format!(
+                        "loose file {:?} follows {follows:?}, which no file list of the view names: *Compare with before* reads it from there",
+                        file.key
+                    ));
+                }
             }
         }
         Ok(())
@@ -1414,6 +1432,13 @@ pub struct LooseFile {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub unchanging: bool,
+    /// The key of the loose file this one follows, where there is one: a
+    /// message written again follows the one written before it, and the
+    /// viewer offers *Compare with before* on it (#2848). A loose file of the
+    /// same view (battery clause 43). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub follows: Option<String>,
     /// The item it is, where the source keeps it as one (#2843): for a
     /// message a server no longer has, the item of a message kind whose
     /// payload holds its bytes. Where the mirror holds that item live,
@@ -2501,6 +2526,7 @@ mod tests {
                                 kind: "message".into(),
                                 key: "m-1".into(),
                             }),
+                            follows: None,
                         },
                         line: Some("Map to DESADV".into()),
                     },
@@ -2512,6 +2538,7 @@ mod tests {
                             size: None,
                             unchanging: false,
                             item: None,
+                            follows: Some("m-1".into()),
                         },
                         line: None,
                     },
@@ -2544,6 +2571,56 @@ mod tests {
             }
         }
         probes
+    }
+
+    /// A `follows` names a loose file of the same view (#2848, clause 43):
+    /// one listed after it and one in another file list of the view stand,
+    /// a key no file list of the view names is refused.
+    #[test]
+    fn a_loose_file_follows_any_loose_file_of_its_view() {
+        let list = |files: &[(&str, Option<&str>)]| Block::FileList {
+            files: files
+                .iter()
+                .map(|&(key, follows)| FileListEntry {
+                    file: LooseFile {
+                        key: key.into(),
+                        path: format!("Shipping/{key}.json"),
+                        content_type: None,
+                        size: None,
+                        unchanging: true,
+                        follows: follows.map(Into::into),
+                        item: None,
+                    },
+                    line: None,
+                })
+                .collect(),
+            pick: "message".into(),
+        };
+        let view = |blocks: Vec<Block>| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks,
+            }])
+        };
+        let keys = ["message".to_owned()];
+        let later = view(vec![list(&[("m-1", Some("m-2")), ("m-2", None)])]);
+        assert_eq!(later.check_file_lists(&keys), Ok(()));
+        let across = view(vec![
+            list(&[("m-1", None)]),
+            Block::Stack {
+                blocks: vec![list(&[("m-2", Some("m-1"))])],
+            },
+        ]);
+        assert_eq!(across.check_file_lists(&keys), Ok(()));
+        let lacking = view(vec![list(&[("m-1", None), ("m-2", Some("m-3"))])]);
+        let error = lacking.check_file_lists(&keys).unwrap_err();
+        assert!(
+            error.starts_with(r#"loose file "m-2" follows "m-3", which no file list"#),
+            "{error}"
+        );
     }
 
     /// A page head written before tabs (#2726) reads with none and writes

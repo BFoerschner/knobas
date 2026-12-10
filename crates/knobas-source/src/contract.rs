@@ -1034,7 +1034,8 @@ where
     //     item's *Trace* tab).
     // 43. A file list keeps its shape (spec #2838, #2842, interface
     //     1.13.0): each loose file's key and path not empty, no two keys
-    //     alike in a view, and its pick a key the page names -- see
+    //     alike in a view, a `follows` naming a loose file of the same view
+    //     (#2848), and its pick a key the page names -- see
     //     `SourceView::check_file_lists`; and an item a loose file names
     //     of one of the source's `entity_kinds` (#2843) -- see
     //     `SourceView::check_loose_items`. Held in this loop, the tabs it
@@ -3846,6 +3847,9 @@ mod tests {
         /// The same, picked by `message`, a key the page does not name
         /// (clause 43).
         DrawsAFileListPickedByAKeyThePageLacks,
+        /// The same, its second loose file following `m-9`, which no file
+        /// list of the view names (clause 43, #2848).
+        DrawsAFileListFollowingAFileItLacks,
         /// The same, its second loose file naming an item of kind `parcel`,
         /// which the descriptor does not declare (clause 43, #2843).
         DrawsAFileListNamingAnItemOfNoKind,
@@ -4091,6 +4095,7 @@ mod tests {
                         | Behavior::DrawsAFileListKeyedTwice
                         | Behavior::DrawsAFileListWithABlankKey
                         | Behavior::DrawsAFileListPickedByAKeyThePageLacks
+                        | Behavior::DrawsAFileListFollowingAFileItLacks
                         | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
                             vec![
                                 RoleClaim::new("test:thing", [])
@@ -4797,10 +4802,16 @@ mod tests {
                 Behavior::DrawsAFileListKeyedTwice => Some(("m-1", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListWithABlankKey => Some((" ", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListPickedByAKeyThePageLacks
+                | Behavior::DrawsAFileListFollowingAFileItLacks
                 | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
                     Some(("m-2", "Shipping/statusIn.json"))
                 }
                 _ => None,
+            };
+            // The conforming list's second file follows its first (#2848).
+            let follows = match self.behavior {
+                Behavior::DrawsAFileListFollowingAFileItLacks => "m-9",
+                _ => "m-1",
             };
             // The first names an item of a declared kind, which stands; the
             // second, where asked, one of a kind nobody declared (#2843).
@@ -4825,7 +4836,7 @@ mod tests {
                                     "content_type": "application/xml", "size": 812, "unchanging": true,
                                     "item": { "kind": "ticket", "key": "1" } },
                           "line": "Map to DESADV" },
-                        { "file": { "key": key, "path": path, "item": second_item } },
+                        { "file": { "key": key, "path": path, "follows": follows, "item": second_item } },
                     ] })
                 } else {
                     serde_json::json!({
@@ -5950,6 +5961,17 @@ mod tests {
         rejects(
             Behavior::DrawsAFileListPickedByAKeyThePageLacks,
             "clause 43: a file list picks by key \"message\", which its page does not name",
+        )
+        .await;
+    }
+
+    /// *Compare with before* reads the loose file a `follows` names from the
+    /// same view, so one the view does not name is refused (#2848).
+    #[tokio::test]
+    async fn rejects_a_loose_file_following_one_the_view_does_not_name() {
+        rejects(
+            Behavior::DrawsAFileListFollowingAFileItLacks,
+            "clause 43: loose file \"m-2\" follows \"m-9\", which no file list of the view names",
         )
         .await;
     }

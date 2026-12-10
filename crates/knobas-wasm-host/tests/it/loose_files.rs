@@ -94,7 +94,7 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
         })
         .collect();
     let m = |n: u8| format!("{key}-m{n}");
-    let (m1, m2, m3, m4) = (m(1), m(2), m(3), m(4));
+    let (m1, m2, m3, m4, m5) = (m(1), m(2), m(3), m(4), m(5));
     assert_eq!(
         shown,
         [
@@ -127,6 +127,13 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
                 // The one the yard marks as may-change (#2844).
                 false
             ),
+            (
+                m5.as_str(),
+                "statusIn.json.gz",
+                Some("application/gzip"),
+                Some(210),
+                true
+            ),
         ]
     );
     assert!(
@@ -155,6 +162,53 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
     )
     .await;
     assert!(overview.contains(r#""name":"Messages""#), "{overview}");
+}
+
+/// A message written again (#2848) crosses with the key of the one it
+/// follows: the fifth is the gzip variable written a second time, at the
+/// first one's path, and no other message follows one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_written_again_crosses_with_the_one_it_follows() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let key = some_transfer(source.as_ref()).await;
+    let (lists, json) = file_lists(source.as_ref(), &messages_tab(&key)).await;
+    let [(_, files)] = lists.as_slice() else {
+        panic!("one file list: {lists:?}");
+    };
+    let follows: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|entry| (entry.file.key.as_str(), entry.file.follows.as_deref()))
+        .collect();
+    let m = |n: u8| format!("{key}-m{n}");
+    assert_eq!(
+        follows,
+        [
+            (m(1).as_str(), None),
+            (m(2).as_str(), None),
+            (m(3).as_str(), None),
+            (m(4).as_str(), None),
+            (m(5).as_str(), Some(m(1).as_str())),
+        ]
+    );
+    assert_eq!(files[4].file.path, files[0].file.path);
+    assert!(
+        json.contains(&format!(r#""follows":"{}""#, m(1))),
+        "the field crosses as `follows`: {json}"
+    );
+    let at = LooseAt::Page(messages_tab(&key));
+    let mut read = Vec::new();
+    for n in [1, 5] {
+        match source
+            .loose_bytes(&at, &m(n), None, BYTES_CAP)
+            .await
+            .expect("the read crosses")
+        {
+            Some(LooseBytes::Read(bytes)) => read.push(bytes),
+            other => panic!("message {n}'s bytes: {other:?}"),
+        }
+    }
+    assert_eq!(read[1][..2], [0x1f, 0x8b], "gzip's magic");
+    assert_ne!(read[0], read[1], "written again, otherwise");
 }
 
 /// The byte read answers a message's bytes as written: the gzip one is 213

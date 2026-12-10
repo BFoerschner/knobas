@@ -28,6 +28,9 @@
     whose limit (knobas' 50 MiB, or the source's own or its server's); *no longer there*; and *kept*, the file drawn as
     read under a line that says the server no longer has it and when the source kept it. A read that failed says why
     and offers *Read again*.
+  - **Compare with before** (#2848): on a loose file that follows another (`before`), the header's *This version |
+    Compare with before*. Pressed, the one before is read as this one is, through the same chain, and what the two gave
+    is compared in the file's place (`TfLooseCompare`). Nothing is read for it before the press.
 -->
 <script lang="ts" module>
   import type { LooseFile, PipeRun, PipeStep } from "../../ipc/entity";
@@ -61,6 +64,8 @@
   import { pipedFile, savedAs, sized, stepName, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
+  import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
+  import TfLooseCompare from "./TfLooseCompare.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
   import { push } from "../../shell/toasts.svelte";
   import { stampLabel } from "../../time/format";
@@ -73,6 +78,7 @@
 
   let {
     file,
+    before = null,
     reads,
     defaults = appDefaults,
     pipelines = appPipelines,
@@ -82,6 +88,8 @@
     render = renderPort(),
   }: {
     file: LooseFile;
+    /** The loose file it follows (`file.follows`), where its list holds one: *Compare with before* compares the two. */
+    before?: LooseFile | null;
     reads: LooseReads;
     defaults?: RendererDefaults;
     pipelines?: NamedPipelines;
@@ -141,10 +149,13 @@
   let edited = $state<PipeStep[] | null>(null);
   /** *Not now* pressed on this file's offer. */
   let notNow = $state(false);
+  /** *Compare with before* pressed on this file. */
+  let comparing = $state(false);
   $effect(() => {
     void key;
     edited = null;
     notNow = false;
+    comparing = false;
   });
   const steps = $derived(edited ?? fromDefault?.pipeline.steps ?? null);
   const chain = $derived(steps !== null && steps.length > 0 ? steps : null);
@@ -173,6 +184,51 @@
   });
   const running = $derived(chain !== null && ran === null && pipeRefused === null);
   const failure = $derived(ran !== null && ran.outcome === "failed" ? ran.failure : null);
+
+  // -- compare with before: the one it follows, read and run through the same chain on the press --------------------
+
+  // As strings, for the reason `key` is: a watch read lands the list, and with it `before`, as new objects.
+  const beforeKey = $derived(before?.key ?? null);
+  const beforePath = $derived(before?.path ?? null);
+  const beforeType = $derived(before?.content_type ?? null);
+  /** Comparing, while the list still holds the one it follows: a watch read that drops it shows this version again. */
+  const compared = $derived(comparing && beforeKey !== null);
+  let earlier = $state.raw<CompareSide>({ kind: "reading" });
+  $effect(() => {
+    if (!compared || beforeKey === null || beforePath === null) return;
+    const [now, at, named, type] = [chain, beforeKey, beforePath, beforeType];
+    earlier = { kind: "reading" };
+    let live = true;
+    void at;
+    const from = untrack(() => reads);
+    const one = untrack(() => before);
+    if (one === null) return;
+    const asked: Promise<CompareSide> =
+      now === null
+        ? from.bytes(one).then(
+            ({ read: got, bytes }) =>
+              got.outcome === "gone"
+                ? unread(unreadWhy({ kind: "gone" }, named))
+                : got.outcome === "too_large"
+                  ? unread(unreadWhy({ kind: "large", size: got.size, cap: got.cap }, named))
+                  : sideOfBytes(bytes, named, type),
+            (cause: unknown) => unread(ipcErrorMessage(cause)),
+          )
+        : from.piped(one, now).then(sideOfRun, (cause: unknown) => unpiped(ipcErrorMessage(cause)));
+    void asked.then((side) => live && (earlier = side));
+    return () => {
+      live = false;
+    };
+  });
+  /** This file's side: what it read, or what its chain gave. */
+  const later = $derived.by((): CompareSide => {
+    if (read.kind === "reading") return { kind: "reading" };
+    if (read.kind === "refused") return unread(read.why);
+    if (read.kind === "large" || read.kind === "gone") return unread(unreadWhy(read));
+    if (chain === null) return sideOfBytes(read.bytes, path, contentType);
+    if (pipeRefused !== null) return unpiped(pipeRefused);
+    return ran === null ? { kind: "reading" } : sideOfRun(ran);
+  });
 
   // -- the offer, from the bytes in hand, before the file is drawn --------------------------------------------------
 
@@ -272,6 +328,14 @@
 
   const cut = $derived(path.lastIndexOf("/") + 1);
   const name = $derived(path.slice(cut));
+
+  /** What a read that gave no bytes says in the file's place (#2843): too large, with its size and whose limit, or gone. */
+  function unreadWhy(got: { kind: "large"; size: number | null; cap: number | null } | { kind: "gone" }, of: string = path): string {
+    const named = of.slice(of.lastIndexOf("/") + 1);
+    if (got.kind === "gone") return `${named} is no longer on the server, and nothing kept it.`;
+    const over = got.cap !== null ? `more than knobas reads of a loose file (${sized(got.cap)})` : "more than the source hands over (its own limit or its server's)";
+    return `Not read: ${named} is ${got.size !== null ? `${sized(got.size)}, ` : ""}${over}.`;
+  }
   /** The size the header says: the bytes read, else what the read or the view knows. */
   const size = $derived(read.kind === "read" ? read.bytes.length : read.kind === "large" && read.size !== null ? read.size : (file.size ?? null));
 </script>
@@ -281,6 +345,12 @@
     <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{path.slice(0, cut)}</span>{/if}{path.slice(cut)}</span>
     <span class="tf-dim tf-small tf-fmeta">{size !== null ? sized(size) : ""}{file.content_type !== undefined ? ` · ${file.content_type}` : ""}</span>
     <span class="tf-trail">
+      {#if before !== null}
+        <span class="tf-seg" role="group" aria-label="Show">
+          <button type="button" aria-pressed={!comparing} onclick={() => (comparing = false)}>This version</button>
+          <button type="button" aria-pressed={comparing} onclick={() => (comparing = true)}>Compare with before</button>
+        </span>
+      {/if}
       {#if opened !== null && shown !== null}
         <TfRendererSwitch {opened} {shown} pattern={switchPattern} onpick={(r) => (switched = r.id)} onmakedefault={(r) => void makeDefault(r)} />
       {/if}
@@ -292,19 +362,7 @@
       {/if}
     </span>
   </header>
-  {#if read.kind === "reading"}
-    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {name}…</p>
-  {:else if read.kind === "refused"}
-    <div class="tf-banner tf-err tf-loose-why" role="alert">
-      <span>Could not read {name}: {read.why}</span>
-      <button type="button" class="tf-btn tf-sm" onclick={() => (again += 1)}>Read again</button>
-    </div>
-  {:else if read.kind === "large"}
-    {@const over = read.cap !== null ? `more than knobas reads of a loose file (${sized(read.cap)})` : "more than the source hands over (its own limit or its server's)"}
-    <p class="tf-banner tf-info tf-loose-why" role="status">Not read: {name} is {read.size !== null ? `${sized(read.size)}, ` : ""}{over}.</p>
-  {:else if read.kind === "gone"}
-    <p class="tf-banner tf-info tf-loose-why" role="status">{name} is no longer on the server, and nothing kept it.</p>
-  {:else}
+  {#if read.kind === "read"}
     {#if read.kept !== null}
       <p class="tf-banner tf-info tf-loose-kept" role="status">The server no longer has {name}. This is the copy the source kept {stampLabel(read.kept)}.</p>
     {/if}
@@ -345,10 +403,25 @@
         <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
       {/if}
     {/if}
-    {#if drawn === null && chain !== null && failure === null && pipeRefused === null}
-      <p class="tf-empty tf-dim tf-fpad" role="status">Running {chain.map((s) => stepName(s, stepCommands.list)).join(" → ")}…</p>
-    {:else if drawn !== null}
-      <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
-    {/if}
+  {/if}
+  <!-- The comparison stands in the file's place whatever this version's read did, so a side refused is named there
+       with its reason (#2848); the bar above stays put as it is toggled. -->
+  {#if compared}
+    <TfLooseCompare {path} before={earlier} after={later} />
+  {:else if read.kind === "reading"}
+    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {name}…</p>
+  {:else if read.kind === "refused"}
+    <div class="tf-banner tf-err tf-loose-why" role="alert">
+      <span>Could not read {name}: {read.why}</span>
+      <button type="button" class="tf-btn tf-sm" onclick={() => (again += 1)}>Read again</button>
+    </div>
+  {:else if read.kind === "large"}
+    <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read)}</p>
+  {:else if read.kind === "gone"}
+    <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read)}</p>
+  {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
+    <p class="tf-empty tf-dim tf-fpad" role="status">Running {chain.map((s) => stepName(s, stepCommands.list)).join(" → ")}…</p>
+  {:else if drawn !== null}
+    <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
   {/if}
 </article>

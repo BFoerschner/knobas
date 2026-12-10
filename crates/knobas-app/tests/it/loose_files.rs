@@ -218,11 +218,11 @@ fn messages_tab(key: &str) -> PageAddress {
     address
 }
 
-/// The transfer's *Messages* tab names its four messages and not a byte of
+/// The transfer's *Messages* tab names its five messages and not a byte of
 /// any, and the answer the page holds for it, in `sync.held_read`, holds
 /// their names and sizes and none of their content.
 #[tokio::test]
-async fn the_messages_tab_names_four_loose_files_and_holds_no_content() {
+async fn the_messages_tab_names_five_loose_files_and_holds_no_content() {
     let y = yard("loose-files-view").await;
     let key = y.transfer().await;
     let view = y.view(&messages_tab(&key)).await;
@@ -249,7 +249,8 @@ async fn the_messages_tab_names_four_loose_files_and_holds_no_content() {
             "statusIn.json.gz",
             "ordersOut.edi",
             "invoiceOut",
-            "desadvOut.idoc"
+            "desadvOut.idoc",
+            "statusIn.json.gz"
         ]
     );
 
@@ -304,6 +305,58 @@ async fn a_message_s_bytes_are_read_and_a_real_chain_decodes_them() {
         } => assert_eq!(text.trim(), "\"delivered\""),
         other => panic!("the chain ran: {other:?}"),
     }
+}
+
+/// *Compare with before* (#2848): the message written again names the one it
+/// follows, and gunzip, run through the app on both as on any loose file,
+/// gives the two JSON texts the viewer's diff is made from: the same
+/// shipment, its `status` changed.
+#[tokio::test]
+async fn gunzip_on_a_message_and_the_one_it_follows_gives_the_two_texts_compared() {
+    let y = yard("loose-files-compare").await;
+    let key = y.transfer().await;
+    let address = messages_tab(&key);
+    let files: Vec<knobas_source::view::LooseFile> = y
+        .view(&address)
+        .await
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::FileList { files, .. } => {
+                Some(files.iter().map(|entry| entry.file.clone()).collect())
+            }
+            _ => None,
+        })
+        .expect("a file list");
+    let after = files
+        .iter()
+        .find(|file| file.follows.is_some())
+        .expect("a message written again");
+    let before = files
+        .iter()
+        .find(|file| Some(&file.key) == after.follows.as_ref())
+        .expect("the one it follows, in the same list");
+    assert_eq!(before.path, after.path, "one variable written twice");
+
+    let at = LooseAt::Page(address);
+    let mut texts = Vec::new();
+    for file in [before, after] {
+        match y.piped(&at, file, &[PipeStep::Gunzip]).await {
+            PipeRun::Done {
+                output: PipeOutput::Text { text },
+                ..
+            } => texts.push(serde_json::from_str::<serde_json::Value>(&text).expect("JSON")),
+            other => panic!("gunzip on {}: {other:?}", file.key),
+        }
+    }
+    let [before, after] = texts.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(before["shipment"]["status"], "delivered");
+    assert_eq!(after["shipment"]["status"], "returned");
+    let mut same = after.clone();
+    same["shipment"]["status"] = before["shipment"]["status"].clone();
+    assert_eq!(&same, before, "the status is the one change");
 }
 
 /// A key the view did not name is the adapter's refusal, said as an error.

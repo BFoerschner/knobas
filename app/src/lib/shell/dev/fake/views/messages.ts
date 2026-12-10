@@ -1,5 +1,5 @@
 /**
- * `?fake-ipc`: a transfer's messages (spec #2838, #2842), the same four invented ones the fixture's 1.13.0 build names
+ * `?fake-ipc`: a transfer's messages (spec #2838, #2842), the same five invented ones the fixture's 1.13.0 build names
  * (`crates/knobas-wasm-fixture/src/messages.rs`, whose files these bytes are, in base64): the loose files of a
  * transfer's *Messages* tab and what `loose_bytes` answers for each. The fake runs no real pipeline: `loose_piped`
  * answers the steps a message needs from what it holds (gunzip's JSON, the EDIFACT read as Windows-1252, the
@@ -21,10 +21,12 @@ interface Message {
   name: string;
   contentType: string;
   base64: string;
-  /** What gunzip gives, for the gzip one. */
+  /** What gunzip gives, for the gzip ones. */
   unwrapped?: string;
   /** The IDoc is marked as one that may change (#2844), as the fixture's. */
   changes?: boolean;
+  /** The place (from 1) of the message this one follows (#2848): the gzip one written again. */
+  follows?: number;
 }
 
 const MESSAGES: readonly Message[] = [
@@ -32,6 +34,7 @@ const MESSAGES: readonly Message[] = [
   { name: "ordersOut.edi", contentType: "application/edifact", base64: "VU5BOisuPyAnVU5CK1VOT0M6Mys0MDEyMzQ1MDAwMDA5OjE0KzQwOTg3NjUwMDAwMDQ6MTQrMjYxMjAxOjExNTkrNDInVU5IKzErT1JERVJTOkQ6OTZBOlVOJ0JHTSsyMjArUE8tMDA0Mis5J05BRCtCWSsrK038bGxlciBHbWJIK0hhZmVuc3RyYd9lIDEyK0JyZW1lbisrMjgxOTUrREUnVU5TK1MnVU5UKzYrMSdVTlorMSs0Mic=" },
   { name: "invoiceOut", contentType: "application/xml", base64: "PGludm9pY2UgbnVtYmVyPSJJTlYtMDA0MiIgY3VycmVuY3k9IkVVUiI+CiAgPGJ1eWVyPk5vcmRoYWZlbiBMb2dpc3RpazwvYnV5ZXI+CiAgPHRvdGFsPjE4NDAuMDA8L3RvdGFsPgogIDxhdHRhY2htZW50IG5hbWU9Imludm9pY2UtMDA0Mi5wZGYiIHR5cGU9ImFwcGxpY2F0aW9uL3BkZiI+SlZCRVJpMHhMalFLTVNBd0lHOWlhanc4TDFSNWNHVXZRMkYwWVd4dlp5OVFZV2RsY3lBeUlEQWdVajQrWlc1a2IySnFDaklnTUNCdlltbzhQQzlVZVhCbEwxQmhaMlZ6TDB0cFpITmJNeUF3SUZKZEwwTnZkVzUwSURFK1BtVnVaRzlpYWdveklEQWdiMkpxUER3dlZIbHdaUzlRWVdkbEwxQmhjbVZ1ZENBeUlEQWdVaTlOWldScFlVSnZlRnN3SURBZ01qQXdJREV3TUYwdlEyOXVkR1Z1ZEhNZ05DQXdJRkl2VW1WemIzVnlZMlZ6UER3dlJtOXVkRHc4TDBZeElEVWdNQ0JTUGo0K1BqNCtaVzVrYjJKcUNqUWdNQ0J2WW1vOFBDOU1aVzVuZEdnZ05EUStQbk4wY21WaGJRcENWQ0F2UmpFZ01UZ2dWR1lnTWpBZ05EQWdWR1FnS0VsdWRtOXBZMlVnTURBME1pa2dWR29nUlZRS1pXNWtjM1J5WldGdElHVnVaRzlpYWdvMUlEQWdiMkpxUER3dlZIbHdaUzlHYjI1MEwxTjFZblI1Y0dVdlZIbHdaVEV2UW1GelpVWnZiblF2U0dWc2RtVjBhV05oUGo1bGJtUnZZbW9LZEhKaGFXeGxjanc4TDFKdmIzUWdNU0F3SUZJK1Bnb2xKVVZQUmdvPTwvYXR0YWNobWVudD4KPC9pbnZvaWNlPgo=" },
   { name: "desadvOut.idoc", contentType: "text/plain", changes: true, base64: "RURJX0RDNDAgODAwIDAwMDAwMDAwMDA0MjAwNDIgMzAgREVTQURWIERFTFZSWTA3IFNBUE5ITCBMUyBOSExDTE5UODAwIEUxRURMMjAgMDA4MDAwNDIwMCBFMUVETDI0IDAwMDAxMCBNU0tVNzczMDIxNCAxIFNUCg==" },
+  { name: "statusIn.json.gz", contentType: "application/gzip", follows: 1, base64: "H4sIAAAAAAAC/3XNPwvCMBAF8N1PITe3cJf+k+6KIIpQXRSHYE7sYCpplELpd/d0DGa8937cG6G/t88HWw/1CK2BGpr1PlWoSlJIKWKuIIHea//qpXTsX86ykeyqnWvZSbjrnLnrG9v5itlIJGVnvW7tr942m+O8qjJUlEvFb1mTX+cRtKzCdysllSIdiOoCa8TT74NhaZeIMCX/KYWUolSFVEVpFtIsSvOQ5lFahLSI0jKkZZRWIa2idBHSBUyXBGznv+cwwDTNPsaZKOsOAgAA", unwrapped: '{"shipment":{"id":"SHP-20261201-0042","status":"returned","carrier":"Nordhafen Feeder","container":"MSKU 7730214","events":[{"at":"2026-12-01T11:50:00Z","code":"E00"},{"at":"2026-12-01T11:51:00Z","code":"E01"},{"at":"2026-12-01T11:52:00Z","code":"E02"},{"at":"2026-12-01T11:53:00Z","code":"E03"},{"at":"2026-12-01T11:54:00Z","code":"E04"},{"at":"2026-12-01T11:55:00Z","code":"E05"},{"at":"2026-12-01T11:56:00Z","code":"E06"},{"at":"2026-12-01T11:57:00Z","code":"E07"},{"at":"2026-12-01T11:58:00Z","code":"E08"}],"note":"xx"}}' },
 ];
 
 const bytesOf = (message: Message) => Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
@@ -50,7 +53,14 @@ const keptBytes = (transfer: string) =>
  */
 export function messagesOf(transfer: string, flow: string, steps: readonly string[], failed = false): ViewBlock {
   const files: FileListEntry[] = MESSAGES.map((message, at) => ({
-    file: { key: `${transfer}-m${at + 1}`, path: `${flow}/${message.name}`, content_type: message.contentType, size: bytesOf(message).length, unchanging: message.changes !== true },
+    file: {
+      key: `${transfer}-m${at + 1}`,
+      path: `${flow}/${message.name}`,
+      content_type: message.contentType,
+      size: bytesOf(message).length,
+      unchanging: message.changes !== true,
+      ...(message.follows === undefined ? {} : { follows: `${transfer}-m${message.follows}` }),
+    },
     line: `Written by ${steps[at % Math.max(1, steps.length)] ?? "Start"}`,
   }));
   if (failed) {

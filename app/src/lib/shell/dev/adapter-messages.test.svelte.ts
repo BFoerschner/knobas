@@ -1,5 +1,5 @@
 /**
- * A transfer's *Messages* tab over the fake (spec #2838, #2842, #2843): a *file list* block of its four messages, and a
+ * A transfer's *Messages* tab over the fake (spec #2838, #2842, #2843): a *file list* block of its five messages, and a
  * failed one's three more (too large, kept, gone), in the order written, each with the step that wrote it and its size, and beside the picked one the Code page's viewer on it. The
  * pick is in the address; with none the first is picked. The fake runs no real pipeline, so these check the viewer is
  * wired up (what opens it, the offer, the bar), not what a chain decodes: the app's tests run the real one.
@@ -46,15 +46,16 @@ function countingBytes(asked: string[]): (handlers: Handlers) => Handlers {
   });
 }
 
-test("Messages lists the four messages in order with their steps and sizes, and the first is picked and shown", async () => {
+test("Messages lists the five messages in order with their steps and sizes, and the first is picked and shown", async () => {
   const asked: string[] = [];
   await openPage(MESSAGES, countingBytes(asked));
-  await until(() => files().length === 7, "the messages never drew");
+  await until(() => files().length === 8, "the messages never drew");
   expect(files()).toEqual([
     "statusIn.json.gz Written by Unlash 213 B *",
     "ordersOut.edi Written by Lift 185 B",
     "invoiceOut Written by Lash 710 B",
     "desadvOut.idoc Written by Unlash 121 B",
+    "statusIn.json.gz Written by Lift 210 B",
     // The failed transfer's three more (#2843): the last has no size its view knows.
     "manifestOut.xml Written by Lash 3.0 MB",
     "statusOut.xml Written by Lash 117 B",
@@ -80,7 +81,7 @@ test("a pick in the address opens that message, and the XML one opens in the XML
 
 test("a row is a link to its message's address, and pressed it opens that message", async () => {
   await openPage(MESSAGES);
-  await until(() => files().length === 7, "the messages never drew");
+  await until(() => files().length === 8, "the messages never drew");
   const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[1]!;
   expect(row.getAttribute("href")).toBe(picking(2));
   press(row);
@@ -112,13 +113,13 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
         piped.push((args["file"] as { key: string }).key);
         return counted["loose_piped"]!(args);
       },
-      // Each read of the transfer after the first finds a fifth message, every answer new objects as from the bridge.
+      // Each read of the transfer after the first finds a sixth message, every answer new objects as from the bridge.
       page_view: (args) => {
         const answer = view(args) as SourceView | null;
         if (answer === null || (args["address"] as { path: string }).path !== `transfer/${TRANSFER}` || n++ === 0) return answer;
         const grown = structuredClone(answer);
         const list = grown.sections.flatMap((section) => section.blocks).find((block): block is Extract<ViewBlock, { type: "file_list" }> => block.type === "file_list");
-        list?.files.push({ file: { key: `${TRANSFER}-m5`, path: "Restow/ackIn.xml", content_type: "application/xml", size: 64, unchanging: true }, line: "Written by Lash" });
+        list?.files.push({ file: { key: `${TRANSFER}-m6`, path: "Restow/ackIn.xml", content_type: "application/xml", size: 64, unchanging: true }, line: "Written by Lash" });
         return grown;
       },
     };
@@ -130,7 +131,7 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
   expect([asked, piped]).toEqual([[`${TRANSFER}-m1`], [`${TRANSFER}-m1`]]);
 
   await advanceWatch(2_000);
-  await until(() => files().length === 8, "the watch never brought another message");
+  await until(() => files().length === 9, "the watch never brought another message");
   expect(files().at(-1)).toBe("ackIn.xml Written by Lash 64 B");
   const now = [...shown()!.querySelectorAll(".tf-flist-file")];
   expect(rows.filter((row, at) => row !== now[at]), "the drawn rows are the same nodes, not drawn anew").toEqual([]);
@@ -141,7 +142,7 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
 
 test("an address naming a key the list does not hold says so in the viewer's place", async () => {
   await openPage(picking("rail-1-m9"));
-  await until(() => files().length === 7, "the messages never drew");
+  await until(() => files().length === 8, "the messages never drew");
   await until(() => text(shown()?.querySelector(".tf-flist-view")) !== "", "nothing was said");
   expect(text(shown()!.querySelector(".tf-flist-view"))).toBe("This list holds no file “rail-1-m9”.");
   expect(viewer()).toBeNull();
@@ -205,6 +206,77 @@ test("a read that failed says why and offers Read again, which reads it again", 
   press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Read again")!);
   await until(() => offer() !== "", "the message was never read again");
   expect(drawnAs()).not.toBe("refused");
+});
+
+/** The viewer's header choice between the message and *Compare with before*, `null` where it offers none. */
+const compare = () => [...(viewer()?.querySelectorAll<HTMLButtonElement>("header .tf-seg button") ?? [])].find((b) => text(b) === "Compare with before") ?? null;
+const unwrap = () => press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
+
+test("Compare with before shows only on a message written again, and runs gunzip on both to show the changed field", async () => {
+  const piped: string[] = [];
+  await openPage(picking(1), (handlers) => ({
+    ...handlers,
+    loose_piped: (args) => {
+      piped.push(String((args["file"] as LooseFile).key));
+      return handlers["loose_piped"]!(args);
+    },
+  }));
+  await until(() => drawnAs() !== "reading", "the first message was never read");
+  expect(compare(), "the first message follows none").toBeNull();
+
+  location.hash = picking(5);
+  await until(() => viewed() === "Restow/statusIn.json.gz" && offer() !== "" && compare() !== null, "the message written again never opened");
+  unwrap();
+  await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
+  expect(piped).toEqual([`${TRANSFER}-m5`]);
+  press(compare()!);
+  await until(() => viewer()!.querySelector(".tf-xsd-crow") !== null, "the comparison never drew");
+  // The chain in the bar ran on the one before too, and the two JSON bodies compare by element.
+  expect(piped).toEqual([`${TRANSFER}-m5`, `${TRANSFER}-m1`]);
+  const rows = [...viewer()!.querySelectorAll(".tf-xsd-crow")].map((row) => `${text(row.querySelector(".tf-xsd-cmark"))} ${text(row.querySelector(".tf-xsd-cname"))}`);
+  expect(rows).toEqual(["Changed .shipment.status"]);
+  press(viewer()!.querySelector<HTMLButtonElement>(".tf-xsd-cbtn")!);
+  expect(text(viewer()!.querySelector(".tf-xsd-cfacts"))).toContain('"delivered" → "returned"');
+  // By line, the one line that differs.
+  press([...viewer()!.querySelectorAll<HTMLButtonElement>(".tf-lcmp .tf-seg button")].find((b) => text(b) === "Lines")!);
+  await until(() => viewer()!.querySelector(".tf-lcmp .tf-add-n") !== null, "the lines never drew");
+  expect([text(viewer()!.querySelector(".tf-lcmp .tf-add-n")), text(viewer()!.querySelector(".tf-lcmp .tf-del-n"))]).toEqual(["+1", "−1"]);
+  expect(viewer()!.querySelector(".tf-xsd-crow")).toBeNull();
+});
+
+test("a side whose chain fails is named with its reason in place of the diff", async () => {
+  await openPage(picking(5), (handlers) => ({
+    ...handlers,
+    loose_piped: (args) =>
+      (args["file"] as LooseFile).key === `${TRANSFER}-m1`
+        ? { outcome: "failed", failure: { index: 0, name: "gunzip", why: "error", error: "invalid gzip header", input: { size: 213, head: "", binary: true } } }
+        : handlers["loose_piped"]!(args),
+  }));
+  await until(() => offer() !== "" && compare() !== null, "the message written again never opened");
+  unwrap();
+  await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
+  press(compare()!);
+  await until(() => viewer()!.querySelector(".tf-lcmp [role=alert]") !== null, "the failed side was never named");
+  expect(text(viewer()!.querySelector(".tf-lcmp [role=alert]"))).toBe(
+    "Could not compare the two versions. The version before: its pipeline failed at step 1, gunzip: invalid gzip header.",
+  );
+  expect(viewer()!.querySelector(".tf-xsd-crow")).toBeNull();
+});
+
+test("a version whose read is refused is named in the comparison's place, beside the one before", async () => {
+  await openPage(picking(5), (handlers) => ({
+    ...handlers,
+    loose_bytes: (args) => {
+      if ((args["file"] as LooseFile).key === `${TRANSFER}-m5`) throw { code: "invalid", message: "the server no longer has it", source_id: null };
+      return handlers["loose_bytes"]!(args);
+    },
+  }));
+  await until(() => drawnAs() === "refused" && compare() !== null, "the refused read was never said");
+  press(compare()!);
+  await until(() => viewer()!.querySelector(".tf-lcmp [role=alert]") !== null, "the comparison never named its sides");
+  expect(text(viewer()!.querySelector(".tf-lcmp [role=alert]"))).toBe(
+    "Could not compare the two versions. The version before: it is binary, with no text to compare: put a step that decodes it on the pipeline. This version: it could not be read: the server no longer has it.",
+  );
 });
 
 test("Download saves what the chain gave, asked of the backend by the message's key, path and steps", async () => {
