@@ -1849,6 +1849,17 @@ impl Source for WasmSource {
         crate::family::byte_reads::attachment_bytes(self, entity, url, cap).await
     }
 
+    /// `loose-files.loose-bytes` (1.13.0, #2842): `family::byte_reads`.
+    async fn loose_bytes(
+        &self,
+        at: &view::LooseAt,
+        key: &str,
+        payload: Option<&serde_json::Value>,
+        cap: u64,
+    ) -> Result<Option<view::LooseBytes>, SourceError> {
+        crate::family::byte_reads::loose_bytes(self, at, key, payload, cap).await
+    }
+
     /// `page-views.page-view` (1.9.0, #2726): `family::pages`.
     async fn page_view(
         &self,

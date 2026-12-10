@@ -227,6 +227,8 @@ mod fetch;
 mod lanes;
 #[cfg(since_1_8)]
 mod long_poll;
+#[cfg(since_1_13)]
+mod messages;
 #[cfg(since_1_8)]
 mod monitors;
 #[cfg(since_1_5)]
@@ -263,15 +265,22 @@ pub const PAGE: &str = "Survey desk";
 /// `state`, `q` and `range`, its filters (#2734); `scope`, the lane the rail
 /// picked (#2735). From 1.11.0, `entry`: the entry of a transfer's trace a
 /// step of its steps bar opens (#2792). From 1.12.0, `in`: the field the
-/// search reads (#2824).
+/// search reads (#2824). From 1.13.0, `message`: the message a transfer's
+/// *Messages* tab picks (#2842).
 #[cfg(not(since_1_11))]
 pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
 /// [`PAGE_STATE_KEYS`] of the 1.11.0 build, with `entry` (#2792).
 #[cfg(all(since_1_11, not(since_1_12)))]
 pub const PAGE_STATE_KEYS: [&str; 6] = ["tab", "state", "q", "range", "scope", "entry"];
-/// [`PAGE_STATE_KEYS`] from the 1.12.0 build on, with `in` (#2824).
-#[cfg(since_1_12)]
+/// [`PAGE_STATE_KEYS`] of the 1.12.0 build, with `in` (#2824).
+#[cfg(all(since_1_12, not(since_1_13)))]
 pub const PAGE_STATE_KEYS: [&str; 7] = ["tab", "state", "q", "range", "scope", "entry", "in"];
+/// [`PAGE_STATE_KEYS`] from the 1.13.0 build on, with `message`: the
+/// message a transfer's *Messages* tab picks (#2842).
+#[cfg(since_1_13)]
+pub const PAGE_STATE_KEYS: [&str; 8] = [
+    "tab", "state", "q", "range", "scope", "entry", "in", "message",
+];
 
 /// How often the page is read again while it is shown, by default (#2742):
 /// every 5 seconds, the mockup's pace, which is not knobas' own fallback, so
@@ -1999,6 +2008,21 @@ impl Adapter for Fixture {
         records: &[knobas_adapter_sdk::spi::page::PageRecord],
     ) -> Option<knobas_adapter_sdk::spi::page::PageRail> {
         family::pages::rail_draw(self, page, records)
+    }
+
+    /// A transfer's message (#2842), from the 1.13.0 build on: the bytes of
+    /// the loose file its *Messages* tab named.
+    #[cfg(since_1_13)]
+    fn loose_bytes(
+        &self,
+        at: &view::LooseAt,
+        key: &str,
+        payload: Option<&serde_json::Value>,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::LooseAnswer>, SourceError> {
+        let _ = payload;
+        self.healthy()?;
+        messages::loose_bytes(at, key, sink)
     }
 
     /// The yard's rail counted from the mirror's counts (#2826), from the

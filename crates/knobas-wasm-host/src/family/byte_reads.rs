@@ -20,8 +20,14 @@
 //! the host's memory takes [`ByteSlot::spooled`] instead, as the archive
 //! read in `family::code_reads::archive` (#2680) does: the writes go to an
 //! anonymous temporary file of the host's, under the same cap.
+//!
+//! # A loose file (1.13.0, #2842)
+//!
+//! `loose-files.loose-bytes` writes into the same sink and answers what it
+//! wrote ([`LooseWrote`]) in a shape of its own, so the outcomes a loose
+//! file has and a file in a repository has not can join it.
 
-use knobas_source::view::{FileBytes, WithStanding};
+use knobas_source::view::{FileBytes, LooseAt, LooseBytes, WithStanding};
 use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex, ComponentNamedList, Lower};
 
@@ -32,6 +38,9 @@ use crate::{HostState, LoadError, Version, convert, wit};
 /// The interface the family's exports are in.
 const BYTES_EXPORT: &str = "knobas:adapter/bytes";
 
+/// The interface the byte read of a loose file is in (1.13.0, #2842).
+const LOOSE_FILES_EXPORT: &str = "knobas:adapter/loose-files";
+
 /// The family's optional exports, as the component exports them.
 #[derive(Debug, Default)]
 pub(crate) struct Exports {
@@ -41,6 +50,8 @@ pub(crate) struct Exports {
     artifact_bytes: Option<ComponentExportIndex>,
     /// `bytes.attachment-bytes` (1.8.0, #2673).
     attachment_bytes: Option<ComponentExportIndex>,
+    /// `loose-files.loose-bytes` (1.13.0, #2842).
+    loose_bytes: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -50,7 +61,13 @@ impl Exports {
             file_bytes: crate::optional_export(component, BYTES_EXPORT, "file-bytes")?,
             artifact_bytes: crate::optional_export(component, BYTES_EXPORT, "artifact-bytes")?,
             attachment_bytes: crate::optional_export(component, BYTES_EXPORT, "attachment-bytes")?,
+            loose_bytes: crate::optional_export(component, LOOSE_FILES_EXPORT, "loose-bytes")?,
         })
+    }
+
+    /// Whether the component reads loose files (`loose-files`, 1.13.0).
+    pub(crate) fn reads_loose_files(&self) -> bool {
+        self.loose_bytes.is_some()
     }
 }
 
@@ -63,6 +80,20 @@ enum Wrote {
     Read,
     /// Longer than the cap, its size as the source says it; nothing kept.
     TooLarge { size: u64 },
+}
+
+/// What the byte read of a loose file answers of the bytes it wrote (1.13.0,
+/// #2842): `"read"` or `{"too_large": {"size": N | null}}`.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LooseWrote {
+    /// What it wrote into the sink is the whole file, read now.
+    Read,
+    /// Longer than the cap, its size where known; nothing kept.
+    TooLarge {
+        #[serde(default)]
+        size: Option<u64>,
+    },
 }
 
 /// The byte sink a call's store holds: the bytes a byte read has written,
@@ -223,6 +254,34 @@ impl ByteSlot {
             answer,
             standing: said.standing,
         })
+    }
+}
+
+impl ByteSlot {
+    /// The byte read of a loose file's answer (#2842): too large where a
+    /// write went past the cap, whatever `answered`; else the component's
+    /// answer, its `"read"` being the bytes written.
+    fn loose(
+        self,
+        source: &WasmSource,
+        answered: Result<String, wit::SourceError>,
+    ) -> Result<Option<LooseBytes>, SourceError> {
+        #[derive(serde::Deserialize)]
+        struct Said {
+            #[serde(default)]
+            answer: Option<LooseWrote>,
+        }
+        if let Some(size) = self.over {
+            return Ok(Some(LooseBytes::TooLarge { size: Some(size) }));
+        }
+        let said: Option<Said> = source.decode_named(
+            Some(answered.map_err(convert::error_from(source.needles()))?),
+            "loose file's byte read",
+        )?;
+        Ok(said.and_then(|said| said.answer).map(|wrote| match wrote {
+            LooseWrote::Read => LooseBytes::Read(self.written),
+            LooseWrote::TooLarge { size } => LooseBytes::TooLarge { size },
+        }))
     }
 }
 
@@ -390,6 +449,37 @@ pub(crate) async fn file_bytes(
         (instance, entity, path, commit, cap)
     })
     .await
+}
+
+/// `loose-files.loose-bytes` where the component exports it (1.13.0,
+/// #2842), and the trait's default, no bytes, where it does not: a component
+/// built against 1.12.0 or earlier, which names no loose file. `at` and the
+/// payload cross as their JSON; the bytes through the host's sink, up to
+/// `cap`.
+pub(crate) async fn loose_bytes(
+    source: &WasmSource,
+    at: &LooseAt,
+    key: &str,
+    payload: Option<&serde_json::Value>,
+    cap: u64,
+) -> Result<Option<LooseBytes>, SourceError> {
+    type Answer = (Result<String, wit::SourceError>,);
+    let Some(index) = source.adapter().inner.families.byte_reads.loose_bytes else {
+        return Ok(None);
+    };
+    let at = serde_json::to_string(at).map_err(|error| {
+        SourceError::protocol(format!("knobas could not say where the loose file is: {error}"))
+    })?;
+    let payload = payload.map(serde_json::Value::to_string);
+    let key = key.to_owned();
+    let (answered, slot) = source
+        .optional_call::<_, Answer>(
+            index,
+            move |instance| (instance, at, key, payload, cap),
+            ByteSlot::to(cap),
+        )
+        .await?;
+    slot.loose(source, answered)
 }
 
 /// Drop from `descriptor` what a component built against `version` could

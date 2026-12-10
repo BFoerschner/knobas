@@ -66,6 +66,7 @@ const SOURCE: Lists<'static> = Lists {
         "artifact_bytes",
         "attachment_bytes",
         "download_attachment",
+        "loose_bytes",
         "page_view",
         "page_view_with_payload",
         "page_rail",

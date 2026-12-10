@@ -56,6 +56,71 @@ pub enum ByteAnswer {
     TooLarge { size: u64 },
 }
 
+/// What the byte read of a loose file answers of the bytes (1.13.0, #2842):
+/// the bytes themselves went into the [`ByteSink`].
+#[cfg(since_1_13)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LooseAnswer {
+    /// What was written into the sink is the whole file, read from your
+    /// server now.
+    Read,
+    /// The file is longer than the sink's cap or your server's own limit,
+    /// its size where you know it, and nothing was written.
+    TooLarge { size: Option<u64> },
+}
+
+/// `loose-files.loose-bytes` (1.13.0, #2842): `at` and the payload decoded,
+/// the adapter's bytes into the host's sink, its answer encoded as
+/// `{"answer": LooseAnswer | null}`. An `at` or a payload that does not
+/// decode is a protocol error: knobas wrote both.
+#[cfg(since_1_13)]
+mod loose_files {
+    use super::{ByteSink, LooseAnswer};
+    use crate::Adapter;
+    use crate::bindings::exports::knobas::adapter::loose_files::Guest;
+    use crate::bindings::knobas::adapter::types as wit;
+    use crate::convert::{self, error_to_wit, to_json};
+    use knobas_source::SourceError;
+
+    #[derive(serde::Serialize)]
+    struct Said {
+        answer: Option<LooseAnswer>,
+    }
+
+    impl<A: Adapter> Guest for A {
+        fn loose_bytes(
+            instance: wit::Instance,
+            at: String,
+            key: String,
+            payload: Option<String>,
+            cap: u64,
+        ) -> Result<String, wit::SourceError> {
+            let unread = |what: &str, error: serde_json::Error| {
+                error_to_wit(SourceError::protocol(format!(
+                    "knobas handed a {what} the adapter could not read: {error}"
+                )))
+            };
+            let at: knobas_source::view::LooseAt =
+                serde_json::from_str(&at).map_err(|error| unread("loose file's place", error))?;
+            let payload: Option<serde_json::Value> = payload
+                .map(|payload| serde_json::from_str(&payload))
+                .transpose()
+                .map_err(|error| unread("payload", error))?;
+            let mut sink = ByteSink { cap };
+            let answer = Adapter::loose_bytes(
+                &A::new(convert::instance(instance)),
+                &at,
+                &key,
+                payload.as_ref(),
+                &mut sink,
+            )
+            .map_err(error_to_wit)?;
+            Ok(to_json(&Said { answer }))
+        }
+    }
+}
+
 /// `bytes.file-bytes` (#2672): the adapter's bytes into the host's sink,
 /// its answer and standing encoded as `WithStanding`'s JSON.
 impl<A: Adapter> Guest for A {

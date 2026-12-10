@@ -257,7 +257,9 @@ fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
 /// The 1.11.0 build on exports the views handed the payload (#2808,
 /// frozen in 1.11.0 by #2825): a build against an older world is asked the
 /// views without it. The 1.12.0 build on exports `backfill` and
-/// `rail-counts` (#2821, #2826, frozen in 1.12.0 by #2839).
+/// `rail-counts` (#2821, #2826, frozen in 1.12.0 by #2839). The 1.13.0
+/// build reads loose files (#2842): one built against an older world names
+/// none.
 #[test]
 fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
     for (path, version) in [
@@ -290,6 +292,11 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
             adapter.draws_rail_with_counts(),
             ["1.12.0", "1.13.0"].contains(&version),
             "{version} exports rail-counts"
+        );
+        assert_eq!(
+            adapter.reads_loose_files(),
+            version == "1.13.0",
+            "{version} exports loose-files"
         );
     }
 }

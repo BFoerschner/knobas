@@ -1,0 +1,196 @@
+//! A loose file across the WIT boundary (spec #2838, #2842, ADR-0069): a
+//! transfer's *Messages* tab names its messages in a *file list* block, each
+//! a loose file with its key, path, content type and size and none of its
+//! bytes; the byte read hands the bytes over on a press, through the host's
+//! sink. A component built against 1.12.0 names no loose file and reads
+//! none.
+
+use knobas_source::Source;
+use knobas_source::page::PageAddress;
+use knobas_source::view::{BYTES_CAP, Block, FileListEntry, LooseAt, LooseBytes};
+use serde_json::json;
+
+use crate::pages::yard;
+
+const PAGE: &str = "wasm-fixture:survey-desk";
+
+fn at_noon() -> serde_json::Value {
+    json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" })
+}
+
+/// Transfer `key`'s address with its *Messages* tab open.
+fn messages_tab(key: &str) -> PageAddress {
+    let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+    address.state.insert("tab".into(), vec!["messages".into()]);
+    address
+}
+
+/// The key of a transfer the yard holds at noon: its table's first row.
+async fn some_transfer(source: &dyn Source) -> String {
+    let view = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the yard crosses")
+        .expect("the fixture has the page");
+    view.every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Table { rows, .. } => rows.first().map(|row| row.key.clone()),
+            _ => None,
+        })
+        .expect("the yard holds a transfer at noon")
+}
+
+/// The file lists `address` answers, crossed typed, and the view's JSON.
+async fn file_lists(
+    source: &dyn Source,
+    address: &PageAddress,
+) -> (Vec<(String, Vec<FileListEntry>)>, String) {
+    let view = source
+        .page_view(address)
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let lists = view
+        .every_block()
+        .into_iter()
+        .filter_map(|block| match block {
+            Block::FileList { files, pick } => Some((pick.clone(), files.clone())),
+            _ => None,
+        })
+        .collect();
+    (lists, serde_json::to_string(&view).expect("a view"))
+}
+
+/// The *Messages* tab crosses as one file list of the four messages, in the
+/// order written, each a loose file with its key, path, content type, size
+/// and a line under its name, picked by `message`; the view holds not a byte
+/// of any message, and its head names the tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let key = some_transfer(source.as_ref()).await;
+    let (lists, json) = file_lists(source.as_ref(), &messages_tab(&key)).await;
+    let [(pick, files)] = lists.as_slice() else {
+        panic!("one file list: {lists:?}");
+    };
+    assert_eq!(pick, "message");
+    let shown: Vec<(&str, &str, Option<&str>, Option<u64>, bool)> = files
+        .iter()
+        .map(|entry| {
+            let f = &entry.file;
+            let name = f.path.rsplit('/').next().unwrap_or_default();
+            (f.key.as_str(), name, f.content_type.as_deref(), f.size, f.unchanging)
+        })
+        .collect();
+    let m = |n: u8| format!("{key}-m{n}");
+    let (m1, m2, m3, m4) = (m(1), m(2), m(3), m(4));
+    assert_eq!(
+        shown,
+        [
+            (m1.as_str(), "statusIn.json.gz", Some("application/gzip"), Some(213), true),
+            (m2.as_str(), "ordersOut.edi", Some("application/edifact"), Some(185), true),
+            (m3.as_str(), "invoiceOut", Some("application/xml"), Some(749), true),
+            (m4.as_str(), "desadvOut.idoc", Some("text/plain"), Some(121), true),
+        ]
+    );
+    assert!(
+        files.iter().all(|entry| entry
+            .line
+            .as_deref()
+            .is_some_and(|line| line.starts_with("Written by "))),
+        "{files:?}"
+    );
+    for content in ["delivered", "Müller", "M\\u00fcller", "JVBERi0", "EDI_DC40", "INV-0042"] {
+        assert!(!json.contains(content), "the view carries {content:?}: {json}");
+    }
+    let (_, overview) = file_lists(
+        source.as_ref(),
+        &PageAddress::new(PAGE, format!("transfer/{key}")),
+    )
+    .await;
+    assert!(overview.contains(r#""name":"Messages""#), "{overview}");
+}
+
+/// The byte read answers a message's bytes as written: the gzip one is 213
+/// bytes of gzip, the EDIFACT one ISO 8859-1 with its `ü` a single byte.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_byte_read_answers_a_message_s_bytes() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let key = some_transfer(source.as_ref()).await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let read = |n: u8| {
+        let (source, at, key) = (&source, &at, &key);
+        async move {
+            match source
+                .loose_bytes(at, &format!("{key}-m{n}"), None, BYTES_CAP)
+                .await
+                .expect("the read crosses")
+            {
+                Some(LooseBytes::Read(bytes)) => bytes,
+                other => panic!("message {n}'s bytes: {other:?}"),
+            }
+        }
+    };
+    let gzip = read(1).await;
+    assert_eq!(gzip.len(), 213);
+    assert_eq!(gzip[..2], [0x1f, 0x8b], "gzip's magic");
+    let edi = read(2).await;
+    assert!(edi.windows(6).any(|w| w == b"M\xfcller"), "ISO 8859-1's ü");
+    assert!(std::str::from_utf8(&edi).is_err(), "not UTF-8");
+    assert!(read(3).await.starts_with(b"<?xml"));
+}
+
+/// The host holds the cap: a read past it keeps nothing and says the file
+/// is too large, the fixture's own word on its size.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_byte_read_past_its_cap_keeps_nothing() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let key = some_transfer(source.as_ref()).await;
+    let read = source
+        .loose_bytes(
+            &LooseAt::Page(messages_tab(&key)),
+            &format!("{key}-m3"),
+            None,
+            100,
+        )
+        .await
+        .expect("the read crosses");
+    assert_eq!(read, Some(LooseBytes::TooLarge { size: Some(749) }));
+}
+
+/// A key the view did not name is the adapter's refusal, an error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_no_view_named_fails_the_read() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let key = some_transfer(source.as_ref()).await;
+    let error = source
+        .loose_bytes(&LooseAt::Page(messages_tab(&key)), "elsewhere-m1", None, BYTES_CAP)
+        .await
+        .expect_err("no such message");
+    assert!(error.to_string().contains("wrote no message"), "{error}");
+}
+
+/// A component built against 1.12.0 has no *Messages* tab, names no loose
+/// file on the same address, and reads none: the trait's default.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_1_12_component_names_no_loose_file_and_reads_none() {
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_12()),
+        at_noon(),
+    );
+    let key = some_transfer(older.as_ref()).await;
+    let (lists, json) = file_lists(older.as_ref(), &messages_tab(&key)).await;
+    assert!(lists.is_empty(), "{lists:?}");
+    assert!(!json.contains("Messages"), "{json}");
+    let read = older
+        .loose_bytes(
+            &LooseAt::Page(messages_tab(&key)),
+            &format!("{key}-m1"),
+            None,
+            BYTES_CAP,
+        )
+        .await
+        .expect("the default answers");
+    assert_eq!(read, None);
+}

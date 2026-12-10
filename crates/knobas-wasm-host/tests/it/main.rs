@@ -17,6 +17,7 @@ mod host;
 mod lanes;
 mod limits;
 mod long_poll;
+mod loose_files;
 mod memory;
 mod mirrors;
 mod network;

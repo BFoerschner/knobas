@@ -547,7 +547,7 @@ fn counts(n: &dyn Fn(&str) -> usize, lane: Option<(&str, &str)>) -> Vec<Value> {
 }
 
 /// What a transfer's address starts with; its key follows (#2733).
-const TRANSFER: &str = "transfer/";
+pub(crate) const TRANSFER: &str = "transfer/";
 
 /// An address whose view holds two tables that name no `id` (#2773), which
 /// the host refuses: a read of one table's rows could not say which.
@@ -1206,6 +1206,10 @@ fn transfer(
         blocks.extend(trace.map(steps));
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(|trace| timeline(trace, t, entry)));
+        } else if tab == Some("messages")
+            && let Some(messages) = messages_tab(t)
+        {
+            blocks.push(messages);
         } else {
             blocks.extend(problem(source, t, (yard, held), channels));
             let mut facts = facts;
@@ -1439,13 +1443,34 @@ fn entry_of(address: &PageAddress) -> Option<usize> {
     address.state.get("entry")?.first()?.parse().ok()
 }
 
-/// A transfer's two tabs (#2792), *Overview* and *Trace*, and no other: a
-/// tab a later slice brings is not drawn before it opens something.
+/// A transfer's tabs (#2792), *Overview* and *Trace*, and from the 1.13.0
+/// build on *Messages* (`tab=messages`, #2842), and no other: a tab a later
+/// slice brings is not drawn before it opens something.
 fn transfer_tabs() -> Value {
-    json!([
+    let mut tabs = json!([
         { "name": "Overview", "key": "tab", "value": null },
         { "name": "Trace", "key": "tab", "value": TRACE_TAB },
-    ])
+    ]);
+    #[cfg(since_1_13)]
+    if let Some(all) = tabs.as_array_mut() {
+        all.push(json!({ "name": "Messages", "key": "tab", "value": crate::messages::TAB }));
+    }
+    tabs
+}
+
+/// A transfer's *Messages* tab (#2842), from the 1.13.0 build on: the
+/// messages it wrote, as a file list. Nothing in an older build.
+#[cfg(since_1_13)]
+fn messages_tab(t: &lanes::Held) -> Option<Value> {
+    let steps = lanes::FLOWS
+        .iter()
+        .find(|(flow, _)| *flow == t.flow)
+        .map_or(&[][..], |(_, steps)| *steps);
+    Some(crate::messages::file_list(&t.key, t.flow, steps))
+}
+#[cfg(not(since_1_13))]
+fn messages_tab(_: &lanes::Held) -> Option<Value> {
+    None
 }
 
 /// A transfer's steps bar (#2792): a segment for each step its trace

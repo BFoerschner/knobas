@@ -570,6 +570,14 @@ impl WasmAdapter {
         self.inner.families.pages.draws_rail_with_counts()
     }
 
+    /// Whether the component reads loose files (`loose-files.loose-bytes`,
+    /// 1.13.0, #2842). A source of one that does not reads none, and its
+    /// views name none.
+    #[must_use]
+    pub fn reads_loose_files(&self) -> bool {
+        self.inner.families.byte_reads.reads_loose_files()
+    }
+
     /// Whether the host reads the descriptor's `web_sign_in` (1.7.0,
     /// ADR-0050): where the source's own website shows its sign-in form, so
     /// a saved web sign-in is filled there by itself. A component built
