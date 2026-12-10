@@ -256,6 +256,10 @@ const PLACES = [
   { name: "json-jq-late", fixture: true, fake: "fake-xml", late: "json_query:400", start: `#/repo/${REPO}/files/exports/orders-2026-11.json`, fill: { into: ".tf-xv-qfield input", text: ".orders[] | select(.total > 2000) | .i" }, type: { into: ".tf-xv-qfield input", key: "d" }, hash: null, ready: `${shown} .tf-xv-rrow`, away: "clear" },
   { name: "xml-plain", fixture: true, fake: "fake-xml", late: "entity_file_bytes:300", start: "#/time", go: `#/repo/${REPO}/files/build/pom.xml`, hash: `#/repo/${REPO}/files/build/`, away: "#/time" },
   { name: "xml-checked", fixture: true, fake: "fake-xml&fake-xsd", late: "entity_file_bytes:300", start: "#/time", go: `#/repo/${REPO}/files/orders/order-4711.xml`, hash: `#/repo/${REPO}/files/orders/`, away: "#/time" },
+  // The viewer's offer (#2265, #2841): the line above a file that reads its bytes for it comes with the file's first
+  // frame, its byte read landing 300 ms late, so it never pushes a drawn file down.
+  { name: "offer-charset", fixture: true, fake: "fake-pipeline", late: "entity_file_bytes:300", start: "#/time", go: `#/repo/${REPO}/files/edi/orders-1252.edi`, hash: `#/repo/${REPO}/files/edi/`, away: "#/time" },
+  { name: "offer-gzip", fixture: true, fake: "fake-pipeline", late: "entity_file_bytes:300", start: "#/time", go: `#/repo/${REPO}/files/fixtures/events.json.gz`, hash: `#/repo/${REPO}/files/fixtures/`, away: "#/time" },
   { name: "repo-file", optional: "real", start: `#/repo/${REPO}`, press: `${shown} .tf-ftree a[href*="/files/"]:not(.tf-fdir)`, hash: `#/repo/${REPO}/files/`, away: `#/repo/${REPO}` },
   { name: "repo-commit", optional: "real", start: `#/repo/${REPO}/commits`, press: `${shown} .tf-rcommits tbody tr`, hash: `#/repo/${REPO}/commits/`, away: `#/repo/${REPO}/commits` },
   // A rendered side that lands late (the stage pass of ux26, 2026-11-20): *Rendered* on the commit's README draws the

@@ -6,7 +6,7 @@
  */
 import type { CommandStep, KeptField, NamedPipelineDraft } from "../ipc/app";
 import type { Charset, PipeFormat, PipeRun, PipeStep } from "../ipc/entity";
-import { sniffBytes } from "./value-guess";
+import { sniffBytes, type Sniffed } from "./value-guess";
 
 /** The decompress step's choices, by the name the step goes by. */
 export const DECOMPRESSORS: readonly { step: "gunzip" | "unzstd" | "bunzip2" | "unxz"; label: string; ext: readonly string[] }[] = [
@@ -238,13 +238,13 @@ export function suggestion(file: { binary: boolean; text: string }, bytes: Uint8
 }
 
 /** What the viewer knows by its first bytes and draws or unwraps as such: never offered a character set. */
-const KNOWN_BY_HEAD = new Set(["pdf", "zip", "gzip", "zstd"]);
+const KNOWN_BY_HEAD = new Set<Sniffed["kind"]>(["pdf", "zip", "gzip", "zstd"]);
 
 /**
  * Whether bytes are text in a single-byte character set (#2841): not valid UTF-8, no NUL byte anywhere, and not a
  * format the viewer knows by its first bytes (an image, a PDF, a zip, gzip, zstd). An SVG is text and is offered.
  */
-export function readsAsWindows1252(bytes: Uint8Array): boolean {
+function readsAsWindows1252(bytes: Uint8Array): boolean {
   if (bytes.includes(0)) return false;
   const head = sniffBytes(bytes.subarray(0, 16));
   if (head !== null && (KNOWN_BY_HEAD.has(head.kind) || (head.kind === "image" && head.mime !== "image/svg+xml"))) return false;

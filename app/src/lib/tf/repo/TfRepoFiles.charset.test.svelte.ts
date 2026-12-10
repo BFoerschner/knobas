@@ -26,7 +26,8 @@ const pipeSteps = () => [...(fileView()?.querySelectorAll(".tf-pipe [aria-label^
 
 test("a file in ISO 8859-1 offers Read as Windows-1252, applies nothing until pressed, and then shows its ü", async () => {
   await openFile("edi/orders-1252.edi", "orders-1252.edi");
-  await until(() => offer() !== null, "the offer never came");
+  // The file waits for the byte read behind the offer, so the line comes with its first draw and pushes nothing down.
+  expect(offer(), "the offer comes with the file").not.toBeNull();
 
   expect(text(offer())).toContain("These bytes are not UTF-8.");
   expect(text(fileView()), "nothing applied: the file as read").toContain("M�ller");
@@ -48,5 +49,12 @@ test("a gzip file and a UTF-8 file are offered no character set", async () => {
 test("a UTF-8 file is offered nothing", async () => {
   await openFile("README.md", "README.md");
   await until(() => text(fileView()).includes("payout-service"), "the README never drew");
+  expect(offer()).toBeNull();
+});
+
+test("a UTF-8 file that writes U+FFFD itself has its bytes read and is offered nothing", async () => {
+  // Its text shows U+FFFD, so its bytes are read; they are valid UTF-8, so the file draws with no offer.
+  await openFile("docs/decoding.md", "decoding.md");
+  await until(() => text(fileView()).includes("REPLACEMENT CHARACTER"), "the file that writes U+FFFD never drew");
   expect(offer()).toBeNull();
 });

@@ -1481,30 +1481,38 @@
    * zstd or base64 offer their unwrap step, and text whose bytes are not UTF-8 offers Windows-1252 (#2841); it is
    * never applied until clicked. *Not now* puts it away for the tab. A binary file's head is read through the byte
    * read (kept by sha) only where no renderer reads its bytes; a text file's whole bytes only where its text shows
-   * U+FFFD, a byte UTF-8 did not read.
+   * U+FFFD, a byte UTF-8 did not read. Such a text file waits for that read before its first draw (`offerReading`), so
+   * the line comes with the file and never pushes it down (`just moves`' `offer-charset`); a read that fails offers
+   * nothing. The same file read again at a new commit stays drawn while its bytes are read.
    */
   const notNow = new SvelteSet<string>();
-  let sniffed = $state.raw<{ key: string; bytes: Uint8Array } | null>(null);
+  let sniffed = $state.raw<{ key: string; file: string; bytes: Uint8Array | null } | null>(null);
   $effect(() => {
     const read = sniffRead;
     const key = sniffAt;
-    // Only a binary file nothing else draws: a PDF or an image reads its own bytes (and a PDF past its cap none).
+    // A file nothing else draws from its bytes: a PDF or an image reads its own (and a PDF past its cap none).
     if (read === null || key === null || steps !== null || renderer?.input === "bytes") return;
     if (untrack(() => sniffed?.key) === key) return;
     let live = true;
-    const whole = untrack(() => file !== null && !file.binary);
+    // A binary file's head is enough for its magic bytes; a text file's offer weighs all of them.
+    const keepAll = untrack(() => file !== null && !file.binary);
+    const which = untrack(() => sniffedFile);
     read().then(
       (bytes) => {
-        if (live) sniffed = { key, bytes: whole ? bytes : bytes.slice(0, 8) };
+        if (live) sniffed = { key, file: which, bytes: keepAll ? bytes : bytes.slice(0, 8) };
       },
-      () => {},
+      () => {
+        if (live) sniffed = { key, file: which, bytes: null };
+      },
     );
     return () => {
       live = false;
     };
   });
+  /** Whether the file could show an offer at all: no pipeline on it, not edited, not made, not put away. */
+  const offerable = $derived(file !== null && !editing && fileMade === null && steps === null && ports.piped !== undefined && !notNow.has(file.path));
   const suggested = $derived.by(() => {
-    if (file === null || editing || fileMade !== null || steps !== null || ports.piped === undefined || notNow.has(file.path)) return null;
+    if (file === null || !offerable) return null;
     const read = sniffed !== null && sniffed.key === sniffAt ? sniffed.bytes : null;
     return suggestion(file, read);
   });
@@ -1546,6 +1554,18 @@
   const ran = $derived(piped !== null && file !== null && piped.path === file.path ? piped.run : null);
   const pipeFailure = $derived(ran !== null && ran.outcome === "failed" ? ran.failure : null);
   /**
+   * What a byte read of the file open now is keyed by: where it was read (the entity, the path, the commit it was read
+   * at or the checkout), or a generated file's token. Each read below (the whole text, the bytes, the offer's, the
+   * JAR's) takes it where it reads at all, so two reads of one file share a key.
+   */
+  const readKey = $derived(
+    file === null
+      ? null
+      : fileMade !== null
+        ? JSON.stringify(["made", fileMade.token, fileMade.rel])
+        : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
+  );
+  /**
    * **A text file past the source's cut** (spec #2234 story 16): Gitea's file view stops at 10,000 lines or 1 MB, so
    * such a file is read whole through the byte read (#2256, up to `BYTES_CAP`) at the commit it was read at, and the
    * windowed viewer draws all of it. Until the bytes answer, or where they cannot be read, the cut stands and says so.
@@ -1553,9 +1573,7 @@
   const wholeAt = $derived(
     file === null || file.binary || !file.truncated || file.size > BYTES_CAP || (ports.fileBytes === undefined && fileMade === null)
       ? null
-      : fileMade !== null
-        ? JSON.stringify(["made", fileMade.token, fileMade.rel])
-        : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
+      : readKey,
   );
   let whole = $state<{ key: string; text: string } | null>(null);
   $effect(() => {
@@ -1892,13 +1910,7 @@
    * no NUL in its head, so the source calls it text). Keyed by what it reads, so a re-read of the same file hands the
    * renderer the same function and it reads nothing again.
    */
-  const bytesAt = $derived(
-    file === null || !(file.binary || renderer?.input === "bytes")
-      ? null
-      : fileMade !== null
-        ? JSON.stringify(["made", fileMade.token, fileMade.rel])
-        : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
-  );
+  const bytesAt = $derived(file === null || !(file.binary || renderer?.input === "bytes") ? null : readKey);
   const bytesRead = $derived(bytesReader(bytesAt));
   /** The byte read for a key `bytesAt` or `sniffAt` made. */
   function bytesReader(key: string | null): (() => Promise<Uint8Array>) | null {
@@ -1913,28 +1925,22 @@
   }
   /**
    * What the viewer's offer reads (#2265, #2841): a binary file's bytes where they are read anyway, else a text file's
-   * where its text shows U+FFFD, a byte UTF-8 did not read; `null` for any other file, which reads nothing more.
+   * where its text shows U+FFFD, a byte UTF-8 did not read; `null` for any other file, which reads nothing more. A
+   * generated file is offered nothing, so its text is never read again for it.
    */
-  const sniffAt = $derived(
-    bytesAt ??
-      (file === null || file.binary || !file.text.includes("\uFFFD")
-        ? null
-        : fileMade !== null
-          ? JSON.stringify(["made", fileMade.token, fileMade.rel])
-          : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk)),
-  );
+  const sniffAt = $derived(bytesAt ?? (file === null || file.binary || fileMade !== null || !file.text.includes("\uFFFD") ? null : readKey));
   const sniffRead = $derived(sniffAt === bytesAt ? bytesRead : bytesReader(sniffAt));
+  /** Which file a read for the offer is of, whatever commit: the repository's entity and the path. */
+  const sniffedFile = $derived(file === null ? "" : JSON.stringify([at, file.path]));
+  /** A text file's own byte read for the offer (#2841) has not answered yet, on its first draw: the file waits for it. */
+  const offerReading = $derived(
+    offerable && sniffAt !== null && sniffAt !== bytesAt && sniffRead !== null && sniffed?.key !== sniffAt && sniffed?.file !== sniffedFile,
+  );
   /**
    * The JAR view's reads for the archive shown (ux19), bound to where it was read: keyed by what they read, so a
    * re-read of the same file hands the view the same reads and it reads nothing again.
    */
-  const jarAt = $derived(
-    file === null || drawAs !== "jar"
-      ? null
-      : fileMade !== null
-        ? JSON.stringify(["made", fileMade.token, fileMade.rel])
-        : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
-  );
+  const jarAt = $derived(file === null || drawAs !== "jar" ? null : readKey);
   const jarPorts = $derived.by((): JarPorts | null => {
     const reads = ports.archive;
     if (jarAt === null || reads === undefined) return null;
@@ -2785,7 +2791,7 @@
     {:else if fileSection === MISSING}
       <TfNothingHere message="{branch ?? 'This branch'} has no file at this path." href={repoHash(repoId)} action="All files" />
     {:else}
-      <TfWaiting phase={waitPhase({ drawn: file !== null || fileStranded, reading: fileReading && !fileStranded, failed: fileFailed !== null })} error={fileFailed} failClass="tf-fpad" shape="lines">
+      <TfWaiting phase={waitPhase({ drawn: (file !== null && !offerReading) || fileStranded, reading: fileReading && !fileStranded, failed: fileFailed !== null })} error={fileFailed} failClass="tf-fpad" shape="lines">
       {#if file !== null}
       {@const cut = file.path.lastIndexOf("/") + 1}
       {#if exampleHead !== null}

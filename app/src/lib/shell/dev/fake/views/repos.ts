@@ -484,6 +484,13 @@ const LATIN1: Record<string, string> = {
   "edi/orders-1252.edi": "UNA:+.? 'UNB+UNOC:3+TIDEWATER+ACME+261029:0814+1'UNH+1+ORDERS:D:96A:UN'NAD+BY+++Müller GmbH'UNT+3+1'UNZ+1+1'\n",
 };
 const latin1Bytes = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+/**
+ * `?fake-pipeline`'s UTF-8 file that writes U+FFFD itself (#2841): its text shows the character, so the viewer reads its
+ * bytes, and they are valid UTF-8, so it offers nothing.
+ */
+const WRITES_FFFD: Record<string, string> = {
+  "docs/decoding.md": "# Decoding\n\nA byte UTF-8 cannot read is drawn as \uFFFD, U+FFFD REPLACEMENT CHARACTER.\n",
+};
 
 /**
  * `?fake-binary`'s files (#2260): binary files in payout-service's tree, read through the byte read. A three-page
@@ -613,6 +620,7 @@ function filesOf(repoId: string, branch: string | null): Record<string, string> 
       // `?fake-pipeline` (#2264): a gzipped JSON file to unwrap.
       ...(query.has("fake-pipeline") ? Object.fromEntries(Object.keys(WRAPPED).map((path) => [path, ""])) : {}),
       ...(query.has("fake-pipeline") ? Object.fromEntries(Object.entries(LATIN1).map(([path, text]) => [path, new TextDecoder().decode(latin1Bytes(text))])) : {}),
+      ...(query.has("fake-pipeline") ? WRITES_FFFD : {}),
       // `?fake-binary` (#2260): binary files; the text here is a stand-in, `binaryOf` has their bytes.
       ...(query.has("fake-binary") ? Object.fromEntries(Object.keys(BINARY).map((path) => [path, ""])) : {}),
       ...(query.has("fake-openapi") ? openapiFiles() : {}),
