@@ -69,6 +69,24 @@ pub async fn list(pool: &PgPool) -> Result<Vec<OneOff>, IpcError> {
         .unwrap_or_default())
 }
 
+/// Saved command `command_id`.
+///
+/// # Errors
+///
+/// [`Invalid`](crate::IpcErrorCode::Invalid) when it is none of the person's;
+/// as [`list`].
+async fn saved(pool: &PgPool, command_id: &str) -> Result<OneOff, IpcError> {
+    list(pool)
+        .await?
+        .into_iter()
+        .find(|c| c.id == command_id)
+        .ok_or_else(|| {
+            IpcError::invalid(format!(
+                "'{command_id}' is not one of your commands: see Settings › Commands"
+            ))
+        })
+}
+
 /// Saves the whole list, checked, and answers it as stored.
 ///
 /// # Errors
@@ -406,15 +424,7 @@ pub async fn start_loose_in(
         )));
     };
     let source_id = source_id.clone();
-    let command = list(pool)
-        .await?
-        .into_iter()
-        .find(|c| c.id == command_id)
-        .ok_or_else(|| {
-            IpcError::invalid(format!(
-                "'{command_id}' is not one of your commands: see Settings › Commands"
-            ))
-        })?;
+    let command = saved(pool, command_id).await?;
     if let Some(why) = loose_refusal(&command) {
         return Err(IpcError::invalid(why));
     }
@@ -473,15 +483,7 @@ pub async fn try_start_in(
 ) -> Result<Started, IpcError> {
     use crate::try_on::{Throwaway, TryOn, checked_path, leaf};
     use knobas_core::checkout::oneoff::Kind;
-    let command = list(pool)
-        .await?
-        .into_iter()
-        .find(|c| c.id == command_id)
-        .ok_or_else(|| {
-            IpcError::invalid(format!(
-                "'{command_id}' is not one of your commands: see Settings › Commands"
-            ))
-        })?;
+    let command = saved(pool, command_id).await?;
     if let Some(name) = made::git_name(&command) {
         return Err(IpcError::invalid(format!(
             "{} uses {name}, and what it is tried on is no git repository",
@@ -595,17 +597,9 @@ async fn start_inner(
 ) -> Result<Started, IpcError> {
     let runs = Arc::clone(runs);
     let mut picked = picked;
-    let given = picked.as_mut().and_then(|p| p.stdin.take());
+    let stdin_given = picked.as_mut().and_then(|p| p.stdin.take());
     let loose = matches!(target, Target::Loose { .. });
-    let command = list(pool)
-        .await?
-        .into_iter()
-        .find(|c| c.id == command_id)
-        .ok_or_else(|| {
-            IpcError::invalid(format!(
-                "'{command_id}' is not one of your commands: see Settings › Commands"
-            ))
-        })?;
+    let command = saved(pool, command_id).await?;
     // A try is its own run every press: two examples may share a name.
     if picked.is_none()
         && let Some(running) = runs.running_of(&command.id, entity_id, &target)
@@ -765,7 +759,7 @@ async fn start_inner(
         timeout: std::time::Duration::from_secs(u64::from(
             command.timeout_secs.clamp(1, rules::MAX_TIMEOUT),
         )),
-        stdin: given.or_else(|| run::stdin_of(command.stdin, &placed)),
+        stdin: stdin_given.or_else(|| run::stdin_of(command.stdin, &placed)),
         root,
         cwd_rel,
         wants,
@@ -779,7 +773,7 @@ async fn start_inner(
             _ => None,
         },
         made: made_on.map(|on| made::Watch::new(on.made, on.on_change)),
-        places: !loose,
+        links: !loose,
     };
     let to_run = Arc::clone(&handle);
     tokio::task::spawn_blocking(move || run::launch(&runs, &to_run, spawn))

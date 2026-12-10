@@ -157,7 +157,9 @@ pub async fn oneoff_run<R: tauri::Runtime>(
 ///
 /// # Errors
 ///
-/// As [`crate::commands::sources::loose_piped_inner`]; a failed step.
+/// As [`crate::commands::sources::loose_bytes_inner`] with no steps, else as
+/// [`crate::commands::sources::loose_piped_inner`];
+/// [`Invalid`](crate::IpcErrorCode::Invalid) naming a step that failed.
 pub async fn loose_input(
     pool: &sqlx::PgPool,
     secrets: &Arc<dyn knobas_secrets::SecretStore>,
