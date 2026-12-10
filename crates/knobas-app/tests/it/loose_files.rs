@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use knobas_app::commands::sources::LooseRead;
+use knobas_app::file_pipeline::saved::CommandStep;
 use knobas_app::file_pipeline::{PipeOutput, PipeRun, PipeStep};
 use knobas_app::sources::Registry;
 use knobas_secrets::{MemoryStore, SecretStore};
@@ -29,7 +30,8 @@ struct Yard {
     live: knobas_app::sources::live::LiveSources,
     /// The source as `add_source` built it, which a sync runs through.
     built: Box<dyn knobas_source::Source>,
-    _store: tempfile::TempDir,
+    /// The profile's store, where the installed adapter rests.
+    store: tempfile::TempDir,
 }
 
 /// The yard's config: its clock pinned at noon, its byte reads counted.
@@ -60,7 +62,7 @@ async fn yard(label: &str) -> Yard {
         secrets: Arc::new(MemoryStore::new()),
         live,
         built,
-        _store: store,
+        store,
     }
 }
 
@@ -139,6 +141,17 @@ impl Yard {
     }
 
     async fn piped(&self, at: &LooseAt, file: &LooseFile, steps: &[PipeStep]) -> PipeRun {
+        self.piped_with(at, file, steps, &[]).await
+    }
+
+    /// [`Self::piped`] with `commands`, the saved command steps.
+    async fn piped_with(
+        &self,
+        at: &LooseAt,
+        file: &LooseFile,
+        steps: &[PipeStep],
+        commands: &[CommandStep],
+    ) -> PipeRun {
         knobas_app::commands::sources::loose_piped_inner(
             &self.pool,
             &self.secrets,
@@ -146,7 +159,7 @@ impl Yard {
             &self.live,
             ("yard", at, file),
             steps,
-            &[],
+            commands,
         )
         .await
         .expect("the pipeline runs")
@@ -384,4 +397,169 @@ async fn a_loose_file_over_the_cap_is_too_large_without_asking() {
         )
     );
     assert_eq!(y.asked().await, before, "the fixture was not asked");
+}
+
+/// A command step that logs each run to `log`, a line each, and passes its
+/// input on: how many times a chain ran, as a person's own command would
+/// show it.
+fn counting(log: &std::path::Path) -> CommandStep {
+    CommandStep {
+        id: "count".into(),
+        name: "Count".into(),
+        command: format!("sh -c \"echo ran >> {}; cat\"", log.display()),
+        timeout_secs: 10,
+    }
+}
+
+fn runs(log: &std::path::Path) -> usize {
+    std::fs::read_to_string(log).map_or(0, |text| text.lines().count())
+}
+
+/// **Read once a session where it never changes** (#2844, ADR-0032): the
+/// gzip message, which the fixture marks as never changing, opened twice
+/// asks the fixture once, and the same chain over it run twice runs once,
+/// both answered alike.
+#[tokio::test]
+async fn a_never_changing_message_is_read_once_and_its_chain_run_once() {
+    let y = yard("loose-files-kept-once").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let file = y.file(&key, "m1").await;
+    assert!(file.unchanging, "{file:?}");
+    let first = y.bytes(&at, &file).await;
+    assert_eq!(y.bytes(&at, &file).await, first);
+    assert_eq!(y.asked().await, 1, "a second press asks the fixture nothing");
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("ran");
+    let steps = [
+        PipeStep::Gunzip,
+        PipeStep::Command { id: "count".into() },
+    ];
+    let commands = [counting(&log)];
+    let once = y.piped_with(&at, &file, &steps, &commands).await;
+    assert!(matches!(once, PipeRun::Done { .. }), "{once:?}");
+    assert_eq!(y.piped_with(&at, &file, &steps, &commands).await, once);
+    assert_eq!(runs(&log), 1, "the chain's result was kept");
+    assert_eq!(y.asked().await, 1, "the chain ran over the kept bytes");
+}
+
+/// A message the fixture marks as may-change (the IDoc) is asked for on
+/// each press, and its chain runs on each.
+#[tokio::test]
+async fn a_message_that_may_change_is_read_on_each_press() {
+    let y = yard("loose-files-may-change").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let file = y.file(&key, "m4").await;
+    assert!(!file.unchanging, "{file:?}");
+    y.bytes(&at, &file).await;
+    y.bytes(&at, &file).await;
+    assert_eq!(y.asked().await, 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("ran");
+    let steps = [PipeStep::Command { id: "count".into() }];
+    let commands = [counting(&log)];
+    y.piped_with(&at, &file, &steps, &commands).await;
+    y.piped_with(&at, &file, &steps, &commands).await;
+    assert_eq!(runs(&log), 2);
+    assert_eq!(y.asked().await, 4);
+}
+
+/// The kept bytes go with the built source (ADR-0032): a changed config
+/// builds it anew, and the next press asks the fixture again.
+#[tokio::test]
+async fn a_changed_config_drops_what_was_kept() {
+    let y = yard("loose-files-config").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let file = y.file(&key, "m1").await;
+    y.bytes(&at, &file).await;
+    y.bytes(&at, &file).await;
+    assert_eq!(y.asked().await, 1);
+    sqlx::query(
+        "update knobas.source_config set config = config || '{\"walks\": false}' where id = 'yard'",
+    )
+    .execute(&y.pool)
+    .await
+    .unwrap();
+    let before = y.asked().await;
+    y.bytes(&at, &file).await;
+    assert_eq!(y.asked().await, before + 1, "the rebuilt source is asked");
+}
+
+/// Every file under `dir`, to `depth` folders down, written since `since`.
+fn written_since(dir: &std::path::Path, since: std::time::SystemTime, depth: u8) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() && depth > 0 {
+            found.extend(written_since(&entry.path(), since, depth - 1));
+        } else if meta.is_file() && meta.modified().is_ok_and(|at| at >= since) {
+            found.push(entry.path());
+        }
+    }
+    found
+}
+
+/// **Nothing decoded rests** (ADR-0069, #2844): after the gzip message is
+/// read and decoded (gunzip, then jq), no file written under the profile's
+/// store or the temp folder since holds its bytes or what they decode to,
+/// nor does the page's held read. The scan reads files written since the
+/// test started, four folders deep, but for components (`.wasm`, `.cwasm`):
+/// the fixture's own build carries its messages' bytes, and every test that
+/// installs it writes one.
+#[tokio::test]
+async fn after_a_decode_nothing_of_the_message_is_on_disk() {
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+    let y = yard("loose-files-nothing-rests").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let file = y.file(&key, "m1").await;
+    let gzip = y.bytes(&at, &file).await;
+    let run = y
+        .piped(
+            &at,
+            &file,
+            &[
+                PipeStep::Gunzip,
+                PipeStep::Jq {
+                    filter: ".shipment.id".to_owned(),
+                },
+            ],
+        )
+        .await;
+    assert!(matches!(run, PipeRun::Done { .. }), "{run:?}");
+
+    let marks: [&[u8]; 3] = [&gzip[..64], b"SHP-20261201-0042", b"Nordhafen Feeder"];
+    for dir in [y.store.path(), std::env::temp_dir().as_path()] {
+        for path in written_since(dir, since, 4) {
+            let component = path
+                .extension()
+                .is_some_and(|ending| ending == "wasm" || ending == "cwasm");
+            if component {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            for mark in marks {
+                assert!(
+                    !bytes.windows(mark.len()).any(|w| w == mark),
+                    "{} holds the message",
+                    path.display()
+                );
+            }
+        }
+    }
+    let held: Vec<String> = sqlx::query_scalar("select answer::text from sync.held_read")
+        .fetch_all(&y.pool)
+        .await
+        .unwrap();
+    assert!(
+        held.iter().all(|answer| !answer.contains("SHP-20261201")),
+        "{held:?}"
+    );
 }

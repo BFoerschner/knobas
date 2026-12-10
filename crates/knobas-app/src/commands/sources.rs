@@ -384,7 +384,9 @@ pub async fn loose_bytes_inner(
 /// of `at` named (spec #2838, #2842): `steps` in order over its bytes, read
 /// as [`loose_bytes`] reads them, each on the last one's output, as
 /// `entity_file_piped` runs them over a repository's file. The loose file's
-/// path names its output. Every step is capped as there.
+/// path names its output. Every step is capped as there. Over a file its
+/// view marks as never changing, the run is kept for the session (#2844,
+/// `file_pipeline::run_on_loose`).
 ///
 /// # Errors
 ///
@@ -432,26 +434,33 @@ pub async fn loose_piped_inner(
     steps: &[crate::file_pipeline::PipeStep],
     commands: &[crate::file_pipeline::saved::CommandStep],
 ) -> Result<crate::file_pipeline::PipeRun, IpcError> {
-    let (read, bytes) =
-        loose_bytes_inner(pool, secrets, registry, live, source_id, at, file).await?;
-    if !matches!(read, LooseRead::Read | LooseRead::Kept { .. }) {
-        return Err(IpcError::invalid(format!(
-            "{} has no bytes to run a pipeline over: {}",
-            file.path,
-            match read {
-                LooseRead::Gone => "it is no longer there",
-                _ => "it is too large to read",
-            }
-        )));
-    }
-    Ok(crate::file_pipeline::run_bytes_with(
+    use crate::file_pipeline::LoosePiped;
+    let piped = crate::file_pipeline::run_on_loose(
+        pool,
+        secrets,
+        registry,
+        live,
+        (source_id, at, file),
         steps,
         commands,
-        bytes,
-        &file.path,
         crate::file_pipeline::Limits::default(),
     )
-    .await)
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(source_id)))?;
+    let none = |why: &str| {
+        IpcError::invalid(format!(
+            "{} has no bytes to run a pipeline over: {why}",
+            file.path
+        ))
+    };
+    match piped {
+        LoosePiped::Ran(run) => Ok(run.as_ref().clone()),
+        LoosePiped::TooLarge => Err(none("it is too large to read")),
+        LoosePiped::Gone => Err(none("it is no longer there")),
+        LoosePiped::NoBytes => Err(IpcError::invalid(format!(
+            "{source_id}'s adapter reads no loose files"
+        ))),
+    }
 }
 
 /// The rail of source `source_id`'s adapter page `page`, the custom role

@@ -124,7 +124,8 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
                 "desadvOut.idoc",
                 Some("text/plain"),
                 Some(121),
-                true
+                // The one the yard marks as may-change (#2844).
+                false
             ),
         ]
     );

@@ -83,7 +83,7 @@ use chrono::{DateTime, Utc};
 
 use knobas_secrets::SecretStore;
 use knobas_source::grants::{RefusedWrite, WriteAsk};
-use knobas_source::view::{FileBytes, SourceView, Standing, WithStanding};
+use knobas_source::view::{FileBytes, LooseBytes, SourceView, Standing, WithStanding};
 use knobas_source::{AuthMethod, Source, SourceError};
 use knobas_sync::scheduler::AdapterRegistry;
 use sqlx::PgPool;
@@ -1197,6 +1197,72 @@ impl LiveSources {
         }
     }
 
+    /// The bytes kept of the loose file keyed `key` (#2844, ADR-0032): what
+    /// [`Self::keep_loose`] kept through this build of the source. The
+    /// second kind of kept read by key, beside a file's at a commit.
+    pub(crate) fn kept_loose(&self, lent: &Lent, key: &str) -> Option<Arc<LooseBytes>> {
+        match self.reads().get(&Self::loose_key(lent, key, None)) {
+            Some(Answer::Loose(kept)) => Some(kept),
+            _ => None,
+        }
+    }
+
+    /// Keep `read`, the bytes of a loose file its view marks as never
+    /// changing, for the session, by the built source and the file's `key`
+    /// (#2844): only bytes, read now or kept by the source; an answer with
+    /// none (too large, gone) is asked again. The caller asks only for an
+    /// unchanging file. Held in memory alone, never on disk, and dropped
+    /// with the built source, as every kept read is.
+    pub(crate) fn keep_loose(&self, lent: &Lent, key: &str, read: &LooseBytes) {
+        if matches!(read, LooseBytes::Read(_) | LooseBytes::Kept { .. }) {
+            self.reads().put(
+                Self::loose_key(lent, key, None),
+                Answer::Loose(Arc::new(read.clone())),
+            );
+        }
+    }
+
+    /// A pipeline's kept run over the loose file keyed `key` (#2844):
+    /// `pipeline` names the steps and their limits, as for a file's.
+    pub(crate) fn kept_loose_run(
+        &self,
+        lent: &Lent,
+        key: &str,
+        pipeline: &str,
+    ) -> Option<Arc<crate::file_pipeline::PipeRun>> {
+        match self.reads().get(&Self::loose_key(lent, key, Some(pipeline))) {
+            Some(Answer::Piped(kept)) => Some(kept),
+            _ => None,
+        }
+    }
+
+    /// Keep `run` over an unchanging loose file's bytes as
+    /// [`Self::kept_loose_run`] finds it.
+    pub(crate) fn keep_loose_run(
+        &self,
+        lent: &Lent,
+        key: &str,
+        pipeline: &str,
+        run: Arc<crate::file_pipeline::PipeRun>,
+    ) {
+        self.reads().put(
+            Self::loose_key(lent, key, Some(pipeline)),
+            Answer::Piped(run),
+        );
+    }
+
+    /// A loose file's kept bytes, or with `pipeline` a run over them: by the
+    /// build, the file's key and the steps.
+    fn loose_key(lent: &Lent, key: &str, pipeline: Option<&str>) -> Key {
+        Key {
+            generation: lent.generation,
+            entity: key.to_owned(),
+            ask: Ask::Loose {
+                pipeline: pipeline.map(str::to_owned),
+            },
+        }
+    }
+
     /// The asks among `asks` the source's credential cannot make, as
     /// `Source::refused_writes` answers: each ask whose kept answer stands
     /// fixed or moving is answered from the cache, and a moving one asked
@@ -1317,7 +1383,7 @@ impl LiveSources {
                     )),
                     // Kept only where fixed, so never read behind; a read
                     // other than a view is read behind by its own closure.
-                    Ask::Bytes { .. } | Ask::Piped { .. } | Ask::Read(_) => {}
+                    Ask::Bytes { .. } | Ask::Piped { .. } | Ask::Loose { .. } | Ask::Read(_) => {}
                 }
             }
             for (key, section) in views {
@@ -1590,6 +1656,9 @@ enum Ask {
     },
     /// A source read other than a view, by its name (ADR-0042).
     Read(String),
+    /// A loose file's bytes, keyed by its key in `Key::entity` (#2844), or
+    /// with `pipeline` a run over them.
+    Loose { pipeline: Option<String> },
 }
 
 impl Key {
@@ -1679,6 +1748,8 @@ enum Answer {
     Refused(Option<RefusedWrite>, Standing),
     Bytes(Option<Arc<FileBytes>>),
     Piped(Arc<crate::file_pipeline::PipeRun>),
+    /// A loose file's bytes (#2844).
+    Loose(Arc<LooseBytes>),
     /// A read other than a view, as JSON (ADR-0042).
     Json(Arc<serde_json::Value>),
 }
@@ -1717,6 +1788,14 @@ impl Answer {
             }
             // Kept only over fixed bytes, so never compared either.
             Self::Piped(run) => return Some((run.weight(), 0)),
+            // Kept only where it never changes, so never compared either.
+            Self::Loose(read) => {
+                let bytes = match read.as_ref() {
+                    LooseBytes::Read(bytes) | LooseBytes::Kept { bytes, .. } => bytes.len(),
+                    LooseBytes::TooLarge { .. } | LooseBytes::Gone => 0,
+                };
+                return Some((bytes, 0));
+            }
         };
         Some((json.len(), digest(&json)))
     }

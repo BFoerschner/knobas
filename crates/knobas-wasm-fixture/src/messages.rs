@@ -13,7 +13,9 @@
 //!   by its content type and by nothing else.
 //! - `desadvOut.idoc`: a one-line IDoc.
 //!
-//! A message is never written again, so each is marked as never changing.
+//! A message is never written again, so each is marked as never changing,
+//! but for the IDoc (#2844), which the yard marks as one that may change, so
+//! knobas reads it again on each press.
 //! Its key is the transfer's key and its place (`reefer-0042-m1`), so a key
 //! names one transfer's message wherever it is asked. The view carries none
 //! of the bytes: only the byte read hands them over.
@@ -59,11 +61,13 @@ pub(crate) const PICK: &str = "message";
 /// The value of `tab` that opens a transfer's *Messages* tab.
 pub(crate) const TAB: &str = "messages";
 
-/// One message: its name after the flow's, its content type and its bytes.
+/// One message: its name after the flow's, its content type, its bytes and
+/// whether the yard marks it as never changing.
 struct Message {
     name: &'static str,
     content_type: &'static str,
     bytes: &'static [u8],
+    unchanging: bool,
 }
 
 const MESSAGES: [Message; 4] = [
@@ -71,21 +75,25 @@ const MESSAGES: [Message; 4] = [
         name: "statusIn.json.gz",
         content_type: "application/gzip",
         bytes: include_bytes!("messages/status.json.gz"),
+        unchanging: true,
     },
     Message {
         name: "ordersOut.edi",
         content_type: "application/edifact",
         bytes: include_bytes!("messages/orders.edi"),
+        unchanging: true,
     },
     Message {
         name: "invoiceOut",
         content_type: "application/xml",
         bytes: include_bytes!("messages/invoice.xml"),
+        unchanging: true,
     },
     Message {
         name: "desadvOut.idoc",
         content_type: "text/plain",
         bytes: include_bytes!("messages/desadv.idoc"),
+        unchanging: false,
     },
 ];
 
@@ -113,7 +121,7 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str], failed: bool
                     "path": format!("{flow}/{}", message.name),
                     "content_type": message.content_type,
                     "size": message.bytes.len(),
-                    "unchanging": true,
+                    "unchanging": message.unchanging,
                 },
                 "line": format!("Written by {step}"),
             })

@@ -1814,6 +1814,10 @@ pub async fn page_view(
 ///   live, its payload is handed to the read, so the adapter can answer
 ///   from it once its server no longer has the file. knobas never reads the
 ///   payload's bytes itself (ADR-0007).
+/// - **Kept for the session where it never changes** (#2844, ADR-0032): a
+///   file its view marks `unchanging` is answered from the read cache once
+///   its bytes were read through this build of the source. Any other is
+///   read on each press.
 ///
 /// `Ok(None)` is a source whose adapter reads no loose files.
 ///
@@ -1830,13 +1834,35 @@ pub async fn loose_bytes(
     at: &knobas_source::view::LooseAt,
     file: &knobas_source::view::LooseFile,
 ) -> Result<Option<knobas_source::view::LooseBytes>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    read_loose(pool, live, &lent, source_id, at, file).await
+}
+
+/// [`loose_bytes`] through `lent`, the source as built: what
+/// `file_pipeline::run_on_loose` reads its bytes with.
+///
+/// # Errors
+///
+/// The adapter's own failure.
+pub(crate) async fn read_loose(
+    pool: &PgPool,
+    live: &LiveSources,
+    lent: &super::live::Lent,
+    source_id: &str,
+    at: &knobas_source::view::LooseAt,
+    file: &knobas_source::view::LooseFile,
+) -> Result<Option<knobas_source::view::LooseBytes>, SourcesError> {
     use knobas_source::view::{BYTES_CAP, LooseBytes};
     if let Some(size) = file.size.filter(|size| *size > BYTES_CAP) {
         return Ok(Some(LooseBytes::TooLarge { size: Some(size) }));
     }
-    let lent = live
-        .source_of(pool, secrets, registry, source_id.to_owned())
-        .await?;
+    if file.unchanging
+        && let Some(kept) = live.kept_loose(lent, &file.key)
+    {
+        return Ok(Some(kept.as_ref().clone()));
+    }
     let payload = match &file.item {
         Some(item) => {
             let entity = knobas_core::entity::EntityRef::new(source_id, &item.key).to_string();
@@ -1844,10 +1870,16 @@ pub async fn loose_bytes(
         }
         None => None,
     };
-    Ok(lent
+    let read = lent
         .source
         .loose_bytes(at, &file.key, payload.as_ref(), BYTES_CAP)
-        .await?)
+        .await?;
+    if file.unchanging
+        && let Some(read) = &read
+    {
+        live.keep_loose(lent, &file.key, read);
+    }
+    Ok(read)
 }
 
 /// The payload the mirror holds live of the item `address` shows on source
