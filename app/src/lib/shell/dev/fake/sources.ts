@@ -11,7 +11,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
-import { fakeLooseBytes, fakeLoosePiped } from "./views/messages";
+import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
@@ -901,6 +901,9 @@ export function seed(params: URLSearchParams): void {
   // `?fake-page-trace=<n>` (#2806): each transfer's trace holds n entries (at most 500), a *Trace* tab to scroll.
   const traces = Number(params.get("fake-page-trace"));
   if (Number.isFinite(traces) && traces > 0) lengthenTraces(traces);
+  // `?fake-page-message=<n>` (#2853): each transfer's invoice holds n lines of goods, a message to scroll.
+  const invoiceLines = Number(params.get("fake-page-message"));
+  if (Number.isFinite(invoiceLines) && invoiceLines > 0) lengthenInvoices(invoiceLines);
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
     installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });

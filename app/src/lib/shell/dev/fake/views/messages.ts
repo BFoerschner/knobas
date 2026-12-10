@@ -9,7 +9,11 @@
  * A failed transfer wrote three more (#2843), as the fixture's: `manifestOut.xml`, past the yard's own limit;
  * `statusOut.xml`, which the yard no longer has and kept (the fake answers it as kept, at {@link KEPT_AT}, with no
  * mirror behind it); and `ackIn.json`, gone and never kept.
+ *
+ * At the frame budget's scale (`?fake-page-message=<n>`, #2853) the invoice holds n lines of goods after its
+ * attachment, a message to scroll.
  */
+import { onFakeReset } from "../../fake-seed";
 import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock } from "../../../../ipc/entity";
 import { frameLoose } from "../../../../ipc/sources";
 
@@ -37,7 +41,34 @@ const MESSAGES: readonly Message[] = [
   { name: "statusIn.json.gz", contentType: "application/gzip", follows: 1, base64: "H4sIAAAAAAAC/3XNPwvCMBAF8N1PITe3cJf+k+6KIIpQXRSHYE7sYCpplELpd/d0DGa8937cG6G/t88HWw/1CK2BGpr1PlWoSlJIKWKuIIHea//qpXTsX86ykeyqnWvZSbjrnLnrG9v5itlIJGVnvW7tr942m+O8qjJUlEvFb1mTX+cRtKzCdysllSIdiOoCa8TT74NhaZeIMCX/KYWUolSFVEVpFtIsSvOQ5lFahLSI0jKkZZRWIa2idBHSBUyXBGznv+cwwDTNPsaZKOsOAgAA", unwrapped: '{"shipment":{"id":"SHP-20261201-0042","status":"returned","carrier":"Nordhafen Feeder","container":"MSKU 7730214","events":[{"at":"2026-12-01T11:50:00Z","code":"E00"},{"at":"2026-12-01T11:51:00Z","code":"E01"},{"at":"2026-12-01T11:52:00Z","code":"E02"},{"at":"2026-12-01T11:53:00Z","code":"E03"},{"at":"2026-12-01T11:54:00Z","code":"E04"},{"at":"2026-12-01T11:55:00Z","code":"E05"},{"at":"2026-12-01T11:56:00Z","code":"E06"},{"at":"2026-12-01T11:57:00Z","code":"E07"},{"at":"2026-12-01T11:58:00Z","code":"E08"}],"note":"xx"}}' },
 ];
 
-const bytesOf = (message: Message) => Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
+/** The goods a long invoice's lines name, in turn. */
+const GOODS = ["Lashing rod, galvanised", "Twistlock, semi-automatic", "Turnbuckle, 70 t", "Reefer plug cover", "Corner casting guard"];
+/** How many lines of goods the invoice holds: none for the fixture's own, or more at scale (`?fake-page-message=<n>`, #2853). */
+let invoiceLines = 0;
+onFakeReset(() => {
+  invoiceLines = 0;
+});
+
+/** The invoice holds `count` lines of goods (`?fake-page-message=<n>`): the frame budget's message to scroll (#2853). */
+export function lengthenInvoices(count: number): void {
+  invoiceLines = Math.max(0, Math.trunc(count));
+}
+
+/** The invoice's XML with {@link invoiceLines} lines of goods after its attachment, before its end tag. */
+function lengthened(bytes: Uint8Array): Uint8Array {
+  const xml = new TextDecoder().decode(bytes);
+  const end = xml.lastIndexOf("</invoice>");
+  const lines = Array.from({ length: invoiceLines }, (_, at) => {
+    const no = at + 1;
+    return `    <line no="${no}" sku="SKU-${String(no).padStart(5, "0")}" qty="${(no % 9) + 1}" unit="EA" price="${((no * 37) % 900 + 10).toFixed(2)}">${GOODS[at % GOODS.length]}</line>\n`;
+  });
+  return new TextEncoder().encode(`${xml.slice(0, end)}  <lines>\n${lines.join("")}  </lines>\n${xml.slice(end)}`);
+}
+
+const bytesOf = (message: Message) => {
+  const bytes = Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
+  return message.name === "invoiceOut" && invoiceLines > 0 ? lengthened(bytes) : bytes;
+};
 
 /** The size of a failed transfer's message past the yard's own limit: 3 MiB, as the fixture's `BIG`. */
 const BIG = 3 * 1024 * 1024;

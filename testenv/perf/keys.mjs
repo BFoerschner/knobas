@@ -10,7 +10,9 @@
 // on the scale database, the board the Windows pass measured (2026-11-14). The `adapter-*` cases (spec #2719, #2755) are
 // an adapter page's keys, on the fixture's yard that `fixture-page.mjs` installs into the backend's copy: a pill pressed
 // with `Enter`, `↓` picking the next row, `x` ticking its box (#2799), `J` and `K` stepping to the next and the previous
-// row's address, and `Enter` on a transfer's *Trace* filter (#2806).
+// row's address, and `Enter` on a transfer's *Trace* filter (#2806). `adapter-message-next` and `adapter-message-walk-j`
+// (spec #2838, #2853) are a transfer's *Messages* tab with a message open: `]` to the next message, and `J` to the next
+// transfer, which keeps the message.
 //
 //   node testenv/perf/keys.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--repeat 5] [--attach <port>]
 //                              [--check budget.json --lines real]
@@ -378,6 +380,70 @@ const PILLED = `(() => { const keys = [...document.querySelectorAll(${JSON.strin
 const TICKED = `document.activeElement?.querySelector?.("input[type=checkbox]")?.checked === true`;
 /** The next transfer's address drawn: its head's title, another than the one the key left. */
 const WALKED = `(() => { const h = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1"); return !!h && h.textContent.trim() !== "" && h.textContent !== window.__walkFrom; })()`;
+/**
+ * A loose file drawn in a file list's viewer (#2853): what stands under its header once its bytes are read and any chain
+ * has run, never the line that it is reading, running or refused.
+ */
+const MESSAGE_DRAWN = ".tf-kept:not([hidden]) .tf-loose:not([data-shows=reading]):not([data-shows=refused]):not(:has(> [role=status].tf-empty)) > :not(header)";
+/** The file list's current row. */
+const MESSAGE_ROW = ".tf-kept:not([hidden]) .tf-flist-file[aria-current]";
+/**
+ * The messages a press may read next, never one read before (#2853): the backend keeps a message that never changes
+ * for the session (#2844), so a press that met one kept would time memory. Kept by key for the tab's session, which a
+ * `fresh()` page keeps, so a throttle's presses meet messages the throttles before did not read.
+ */
+const READ_MESSAGES = "knobas.perf.read-messages";
+const readMessages = `const read = new Set(JSON.parse(sessionStorage.getItem(${JSON.stringify(READ_MESSAGES)}) ?? "[]"));
+  const reading = (...keys) => { for (const k of keys) read.add(k); sessionStorage.setItem(${JSON.stringify(READ_MESSAGES)}, JSON.stringify([...read])); };`;
+/** The viewer's message drawn, then marked, so a press's ready waits for another drawn in its place. */
+const messageHeld = `${until(`document.querySelectorAll(${JSON.stringify(MESSAGE_DRAWN)}).length > 0`)}
+  ${sleepIn(1200)}
+  for (const e of document.querySelectorAll(${JSON.stringify(MESSAGE_DRAWN)})) e.setAttribute("data-perf-old", "");
+  window.__msgFrom = document.querySelector(${JSON.stringify(MESSAGE_ROW)})?.getAttribute("href") ?? null;
+  document.activeElement?.blur?.();`;
+/**
+ * A transfer's *Messages* tab with its message `before` (from 1) open, where `]` opens the next (#2853): the first drawn
+ * row of the yard whose next message no press has read.
+ */
+const messageNext = (before) => `${yard}
+  ${readMessages}
+  const n = ${Number(before)};
+  const row = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].find((r) => !read.has(r.dataset.key + "-m" + (n + 1)));
+  if (!row) throw new Error("every drawn transfer's message " + (n + 1) + " was read already");
+  const key = row.dataset.key;
+  reading(key + "-m" + n, key + "-m" + (n + 1));
+  location.hash = ${JSON.stringify(`${YARD}/transfer/`)} + key + "?message=" + key + "-m" + n + "&tab=messages";
+  ${messageHeld}
+  return true;`;
+/** A transfer's flow, which names its messages' paths: two transfers of a flow hold the same messages. */
+const FLOW = `(r) => (r.textContent.match(/Discharge|Load|Restow/) ?? [""])[0]`;
+/**
+ * A transfer opened from the yard's row, on its *Messages* tab with its message `before` (from 1) open, where `J` walks
+ * to the next row keeping the message (#2846, #2853): the first drawn row whose next row runs the same flow, so the next
+ * transfer holds a message of the same path, and whose next row's message no press has read.
+ */
+const messageWalk = (before) => `${yard}
+  ${readMessages}
+  const n = ${Number(before)};
+  const flow = ${FLOW};
+  const rows = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})];
+  const at = rows.findIndex((r, i) => i + 1 < rows.length && flow(r) !== "" && flow(r) === flow(rows[i + 1]) && !read.has(rows[i + 1].dataset.key + "-m" + n));
+  if (at < 0) throw new Error("no drawn transfer whose next runs its flow with message " + n + " unread");
+  reading(rows[at].dataset.key + "-m" + n, rows[at + 1].dataset.key + "-m" + n);
+  rows[at].click();
+  ${until(`location.hash.startsWith(${JSON.stringify(`${YARD}/`)}) && !!document.querySelector(".tf-kept:not([hidden]) .tf-pv .tf-tabs a[href*='tab=messages']")`)}
+  document.querySelector(".tf-kept:not([hidden]) .tf-pv .tf-tabs a[href*='tab=messages']").click();
+  ${until(`document.querySelectorAll(".tf-kept:not([hidden]) .tf-flist-file").length >= n`)}
+  document.querySelectorAll(".tf-kept:not([hidden]) .tf-flist-file")[n - 1].click();
+  ${until(`document.querySelectorAll(".tf-kept:not([hidden]) .tf-flist-file")[n - 1]?.getAttribute("aria-current") === "true"`)}
+  ${messageHeld}
+  window.__walkFrom = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1").textContent;
+  window.__msgPath = document.querySelector(".tf-kept:not([hidden]) .tf-loose header .tf-p").textContent;
+  return true;`;
+/** Another message drawn in the viewer: the list's current row moved, and what the viewer draws is new. */
+const MESSAGE_SHOWN = `(() => { const row = document.querySelector(${JSON.stringify(MESSAGE_ROW)}); if (!row || row.getAttribute("href") === window.__msgFrom) return false; const drawn = [...document.querySelectorAll(${JSON.stringify(MESSAGE_DRAWN)})]; return drawn.length > 0 && drawn.every((e) => !e.hasAttribute("data-perf-old")); })()`;
+/** The next transfer drawn with the same message open: its title, and the message of the same path drawn anew. */
+const MESSAGE_WALKED = `(${MESSAGE_SHOWN} && (() => { const h = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1"); const p = document.querySelector(".tf-kept:not([hidden]) .tf-loose header .tf-p"); return !!h && h.textContent.trim() !== "" && h.textContent !== window.__walkFrom && p?.textContent === window.__msgPath; })())`;
 // A new address's first answer is what knobas holds of it, the held read or the mirror's draw (ADR-0067): that is the
 // answer a key waits for. The source's own answer lands over it and often draws nothing new, which the probe, reading
 // an answer off the change it makes, would count as a press that drew nothing.
@@ -390,6 +456,10 @@ const CASES = [
   { name: "adapter-tick", presses: [["0", "x"], ["3", "x"], ["7", "x"], ["1", "x"], ["5", "x"], ["9", "x"], ["2", "x"]], setup: yardRow, root: ADAPTER_ROOT, reads: [], ready: TICKED, joins: ".tf-vt-body" },
   { name: "adapter-trace-show", presses: [["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"]], setup: traceShow, root: TRACE_ROOT, reads: [], ready: TRACED },
   { name: "adapter-walk-j", presses: [["0", "j"], ["4", "j"], ["8", "j"], ["2", "j"], ["6", "j"], ["10", "j"], ["12", "j"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
+  // A transfer's *Messages* tab with a message open (spec #2838, #2853): `]` from message 1, 2 or 3 to the next, and `J` to
+  // the next transfer with message 3 or 2 kept. Each press reads a message no press before it read (`READ_MESSAGES`).
+  { name: "adapter-message-next", presses: [["1", "]"], ["2", "]"], ["3", "]"], ["2", "]"], ["1", "]"], ["2", "]"], ["3", "]"]], setup: messageNext, root: ADAPTER_ROOT, reads: [["loose_bytes"]], ready: MESSAGE_SHOWN },
+  { name: "adapter-message-walk-j", presses: [["3", "j"], ["2", "j"], ["3", "j"], ["2", "j"], ["3", "j"], ["2", "j"], ["3", "j"]], setup: messageWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: MESSAGE_WALKED },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
   { name: "tickets-not-project", presses: [["-project:PA", "Y"], ["-project:OP", "S"], ["-project:SCLDAT", "A"], ["-project:SCLMO", "B"], ["-project:SCLSE", "C"], ["-project:SCLWE", "B"], ["-project:SCLOP", "S"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
@@ -486,11 +556,12 @@ async function press(key) {
     return;
   }
   // `Enter` presses a focused button (a pill), the arrows pick a row: keys with a code of their own and no letter's.
-  const named = { Enter: [13, "\r"], ArrowDown: [40, null], ArrowUp: [38, null] }[key];
+  // `]` steps a file list's pick (#2853): its code is the key's place, `BracketRight`.
+  const named = { Enter: [13, "\r"], ArrowDown: [40, null], ArrowUp: [38, null], "]": [221, "]", "BracketRight"] }[key];
   if (named) {
-    const [vk, text] = named;
-    await c.send("Input.dispatchKeyEvent", { type: "keyDown", key, code: key, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) });
-    await c.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key, windowsVirtualKeyCode: vk });
+    const [vk, text, code = key] = named;
+    await c.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) });
+    await c.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
     return;
   }
   const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key;
