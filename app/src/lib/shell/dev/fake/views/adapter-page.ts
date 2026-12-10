@@ -26,13 +26,13 @@
  * table in a scope that holds them stands a note for the channel with *Start REEFER_PLUG_OUT* and *Recover all 2…*;
  * their problem block names the channel and offers the same, and *Recover* is on a waiting transfer's toolbar.
  */
-import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
-import { MESSAGE_PICK, MESSAGES_TAB, messagesOf } from "./messages";
+import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageLinks, messagesOf, shortMessagesOf } from "./messages";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -587,11 +587,24 @@ function timelineOf(trace: Entry[], one: Transfer, focus: number | undefined): V
       ...(entry.heading ? { heading: true } : {}),
       label: entry.stepName,
       text: entry.text,
-      ...(entry.tone === "err" || entry.tone === "warn" ? { chips: [{ label: lane, path: "", state: { scope: [one.lane] } }] } : {}),
+      ...chipsOf(entry, one, lane),
     })),
     // The entry the address leads to (#2810), where it is one the trace holds.
     ...(focus !== undefined && focus < trace.length ? { focus } : {}),
   };
+}
+
+/** The flow transfer `one` runs, as its *Flow* fact names it. */
+const flowOf = (one: Transfer) => one.head.facts.find(([label]) => label === "Flow")?.[1] ?? "";
+
+/**
+ * An entry's chips: a step's heading names the messages the step wrote (#2847), and where it failed or waits, a chip of
+ * its lane opens the yard's table scoped to it.
+ */
+function chipsOf(entry: Entry, one: Transfer, lane: string): { chips?: TimelineChip[] } {
+  const chips = entry.heading ? messageChips(one.row.key, one.steps.indexOf(entry.stepName) + 1, one.steps.length) : [];
+  if (entry.tone === "err" || entry.tone === "warn") chips.push({ label: lane, path: "", state: { scope: [one.lane] } });
+  return chips.length === 0 ? {} : { chips };
 }
 
 /**
@@ -670,9 +683,11 @@ function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[], sourc
   const lane = one.head.facts[0]![1];
   const context =
     others === 0 ? `No other transfer of the ${lane} waits at ${step}.` : others === 1 ? `1 other transfer of the ${lane} waits at ${step}.` : `${others} other transfers of the ${lane} wait at ${step}.`;
-  if (one.state === "failed") return { type: "problem", heading: step, detail: STOPPED.failed ?? null, context, actions };
+  // Its links (#2847): the message its step read and the answer it got.
+  const links = messageLinks(one.row.key, one.step);
+  if (one.state === "failed") return { type: "problem", heading: step, detail: STOPPED.failed ?? null, context, actions, links };
   const [waits, words] = waitingOf(one, held, sourceId);
-  return { type: "problem", heading: step, detail: words ?? STOPPED.waiting ?? null, context, actions: takes ? waits : letGo(waits, one.row.key) };
+  return { type: "problem", heading: step, detail: words ?? STOPPED.waiting ?? null, context, actions: takes ? waits : letGo(waits, one.row.key), links };
 }
 
 /**
@@ -734,8 +749,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         ? []
         : [timelineOf(trace, found, entry)]
       : tab === MESSAGES_TAB
-        ? [messagesOf(key, found.head.facts.find(([label]) => label === "Flow")?.[1] ?? "", found.steps)]
-        : overview),
+        ? [messagesOf(key, flowOf(found), found.steps)]
+        : [...overview, shortMessagesOf(key, flowOf(found), found.steps)]),
   ]);
 }
 

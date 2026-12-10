@@ -503,7 +503,8 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
     // A *Timeline* crosses typed (#2794): a step's start is a heading and
     // nothing else is, the trace is all of it (no `total`), and the entry
     // where it failed carries a chip of its lane, which opens the yard's
-    // table scoped to the lane.
+    // table scoped to the lane. (A heading's chips that open a message,
+    // #2847, are the ways into a message's test.)
     let (entries, total) = timeline_of(source.as_ref(), &failed.key).await;
     assert_eq!(total, None, "a trace under the limit is whole");
     assert!(
@@ -512,7 +513,10 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
             .all(|e| e.heading == e.text.starts_with("Step ")),
         "headings: {entries:?}"
     );
-    let chips: Vec<_> = entries.iter().filter(|e| !e.chips.is_empty()).collect();
+    let chips: Vec<_> = entries
+        .iter()
+        .filter(|e| e.chips.iter().any(|c| !c.state.contains_key("message")))
+        .collect();
     let [failing] = chips[..] else {
         panic!("one entry has chips, where it failed: {entries:?}");
     };
@@ -608,6 +612,137 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
             "{address:?}: {types:?}"
         );
     }
+}
+
+/// The ways into a message (spec #2838, #2847, 1.13.0) cross typed: a
+/// failed transfer's *Problem* block links the message its step read and the
+/// answer it got, its *Overview* lists its messages short, each row opening
+/// the *Messages* tab, and the trace entry that heads each step carries a
+/// chip for each message the step wrote, opening it. A component built
+/// against 1.12.0 draws its *Problem* block as before, with no links, and
+/// neither the short list nor a message's chip.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let failed = first_in(source.as_ref(), "failed").await;
+    let key = failed.key.clone();
+    let overview = PageAddress::new(PAGE, format!("transfer/{key}"));
+    let opening = |n: usize| -> knobas_source::page::ViewState {
+        [
+            ("message".to_owned(), vec![format!("{key}-m{n}")]),
+            ("tab".to_owned(), vec!["messages".to_owned()]),
+        ]
+        .into()
+    };
+    let view = source.page_view(&overview).await.unwrap().unwrap();
+    let blocks = view.every_block();
+    let links = blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Problem { links, heading, .. } => Some((heading.clone(), links.clone())),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a problem block: {view:?}"));
+    // The step it stopped at, from its head's sub line (`At Lift, step 2 of
+    // 3`): the step before it wrote the message it read, and it wrote the
+    // answer, the messages being written by the steps in turn.
+    let step: usize = blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::PageHead { sub: Some(sub), .. } => {
+                sub.split("step ").nth(1)?.split(' ').next()?.parse().ok()
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the step it stopped at: {view:?}"));
+    let names = [
+        "statusIn.json.gz",
+        "ordersOut.edi",
+        "invoiceOut",
+        "desadvOut.idoc",
+    ];
+    let mut expected = Vec::new();
+    if step >= 2 {
+        expected.push((
+            format!("Message read: {}", names[step - 2]),
+            opening(step - 1),
+        ));
+    }
+    if step <= 4 {
+        expected.push((format!("Answer: {}", names[step - 1]), opening(step)));
+    }
+    let drawn: Vec<(String, knobas_source::page::ViewState)> = links
+        .1
+        .iter()
+        .map(|l| {
+            assert_eq!(l.path, format!("transfer/{key}"), "{}", l.label);
+            (l.label.clone(), l.state.clone())
+        })
+        .collect();
+    assert!(step >= 2, "a failed transfer read a message: step {step}");
+    assert_eq!(drawn, expected, "{}'s links at step {step}", links.0);
+    let short = blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::FileList { files, opens, pick } => {
+                Some((files.len(), opens.clone(), pick.clone()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a short list: {view:?}"));
+    assert_eq!(
+        short,
+        (
+            4,
+            Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
+            "message".to_owned()
+        )
+    );
+    let (entries, _) = timeline_of(source.as_ref(), &key).await;
+    let chipped: Vec<(String, knobas_source::page::ViewState)> = entries
+        .iter()
+        .flat_map(|e| e.chips.iter())
+        .filter(|c| c.state.contains_key("message"))
+        .map(|c| (c.label.clone(), c.state.clone()))
+        .collect();
+    assert!(
+        chipped
+            .iter()
+            .any(|(label, state)| label == "statusIn.json.gz" && state == &opening(1)),
+        "the first step's heading opens the first message: {chipped:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .filter(|e| !e.heading)
+            .all(|e| e.chips.iter().all(|c| !c.state.contains_key("message"))),
+        "only a step's heading names a message"
+    );
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_12()),
+        config,
+    );
+    let view = older.page_view(&overview).await.unwrap().unwrap();
+    let blocks = view.every_block();
+    assert!(
+        blocks
+            .iter()
+            .any(|b| matches!(b, Block::Problem { links, .. } if links.is_empty())),
+        "a 1.12.0 problem block, without links: {view:?}"
+    );
+    assert!(
+        !blocks.iter().any(|b| matches!(b, Block::FileList { .. })),
+        "{view:?}"
+    );
+    let (entries, _) = timeline_of(older.as_ref(), &key).await;
+    assert!(
+        entries
+            .iter()
+            .all(|e| e.chips.iter().all(|c| !c.state.contains_key("message"))),
+        "no chip names a message on 1.12.0"
+    );
 }
 
 /// The steps a transfer's address draws after its head (#2792), as
@@ -799,11 +934,13 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
             detail,
             context,
             actions,
+            ..
         },
         Block::Facts { facts },
+        Block::FileList { opens: Some(_), .. },
     ] = &blocks[..]
     else {
-        panic!("a head, its steps, a problem, then its facts: {view:?}");
+        panic!("a head, its steps, a problem, its facts, then its messages short: {view:?}");
     };
     assert!(head_facts.is_empty(), "the facts are the Overview's");
     assert_eq!(*heading, word(&failed, 5), "the step it failed at");
@@ -849,6 +986,7 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
         Block::PageHead { .. },
         Block::Steps { .. },
         Block::Facts { facts },
+        Block::FileList { .. },
     ] = &view.sections[0].blocks[..]
     else {
         panic!("a running one has no problem: {view:?}");

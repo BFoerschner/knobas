@@ -1211,12 +1211,16 @@ fn transfer(
         {
             blocks.push(messages);
         } else {
-            blocks.extend(problem(source, t, (yard, held), channels));
+            blocks.extend(problem(source, t, (yard, held), channels).map(|mut p| {
+                linked(&mut p, t);
+                p
+            }));
             let mut facts = facts;
             if let Some(facts) = facts.as_array_mut() {
                 facts.extend(times(t, now));
             }
             blocks.push(json!({ "type": "facts", "facts": facts }));
+            blocks.extend(short_messages(t));
         }
     }
     page(blocks)
@@ -1462,15 +1466,58 @@ fn transfer_tabs() -> Value {
 /// messages it wrote, as a file list. Nothing in an older build.
 #[cfg(since_1_13)]
 fn messages_tab(t: &lanes::Held) -> Option<Value> {
-    let steps = lanes::FLOWS
-        .iter()
-        .find(|(flow, _)| *flow == t.flow)
-        .map_or(&[][..], |(_, steps)| *steps);
-    Some(crate::messages::file_list(&t.key, t.flow, steps))
+    Some(crate::messages::file_list(&t.key, t.flow, flow_steps(t)))
 }
 #[cfg(not(since_1_13))]
 fn messages_tab(_: &lanes::Held) -> Option<Value> {
     None
+}
+
+/// The names of the steps of `t`'s flow.
+#[cfg(since_1_13)]
+fn flow_steps(t: &lanes::Held) -> &'static [&'static str] {
+    lanes::FLOWS
+        .iter()
+        .find(|(flow, _)| *flow == t.flow)
+        .map_or(&[][..], |(_, steps)| *steps)
+}
+
+/// *Overview*'s short list of `t`'s messages (#2847), after its facts, from
+/// the 1.13.0 build on: each row opens the *Messages* tab with it picked.
+#[cfg(since_1_13)]
+fn short_messages(t: &lanes::Held) -> Option<Value> {
+    Some(crate::messages::short_list(&t.key, t.flow, flow_steps(t)))
+}
+#[cfg(not(since_1_13))]
+fn short_messages(_: &lanes::Held) -> Option<Value> {
+    None
+}
+
+/// `t`'s *Problem* block `problem` with its links (#2847), from the 1.13.0
+/// build on: the message its step read and the answer it got.
+#[cfg(since_1_13)]
+fn linked(problem: &mut Value, t: &lanes::Held) {
+    let links = crate::messages::links(&t.key, t.step);
+    if !links.is_empty() {
+        problem["links"] = json!(links);
+    }
+}
+#[cfg(not(since_1_13))]
+fn linked(_: &mut Value, _: &lanes::Held) {}
+
+/// The chips of a trace entry `entry` of `t` (#2847), from the 1.13.0 build
+/// on: a heading names the messages its step wrote.
+#[cfg(since_1_13)]
+fn message_chips(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
+    if entry.heading {
+        crate::messages::chips(&t.key, entry.step, t.steps)
+    } else {
+        Vec::new()
+    }
+}
+#[cfg(not(since_1_13))]
+fn message_chips(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
+    Vec::new()
 }
 
 /// A transfer's steps bar (#2792): a segment for each step its trace
@@ -1509,7 +1556,9 @@ fn steps(trace: &[lanes::Entry]) -> Value {
 /// to the millisecond, its tone, a step's start as a heading, the step as
 /// its label and what happened as its text. Where `t` failed or waits, that
 /// entry carries a chip of its lane, which opens the yard's table scoped to
-/// the lane, the other transfers that stopped beside it. The first
+/// the lane, the other transfers that stopped beside it. From the 1.13.0
+/// build on, a step's heading carries a chip for each message the step
+/// wrote, which opens it (#2847). The first
 /// [`TIMELINE_ENTRIES`] of a longer trace, with how many there are. It
 /// leads to `entry` (#2810), where that is an entry it sends.
 fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Value {
@@ -1524,10 +1573,14 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Va
             if entry.heading {
                 one["heading"] = json!(true);
             }
+            let mut chips = message_chips(entry, t);
             if matches!(entry.tone, "err" | "warn") {
-                one["chips"] = json!([
-                    { "label": t.lane, "path": "", "state": { "scope": [t.lane_key] } },
-                ]);
+                chips.push(
+                    json!({ "label": t.lane, "path": "", "state": { "scope": [t.lane_key] } }),
+                );
+            }
+            if !chips.is_empty() {
+                one["chips"] = json!(chips);
             }
             one
         })

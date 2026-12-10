@@ -10,6 +10,8 @@
   - **The page's keys** (#2846): `[` and `]` move the pick to the file before and after and write it to the address,
     stopping at the ends. Where `J` or `K` brought the reader here and the address picks nothing, the list shows the last
     file whose path is the one picked on the address left, else its first, and writes nothing until the reader moves it.
+  - **Short** (#2847), where the block names the view state its rows open (*Overview*'s list): no viewer and no pick,
+    and a row opens that view state with the pick set to its file, the tab that draws the list whole.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
 -->
 <script lang="ts">
@@ -27,6 +29,7 @@
     place,
     reads,
     keys = null,
+    opens = null,
   }: {
     files: FileListEntry[];
     /** The view-state key that holds the picked file's key. */
@@ -37,6 +40,8 @@
     reads: LooseReads | null;
     /** The page's keys (#2846); `null` where none reach the list. */
     keys?: FilesHost | null;
+    /** The view state a row of a short list opens (#2847); `null` for the list with its viewer. */
+    opens?: Record<string, string[]> | null;
   } = $props();
 
   /** The key the address picks, if it picks one. */
@@ -95,9 +100,9 @@
 <div class="tf-flist">
   <nav class="tf-flist-files" aria-label="Files">
     {#each files as entry (entry.file.key)}
-      {@const current = entry === shown}
+      {@const current = opens === null && entry === shown}
       {#if place !== null}
-        <a class="tf-flist-file" href={place.href(pick, [entry.file.key])} aria-current={current ? "true" : undefined}>{@render row(entry)}</a>
+        <a class="tf-flist-file" href={opens === null ? place.href(pick, [entry.file.key]) : place.hrefAt({ ...opens, [pick]: [entry.file.key] })} aria-current={current ? "true" : undefined}>{@render row(entry)}</a>
       {:else}
         <span class="tf-flist-file">{@render row(entry)}</span>
       {/if}

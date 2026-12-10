@@ -337,14 +337,21 @@
     {#if !headHoldsSteps(blocks, n - 1)}{@render stepsBar(block.steps)}{/if}
   {:else if block.type === "problem"}
     <!-- Builds' problem block (#2793), the shared one: the heading, the source's words, its actions, the quiet line. Its
-         actions press as an actions block's do, so a write to the item echoes on the page head. -->
+         actions press as an actions block's do, so a write to the item echoes on the page head. Its links (#2847) stand
+         beside them: each opens an address on the page and is no write, so a draw from the mirror leaves it a link. On a
+         detail, which stands on no page, a link leads nowhere and is not drawn. -->
+    {@const links = (block.links ?? []).flatMap((link) => {
+      const href = host.hrefOfPath(link.path, link.state ?? {});
+      return href === null ? [] : [{ label: link.label, href }];
+    })}
     {#snippet acts()}
-      <TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />
+      {#if block.actions.length > 0}<TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />{/if}
+      {#each links as link, l (l)}<a class="tf-btn tf-sm tf-ghost" href={link.href}>{link.label}</a>{/each}
     {/snippet}
-    <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 ? acts : undefined} />
+    <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 || links.length > 0 ? acts : undefined} />
   {:else if block.type === "file_list"}
     <!-- Loose files and the viewer beside the picked one (#2842): the pick is a key of the address's view state. -->
-    <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null ? null : (host.loose ?? null)} keys={host.files ?? null} />
+    <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}
