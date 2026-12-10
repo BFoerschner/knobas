@@ -885,7 +885,16 @@ renderer: string,
  * changes every pattern that names it. A row stored before the field
  * existed reads as none.
  */
-pipeline: string | null, };
+pipeline: string | null, 
+/**
+ * The adapter page the row was saved on (spec #2838, #2850,
+ * ADR-0059), by its custom role (`wasm-fixture:survey-desk`): it takes
+ * only the loose files of that page, never a repository's file. `None`
+ * takes files and loose files alike, which every row stored before the
+ * field existed reads as; left out of the row then, so it is stored as
+ * before.
+ */
+scope?: string, };
 
 /**
  * What a renderer reads on stdin: the file's text, or its bytes.

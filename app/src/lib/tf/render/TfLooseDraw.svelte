@@ -10,6 +10,15 @@
     its content type names; else what its path does. *Render as* switches as on the Code page.
   - **The pipeline bar** is the Code page's, and its failed step (`TfStepFailure`). A default that names a pipeline for its path runs it; *Pipeline* opens an
     empty one. The chain runs in the backend over the bytes it reads itself (`reads.piped`).
+  - **Defaults kept for the page** (#2850, ADR-0059): the bar saves a chain as *Save as default for `<name>` in
+    `<folder>`…* or *…in every folder* (`looseSaves`), and *Render as*'s *Make default* saves a renderer, each scoped to
+    the page (`reads.page`), so it takes that page's loose files and never a repository's file. Defaults with no scope take a loose file as they take a file. The bar
+    says which default ran, and *on this page* for a scoped one.
+  - ***Download*** (#2849, ADR-0059): what the chain gave, or the bytes as read where there is no chain, saved to the
+    Downloads folder by the backend under the name the run gives (`statusIn.json` from `statusIn.json.gz` through
+    gunzip). The backend runs the chain again where it runs it here, so nothing decoded crosses back. Off while the
+    chain runs and where it failed, saying why: the one press that writes a loose file's content to disk (ADR-0069).
+    The value viewer's *Download* is the same save, under the name the value viewer gives.
   - **The value viewer** (#2845): a value in the XML or JSON view opens in it as in a file, `Take` first, its chain run
     by `reads.piped` on the message's bytes. A chain kept for a field applies where its pattern takes the path.
   - ***Run…*** (#2851, ADR-0060 amended 2026-12-10), where the host says where its source is (`reads.runs`): the
@@ -18,6 +27,9 @@
   - **The offer** (`TfPipeOffer`): gunzip, unzstd, base64 or *Read as Windows-1252*, worked out from the bytes it holds
     before the file is drawn, so the line and the file land in one frame and nothing moves. Never applied without the
     press.
+  - **Compare with before** (#2848): on a loose file that follows another (`before`), the header's *This version |
+    Compare with before*. Pressed, the one before is read as this one is, through the same chain, and what the two gave
+    is compared in the file's place (`TfLooseCompare`). Nothing is read for it before the press.
 -->
 <script lang="ts" module>
   import type { LooseAt, LooseFile, PipeRun, PipeStep } from "../../ipc/entity";
@@ -26,8 +38,15 @@
   export interface LooseReads {
     /** What the views keep their state by for this source's loose files (`FileDrawFrom.id`). */
     readonly id: string;
+    /** The adapter page it is read on, by its custom role: what a default saved here is kept for (#2850). */
+    readonly page: string;
     bytes: (key: string) => Promise<Uint8Array>;
     piped: (key: string, path: string, steps: PipeStep[]) => Promise<PipeRun>;
+    /**
+     * *Download* (#2849): what `steps` gave, saved to the Downloads folder by the backend under `name`, or the last
+     * part of the name the run gives where there is none (the value viewer's names its own); answers the path.
+     */
+    save: (key: string, path: string, steps: PipeStep[], name?: string) => Promise<string>;
     /**
      * Where *Run…* runs a command on a loose file (#2851): its source's id and name, and the address the view answered
      * for (`null` while there is none). Absent, no *Run…* is drawn.
@@ -43,14 +62,17 @@
   import { folderRenderFrame } from "../../ipc/app";
   import { ipcErrorMessage } from "../../ipc";
   import { ipcCommands, type CommandPort } from "../../render/command";
-  import { defaultPipeline, makeDefaultPattern, openLoose, openWith } from "../../render/defaults";
+  import { defaultPipeline, looseSaves, makeDefaultPattern, openLoose, openWith, withPipeline } from "../../render/defaults";
   import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
-  import { pipedFile, sized, stepName, suggestion } from "../../render/pipeline";
+  import { pipedFile, savedAs, sized, stepName, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
+  import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
+  import TfLooseCompare from "./TfLooseCompare.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
   import type { OneOffTarget } from "../../ipc/oneoff";
   import TfRunMenu from "../oneoff/TfRunMenu.svelte";
+  import { push } from "../../shell/toasts.svelte";
   import type { FileDrawFrom } from "./file-draw";
   import TfFileDraw from "./TfFileDraw.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
@@ -60,6 +82,7 @@
 
   let {
     file,
+    before = null,
     reads,
     defaults = appDefaults,
     pipelines = appPipelines,
@@ -69,6 +92,8 @@
     render = renderPort(),
   }: {
     file: LooseFile;
+    /** The loose file it follows (`file.follows`), where its list holds one: *Compare with before* compares the two. */
+    before?: LooseFile | null;
     reads: LooseReads;
     defaults?: RendererDefaults;
     pipelines?: NamedPipelines;
@@ -110,15 +135,19 @@
   // -- the pipeline ------------------------------------------------------------------------------------------------
 
   /** The default's pipeline for the file's path, where one names one. */
-  const fromDefault = $derived(defaultPipeline(path, defaults.list, pipelines.list));
+  const page = $derived(reads.page);
+  const fromDefault = $derived(defaultPipeline(path, defaults.list, pipelines.list, page));
   /** The reader's steps for this file, `null` until they open or change the bar; the default's stand until then. */
   let edited = $state<PipeStep[] | null>(null);
   /** *Not now* pressed on this file's offer. */
   let notNow = $state(false);
+  /** *Compare with before* pressed on this file. */
+  let comparing = $state(false);
   $effect(() => {
     void key;
     edited = null;
     notNow = false;
+    comparing = false;
   });
   const steps = $derived(edited ?? fromDefault?.pipeline.steps ?? null);
   const chain = $derived(steps !== null && steps.length > 0 ? steps : null);
@@ -145,6 +174,42 @@
   const running = $derived(chain !== null && ran === null && pipeRefused === null);
   const failure = $derived(ran !== null && ran.outcome === "failed" ? ran.failure : null);
 
+  // -- compare with before: the one it follows, read and run through the same chain on the press --------------------
+
+  // As strings, for the reason `key` is: a watch read lands the list, and with it `before`, as new objects.
+  const beforeKey = $derived(before?.key ?? null);
+  const beforePath = $derived(before?.path ?? null);
+  const beforeType = $derived(before?.content_type ?? null);
+  /** Comparing, while the list still holds the one it follows: a watch read that drops it shows this version again. */
+  const compared = $derived(comparing && beforeKey !== null);
+  let earlier = $state.raw<CompareSide>({ kind: "reading" });
+  $effect(() => {
+    if (!compared || beforeKey === null || beforePath === null) return;
+    const [now, at, named, type] = [chain, beforeKey, beforePath, beforeType];
+    earlier = { kind: "reading" };
+    let live = true;
+    const from = untrack(() => reads);
+    const asked: Promise<CompareSide> =
+      now === null
+        ? from.bytes(at).then(
+            (bytes) => sideOfBytes(bytes, named, type),
+            (cause: unknown) => unread(ipcErrorMessage(cause)),
+          )
+        : from.piped(at, named, now).then(sideOfRun, (cause: unknown) => unpiped(ipcErrorMessage(cause)));
+    void asked.then((side) => live && (earlier = side));
+    return () => {
+      live = false;
+    };
+  });
+  /** This file's side: what it read, or what its chain gave. */
+  const later = $derived.by((): CompareSide => {
+    if (read.kind === "reading") return { kind: "reading" };
+    if (read.kind === "refused") return unread(read.why);
+    if (chain === null) return sideOfBytes(read.bytes, path, contentType);
+    if (pipeRefused !== null) return unpiped(pipeRefused);
+    return ran === null ? { kind: "reading" } : sideOfRun(ran);
+  });
+
   // -- the offer, from the bytes in hand, before the file is drawn --------------------------------------------------
 
   const offer = $derived(read.kind === "read" && steps === null && !notNow ? suggestion(read, read.bytes) : null);
@@ -160,7 +225,7 @@
     return ran !== null && ran.outcome === "done" ? pipedFile(ran) : null;
   });
   const opened = $derived(
-    drawn === null ? null : drawn === asRead ? openLoose(drawn, contentType, allRenderers(), defaults.list) : openWith(drawn, allRenderers(), defaults.list),
+    drawn === null ? null : drawn === asRead ? openLoose(drawn, contentType, allRenderers(), defaults.list, page) : openWith(drawn, allRenderers(), defaults.list, page),
   );
   /** The renderer picked in the header's switch, for this file. */
   let switched = $state<string | null>(null);
@@ -181,7 +246,42 @@
   const switchPattern = $derived(opened === null || drawn === null ? "" : makeDefaultPattern(opened, drawn.path));
 
   async function makeDefault(chosen: Renderer) {
-    if (await saveAsDefault((list) => defaults.save(list), defaults.list, switchPattern, chosen)) switched = null;
+    // A default made on a message is kept for its page (story 38), as the bar's saves are: a repository's file is untouched.
+    if (await saveAsDefault((list) => defaults.save(list), defaults.list, switchPattern, chosen, page)) switched = null;
+  }
+
+  /** The bar's steps saved as named pipeline `name`, the default for `pattern` on this page (#2850). */
+  async function savePipeline(name: string, pattern: string) {
+    const chain = $state.snapshot(edited ?? []);
+    try {
+      const stored = await pipelines.save(savedAs(pipelines.list, name, chain));
+      const id = stored.find((p) => p.name.toLowerCase() === name.toLowerCase())?.id;
+      if (id === undefined) throw new Error(`${name} was not stored`);
+      await defaults.save(withPipeline(defaults.list, pattern, id, page));
+      edited = null;
+    } catch (cause) {
+      push({ text: `Could not save the pipeline: ${ipcErrorMessage(cause)}`, tone: "err" });
+      throw cause;
+    }
+  }
+
+  /** Why *Download* is off, or `null` where it can be pressed. */
+  const notSaved = $derived(
+    running
+      ? "The pipeline is still running"
+      : failure !== null
+        ? `Step ${failure.index + 1}, ${failure.name}, failed: nothing to save`
+        : pipeRefused !== null
+          ? `The pipeline could not read the file: nothing to save`
+          : null,
+  );
+  async function download() {
+    try {
+      const saved = await reads.save(key, path, $state.snapshot(chain) ?? []);
+      push({ text: `Saved ${saved.slice(Math.max(saved.lastIndexOf("/"), saved.lastIndexOf("\\")) + 1)} to Downloads` });
+    } catch (cause) {
+      push({ text: `Could not save it: ${ipcErrorMessage(cause)}`, tone: "err" });
+    }
   }
 
   /** Where it came from (#2840): its source and key. No repository, so nothing here opens a file. */
@@ -194,10 +294,10 @@
     query: (doc) => jsonQueryOpen({ text: doc.text }),
     pipeline: (_path, filter) => (edited = [...(steps ?? []), { step: "jq", filter }]),
     // The value viewer (#2845, ADR-0059): `Take` first, run where the message's chain runs, on the bytes the backend
-    // reads itself. *Download* of a value waits for a loose file's own save.
+    // reads itself. Its *Download* (#2849) is the loose file's own save, under the name the value viewer gives it.
     get values() {
       const at = key;
-      return (inFile: string) => ({ run: (chain: PipeStep[]) => reads.piped(at, inFile, chain), save: null });
+      return (inFile: string) => ({ run: (chain: PipeStep[]) => reads.piped(at, inFile, chain), save: (chain: PipeStep[], name: string) => reads.save(at, inFile, chain, name) });
     },
   };
 
@@ -217,22 +317,27 @@
     <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{path.slice(0, cut)}</span>{/if}{path.slice(cut)}</span>
     <span class="tf-dim tf-small tf-fmeta">{read.kind === "read" ? sized(read.bytes.length) : file.size !== undefined ? sized(file.size) : ""}{file.content_type !== undefined ? ` · ${file.content_type}` : ""}</span>
     <span class="tf-trail">
+      {#if before !== null}
+        <span class="tf-seg" role="group" aria-label="Show">
+          <button type="button" aria-pressed={!comparing} onclick={() => (comparing = false)}>This version</button>
+          <button type="button" aria-pressed={comparing} onclick={() => (comparing = true)}>Compare with before</button>
+        </span>
+      {/if}
       {#if opened !== null && shown !== null}
         <TfRendererSwitch {opened} {shown} pattern={switchPattern} onpick={(r) => (switched = r.id)} onmakedefault={(r) => void makeDefault(r)} />
       {/if}
       {#if steps === null && offer === null && read.kind === "read"}
         <button type="button" class="tf-btn tf-sm" bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
       {/if}
+      {#if read.kind === "read"}
+        <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? "Save what it shows to Downloads"} onclick={() => void download()}>Download</button>
+      {/if}
       {#if runTarget !== null && reads.runs !== undefined}
         <TfRunMenu entityId={reads.runs.source} repo={reads.runs.name} target={runTarget} checkout={null} />
       {/if}
     </span>
   </header>
-  {#if read.kind === "reading"}
-    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {path.slice(cut)}…</p>
-  {:else if read.kind === "refused"}
-    <div class="tf-banner tf-err" role="alert">Could not read {path.slice(cut)}: {read.why}</div>
-  {:else}
+  {#if read.kind === "read"}
     {#if offer !== null}
       {@const step = offer.step}
       <TfPipeOffer
@@ -248,7 +353,12 @@
       <TfFilePipeline
         {steps}
         commands={stepCommands.list}
-        saved={edited === null && fromDefault !== null ? { name: fromDefault.pipeline.name, pattern: fromDefault.pattern } : null}
+        saved={edited === null && fromDefault !== null
+          ? { name: fromDefault.pipeline.name, pattern: fromDefault.scope === null ? fromDefault.pattern : `${fromDefault.pattern} on this page` }
+          : null}
+        saves={looseSaves(path)}
+        savedName={fromDefault?.pipeline.name ?? ""}
+        onsave={savePipeline}
         {path}
         shownAs={shown?.name ?? "Source"}
         failedAt={failure?.index ?? null}
@@ -265,10 +375,18 @@
         <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
       {/if}
     {/if}
-    {#if drawn === null && chain !== null && failure === null && pipeRefused === null}
-      <p class="tf-empty tf-dim tf-fpad" role="status">Running {chain.map((s) => stepName(s, stepCommands.list)).join(" → ")}…</p>
-    {:else if drawn !== null}
-      <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
-    {/if}
+  {/if}
+  <!-- The comparison stands in the file's place whatever this version's read did, so a side refused is named there
+       with its reason (#2848); the bar above stays put as it is toggled. -->
+  {#if compared}
+    <TfLooseCompare {path} before={earlier} after={later} />
+  {:else if read.kind === "reading"}
+    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {path.slice(cut)}…</p>
+  {:else if read.kind === "refused"}
+    <div class="tf-banner tf-err" role="alert">Could not read {path.slice(cut)}: {read.why}</div>
+  {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
+    <p class="tf-empty tf-dim tf-fpad" role="status">Running {chain.map((s) => stepName(s, stepCommands.list)).join(" → ")}…</p>
+  {:else if drawn !== null}
+    <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
   {/if}
 </article>

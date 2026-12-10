@@ -27,11 +27,18 @@ export const rendererDefaults = createRendererDefaults();
 
 /**
  * *Make default* in a viewer's *Render as* (the Code page, a diff, Settings' *Try it on*, a loose file): `chosen` saved through
- * `save` as the default for `pattern`, over `list`. Answers whether it was saved; a failure is said in a toast.
+ * `save` as the default for `pattern`, over `list`, kept for adapter page `scope` where one is given (#2850: a loose
+ * file's). Answers whether it was saved; a failure is said in a toast.
  */
-export async function saveAsDefault(save: (list: RendererDefault[]) => Promise<unknown>, list: readonly RendererDefault[], pattern: string, chosen: Renderer): Promise<boolean> {
+export async function saveAsDefault(
+  save: (list: RendererDefault[]) => Promise<unknown>,
+  list: readonly RendererDefault[],
+  pattern: string,
+  chosen: Renderer,
+  scope: string | null = null,
+): Promise<boolean> {
   try {
-    await save(withDefault(list, pattern, chosen.id));
+    await save(withDefault(list, pattern, chosen.id, scope));
     return true;
   } catch (cause) {
     push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });

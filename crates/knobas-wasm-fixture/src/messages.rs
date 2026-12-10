@@ -12,8 +12,12 @@
 //!   and its text no XML declaration, so the viewer opens it in the XML view
 //!   by its content type and by nothing else.
 //! - `desadvOut.idoc`: a one-line IDoc.
+//! - `statusIn.json.gz` again (#2848): the gzip variable written a second
+//!   time, its JSON's `status` changed, following the first, so the viewer
+//!   offers *Compare with before* on it and compares two JSON bodies.
 //!
-//! A message is never written again, so each is marked as never changing.
+//! A message once written never changes, so each is marked as never
+//! changing: one written again is a new message.
 //! Its key is the transfer's key and its place (`reefer-0042-m1`), so a key
 //! names one transfer's message wherever it is asked. The view carries none
 //! of the bytes: only the byte read hands them over.
@@ -29,33 +33,46 @@ pub(crate) const PICK: &str = "message";
 /// The value of `tab` that opens a transfer's *Messages* tab.
 pub(crate) const TAB: &str = "messages";
 
-/// One message: its name after the flow's, its content type and its bytes.
+/// One message: its name after the flow's, its content type, its bytes, and
+/// the place (from 1) of the message it follows, where it is one written
+/// again.
 struct Message {
     name: &'static str,
     content_type: &'static str,
     bytes: &'static [u8],
+    follows: Option<usize>,
 }
 
-const MESSAGES: [Message; 4] = [
+const MESSAGES: [Message; 5] = [
     Message {
         name: "statusIn.json.gz",
         content_type: "application/gzip",
         bytes: include_bytes!("messages/status.json.gz"),
+        follows: None,
     },
     Message {
         name: "ordersOut.edi",
         content_type: "application/edifact",
         bytes: include_bytes!("messages/orders.edi"),
+        follows: None,
     },
     Message {
         name: "invoiceOut",
         content_type: "application/xml",
         bytes: include_bytes!("messages/invoice.xml"),
+        follows: None,
     },
     Message {
         name: "desadvOut.idoc",
         content_type: "text/plain",
         bytes: include_bytes!("messages/desadv.idoc"),
+        follows: None,
+    },
+    Message {
+        name: "statusIn.json.gz",
+        content_type: "application/gzip",
+        bytes: include_bytes!("messages/status-again.json.gz"),
+        follows: Some(1),
     },
 ];
 
@@ -65,8 +82,8 @@ fn key(transfer: &str, place: usize) -> String {
 }
 
 /// The *Messages* tab of transfer `transfer` of flow `flow`, whose steps are
-/// `steps`: a file list of its four messages in the order written, each
-/// with the step that wrote it under its name, picked by [`PICK`].
+/// `steps`: a file list of its messages in the order written, each with the
+/// step that wrote it under its name, picked by [`PICK`].
 pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
     let files: Vec<Value> = MESSAGES
         .iter()
@@ -76,16 +93,17 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
                 .get(at % steps.len().max(1))
                 .copied()
                 .unwrap_or("Start");
-            json!({
-                "file": {
-                    "key": key(transfer, at + 1),
-                    "path": format!("{flow}/{}", message.name),
-                    "content_type": message.content_type,
-                    "size": message.bytes.len(),
-                    "unchanging": true,
-                },
-                "line": format!("Written by {step}"),
-            })
+            let mut file = json!({
+                "key": key(transfer, at + 1),
+                "path": format!("{flow}/{}", message.name),
+                "content_type": message.content_type,
+                "size": message.bytes.len(),
+                "unchanging": true,
+            });
+            if let Some(place) = message.follows {
+                file["follows"] = json!(key(transfer, place));
+            }
+            json!({ "file": file, "line": format!("Written by {step}") })
         })
         .collect();
     json!({ "type": "file_list", "pick": PICK, "files": files })

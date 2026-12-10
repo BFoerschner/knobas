@@ -22,6 +22,9 @@
  *   pipeline in Settings changes every pattern that names it. A row that only
  *   sets a pipeline has an empty renderer and picks none; the pipeline's output
  *   picks its own by its name.
+ * - **A row may be scoped to an adapter page** (spec #2838, #2850, ADR-0059): `scope` names the page it was saved on,
+ *   by its custom role, and the row takes only that page's loose files. Every reader here takes the page it reads for
+ *   (`page`), `null` for a repository's file, so a file never meets a scoped row; a row with no scope takes both.
  */
 import type { NamedPipeline, RendererDefault } from "../ipc/app";
 import { accepts, fits, SOURCE, type Renderer } from "./registry";
@@ -46,39 +49,55 @@ export function specificity(pattern: string): number {
   return (pattern.length - wild) * 16 - wild;
 }
 
-/** The rows of `defaults` whose pattern takes `path`, the one that decides first. */
-function taking(path: string, defaults: readonly RendererDefault[]): RendererDefault[] {
+/** Whether row `d` reads on `page`: a row with no scope everywhere, a scoped one only on its page. */
+function inScope(d: RendererDefault, page: string | null): boolean {
+  return d.scope === undefined || d.scope === null || d.scope === page;
+}
+
+/** Whether row `d` is kept for a page. */
+function scoped(d: RendererDefault): boolean {
+  return d.scope !== undefined && d.scope !== null;
+}
+
+/**
+ * The rows of `defaults` whose pattern takes `path` on `page`, the one that decides first. Of two equally specific
+ * patterns, the page's own row decides before one with no scope: `*.json` made a default on a message wins there over
+ * the `*.json` every file shares, which it was saved beside (#2850).
+ */
+function taking(path: string, defaults: readonly RendererDefault[], page: string | null): RendererDefault[] {
   return defaults
     .map((d, at) => ({ d, at }))
-    .filter(({ d }) => accepts(d.pattern, path))
-    .sort((a, b) => specificity(b.d.pattern) - specificity(a.d.pattern) || a.at - b.at)
+    .filter(({ d }) => inScope(d, page) && accepts(d.pattern, path))
+    .sort((a, b) => specificity(b.d.pattern) - specificity(a.d.pattern) || Number(scoped(b.d)) - Number(scoped(a.d)) || a.at - b.at)
     .map(({ d }) => d);
 }
 
 /**
  * The named pipeline the file at `path` opens through (#2265), and the pattern that chose it: the most specific
  * pattern that names a pipeline still in `pipelines`; `null` where none does. For the file viewer and for a diff's
- * sides (#2270).
+ * sides (#2270). `page` is the adapter page a loose file is read on (#2850), and the row's `scope` comes back with it.
  */
 export function defaultPipeline(
   path: string,
   defaults: readonly RendererDefault[],
   pipelines: readonly NamedPipeline[],
-): { pipeline: NamedPipeline; pattern: string } | null {
-  for (const d of taking(path, defaults)) {
+  page: string | null = null,
+): { pipeline: NamedPipeline; pattern: string; scope: string | null } | null {
+  for (const d of taking(path, defaults, page)) {
     const pipeline = d.pipeline === null ? undefined : pipelines.find((p) => p.id === d.pipeline);
-    if (pipeline !== undefined) return { pipeline, pattern: d.pattern };
+    if (pipeline !== undefined) return { pipeline, pattern: d.pattern, scope: d.scope ?? null };
   }
   return null;
 }
 
-/** What `file` opens with under `defaults`, among `all` (the registry, in order). */
+/** What `file` opens with under `defaults`, among `all` (the registry, in order); `page` as {@link defaultPipeline}'s. */
 export function openWith(
   file: { path: string; binary: boolean; text?: string },
   all: readonly Renderer[],
   defaults: readonly RendererDefault[],
+  page: string | null = null,
 ): Opened {
-  const matching = taking(file.path, defaults);
+  const matching = taking(file.path, defaults, page);
   // A renderer that recognises its files by content (`sniff`) is held to it under a mapping too: `*.yaml` mapped to
   // OpenAPI draws a spec as one and every other YAML file as before.
   const offered = all.filter(
@@ -130,8 +149,9 @@ export function openLoose(
   contentType: string | null,
   all: readonly Renderer[],
   defaults: readonly RendererDefault[],
+  page: string | null = null,
 ): Opened {
-  const opened = openWith(file, all, defaults);
+  const opened = openWith(file, all, defaults, page);
   if (opened.pattern !== null) return opened;
   const ending = contentEnding(contentType);
   if (ending === null) return opened;
@@ -162,21 +182,39 @@ export function makeDefaultPattern(opened: Opened, path: string): string {
   return opened.pattern;
 }
 
-/** `list` with `pattern` mapped to `renderer`: the existing row (same pattern, any case) changed in place, else one more at the end. */
-export function withDefault(list: readonly RendererDefault[], pattern: string, renderer: string): RendererDefault[] {
-  return withRow(list, pattern, { renderer });
+/**
+ * `list` with `pattern` mapped to `renderer`: the existing row (same pattern, any case, same `scope`) changed in place,
+ * else one more at the end. `scope` is the adapter page a row is kept for (#2850), `null` for every file.
+ */
+export function withDefault(list: readonly RendererDefault[], pattern: string, renderer: string, scope: string | null = null): RendererDefault[] {
+  return withRow(list, pattern, scope, { renderer });
 }
 
 /** `list` with `pattern`'s files opened through named pipeline `pipeline` (#2265): its row's renderer kept, or one more row with none. */
-export function withPipeline(list: readonly RendererDefault[], pattern: string, pipeline: string): RendererDefault[] {
-  return withRow(list, pattern, { pipeline });
+export function withPipeline(list: readonly RendererDefault[], pattern: string, pipeline: string, scope: string | null = null): RendererDefault[] {
+  return withRow(list, pattern, scope, { pipeline });
 }
 
-function withRow(list: readonly RendererDefault[], pattern: string, change: Partial<RendererDefault>): RendererDefault[] {
+function withRow(list: readonly RendererDefault[], pattern: string, scope: string | null, change: Partial<RendererDefault>): RendererDefault[] {
   const key = pattern.toLowerCase();
-  const at = list.findIndex((d) => d.pattern.toLowerCase() === key);
-  if (at === -1) return [...list, { pattern, renderer: "", pipeline: null, ...change }];
+  const at = list.findIndex((d) => d.pattern.toLowerCase() === key && (d.scope ?? null) === scope);
+  if (at === -1) return [...list, { pattern, renderer: "", pipeline: null, ...(scope === null ? {} : { scope }), ...change }];
   return list.map((d, i) => (i === at ? { ...d, ...change } : d));
+}
+
+/**
+ * What the bar on a loose file offers to save a pipeline as (spec #2838, #2850), each kept for the page it is read on:
+ * its own folder and name (`Restow/desadvOut.idoc`), and that name under any folder, its folder a `*`. The words
+ * come from the path. A path with no folder offers its name alone.
+ */
+export function looseSaves(path: string): { pattern: string; words: string }[] {
+  const cut = path.lastIndexOf("/");
+  const name = path.slice(cut + 1);
+  if (cut <= 0) return [{ pattern: name, words: `Save as default for ${name}…` }];
+  return [
+    { pattern: path, words: `Save as default for ${name} in ${path.slice(0, cut)}…` },
+    { pattern: `*/${name}`, words: "…in every folder" },
+  ];
 }
 
 /** A page in a generated folder opens as one, after the person's own defaults (ADR-0046); a comparison's generated files too (ux26). */

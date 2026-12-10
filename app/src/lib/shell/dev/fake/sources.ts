@@ -1005,6 +1005,15 @@ export function handlers(): Handlers {
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
       return fakeLoosePiped(at.page.path, String(args["key"] ?? ""), String(args["path"] ?? ""), (args["steps"] ?? []) as PipeStep[]);
     },
+    // Its *Download* (#2849): the run's name, as the backend saves it; a failed run is refused with its step.
+    loose_piped_save: (args) => {
+      const at = args["at"] as LooseAt;
+      if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
+      const run = fakeLoosePiped(at.page.path, String(args["key"] ?? ""), String(args["path"] ?? ""), (args["steps"] ?? []) as PipeStep[]);
+      if (run.outcome === "failed") throw { code: "invalid", message: `step ${run.failure.index + 1}, ${run.failure.name}, failed: ${run.failure.error}`, source_id: null };
+      const name = typeof args["name"] === "string" ? args["name"] : run.name;
+      return `~/Downloads/${name.slice(name.lastIndexOf("/") + 1)}`;
+    },
     // The rail of a source's page (#2735), as the fixture answers it.
     page_rail: (args) => {
       const id = String(args["sourceId"] ?? "");
