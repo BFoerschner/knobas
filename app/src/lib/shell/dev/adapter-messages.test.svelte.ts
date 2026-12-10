@@ -155,3 +155,79 @@ test("Zen works on a message as on a file: Z draws the page in Zen mode while th
   await until(() => viewer() === null, "the viewer stayed");
   await until(() => !zen(), "Zen mode outlived the viewer");
 });
+
+/** The value viewer, where it stands: its dialog. */
+const valueViewer = () => document.querySelector<HTMLElement>(".tf-xv-dialog");
+/** What the value viewer draws its output as, or how its run stands. */
+const valueShows = () => valueViewer()?.querySelector<HTMLElement>(".tf-vstage")?.dataset["shows"] ?? null;
+const chips = () => [...(viewer()?.querySelectorAll<HTMLElement>(".tf-xv-chip") ?? [])];
+
+test("the XML message's base64 value has its chip, and pressed it opens the value viewer on the PDF, Take first", async () => {
+  const piped: { key: string; steps: string[] }[] = [];
+  await openPage(picking(3), (handlers) => ({
+    ...handlers,
+    loose_piped: (args) => {
+      piped.push({ key: String(args["key"]), steps: (args["steps"] as { step: string }[]).map((s) => s.step) });
+      return handlers["loose_piped"]!(args);
+    },
+  }));
+  await until(() => chips().length > 0, "the attachment's chip never drew");
+  const [chip] = chips();
+  expect([text(chip!.querySelector("span")), text(chip!.querySelector("b"))]).toEqual(["base64", "PDF"]);
+  press(chip!);
+  await until(() => valueShows() === "pdf", `the value viewer never drew the PDF (${valueShows() ?? "no viewer"})`);
+  // The chain ran in the backend over the message's own bytes: the web view named a range, and `Take` came first.
+  expect(piped).toEqual([{ key: `${TRANSFER}-m3`, steps: ["take", "base64_decode"] }]);
+});
+
+test("a chain kept for the field, with a pattern that takes the message's path, is offered on its value", async () => {
+  const kept = { id: "attachment-pdf", name: "Attachment as PDF", steps: [{ step: "base64_decode" }], fields: [{ files: "*/invoiceOut", field: "invoice/attachment", end: "pdf" }] };
+  await openPage(picking(3), (handlers) => ({ ...handlers, named_pipelines: () => [kept] }));
+  await until(() => chips().length > 0, "the attachment's chip never drew");
+  const [chip] = chips();
+  expect(text(chip)).toBe("Attachment as PDF");
+  press(chip!);
+  await until(() => valueShows() === "pdf", `the kept chain never drew the PDF (${valueShows() ?? "no viewer"})`);
+  expect(text(valueViewer()!.querySelector(".tf-xv-flow"))).toContain("Kept as Attachment as PDF.");
+});
+
+test("a chain kept for the field in files whose pattern does not take the message's path is not offered on it", async () => {
+  const kept = { id: "attachment-pdf", name: "Attachment as PDF", steps: [{ step: "base64_decode" }], fields: [{ files: "*/statusIn*", field: "invoice/attachment", end: "pdf" }] };
+  await openPage(picking(3), (handlers) => ({ ...handlers, named_pipelines: () => [kept] }));
+  await until(() => chips().length > 0, "the attachment's chip never drew");
+  const [chip] = chips();
+  expect([text(chip!.querySelector("span")), text(chip!.querySelector("b"))]).toEqual(["base64", "PDF"]);
+});
+
+test("a default's pipeline that fails on a message says which step failed, what it said and its input", async () => {
+  const hex = { id: "hex-it", name: "Hex it", steps: [{ step: "hex_decode" }] };
+  await openPage(picking(4), (handlers) => ({
+    ...handlers,
+    named_pipelines: () => [hex],
+    renderer_defaults: () => [{ pattern: "*.idoc", renderer: "text", pipeline: "hex-it" }],
+  }));
+  await until(() => viewer()?.querySelector(".tf-stepfail") != null, "the failed step was never said");
+  const said = viewer()!.querySelector(".tf-stepfail")!;
+  expect(text(said.querySelector(":scope > b"))).toBe("Step 1, hex_decode, failed.");
+  expect([...said.querySelectorAll(".tf-sfcols b")].map(text)).toEqual(["What it said", "Its input, the file's bytes, 121 B"]);
+});
+
+test("Render as on a message makes another renderer its default, and the message is drawn by it", async () => {
+  const saved: unknown[] = [];
+  await openPage(picking(3), (handlers) => ({
+    ...handlers,
+    set_renderer_defaults: (args) => {
+      saved.push(args["defaults"]);
+      return handlers["set_renderer_defaults"]!(args);
+    },
+  }));
+  await until(() => drawnAs() === "xml", "the invoice never opened in the XML view");
+  press(viewer()!.querySelector(".tf-rsw-face")!);
+  const useSource = () => [...document.querySelectorAll<HTMLButtonElement>(".tf-rsw-m button[role=menuitem]")].find((b) => text(b).startsWith("Use Source for "));
+  await until(() => useSource() !== undefined, "the menu offered no Use … by default");
+  const make = useSource()!;
+  expect(text(make)).toBe("Use Source for invoiceOut by default");
+  press(make);
+  await until(() => drawnAs() === "source", `the message was not drawn as Source (${drawnAs() ?? "nothing"})`);
+  expect(saved).toEqual([[expect.objectContaining({ pattern: "invoiceOut", renderer: "source" })]]);
+});

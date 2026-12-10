@@ -104,8 +104,8 @@
   import type { DiffTalk } from "./talk";
   import TfDiffCard from "./TfDiffCard.svelte";
   import { ipcCommands, type CommandPort } from "../../render/command";
-  import { MADE_DEFAULTS, makeDefaultPattern, openWith, withDefault, type Opened, type RendererDefault } from "../../render/defaults";
-  import { rendererDefaults } from "../../render/defaults.svelte";
+  import { MADE_DEFAULTS, makeDefaultPattern, openWith, type Opened, type RendererDefault } from "../../render/defaults";
+  import { rendererDefaults, saveAsDefault } from "../../render/defaults.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { docHint, hunkText, renderedChoices, renderedPlan, renderedRoom, specHint, type DiffMode, type RenderedPlan, type Side, type SideGot } from "./rendered";
   import type { OpenAt } from "./TfDiffCard.svelte";
@@ -1068,14 +1068,11 @@
   });
   /** *Render as*'s *Use ⟨name⟩ for `*.ext` by default*: the same `render.defaults` row the file viewer writes. */
   async function makeDefault(file: DrawnFile, opened: Opened, chosen: Renderer, path = file.path) {
-    if (defaults.save === undefined) return;
-    try {
-      await defaults.save(withDefault(defaults.list, makeDefaultPattern(opened, path), chosen.id));
-      const { [keyOf(file)]: _, ...rest } = picked;
-      picked = rest;
-    } catch (cause) {
-      push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
-    }
+    const save = defaults.save;
+    if (save === undefined) return;
+    if (!(await saveAsDefault(save, defaults.list, makeDefaultPattern(opened, path), chosen))) return;
+    const { [keyOf(file)]: _, ...rest } = picked;
+    picked = rest;
   }
   /** The mode the reader picked per file; a binary file with a rendered mode opens in it (it has no lines). */
   let modes = $state.raw<Record<string, DiffMode>>({});

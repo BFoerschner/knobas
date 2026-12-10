@@ -8,8 +8,10 @@
     and images, places in the address, the schema check and the JAR view stay off, and nothing on it opens a file.
   - **What it opens with** (`openLoose`): the default whose pattern takes its path best, as a file; else the renderer
     its content type names; else what its path does. *Render as* switches as on the Code page.
-  - **The pipeline bar** is the Code page's. A default that names a pipeline for its path runs it; *Pipeline* opens an
+  - **The pipeline bar** is the Code page's, and its failed step (`TfStepFailure`). A default that names a pipeline for its path runs it; *Pipeline* opens an
     empty one. The chain runs in the backend over the bytes it reads itself (`reads.piped`).
+  - **The value viewer** (#2845): a value in the XML or JSON view opens in it as in a file, `Take` first, its chain run
+    by `reads.piped` on the message's bytes. A chain kept for a field applies where its pattern takes the path.
   - **The offer** (`TfPipeOffer`): gunzip, unzstd, base64 or *Read as Windows-1252*, worked out from the bytes it holds
     before the file is drawn, so the line and the file land in one frame and nothing moves. Never applied without the
     press.
@@ -33,18 +35,18 @@
   import { folderRenderFrame } from "../../ipc/app";
   import { ipcErrorMessage } from "../../ipc";
   import { ipcCommands, type CommandPort } from "../../render/command";
-  import { defaultPipeline, makeDefaultPattern, openLoose, openWith, withDefault } from "../../render/defaults";
-  import { rendererDefaults as appDefaults, type RendererDefaults } from "../../render/defaults.svelte";
-  import { inputOf, pipedFile, sized, stepName, suggestion } from "../../render/pipeline";
+  import { defaultPipeline, makeDefaultPattern, openLoose, openWith } from "../../render/defaults";
+  import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
+  import { pipedFile, sized, stepName, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { renderPort, type RenderPort } from "../../render/port";
-  import { push } from "../../shell/toasts.svelte";
   import type { FileDrawFrom } from "./file-draw";
   import TfFileDraw from "./TfFileDraw.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
   import TfPipeOffer from "./TfPipeOffer.svelte";
   import TfRendererSwitch from "./TfRendererSwitch.svelte";
+  import TfStepFailure from "./TfStepFailure.svelte";
 
   let {
     file,
@@ -169,12 +171,7 @@
   const switchPattern = $derived(opened === null || drawn === null ? "" : makeDefaultPattern(opened, drawn.path));
 
   async function makeDefault(chosen: Renderer) {
-    try {
-      await defaults.save(withDefault(defaults.list, switchPattern, chosen.id));
-      switched = null;
-    } catch (cause) {
-      push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
-    }
+    if (await saveAsDefault((list) => defaults.save(list), defaults.list, switchPattern, chosen)) switched = null;
   }
 
   /** Where it came from (#2840): its source and key. No repository, so nothing here opens a file. */
@@ -186,7 +183,12 @@
     asRead: (now) => now === asRead,
     query: (doc) => jsonQueryOpen({ text: doc.text }),
     pipeline: (_path, filter) => (edited = [...(steps ?? []), { step: "jq", filter }]),
-    values: null,
+    // The value viewer (#2845, ADR-0059): `Take` first, run where the message's chain runs, on the bytes the backend
+    // reads itself. *Download* of a value waits for a loose file's own save.
+    get values() {
+      const at = key;
+      return (inFile: string) => ({ run: (chain: PipeStep[]) => reads.piped(at, inFile, chain), save: null });
+    },
   };
 
   const cut = $derived(path.lastIndexOf("/") + 1);
@@ -237,13 +239,7 @@
         edited={edited !== null}
       />
       {#if failure !== null}
-        <div class="tf-stepfail" role="alert">
-          <b>Step {failure.index + 1}, {failure.name}, failed.</b>
-          <div class="tf-sfcols">
-            <div><b>What it said</b><pre>{failure.error}</pre></div>
-            <div><b>Its input, {inputOf(steps, failure.index, stepCommands.list)}, {sized(failure.input.size)}</b><pre>{failure.input.head}</pre></div>
-          </div>
-        </div>
+        <TfStepFailure {failure} {steps} commands={stepCommands.list} />
       {:else if pipeRefused !== null}
         <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
       {/if}
