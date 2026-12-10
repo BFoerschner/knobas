@@ -734,7 +734,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         ? []
         : [timelineOf(trace, found, entry)]
       : tab === MESSAGES_TAB
-        ? [messagesOf(key, found.head.facts.find(([label]) => label === "Flow")?.[1] ?? "", found.steps)]
+        ? [messagesOf(key, found.head.facts.find(([label]) => label === "Flow")?.[1] ?? "", found.steps, chip === "failed")]
         : overview),
   ]);
 }

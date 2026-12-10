@@ -10,7 +10,7 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { LooseAt, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
+import type { LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
 import { fakeLooseBytes, fakeLoosePiped } from "./views/messages";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
@@ -998,12 +998,12 @@ export function handlers(): Handlers {
     loose_bytes: (args) => {
       const at = args["at"] as LooseAt;
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
-      return fakeLooseBytes(at.page.path, String(args["key"] ?? ""));
+      return fakeLooseBytes(at.page.path, args["file"] as LooseFile);
     },
     loose_piped: (args) => {
       const at = args["at"] as LooseAt;
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
-      return fakeLoosePiped(at.page.path, String(args["key"] ?? ""), String(args["path"] ?? ""), (args["steps"] ?? []) as PipeStep[]);
+      return fakeLoosePiped(at.page.path, args["file"] as LooseFile, (args["steps"] ?? []) as PipeStep[]);
     },
     // The rail of a source's page (#2735), as the fixture answers it.
     page_rail: (args) => {

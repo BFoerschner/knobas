@@ -4,8 +4,13 @@
  * transfer's *Messages* tab and what `loose_bytes` answers for each. The fake runs no real pipeline: `loose_piped`
  * answers the steps a message needs from what it holds (gunzip's JSON, the EDIFACT read as Windows-1252), which checks
  * the viewer is wired up, not what a chain decodes. The real chain runs in the app's tests.
+ *
+ * A failed transfer wrote three more (#2843), as the fixture's: `manifestOut.xml`, past the yard's own limit;
+ * `statusOut.xml`, which the yard no longer has and kept (the fake answers it as kept, at {@link KEPT_AT}, with no
+ * mirror behind it); and `ackIn.json`, gone and never kept.
  */
-import type { FileListEntry, PipeRun, PipeStep, ViewBlock } from "../../../../ipc/entity";
+import type { FileListEntry, LooseFile, PipeRun, PipeStep, ViewBlock } from "../../../../ipc/entity";
+import { frameLoose } from "../../../../ipc/sources";
 
 /** The view-state key of the *Messages* tab's pick, and the tab's value of `tab`. */
 export const MESSAGE_PICK = "message";
@@ -28,12 +33,31 @@ const MESSAGES: readonly Message[] = [
 
 const bytesOf = (message: Message) => Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
 
-/** Transfer `transfer`'s *Messages* tab of flow `flow`, whose steps are `steps`, as the fixture's `file_list`. */
-export function messagesOf(transfer: string, flow: string, steps: readonly string[]): ViewBlock {
+/** The size of a failed transfer's message past the yard's own limit: 3 MiB, as the fixture's `BIG`. */
+const BIG = 3 * 1024 * 1024;
+/** When the fake's source kept a failed transfer's `statusOut.xml`. */
+export const KEPT_AT = "2026-12-01T11:58:20Z";
+/** The bytes of transfer `transfer`'s kept message, as the fixture's `kept_bytes`. */
+const keptBytes = (transfer: string) =>
+  new TextEncoder().encode(`<?xml version="1.0" encoding="UTF-8"?>\n<status transfer="${transfer}">\n  <state>held at the quay</state>\n</status>\n`);
+
+/**
+ * Transfer `transfer`'s *Messages* tab of flow `flow`, whose steps are `steps`, as the fixture's `file_list`; a failed
+ * one's three more after them (#2843).
+ */
+export function messagesOf(transfer: string, flow: string, steps: readonly string[], failed = false): ViewBlock {
   const files: FileListEntry[] = MESSAGES.map((message, at) => ({
     file: { key: `${transfer}-m${at + 1}`, path: `${flow}/${message.name}`, content_type: message.contentType, size: bytesOf(message).length, unchanging: true },
     line: `Written by ${steps[at % Math.max(1, steps.length)] ?? "Start"}`,
   }));
+  if (failed) {
+    const line = `Written by ${steps.at(-1) ?? "Start"}`;
+    files.push(
+      { file: { key: `${transfer}-big`, path: `${flow}/manifestOut.xml`, content_type: "application/xml", size: BIG, unchanging: true }, line },
+      { file: { key: `${transfer}-kept`, path: `${flow}/statusOut.xml`, content_type: "application/xml", size: keptBytes(transfer).length, unchanging: true, item: { kind: "message", key: `message-${transfer}` } }, line },
+      { file: { key: `${transfer}-gone`, path: `${flow}/ackIn.json`, content_type: "application/json", unchanging: true }, line },
+    );
+  }
   return { type: "file_list", files, pick: MESSAGE_PICK };
 }
 
@@ -46,16 +70,26 @@ function messageAt(path: string, key: string): Message {
   return message;
 }
 
-/** `loose_bytes`: the message's bytes. */
-export function fakeLooseBytes(path: string, key: string): Uint8Array {
-  return bytesOf(messageAt(path, key));
+/** The transfer whose address `path` is, and the outcome of its message keyed `key` that is no message of the four. */
+function otherAt(path: string, key: string): Uint8Array | null {
+  const transfer = path.startsWith("transfer/") ? path.slice("transfer/".length) : null;
+  if (transfer === null) return null;
+  if (key === `${transfer}-big`) return frameLoose({ outcome: "too_large", size: BIG, cap: null });
+  if (key === `${transfer}-gone`) return frameLoose({ outcome: "gone" });
+  if (key === `${transfer}-kept`) return frameLoose({ outcome: "kept", at: KEPT_AT }, keptBytes(transfer));
+  return null;
+}
+
+/** `loose_bytes`: the message's outcome and bytes, framed as the backend answers them. */
+export function fakeLooseBytes(path: string, file: LooseFile): Uint8Array {
+  return otherAt(path, file.key) ?? frameLoose({ outcome: "read" }, bytesOf(messageAt(path, file.key)));
 }
 
 /** `loose_piped`: the steps the fake knows on a message, as the backend would answer them. */
-export function fakeLoosePiped(path: string, key: string, name: string, steps: readonly PipeStep[]): PipeRun {
-  const message = messageAt(path, key);
+export function fakeLoosePiped(path: string, file: LooseFile, steps: readonly PipeStep[]): PipeRun {
+  const message = messageAt(path, file.key);
   let bytes = bytesOf(message);
-  let named = name;
+  let named = file.path;
   for (const [index, step] of steps.entries()) {
     if (step.step === "gunzip" && message.unwrapped !== undefined) {
       bytes = new TextEncoder().encode(message.unwrapped);

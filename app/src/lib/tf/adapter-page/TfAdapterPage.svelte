@@ -500,15 +500,15 @@
       get id() {
         return `loose:${source?.id ?? sourceId ?? ""}`;
       },
-      bytes: (key) => {
+      bytes: (file) => {
         const [id, at] = [source?.id, here];
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
-        return heldInFlight(id, () => ports.looseBytes(id, { page: at }, key));
+        return heldInFlight(id, () => ports.looseBytes(id, { page: at }, file));
       },
-      piped: (key, path, steps) => {
+      piped: (file, steps) => {
         const [id, at] = [source?.id, here];
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
-        return heldInFlight(id, () => ports.loosePiped(id, { page: at }, key, path, steps));
+        return heldInFlight(id, () => ports.loosePiped(id, { page: at }, file, steps));
       },
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.

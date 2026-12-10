@@ -13,16 +13,21 @@
   - **The offer** (`TfPipeOffer`): gunzip, unzstd, base64 or *Read as Windows-1252*, worked out from the bytes it holds
     before the file is drawn, so the line and the file land in one frame and nothing moves. Never applied without the
     press.
+  - **The read's other outcomes** (#2843), each in its own words in the file's place: *too large*, with its size and
+    whose limit (knobas' 50 MiB, or the source's own or its server's); *no longer there*; and *kept*, the file drawn as
+    read under a line that says the server no longer has it and when the source kept it. A read that failed says why
+    and offers *Read again*.
 -->
 <script lang="ts" module>
   import type { LooseFile, PipeRun, PipeStep } from "../../ipc/entity";
+  import type { LooseGot } from "../../ipc/sources";
 
   /** What the viewer reads a loose file with: the page's source and the address its view answered for. */
   export interface LooseReads {
     /** What the views keep their state by for this source's loose files (`FileDrawFrom.id`). */
     readonly id: string;
-    bytes: (key: string) => Promise<Uint8Array>;
-    piped: (key: string, path: string, steps: PipeStep[]) => Promise<PipeRun>;
+    bytes: (file: LooseFile) => Promise<LooseGot>;
+    piped: (file: LooseFile, steps: PipeStep[]) => Promise<PipeRun>;
   }
 </script>
 
@@ -40,6 +45,7 @@
   import { allRenderers, type Renderer } from "../../render/registry";
   import { renderPort, type RenderPort } from "../../render/port";
   import { push } from "../../shell/toasts.svelte";
+  import { stampLabel } from "../../time/format";
   import type { FileDrawFrom } from "./file-draw";
   import TfFileDraw from "./TfFileDraw.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
@@ -68,25 +74,37 @@
 
   // -- the read: once per file opened -----------------------------------------------------------------------------
 
-  type Read = { kind: "reading" } | { kind: "read"; bytes: Uint8Array; text: string; binary: boolean } | { kind: "refused"; why: string };
+  type Read =
+    | { kind: "reading" }
+    | { kind: "read"; bytes: Uint8Array; text: string; binary: boolean; kept: string | null }
+    | { kind: "large"; size: number | null; cap: number | null }
+    | { kind: "gone" }
+    | { kind: "refused"; why: string };
   let read = $state.raw<Read>({ kind: "reading" });
+  /** Pressed *Read again*: the read runs anew. */
+  let again = $state(0);
   // The key and the path as strings: a watch read lands its list as new objects, and an effect that read `file` itself
   // would run again on every landing, its pipeline reading the bytes from the source again.
   const key = $derived(file.key);
   const path = $derived(file.path);
   const contentType = $derived(file.content_type ?? null);
   $effect(() => {
-    const at = key;
+    void key;
+    void again;
     read = { kind: "reading" };
     let live = true;
     untrack(() => reads)
-      .bytes(at)
+      .bytes(untrack(() => file))
       .then(
-        (bytes) => {
+        ({ read: got, bytes }) => {
           if (!live) return;
-          // A NUL byte is what makes a file binary, as the backend tells one (`file_text::is_binary`).
-          const binary = bytes.includes(0);
-          read = { kind: "read", bytes, binary, text: binary ? "" : new TextDecoder().decode(bytes) };
+          if (got.outcome === "too_large") read = { kind: "large", size: got.size, cap: got.cap };
+          else if (got.outcome === "gone") read = { kind: "gone" };
+          else {
+            // A NUL byte is what makes a file binary, as the backend tells one (`file_text::is_binary`).
+            const binary = bytes.includes(0);
+            read = { kind: "read", bytes, binary, text: binary ? "" : new TextDecoder().decode(bytes), kept: got.outcome === "kept" ? got.at : null };
+          }
         },
         (cause: unknown) => live && (read = { kind: "refused", why: ipcErrorMessage(cause) }),
       );
@@ -115,13 +133,16 @@
   let pipeRefused = $state<string | null>(null);
   $effect(() => {
     const now = chain;
-    const [at, named] = [key, path];
+    void key;
     ran = null;
     pipeRefused = null;
     if (now === null) return;
     let live = true;
     untrack(() => reads)
-      .piped(at, named, now)
+      .piped(
+        untrack(() => file),
+        now,
+      )
       .then(
         (answer) => live && (ran = answer),
         (cause: unknown) => live && (pipeRefused = ipcErrorMessage(cause)),
@@ -190,12 +211,15 @@
   };
 
   const cut = $derived(path.lastIndexOf("/") + 1);
+  const name = $derived(path.slice(cut));
+  /** The size the header says: the bytes read, else what the read or the view knows. */
+  const size = $derived(read.kind === "read" ? read.bytes.length : read.kind === "large" && read.size !== null ? read.size : (file.size ?? null));
 </script>
 
 <article class="tf-fileview tf-loose" data-shows={shown?.id ?? read.kind}>
   <header>
     <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{path.slice(0, cut)}</span>{/if}{path.slice(cut)}</span>
-    <span class="tf-dim tf-small tf-fmeta">{read.kind === "read" ? sized(read.bytes.length) : file.size !== undefined ? sized(file.size) : ""}{file.content_type !== undefined ? ` · ${file.content_type}` : ""}</span>
+    <span class="tf-dim tf-small tf-fmeta">{size !== null ? sized(size) : ""}{file.content_type !== undefined ? ` · ${file.content_type}` : ""}</span>
     <span class="tf-trail">
       {#if opened !== null && shown !== null}
         <TfRendererSwitch {opened} {shown} pattern={switchPattern} onpick={(r) => (switched = r.id)} onmakedefault={(r) => void makeDefault(r)} />
@@ -206,10 +230,21 @@
     </span>
   </header>
   {#if read.kind === "reading"}
-    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {path.slice(cut)}…</p>
+    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {name}…</p>
   {:else if read.kind === "refused"}
-    <div class="tf-banner tf-err" role="alert">Could not read {path.slice(cut)}: {read.why}</div>
+    <div class="tf-banner tf-err tf-loose-why" role="alert">
+      <span>Could not read {name}: {read.why}</span>
+      <button type="button" class="tf-btn tf-sm" onclick={() => (again += 1)}>Read again</button>
+    </div>
+  {:else if read.kind === "large"}
+    {@const over = read.cap !== null ? `more than knobas reads of a loose file (${sized(read.cap)})` : "more than the source hands over (its own limit or its server's)"}
+    <p class="tf-banner tf-info tf-loose-why" role="status">Not read: {name} is {read.size !== null ? `${sized(read.size)}, ` : ""}{over}.</p>
+  {:else if read.kind === "gone"}
+    <p class="tf-banner tf-info tf-loose-why" role="status">{name} is no longer on the server, and nothing kept it.</p>
   {:else}
+    {#if read.kept !== null}
+      <p class="tf-banner tf-info tf-loose-kept" role="status">The server no longer has {name}. This is the copy the source kept {stampLabel(read.kept)}.</p>
+    {/if}
     {#if offer !== null}
       {@const step = offer.step}
       <TfPipeOffer
