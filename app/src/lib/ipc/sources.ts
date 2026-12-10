@@ -288,13 +288,14 @@ export function loosePiped(sourceId: string, at: LooseAt, key: string, path: str
 }
 
 /**
- * *Download* on that loose file (#2849, ADR-0059): what `steps` gave over it, saved to the Downloads folder under the
- * last part of the name the run gives its output (`statusIn.json.gz` through gunzip is `statusIn.json`), or a free
- * name beside a file there; answers the path. The backend runs the chain again where {@link loosePiped} runs it, so
- * the decoded bytes never cross here. Rejects with the failed step and what it said, and writes nothing then.
+ * *Download* on that loose file (#2849, ADR-0059): what `steps` gave over it, saved to the Downloads folder under
+ * `name`, or where that is `null` the last part of the name the run gives its output (`statusIn.json.gz` through gunzip
+ * is `statusIn.json`), a free name beside a file there; answers the path. The value viewer gives its own name (#2845).
+ * The backend runs the chain again where {@link loosePiped} runs it, so the decoded bytes never cross here. Rejects with
+ * the failed step and what it said, and writes nothing then.
  */
-export function loosePipedSave(sourceId: string, at: LooseAt, key: string, path: string, steps: PipeStep[]): Promise<string> {
-  return invoke<string>("loose_piped_save", { sourceId, at, key, path, steps });
+export function loosePipedSave(sourceId: string, at: LooseAt, key: string, path: string, steps: PipeStep[], name: string | null = null): Promise<string> {
+  return invoke<string>("loose_piped_save", { sourceId, at, key, path, steps, name });
 }
 
 /**

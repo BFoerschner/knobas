@@ -514,10 +514,10 @@
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
         return heldInFlight(id, () => ports.loosePiped(id, { page: at }, key, path, steps));
       },
-      save: (key, path, steps) => {
+      save: (key, path, steps, name) => {
         const [id, at] = [source?.id, here];
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
-        return heldInFlight(id, () => ports.loosePipedSave(id, { page: at }, key, path, steps));
+        return heldInFlight(id, () => ports.loosePipedSave(id, { page: at }, key, path, steps, name ?? null));
       },
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.

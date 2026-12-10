@@ -54,12 +54,21 @@ function inScope(d: RendererDefault, page: string | null): boolean {
   return d.scope === undefined || d.scope === null || d.scope === page;
 }
 
-/** The rows of `defaults` whose pattern takes `path` on `page`, the one that decides first. */
+/** Whether row `d` is kept for a page. */
+function scoped(d: RendererDefault): boolean {
+  return d.scope !== undefined && d.scope !== null;
+}
+
+/**
+ * The rows of `defaults` whose pattern takes `path` on `page`, the one that decides first. Of two equally specific
+ * patterns, the page's own row decides before one with no scope: `*.json` made a default on a message wins there over
+ * the `*.json` every file shares, which it was saved beside (#2850).
+ */
 function taking(path: string, defaults: readonly RendererDefault[], page: string | null): RendererDefault[] {
   return defaults
     .map((d, at) => ({ d, at }))
     .filter(({ d }) => inScope(d, page) && accepts(d.pattern, path))
-    .sort((a, b) => specificity(b.d.pattern) - specificity(a.d.pattern) || a.at - b.at)
+    .sort((a, b) => specificity(b.d.pattern) - specificity(a.d.pattern) || Number(scoped(b.d)) - Number(scoped(a.d)) || a.at - b.at)
     .map(({ d }) => d);
 }
 

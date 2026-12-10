@@ -418,9 +418,11 @@ pub async fn loose_piped_inner(
 }
 
 /// *Download* on a loose file (spec #2838, #2849, ADR-0059): what `steps`
-/// gave over it, written to the Downloads folder under the last part of the
-/// name the run gives its output (`statusIn.json.gz` through gunzip is
-/// `statusIn.json`), or a free name beside a file there; answers the path.
+/// gave over it, written to the Downloads folder under `name`, or where that
+/// is `None` the last part of the name the run gives its output
+/// (`statusIn.json.gz` through gunzip is `statusIn.json`), a free name beside
+/// a file there; answers the path. The value viewer gives its own name
+/// (#2845), as it does to [`entity_file_piped_save`](crate::commands::entity::entity_file_piped_save).
 /// The run is read again where [`loose_piped`] reads it, so what it decoded
 /// never crosses to the web view and back. A run that failed writes nothing.
 /// The one press that writes a loose file's content to disk (ADR-0069).
@@ -437,6 +439,7 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
     key: String,
     path: String,
     steps: Vec<crate::file_pipeline::PipeStep>,
+    name: Option<String>,
 ) -> Result<String, IpcError> {
     let state = crate::sources::state(&app)?;
     let commands = crate::commands::api::commands_for(&app, &steps).await?;
@@ -455,6 +458,7 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
         &path,
         &steps,
         &commands,
+        name.as_deref(),
         &dir,
     )
     .await?;
@@ -462,7 +466,7 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
 }
 
 /// [`loose_piped_save`]'s body, reachable from a test: `dir` is the folder
-/// it saves into.
+/// it saves into, `name` the name it saves under where one is given.
 ///
 /// # Errors
 ///
@@ -477,12 +481,14 @@ pub async fn loose_piped_save_inner(
     path: &str,
     steps: &[crate::file_pipeline::PipeStep],
     commands: &[crate::file_pipeline::saved::CommandStep],
+    name: Option<&str>,
     dir: &std::path::Path,
 ) -> Result<std::path::PathBuf, IpcError> {
     let run = loose_piped_inner(pool, secrets, registry, live, file, path, steps, commands).await?;
-    let name = match &run {
-        crate::file_pipeline::PipeRun::Done { name, .. } => name.clone(),
-        crate::file_pipeline::PipeRun::Failed { .. } => path.to_owned(),
+    let name = match (name, &run) {
+        (Some(name), _) => name.to_owned(),
+        (None, crate::file_pipeline::PipeRun::Done { name, .. }) => name.clone(),
+        (None, crate::file_pipeline::PipeRun::Failed { .. }) => path.to_owned(),
     };
     crate::commands::entity::save_run_in(run, dir, &name).await
 }

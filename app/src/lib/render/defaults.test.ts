@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { defaultPipeline, openLoose, openWith, type RendererDefault } from "./defaults";
+import { defaultPipeline, openLoose, openWith, withDefault, type RendererDefault } from "./defaults";
 import { allRenderers, IMAGE, MARKDOWN, SOURCE, type Renderer } from "./registry";
 
 const PUML: Renderer = {
@@ -92,5 +92,15 @@ describe("a default scoped to a page (#2850)", () => {
     expect(defaultPipeline("Restow/desadvOut.idoc", scoped, [unwrap], "other:page")).toBeNull();
     expect(openWith(text("Restow/desadvOut.idoc"), BUILT_IN, scoped).pattern).toBeNull();
     expect(openWith(text("Restow/desadvOut.idoc"), BUILT_IN, scoped, "wasm-fixture:survey-desk").pattern).toBe("Restow/desadvOut.idoc");
+  });
+
+  test("on its page it decides before an unscoped row of the same pattern saved before it; elsewhere that row stands", () => {
+    const both: RendererDefault[] = [
+      { pattern: "*.json", renderer: "markdown", pipeline: null },
+      { pattern: "*.json", renderer: "source", pipeline: null, scope: "wasm-fixture:survey-desk" },
+    ];
+    expect(openWith(text("Restow/statusIn.json"), BUILT_IN, both, "wasm-fixture:survey-desk").renderer?.id).toBe("source");
+    expect(openWith(text("Restow/statusIn.json"), BUILT_IN, both).renderer?.id).toBe("markdown");
+    expect(withDefault(both, "*.json", "image", "wasm-fixture:survey-desk")).toEqual([both[0], { ...both[1], renderer: "image" }]);
   });
 });
