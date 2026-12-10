@@ -1760,6 +1760,7 @@ mod tests {
 
     /// The mirror sends a loose file's reads by their arguments' names
     /// (#2843): the whole loose file the view named, not its key and path.
+    /// A save sends the version's place in its chain too (#2869).
     #[test]
     fn the_mirror_sends_a_loose_file_whole() {
         use crate::commands::mirror::{invocation, keys};
@@ -1768,7 +1769,7 @@ mod tests {
             ("loose_piped", &["sourceId", "at", "file", "steps"]),
             (
                 "loose_piped_save",
-                &["sourceId", "at", "file", "steps", "name"],
+                &["sourceId", "at", "file", "steps", "name", "version"],
             ),
         ] {
             assert_eq!(keys(invocation(MIRROR, command)), args, "{command}");
@@ -1950,6 +1951,31 @@ mod tests {
             "app/src/lib/ipc/sources.ts",
             36,
         );
+    }
+
+    /// A version written again saves under its count before its ending
+    /// (ruling S5, #2869): the first dot of the last part, past a leading
+    /// one, so a chain's endings stay whole; the first version, and one with
+    /// no place, keeps the plain name.
+    #[test]
+    fn a_counted_name_takes_the_count_before_its_ending() {
+        let cases = [
+            ("statusIn.json", None, "statusIn.json"),
+            ("statusIn.json", Some(1), "statusIn.json"),
+            ("statusIn.json", Some(2), "statusIn-2.json"),
+            ("statusIn.json.gz", Some(3), "statusIn-3.json.gz"),
+            ("invoiceOut", Some(2), "invoiceOut-2"),
+            (".env", Some(2), ".env-2"),
+            (".env.local", Some(2), ".env-2.local"),
+            (
+                "Shipping/v1.2/statusIn.json",
+                Some(2),
+                "Shipping/v1.2/statusIn-2.json",
+            ),
+        ];
+        for (name, version, want) in cases {
+            assert_eq!(super::counted(name, version), want, "{name} at {version:?}");
+        }
     }
 }
 
