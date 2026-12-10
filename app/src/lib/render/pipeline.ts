@@ -213,6 +213,9 @@ export interface Suggestion {
 /** At least this many base64 characters before text is taken for base64. */
 const BASE64_AT_LEAST = 16;
 
+/** Whether `bytes` are binary: a NUL byte anywhere, as the backend tells a binary file (`file_text::is_binary`). */
+export const isBinary = (bytes: Uint8Array): boolean => bytes.includes(0);
+
 /**
  * What a file looks wrapped in (#2265): gzip or zstd by their magic bytes (`bytes`, a binary file's head, `null`
  * when not read), or base64 for text that is nothing else: lines of the base64 alphabet only, padded to a multiple
@@ -245,7 +248,7 @@ const KNOWN_BY_HEAD = new Set<Sniffed["kind"]>(["pdf", "zip", "gzip", "zstd"]);
  * format the viewer knows by its first bytes (an image, a PDF, a zip, gzip, zstd). An SVG is text and is offered.
  */
 function readsAsWindows1252(bytes: Uint8Array): boolean {
-  if (bytes.includes(0)) return false;
+  if (isBinary(bytes)) return false;
   const head = sniffBytes(bytes.subarray(0, 16));
   if (head !== null && (KNOWN_BY_HEAD.has(head.kind) || (head.kind === "image" && head.mime !== "image/svg+xml"))) return false;
   try {

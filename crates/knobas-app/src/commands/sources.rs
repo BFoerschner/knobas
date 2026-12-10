@@ -423,6 +423,8 @@ pub async fn loose_piped_inner(
 /// (`statusIn.json.gz` through gunzip is `statusIn.json`), a free name beside
 /// a file there; answers the path. The value viewer gives its own name
 /// (#2845), as it does to [`entity_file_piped_save`](crate::commands::entity::entity_file_piped_save).
+/// `version` (#2869) is the loose file's place in its chain of `follows`:
+/// a second version's own name takes `-2` before its ending.
 /// The run is read again where [`loose_piped`] reads it, so what it decoded
 /// never crosses to the web view and back. A run that failed writes nothing.
 /// The one press that writes a loose file's content to disk (ADR-0069).
@@ -432,6 +434,7 @@ pub async fn loose_piped_inner(
 /// As [`loose_piped`]; a failed run, naming its step and what it said; no
 /// Downloads folder; the write.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn loose_piped_save<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
@@ -444,12 +447,7 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
 ) -> Result<String, IpcError> {
     let state = crate::sources::state(&app)?;
     let commands = crate::commands::api::commands_for(&app, &steps).await?;
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            crate::IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
+    let dir = crate::commands::downloads_dir()?;
     let saved = loose_piped_save_inner(
         &state.pool,
         &state.secrets,
@@ -492,12 +490,12 @@ pub async fn loose_piped_save_inner(
     dir: &std::path::Path,
 ) -> Result<std::path::PathBuf, IpcError> {
     let run = loose_piped_inner(pool, secrets, registry, live, file, path, steps, commands).await?;
-    let name = match (name, &run) {
-        (Some(name), _) => name.to_owned(),
-        (None, crate::file_pipeline::PipeRun::Done { name, .. }) => counted(name, version),
-        (None, crate::file_pipeline::PipeRun::Failed { .. }) => path.to_owned(),
+    let own = match &run {
+        crate::file_pipeline::PipeRun::Done { name, .. } => counted(name, version),
+        // A failed run names nothing: `save_run_in` refuses it with its step.
+        crate::file_pipeline::PipeRun::Failed { .. } => String::new(),
     };
-    crate::commands::entity::save_run_in(run, dir, &name).await
+    crate::commands::entity::save_run_in(run, dir, name.unwrap_or(&own)).await
 }
 
 /// `name` with `version`'s count before its ending (#2869): `statusIn.json`

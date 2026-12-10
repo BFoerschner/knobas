@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { defaultPipeline, openLoose, openWith, withDefault, type RendererDefault } from "./defaults";
+import { defaultPipeline, openLoose, openWith, scoped, withDefault, type RendererDefault } from "./defaults";
 import { allRenderers, IMAGE, MARKDOWN, SOURCE, type Renderer } from "./registry";
 
 const PUML: Renderer = {
@@ -80,18 +80,18 @@ describe("openLoose", () => {
 
 describe("a default scoped to a page (#2850)", () => {
   const unwrap = { id: "unwrap", name: "Unwrap", steps: [{ step: "gunzip" as const }] };
-  const scoped: RendererDefault[] = [{ pattern: "Restow/desadvOut.idoc", renderer: "source", pipeline: "unwrap", scope: "wasm-fixture:survey-desk" }];
+  const onPage: RendererDefault[] = [{ pattern: "Restow/desadvOut.idoc", renderer: "source", pipeline: "unwrap", scope: "wasm-fixture:survey-desk" }];
 
   test("takes a loose file of its page, and neither a repository's file of the same path nor another page's", () => {
-    expect(defaultPipeline("Restow/desadvOut.idoc", scoped, [unwrap], "wasm-fixture:survey-desk")).toEqual({
+    expect(defaultPipeline("Restow/desadvOut.idoc", onPage, [unwrap], "wasm-fixture:survey-desk")).toEqual({
       pipeline: unwrap,
       pattern: "Restow/desadvOut.idoc",
       scope: "wasm-fixture:survey-desk",
     });
-    expect(defaultPipeline("Restow/desadvOut.idoc", scoped, [unwrap])).toBeNull();
-    expect(defaultPipeline("Restow/desadvOut.idoc", scoped, [unwrap], "other:page")).toBeNull();
-    expect(openWith(text("Restow/desadvOut.idoc"), BUILT_IN, scoped).pattern).toBeNull();
-    expect(openWith(text("Restow/desadvOut.idoc"), BUILT_IN, scoped, "wasm-fixture:survey-desk").pattern).toBe("Restow/desadvOut.idoc");
+    expect(defaultPipeline("Restow/desadvOut.idoc", onPage, [unwrap])).toBeNull();
+    expect(defaultPipeline("Restow/desadvOut.idoc", onPage, [unwrap], "other:page")).toBeNull();
+    expect(openWith(text("Restow/desadvOut.idoc"), BUILT_IN, onPage).pattern).toBeNull();
+    expect(openWith(text("Restow/desadvOut.idoc"), BUILT_IN, onPage, "wasm-fixture:survey-desk").pattern).toBe("Restow/desadvOut.idoc");
   });
 
   test("on its page it decides before an unscoped row of the same pattern saved before it; elsewhere that row stands", () => {
@@ -102,5 +102,15 @@ describe("a default scoped to a page (#2850)", () => {
     expect(openWith(text("Restow/statusIn.json"), BUILT_IN, both, "wasm-fixture:survey-desk").renderer?.id).toBe("source");
     expect(openWith(text("Restow/statusIn.json"), BUILT_IN, both).renderer?.id).toBe("markdown");
     expect(withDefault(both, "*.json", "image", "wasm-fixture:survey-desk")).toEqual([both[0], { ...both[1], renderer: "image" }]);
+  });
+
+  test("a blank scope names no page (#2869): its row is every file's, and a save given one keeps no scope", () => {
+    const blank: RendererDefault[] = [{ pattern: "*.idoc", renderer: "source", pipeline: "unwrap", scope: "" }];
+    expect(scoped(blank[0]!)).toBe(false);
+    expect(scoped({ ...blank[0]!, scope: "wasm-fixture:survey-desk" })).toBe(true);
+    expect(defaultPipeline("Restow/desadvOut.idoc", blank, [unwrap])).toEqual({ pipeline: unwrap, pattern: "*.idoc", scope: null });
+    expect(openWith(text("src/a.idoc"), BUILT_IN, blank, "other:page").pattern).toBe("*.idoc");
+    expect(withDefault([], "*.edi", "source", "")).toEqual([{ pattern: "*.edi", renderer: "source", pipeline: null }]);
+    expect(withDefault(blank, "*.idoc", "image")).toEqual([{ ...blank[0]!, renderer: "image" }]);
   });
 });

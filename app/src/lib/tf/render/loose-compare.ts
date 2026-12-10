@@ -7,8 +7,9 @@
  */
 import type { DiffFile, PipeRun } from "../../ipc/entity";
 import { contentEnding } from "../../render/defaults";
+import { endingOf, JSON_ENDINGS } from "../../render/json-sniff";
 import { XML_ENDINGS } from "../../render/languages";
-import { sized } from "../../render/pipeline";
+import { isBinary, sized } from "../../render/pipeline";
 import { lineDiff } from "../diff/line-diff";
 
 /** One side as it stands: still reading, the text it gave (named, for its kind), or why it gave none. */
@@ -34,8 +35,7 @@ export const unpiped = (why: string): CompareSide => ({ kind: "failed", why: `it
 
 /** A loose file's bytes as read, with no chain: its text, named by its path and content type. */
 export function sideOfBytes(bytes: Uint8Array, path: string, contentType: string | null): CompareSide {
-  // A NUL byte is what makes a file binary, as the backend tells one (`file_text::is_binary`).
-  if (bytes.includes(0)) return { kind: "failed", why: "it is binary, with no text to compare: put a step that decodes it on the pipeline" };
+  if (isBinary(bytes)) return { kind: "failed", why: "it is binary, with no text to compare: put a step that decodes it on the pipeline" };
   return { kind: "text", text: endless(new TextDecoder().decode(bytes)), name: path, contentType };
 }
 
@@ -46,17 +46,18 @@ export function sideOfRun(run: PipeRun): CompareSide {
   return { kind: "text", text: endless(run.output.text), name: run.name, contentType: null };
 }
 
-/** The endings a JSON document is named by, as the diff's *Rendered* plans one (`rendered.ts` `docHint`). */
-const JSON_ENDINGS: readonly string[] = ["json", "geojson", "webmanifest", "har"];
+/** The endings the JSON view opens (`json-sniff.ts`), which the diff's *Rendered* plans as JSON too (`rendered.ts` `docHint`). */
+const JSON_NAMED: ReadonlySet<string> = new Set(JSON_ENDINGS);
 
-/** What a side is by element: by its name's ending, as the viewer reads an XML file by it, else by its content type. */
+/**
+ * What a side is by element: by its name's ending, as the viewer reads an XML or a JSON file by it, else by its content
+ * type.
+ */
 function docKind(name: string, contentType: string | null): "xml" | "json" | null {
-  const base = name.slice(name.lastIndexOf("/") + 1);
-  const dot = base.lastIndexOf(".");
-  const ending = dot > 0 ? base.slice(dot + 1).toLowerCase() : null;
-  if (ending !== null && XML_ENDINGS.includes(ending)) return "xml";
-  if (ending !== null && JSON_ENDINGS.includes(ending)) return "json";
-  if (ending !== null) return null;
+  const ending = endingOf(name);
+  if (XML_ENDINGS.includes(ending)) return "xml";
+  if (JSON_NAMED.has(ending)) return "json";
+  if (ending !== "") return null;
   const typed = contentEnding(contentType);
   return typed === ".xml" ? "xml" : typed === ".json" ? "json" : null;
 }

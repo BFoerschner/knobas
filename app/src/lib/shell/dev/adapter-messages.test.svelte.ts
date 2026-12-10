@@ -179,12 +179,16 @@ test("Compare with before shows only on a message written again, and runs gunzip
   unwrap();
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
   expect(piped).toEqual([`${TRANSFER}-m5`]);
+  expect([...viewer()!.querySelectorAll<HTMLButtonElement>("header button")].find((b) => text(b) === "Download")!.title).toBe("Save what it shows to Downloads");
   press(compare()!);
   await until(() => viewer()!.querySelector(".tf-xsd-crow") !== null, "the comparison never drew");
   // The chain in the bar ran on the one before too, and the two JSON bodies compare by element.
   expect(piped).toEqual([`${TRANSFER}-m5`, `${TRANSFER}-m1`]);
   const rows = [...viewer()!.querySelectorAll(".tf-xsd-crow")].map((row) => `${text(row.querySelector(".tf-xsd-cmark"))} ${text(row.querySelector(".tf-xsd-cname"))}`);
   expect(rows).toEqual(["Changed .shipment.status"]);
+  // *Download* saves this version's output, not the comparison drawn (#2869), and says so.
+  const download = () => [...viewer()!.querySelectorAll<HTMLButtonElement>("header button")].find((b) => text(b) === "Download")!;
+  expect(download().title).toBe("Save this version's output to Downloads");
   press(viewer()!.querySelector<HTMLButtonElement>(".tf-xsd-cbtn")!);
   expect(text(viewer()!.querySelector(".tf-xsd-cfacts"))).toContain('"delivered" → "returned"');
   // By line, the one line that differs.

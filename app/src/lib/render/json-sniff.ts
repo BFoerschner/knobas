@@ -6,7 +6,8 @@
 export const JSON_ENDINGS = ["json", "geojson", "webmanifest", "har", "ipynb", "jsonl", "ndjson"] as const;
 const ENDINGS = new Set<string>(JSON_ENDINGS);
 
-const endingOf = (path: string): string => {
+/** The ending of `path`'s last part, lowercased and without its dot; empty where it has none. */
+export const endingOf = (path: string): string => {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";

@@ -18,7 +18,8 @@
     Downloads folder by the backend under the name the run gives (`statusIn.json` from `statusIn.json.gz` through
     gunzip). The backend runs the chain again where it runs it here, so nothing decoded crosses back. Off while the
     chain runs and where it failed, saying why: the one press that writes a loose file's content to disk (ADR-0069).
-    The value viewer's *Download* is the same save, under the name the value viewer gives.
+    The value viewer's *Download* is the same save, under the name the value viewer gives. While *Compare with before*
+    is drawn it still saves this version's output, not the comparison, and its title says so (#2869).
   - **The value viewer** (#2845): a value in the XML or JSON view opens in it as in a file, `Take` first, its chain run
     by `reads.piped` on the message's bytes. A chain kept for a field applies where its pattern takes the path.
   - **The offer** (`TfPipeOffer`): gunzip, unzstd, base64 or *Read as Windows-1252*, worked out from the bytes it holds
@@ -56,7 +57,7 @@
   import { ipcCommands, type CommandPort } from "../../render/command";
   import { defaultPipeline, looseSaves, makeDefaultPattern, openLoose, openWith, withPipeline } from "../../render/defaults";
   import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
-  import { pipedFile, savedAs, sized, stepName, suggestion } from "../../render/pipeline";
+  import { isBinary, pipedFile, savedAs, sized, stepName, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
@@ -114,8 +115,7 @@
       .then(
         (bytes) => {
           if (!live) return;
-          // A NUL byte is what makes a file binary, as the backend tells one (`file_text::is_binary`).
-          const binary = bytes.includes(0);
+          const binary = isBinary(bytes);
           read = { kind: "read", bytes, binary, text: binary ? "" : new TextDecoder().decode(bytes) };
         },
         (cause: unknown) => live && (read = { kind: "refused", why: ipcErrorMessage(cause) }),
@@ -315,7 +315,7 @@
         <button type="button" class="tf-btn tf-sm" bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
       {/if}
       {#if read.kind === "read"}
-        <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? "Save what it shows to Downloads"} onclick={() => void download()}>Download</button>
+        <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? (compared ? "Save this version's output to Downloads" : "Save what it shows to Downloads")} onclick={() => void download()}>Download</button>
       {/if}
     </span>
   </header>

@@ -949,12 +949,7 @@ pub(crate) async fn save_run(
     run: crate::file_pipeline::PipeRun,
     name: &str,
 ) -> Result<String, IpcError> {
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            crate::IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
+    let dir = crate::commands::downloads_dir()?;
     Ok(save_run_in(run, &dir, name).await?.display().to_string())
 }
 
