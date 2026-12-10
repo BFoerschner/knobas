@@ -111,12 +111,13 @@
   import TfRunMenu from "../oneoff/TfRunMenu.svelte";
   import TfCommitFile from "./TfCommitFile.svelte";
   import TfFilePipeline from "../render/TfFilePipeline.svelte";
+  import TfPipeOffer from "../render/TfPipeOffer.svelte";
   import type { PipeRun, PipeStep } from "../../ipc/entity";
   import { entityFilePipedSave } from "../../ipc/entity";
   import { filesDeclaring, jsonQueryOpen, xmlCheck, xsdLocations } from "../../ipc/api";
   import type { Elsewhere } from "../../render/xsd-locate";
   import { elsewhereOf } from "../render/xsd/xsd-point";
-  import { inputOf, pipedFile, pipelinePattern, savedAs, sized, stepName, suggestion } from "../../render/pipeline";
+  import { inputOf, pipedFile, pipelinePattern, savedAs, sized, suggestion } from "../../render/pipeline";
   import {
     commandSteps as appCommandSteps,
     namedPipelines as appPipelines,
@@ -1477,21 +1478,24 @@
 
   /**
    * **Suggestion chips** (#2265): with no pipeline on the file (none added, none a default), bytes that look gzip,
-   * zstd or base64 offer their unwrap step; it is never applied until clicked. *Not now* puts it away for the tab.
-   * A binary file's head is read through the byte read (kept by sha) only where no renderer reads its bytes.
+   * zstd or base64 offer their unwrap step, and text whose bytes are not UTF-8 offers Windows-1252 (#2841); it is
+   * never applied until clicked. *Not now* puts it away for the tab. A binary file's head is read through the byte
+   * read (kept by sha) only where no renderer reads its bytes; a text file's whole bytes only where its text shows
+   * U+FFFD, a byte UTF-8 did not read.
    */
   const notNow = new SvelteSet<string>();
-  let sniffed = $state<{ key: string; head: Uint8Array } | null>(null);
+  let sniffed = $state.raw<{ key: string; bytes: Uint8Array } | null>(null);
   $effect(() => {
-    const read = bytesRead;
-    const key = bytesAt;
+    const read = sniffRead;
+    const key = sniffAt;
     // Only a binary file nothing else draws: a PDF or an image reads its own bytes (and a PDF past its cap none).
     if (read === null || key === null || steps !== null || renderer?.input === "bytes") return;
     if (untrack(() => sniffed?.key) === key) return;
     let live = true;
+    const whole = untrack(() => file !== null && !file.binary);
     read().then(
       (bytes) => {
-        if (live) sniffed = { key, head: bytes.slice(0, 8) };
+        if (live) sniffed = { key, bytes: whole ? bytes : bytes.slice(0, 8) };
       },
       () => {},
     );
@@ -1501,8 +1505,8 @@
   });
   const suggested = $derived.by(() => {
     if (file === null || editing || fileMade !== null || steps !== null || ports.piped === undefined || notNow.has(file.path)) return null;
-    const head = file.binary && sniffed !== null && sniffed.key === bytesAt ? sniffed.head : null;
-    return suggestion(file, head);
+    const read = sniffed !== null && sniffed.key === sniffAt ? sniffed.bytes : null;
+    return suggestion(file, read);
   });
   let piped = $state<{ path: string; run: PipeRun } | null>(null);
   let piping = $state(false);
@@ -1895,16 +1899,31 @@
         ? JSON.stringify(["made", fileMade.token, fileMade.rel])
         : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
   );
-  const bytesRead = $derived.by(() => {
+  const bytesRead = $derived(bytesReader(bytesAt));
+  /** The byte read for a key `bytesAt` or `sniffAt` made. */
+  function bytesReader(key: string | null): (() => Promise<Uint8Array>) | null {
     const read = ports.fileBytes;
-    if (bytesAt !== null && fileMade !== null) {
-      const [, token, rel] = JSON.parse(bytesAt) as [string, string, string];
+    if (key !== null && fileMade !== null) {
+      const [, token, rel] = JSON.parse(key) as [string, string, string];
       return () => madePorts.fileBytes(token, rel);
     }
-    if (bytesAt === null || read === undefined) return null;
-    const [entityId, path, commit] = JSON.parse(bytesAt) as [string, string, string | null];
+    if (key === null || read === undefined) return null;
+    const [entityId, path, commit] = JSON.parse(key) as [string, string, string | null];
     return () => read(entityId, path, commit);
-  });
+  }
+  /**
+   * What the viewer's offer reads (#2265, #2841): a binary file's bytes where they are read anyway, else a text file's
+   * where its text shows U+FFFD, a byte UTF-8 did not read; `null` for any other file, which reads nothing more.
+   */
+  const sniffAt = $derived(
+    bytesAt ??
+      (file === null || file.binary || !file.text.includes("\uFFFD")
+        ? null
+        : fileMade !== null
+          ? JSON.stringify(["made", fileMade.token, fileMade.rel])
+          : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk)),
+  );
+  const sniffRead = $derived(sniffAt === bytesAt ? bytesRead : bytesReader(sniffAt));
   /**
    * The JAR view's reads for the archive shown (ux19), bound to where it was read: keyed by what they read, so a
    * re-read of the same file hands the view the same reads and it reads nothing again.
@@ -2841,22 +2860,16 @@
       {#if suggested !== null}
         {@const at = file.path}
         {@const chip = suggested}
-        <div class="tf-suggest" role="status">
-          <b>These bytes look {chip.kind}.</b>
-          <span>Nothing has been applied; you see the file as it is.</span>
-          <span class="tf-trail">
-            <button type="button" class="tf-btn tf-sm tf-primary" bind:this={suggestFace} onclick={() => pipes.set(at, [chip.step])}>Unwrap with {stepName(chip.step)}</button>
-            <button
-              type="button"
-              class="tf-btn tf-sm tf-ghost"
-              onclick={() => {
-                notNow.add(at);
-                // The line goes with the press, and *Pipeline* takes its place.
-                void tick().then(() => pipeFace?.focus());
-              }}>Not now</button
-            >
-          </span>
-        </div>
+        <TfPipeOffer
+          offer={chip}
+          bind:face={suggestFace}
+          onapply={() => pipes.set(at, [chip.step])}
+          onnotnow={() => {
+            notNow.add(at);
+            // The line goes with the press, and *Pipeline* takes its place.
+            void tick().then(() => pipeFace?.focus());
+          }}
+        />
       {/if}
       {#if steps !== null}
         {@const at = file.path}

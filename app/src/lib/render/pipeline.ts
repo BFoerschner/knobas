@@ -6,6 +6,7 @@
  */
 import type { CommandStep, KeptField, NamedPipelineDraft } from "../ipc/app";
 import type { Charset, PipeFormat, PipeRun, PipeStep } from "../ipc/entity";
+import { sniffBytes } from "./value-guess";
 
 /** The decompress step's choices, by the name the step goes by. */
 export const DECOMPRESSORS: readonly { step: "gunzip" | "unzstd" | "bunzip2" | "unxz"; label: string; ext: readonly string[] }[] = [
@@ -203,10 +204,10 @@ export function savedAs(
   return drafts.map((p, i) => (i === at ? { ...p, steps: [...steps] } : p));
 }
 
-/** An unwrap step the viewer offers (never applies) for bytes that look wrapped, and what they look like. */
+/** A step the viewer offers (never applies) for bytes that look wrapped or not UTF-8, and what they look like. */
 export interface Suggestion {
   step: PipeStep;
-  kind: "gzip-compressed" | "zstd-compressed" | "base64";
+  kind: "gzip-compressed" | "zstd-compressed" | "base64" | "windows-1252";
 }
 
 /** At least this many base64 characters before text is taken for base64. */
@@ -216,6 +217,10 @@ const BASE64_AT_LEAST = 16;
  * What a file looks wrapped in (#2265): gzip or zstd by their magic bytes (`bytes`, a binary file's head, `null`
  * when not read), or base64 for text that is nothing else: lines of the base64 alphabet only, padded to a multiple
  * of four, mixing upper case, lower case and digits (hex and plain words don't).
+ *
+ * Text whose bytes UTF-8 does not read is offered Windows-1252 (#2841): `bytes` are then the text file's whole bytes,
+ * read where its text shows U+FFFD. `binary` means a NUL byte was seen, as the backend tells a binary file, so a binary
+ * file is never offered a character set.
  */
 export function suggestion(file: { binary: boolean; text: string }, bytes: Uint8Array | null): Suggestion | null {
   if (file.binary) {
@@ -224,9 +229,29 @@ export function suggestion(file: { binary: boolean; text: string }, bytes: Uint8
     if (bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd) return { step: { step: "unzstd" }, kind: "zstd-compressed" };
     return null;
   }
+  if (bytes !== null && readsAsWindows1252(bytes)) return { step: { step: "charset", charset: "windows1252" }, kind: "windows-1252" };
   const joined = file.text.trim().replace(/\r?\n/g, "");
   if (joined.length < BASE64_AT_LEAST || joined.length % 4 !== 0) return null;
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(joined)) return null;
   if (!/[A-Z]/.test(joined) || !/[a-z]/.test(joined) || !/[0-9+/]/.test(joined)) return null;
   return { step: { step: "base64_decode" }, kind: "base64" };
+}
+
+/** What the viewer knows by its first bytes and draws or unwraps as such: never offered a character set. */
+const KNOWN_BY_HEAD = new Set(["pdf", "zip", "gzip", "zstd"]);
+
+/**
+ * Whether bytes are text in a single-byte character set (#2841): not valid UTF-8, no NUL byte anywhere, and not a
+ * format the viewer knows by its first bytes (an image, a PDF, a zip, gzip, zstd). An SVG is text and is offered.
+ */
+export function readsAsWindows1252(bytes: Uint8Array): boolean {
+  if (bytes.includes(0)) return false;
+  const head = sniffBytes(bytes.subarray(0, 16));
+  if (head !== null && (KNOWN_BY_HEAD.has(head.kind) || (head.kind === "image" && head.mime !== "image/svg+xml"))) return false;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return false;
+  } catch {
+    return true;
+  }
 }
