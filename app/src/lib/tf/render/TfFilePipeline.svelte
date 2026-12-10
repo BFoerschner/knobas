@@ -13,7 +13,9 @@
 
   #2265: *Add step* also lists the person's own command steps (*Your commands*, saved in Settings › Renderers).
   *Save as default for `*.json.gz`…* asks for a name and a pattern and hands them to `onsave`; a pipeline shown
-  because it is a pattern's default says so where *Not saved* stands.
+  because it is a pattern's default says so where *Not saved* stands. On a loose file (#2850) `saves` puts one such
+  button per pattern in its place, each in its own words (*Save as default for desadvOut.idoc in Restow…*, *…in every
+  folder*), and the same form opens on the pattern pressed.
 
   On a value (the XML view's design, 2026-11-23, section 16; `source="value"`): `value → step → step → renderer`, the
   last box a select of the renderers that can take what the chain gives, and where the chain came from said in
@@ -45,6 +47,7 @@
     commands = [],
     saved = null,
     savePattern = "",
+    saves = null,
     savedName = "",
     onsave,
     onaddcommand,
@@ -78,6 +81,8 @@
     saved?: { name: string; pattern: string } | null;
     /** The pattern *Save as default* offers. */
     savePattern?: string;
+    /** Several patterns to save as, each its own button in its own words, in place of {@link savePattern}'s one. */
+    saves?: readonly { pattern: string; words: string }[] | null;
     /** The name *Save as default* offers (the default's, when these steps were edited from one). */
     savedName?: string;
     /** Saves the steps as `name`, the default for `pattern`; no button without it. */
@@ -323,9 +328,22 @@
       >{running ? "Running…" : status !== null ? status : saved !== null ? `${saved.name}, the default for ${saved.pattern}` : steps.length > 0 ? "Not saved" : ""}</span
     >
     {#if onsave !== undefined && saved === null && steps.length > 0 && saving === null}
-      <button type="button" class="tf-btn tf-sm" bind:this={saveFace} onclick={() => (saving = { name: savedName, pattern: savePattern })}
-        >Save as default for <span class="tf-pmono">{savePattern}</span>…</button
-      >
+      {#if saves !== null}
+        {#each saves as offer (offer.pattern)}
+          <button
+            type="button"
+            class="tf-btn tf-sm"
+            onclick={(event) => {
+              saveFace = event.currentTarget;
+              saving = { name: savedName, pattern: offer.pattern };
+            }}>{offer.words}</button
+          >
+        {/each}
+      {:else}
+        <button type="button" class="tf-btn tf-sm" bind:this={saveFace} onclick={() => (saving = { name: savedName, pattern: savePattern })}
+          >Save as default for <span class="tf-pmono">{savePattern}</span>…</button
+        >
+      {/if}
     {/if}
     {#if edited && steps.length > 0}
       <button type="button" class="tf-btn tf-sm tf-ghost" onclick={reset}>Reset</button>

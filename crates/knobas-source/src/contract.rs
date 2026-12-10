@@ -1036,7 +1036,8 @@ where
     //     item's *Trace* tab).
     // 43. A file list keeps its shape (spec #2838, #2842, interface
     //     1.13.0): each loose file's key and path not empty, no two keys
-    //     alike in a view, its pick a key the page names, and a short list's
+    //     alike in a view, a `follows` naming a loose file of the same view
+    //     (#2848), its pick a key the page names, and a short list's
     //     `opens` (#2847) naming only keys the page names -- see
     //     `SourceView::check_file_lists`. Held in this loop, the tabs it
     //     reads included (a transfer's messages stand on its *Messages*
@@ -3859,6 +3860,9 @@ mod tests {
         /// key the page does not name, where the conforming one opens
         /// `tab=files` (clause 43).
         DrawsAShortFileListOpeningAKeyThePageLacks,
+        /// The same, its second loose file following `m-9`, which no file
+        /// list of the view names (clause 43, #2848).
+        DrawsAFileListFollowingAFileItLacks,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4103,7 +4107,8 @@ mod tests {
                         | Behavior::DrawsAFileListKeyedTwice
                         | Behavior::DrawsAFileListWithABlankKey
                         | Behavior::DrawsAFileListPickedByAKeyThePageLacks
-                        | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks => {
+                        | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
+                        | Behavior::DrawsAFileListFollowingAFileItLacks => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab", "file"]),
@@ -4809,7 +4814,8 @@ mod tests {
                 Behavior::DrawsAFileListKeyedTwice => Some(("m-1", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListWithABlankKey => Some((" ", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListPickedByAKeyThePageLacks
-                | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks => {
+                | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
+                | Behavior::DrawsAFileListFollowingAFileItLacks => {
                     Some(("m-2", "Shipping/statusIn.json"))
                 }
                 _ => None,
@@ -4819,6 +4825,11 @@ mod tests {
                 serde_json::json!({ "view": ["files"] })
             } else {
                 serde_json::json!({ "tab": ["files"] })
+            };
+            // The conforming list's second file follows its first (#2848).
+            let follows = match self.behavior {
+                Behavior::DrawsAFileListFollowingAFileItLacks => "m-9",
+                _ => "m-1",
             };
             let pick = if self.behavior == Behavior::DrawsAFileListPickedByAKeyThePageLacks {
                 "message"
@@ -4838,7 +4849,7 @@ mod tests {
                         { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml",
                                     "content_type": "application/xml", "size": 812, "unchanging": true },
                           "line": "Map to DESADV" },
-                        { "file": { "key": key, "path": path } },
+                        { "file": { "key": key, "path": path, "follows": follows } },
                     ] }])
                 } else {
                     serde_json::json!([{
@@ -6013,6 +6024,17 @@ mod tests {
         rejects(
             Behavior::DrawsAShortFileListOpeningAKeyThePageLacks,
             "clause 43: a short file list's rows open key \"view\", which its page does not name",
+        )
+        .await;
+    }
+
+    /// *Compare with before* reads the loose file a `follows` names from the
+    /// same view, so one the view does not name is refused (#2848).
+    #[tokio::test]
+    async fn rejects_a_loose_file_following_one_the_view_does_not_name() {
+        rejects(
+            Behavior::DrawsAFileListFollowingAFileItLacks,
+            "clause 43: loose file \"m-2\" follows \"m-9\", which no file list of the view names",
         )
         .await;
     }

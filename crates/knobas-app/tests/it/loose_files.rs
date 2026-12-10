@@ -123,11 +123,11 @@ fn messages_tab(key: &str) -> PageAddress {
     address
 }
 
-/// The transfer's *Messages* tab names its four messages and not a byte of
+/// The transfer's *Messages* tab names its five messages and not a byte of
 /// any, and the answer the page holds for it, in `sync.held_read`, holds
 /// their names and sizes and none of their content.
 #[tokio::test]
-async fn the_messages_tab_names_four_loose_files_and_holds_no_content() {
+async fn the_messages_tab_names_five_loose_files_and_holds_no_content() {
     let y = yard("loose-files-view").await;
     let key = y.transfer().await;
     let view = y.view(&messages_tab(&key)).await;
@@ -154,7 +154,8 @@ async fn the_messages_tab_names_four_loose_files_and_holds_no_content() {
             "statusIn.json.gz",
             "ordersOut.edi",
             "invoiceOut",
-            "desadvOut.idoc"
+            "desadvOut.idoc",
+            "statusIn.json.gz"
         ]
     );
 
@@ -211,6 +212,61 @@ async fn a_message_s_bytes_are_read_and_a_real_chain_decodes_them() {
     }
 }
 
+/// *Compare with before* (#2848): the message written again names the one it
+/// follows, and gunzip, run through the app on both as on any loose file,
+/// gives the two JSON texts the viewer's diff is made from: the same
+/// shipment, its `status` changed.
+#[tokio::test]
+async fn gunzip_on_a_message_and_the_one_it_follows_gives_the_two_texts_compared() {
+    let y = yard("loose-files-compare").await;
+    let key = y.transfer().await;
+    let address = messages_tab(&key);
+    let files: Vec<knobas_source::view::LooseFile> = y
+        .view(&address)
+        .await
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::FileList { files, .. } => {
+                Some(files.iter().map(|entry| entry.file.clone()).collect())
+            }
+            _ => None,
+        })
+        .expect("a file list");
+    let after = files
+        .iter()
+        .find(|file| file.follows.is_some())
+        .expect("a message written again");
+    let before = files
+        .iter()
+        .find(|file| Some(&file.key) == after.follows.as_ref())
+        .expect("the one it follows, in the same list");
+    assert_eq!(before.path, after.path, "one variable written twice");
+
+    let at = LooseAt::Page(address);
+    let mut texts = Vec::new();
+    for file in [before, after] {
+        match y
+            .piped(&at, &file.key, &file.path, &[PipeStep::Gunzip])
+            .await
+        {
+            PipeRun::Done {
+                output: PipeOutput::Text { text },
+                ..
+            } => texts.push(serde_json::from_str::<serde_json::Value>(&text).expect("JSON")),
+            other => panic!("gunzip on {}: {other:?}", file.key),
+        }
+    }
+    let [before, after] = texts.as_slice() else {
+        unreachable!()
+    };
+    assert_eq!(before["shipment"]["status"], "delivered");
+    assert_eq!(after["shipment"]["status"], "returned");
+    let mut same = after.clone();
+    same["shipment"]["status"] = before["shipment"]["status"].clone();
+    assert_eq!(&same, before, "the status is the one change");
+}
+
 /// A key the view did not name is the adapter's refusal, said as an error.
 #[tokio::test]
 async fn a_key_no_view_named_is_refused() {
@@ -228,6 +284,80 @@ async fn a_key_no_view_named_is_refused() {
     .await
     .expect_err("no such message");
     assert!(error.message.contains("wrote no message"), "{error:?}");
+}
+
+/// *Download* (#2849): what gunzip gave the gzip message is saved under the
+/// message's name with the ending the step gives, `statusIn.json`, and a
+/// second press takes a free name beside it. The decoded JSON is what lands.
+/// A name given, as the value viewer gives its own (#2845), is the one used.
+#[tokio::test]
+async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
+    let y = yard("loose-files-download").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let downloads = tempfile::tempdir().unwrap();
+    let m1 = format!("{key}-m1");
+    let save = |name: Option<&'static str>| {
+        knobas_app::commands::sources::loose_piped_save_inner(
+            &y.pool,
+            &y.secrets,
+            &y.registry,
+            &y.live,
+            ("yard", &at, &m1),
+            "Discharge/statusIn.json.gz",
+            &[PipeStep::Gunzip],
+            &[],
+            name,
+            downloads.path(),
+        )
+    };
+    let first = save(None).await.expect("the run is saved");
+    let second = save(None).await.expect("the run is saved again");
+    let named = save(Some("shipment-statusIn.json"))
+        .await
+        .expect("the run is saved under the name given");
+    let name = |at: &std::path::Path| at.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        (name(&first), name(&second), name(&named)),
+        (
+            "statusIn.json".to_owned(),
+            "statusIn (1).json".to_owned(),
+            "shipment-statusIn.json".to_owned()
+        )
+    );
+    assert_eq!(first.parent(), Some(downloads.path()));
+    let saved = std::fs::read_to_string(&first).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&saved).expect("JSON was saved");
+    assert_eq!(json["shipment"]["status"], "delivered");
+}
+
+/// A chain that fails saves nothing and says which step failed and why.
+#[tokio::test]
+async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
+    let y = yard("loose-files-download-failed").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let downloads = tempfile::tempdir().unwrap();
+    // The EDIFACT message is no gzip.
+    let error = knobas_app::commands::sources::loose_piped_save_inner(
+        &y.pool,
+        &y.secrets,
+        &y.registry,
+        &y.live,
+        ("yard", &at, &format!("{key}-m2")),
+        "Discharge/ordersOut.edi",
+        &[PipeStep::Gunzip],
+        &[],
+        None,
+        downloads.path(),
+    )
+    .await
+    .expect_err("a failed run is refused");
+    assert!(
+        error.message.starts_with("step 1, gunzip, failed:"),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read_dir(downloads.path()).unwrap().count(), 0);
 }
 
 /// The value viewer inside a message (#2845, ADR-0059): `Take` cuts the XML

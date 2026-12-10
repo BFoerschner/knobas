@@ -69,7 +69,7 @@ The SDK's version is the interface version it binds, and you choose it by the kn
 | 1.10.0 | the payloads family of #2778, a refresh handed the payload the mirror holds: [`payload-refresh`](reference/interface.md#interface-payload-refresh-exported-optional-since-1100) |
 | 1.11.0 | what spec #2784 adds to a page, inside a view's JSON: [the interface's version history](reference/interface.md#version-history) |
 | 1.12.0 | a backfill handed the cursor it discards, a search's choice of field in the filters block, and a rail drawn from the mirror's counts: [the interface's version history](reference/interface.md#version-history) |
-| 1.13.0 | a loose file: the `file_list` block and the byte read `loose-files.loose-bytes` (#2842), a `problem` block's links and a short file list (#2847), and what spec #2838 adds after it: [the interface's version history](reference/interface.md#version-history) |
+| 1.13.0 | a loose file: the `file_list` block and the byte read `loose-files.loose-bytes` (#2842), a `problem` block's links and a short file list (#2847), a loose file's `follows` (#2848), and what spec #2838 adds after it: [the interface's version history](reference/interface.md#version-history) |
 
 ## Where a release lives
 

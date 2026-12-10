@@ -57,6 +57,11 @@
       ? (files.find((entry) => entry.file.key === named) ?? null)
       : ((carried === null ? undefined : files.filter((entry) => entry.file.path === carried).at(-1)) ?? files[0] ?? null),
   );
+  /** The loose file the shown one follows, where the list holds it (#2848): what *Compare with before* compares it with. */
+  const before = $derived.by(() => {
+    const follows = shown?.file.follows;
+    return follows === undefined ? null : (files.find((entry) => entry.file.key === follows)?.file ?? null);
+  });
   const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
   // Zen works on the viewer as on a file (#2842): the page is Zen's while the viewer stands.
   $effect(() => {
@@ -113,7 +118,7 @@
   {#if reads !== null}
     <div class="tf-flist-view">
       {#if shown !== null}
-        <TfLooseDraw file={shown.file} {reads} />
+        <TfLooseDraw file={shown.file} {before} {reads} />
       {:else if named !== null}
         <p class="tf-banner tf-info" role="status">This list holds no file “{named}”.</p>
       {/if}

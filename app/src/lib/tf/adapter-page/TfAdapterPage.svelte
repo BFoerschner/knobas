@@ -32,7 +32,7 @@
 -->
 <script module lang="ts">
   import { submitWrite, submitWrites } from "../../ipc/entity";
-  import { looseBytes, loosePiped, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
+  import { looseBytes, loosePiped, loosePipedSave, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
   import type { LeftOutPorts } from "./left-out.svelte";
   import type { OlderPorts } from "./older.svelte";
@@ -47,9 +47,10 @@
   interface LoosePorts {
     looseBytes: typeof looseBytes;
     loosePiped: typeof loosePiped;
+    loosePipedSave: typeof loosePipedSave;
   }
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, looseBytes, loosePiped, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, looseBytes, loosePiped, loosePipedSave, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
 </script>
 
 <script lang="ts">
@@ -501,6 +502,9 @@
       get id() {
         return `loose:${source?.id ?? sourceId ?? ""}`;
       },
+      get page() {
+        return page?.role ?? "";
+      },
       bytes: (key) => {
         const [id, at] = [source?.id, here];
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
@@ -510,6 +514,11 @@
         const [id, at] = [source?.id, here];
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
         return heldInFlight(id, () => ports.loosePiped(id, { page: at }, key, path, steps));
+      },
+      save: (key, path, steps, name) => {
+        const [id, at] = [source?.id, here];
+        if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
+        return heldInFlight(id, () => ports.loosePipedSave(id, { page: at }, key, path, steps, name ?? null));
       },
     },
     // The page's keys on a file list's viewer (#2846): `[` and `]`, and the path `J` and `K` carry.
