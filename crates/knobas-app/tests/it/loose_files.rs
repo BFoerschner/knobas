@@ -449,7 +449,8 @@ async fn a_never_changing_message_is_read_once_and_its_chain_run_once() {
 }
 
 /// A message the fixture marks as may-change (the IDoc) is asked for on
-/// each press, and its chain runs on each.
+/// each press, and its chain runs on each, whatever an earlier press on
+/// the same key was marked.
 #[tokio::test]
 async fn a_message_that_may_change_is_read_on_each_press() {
     let y = yard("loose-files-may-change").await;
@@ -469,6 +470,18 @@ async fn a_message_that_may_change_is_read_on_each_press() {
     y.piped_with(&at, &file, &steps, &commands).await;
     assert_eq!(runs(&log), 2);
     assert_eq!(y.asked().await, 4);
+
+    // The mark is the view's at each press: the may-change reads kept
+    // nothing a press on it marked unchanging could be answered with, and
+    // what that press kept answers no later press marked may-change.
+    let marked = LooseFile {
+        unchanging: true,
+        ..file.clone()
+    };
+    y.bytes(&at, &marked).await;
+    assert_eq!(y.asked().await, 5, "nothing was kept to answer it");
+    y.bytes(&at, &file).await;
+    assert_eq!(y.asked().await, 6, "a may-change press is asked again");
 }
 
 /// The kept bytes go with the built source (ADR-0032): a changed config
