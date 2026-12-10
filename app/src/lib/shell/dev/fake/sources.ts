@@ -10,7 +10,8 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
+import type { LooseAt, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
+import { fakeLooseBytes, fakeLoosePiped } from "./views/messages";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
@@ -992,6 +993,17 @@ export function handlers(): Handlers {
       const view = fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
       if (view !== null) heldPages.set(heldPageKey(id, args["address"] as PageAddress), { ...view, held_at: new Date().toISOString() });
       return view;
+    },
+    // A transfer's message (#2842): its bytes, and the steps the fake knows run on them, as the fixture's.
+    loose_bytes: (args) => {
+      const at = args["at"] as LooseAt;
+      if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
+      return fakeLooseBytes(at.page.path, String(args["key"] ?? ""));
+    },
+    loose_piped: (args) => {
+      const at = args["at"] as LooseAt;
+      if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
+      return fakeLoosePiped(at.page.path, String(args["key"] ?? ""), String(args["path"] ?? ""), (args["steps"] ?? []) as PipeStep[]);
     },
     // The rail of a source's page (#2735), as the fixture answers it.
     page_rail: (args) => {

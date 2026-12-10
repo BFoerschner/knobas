@@ -8,7 +8,7 @@
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
   its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
-  and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  a file list with the viewer beside its picked loose file (#2842), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
   stays in view. An arrangement draws what it holds with this same renderer and the same host, each
   block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
   (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
@@ -24,6 +24,7 @@
   import type { LeftOutRow } from "../adapter-page/left-out.svelte";
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
+  import type { LooseReads } from "../render/TfLooseDraw.svelte";
 
   /**
    * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
@@ -142,6 +143,11 @@
      * Absent on a detail, which holds no such row.
      */
     leftOut?: LeftOutHost | undefined;
+    /**
+     * How a file list's viewer reads the loose file picked (spec #2838, #2842): its bytes and a pipeline over them, from
+     * the source, for the address the view answered for. Absent on a detail, whose file list draws no viewer.
+     */
+    loose?: LooseReads | undefined;
   }
 
   /**
@@ -180,6 +186,7 @@
   import TfBlockFilters from "./TfBlockFilters.svelte";
   import TfBlockTable from "./TfBlockTable.svelte";
   import TfTimeline from "./TfTimeline.svelte";
+  import TfFileList from "./TfFileList.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
@@ -311,6 +318,9 @@
       <TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />
     {/snippet}
     <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 ? acts : undefined} />
+  {:else if block.type === "file_list"}
+    <!-- Loose files and the viewer beside the picked one (#2842): the pick is a key of the address's view state. -->
+    <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null ? null : (host.loose ?? null)} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

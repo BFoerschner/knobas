@@ -31,7 +31,7 @@
 -->
 <script module lang="ts">
   import { submitWrite, submitWrites } from "../../ipc/entity";
-  import { pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
+  import { looseBytes, loosePiped, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
   import type { LeftOutPorts } from "./left-out.svelte";
   import type { OlderPorts } from "./older.svelte";
@@ -40,9 +40,15 @@
   import type { WritePorts } from "./writes.svelte";
 
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts;
+  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts;
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
+  /** A file list's reads of a loose file (#2842): its bytes and a pipeline over them, on a press. */
+  interface LoosePorts {
+    looseBytes: typeof looseBytes;
+    loosePiped: typeof loosePiped;
+  }
+
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, looseBytes, loosePiped, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
 </script>
 
 <script lang="ts">
@@ -75,7 +81,7 @@
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
   import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
-  import { LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
+  import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import TfLive from "./TfLive.svelte";
@@ -487,6 +493,23 @@
         return () => joined.delete(keys);
       },
       of: (table, key) => lookIn(leftOuts, table)?.of(reads.drawn, key),
+    },
+    // A file list's viewer (#2842): the picked loose file's bytes, read from the source the address names for the address
+    // the view answered for, on the press that opened it. A person's read, one of the source's four in flight.
+    loose: {
+      get id() {
+        return `loose:${source?.id ?? sourceId ?? ""}`;
+      },
+      bytes: (key) => {
+        const [id, at] = [source?.id, here];
+        if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
+        return heldInFlight(id, () => ports.looseBytes(id, { page: at }, key));
+      },
+      piped: (key, path, steps) => {
+        const [id, at] = [source?.id, here];
+        if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
+        return heldInFlight(id, () => ports.loosePiped(id, { page: at }, key, path, steps));
+      },
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {

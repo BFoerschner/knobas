@@ -52,7 +52,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
-import type { Pace, PageAddress, PageRail, ShownView, SourceView, TableRow } from "./generated/entity";
+import type { LooseAt, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -266,6 +266,25 @@ export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean>
  */
 export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
   return invoke<SourceView | null>("page_view", { sourceId, address, behind });
+}
+
+/**
+ * The bytes of the loose file keyed `key` that source `sourceId`'s view of `at` named (spec #2838, #2842, ADR-0069),
+ * raw: read live on the press that opens it, a person's read, and kept nowhere. Rejects with `invalid` for a file past
+ * 50 MiB (the message names its size and the cap) or a source whose adapter reads no loose files, and otherwise as
+ * {@link pageView} does.
+ */
+export async function looseBytes(sourceId: string, at: LooseAt, key: string): Promise<Uint8Array> {
+  const answer = await invoke<ArrayBuffer | ArrayLike<number>>("loose_bytes", { sourceId, at, key });
+  return answer instanceof ArrayBuffer ? new Uint8Array(answer) : Uint8Array.from(answer);
+}
+
+/**
+ * A file pipeline over that loose file (#2842): `steps` over its bytes, read as {@link looseBytes} reads them, in the
+ * backend. `path` is the loose file's path, which names what the steps give. A step that fails is an answer.
+ */
+export function loosePiped(sourceId: string, at: LooseAt, key: string, path: string, steps: PipeStep[]): Promise<PipeRun> {
+  return invoke<PipeRun>("loose_piped", { sourceId, at, key, path, steps });
 }
 
 /**

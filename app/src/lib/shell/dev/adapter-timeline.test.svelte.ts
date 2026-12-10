@@ -23,14 +23,14 @@ const FAILURE = "Lift failed. The crane did not answer within 30 s.";
 /** The tabs the shown page's head draws, the open one marked `*`. */
 const tabs = () => [...(shown()?.querySelectorAll('nav:has(a[href$="tab=trace"]) a') ?? [])].map((a) => `${text(a)}${a.getAttribute("aria-current") === "page" ? "*" : ""}`);
 
-test("a transfer has two tabs, Overview and Trace, and its trace stands on Trace alone", async () => {
+test("a transfer has the tabs Overview, Trace and Messages, and its trace stands on Trace alone", async () => {
   await openPage(AT);
   await until(() => tabs().length > 0, "the tabs never drew");
-  expect(tabs()).toEqual(["Overview*", "Trace"]);
+  expect(tabs()).toEqual(["Overview*", "Trace", "Messages"]);
   expect(timeline()).toEqual([]);
   press(shown()!.querySelector('nav a[href$="tab=trace"]')!);
   await until(() => timeline().length > 0, "the trace never drew");
-  expect(tabs()).toEqual(["Overview", "Trace*"]);
+  expect(tabs()).toEqual(["Overview", "Trace*", "Messages"]);
 });
 
 test("Trace lists a transfer's entries oldest first to the millisecond, a step's start drawn as a heading", async () => {
@@ -190,7 +190,7 @@ test("a press on a step opens Trace with that step's heading in view and marked"
   press(steps.segment(1));
   await until(() => timeline().length === 3, "the trace never drew");
   expect(location.hash).toBe(AT_ENTRY(1));
-  expect(tabs()).toEqual(["Overview", "Trace*"]);
+  expect(tabs()).toEqual(["Overview", "Trace*", "Messages"]);
   expect(timeline.marked()).toEqual([LIFT]);
   await until(() => scrolled.length > 0, "the step's entry was never brought into view");
   expect(scrolled).toEqual([timeline.elements()[1]]);

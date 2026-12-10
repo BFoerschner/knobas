@@ -32,6 +32,7 @@ import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
+import { MESSAGE_PICK, MESSAGES_TAB, messagesOf } from "./messages";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -45,7 +46,7 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in"];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in", MESSAGE_PICK];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -724,9 +725,17 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
       tabs: [
         { name: "Overview", key: "tab", value: null },
         { name: "Trace", key: "tab", value: "trace" },
+        // Its messages (#2842), as the fixture's 1.13.0 build names them.
+        { name: "Messages", key: "tab", value: MESSAGES_TAB },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace)]),
-    ...(tab === "trace" ? (trace === null ? [] : [timelineOf(trace, found, entry)]) : overview),
+    ...(tab === "trace"
+      ? trace === null
+        ? []
+        : [timelineOf(trace, found, entry)]
+      : tab === MESSAGES_TAB
+        ? [messagesOf(key, found.head.facts.find(([label]) => label === "Flow")?.[1] ?? "", found.steps)]
+        : overview),
   ]);
 }
 

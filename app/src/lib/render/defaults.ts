@@ -24,7 +24,7 @@
  *   picks its own by its name.
  */
 import type { NamedPipeline, RendererDefault } from "../ipc/app";
-import { accepts, fits, type Renderer } from "./registry";
+import { accepts, fits, SOURCE, type Renderer } from "./registry";
 
 export type { RendererDefault };
 
@@ -89,6 +89,57 @@ export function openWith(
     if (renderer) return { offered, renderer, pattern: d.pattern };
   }
   return { offered, renderer: offered[0] ?? null, pattern: null };
+}
+
+/**
+ * The ending a content type names (spec #2838, #2842): the one a file of that type would have, which picks the renderer
+ * a loose file opens with where no default takes its path. A structured suffix (`+xml`, `+json`) names its format;
+ * parameters (`; charset=…`) are left out. `null` for a type that names none knobas draws by.
+ */
+export function contentEnding(contentType: string | null): string | null {
+  if (contentType === null) return null;
+  const type = contentType.split(";")[0]!.trim().toLowerCase();
+  const known = CONTENT_ENDINGS[type];
+  if (known !== undefined) return known;
+  if (type.endsWith("+xml")) return ".xml";
+  if (type.endsWith("+json")) return ".json";
+  if (type.startsWith("image/")) return `.${type.slice("image/".length)}`;
+  return null;
+}
+
+const CONTENT_ENDINGS: Readonly<Record<string, string>> = {
+  "application/xml": ".xml",
+  "text/xml": ".xml",
+  "application/json": ".json",
+  "application/x-ndjson": ".ndjson",
+  "application/pdf": ".pdf",
+  "text/markdown": ".md",
+  "text/html": ".html",
+  "application/java-archive": ".jar",
+  "image/svg+xml": ".svg",
+  "image/jpeg": ".jpg",
+};
+
+/**
+ * What a loose file opens with (spec #2838, #2842): the default whose pattern takes its path best, as a file does;
+ * where none does, the renderer its content type names ({@link contentEnding}), if that one takes the file as read;
+ * else what its path alone opens it with. The content type's renderer joins the switcher's list first.
+ */
+export function openLoose(
+  file: { path: string; binary: boolean; text?: string },
+  contentType: string | null,
+  all: readonly Renderer[],
+  defaults: readonly RendererDefault[],
+): Opened {
+  const opened = openWith(file, all, defaults);
+  if (opened.pattern !== null) return opened;
+  const ending = contentEnding(contentType);
+  if (ending === null) return opened;
+  // Source takes any text whatever its type: it is no renderer the type names.
+  const named = openWith({ ...file, path: `loose${ending}` }, all, []).renderer;
+  if (named === null || named.id === SOURCE.id) return opened;
+  const offered = opened.offered.includes(named) ? opened.offered : [named, ...opened.offered];
+  return { offered, renderer: named, pattern: null };
 }
 
 /** The pattern *Make default* writes for a file: `*.<extension>`, lowercase, or the file's whole name without one. */

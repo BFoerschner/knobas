@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
-import { defaultPipeline, openWith, type RendererDefault } from "./defaults";
-import { IMAGE, MARKDOWN, SOURCE, type Renderer } from "./registry";
+import { defaultPipeline, openLoose, openWith, type RendererDefault } from "./defaults";
+import { allRenderers, IMAGE, MARKDOWN, SOURCE, type Renderer } from "./registry";
 
 const PUML: Renderer = {
   id: "command:plantuml",
@@ -49,5 +49,31 @@ describe("defaultPipeline (#2265)", () => {
     const list = [row("*.gz", "b64"), row("events.json.gz", null, "source"), row("*.json.gz", "gone"), row("logs/*.json.gz", "gz-json")];
     expect(defaultPipeline("logs/events.json.gz", list, [gz, b64])?.pipeline).toBe(gz);
     expect(defaultPipeline("events.json.gz", list, [gz, b64])).toEqual({ pipeline: b64, pattern: "*.gz" });
+  });
+});
+
+describe("openLoose", () => {
+  // A message with no ending and no XML declaration (#2842): only its content type says it is XML.
+  const invoice = { path: "Load/invoiceOut", binary: false, text: '<invoice number="INV-0042"><total>1840.00</total></invoice>\n' };
+  const ALL = allRenderers();
+
+  test("with no default for its path, a loose file opens with the renderer its content type names", () => {
+    expect(openWith(invoice, ALL, []).renderer?.id).toBe("source");
+    const opened = openLoose(invoice, "application/xml", ALL, []);
+    expect(opened.renderer?.id).toBe("xml");
+    expect(opened.offered.map((r) => r.id)).toContain("source");
+    expect(openLoose(invoice, "application/vnd.invoice+xml; charset=utf-8", ALL, []).renderer?.id).toBe("xml");
+  });
+
+  test("a default whose pattern takes its path comes before its content type", () => {
+    const mine: RendererDefault[] = [{ pattern: "Load/*", renderer: "source", pipeline: null }];
+    expect(openLoose(invoice, "application/xml", ALL, mine)).toMatchObject({ renderer: { id: "source" }, pattern: "Load/*" });
+  });
+
+  test("a content type that names nothing the file can be drawn as leaves it to its path", () => {
+    expect(openLoose(invoice, "application/edifact", ALL, []).renderer?.id).toBe("source");
+    expect(openLoose(invoice, null, ALL, []).renderer?.id).toBe("source");
+    // JSON named for text that is no JSON is not drawn as JSON.
+    expect(openLoose(invoice, "application/json", ALL, []).renderer?.id).toBe("source");
   });
 });

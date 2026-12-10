@@ -165,3 +165,19 @@
 .tf-tl-e { scroll-margin-top: 16px; }
 .tf-tl-e[aria-current="true"] { outline: 2px solid var(--ink); outline-offset: -2px; }
 @media (max-width: 700px) { .tf-tl-e { grid-template-columns: 92px 8px minmax(0, 1fr); } .tf-tl-label { display: none; } }
+
+/* A file list (spec #2838, #2842): the loose files a view names, each its name, its line and its size, beside the Code
+   page's viewer on the picked one; as the mockup's messages (`mockups/orchestra`, `.tf-or-mgrid`). The list stays in
+   view while the file scrolls, and stands above it on a narrow window. */
+.tf-flist { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 18px; align-items: start; margin: 12px 0; }
+.tf-flist-files { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 1px; padding: 4px 6px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+.tf-flist-file { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px; text-decoration: none; color: inherit; min-width: 0; }
+.tf-flist-file:hover { background: var(--sheet-2); }
+.tf-flist-file[aria-current="true"] { background: var(--sel-row); color: var(--on-sel-row); }
+.tf-flist-file[aria-current="true"] .tf-dim { color: inherit; opacity: .8; }
+.tf-flist-name { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-flist-name .tf-dim { font-size: calc(var(--t-xs) * var(--fs)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-flist-size { flex: none; font-size: calc(var(--t-xs) * var(--fs)); font-variant-numeric: tabular-nums; }
+.tf-flist-none { margin: 0; padding: 6px 8px; }
+.tf-flist-view { min-width: 0; }
+@media (max-width: 1180px) { .tf-flist { grid-template-columns: minmax(0, 1fr); } .tf-flist-files { position: static; } }
