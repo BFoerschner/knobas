@@ -203,3 +203,23 @@ test("a default's pipeline that fails on a message says which step failed, what 
   expect(text(said.querySelector(":scope > b"))).toBe("Step 1, hex_decode, failed.");
   expect([...said.querySelectorAll(".tf-sfcols b")].map(text)).toEqual(["What it said", "Its input, the file's bytes, 121 B"]);
 });
+
+test("Render as on a message makes another renderer its default, and the message is drawn by it", async () => {
+  const saved: unknown[] = [];
+  await openPage(picking(3), (handlers) => ({
+    ...handlers,
+    set_renderer_defaults: (args) => {
+      saved.push(args["defaults"]);
+      return handlers["set_renderer_defaults"]!(args);
+    },
+  }));
+  await until(() => drawnAs() === "xml", "the invoice never opened in the XML view");
+  press(viewer()!.querySelector(".tf-rsw-face")!);
+  const useSource = () => [...document.querySelectorAll<HTMLButtonElement>(".tf-rsw-m button[role=menuitem]")].find((b) => text(b).startsWith("Use Source for "));
+  await until(() => useSource() !== undefined, "the menu offered no Use … by default");
+  const make = useSource()!;
+  expect(text(make)).toBe("Use Source for invoiceOut by default");
+  press(make);
+  await until(() => drawnAs() === "source", `the message was not drawn as Source (${drawnAs() ?? "nothing"})`);
+  expect(saved).toEqual([[expect.objectContaining({ pattern: "invoiceOut", renderer: "source" })]]);
+});
