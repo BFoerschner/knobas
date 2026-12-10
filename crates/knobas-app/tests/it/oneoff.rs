@@ -88,6 +88,16 @@ impl Collect {
         lines.into_values().collect()
     }
 
+    /// How many places the lines it was sent hold.
+    pub(crate) fn places(&self) -> usize {
+        let batches = self.0.lock().unwrap();
+        batches
+            .iter()
+            .flat_map(|b| b.lines.iter().chain(b.changed.iter()))
+            .map(|line| line.places.len())
+            .sum()
+    }
+
     pub(crate) async fn wait(&self, within: Duration) -> Ended {
         let deadline = Instant::now() + within;
         loop {

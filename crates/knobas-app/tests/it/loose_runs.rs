@@ -120,6 +120,10 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
         &[
             on_stdin("cat", "cat"),
             on_stdin("where", "sh -c 'pwd; ls -A; echo listed'"),
+            on_stdin(
+                "names",
+                "sh -c 'cat >/dev/null; echo x > found.edi; echo found.edi:1:1: error: bad segment'",
+            ),
         ],
     )
     .await
@@ -190,6 +194,15 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
         "it runs in no folder of the profile: {folder}"
     );
 
+    // A file the program wrote in its folder and named is no place: the folder goes.
+    let (sink, _) = y
+        .run(&runs, "names", loose(&transfer, edi.clone(), Vec::new()))
+        .await
+        .expect("the namer starts");
+    assert_eq!(sink.wait(Duration::from_secs(20)).await, Ended::Exit { code: 0 });
+    assert_eq!(sink.texts(), ["found.edi:1:1: error: bad segment"]);
+    assert_eq!(sink.places(), 0, "a place on a loose file is text");
+
     // Nothing of the message rests: no file under the runs' folder holds its
     // bytes, what the chain gave or its key, and the list names no such run.
     for (path, bytes) in every_file(profile.path()) {
@@ -203,7 +216,7 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
         .into_iter()
         .filter(|row| matches!(row.target, Target::Loose { .. }))
         .collect();
-    assert_eq!(session.len(), 3, "the session's Last runs hold each run");
+    assert_eq!(session.len(), 4, "the session's Last runs hold each run");
 }
 
 /// A command that names a file, a folder or a line, or reads the selection,
