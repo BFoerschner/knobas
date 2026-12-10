@@ -442,6 +442,10 @@ _Avoid_: DOM, tree, AST
 The file viewer opened on a value of a file (an element's text, an attribute), with the pipeline bar on top. A **value pipeline** is a [file pipeline](#file-pipeline) whose first step, `Take`, takes the value out of the file (ADR-0059). A chain **kept** for a field applies to every field whose names end the same way, in the files its pattern takes, and opens on a press. A person **looks at** a value.
 _Avoid_: decoder, inspector, preview
 
+**Loose file**:
+A file in no repository: bytes a [source](#source) hands over on a press, with a name, a content type, its size where known, and the item or [adapter page](#adapter-page) address it belongs to. An integration server's message is one. A [source view](#source-view) names it by a key its adapter owns and never carries its bytes, so a page's held read keeps none of its content. It opens in the file viewer with *Render as*, the [file pipeline](#file-pipeline), and the [commands](#command-run) that read stdin. It is read whole or not at all. One may name the loose file it follows, and then offers *Compare with before*, which compares what the same chain gives for both. A **file list** is the block that lists loose files beside the viewer, with the picked one in the address. Decided in the grilling of 2026-12-10 (#2759).
+_Avoid_: blob, attachment (a ticket's), artifact (a run's), message (an integration server's word)
+
 **Zen mode**:
 A file on the Code page shown alone, the repository's crumbs, header, tabs and tree hidden, for a renderer that wants the room (Markdown, PDF, JAR, an image, an API spec, an XML file, a diagram, a page). `Z` or the file header's *Zen*; `Esc` leaves it. A way of reading, never a setting (ux31, `app/src/lib/tf/zen.svelte.ts`).
 _Avoid_: full screen, focus mode, fill the window
