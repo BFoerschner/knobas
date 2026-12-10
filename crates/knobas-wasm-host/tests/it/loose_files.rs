@@ -55,7 +55,7 @@ async fn file_lists(
         .every_block()
         .into_iter()
         .filter_map(|block| match block {
-            Block::FileList { files, pick } => Some((pick.clone(), files.clone())),
+            Block::FileList { files, pick, .. } => Some((pick.clone(), files.clone())),
             _ => None,
         })
         .collect();

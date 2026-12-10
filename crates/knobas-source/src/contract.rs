@@ -1022,8 +1022,10 @@ where
     //     see `SourceView::check_steps`. Held on the same addresses as 33,
     //     and on every item's detail (`check_views`), which names no keys.
     // 37. A problem block names what stopped (#2793): its heading is not
-    //     blank -- see `SourceView::check_problems`. On the same addresses,
-    //     and on every item's detail.
+    //     blank -- see `SourceView::check_problems`. Its links (spec #2838,
+    //     #2847, interface 1.13.0) are worded and name only keys its page
+    //     names -- see `SourceView::check_problem_links`. On the same
+    //     addresses, and on every item's detail, which names no keys.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
     //     entries, a `total` only past what it sent, a `focus` only on an
     //     entry it sent (#2810), instants RFC 3339 and oldest first, and
@@ -1035,7 +1037,8 @@ where
     // 43. A file list keeps its shape (spec #2838, #2842, interface
     //     1.13.0): each loose file's key and path not empty, no two keys
     //     alike in a view, a `follows` naming a loose file of the same view
-    //     (#2848), and its pick a key the page names -- see
+    //     (#2848), its pick a key the page names, and a short list's
+    //     `opens` (#2847) naming only keys the page names -- see
     //     `SourceView::check_file_lists`. Held in this loop, the tabs it
     //     reads included (a transfer's messages stand on its *Messages*
     //     tab).
@@ -1076,6 +1079,9 @@ where
                     panic!("page_view of {address:?}: clause 36: {error}");
                 }
                 if let Err(error) = view.check_problems() {
+                    panic!("page_view of {address:?}: clause 37: {error}");
+                }
+                if let Err(error) = view.check_problem_links(keys) {
                     panic!("page_view of {address:?}: clause 37: {error}");
                 }
                 if let Err(error) = view.check_bulk() {
@@ -2423,6 +2429,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     }
     if let Err(error) = view.check_problems() {
         panic!("the source view of {id}: clause 37: {error}");
+    }
+    if let Err(error) = view.check_problem_links(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 37: {error}");
     }
     if let Err(error) = view.check_timelines(&[]) {
         panic!("the source view of {id}, which names no view state: clause 38: {error}");
@@ -3815,6 +3824,12 @@ mod tests {
         DrawsAProblem,
         /// The same problem block with a blank heading (clause 37).
         DrawsAProblemWithABlankHeading,
+        /// The same problem block, its link to `m-1` without words (clause
+        /// 37, #2847).
+        DrawsAProblemLinkWithNoWords,
+        /// The same problem block, its link setting `message`, a key the page
+        /// does not name (clause 37, #2847).
+        DrawsAProblemLinkOnAKeyItsPageLacks,
         /// Claims `test:thing` with a page that names the key `tab`, whose
         /// first address draws a head with the tabs *Overview* and *Trace*
         /// (`tab=trace`), and whose *Trace* draws a timeline, oldest first:
@@ -3841,6 +3856,10 @@ mod tests {
         /// The same, picked by `message`, a key the page does not name
         /// (clause 43).
         DrawsAFileListPickedByAKeyThePageLacks,
+        /// The same, its *Overview*'s short list (#2847) opening `view`, a
+        /// key the page does not name, where the conforming one opens
+        /// `tab=files` (clause 43).
+        DrawsAShortFileListOpeningAKeyThePageLacks,
         /// The same, its second loose file following `m-9`, which no file
         /// list of the view names (clause 43, #2848).
         DrawsAFileListFollowingAFileItLacks,
@@ -4039,6 +4058,8 @@ mod tests {
                         Behavior::DeclaresAPage
                         | Behavior::DrawsAProblem
                         | Behavior::DrawsAProblemWithABlankHeading
+                        | Behavior::DrawsAProblemLinkWithNoWords
+                        | Behavior::DrawsAProblemLinkOnAKeyItsPageLacks
                         | Behavior::DrawsTwoTablesNamedApart
                         | Behavior::DrawsTwoTablesNamingNone
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
@@ -4086,6 +4107,7 @@ mod tests {
                         | Behavior::DrawsAFileListKeyedTwice
                         | Behavior::DrawsAFileListWithABlankKey
                         | Behavior::DrawsAFileListPickedByAKeyThePageLacks
+                        | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
                         | Behavior::DrawsAFileListFollowingAFileItLacks => {
                             vec![
                                 RoleClaim::new("test:thing", [])
@@ -4792,10 +4814,17 @@ mod tests {
                 Behavior::DrawsAFileListKeyedTwice => Some(("m-1", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListWithABlankKey => Some((" ", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListPickedByAKeyThePageLacks
+                | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
                 | Behavior::DrawsAFileListFollowingAFileItLacks => {
                     Some(("m-2", "Shipping/statusIn.json"))
                 }
                 _ => None,
+            };
+            // The key *Overview*'s short list opens (#2847).
+            let opens = if self.behavior == Behavior::DrawsAShortFileListOpeningAKeyThePageLacks {
+                serde_json::json!({ "view": ["files"] })
+            } else {
+                serde_json::json!({ "tab": ["files"] })
             };
             // The conforming list's second file follows its first (#2848).
             let follows = match self.behavior {
@@ -4815,36 +4844,41 @@ mod tests {
                     .state
                     .get("tab")
                     .is_some_and(|tab| tab == &["files"]);
-                let block = if on_files {
-                    serde_json::json!({ "type": "file_list", "pick": pick, "files": [
+                let blocks = if on_files {
+                    serde_json::json!([{ "type": "file_list", "pick": pick, "files": [
                         { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml",
                                     "content_type": "application/xml", "size": 812, "unchanging": true },
                           "line": "Map to DESADV" },
                         { "file": { "key": key, "path": path, "follows": follows } },
-                    ] })
+                    ] }])
                 } else {
-                    serde_json::json!({
+                    serde_json::json!([{
                         "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
                         "sub": null, "facts": [], "actions": [],
                         "tabs": [
                             { "name": "Overview", "key": "tab", "value": null },
                             { "name": "Files", "key": "tab", "value": "files" },
                         ],
-                    })
+                    }, { "type": "file_list", "pick": pick, "opens": opens, "files": [
+                        { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml" } },
+                    ] }])
                 };
-                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                let blocks =
+                    serde_json::from_value::<Vec<crate::view::Block>>(blocks).expect("blocks");
                 return Ok(Some(crate::view::SourceView::new(vec![
                     crate::view::ViewSection {
                         id: "page".into(),
                         title: "Things".into(),
                         count: None,
                         deferred: false,
-                        blocks: vec![block],
+                        blocks,
                     },
                 ])));
             }
             let heading = match self.behavior {
-                Behavior::DrawsAProblem => Some("Lift"),
+                Behavior::DrawsAProblem
+                | Behavior::DrawsAProblemLinkWithNoWords
+                | Behavior::DrawsAProblemLinkOnAKeyItsPageLacks => Some("Lift"),
                 Behavior::DrawsAProblemWithABlankHeading => Some(" "),
                 _ => None,
             };
@@ -4852,8 +4886,20 @@ mod tests {
                 && address.page == "test:thing"
                 && address.path.is_empty()
             {
+                // A link to the message the failed step read (#2847), on a path
+                // of the same page: the page names no keys.
+                let link = match self.behavior {
+                    Behavior::DrawsAProblemLinkWithNoWords => {
+                        serde_json::json!({ "label": " ", "path": "m-1" })
+                    }
+                    Behavior::DrawsAProblemLinkOnAKeyItsPageLacks => serde_json::json!({
+                        "label": "Message read", "path": "m-1", "state": { "message": ["m-1"] },
+                    }),
+                    _ => serde_json::json!({ "label": "Message read", "path": "m-1" }),
+                };
                 let problem = serde_json::from_value::<crate::view::Block>(serde_json::json!({
                     "type": "problem", "heading": heading, "detail": "The crane did not answer.",
+                    "links": [link],
                 }))
                 .expect("a problem block");
                 return Ok(Some(crate::view::SourceView::new(vec![
@@ -5366,6 +5412,7 @@ mod tests {
                             detail: Some("The crane did not answer.".into()),
                             context: None,
                             actions: vec![],
+                            links: vec![],
                         }],
                         ..log(false)
                     }],
@@ -5795,6 +5842,27 @@ mod tests {
         .await;
     }
 
+    /// A link is pressed by its words (#2847), so one without is refused.
+    #[tokio::test]
+    async fn rejects_a_problem_link_without_words() {
+        rejects(
+            Behavior::DrawsAProblemLinkWithNoWords,
+            "clause 37: a link of problem block \"Lift\" (to \"m-1\") has no words",
+        )
+        .await;
+    }
+
+    /// A key the page does not name is dropped from the address, so the
+    /// link would lead elsewhere (#2847).
+    #[tokio::test]
+    async fn rejects_a_problem_link_on_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAProblemLinkOnAKeyItsPageLacks,
+            "clause 37: link \"Message read\" of problem block \"Lift\" sets key \"message\"",
+        )
+        .await;
+    }
+
     // -- clause 35: only a table row's action is bulk-able (#2799) --------
 
     #[tokio::test]
@@ -5945,6 +6013,17 @@ mod tests {
         rejects(
             Behavior::DrawsAFileListPickedByAKeyThePageLacks,
             "clause 43: a file list picks by key \"message\", which its page does not name",
+        )
+        .await;
+    }
+
+    /// A short list's row opens the tab it names (#2847): a key the page
+    /// does not name is dropped, so the row would open another.
+    #[tokio::test]
+    async fn rejects_a_short_file_list_opening_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAShortFileListOpeningAKeyThePageLacks,
+            "clause 43: a short file list's rows open key \"view\", which its page does not name",
         )
         .await;
     }

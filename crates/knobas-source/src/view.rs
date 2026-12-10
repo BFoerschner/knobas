@@ -397,6 +397,40 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether every link of every [`Block::Problem`] of the view, those an
+    /// arrangement holds too, is worded and names only keys of `keys`, the
+    /// view state its page names (spec #2838, #2847): a key the page does not
+    /// name is dropped from the address, so the link would lead elsewhere. A
+    /// detail names none, so a link there that sets a key is refused, as a
+    /// timeline's chip is. Battery clause 37.
+    ///
+    /// # Errors
+    ///
+    /// The first link that breaks it, in words.
+    pub fn check_problem_links(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Problem { heading, links, .. } = block else {
+                continue;
+            };
+            for link in links {
+                if link.label.trim().is_empty() {
+                    return Err(format!(
+                        "a link of problem block {heading:?} (to {:?}) has no words",
+                        link.path
+                    ));
+                }
+                if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
+                    return Err(format!(
+                        "link {:?} of problem block {heading:?} sets key {key:?}, which its page does not name \
+                         in `state_keys` ({keys:?})",
+                        link.label
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether every [`Block::FileList`] of the view, those an arrangement
     /// holds too, keeps its shape (spec #2838, #2842): each loose file's key
     /// and path not empty, no two keys alike in the view (the byte read is
@@ -412,12 +446,24 @@ impl SourceView {
     pub fn check_file_lists(&self, keys: &[String]) -> Result<(), String> {
         let mut seen: Vec<&str> = Vec::new();
         for block in self.every_block() {
-            let Block::FileList { files, pick } = block else {
+            let Block::FileList { files, pick, opens } = block else {
                 continue;
             };
             if !keys.contains(pick) {
                 return Err(format!(
                     "a file list picks by key {pick:?}, which its page does not name in `state_keys` ({keys:?})"
+                ));
+            }
+            // A short list's rows open this view state (#2847): a key the page
+            // does not name is dropped from the address, so the row would open
+            // another tab than the adapter meant.
+            if let Some(key) = opens
+                .iter()
+                .flat_map(|state| state.keys())
+                .find(|key| !keys.contains(key))
+            {
+                return Err(format!(
+                    "a short file list's rows open key {key:?}, which its page does not name in `state_keys` ({keys:?})"
                 ));
             }
             for entry in files {
@@ -1158,6 +1204,16 @@ pub enum Block {
         context: Option<String>,
         #[serde(default)]
         actions: Vec<ViewAction>,
+        /// Links drawn beside its actions (spec #2838, #2847, interface
+        /// 1.13.0): each opens an address on the same page and source, such
+        /// as the message the failed step read. A link is no write: it reads
+        /// nothing until pressed and stays enabled over a draw from the
+        /// mirror. Absent on the wire reads as empty, and left out when
+        /// empty, so a problem block without links is as it was. Worded, and
+        /// naming only keys its page names (battery clause 37).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<PageLink>>", optional)]
+        links: Vec<PageLink>,
     },
     FileList {
         /// In the adapter's order, the first picked where `pick` names none.
@@ -1166,6 +1222,15 @@ pub enum Block {
         /// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
         /// battery clause 43).
         pick: String,
+        /// Where set, the list is drawn short, without the viewer (spec
+        /// #2838, #2847: a transfer's *Overview*), and a row opens the
+        /// address on the same page and path with this view state and `pick`
+        /// set to its file's key: the tab that draws the list whole. Every key
+        /// it names is one the page names (battery clause 43). `None`, the
+        /// default, is the list with its viewer. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional, type = "Record<string, string[]>")]
+        opens: Option<crate::page::ViewState>,
     },
 }
 
@@ -1307,6 +1372,22 @@ pub struct TimelineEntry {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct TimelineChip {
+    pub label: String,
+    pub path: String,
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string[]>", optional)]
+    pub state: crate::page::ViewState,
+}
+
+/// A link of a [`Block::Problem`] (spec #2838, #2847): words that open an
+/// address on the same page and source, its path and its view state, as a
+/// timeline's chip does. Every key the state names is one the page names
+/// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+/// clause 37).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct PageLink {
     pub label: String,
     pub path: String,
     /// Absent on the wire reads as empty; left out when empty.
@@ -2458,6 +2539,15 @@ mod tests {
                     confirm: Some("Retry rail-1 from Lift?".into()),
                     ..ViewAction::new(crate::SOURCE_ACTION, "Retry…")
                 }],
+                links: vec![PageLink {
+                    label: "Message read: statusIn.json.gz".into(),
+                    path: "transfer/rail-1".into(),
+                    state: [
+                        ("message".to_owned(), vec!["rail-1-m1".to_owned()]),
+                        ("tab".to_owned(), vec!["messages".to_owned()]),
+                    ]
+                    .into(),
+                }],
             },
             Block::FileList {
                 files: vec![
@@ -2485,6 +2575,7 @@ mod tests {
                     },
                 ],
                 pick: "message".into(),
+                opens: Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
             },
         ];
         for block in &probes {
@@ -2535,6 +2626,7 @@ mod tests {
                 })
                 .collect(),
             pick: "message".into(),
+            opens: None,
         };
         let view = |blocks: Vec<Block>| {
             SourceView::new(vec![ViewSection {
@@ -3751,6 +3843,43 @@ mod tests {
         );
     }
 
+    /// A problem block's links (spec #2838, #2847) are additive: one without
+    /// reads and writes as before, with no `links` on the wire, and one with
+    /// them crosses its label, path and view state.
+    #[test]
+    fn a_problem_block_without_links_reads_and_writes_as_before() {
+        let wire = serde_json::json!({
+            "type": "problem", "heading": "Lift", "detail": null, "context": null, "actions": [],
+        });
+        let bare: Block = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&bare).unwrap(), wire);
+        let linked: Block = serde_json::from_value(serde_json::json!({
+            "type": "problem", "heading": "Lift",
+            "links": [{ "label": "Answer", "path": "transfer/rail-1", "state": { "tab": ["messages"] } }],
+        }))
+        .unwrap();
+        let Block::Problem { links, .. } = &linked else {
+            panic!("a problem block: {linked:?}");
+        };
+        assert_eq!(
+            links,
+            &[PageLink {
+                label: "Answer".into(),
+                path: "transfer/rail-1".into(),
+                state: [("tab".to_owned(), vec!["messages".to_owned()])].into(),
+            }]
+        );
+    }
+
+    /// A file list drawn whole names no `opens` on the wire (#2847).
+    #[test]
+    fn a_file_list_with_its_viewer_names_no_opens() {
+        let wire = serde_json::json!({ "type": "file_list", "files": [], "pick": "message" });
+        let block: Block = serde_json::from_value(wire.clone()).unwrap();
+        assert!(matches!(&block, Block::FileList { opens: None, .. }));
+        assert_eq!(serde_json::to_value(&block).unwrap(), wire);
+    }
+
     /// #2793: a problem block reads with its detail, context and actions
     /// left out, a refused write is disabled on it as on a toolbar, and a
     /// blank heading is refused.
@@ -3767,6 +3896,7 @@ mod tests {
                 detail: None,
                 context: None,
                 actions: Vec::new(),
+                links: Vec::new(),
             }
         );
         let problem = |heading: &str| Block::Problem {
@@ -3774,6 +3904,7 @@ mod tests {
             detail: Some("The crane did not answer.".into()),
             context: None,
             actions: vec![ViewAction::new(crate::SOURCE_ACTION, "Retry…")],
+            links: Vec::new(),
         };
         let mut view = SourceView::new(vec![ViewSection {
             id: "page".into(),

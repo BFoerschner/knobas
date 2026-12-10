@@ -18,7 +18,8 @@
   now, `L` pauses, and the *Live* control in its head says the pace; shown again after the pace it reads once. A read
   replaces only what changed, and never a section that holds a field the reader is typing in. A table's row opens its
   address, and there `J` and `K` step through the rows of the list it was opened from and `Esc` goes back to it
-  (`walk.svelte.ts`, #2733).
+  (`walk.svelte.ts`, #2733). A step keeps the tab, and carries the path of the loose file a file list shows, which the
+  next address's list shows again (#2846); `[` and `]` move a file list's pick.
 
   A write the page offers (#2748) is a source action, pressed in the head's toolbar or on a table's row. How a press
   finds its target, asks, queues and echoes is the page's one write path, `writes.svelte.ts` (#2798): this component
@@ -55,7 +56,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import type { PageAddress } from "../../ipc/entity";
-  import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { type BlockHost, type FileListKeys } from "../blocks/TfBlocks.svelte";
   import TfEntityAction from "../TfEntityAction.svelte";
   import { actionName } from "../../detail/view/actions";
   import { PageWrites } from "./writes.svelte";
@@ -81,7 +82,7 @@
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
+  import { carriedAt, currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
   import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
@@ -526,6 +527,14 @@
         return { source: one.id, name: one.display_name || one.id, at: () => (here === null ? null : { page: here }) };
       },
     },
+    // The page's keys on a file list's viewer (#2846): `[` and `]`, and the path `J` and `K` carry.
+    files: {
+      carried: () => (source === undefined ? null : carriedAt(section, source.id, place.path)),
+      join: (list) => {
+        fileLists.push(list);
+        return () => fileLists.splice(fileLists.indexOf(list), 1);
+      },
+    },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {
       rows: (table) => lookIn(olders, table)?.rows(reads.drawn) ?? [],
@@ -549,9 +558,20 @@
 
   /**
    * The list this address was opened from (#2733), when it was: `J` and `K` step through its rows, and `Esc` goes back
-   * to it. An address reached another way (the launcher, a link) has none, and the keys do nothing.
+   * to it. An address reached another way (the launcher, a link to another row) has none, and the keys do nothing.
    */
   const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
+  /** The file lists that draw a viewer (#2846), in the order they joined: the keys move the last. */
+  const fileLists: FileListKeys[] = [];
+  /** The view state a step of the walk keeps (#2846): the open tab, each key the page head's tabs set. */
+  function keptTab(): ViewState {
+    const kept: ViewState = {};
+    for (const tab of pageHead(view)?.tabs ?? []) {
+      const values = place.state[tab.key];
+      if (values !== undefined && values.length > 0) kept[tab.key] = values;
+    }
+    return kept;
+  }
   const shown = pageVisible();
   // Each arrival at an address of this page settles the walk: it follows its own steps and history's, and ends on any
   // other (`settleWalk`). A page a keep-alive shows again has arrived too, at the address it kept. Untracked, as it
@@ -564,13 +584,16 @@
   });
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
 
-  // `J` and `K`: the next and the previous row of the list, stopping at its ends. The shell's keys, never an adapter's;
-  // not in a field, a dialog or a menu, nor on a page a keep-alive holds hidden.
+  // `J` and `K`: the next and the previous row of the list, stopping at its ends, on the same tab. `[` and `]`: the file
+  // before and after in a file list (#2846). The shell's keys, never an adapter's; not in a field, a dialog or a menu,
+  // nor on a page a keep-alive holds hidden.
   onMount(() => {
     const onkey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
+      // ⌥ types a bracket on a Mac's German layout: allowed with `[` and `]` alone.
+      const bracket = event.key === "[" || event.key === "]";
+      if (event.metaKey || event.ctrlKey || (event.altKey && !bracket) || event.shiftKey || event.defaultPrevented) return;
       const key = event.key.toLowerCase();
-      if (!["j", "k", "r", "l"].includes(key) || !shown()) return;
+      if (!["j", "k", "r", "l", "[", "]"].includes(key) || !shown()) return;
       // A held `R` or `L` is one press; a held `J` or `K` walks on, as before.
       if (event.repeat && (key === "r" || key === "l")) return;
       const at = document.activeElement;
@@ -583,10 +606,18 @@
         else watch.toggle();
         return;
       }
+      if (bracket) {
+        const list = fileLists.at(-1);
+        if (list === undefined) return;
+        event.preventDefault();
+        list.step(key === "]" ? 1 : -1);
+        return;
+      }
       const on = walk;
       if (on === null) return;
       event.preventDefault();
-      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path));
+      const tab = keptTab();
+      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path, tab), fileLists.at(-1)?.path() ?? null);
     };
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);

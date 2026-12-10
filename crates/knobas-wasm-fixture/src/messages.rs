@@ -21,6 +21,11 @@
 //! Its key is the transfer's key and its place (`reefer-0042-m1`), so a key
 //! names one transfer's message wherever it is asked. The view carries none
 //! of the bytes: only the byte read hands them over.
+//!
+//! Three ways open a message in one press (#2847): a chip on the trace entry
+//! that heads the step that wrote it, the links of a stopped transfer's
+//! *Problem* block (the message its step read and the answer it got), and
+//! *Overview*'s short list. Each opens the *Messages* tab with it picked.
 
 use knobas_adapter_sdk::spi::page::PageAddress;
 use knobas_adapter_sdk::spi::view::LooseAt;
@@ -107,6 +112,64 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
         })
         .collect();
     json!({ "type": "file_list", "pick": PICK, "files": files })
+}
+
+/// The view state that opens transfer `transfer`'s message at `place` (from
+/// 1) on its *Messages* tab, and the address's path.
+fn opening(transfer: &str, place: usize) -> (String, Value) {
+    let path = format!("{}{transfer}", crate::family::pages::TRANSFER);
+    (
+        path,
+        json!({ "message": [key(transfer, place)], "tab": [TAB] }),
+    )
+}
+
+/// The place (from 1) of the step of a flow of `steps` steps that wrote the
+/// message at `place`: the steps write them in turn, as [`file_list`] says.
+fn written_by(place: usize, steps: usize) -> usize {
+    (place - 1) % steps.max(1) + 1
+}
+
+/// The chips of a trace entry of transfer `transfer` that heads step `step`
+/// (from 1) of a flow of `steps` steps (#2847): one for each message that
+/// step wrote, named as the message, opening the *Messages* tab with it
+/// picked. None for a step that wrote none.
+pub(crate) fn chips(transfer: &str, step: usize, steps: usize) -> Vec<Value> {
+    (1..=MESSAGES.len())
+        .filter(|place| written_by(*place, steps) == step)
+        .map(|place| {
+            let (path, state) = opening(transfer, place);
+            json!({ "label": MESSAGES[place - 1].name, "path": path, "state": state })
+        })
+        .collect()
+}
+
+/// The links of transfer `transfer`'s *Problem* block where it stopped at
+/// step `step` (from 1) (#2847): the message the step read, the one the step
+/// before it wrote, and the answer it got, the one it wrote itself. A first
+/// step read none, and a step past the last message got none.
+pub(crate) fn links(transfer: &str, step: usize) -> Vec<Value> {
+    let link = |label: &str, place: usize| {
+        let message = MESSAGES.get(place.checked_sub(1)?)?;
+        let (path, state) = opening(transfer, place);
+        Some(json!({ "label": format!("{label}: {}", message.name), "path": path, "state": state }))
+    };
+    [
+        link("Message read", step.saturating_sub(1)),
+        link("Answer", step),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// *Overview*'s short list of transfer `transfer`'s messages (#2847): the
+/// *Messages* tab's list drawn short, without the viewer, each row opening
+/// that tab with its message picked.
+pub(crate) fn short_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
+    let mut list = file_list(transfer, flow, steps);
+    list["opens"] = json!({ "tab": [TAB] });
+    list
 }
 
 /// The byte read of a message (#2842): the bytes of the message keyed `key`

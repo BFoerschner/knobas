@@ -3891,6 +3891,19 @@ state: Record<string, string[]>, };
 export type PageCrumb = { name: string, path: string | null, };
 
 /**
+ * A link of a [`Block::Problem`] (spec #2838, #2847): words that open an
+ * address on the same page and source, its path and its view state, as a
+ * timeline's chip does. Every key the state names is one the page names
+ * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+ * clause 37).
+ */
+export type PageLink = { label: string, path: string, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, };
+
+/**
  * The rail of one source's page (spec #2719, #2735): what
  * [`Source::page_rail`](crate::Source::page_rail) answers. knobas stacks the
  * rails of every source that fills the role into one tree, each source a
@@ -6409,7 +6422,17 @@ detail: string | null,
 /**
  * Absent on the wire reads as `None`.
  */
-context: string | null, actions: Array<ViewAction>, } | { "type": "file_list", 
+context: string | null, actions: Array<ViewAction>, 
+/**
+ * Links drawn beside its actions (spec #2838, #2847, interface
+ * 1.13.0): each opens an address on the same page and source, such
+ * as the message the failed step read. A link is no write: it reads
+ * nothing until pressed and stays enabled over a draw from the
+ * mirror. Absent on the wire reads as empty, and left out when
+ * empty, so a problem block without links is as it was. Worded, and
+ * naming only keys its page names (battery clause 37).
+ */
+links?: Array<PageLink>, } | { "type": "file_list", 
 /**
  * In the adapter's order, the first picked where `pick` names none.
  */
@@ -6419,7 +6442,16 @@ files: Array<FileListEntry>,
  * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
  * battery clause 43).
  */
-pick: string, };
+pick: string, 
+/**
+ * Where set, the list is drawn short, without the viewer (spec
+ * #2838, #2847: a transfer's *Overview*), and a row opens the
+ * address on the same page and path with this view state and `pick`
+ * set to its file's key: the tab that draws the list whole. Every key
+ * it names is one the page names (battery clause 43). `None`, the
+ * default, is the list with its viewer. Left out when `None`.
+ */
+opens?: Record<string, string[]>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

@@ -1,0 +1,78 @@
+/**
+ * Ways into a message over the fake (spec #2838, #2847): a trace entry that heads a step carries a chip for each
+ * message the step wrote, a stopped transfer's *Problem* block links the message its step read and the answer it got,
+ * and *Overview* lists the messages short, without the viewer. Each opens the *Messages* tab with that message picked,
+ * in one press. A link writes nothing, so over a draw from the mirror it stays a link while the block's actions are
+ * disabled.
+ */
+import { expect, test } from "vitest";
+
+import { openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+
+usePageHarness();
+
+/** The yard's failed *Restow* transfer: it failed at *Lift*, its second step. */
+const TRANSFER = "rail-89806311";
+const AT = `${YARD}/transfer/${TRANSFER}`;
+/** Its address with message `n` (from 1) picked on *Messages*. */
+const picking = (n: number) => `${AT}?message=${TRANSFER}-m${n}&tab=messages`;
+
+const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
+/** The viewer's header: the picked file's path. */
+const viewed = () => text(viewer()?.querySelector("header .tf-p"));
+/** The file list's rows by name, the picked one marked `*`. */
+const files = () =>
+  [...(shown()?.querySelectorAll(".tf-flist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-flist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
+const problem = () => shown()?.querySelector<HTMLElement>(".tf-problem") ?? null;
+/** The problem block's links, by their words. */
+const links = () => [...(problem()?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? [])];
+
+/** Waits for the *Messages* tab with message `n` picked and shown. */
+async function opened(n: number, name: string): Promise<void> {
+  await until(() => location.hash === picking(n), `the address never picked ${name}`);
+  await until(() => viewer() !== null && viewed() === `Restow/${name}`, `${name} never opened`);
+  expect(files().filter((row) => row.endsWith(" *"))).toEqual([`${name} *`]);
+}
+
+test("a trace chip on the step that wrote a message opens Messages with it picked", async () => {
+  await openPage(`${AT}?tab=trace`);
+  const chip = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a.tf-tl-chip") ?? [])].find((a) => text(a) === "ordersOut.edi") ?? null;
+  await until(() => chip() !== null, "the trace never drew the chip");
+  // *Lift*, the second step, wrote the second message: its heading carries the chip.
+  expect(text(chip()!.closest("li")?.querySelector(".tf-tl-label") ?? chip()!.closest("li"))).toContain("Lift");
+  press(chip()!);
+  await opened(2, "ordersOut.edi");
+});
+
+test("the problem block links the message its step read and the answer it got, beside its action, and each opens it", async () => {
+  await openPage(AT);
+  await until(() => links().length === 2, "the problem's links never drew");
+  expect(links().map(text)).toEqual(["Message read: statusIn.json.gz", "Answer: ordersOut.edi"]);
+  expect([...problem()!.querySelectorAll("button")].map(text)).toEqual(["Retry"]);
+  press(links()[1]!);
+  await opened(2, "ordersOut.edi");
+  expect(writes, "a link writes nothing").toEqual([]);
+});
+
+test("Overview lists the messages short, with no viewer, and a row opens Messages with it picked", async () => {
+  await openPage(AT);
+  await until(() => files().length === 5, "the short list never drew");
+  expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc", "statusIn.json.gz"]);
+  expect(viewer()).toBeNull();
+  const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[2]!;
+  expect(row.getAttribute("href")).toBe(picking(3));
+  press(row);
+  await opened(3, "invoiceOut");
+});
+
+test("over a draw from the mirror the problem's action is disabled and its links are not", async () => {
+  // The source never answers: what the page draws is the mirror's.
+  await openPage(AT, (handlers) => ({ ...handlers, page_view: () => new Promise(() => {}) }));
+  await until(() => problem() !== null && links().length === 2, "the mirror's draw never came with the links");
+  const retry = [...problem()!.querySelectorAll("button")].find((b) => text(b) === "Retry")!;
+  expect(retry.getAttribute("aria-disabled")).toBe("true");
+  expect(links().map((a) => [a.getAttribute("aria-disabled"), a.getAttribute("href")])).toEqual([
+    [null, picking(1)],
+    [null, picking(2)],
+  ]);
+});
