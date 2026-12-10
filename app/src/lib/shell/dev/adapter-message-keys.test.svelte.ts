@@ -32,7 +32,7 @@ const viewed = () => text(viewer()?.querySelector("header .tf-p"));
 
 test("] and [ move the pick to the next and the previous message and write it to the address, and stop at the ends", async () => {
   await openPage(MESSAGES);
-  await until(() => files().length === 4 && viewer() !== null, "the messages never drew");
+  await until(() => files().length === 5 && viewer() !== null, "the messages never drew");
   expect(picked()).toBe("statusIn.json.gz");
 
   key("[");
@@ -42,13 +42,15 @@ test("] and [ move the pick to the next and the previous message and write it to
   await until(() => picked() === "ordersOut.edi" && viewed() === "Restow/ordersOut.edi", "] never moved the pick");
   key("]");
   key("]");
-  expect(location.hash).toBe(picking(4));
-  await until(() => picked() === "desadvOut.idoc", "] never reached the last");
   key("]");
-  expect(location.hash, "nothing after the last").toBe(picking(4));
+  expect(location.hash).toBe(picking(5));
+  // The last is statusIn.json.gz written again (#2848).
+  await until(() => files()[4] === "statusIn.json.gz *", "] never reached the last");
+  key("]");
+  expect(location.hash, "nothing after the last").toBe(picking(5));
   key("[");
-  expect(location.hash).toBe(picking(3));
-  await until(() => picked() === "invoiceOut" && viewed() === "Restow/invoiceOut", "[ never moved the pick back");
+  expect(location.hash).toBe(picking(4));
+  await until(() => picked() === "desadvOut.idoc" && viewed() === "Restow/desadvOut.idoc", "[ never moved the pick back");
 });
 
 /**
@@ -93,7 +95,7 @@ async function onMessage(n: number, change: (handlers: Handlers) => Handlers): P
   const tab = () => shown()?.querySelector<HTMLAnchorElement>('a[href$="tab=messages"]') ?? null;
   await until(() => location.hash === AT && tab() !== null, "the transfer never opened");
   press(tab()!);
-  await until(() => files().length === 4 && viewer() !== null, "the messages never drew");
+  await until(() => files().length === 5 && viewer() !== null, "the messages never drew");
   press(shown()!.querySelectorAll(".tf-flist-file")[n - 1]!);
   await until(() => location.hash === picking(n) && files()[n - 1]!.endsWith(" *") && viewed().endsWith(`/${picked()}`), "the message never opened");
   return [keys[at + 1]!, keys[at + 2]!];
@@ -105,7 +107,7 @@ test("J from a transfer with ordersOut.edi picked lands on the next transfer's M
   key("j");
   expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=messages`);
   await until(() => crumbs().includes(`›${next}`) && viewer() !== null && viewed() === "Flow/ordersOut.edi", "the next transfer's ordersOut.edi was never shown");
-  expect(files()).toEqual(["statusIn.json.gz", "ordersOut.edi *", "invoiceOut", "desadvOut.idoc"]);
+  expect(files()).toEqual(["statusIn.json.gz", "ordersOut.edi *", "invoiceOut", "desadvOut.idoc", "statusIn.json.gz"]);
   expect(location.hash, "the pick is not written").toBe(`${YARD}/transfer/${next}?tab=messages`);
   // `]` moves on from the message shown, and writes it.
   key("]");
@@ -137,7 +139,7 @@ test("J lands on the later of two messages with the path picked, and on the firs
   key("j");
   expect(location.hash).toBe(`${YARD}/transfer/${after}?tab=messages`);
   await until(() => crumbs().includes(`›${after}`) && viewer() !== null && files()[1] === "ordersIn.edi", "the transfer after it never drew");
-  expect(files()).toEqual(["statusIn.json.gz *", "ordersIn.edi", "invoiceOut", "desadvOut.idoc"]);
+  expect(files()).toEqual(["statusIn.json.gz *", "ordersIn.edi", "invoiceOut", "desadvOut.idoc", "statusIn.json.gz"]);
   expect(viewed()).toBe("Flow/statusIn.json.gz");
 });
 
@@ -153,12 +155,12 @@ test("[ and ] do nothing where no file list is drawn, nor in a text field", asyn
   expect(location.hash).toBe(`${AT}?tab=trace`);
   // *Overview*'s short list has no viewer, so the keys pass it by too.
   location.hash = AT;
-  await until(() => shown()?.querySelector(".tf-item-facts") != null && files().length === 4, "the transfer's Overview never drew");
+  await until(() => shown()?.querySelector(".tf-item-facts") != null && files().length === 5, "the transfer's Overview never drew");
   expect(unmoved("]"), "the key is left to others").toBe(true);
   expect(location.hash).toBe(AT);
 
   location.hash = MESSAGES;
-  await until(() => files().length === 4 && viewer() !== null, "the messages never drew");
+  await until(() => files().length === 5 && viewer() !== null, "the messages never drew");
   const field = document.createElement("input");
   shown()!.append(field);
   keyOn(field, "]");

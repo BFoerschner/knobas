@@ -56,8 +56,8 @@ test("the problem block links the message its step read and the answer it got, b
 
 test("Overview lists the messages short, with no viewer, and a row opens Messages with it picked", async () => {
   await openPage(AT);
-  await until(() => files().length === 4, "the short list never drew");
-  expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc"]);
+  await until(() => files().length === 5, "the short list never drew");
+  expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc", "statusIn.json.gz"]);
   expect(viewer()).toBeNull();
   const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[2]!;
   expect(row.getAttribute("href")).toBe(picking(3));

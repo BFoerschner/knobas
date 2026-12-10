@@ -41,7 +41,7 @@ test("Trace lists a transfer's entries oldest first to the millisecond, a step's
   expect(entries.map(({ heading, words }) => [heading, ...words])).toEqual([
     // A step's heading names the messages the step wrote (#2847).
     [true, "Unlash", "Step 1 of 3", "statusIn.json.gz", "desadvOut.idoc"],
-    [true, "Lift", "Step 2 of 3", "ordersOut.edi"],
+    [true, "Lift", "Step 2 of 3", "ordersOut.edi", "statusIn.json.gz"],
     [false, "Lift", FAILURE, "Rail lane"],
   ]);
   // The fake's clock stands at noon: each step's heading 120 ms into its second, the failure 600 ms into its own.
@@ -180,7 +180,7 @@ test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace ho
 const UNLASH = ["Unlash", "Step 1 of 3", "statusIn.json.gz", "desadvOut.idoc"];
 /** The failed transfer's *Trace* at entry `n`, as a step's press writes it. */
 const AT_ENTRY = (n: number) => `${AT}?entry=${n}&tab=trace`;
-const LIFT = ["Lift", "Step 2 of 3", "ordersOut.edi"];
+const LIFT = ["Lift", "Step 2 of 3", "ordersOut.edi", "statusIn.json.gz"];
 
 test("a press on a step opens Trace with that step's heading in view and marked", async () => {
   const scrolled = watchScrolls();

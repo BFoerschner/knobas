@@ -694,7 +694,7 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     assert_eq!(
         short,
         (
-            4,
+            5,
             Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
             "message".to_owned()
         )

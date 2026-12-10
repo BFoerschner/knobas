@@ -2626,6 +2626,7 @@ mod tests {
                 })
                 .collect(),
             pick: "message".into(),
+            opens: None,
         };
         let view = |blocks: Vec<Block>| {
             SourceView::new(vec![ViewSection {
