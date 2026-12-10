@@ -212,7 +212,7 @@ What your source records of one item, entry by entry (1.11.0), such as a trace. 
    "line": "Written by Unlash"}]}
 ```
 
-[Loose files](../../CONTEXT.md#loose-file), files in no repository such as an integration server's messages, in your order, each with a `line` under its name (1.13.0, #2842). knobas draws the Code page's viewer beside the picked one and reads its bytes from you only when it opens; a view never carries them. Each `file` is a loose file, whose fields, byte read and worked example are under [Loose files](#loose-files). `line` may be left out. `pick` is one of your `state_keys`: it holds the picked file's key in the address, and with none set knobas picks the first. `[` and `]` move the pick to the file before and after. They are knobas' keys, and you declare none. When the reader steps to the next row of a list with `J` or `K`, knobas keeps the tab, and where the next address draws a file list with nothing picked, it shows the last file whose `path` is the one shown before, else the first (#2846). So give a message the same `path` on every item of the same kind. The battery's clause 43 holds `pick` a key the page names, and each loose file of the list as [Loose files](#how-knobas-checks-them) says.
+[Loose files](../../CONTEXT.md#loose-file), files in no repository such as an integration server's messages, in your order, each with a `line` under its name (1.13.0, #2842). knobas draws the Code page's viewer beside the picked one and reads its bytes from you only when it opens; a view never carries them. Each `file` is a loose file, whose fields, byte read and worked example are under [Loose files](#loose-files). `line` may be left out. `pick` is one of your `state_keys`: it holds the picked file's key in the address, and with none set knobas picks the first. `[` and `]` move the pick to the file before and after. They are knobas' keys, and you declare none. When the reader steps to the next row of a list with `J` or `K`, knobas keeps the tab, and where the next address draws a file list with nothing picked, it shows the last file whose `path` is the one shown before, else the first (#2846). So give a loose file the same `path` on every item of the same kind. The battery's clause 43 holds `pick` a key the page names, and each loose file of the list as [Loose files](#how-knobas-checks-them) says.
 
 `opens` (1.13.0, #2847) draws the list short, as a transfer's *Overview* does: no viewer, nothing picked, and each row opens the address on the same path with the view state `opens` names and `pick` set to its file, such as `{"tab": ["messages"]}` for the tab that draws the list whole. Clause 43 fails an `opens` that sets a key that is not one of your `state_keys`.
 
@@ -300,7 +300,7 @@ A loose file stands in a [file list](#file-list) block, one `file` of each entry
 | Field | What it is |
 |---|---|
 | `key` | yours, not blank, and no other loose file of the view has it. knobas hands it back to the byte read. A key you mark `unchanging` names one file for the whole session, wherever your views name it, so make it name that file and nothing else: the fixture's is the transfer's key and the message's place, `rail-89806311-m1` |
-| `path` | not blank. The viewer shows it and the reader's renderer defaults match it, so compose it as a file's path with an ending: the fixture's is the flow and the message's name, `Restow/statusIn.json.gz`. Give a message the same `path` on every item of the same kind: `J` and `K` keep the file whose path was shown |
+| `path` | not blank. The viewer shows it and the reader's renderer defaults match it, so compose it as a file's path with an ending: the fixture's is the flow and the message's name, `Restow/statusIn.json.gz`. Give a loose file the same `path` on every item of the same kind: `J` and `K` keep the file whose path was shown |
 | `content_type` | where you know it. It picks the renderer where no default takes the path: the fixture's `invoiceOut` has no ending and opens in the XML view because its type is `application/xml` |
 | `size` | in bytes, where you know it. Past 50 MiB, the pipeline's input cap, knobas says the file is too large without asking you |
 | `unchanging` | `true` where the file never changes once written. knobas then keeps its bytes, and what each pipeline gave over them, for the session by your `key`. Left out, the file is read again on each press. A message written a second time is a new loose file with a key of its own |
@@ -327,7 +327,7 @@ json!({ "type": "file_list", "pick": PICK, "files": files })
 
 ### The byte read
 
-`Adapter::loose_bytes` (1.13.0) answers one loose file's bytes, written into the host's `ByteSink`. knobas hands it the address whose view named the file (`LooseAt::Page`), the file's `key`, and the payload of its `item` where there is one ([reference](reference/interface.md#interface-loose-files-exported-optional-since-1130)). The fixture's implementation checks its health and hands the rest to `messages.rs`:
+`Adapter::loose_bytes` (1.13.0) answers one loose file's bytes, written into the host's `ByteSink`. knobas hands it the address whose view named the file (`LooseAt::Page`; `LooseAt::Item`, an item's detail, is never handed, since knobas opens no file there), the file's `key`, and the payload of its `item` where there is one ([reference](reference/interface.md#interface-loose-files-exported-optional-since-1130)). The fixture's implementation checks its health and hands the rest to `messages.rs`:
 
 ```rust
 #[cfg(since_1_13)]
@@ -403,7 +403,7 @@ pub(crate) fn loose_bytes(
 
 ### The payload
 
-A server forgets messages, and your sync may keep some as items of a kind of yours. Name that item in the loose file's `item`, and while the mirror holds it live, knobas hands the byte read the payload your sync last emitted for it, as it hands a view the payload of an item the source no longer has ([An item the source no longer has](#an-item-the-source-no-longer-has)). knobas never reads the payload's bytes itself. Read your server first, and answer from the payload only when the server no longer has the file. Where the mirror holds no such item, expired or never synced, you are handed `None`: answer `Gone`.
+A server forgets files, and your sync may keep some as items of a kind of yours. Name that item in the loose file's `item`, and while the mirror holds it live, knobas hands the byte read the payload your sync last emitted for it, as it hands a view the payload of an item the source no longer has ([An item the source no longer has](#an-item-the-source-no-longer-has)). knobas never reads the payload's bytes itself. Read your server first, and answer from the payload only when the server no longer has the file. Where the mirror holds no such item, expired or never synced, you are handed `None`: answer `Gone`.
 
 The fixture syncs a failed transfer's `statusOut.xml` as an item of its kind `message`, its bytes in hex in the payload with when they were kept (`kept_items`), and names that item in the entry:
 
@@ -426,7 +426,7 @@ Where your server writes a message a second time, as an integration server write
 
 ### Opening one from elsewhere
 
-The pick is in the address, under the `state_keys` key your file list names in `pick`, so anything that opens an address opens a message. The fixture opens one with the transfer's path and its *Messages* tab:
+The pick is in the address, under the `state_keys` key your file list names in `pick`, so anything that opens an address opens a loose file. The fixture opens a message with the transfer's path and its *Messages* tab:
 
 ```rust
 fn opening(transfer: &str, place: usize) -> (String, Value) {
@@ -438,33 +438,33 @@ fn opening(transfer: &str, place: usize) -> (String, Value) {
 }
 ```
 
-It uses it three ways: a chip on the [trace](#timeline) entry that heads the step that wrote the message, the [links](#problem) of a stopped transfer's *Problem* block (the message its step read and the answer it got), and *Overview*'s short list, a file list with `opens` set to the *Messages* tab ([File list](#file-list)). Each opens the message in one press, and none reads its bytes until then.
+Two ways use it: a chip on the [trace](#timeline) entry that heads the step that wrote the message, and the [links](#problem) of a stopped transfer's *Problem* block (the message its step read and the answer it got). A third needs no address of its own. *Overview*'s short list is a file list with `opens` set to the *Messages* tab ([File list](#file-list)), and knobas sets `pick` on each row. Each opens the message in one press, and none reads its bytes until then.
 
 ### What knobas does with it
 
 - **Reads on a press.** The byte read is a person's read: it goes in the interactive lane and counts toward the four of the source's page reads in flight. Opening a file reads it, however it was opened. The watch and a draw from the mirror never do.
-- **Keeps an unchanging file for the session.** Its bytes and each pipeline's result over them stay in memory by the source and your `key` until knobas quits, so a second press asks you nothing. Any other file is read again on each press, and nothing of its pipeline's results is kept.
+- **Keeps an unchanging file for the session.** Its bytes and each pipeline's result over them go into the read cache, in memory, by the source and your `key`. A second press asks you nothing, unless the cache dropped them to make room or the source was built again, as it is after its settings change. Only bytes are kept: a read that answered too large or gone is asked again. Any other file is read again on each press, and nothing of its pipeline's results is kept.
 - **Writes nothing to disk.** No byte of a loose file goes into the held read, a table, a log or a backup. The one press that writes its content to disk is *Download*.
 - **Offers commands that read stdin.** *Run…* on a loose file lists only the reader's commands whose stdin is the file and that hold no placeholder, since there is no checkout for one to name. It hands them what the pipeline gave and runs them in an empty folder removed when the run ends. A place in their output links nowhere.
-- **Matches the reader's defaults by `path`.** A default the reader saves on a loose file may be scoped to your page, so the same variable opens the same way in every process.
+- **Matches the reader's defaults by `path`.** A default the reader saves on a loose file may be scoped to your page, so a file of the same `path` opens the same way on every item of the page.
 
 On an item's detail, knobas draws a file list but opens no file from it: name loose files on your page.
 
 ### How knobas checks them
 
-The contract battery's clause 43 holds every `file_list` block of the views it reads on your page, the tabs included ([testing.md](testing.md#the-batterys-clauses)). Each refusal says what to change:
+The contract battery's clause 43 holds every `file_list` block of the views it reads on your page, the tabs included ([testing.md](testing.md#the-batterys-clauses)). Each refusal names the fault, and the four on a loose file's own fields also say what to change. The table says it for all seven:
 
 | The battery's message, after `clause 43:` | What to do |
 |---|---|
-| `a loose file at "…" has a blank key: give it a key of your own that names this file, …` | set `key`, such as the message's id |
+| `a loose file at "…" has a blank key: give it a key of your own that names this file, …` | set `key`, such as the id your server gives the file |
 | `loose file "…" has a blank path: give it one with an ending, …` | compose `path` from what names the file, with an ending |
-| `two loose files of the view share the key "…": …` | make each key name one file across the view, tabs and short lists included |
+| `two loose files of the view share the key "…": …` | make each key name one file across every file list of the view. Each tab is a view of its own, so a tab may list a key the next tab lists too |
 | ``loose file "…" follows "…", which no file list of the view names: list the file it follows in the same view, or leave out `follows`; …`` | list the earlier file in the same block, or drop `follows` |
 | ``loose file "…" names an item of kind "…", which is not one of the source's entity_kinds (…): name a kind your descriptor declares, or leave out `item`; …`` | declare the kind in `entity_kinds`, or drop `item` |
 | ``a file list picks by key "…", which its page does not name in `state_keys` (…)`` | add the key to the page's `state_keys` |
 | ``a short file list's rows open key "…", which its page does not name in `state_keys` (…)`` | set only keys of `state_keys` in `opens` |
 
-These rules live in your views, which `knobas-adapter-check` does not read: it has no instance to ask, so it names the page and says nothing of its blocks. You do not need an instance either. Decode a view your code answers into `knobas_adapter_sdk::spi::view::SourceView` in a unit test on the host, and call `check_file_lists(&state_keys)` and `check_loose_items(&kinds)` on it: they are clause 43's own functions, and each answers the first fault in the words above.
+These rules live in your views, which `knobas-adapter-check` does not read: it has no instance to ask, so it names the page and says nothing of its blocks. You do not need an instance either. Decode the JSON your page code builds for one address into `knobas_adapter_sdk::spi::view::SourceView` in a unit test on the host, and call `check_file_lists(&state_keys)` and `check_loose_items(&kinds)` on it: they are clause 43's own functions, and each answers the first fault in the words above.
 
 ## What knobas checks
 

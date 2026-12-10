@@ -501,7 +501,7 @@ impl SourceView {
                 if file.key.trim().is_empty() {
                     return Err(format!(
                         "a loose file at {:?} has a blank key: give it a key of your own that names \
-                         this file, such as its message's id; knobas hands it back to your byte read",
+                         this file, such as the id your server gives it; knobas hands it back to your byte read",
                         file.path
                     ));
                 }

@@ -396,9 +396,12 @@ async fn a_failed_transfer_s_messages_answer_too_large_gone_and_kept() {
 }
 
 /// The guide's section on loose files quotes the fixture's own code
-/// (#2852): each Rust block in it is the fixture's text, line for line
-/// (indentation aside), where a line `// …` stands for lines left out. So the
-/// example compiles with the fixture and cannot drift from it.
+/// (#2852): each Rust block in it is one fixture file's text, line for line
+/// and in its order (indentation aside), where a line `// …` stands for
+/// lines left out. So the example compiles with the fixture and cannot drift
+/// from it. Every code block of the section is Rust, so none escapes the
+/// check, and every piece between two `// …` holds a word, so none matches
+/// on a lone brace.
 #[test]
 fn the_guide_s_loose_file_example_is_the_fixture_s_own_code() {
     const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
@@ -421,9 +424,18 @@ fn the_guide_s_loose_file_example_is_the_fixture_s_own_code() {
         .skip(1)
         .map(|rest| rest.split("\n```").next().unwrap_or_default())
         .collect();
+    let fences = section
+        .lines()
+        .filter(|line| line.trim_start().starts_with("```"))
+        .count();
+    assert_eq!(
+        fences,
+        2 * blocks.len(),
+        "every code block of the section is a ```rust block the test reads"
+    );
     assert!(
-        blocks.len() >= 2,
-        "the section quotes the fixture's file list and its byte read: {blocks:?}"
+        blocks.len() >= 4,
+        "the section quotes the fixture's file list, its byte read, the kept entry and the opening: {blocks:?}"
     );
     let sources: Vec<(&str, Vec<&str>)> = FIXTURE
         .iter()
@@ -431,19 +443,39 @@ fn the_guide_s_loose_file_example_is_the_fixture_s_own_code() {
         .collect();
     for block in blocks {
         let lines: Vec<&str> = block.lines().map(str::trim).collect();
-        for quote in lines.split(|line| *line == "// …") {
-            let quote: Vec<&str> = quote.to_vec();
-            if quote.iter().all(|line| line.is_empty()) {
-                continue;
-            }
+        let pieces: Vec<&[&str]> = lines
+            .split(|line| *line == "// …")
+            .filter(|piece| piece.iter().any(|line| !line.is_empty()))
+            .collect();
+        for piece in &pieces {
             assert!(
-                sources
+                piece
                     .iter()
-                    .any(|(_, source)| source.windows(quote.len()).any(|at| at == quote)),
-                "the guide quotes lines none of the fixture's {:?} holds:\n{}",
-                sources.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-                quote.join("\n")
+                    .any(|line| line.chars().any(char::is_alphanumeric)),
+                "a quoted piece holds no word, so it would match anywhere: {piece:?}"
             );
         }
+        // The pieces in order, each after the one before, in one file.
+        let quoted = |source: &[&str]| {
+            let mut from = 0;
+            pieces.iter().all(|piece| {
+                match source[from..]
+                    .windows(piece.len())
+                    .position(|at| at == *piece)
+                {
+                    Some(at) => {
+                        from += at + piece.len();
+                        true
+                    }
+                    None => false,
+                }
+            })
+        };
+        assert!(
+            sources.iter().any(|(_, source)| quoted(source)),
+            "the guide quotes lines none of the fixture's {:?} holds in this order:\n{}",
+            sources.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            block
+        );
     }
 }
