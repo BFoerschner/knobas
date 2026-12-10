@@ -150,6 +150,7 @@ impl Source for Fake {
                     path: None,
                     entity: None,
                     actions: Vec::new(),
+                    links: Vec::new(),
                 })
                 .collect(),
         ))

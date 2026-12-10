@@ -617,10 +617,12 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
 /// The ways into a message (spec #2838, #2847, 1.13.0) cross typed: a
 /// failed transfer's *Problem* block links the message its step read and the
 /// answer it got, its *Overview* lists its messages short, each row opening
-/// the *Messages* tab, and the trace entry that heads each step carries a
+/// the *Messages* tab, cut at the first four with how many there are in
+/// `total` (#2869), its row of the yard links its *Messages* tab (#2869),
+/// and the trace entry that heads each step carries a
 /// chip for each message the step wrote, opening it. A component built
 /// against 1.12.0 draws its *Problem* block as before, with no links, and
-/// neither the short list nor a message's chip.
+/// neither the short list, a message's chip nor a row's link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
@@ -628,6 +630,20 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     let failed = first_in(source.as_ref(), "failed").await;
     let key = failed.key.clone();
     let overview = PageAddress::new(PAGE, format!("transfer/{key}"));
+    let row_links: Vec<(String, String, knobas_source::page::ViewState)> = failed
+        .links
+        .iter()
+        .map(|l| (l.label.clone(), l.path.clone(), l.state.clone()))
+        .collect();
+    assert_eq!(
+        row_links,
+        [(
+            "Messages".to_owned(),
+            format!("transfer/{key}"),
+            [("tab".to_owned(), vec!["messages".to_owned()])].into()
+        )],
+        "the row links its Messages tab"
+    );
     let opening = |n: usize| -> knobas_source::page::ViewState {
         [
             ("message".to_owned(), vec![format!("{key}-m{n}")]),
@@ -686,18 +702,22 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
         .iter()
         .find_map(|b| match b {
             Block::FileList {
-                files, opens, pick, ..
-            } => Some((files.len(), opens.clone(), pick.clone())),
+                files,
+                opens,
+                pick,
+                total,
+            } => Some((files.len(), opens.clone(), pick.clone(), *total)),
             _ => None,
         })
         .unwrap_or_else(|| panic!("a short list: {view:?}"));
     assert_eq!(
         short,
         (
-            // Its five, and a failed transfer's three more (#2843).
-            8,
+            4,
             Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
-            "message".to_owned()
+            "message".to_owned(),
+            // Its five, and a failed transfer's three more (#2843).
+            Some(8),
         )
     );
     let (entries, _) = timeline_of(source.as_ref(), &key).await;
@@ -724,6 +744,10 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     let older = yard(
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_12()),
         config,
+    );
+    assert!(
+        first_in(older.as_ref(), "failed").await.links.is_empty(),
+        "a 1.12.0 row links nothing"
     );
     let view = older.page_view(&overview).await.unwrap().unwrap();
     let blocks = view.every_block();

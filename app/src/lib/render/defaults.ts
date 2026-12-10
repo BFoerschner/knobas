@@ -49,14 +49,18 @@ export function specificity(pattern: string): number {
   return (pattern.length - wild) * 16 - wild;
 }
 
-/** Whether row `d` reads on `page`: a row with no scope everywhere, a scoped one only on its page. */
-function inScope(d: RendererDefault, page: string | null): boolean {
-  return d.scope === undefined || d.scope === null || d.scope === page;
+/**
+ * Whether row `d` is kept for a page (#2850): its scope names one. A blank scope names none (#2869), as a page with no
+ * custom role would give, so such a row is every file's, as one with no scope is. The one test of it: every reader of
+ * a row's scope asks here.
+ */
+export function scoped(d: RendererDefault): d is RendererDefault & { scope: string } {
+  return typeof d.scope === "string" && d.scope !== "";
 }
 
-/** Whether row `d` is kept for a page. */
-function scoped(d: RendererDefault): boolean {
-  return d.scope !== undefined && d.scope !== null;
+/** Whether row `d` reads on `page`: a row with no scope everywhere, a scoped one only on its page. */
+function inScope(d: RendererDefault, page: string | null): boolean {
+  return !scoped(d) || d.scope === page;
 }
 
 /**
@@ -85,7 +89,7 @@ export function defaultPipeline(
 ): { pipeline: NamedPipeline; pattern: string; scope: string | null } | null {
   for (const d of taking(path, defaults, page)) {
     const pipeline = d.pipeline === null ? undefined : pipelines.find((p) => p.id === d.pipeline);
-    if (pipeline !== undefined) return { pipeline, pattern: d.pattern, scope: d.scope ?? null };
+    if (pipeline !== undefined) return { pipeline, pattern: d.pattern, scope: scoped(d) ? d.scope : null };
   }
   return null;
 }
@@ -195,9 +199,10 @@ export function withPipeline(list: readonly RendererDefault[], pattern: string, 
   return withRow(list, pattern, scope, { pipeline });
 }
 
-function withRow(list: readonly RendererDefault[], pattern: string, scope: string | null, change: Partial<RendererDefault>): RendererDefault[] {
+function withRow(list: readonly RendererDefault[], pattern: string, given: string | null, change: Partial<RendererDefault>): RendererDefault[] {
   const key = pattern.toLowerCase();
-  const at = list.findIndex((d) => d.pattern.toLowerCase() === key && (d.scope ?? null) === scope);
+  const scope = given === "" ? null : given;
+  const at = list.findIndex((d) => d.pattern.toLowerCase() === key && (scoped(d) ? d.scope : null) === scope);
   if (at === -1) return [...list, { pattern, renderer: "", pipeline: null, ...(scope === null ? {} : { scope }), ...change }];
   return list.map((d, i) => (i === at ? { ...d, ...change } : d));
 }

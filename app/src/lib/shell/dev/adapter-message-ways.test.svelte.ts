@@ -2,12 +2,12 @@
  * Ways into a message over the fake (spec #2838, #2847): a trace entry that heads a step carries a chip for each
  * message the step wrote, a stopped transfer's *Problem* block links the message its step read and the answer it got,
  * and *Overview* lists the messages short, without the viewer. Each opens the *Messages* tab with that message picked,
- * in one press. A link writes nothing, so over a draw from the mirror it stays a link while the block's actions are
+ * in one press. A row of the yard opens the transfer's *Messages* tab in one press too (story 57, #2869). A link writes nothing, so over a draw from the mirror it stays a link while the block's actions are
  * disabled.
  */
 import { expect, test } from "vitest";
 
-import { openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { cells, drawnRows, key, lines, openPage, press, rowOf, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -54,16 +54,33 @@ test("the problem block links the message its step read and the answer it got, b
   expect(writes, "a link writes nothing").toEqual([]);
 });
 
-test("Overview lists the messages short, with no viewer, and a row opens Messages with it picked", async () => {
+test("Overview lists the first messages short, says how many there are, with no viewer, and a row opens Messages with it picked", async () => {
   await openPage(AT);
-  await until(() => files().length === 8, "the short list never drew");
-  // A failed transfer's three more come last (#2843).
-  expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc", "statusIn.json.gz", "manifestOut.xml", "statusOut.xml", "ackIn.json"]);
+  await until(() => files().length === 4, "the short list never drew");
+  expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc"]);
+  // Cut at a limit (#2869), the list says so, as a timeline does: a failed transfer wrote eight (#2843).
+  expect(text(shown()!.querySelector(".tf-flist-cut"))).toBe("Showing the first 4 of 8 files.");
   expect(viewer()).toBeNull();
   const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[2]!;
   expect(row.getAttribute("href")).toBe(picking(3));
   press(row);
   await opened(3, "invoiceOut");
+});
+
+test("a yard row's Messages link opens the transfer's Messages tab in one press, and J steps on keeping it", async () => {
+  await openPage(YARD);
+  await until(() => rowOf(TRANSFER) !== undefined, "the yard never drew the transfer");
+  const keys = drawnRows().map((row) => lines(cells(row)[1])[0]!);
+  const next = keys[keys.indexOf(TRANSFER) + 1]!;
+  const link = rowOf(TRANSFER)!.querySelector<HTMLAnchorElement>(".tf-vt-links a")!;
+  expect(text(link)).toBe("Messages");
+  expect(link.getAttribute("href")).toBe(`${AT}?tab=messages`);
+  press(link);
+  await until(() => location.hash === `${AT}?tab=messages` && files().length === 8 && viewer() !== null, "the Messages tab never opened");
+  expect(writes, "a link writes nothing").toEqual([]);
+  // Opened from the row, the yard is the list `J` walks, and the next transfer opens on its tab.
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=messages`);
 });
 
 test("over a draw from the mirror the problem's action is disabled and its links are not", async () => {

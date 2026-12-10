@@ -242,7 +242,9 @@ const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas
 /// record knobas kept (#2808): its head with no action and no pace, since
 /// nothing of it moves, saying so, the same two tabs and steps bar as its
 /// live address (#2794), and on `tab` *Trace* the kept `trace` as its
-/// *Timeline*, leading to `entry` (#2810), else its facts.
+/// *Timeline*, leading to `entry` (#2810), else its facts. No *Messages*
+/// tab (story 2, #2869): the record holds no message, and a tab opens on
+/// something.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn dropped(
     t: &lanes::Held,
@@ -263,7 +265,7 @@ fn dropped(
             "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
             "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
             "sub": format!("{GONE} At {}, step {} of {}.", t.step_name, t.step, t.steps),
-            "facts": [], "actions": [], "tabs": transfer_tabs(),
+            "facts": [], "actions": [], "tabs": kept_tabs(),
         }),
         steps(trace),
         if tab == Some(TRACE_TAB) {
@@ -1118,14 +1120,17 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
 }
 
 /// One transfer's row at `now`. A transfer that has not ended counts its
-/// time on from its start.
+/// time on from its start. From the 1.13.0 build on, one the yard's log
+/// still reaches links its *Messages* tab (#2869); one it let go draws no
+/// such tab.
 fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
     let tone = tone(t.state);
     let (step, took, since) = match t.finished {
         Some(end) => (t.step, end - t.started, Value::Null),
         None => (t.step, now - t.started, json!(lanes::spelled(t.started))),
     };
-    json!({
+    #[cfg_attr(not(since_1_13), allow(unused_mut))]
+    let mut row = json!({
         "key": t.key,
         "path": format!("{TRANSFER}{}", t.key),
         "entity": format!("{source}:{}", t.key),
@@ -1142,7 +1147,12 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
             { "type": "instant", "at": lanes::spelled(t.started) },
             { "type": "duration", "seconds": took.max(0), "since": since },
         ],
-    })
+    });
+    #[cfg(since_1_13)]
+    if lanes::logged(&t.key, now).is_some() {
+        row["links"] = json!([crate::messages::row_link(&t.key)]);
+    }
+    row
 }
 
 /// One transfer's address (#2733): a head with its state and step, and
@@ -1458,6 +1468,18 @@ fn transfer_tabs() -> Value {
     #[cfg(since_1_13)]
     if let Some(all) = tabs.as_array_mut() {
         all.push(json!({ "name": "Messages", "key": "tab", "value": crate::messages::TAB }));
+    }
+    tabs
+}
+
+/// The tabs of a transfer drawn from the record knobas kept (#2808):
+/// [`transfer_tabs`] without *Messages* (story 2, #2869), which would open on
+/// nothing.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+fn kept_tabs() -> Value {
+    let mut tabs = transfer_tabs();
+    if let Some(all) = tabs.as_array_mut() {
+        all.retain(|tab| tab["value"] != "messages");
     }
     tabs
 }

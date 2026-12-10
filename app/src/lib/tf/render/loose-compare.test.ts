@@ -64,6 +64,9 @@ describe("what two sides compare as", () => {
     expect(named("Shipping/app.config", null)).toMatchObject({ as: "xml" });
     expect(named("Shipping/order.geojson", "application/xml")).toMatchObject({ as: "json" });
     expect(named("Shipping/order.txt", "application/xml")).toMatchObject({ as: null });
+    // The JSON view's endings, every one of them (#2869): a notebook opens in it, so it compares by element too.
+    expect(named("Shipping/report.ipynb", null)).toMatchObject({ as: "json" });
+    expect(named("Shipping/events.NDJSON", null)).toMatchObject({ as: "json" });
   });
 
   test("anything else, or XML beside JSON, compares by line", () => {

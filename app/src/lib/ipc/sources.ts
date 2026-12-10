@@ -318,8 +318,8 @@ export function loosePiped(sourceId: string, at: LooseAt, file: LooseFile, steps
  * The backend runs the chain again where {@link loosePiped} runs it, so the decoded bytes never cross here. Rejects with
  * the failed step and what it said, and writes nothing then.
  */
-export function loosePipedSave(sourceId: string, at: LooseAt, file: LooseFile, steps: PipeStep[], name: string | null = null): Promise<string> {
-  return invoke<string>("loose_piped_save", { sourceId, at, file, steps, name });
+export function loosePipedSave(sourceId: string, at: LooseAt, file: LooseFile, steps: PipeStep[], name: string | null = null, version: number | null = null): Promise<string> {
+  return invoke<string>("loose_piped_save", { sourceId, at, file, steps, name, version });
 }
 
 /**

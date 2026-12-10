@@ -674,6 +674,7 @@ async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
             &[PipeStep::Gunzip],
             &[],
             name,
+            None,
             downloads.path(),
         )
     };
@@ -697,6 +698,51 @@ async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
     assert_eq!(json["shipment"]["status"], "delivered");
 }
 
+/// A message written again saves under a count (spec #2838, ruling S5,
+/// #2869): both versions of `statusIn.json.gz` share one path, so the
+/// shell names the version's place in its `follows` chain. m5, the second,
+/// saves after gunzip as `statusIn-2.json` into a folder where m1 saved
+/// `statusIn.json`, which keeps the plain name: no free-name fallback
+/// tells them apart. Its JSON is the second version's.
+#[tokio::test]
+async fn download_of_a_message_written_again_saves_under_its_count() {
+    let y = yard("loose-files-download-again").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let downloads = tempfile::tempdir().unwrap();
+    let (m1, m5) = (y.file(&key, "m1").await, y.file(&key, "m5").await);
+    assert_eq!(m1.path, m5.path, "both versions share one path");
+    let mut saved = Vec::new();
+    for (file, version) in [(&m1, 1), (&m5, 2)] {
+        let at = knobas_app::commands::sources::loose_piped_save_inner(
+            &y.pool,
+            &y.secrets,
+            &y.registry,
+            &y.live,
+            loose("yard", &at, file),
+            &[PipeStep::Gunzip],
+            &[],
+            None,
+            Some(version),
+            downloads.path(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{} is saved: {error:?}", file.key));
+        saved.push(at);
+    }
+    let [first, again] = &saved[..] else {
+        panic!("two saves: {saved:?}");
+    };
+    let name = |at: &std::path::Path| at.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        (name(first), name(again)),
+        ("statusIn.json".to_owned(), "statusIn-2.json".to_owned())
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(again).unwrap()).expect("JSON was saved");
+    assert_eq!(json["shipment"]["status"], "returned");
+}
+
 /// A chain that fails saves nothing and says which step failed and why.
 #[tokio::test]
 async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
@@ -714,6 +760,7 @@ async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
         loose("yard", &at, &m2),
         &[PipeStep::Gunzip],
         &[],
+        None,
         None,
         downloads.path(),
     )

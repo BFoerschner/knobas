@@ -428,6 +428,8 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
       path: `transfer/${key}`,
       entity: `${sourceId}:${key}`,
       actions: rowActions(state, key, steps[step - 1]!),
+      // The transfer's *Messages* tab, one press from the yard (story 57, #2869), as the fixture's `messages::row_link`.
+      links: [{ label: "Messages", path: `transfer/${key}`, state: { tab: ["messages"] } }],
       cells: [
         { type: "state", word: state, tone: TONE[state] },
         { type: "key", key, second: lane },

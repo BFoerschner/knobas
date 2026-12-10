@@ -481,13 +481,13 @@
     act: (action, on) => writes.act(action, on),
     echo: (actions, on) => writes.echoAt(actions, on),
     bulk: (action, items, picked, queued) => writes.actAll(action, items, picked, queued),
-    openRow: (rows, at, table) => {
+    openRow: (rows, at, table, state = {}) => {
       const row = rows[at];
       if (page === undefined || source === undefined || row === undefined) return;
       // The list is called what the shell calls its address, as it is when it is the opener `Esc` steps back to.
       startWalk(
         { section, source: source.id, list: location.hash, name: openerName(parseTfHash(location.hash), null), rows, at, table },
-        pageHash(section, source.id, row.path),
+        pageHash(section, source.id, row.path, state),
       );
     },
     leftRow: (table) => {
@@ -517,7 +517,7 @@
       },
       bytes: (file) => looseInFlight((id, at) => ports.looseBytes(id, at, file)),
       piped: (file, steps) => looseInFlight((id, at) => ports.loosePiped(id, at, file, steps)),
-      save: (file, steps, name) => looseInFlight((id, at) => ports.loosePipedSave(id, at, file, steps, name ?? null)),
+      save: (file, steps, name, version) => looseInFlight((id, at) => ports.loosePipedSave(id, at, file, steps, name ?? null, version ?? null)),
       // *Run…* on a loose file (#2851): the backend reads it again for the run, from this source for the address in front.
       get runs() {
         const one = source;

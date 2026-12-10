@@ -12,12 +12,36 @@
     file whose path is the one picked on the address left, else its first, and writes nothing until the reader moves it.
   - **Short** (#2847), where the block names the view state its rows open (*Overview*'s list): no viewer and no pick,
     and a row opens that view state with the pick set to its file, the tab that draws the list whole.
+  - **Written again** (story 5, #2869): a row whose file follows another of the list says so after its line, from
+    `follows` alone: it is the one that offers *Compare with before*.
+  - **Cut** (#2869): a list the source cut at a limit says under its rows that these are the first of how many, as a
+    timeline does.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
 -->
+<script module lang="ts">
+  import type { FileListEntry, LooseFile } from "../../ipc/entity";
+
+  /** The file of `files` that `file` follows (#2848), where the list holds it; `null` where it follows none of them. */
+  export function followed(files: readonly FileListEntry[], file: LooseFile): LooseFile | null {
+    const follows = file.follows;
+    return follows === undefined ? null : (files.find((entry) => entry.file.key === follows)?.file ?? null);
+  }
+
+  /**
+   * `file`'s place from 1 in its chain of `follows` within `files` (ruling S5, #2869): every version shares one path, so
+   * *Download* names a second one `<stem>-2<ending>`. The chain ends at a file that follows none of the list's, and
+   * counts each file once where it loops back.
+   */
+  export function versionIn(files: readonly FileListEntry[], file: LooseFile): number {
+    const seen = new Set<string>([file.key]);
+    for (let at = followed(files, file); at !== null && !seen.has(at.key); at = followed(files, at)) seen.add(at.key);
+    return seen.size;
+  }
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
 
-  import type { FileListEntry } from "../../ipc/entity";
   import { sized } from "../../render/pipeline";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
   import { zen } from "../zen.svelte";
@@ -30,6 +54,7 @@
     reads,
     keys = null,
     opens = null,
+    total = null,
   }: {
     files: FileListEntry[];
     /** The view-state key that holds the picked file's key. */
@@ -42,6 +67,8 @@
     keys?: FilesHost | null;
     /** The view state a row of a short list opens (#2847); `null` for the list with its viewer. */
     opens?: Record<string, string[]> | null;
+    /** How many files the source holds where it cut the list at a limit (#2869); `null` for a list that is all of them. */
+    total?: number | null;
   } = $props();
 
   /** The key the address picks, if it picks one. */
@@ -58,11 +85,12 @@
       : ((carried === null ? undefined : files.filter((entry) => entry.file.path === carried).at(-1)) ?? files[0] ?? null),
   );
   /** The loose file the shown one follows, where the list holds it (#2848): what *Compare with before* compares it with. */
-  const before = $derived.by(() => {
-    const follows = shown?.file.follows;
-    return follows === undefined ? null : (files.find((entry) => entry.file.key === follows)?.file ?? null);
-  });
+  const before = $derived(shown === null ? null : followed(files, shown.file));
   const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+  /** The shown file's place in its chain of `follows` (ruling S5, #2869), which *Download* names it by. */
+  const version = $derived(shown === null ? 1 : versionIn(files, shown.file));
+  /** Whether `entry` follows a file of this list (story 5, #2869): a version written again, which its row says. */
+  const again = (entry: FileListEntry) => followed(files, entry.file) !== null;
   // Zen works on the viewer as on a file (#2842): the page is Zen's while the viewer stands.
   $effect(() => {
     if (reads === null) return;
@@ -114,11 +142,14 @@
     {:else}
       <p class="tf-dim tf-flist-none">No files.</p>
     {/each}
+    {#if total !== null && total > files.length}
+      <p class="tf-dim tf-flist-cut">Showing the first {files.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} files.</p>
+    {/if}
   </nav>
   {#if reads !== null}
     <div class="tf-flist-view">
       {#if shown !== null}
-        <TfLooseDraw file={shown.file} {before} {reads} />
+        <TfLooseDraw file={shown.file} {before} {version} {reads} />
       {:else if named !== null}
         <p class="tf-banner tf-info" role="status">This list holds no file “{named}”.</p>
       {/if}
@@ -127,6 +158,7 @@
 </div>
 
 {#snippet row(entry: FileListEntry)}
-  <span class="tf-flist-name"><b class="tf-mono">{nameOf(entry.file.path)}</b>{#if entry.line !== undefined}<span class="tf-dim">{entry.line}</span>{/if}</span>
+  {@const said = [...(entry.line === undefined ? [] : [entry.line]), ...(again(entry) ? ["written again"] : [])].join(" · ")}
+  <span class="tf-flist-name"><b class="tf-mono">{nameOf(entry.file.path)}</b>{#if said !== ""}<span class="tf-dim">{said}</span>{/if}</span>
   {#if entry.file.size !== undefined}<span class="tf-flist-size tf-dim">{sized(entry.file.size)}</span>{/if}
 {/snippet}
