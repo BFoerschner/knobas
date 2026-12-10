@@ -32,7 +32,7 @@
      * Where *Run…* runs a command on a loose file (#2851): its source's id and name, and the address the view answered
      * for (`null` while there is none). Absent, no *Run…* is drawn.
      */
-    readonly runs?: { readonly source: string; readonly name: string; at: () => LooseAt | null };
+    readonly runs?: { readonly source: string; readonly name: string; at: () => LooseAt | null } | undefined;
   }
 </script>
 
