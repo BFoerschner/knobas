@@ -60,7 +60,7 @@
   import type { CommandOutput, RendererDefault, RendererInput } from "../../ipc/app";
   import { COMMAND_PREFIX, installCommands } from "../../render/command";
   import { allRenderers } from "../../render/registry";
-  import { withDefault } from "../../render/defaults";
+  import { scoped, withDefault } from "../../render/defaults";
   import { heldPages } from "../adapter-page/pages.svelte";
   import { rendererDefaults, type RendererDefaults } from "../../render/defaults.svelte";
   import { commandSteps, namedPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
@@ -195,7 +195,7 @@
   async function addDefault() {
     const pattern = adding.pattern.trim();
     const pipeline = adding.pipeline === "" ? null : adding.pipeline;
-    const list = withDefault(defaults.list, pattern, adding.renderer).map((d) => (d.scope == null && d.pattern.toLowerCase() === pattern.toLowerCase() ? { ...d, pipeline } : d));
+    const list = withDefault(defaults.list, pattern, adding.renderer).map((d) => (!scoped(d) && d.pattern.toLowerCase() === pattern.toLowerCase() ? { ...d, pipeline } : d));
     if (await storeDefaults(list)) adding = { pattern: "", renderer: "source", pipeline: "" };
   }
 
@@ -324,7 +324,7 @@
 
   /** The words a row kept for an adapter page adds to its pattern (#2850): the page by its name while it is installed. */
   function onPage(d: RendererDefault): string {
-    if (d.scope === undefined || d.scope === null) return "";
+    if (!scoped(d)) return "";
     const scope = d.scope;
     return ` on ${[...heldPages().values()].find((page) => page.role === scope)?.name ?? scope}`;
   }

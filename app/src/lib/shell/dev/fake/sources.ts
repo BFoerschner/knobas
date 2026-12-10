@@ -1014,7 +1014,12 @@ export function handlers(): Handlers {
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
       const run = fakeLoosePiped(at.page.path, args["file"] as LooseFile, (args["steps"] ?? []) as PipeStep[]);
       if (run.outcome === "failed") throw { code: "invalid", message: `step ${run.failure.index + 1}, ${run.failure.name}, failed: ${run.failure.error}`, source_id: null };
-      const name = typeof args["name"] === "string" ? args["name"] : run.name;
+      const own = run.name.slice(run.name.lastIndexOf("/") + 1);
+      // A version written again saves under its count (#2869), as the backend's `counted`: before the first dot past the start.
+      const version = typeof args["version"] === "number" ? args["version"] : 1;
+      const dot = own.indexOf(".", 1);
+      const counted = version > 1 ? (dot < 0 ? `${own}-${version}` : `${own.slice(0, dot)}-${version}${own.slice(dot)}`) : own;
+      const name = typeof args["name"] === "string" ? args["name"] : counted;
       return `~/Downloads/${name.slice(name.lastIndexOf("/") + 1)}`;
     },
     // The rail of a source's page (#2735), as the fixture answers it.

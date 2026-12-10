@@ -417,7 +417,8 @@ impl SourceView {
                 {
                     return Err(format!(
                         "loose file {:?} names an item of kind {:?}, which is not one of the source's \
-                         entity_kinds ({kinds:?}): knobas could never find it in the mirror",
+                         entity_kinds ({kinds:?}): name a kind your descriptor declares, or leave out \
+                         `item`; knobas looks the item up in the mirror by its kind",
                         entry.file.key, item.kind
                     ));
                 }
@@ -427,34 +428,43 @@ impl SourceView {
     }
 
     /// Whether every link of every [`Block::Problem`] of the view, those an
-    /// arrangement holds too, is worded and names only keys of `keys`, the
-    /// view state its page names (spec #2838, #2847): a key the page does not
-    /// name is dropped from the address, so the link would lead elsewhere. A
-    /// detail names none, so a link there that sets a key is refused, as a
-    /// timeline's chip is. Battery clause 37.
+    /// arrangement holds too, and of every row of its tables (#2869), is
+    /// worded and names only keys of `keys`, the view state its page names
+    /// (spec #2838, #2847): a key the page does not name is dropped from the
+    /// address, so the link would lead elsewhere. A detail names none, so a
+    /// link there that sets a key is refused, as a timeline's chip is.
+    /// Battery clause 37.
     ///
     /// # Errors
     ///
     /// The first link that breaks it, in words.
     pub fn check_problem_links(&self, keys: &[String]) -> Result<(), String> {
-        for block in self.every_block() {
-            let Block::Problem { heading, links, .. } = block else {
-                continue;
-            };
+        let each = |on: String, links: &[PageLink]| {
             for link in links {
                 if link.label.trim().is_empty() {
-                    return Err(format!(
-                        "a link of problem block {heading:?} (to {:?}) has no words",
-                        link.path
-                    ));
+                    return Err(format!("a link of {on} (to {:?}) has no words", link.path));
                 }
                 if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
                     return Err(format!(
-                        "link {:?} of problem block {heading:?} sets key {key:?}, which its page does not name \
-                         in `state_keys` ({keys:?})",
+                        "link {:?} of {on} sets key {key:?}, which its page does not name in `state_keys` \
+                         ({keys:?})",
                         link.label
                     ));
                 }
+            }
+            Ok(())
+        };
+        for block in self.every_block() {
+            match block {
+                Block::Problem { heading, links, .. } => {
+                    each(format!("problem block {heading:?}"), links)?;
+                }
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        each(format!("row {:?}", row.key), &row.links)?;
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -464,10 +474,10 @@ impl SourceView {
     /// holds too, keeps its shape (spec #2838, #2842): each loose file's key
     /// and path not empty, no two keys alike in the view (the byte read is
     /// asked by the key), a `follows` naming a loose file of the view (#2848:
-    /// *Compare with before* reads it from there), and its `pick` a key of
+    /// *Compare with before* reads it from there), its `pick` a key of
     /// `keys`, the view state its page names (a key the page does not name
-    /// is dropped from the address, so no pick would stand). Battery clause
-    /// 43.
+    /// is dropped from the address, so no pick would stand), and a `total`
+    /// only past the files it sent (#2869). Battery clause 43.
     ///
     /// # Errors
     ///
@@ -475,7 +485,13 @@ impl SourceView {
     pub fn check_file_lists(&self, keys: &[String]) -> Result<(), String> {
         let mut seen: Vec<&str> = Vec::new();
         for block in self.every_block() {
-            let Block::FileList { files, pick, opens } = block else {
+            let Block::FileList {
+                files,
+                pick,
+                opens,
+                total,
+            } = block
+            else {
                 continue;
             };
             if !keys.contains(pick) {
@@ -495,17 +511,30 @@ impl SourceView {
                     "a short file list's rows open key {key:?}, which its page does not name in `state_keys` ({keys:?})"
                 ));
             }
+            // A list cut at a limit says how many there are (#2869): a count
+            // at or below what it sent says nothing was cut.
+            if let Some(total) = total
+                && *total <= files.len() as u64
+            {
+                return Err(format!(
+                    "a file list's `total` is {total} beside {} files: it is set only where the source holds \
+                     more than it sent",
+                    files.len()
+                ));
+            }
             for entry in files {
                 let file = &entry.file;
                 if file.key.trim().is_empty() {
                     return Err(format!(
-                        "a loose file at {:?} has a blank key: the byte read is asked by it",
+                        "a loose file at {:?} has a blank key: give it a key of your own that names \
+                         this file, such as the id your server gives it; knobas hands it back to your byte read",
                         file.path
                     ));
                 }
                 if file.path.trim().is_empty() {
                     return Err(format!(
-                        "loose file {:?} has a blank path: the viewer shows it and the defaults match it",
+                        "loose file {:?} has a blank path: give it one with an ending, such as \
+                         \"Shipping/statusIn.json\"; the viewer shows it and the renderer defaults match it",
                         file.key
                     ));
                 }
@@ -528,7 +557,9 @@ impl SourceView {
                     && !seen.contains(&follows.as_str())
                 {
                     return Err(format!(
-                        "loose file {:?} follows {follows:?}, which no file list of the view names: *Compare with before* reads it from there",
+                        "loose file {:?} follows {follows:?}, which no file list of the view names: list the \
+                         file it follows in the same view, or leave out `follows`; *Compare with before* \
+                         reads that file from the view",
                         file.key
                     ));
                 }
@@ -982,8 +1013,9 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   none of them. `pick` is the key of the view state that names the picked
 ///   file's key: with none set the first is picked, and that pick is not
 ///   written to the address; a key the list does not hold draws a line in
-///   the viewer saying so. Battery clause 43. `knobas:adapter@1.13.0` and
-///   later.
+///   the viewer saying so. A list cut at a limit sends the first and says
+///   how many there are in `total` (#2869). Battery clause 43.
+///   `knobas:adapter@1.13.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -1260,6 +1292,15 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional, type = "Record<string, string[]>")]
         opens: Option<crate::page::ViewState>,
+        /// How many loose files the source holds, where it holds more than
+        /// it sent (spec #2838, story 16, #2869): the list is cut at a limit,
+        /// and the shell says the first are shown and how many there are, as
+        /// a [`Block::Timeline`]'s `total` does. Past `files.len()` (battery
+        /// clause 43). `None`, the default, is a list that is all of them.
+        /// Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        total: Option<u64>,
     },
 }
 
@@ -2452,6 +2493,11 @@ mod tests {
                         bulk: false,
                         items: Vec::new(),
                     }],
+                    links: vec![PageLink {
+                        label: "Messages".into(),
+                        path: "transfer/reefer-89806319".into(),
+                        state: [("tab".to_owned(), vec!["messages".to_owned()])].into(),
+                    }],
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
                 no_match: Some("No transfer is in that state.".into()),
@@ -2635,6 +2681,7 @@ mod tests {
                 ],
                 pick: "message".into(),
                 opens: Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
+                total: Some(7),
             },
         ];
         for block in &probes {
@@ -2687,6 +2734,7 @@ mod tests {
                 .collect(),
             pick: "message".into(),
             opens: None,
+            total: None,
         };
         let view = |blocks: Vec<Block>| {
             SourceView::new(vec![ViewSection {
@@ -2713,6 +2761,90 @@ mod tests {
             error.starts_with(r#"loose file "m-2" follows "m-3", which no file list"#),
             "{error}"
         );
+    }
+
+    /// A table row's links (spec #2838, story 57, #2869, clause 37) are held
+    /// as a problem block's: worded, and setting only keys its page names.
+    #[test]
+    fn a_row_s_links_are_worded_and_set_only_keys_its_page_names() {
+        let table = |label: &str, key: &str| {
+            let block: Block = serde_json::from_value(serde_json::json!({
+                "type": "table", "columns": [], "empty": "None.", "no_match": null,
+                "rows": [{ "key": "rail-1", "cells": [], "path": "transfer/rail-1",
+                           "links": [{ "label": label, "path": "transfer/rail-1",
+                                       "state": { key: ["messages"] } }] }],
+            }))
+            .unwrap();
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![block],
+                }],
+            }])
+        };
+        let keys = ["tab".to_owned()];
+        assert_eq!(table("Messages", "tab").check_problem_links(&keys), Ok(()));
+        let error = table(" ", "tab").check_problem_links(&keys).unwrap_err();
+        assert!(
+            error.starts_with(r#"a link of row "rail-1" (to "transfer/rail-1") has no words"#),
+            "{error}"
+        );
+        let error = table("Messages", "view")
+            .check_problem_links(&keys)
+            .unwrap_err();
+        assert!(
+            error.starts_with(r#"link "Messages" of row "rail-1" sets key "view""#),
+            "{error}"
+        );
+        let error = table("Messages", "tab")
+            .check_problem_links(&[])
+            .unwrap_err();
+        assert!(error.contains(r#"sets key "tab""#), "{error}");
+    }
+
+    /// A list cut at a limit says how many the source holds (spec #2838,
+    /// story 16, #2869, clause 43): a `total` past the files sent stands, one
+    /// at or below them is refused, and one left out reads and writes as a
+    /// list without it.
+    #[test]
+    fn a_file_list_s_total_is_set_only_past_the_files_it_sent() {
+        let list = |total: Option<u64>| {
+            let mut block = serde_json::json!({ "type": "file_list", "pick": "message", "files": [
+                { "file": { "key": "m-1", "path": "Shipping/statusIn.json" } },
+                { "file": { "key": "m-2", "path": "Shipping/ordersOut.edi" } },
+            ] });
+            if let Some(total) = total {
+                block["total"] = total.into();
+            }
+            let block: Block = serde_json::from_value(block.clone()).unwrap();
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![block],
+            }])
+        };
+        let keys = ["message".to_owned()];
+        assert_eq!(list(None).check_file_lists(&keys), Ok(()));
+        assert_eq!(list(Some(3)).check_file_lists(&keys), Ok(()));
+        let error = list(Some(2)).check_file_lists(&keys).unwrap_err();
+        assert!(
+            error.starts_with("a file list's `total` is 2 beside 2 files"),
+            "{error}"
+        );
+        let error = list(Some(1)).check_file_lists(&keys).unwrap_err();
+        assert!(
+            error.starts_with("a file list's `total` is 1 beside 2 files"),
+            "{error}"
+        );
+        let wire = serde_json::to_value(&list(None).sections[0].blocks[0]).unwrap();
+        assert!(wire.get("total").is_none(), "{wire}");
+        let wire = serde_json::to_value(&list(Some(3)).sections[0].blocks[0]).unwrap();
+        assert_eq!(wire["total"], 3, "{wire}");
     }
 
     /// A page head written before tabs (#2726) reads with none and writes

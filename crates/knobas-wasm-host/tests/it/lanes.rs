@@ -421,15 +421,16 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
     );
     assert_eq!(top["actions"], json!([]));
     // Its tabs, as a live transfer's (#2794): *Overview* draws its facts,
-    // and *Trace* the trace the payload draws, as a *Timeline*; *Messages*
-    // lists its messages (#2842).
+    // and *Trace* the trace the payload draws, as a *Timeline*. No
+    // *Messages* (story 2, #2869): the record knobas kept holds none, so
+    // the tab would open on nothing.
     let tabs: Vec<&str> = top["tabs"]
         .as_array()
         .expect("its tabs")
         .iter()
         .map(|tab| tab["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tabs, ["Overview", "Trace", "Messages"]);
+    assert_eq!(tabs, ["Overview", "Trace"]);
     let blocks = json_of(&kept)["sections"][0]["blocks"].clone();
     let types: Vec<&str> = blocks
         .as_array()

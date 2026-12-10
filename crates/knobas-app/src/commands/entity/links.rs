@@ -949,12 +949,7 @@ pub(crate) async fn save_run(
     run: crate::file_pipeline::PipeRun,
     name: &str,
 ) -> Result<String, IpcError> {
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            crate::IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
+    let dir = crate::commands::downloads_dir()?;
     Ok(save_run_in(run, &dir, name).await?.display().to_string())
 }
 
@@ -994,6 +989,10 @@ pub(crate) async fn save_run_in(
         .await
         .map_err(|(at, error)| IpcError::internal(format!("{}: {error}", at.display())))?;
     file.write_all(&bytes)
+        .await
+        .map_err(|error| IpcError::internal(format!("{}: {error}", saved.display())))?;
+    // A tokio file writes on a worker: flushed, the bytes are there when the path is answered.
+    file.flush()
         .await
         .map_err(|error| IpcError::internal(format!("{}: {error}", saved.display())))?;
     Ok(saved)

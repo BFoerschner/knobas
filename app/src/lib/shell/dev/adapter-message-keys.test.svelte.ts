@@ -100,7 +100,8 @@ async function onMessage(n: number, change: (handlers: Handlers) => Handlers): P
   const keys = rowKeys();
   const at = keys.indexOf(TRANSFER);
   press(drawnRows()[at]!);
-  const tab = () => shown()?.querySelector<HTMLAnchorElement>('a[href$="tab=messages"]') ?? null;
+  // The page head's tab, not a yard row's link to it (#2869), which the yard still draws the moment the address moves.
+  const tab = () => shown()?.querySelector<HTMLAnchorElement>('a[href$="tab=messages"]:not(.tf-vt-links a)') ?? null;
   await until(() => location.hash === AT && tab() !== null, "the transfer never opened");
   press(tab()!);
   await until(() => files().length === 8 && viewer() !== null, "the messages never drew");
@@ -163,7 +164,7 @@ test("[ and ] do nothing where no file list is drawn, nor in a text field", asyn
   expect(location.hash).toBe(`${AT}?tab=trace`);
   // *Overview*'s short list has no viewer, so the keys pass it by too.
   location.hash = AT;
-  await until(() => shown()?.querySelector(".tf-item-facts") != null && files().length === 8, "the transfer's Overview never drew");
+  await until(() => shown()?.querySelector(".tf-item-facts") != null && files().length === 4, "the transfer's Overview never drew");
   expect(unmoved("]"), "the key is left to others").toBe(true);
   expect(location.hash).toBe(AT);
 

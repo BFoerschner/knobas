@@ -27,6 +27,11 @@
   as last answered, where the source no longer knows it. Scrolled down, rows joining above leave the rows in view where they are (`Windowed`'s anchor). On an item's detail, which is
   not watched, rows land as answered.
 
+  A row's links (story 57, #2869) stand before its actions in a column of their own of a fixed width, drawn where any row
+  has one: each opens an address on the page, and one on the row's own path opens it as the row does, with its view
+  state, so `J` and `K` walk on from there (a transfer's *Messages* tab, one press from the yard). A press on a link is
+  the link's, never the row's. On an item's detail, which stands on no page, none is drawn.
+
   A row's actions (#2748) stand at its end, in a column of their own of a fixed width, so a row that gains or loses one
   neither grows nor moves the columns. A write pressed there is drawn as its echo in the same place, *Pause queued* then
   *Pause sent*, until a read shows the state itself (`host.echo`). A press or `Enter` on an action is the action's, never
@@ -65,6 +70,9 @@
    * actions or echo are, and two small buttons or an echo's words fit.
    */
   export const ACTIONS_PX = 156;
+
+  /** The width of a table's column of row links (#2869): fixed, as the actions' is, room for a short ghost link. */
+  export const LINKS_PX = 96;
 
   /** The width of a table's column of pick boxes (#2799): a box and the room around it. */
   export const PICK_PX = 32;
@@ -156,6 +164,8 @@
   }
   /** Whether the table draws its rows' actions: a column of its own at the end, when any row has one. */
   const acting = $derived(rows.some((row) => (row.actions ?? []).length > 0));
+  /** Whether the table draws its rows' links (#2869): a column of its own before the actions, when a row has one on a page. */
+  const linking = $derived(host.openRow !== null && rows.some((row) => (row.links ?? []).length > 0));
   /**
    * Whether the table draws its pick boxes (#2799): a column of its own at the start, when a row's action is bulk-able
    * and the table stands where a bulk can be taken (#2800).
@@ -164,6 +174,7 @@
   const tracksOf = $derived<(Size | null)[]>([
     ...(bulking ? [{ type: "pixels" as const, px: PICK_PX }] : []),
     ...columns.map((column) => column.width ?? null),
+    ...(linking ? [{ type: "pixels" as const, px: LINKS_PX }] : []),
     ...(acting ? [{ type: "pixels" as const, px: ACTIONS_PX }] : []),
   ]);
   /** Where a row's action is pressed: its item, what it is called (its key), and its place, which its echo stands in. */
@@ -342,8 +353,11 @@
     body?.querySelector<HTMLElement>(`[data-key="${CSS.escape(row.key)}"]`)?.focus();
   }
 
-  /** Opens `row`'s address, with the rows that have one as the list `J` and `K` step through. */
-  function open(row: TableRow) {
+  /**
+   * Opens `row`'s address, with `state` (a link's, #2869), with the rows that have one as the list `J` and `K` step
+   * through.
+   */
+  function open(row: TableRow, state: Record<string, string[]> = {}) {
     if (opens(row) === null || host.openRow === null) return;
     const walk = rows.flatMap((one) => {
       const path = opens(one);
@@ -353,6 +367,7 @@
       walk,
       walk.findIndex((one) => one.key === row.key),
       table,
+      state,
     );
   }
 
@@ -457,7 +472,7 @@
     aria-selected={row.key === picked}
     data-key={row.key}
     onclick={(event) => {
-      if (event.target instanceof Element && event.target.closest(".tf-vt-acts, .tf-vt-pick") !== null) return;
+      if (event.target instanceof Element && event.target.closest(".tf-vt-acts, .tf-vt-pick, .tf-vt-links") !== null) return;
       picked = row.key;
       open(row);
     }}
@@ -474,6 +489,26 @@
     {#each columns as column, c (c)}
       <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c])}</div>
     {/each}
+    {#if linking}
+      <!-- A press on a link is the link's: one on the row's own path opens it as the row does, so `J` and `K` walk on. -->
+      <div class="tf-vt-cell tf-vt-links" role="gridcell">
+        {#each row.links ?? [] as link, l (l)}
+          {@const href = host.hrefOfPath(link.path, link.state ?? {})}
+          {#if href !== null}
+            <a
+              class="tf-btn tf-sm tf-ghost"
+              {href}
+              onclick={(event) => {
+                if (link.path !== path) return;
+                event.preventDefault();
+                picked = row.key;
+                open(row, link.state ?? {});
+              }}>{link.label}</a
+            >
+          {/if}
+        {/each}
+      </div>
+    {/if}
     {#if acting}
       {@const on = onRow(row)}
       {@const echo = host.echo?.(row.actions ?? [], on) ?? null}
@@ -515,6 +550,7 @@
       {#each columns as column, c (c)}
         <div class="tf-vt-cell" class:tf-vt-right={alignsRight(column.kind)} role="columnheader">{column.label}</div>
       {/each}
+      {#if linking}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Links</span></div>{/if}
       {#if acting}<div class="tf-vt-cell" role="columnheader"><span class="tf-sr">Actions</span></div>{/if}
       {#if pickedRows.length > 0}
         <!-- Over the header's labels, from the pick column on: drawn, it moves nothing. -->

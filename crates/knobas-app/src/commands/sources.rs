@@ -484,6 +484,8 @@ pub async fn loose_piped_inner(
 /// (`statusIn.json.gz` through gunzip is `statusIn.json`), a free name beside
 /// a file there; answers the path. The value viewer gives its own name
 /// (#2845), as it does to [`entity_file_piped_save`](crate::commands::entity::entity_file_piped_save).
+/// `version` (#2869) is the loose file's place in its chain of `follows`:
+/// a second version's own name takes `-2` before its ending.
 /// The run is read again where [`loose_piped`] reads it, so what it decoded
 /// never crosses to the web view and back. A run that failed writes nothing.
 /// The one press that writes a loose file's content to disk (ADR-0069).
@@ -493,6 +495,7 @@ pub async fn loose_piped_inner(
 /// As [`loose_piped`]; a failed run, naming its step and what it said; no
 /// Downloads folder; the write.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn loose_piped_save<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
@@ -500,15 +503,11 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
     file: knobas_source::view::LooseFile,
     steps: Vec<crate::file_pipeline::PipeStep>,
     name: Option<String>,
+    version: Option<u32>,
 ) -> Result<String, IpcError> {
     let state = crate::sources::state(&app)?;
     let commands = crate::commands::api::commands_for(&app, &steps).await?;
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            crate::IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
+    let dir = crate::commands::downloads_dir()?;
     let saved = loose_piped_save_inner(
         &state.pool,
         &state.secrets,
@@ -522,6 +521,7 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
         &steps,
         &commands,
         name.as_deref(),
+        version,
         &dir,
     )
     .await?;
@@ -530,6 +530,10 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
 
 /// [`loose_piped_save`]'s body, reachable from a test: `dir` is the folder
 /// it saves into, `name` the name it saves under where one is given.
+/// Where none is, the run's name, and `version`, the loose file's place
+/// from 1 in its chain of `follows` (spec #2838, ruling S5, #2869), counts
+/// a version written again: the second saves as `<stem>-2<ending>`. Every
+/// version shares one path, so the name alone could not tell them apart.
 ///
 /// # Errors
 ///
@@ -544,15 +548,34 @@ pub async fn loose_piped_save_inner(
     steps: &[crate::file_pipeline::PipeStep],
     commands: &[crate::file_pipeline::saved::CommandStep],
     name: Option<&str>,
+    version: Option<u32>,
     dir: &std::path::Path,
 ) -> Result<std::path::PathBuf, IpcError> {
     let run = loose_piped_inner(pool, secrets, registry, live, loose, steps, commands).await?;
-    let name = match (name, &run) {
-        (Some(name), _) => name.to_owned(),
-        (None, crate::file_pipeline::PipeRun::Done { name, .. }) => name.clone(),
-        (None, crate::file_pipeline::PipeRun::Failed { .. }) => loose.file.path.clone(),
+    let own = match &run {
+        crate::file_pipeline::PipeRun::Done { name, .. } => counted(name, version),
+        // A failed run names nothing: `save_run_in` refuses it with its step.
+        crate::file_pipeline::PipeRun::Failed { .. } => String::new(),
     };
-    crate::commands::entity::save_run_in(run, dir, &name).await
+    crate::commands::entity::save_run_in(run, dir, name.unwrap_or(&own)).await
+}
+
+/// `name` with `version`'s count before its ending (#2869): `statusIn.json`
+/// at 2 is `statusIn-2.json`, `statusIn.json.gz` `statusIn-2.json.gz`, and a
+/// name with no ending takes the count at its end. The first version, and
+/// one with no place, keeps the plain name.
+fn counted(name: &str, version: Option<u32>) -> String {
+    let Some(version) = version.filter(|version| *version > 1) else {
+        return name.to_owned();
+    };
+    let last = name.rfind('/').map_or(0, |slash| slash + 1);
+    // The ending starts at the last part's first dot, past a leading one.
+    let ending = name[last..]
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| *c == '.')
+        .map_or(name.len(), |(at, _)| last + at);
+    format!("{}-{version}{}", &name[..ending], &name[ending..])
 }
 
 /// The rail of source `source_id`'s adapter page `page`, the custom role
@@ -1737,6 +1760,7 @@ mod tests {
 
     /// The mirror sends a loose file's reads by their arguments' names
     /// (#2843): the whole loose file the view named, not its key and path.
+    /// A save sends the version's place in its chain too (#2869).
     #[test]
     fn the_mirror_sends_a_loose_file_whole() {
         use crate::commands::mirror::{invocation, keys};
@@ -1745,7 +1769,7 @@ mod tests {
             ("loose_piped", &["sourceId", "at", "file", "steps"]),
             (
                 "loose_piped_save",
-                &["sourceId", "at", "file", "steps", "name"],
+                &["sourceId", "at", "file", "steps", "name", "version"],
             ),
         ] {
             assert_eq!(keys(invocation(MIRROR, command)), args, "{command}");
@@ -1927,6 +1951,31 @@ mod tests {
             "app/src/lib/ipc/sources.ts",
             36,
         );
+    }
+
+    /// A version written again saves under its count before its ending
+    /// (ruling S5, #2869): the first dot of the last part, past a leading
+    /// one, so a chain's endings stay whole; the first version, and one with
+    /// no place, keeps the plain name.
+    #[test]
+    fn a_counted_name_takes_the_count_before_its_ending() {
+        let cases = [
+            ("statusIn.json", None, "statusIn.json"),
+            ("statusIn.json", Some(1), "statusIn.json"),
+            ("statusIn.json", Some(2), "statusIn-2.json"),
+            ("statusIn.json.gz", Some(3), "statusIn-3.json.gz"),
+            ("invoiceOut", Some(2), "invoiceOut-2"),
+            (".env", Some(2), ".env-2"),
+            (".env.local", Some(2), ".env-2.local"),
+            (
+                "Shipping/v1.2/statusIn.json",
+                Some(2),
+                "Shipping/v1.2/statusIn-2.json",
+            ),
+        ];
+        for (name, version, want) in cases {
+            assert_eq!(super::counted(name, version), want, "{name} at {version:?}");
+        }
     }
 }
 

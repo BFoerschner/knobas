@@ -302,16 +302,15 @@ pub async fn oneoff_save(
             .ok_or_else(gone)?
             .into_bytes()
     };
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            crate::IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
+    let dir = crate::commands::downloads_dir()?;
     let (path, mut out) = crate::downloads::create_free(&dir, &crate::downloads::safe_name(&name))
         .await
         .map_err(|(path, error)| IpcError::internal(format!("{}: {error}", path.display())))?;
     out.write_all(&bytes)
+        .await
+        .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
+    // A tokio file writes on a worker: flushed, the bytes are there when the path is answered.
+    out.flush()
         .await
         .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
     Ok(path.display().to_string())

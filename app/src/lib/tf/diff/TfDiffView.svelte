@@ -104,7 +104,7 @@
   import type { DiffTalk } from "./talk";
   import TfDiffCard from "./TfDiffCard.svelte";
   import { ipcCommands, type CommandPort } from "../../render/command";
-  import { MADE_DEFAULTS, makeDefaultPattern, openWith, type Opened, type RendererDefault } from "../../render/defaults";
+  import { MADE_DEFAULTS, makeDefaultPattern, openWith, scoped, type Opened, type RendererDefault } from "../../render/defaults";
   import { rendererDefaults, saveAsDefault } from "../../render/defaults.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { docHint, hunkText, renderedChoices, renderedPlan, renderedRoom, specHint, type DiffMode, type RenderedPlan, type Side, type SideGot } from "./rendered";
@@ -1030,7 +1030,7 @@
     const all = allRenderers();
     // The choices by the file's name where nothing takes a file by its folder and every side is read as bytes: the
     // band's *Rendered* plans every file of a list for its room, and 10,000 files asked the registry's globs each.
-    const byName = can.bytes && !all.some((r) => r.patterns.some((p) => p.includes("/"))) && !list.some((d) => (d.scope ?? null) === null && d.pattern.includes("/")) ? new Map<string, { opened: Opened; choices: Renderer[] }>() : null;
+    const byName = can.bytes && !all.some((r) => r.patterns.some((p) => p.includes("/"))) && !list.some((d) => !scoped(d) && d.pattern.includes("/")) ? new Map<string, { opened: Opened; choices: Renderer[] }>() : null;
     const madeList = [...list, ...MADE_DEFAULTS];
     const choicesOf = (file: DrawnFile) => {
       const binary = file.change === "binary";

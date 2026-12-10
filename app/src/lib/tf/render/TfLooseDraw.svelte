@@ -18,7 +18,8 @@
     Downloads folder by the backend under the name the run gives (`statusIn.json` from `statusIn.json.gz` through
     gunzip). The backend runs the chain again where it runs it here, so nothing decoded crosses back. Off while the
     chain runs and where it failed, saying why: the one press that writes a loose file's content to disk (ADR-0069).
-    The value viewer's *Download* is the same save, under the name the value viewer gives.
+    The value viewer's *Download* is the same save, under the name the value viewer gives. While *Compare with before*
+    is drawn it still saves this version's output, not the comparison, and its title says so (#2869).
   - **The value viewer** (#2845): a value in the XML or JSON view opens in it as in a file, `Take` first, its chain run
     by `reads.piped` on the message's bytes. A chain kept for a field applies where its pattern takes the path.
   - ***Run…*** (#2851, ADR-0060 amended 2026-12-10), where the host says where its source is (`reads.runs`): the
@@ -51,7 +52,7 @@
      * *Download* (#2849): what `steps` gave, saved to the Downloads folder by the backend under `name`, or the last
      * part of the name the run gives where there is none (the value viewer's names its own); answers the path.
      */
-    save: (file: LooseFile, steps: PipeStep[], name?: string) => Promise<string>;
+    save: (file: LooseFile, steps: PipeStep[], name?: string, version?: number) => Promise<string>;
     /**
      * Where *Run…* runs a command on a loose file (#2851): its source's id and name, and the address the view answered
      * for (`null` while there is none). Absent, no *Run…* is drawn.
@@ -69,7 +70,7 @@
   import { ipcCommands, type CommandPort } from "../../render/command";
   import { defaultPipeline, looseSaves, makeDefaultPattern, openLoose, openWith, withPipeline } from "../../render/defaults";
   import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
-  import { pipedFile, savedAs, sized, suggestion } from "../../render/pipeline";
+  import { isBinary, pipedFile, savedAs, sized, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
@@ -91,6 +92,7 @@
   let {
     file,
     before = null,
+    version = 1,
     reads,
     defaults = appDefaults,
     pipelines = appPipelines,
@@ -102,6 +104,8 @@
     file: LooseFile;
     /** The loose file it follows (`file.follows`), where its list holds one: *Compare with before* compares the two. */
     before?: LooseFile | null;
+    /** Its place from 1 in its list's chain of `follows` (#2869): *Download* names a version written again by its count. */
+    version?: number;
     reads: LooseReads;
     defaults?: RendererDefaults;
     pipelines?: NamedPipelines;
@@ -140,8 +144,7 @@
           if (got.outcome === "too_large") read = { kind: "large", size: got.size, cap: got.cap };
           else if (got.outcome === "gone") read = { kind: "gone" };
           else {
-            // A NUL byte is what makes a file binary, as the backend tells one (`file_text::is_binary`).
-            const binary = bytes.includes(0);
+            const binary = isBinary(bytes);
             read = { kind: "read", bytes, binary, text: binary ? "" : new TextDecoder().decode(bytes), kept: got.outcome === "kept" ? got.at : null };
           }
         },
@@ -297,7 +300,7 @@
   );
   async function download() {
     try {
-      const saved = await reads.save(file, $state.snapshot(chain) ?? []);
+      const saved = await reads.save(file, $state.snapshot(chain) ?? [], undefined, version);
       push({ text: `Saved ${saved.slice(Math.max(saved.lastIndexOf("/"), saved.lastIndexOf("\\")) + 1)} to Downloads` });
     } catch (cause) {
       push({ text: `Could not save it: ${ipcErrorMessage(cause)}`, tone: "err" });
@@ -366,7 +369,7 @@
         <button type="button" class="tf-btn tf-sm" bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
       {/if}
       {#if read.kind === "read"}
-        <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? "Save what it shows to Downloads"} onclick={() => void download()}>Download</button>
+        <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? (compared ? "Save this version's output to Downloads" : "Save what it shows to Downloads")} onclick={() => void download()}>Download</button>
       {/if}
       <!-- With *Download*, once read: drawn before it, it would move when *Download* lands. -->
       {#if read.kind === "read" && runTarget !== null && reads.runs !== undefined}

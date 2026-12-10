@@ -48,7 +48,7 @@ function countingBytes(asked: string[]): (handlers: Handlers) => Handlers {
   });
 }
 
-test("Messages lists the five messages in order with their steps and sizes, and the first is picked and shown", async () => {
+test("Messages lists the five messages in order with their steps and sizes, the second statusIn.json.gz marked written again, and the first is picked and shown", async () => {
   const asked: string[] = [];
   await openPage(MESSAGES, countingBytes(asked));
   await until(() => files().length === 8, "the messages never drew");
@@ -57,7 +57,8 @@ test("Messages lists the five messages in order with their steps and sizes, and 
     "ordersOut.edi Written by Lift 185 B",
     "invoiceOut Written by Lash 710 B",
     "desadvOut.idoc Written by Unlash 121 B",
-    "statusIn.json.gz Written by Lift 210 B",
+    // It follows the first (#2848): the list says so, from `follows` alone (story 5, #2869).
+    "statusIn.json.gz Written by Lift · written again 210 B",
     // The failed transfer's three more (#2843): the last has no size its view knows.
     "manifestOut.xml Written by Lash 3.0 MB",
     "statusOut.xml Written by Lash 117 B",
@@ -255,12 +256,16 @@ test("Compare with before shows only on a message written again, and runs gunzip
   unwrap();
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
   expect(piped).toEqual([`${TRANSFER}-m5`]);
+  expect([...viewer()!.querySelectorAll<HTMLButtonElement>("header button")].find((b) => text(b) === "Download")!.title).toBe("Save what it shows to Downloads");
   press(compare()!);
   await until(() => viewer()!.querySelector(".tf-xsd-crow") !== null, "the comparison never drew");
   // The chain in the bar ran on the one before too, and the two JSON bodies compare by element.
   expect(piped).toEqual([`${TRANSFER}-m5`, `${TRANSFER}-m1`]);
   const rows = [...viewer()!.querySelectorAll(".tf-xsd-crow")].map((row) => `${text(row.querySelector(".tf-xsd-cmark"))} ${text(row.querySelector(".tf-xsd-cname"))}`);
   expect(rows).toEqual(["Changed .shipment.status"]);
+  // *Download* saves this version's output, not the comparison drawn (#2869), and says so.
+  const download = () => [...viewer()!.querySelectorAll<HTMLButtonElement>("header button")].find((b) => text(b) === "Download")!;
+  expect(download().title).toBe("Save this version's output to Downloads");
   press(viewer()!.querySelector<HTMLButtonElement>(".tf-xsd-cbtn")!);
   expect(text(viewer()!.querySelector(".tf-xsd-cfacts"))).toContain('"delivered" → "returned"');
   // By line, the one line that differs.
@@ -310,7 +315,7 @@ test("Download saves what the chain gave, asked of the backend by the message's 
   await openPage(MESSAGES, (handlers) => ({
     ...handlers,
     loose_piped_save: (args) => {
-      saved.push({ key: (args["file"] as LooseFile).key, path: (args["file"] as LooseFile).path, steps: args["steps"] });
+      saved.push({ key: (args["file"] as LooseFile).key, path: (args["file"] as LooseFile).path, steps: args["steps"], version: args["version"] });
       return handlers["loose_piped_save"]!(args);
     },
   }));
@@ -319,8 +324,27 @@ test("Download saves what the chain gave, asked of the backend by the message's 
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
   press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Download")!);
   await until(() => saved.length === 1 && text(document.querySelector(".tf-toasts")).includes("Saved"), "Download never saved");
-  expect(saved).toEqual([{ key: `${TRANSFER}-m1`, path: "Restow/statusIn.json.gz", steps: [{ step: "gunzip" }] }]);
+  expect(saved).toEqual([{ key: `${TRANSFER}-m1`, path: "Restow/statusIn.json.gz", steps: [{ step: "gunzip" }], version: 1 }]);
   expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn.json to Downloads");
+});
+
+test("Download of the message written again asks for it as the second version, and it saves as statusIn-2.json", async () => {
+  const saved: unknown[] = [];
+  await openPage(picking(5), (handlers) => ({
+    ...handlers,
+    loose_piped_save: (args) => {
+      saved.push({ key: (args["file"] as LooseFile).key, version: args["version"] });
+      return handlers["loose_piped_save"]!(args);
+    },
+  }));
+  await until(() => offer() !== "", "the offer never came");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
+  await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Download")!);
+  await until(() => saved.length === 1 && text(document.querySelector(".tf-toasts")).includes("Saved"), "Download never saved");
+  // Both versions share one path (ruling S5, #2869): the count tells the two files apart.
+  expect(saved).toEqual([{ key: `${TRANSFER}-m5`, version: 2 }]);
+  expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn-2.json to Downloads");
 });
 
 test("Download on a chain that failed is off and says why", async () => {
