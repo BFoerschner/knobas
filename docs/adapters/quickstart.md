@@ -276,7 +276,7 @@ shasum -a 256 dist/knobas_adapter_memos.wasm
 {
   "adapter_kind": "memos",
   "adapter_version": "0.1.0",
-  "interface_version": "1.12.0",
+  "interface_version": "1.13.0",
   "artifact": { "file": "knobas_adapter_memos.wasm", "sha256": "<the 64 hex digits>" },
   "hosts": ["{base_url}"]
 }
