@@ -3360,7 +3360,14 @@ size?: number,
  * written again, and a new version is a new loose file. Left out when
  * `false`.
  */
-unchanging?: boolean, };
+unchanging?: boolean, 
+/**
+ * The key of the loose file this one follows, where there is one: a
+ * message written again follows the one written before it, and the
+ * viewer offers *Compare with before* on it (#2848). A loose file of the
+ * same view (battery clause 43). Left out when `None`.
+ */
+follows?: string, };
 
 /**
  * What a *Mark … as read* covers (ADR-0063): every run, the runs of a set of
