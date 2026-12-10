@@ -976,12 +976,16 @@ const SENT_COMMENTS: &str = "select id as write_id, remote_id as comment_id
 /// this page (`knobas_source::docs::indexed::link_line`, written at sync).
 /// The title's words narrow the scan through the full-text index first: a
 /// link line holds the title, so every page that links here matches them.
+/// Each page's space is the `item_project` row of its source's own adapter:
+/// every adapter whose declaration reaches `page` writes one, so another
+/// adapter declaring `page`'s project key would list a page twice (#2711).
 /// `$1` source, `$2` the page, `$3` its title, `$4` its link line.
 const BACKLINKS: &str = "\
 select i.entity_id, i.title, p.key
   from sync.live_item i
+  join knobas.source_config s on s.id = i.source_id
   cross join (select phraseto_tsquery('english', $3) as q) t
-  left join sync.item_project p on p.entity_id = i.entity_id
+  left join sync.item_project p on p.entity_id = i.entity_id and p.adapter_kind = s.kind
  where i.kind = 'page' and i.source_id = $1 and i.entity_id <> $2
    and (numnode(t.q) = 0 or i.fts @@ t.q)
    and strpos(i.body_text, $4) > 0
