@@ -4,10 +4,13 @@
  * twelve key presses. `Esc` goes back to the list, where the row last stood at is picked.
  *
  * One walk at a time: the rows that have an address, as the table drew them when one was opened, and which of them
- * stands open. The walk holds while the reader moves along it: its own steps, and a step through history (`⌘[`, `⌘]`,
- * `Esc`) to its rows or its list. Any other arrival ends it ({@link settleWalk}): an address reached another way (the
+ * stands open. The walk holds while the reader moves along it: its own steps, a step through history (`⌘[`, `⌘]`,
+ * `Esc`) to its rows or its list, and another tab or pick on the row it stands at (#2846). Any other arrival ends it ({@link settleWalk}): an address reached another way (the
  * launcher, a nav entry, a link, a typed address) is not on the walk, even a row's, and there `J` and `K` do nothing.
  * The keys are the shell's: nothing here comes from an adapter's answer.
+ *
+ * A step carries the path of the loose file the address it left showed (spec #2838, #2846), so the next transfer's
+ * file list shows the same message: the walk holds it for the row the step went to, and only there.
  */
 import { arrivalAt } from "../opener";
 
@@ -32,6 +35,8 @@ export interface Walk {
   at: number;
   /** The `id` of the list's table on its view (#2773), empty for the table that names none: the table `Esc` picks in. */
   table?: string;
+  /** The loose file's path the step to row `at` carried (#2846), for that row alone. */
+  carried?: { at: number; path: string };
 }
 
 let walk = $state.raw<Walk | null>(null);
@@ -80,18 +85,33 @@ export function settleWalk(section: string, source: string, path: string, hash: 
     return;
   }
   const index = at.section === section && at.source === source ? at.rows.findIndex((row) => row.path === path) : -1;
+  // The row it stands at with other view state, a tab or a pick, is the same row (#2846): the walk holds.
+  if (index === at.at) return;
   if (index < 0 || !(own || returned)) walk = null;
-  else if (index !== at.at) walk = { ...at, at: index };
+  else walk = { ...at, at: index };
 }
 
-/** The walk moved `by` rows, stopped at its ends: goes to the row it then stands at, and answers whether it moved. */
-export function stepWalk(by: 1 | -1, hashOf: (row: WalkRow) => string): boolean {
+/**
+ * The path of the loose file the step to the row the walk stands at carried (#2846), when the address on `section` and
+ * `source` at `path` is that row; else `null`.
+ */
+export function carriedAt(section: string, source: string, path: string): string | null {
+  const at = walkAt(section, source, path);
+  return at?.carried?.at === at?.at ? (at?.carried?.path ?? null) : null;
+}
+
+/**
+ * The walk moved `by` rows, stopped at its ends: goes to the row it then stands at, and answers whether it moved.
+ * `carry` is the path of the loose file the address it leaves shows (#2846), which the row it goes to picks again.
+ */
+export function stepWalk(by: 1 | -1, hashOf: (row: WalkRow) => string, carry: string | null = null): boolean {
   const at = walk;
   if (at === null) return false;
   const to = at.at + by;
   const row = at.rows[to];
   if (row === undefined) return false;
-  walk = { ...at, at: to };
+  const { carried: _left, ...rest } = at;
+  walk = carry === null ? { ...rest, at: to } : { ...rest, at: to, carried: { at: to, path: carry } };
   go(hashOf(row));
   return true;
 }

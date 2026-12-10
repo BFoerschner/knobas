@@ -1,0 +1,147 @@
+/**
+ * The shell's keys on a transfer's messages over the fake (spec #2838, #2846; ADR-0066: an adapter declares no keys).
+ * `[` and `]` move the *file list*'s pick to the message before and after and write it to the address. `J` and `K`,
+ * from a transfer opened from the yard, keep the tab, and where the next transfer's view draws a file list the shell
+ * picks the message with the path picked before, from that answer alone: the address names no pick until the reader
+ * moves it.
+ */
+import { expect, test } from "vitest";
+
+import type { SourceView, ViewBlock } from "../../ipc/entity";
+import { drawnRows, key, keyOn, lines, cells, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+
+usePageHarness();
+
+/** The yard's failed *Restow* transfer, as the Messages tests use it. */
+const TRANSFER = "rail-89806311";
+const AT = `${YARD}/transfer/${TRANSFER}`;
+const MESSAGES = `${AT}?tab=messages`;
+/** Its address with message `n` (from 1) picked. */
+const picking = (n: number, transfer = TRANSFER) => `${YARD}/transfer/${transfer}?message=${transfer}-m${n}&tab=messages`;
+
+/** The list's rows by name, the picked one marked `*`. */
+const files = () =>
+  [...(shown()?.querySelectorAll(".tf-flist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-flist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
+const picked = () => files().find((row) => row.endsWith(" *"))?.slice(0, -2) ?? null;
+const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
+/** The crumbs of the page drawn, the transfer's key last of them. */
+const crumbs = () => text(shown()?.querySelector(".tf-crumbs"));
+/** The viewer's header: the picked file's path. */
+const viewed = () => text(viewer()?.querySelector("header .tf-p"));
+
+test("] and [ move the pick to the next and the previous message and write it to the address, and stop at the ends", async () => {
+  await openPage(MESSAGES);
+  await until(() => files().length === 4 && viewer() !== null, "the messages never drew");
+  expect(picked()).toBe("statusIn.json.gz");
+
+  key("[");
+  expect(location.hash, "nothing before the first").toBe(MESSAGES);
+  key("]");
+  expect(location.hash).toBe(picking(2));
+  await until(() => picked() === "ordersOut.edi" && viewed() === "Restow/ordersOut.edi", "] never moved the pick");
+  key("]");
+  key("]");
+  expect(location.hash).toBe(picking(4));
+  await until(() => picked() === "desadvOut.idoc", "] never reached the last");
+  key("]");
+  expect(location.hash, "nothing after the last").toBe(picking(4));
+  key("[");
+  expect(location.hash).toBe(picking(3));
+  await until(() => picked() === "invoiceOut" && viewed() === "Restow/invoiceOut", "[ never moved the pick back");
+});
+
+/**
+ * `handlers` with every transfer's messages under one flow, `Flow/<name>`, so their paths match from one transfer to
+ * the next, and then the paths `edits` holds for a transfer, read as each answer is made.
+ */
+function oneFlow(edits: ReadonlyMap<string, (paths: string[]) => string[]> = new Map()): (handlers: Handlers) => Handlers {
+  return (handlers) => {
+    const view = handlers["page_view"]!;
+    return {
+      ...handlers,
+      page_view: (args) => {
+        const answer = view(args) as SourceView | null;
+        const path = (args["address"] as { path: string }).path;
+        if (answer === null || !path.startsWith("transfer/")) return answer;
+        const grown = structuredClone(answer);
+        const lists = grown.sections.flatMap((section) => section.blocks).filter((block): block is Extract<ViewBlock, { type: "file_list" }> => block.type === "file_list");
+        for (const list of lists) {
+          const paths = list.files.map((entry) => `Flow/${entry.file.path.slice(entry.file.path.lastIndexOf("/") + 1)}`);
+          const edited = edits.get(path.slice("transfer/".length))?.(paths) ?? paths;
+          list.files.forEach((entry, at) => (entry.file.path = edited[at]!));
+        }
+        return grown;
+      },
+    };
+  };
+}
+
+/** The yard's rows by key, in the order drawn. */
+const rowKeys = () => drawnRows().map((row) => lines(cells(row)[1])[0]!);
+
+/**
+ * Opens the yard with `change`, opens {@link TRANSFER}'s row, its *Messages* tab and its message `n`, each by a press as
+ * the reader would; answers the keys of the two transfers after it in the yard.
+ */
+async function onMessage(n: number, change: (handlers: Handlers) => Handlers): Promise<[string, string]> {
+  await openPage(YARD, change);
+  await until(() => rowKeys().includes(TRANSFER), "the yard never drew the transfer");
+  const keys = rowKeys();
+  const at = keys.indexOf(TRANSFER);
+  press(drawnRows()[at]!);
+  const tab = () => shown()?.querySelector<HTMLAnchorElement>('a[href$="tab=messages"]') ?? null;
+  await until(() => location.hash === AT && tab() !== null, "the transfer never opened");
+  press(tab()!);
+  await until(() => files().length === 4 && viewer() !== null, "the messages never drew");
+  press(shown()!.querySelectorAll(".tf-flist-file")[n - 1]!);
+  await until(() => location.hash === picking(n) && files()[n - 1]!.endsWith(" *") && viewed().endsWith(`/${picked()}`), "the message never opened");
+  return [keys[at + 1]!, keys[at + 2]!];
+}
+
+test("J from a transfer with ordersOut.edi picked lands on the next transfer's Messages tab with its ordersOut.edi, the address picking nothing", async () => {
+  const [next] = await onMessage(2, oneFlow());
+  expect(viewed()).toBe("Flow/ordersOut.edi");
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=messages`);
+  await until(() => crumbs().includes(`›${next}`) && viewer() !== null && viewed() === "Flow/ordersOut.edi", "the next transfer's ordersOut.edi was never shown");
+  expect(files()).toEqual(["statusIn.json.gz", "ordersOut.edi *", "invoiceOut", "desadvOut.idoc"]);
+  expect(location.hash, "the pick is not written").toBe(`${YARD}/transfer/${next}?tab=messages`);
+  // `]` moves on from the message shown, and writes it.
+  key("]");
+  expect(location.hash).toBe(picking(3, next));
+});
+
+test("J lands on the later of two messages with the path picked, and on the first message where none has it", async () => {
+  const edits = new Map<string, (paths: string[]) => string[]>();
+  const [next, after] = await onMessage(2, oneFlow(edits));
+  // The next transfer wrote ordersOut.edi twice, the one after it never.
+  edits.set(next, (paths) => paths.map((path, at) => (at === 3 ? "Flow/ordersOut.edi" : path)));
+  edits.set(after, (paths) => paths.map((path) => path.replace("ordersOut", "ordersIn")));
+  key("j");
+  await until(() => crumbs().includes(`›${next}`) && viewer() !== null && files()[3] === "ordersOut.edi *", "the later ordersOut.edi was never picked");
+  expect(files().filter((row) => row.endsWith("*"))).toHaveLength(1);
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${after}?tab=messages`);
+  await until(() => crumbs().includes(`›${after}`) && viewer() !== null && files()[1] === "ordersIn.edi", "the transfer after it never drew");
+  expect(files()).toEqual(["statusIn.json.gz *", "ordersIn.edi", "invoiceOut", "desadvOut.idoc"]);
+  expect(viewed()).toBe("Flow/statusIn.json.gz");
+});
+
+test("[ and ] do nothing where no file list is drawn, nor in a text field", async () => {
+  await openPage(AT);
+  await until(() => crumbs().includes(`›${TRANSFER}`) && shown()?.querySelector(".tf-item-facts") != null, "the transfer's Overview never drew");
+  const unmoved = new KeyboardEvent("keydown", { key: "]", bubbles: true, cancelable: true });
+  window.dispatchEvent(unmoved);
+  expect(unmoved.defaultPrevented, "the key is left to others").toBe(false);
+  expect(location.hash).toBe(AT);
+
+  location.hash = MESSAGES;
+  await until(() => files().length === 4 && viewer() !== null, "the messages never drew");
+  const field = document.createElement("input");
+  shown()!.append(field);
+  keyOn(field, "]");
+  expect(location.hash, "a field types its brackets").toBe(MESSAGES);
+  field.remove();
+  key("]");
+  expect(location.hash).toBe(picking(2));
+});
