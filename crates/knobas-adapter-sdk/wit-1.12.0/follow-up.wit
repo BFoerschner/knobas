@@ -1,0 +1,44 @@
+package knobas:adapter@1.12.0;
+
+/// Follow-up calls, a family of `knobas:adapter@1.8.0` (spec #2638, ADR-0065
+/// *Follow-up calls*): work that outlives a call.
+///
+/// During a call of a source, a component may leave a note. After the call
+/// returns, the host calls the component's `follow-up` in a fresh instance
+/// with that note, under the usual deadline, memory cap and HTTP allowance,
+/// with its requests in the background lane. Nobody waits on it. What it
+/// finds it puts in the source's kept memory (`memory.wit`), where the next
+/// call reads it. A follow-up may leave notes of its own, up to a fixed cap
+/// on depth and count.
+interface follow-up-notes {
+    /// Leave `note` for a follow-up call once this call returns. `true` when
+    /// the host will make it; `false` when the note was dropped, which the
+    /// source's log says with the reason: the component exports no
+    /// `follow-up`, the call runs for no source, the note is longer than
+    /// 64 KiB, or it would pass the cap (a follow-up at most three deep, and
+    /// at most 16 follow-ups from one call, its follow-ups' notes included).
+    leave: func(note: string) -> bool;
+}
+
+/// What the host calls with a note.
+interface follow-up {
+    use types.{instance, source-error};
+
+    /// Do the work `note` names for the source `instance`. An error is
+    /// logged for the source and fails no read.
+    follow-up: func(instance: instance, note: string) -> result<_, source-error>;
+}
+
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it.
+world follow-up-imports {
+    import follow-up-notes;
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.7 still loads.
+world follow-up-exports {
+    export follow-up;
+}

@@ -1,10 +1,10 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # A loose file is named in a view and read on a press
 
-Stands beside [ADR-0059](0059-a-value-inside-a-file-is-read-like-a-file.md) and [ADR-0060](0060-a-command-runs-in-the-checkout-on-a-press-and-knobas-reads-what-it-prints.md), for [adapter pages](../../CONTEXT.md#adapter-page) ([ADR-0066](0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)) and any other [source view](../../CONTEXT.md#source-view). Origin #2759, slice 3 of the page in `mockups/orchestra/`, the grilling of 2026-12-10. Proposed until the slice's spec accepts it.
+Stands beside [ADR-0059](0059-a-value-inside-a-file-is-read-like-a-file.md) and [ADR-0060](0060-a-command-runs-in-the-checkout-on-a-press-and-knobas-reads-what-it-prints.md), for [adapter pages](../../CONTEXT.md#adapter-page) ([ADR-0066](0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)) and any other [source view](../../CONTEXT.md#source-view). Spec #2838, origin #2759, slice 3 of the page in `mockups/orchestra/`, the grilling of 2026-12-10. Accepted with #2839 (2026-12-10).
 
 ## Why
 

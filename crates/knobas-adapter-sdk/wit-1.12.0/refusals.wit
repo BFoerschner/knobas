@@ -1,0 +1,42 @@
+package knobas:adapter@1.12.0;
+
+/// Refusals, a family of `knobas:adapter@1.8.0` (spec #2638): why a write
+/// op is refused: the refused-writes read and its standing. The reason for
+/// a write the descriptor does not declare is the descriptor's own
+/// `undeclared_reasons`, a constant, so no call carries it (ADR-0065 *How a
+/// pure answer crosses*).
+///
+/// Its interfaces are declared in this file, and its functions join the
+/// two worlds below.
+///
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it. Empty until a function joins.
+world refusals-imports {
+}
+
+/// The writes a source's login cannot make, as the component finds out
+/// (#2652): `knobas_source::Source::refused_writes`, and what the answer
+/// stands at, said with it (ADR-0065 *How a pure answer crosses*).
+interface refusals {
+    use types.{json, instance, source-error};
+
+    /// The writes among `asks` the instance's login cannot make, each with
+    /// its reason. `asks` is a JSON list of `WriteAsk` (`entity`, `op`, an
+    /// optional `field`). The answer is JSON:
+    /// `{"answer": [RefusedWrite], "standing": "live" | "fixed" | "moving"}`,
+    /// `standing` optional; one that is left out is `live`. An ask it does
+    /// not answer is no verdict. It has the adapter's HTTP allowance and may
+    /// send requests of any method, but never a write that could change
+    /// anything: a read of what the login may do, or a write the source
+    /// refuses before it changes anything. A failed read is an error, never
+    /// an answer that refuses nothing, where the answer is kept.
+    refused-writes: func(instance: instance, asks: json) -> result<json, source-error>;
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.7 still loads.
+world refusals-exports {
+    export refusals;
+}
