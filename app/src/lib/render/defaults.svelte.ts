@@ -26,7 +26,7 @@ export function createRendererDefaults(port: DefaultsPort = ipcDefaults): Render
 export const rendererDefaults = createRendererDefaults();
 
 /**
- * *Make default* in a viewer's *Render as* (the Code page, Settings' *Try it on*, a loose file): `chosen` saved through
+ * *Make default* in a viewer's *Render as* (the Code page, a diff, Settings' *Try it on*, a loose file): `chosen` saved through
  * `save` as the default for `pattern`, over `list`. Answers whether it was saved; a failure is said in a toast.
  */
 export async function saveAsDefault(save: (list: RendererDefault[]) => Promise<unknown>, list: readonly RendererDefault[], pattern: string, chosen: Renderer): Promise<boolean> {
