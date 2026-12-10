@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 
 import type { DocPage, DocsTree } from "../../ipc/entity";
 import {
+  backlinkGroups,
   docsSearchHash,
   foldsHolding,
   pagesByLevel,
@@ -147,3 +148,8 @@ test("a parent loop on a bad answer still ends a page's path", () => {
   expect(pagesByPath({ pages }).map((row) => row.label)).toEqual(["X › Y", "Y › X"]);
 });
 
+test("a backlink the answer names twice is listed once (#2711)", () => {
+  const handbook = { entity_id: "wiki:2", title: "Harbour handbook", space_key: "HARB" };
+  const groups = backlinkGroups([handbook, { ...handbook }], [], "wiki");
+  expect(groups).toEqual([{ key: "HARB", name: null, links: [handbook] }]);
+});

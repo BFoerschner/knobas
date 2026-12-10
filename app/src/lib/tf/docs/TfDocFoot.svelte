@@ -35,6 +35,8 @@
   const byHand = (entityId: string) => links.find((entry) => entry.other.entity_id === entityId && entry.link.origin === "manual")?.link ?? null;
 
   const groups = $derived(backlinkGroups(page.backlinks, spaces, page.source_id));
+  /** The pages listed, a repeat in the answer counted once (#2711). */
+  const linked = $derived(groups.reduce((n, group) => n + group.links.length, 0));
 </script>
 
 {#if page.work.length > 0}
@@ -55,10 +57,10 @@
     </ul>
   </section>
 {/if}
-{#if page.backlinks.length > 0}
+{#if linked > 0}
   <section class="tf-rd-foot tf-rd-linked">
-    <h3>{linkedFromHeading(page.backlinks.length)}</h3>
-    {#if page.backlinks.length <= LINKED_FLAT}
+    <h3>{linkedFromHeading(linked)}</h3>
+    {#if linked <= LINKED_FLAT}
       <ul>
         {#each groups as group (group.key)}
           {#each group.links as link (link.entity_id)}

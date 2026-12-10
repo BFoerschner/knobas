@@ -1178,6 +1178,7 @@ async fn a_page_reads_with_its_context_and_sections() {
         [from.as_str()]
     );
     assert_eq!(doc.backlinks[0].title, "Payout design");
+    assert_eq!(doc.backlinks[0].space_key.as_deref(), Some("ENG"));
     let work: Vec<(&str, &str, Option<&str>, bool)> = doc
         .work
         .iter()
@@ -1697,4 +1698,70 @@ async fn docs_choices_are_kept_and_go_with_their_source() {
 
     let cleared = knobas_app::docs::set_home(&pool, None).await.unwrap();
     assert_eq!(cleared.home, None);
+}
+
+/// A page's backlinks name each linking page once, whatever other adapters
+/// are installed (#2711). Every adapter whose stored declaration reaches
+/// `page` writes its own `sync.item_project` row for a page, so a second
+/// adapter declaring `page`'s project key at Confluence's path (the wasm
+/// fixture does) gives every Confluence page two. The backlink keeps the row
+/// of its source's own adapter. Its own database: the second declaration
+/// would reach every page in a shared one.
+#[tokio::test]
+async fn a_backlink_is_listed_once_when_two_adapters_declare_pages() {
+    let pool = scratch("docs_backlinks_two_adapters").await;
+    let registry = Registry::for_process();
+    knobas_app::commands::search::declare(&pool, &registry)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into sync.parent_declaration (adapter_kind, payload_paths)
+         select 'second-wiki', payload_paths from sync.parent_declaration
+          where adapter_kind = 'confluence'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let src = confluence(&pool).await;
+    let target = page(&pool, &src, "1", "Berthing rules", "HARB", &[], "").await;
+    let from = page(&pool, &src, "2", "Harbour handbook", "HARB", &[], "").await;
+    indexed(
+        &pool,
+        &from,
+        &[
+            "Harbour handbook".into(),
+            "See Berthing rules.".into(),
+            link_line("HARB", "Berthing rules"),
+        ],
+        "tomasz",
+        1,
+    )
+    .await;
+    let rows: i64 =
+        sqlx::query_scalar("select count(*) from sync.item_project where entity_id = $1")
+            .bind(&from)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 2, "each adapter declaring `page` writes its own row");
+
+    let declarations = knobas_app::sources::paths::declared_paths(&pool, &registry)
+        .await
+        .unwrap();
+    let doc = knobas_app::docs::page(
+        &pool,
+        &declarations,
+        |kind| registry.doc_projection(kind),
+        |_| Vec::new(),
+        &[],
+        &target,
+    )
+    .await
+    .unwrap();
+    let backlinks: Vec<(&str, Option<&str>)> = doc
+        .backlinks
+        .iter()
+        .map(|b| (b.entity_id.as_str(), b.space_key.as_deref()))
+        .collect();
+    assert_eq!(backlinks, [(from.as_str(), Some("HARB"))]);
 }

@@ -533,10 +533,17 @@ export interface BacklinkGroup {
  * *Linked from* by space (#2080): one group per space key, ordered by key,
  * its pages by title; the backlinks with no key last. A space is named from
  * the tree's spaces of the page's own source, since two sources can share a key.
+ * A page the answer names twice is listed once, under its first space: the
+ * foot keys its rows by entity id, and a repeat would stop the page drawing (#2711).
  */
 export function backlinkGroups(backlinks: DocBacklink[], spaces: readonly DocSpace[], sourceId: string): BacklinkGroup[] {
   const byKey = new Map<string | null, DocBacklink[]>();
-  for (const link of backlinks) byKey.set(link.space_key, [...(byKey.get(link.space_key) ?? []), link]);
+  const seen = new Set<string>();
+  for (const link of backlinks) {
+    if (seen.has(link.entity_id)) continue;
+    seen.add(link.entity_id);
+    byKey.set(link.space_key, [...(byKey.get(link.space_key) ?? []), link]);
+  }
   const keys = [...byKey.keys()].filter((k): k is string => k !== null).sort((a, b) => a.localeCompare(b));
   const group = (key: string | null): BacklinkGroup => ({
     key,
