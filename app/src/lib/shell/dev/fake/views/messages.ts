@@ -108,10 +108,11 @@ function opening(transfer: string, place: number): { path: string; state: Record
 
 /**
  * The chips of the trace entry heading step `step` (from 1) of transfer `transfer`, of a flow of `steps` steps (#2847),
- * as the fixture's `messages::chips`: one for each message the step wrote, the steps writing them in turn.
+ * as the fixture's `messages::chips`: one for each message the step wrote, one written again saying so, the steps
+ * writing them in turn.
  */
 export function messageChips(transfer: string, step: number, steps: number): TimelineChip[] {
-  return MESSAGES.flatMap((message, at) => (at % Math.max(1, steps) + 1 === step ? [{ label: message.name, ...opening(transfer, at + 1) }] : []));
+  return MESSAGES.flatMap((message, at) => (at % Math.max(1, steps) + 1 === step ? [{ label: message.follows === undefined ? message.name : `${message.name} · written again`, ...opening(transfer, at + 1) }] : []));
 }
 
 /**

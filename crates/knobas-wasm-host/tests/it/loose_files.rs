@@ -100,14 +100,14 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
         [
             (
                 m1.as_str(),
-                "statusIn.json.gz",
+                "statusIn",
                 Some("application/gzip"),
                 Some(213),
                 true
             ),
             (
                 m2.as_str(),
-                "ordersOut.edi",
+                "ordersOut",
                 Some("application/edifact"),
                 Some(185),
                 true
@@ -115,13 +115,14 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
             (
                 m3.as_str(),
                 "invoiceOut",
-                Some("application/xml"),
-                Some(710),
+                // Known only once its bytes were read (#2891).
+                None,
+                None,
                 true
             ),
             (
                 m4.as_str(),
-                "desadvOut.idoc",
+                "desadvOut",
                 Some("text/plain"),
                 Some(121),
                 // The one the yard marks as may-change (#2844).
@@ -129,7 +130,7 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
             ),
             (
                 m5.as_str(),
-                "statusIn.json.gz",
+                "statusIn",
                 Some("application/gzip"),
                 Some(210),
                 true
@@ -162,6 +163,38 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
     )
     .await;
     assert!(overview.contains(r#""name":"Messages""#), "{overview}");
+}
+
+/// A source that learns a message's content type and size from its bytes, as
+/// the Orchestra adapter does (#2891), names them from the next view on: the
+/// path stays the one it was, with no ending, and no other message moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_content_type_learned_from_the_read_is_named_by_the_next_view() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let key = some_transfer(source.as_ref()).await;
+    let tab = messages_tab(&key);
+    let files = async || {
+        let (lists, _) = file_lists(source.as_ref(), &tab).await;
+        let [(_, files)] = lists.as_slice() else {
+            panic!("one file list: {lists:?}");
+        };
+        files
+            .iter()
+            .map(|entry| entry.file.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = files().await;
+    assert_eq!((&before[2].content_type, before[2].size), (&None, None));
+    source
+        .loose_bytes(&LooseAt::Page(tab.clone()), &before[2].key, None, 1 << 20)
+        .await
+        .expect("the byte read runs")
+        .expect("the fixture reads loose files");
+    let mut named = before;
+    named[2].content_type = Some("application/xml".into());
+    named[2].size = Some(710);
+    assert_eq!(files().await, named);
+    assert!(named[2].path.ends_with("/invoiceOut"), "{:?}", named[2]);
 }
 
 /// A message written again (#2848) crosses with the key of the one it

@@ -111,7 +111,7 @@ impl Yard {
     }
 
     /// Transfer `transfer`'s loose file keyed `<transfer>-<suffix>`.
-    async fn file(&self, transfer: &str, suffix: &str) -> LooseFile {
+    pub(crate) async fn file(&self, transfer: &str, suffix: &str) -> LooseFile {
         let key = format!("{transfer}-{suffix}");
         self.files(transfer)
             .await
@@ -162,6 +162,31 @@ impl Yard {
         )
         .await
         .expect("the pipeline runs")
+    }
+
+    /// *Download* of `file`, what `steps` gave, into `dir`.
+    async fn save(
+        &self,
+        at: &LooseAt,
+        file: &LooseFile,
+        steps: &[PipeStep],
+        name: Option<&str>,
+        version: Option<u32>,
+        dir: &std::path::Path,
+    ) -> Result<std::path::PathBuf, knobas_app::IpcError> {
+        knobas_app::commands::sources::loose_piped_save_inner(
+            &self.pool,
+            &self.secrets,
+            &self.registry,
+            &self.live,
+            loose("yard", at, file),
+            steps,
+            &[],
+            name,
+            version,
+            dir,
+        )
+        .await
     }
 
     /// How many byte reads the fixture was asked so far, as its kept memory
@@ -254,11 +279,11 @@ async fn the_messages_tab_names_five_loose_files_and_holds_no_content() {
     assert_eq!(
         names,
         [
-            "statusIn.json.gz",
-            "ordersOut.edi",
+            "statusIn",
+            "ordersOut",
             "invoiceOut",
-            "desadvOut.idoc",
-            "statusIn.json.gz"
+            "desadvOut",
+            "statusIn"
         ]
     );
 
@@ -271,10 +296,7 @@ async fn the_messages_tab_names_five_loose_files_and_holds_no_content() {
     let [held] = held.as_slice() else {
         panic!("the tab's answer is held once: {held:?}");
     };
-    assert!(
-        held.contains("statusIn.json.gz") && held.contains("213"),
-        "{held}"
-    );
+    assert!(held.contains("/statusIn") && held.contains("213"), "{held}");
     for content in ["delivered", "Müller", "JVBERi0", "EDI_DC40", "INV-0042"] {
         assert!(
             !held.contains(content),
@@ -654,9 +676,10 @@ async fn after_a_decode_nothing_of_the_message_is_on_disk() {
 }
 
 /// *Download* (#2849): what gunzip gave the gzip message is saved under the
-/// message's name with the ending the step gives, `statusIn.json`, and a
-/// second press takes a free name beside it. The decoded JSON is what lands.
-/// A name given, as the value viewer gives its own (#2845), is the one used.
+/// message's name, which has no ending and gets none, since gunzip says
+/// nothing of what it unwraps (#2891), and a second press takes a free name
+/// beside it. The decoded JSON is what lands. A name given, as the value
+/// viewer gives its own (#2845), is the one used.
 #[tokio::test]
 async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
     let y = yard("loose-files-download").await;
@@ -664,83 +687,122 @@ async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
     let at = LooseAt::Page(messages_tab(&key));
     let downloads = tempfile::tempdir().unwrap();
     let m1 = y.file(&key, "m1").await;
-    let save = |name: Option<&'static str>| {
-        knobas_app::commands::sources::loose_piped_save_inner(
-            &y.pool,
-            &y.secrets,
-            &y.registry,
-            &y.live,
-            loose("yard", &at, &m1),
-            &[PipeStep::Gunzip],
-            &[],
-            name,
-            None,
-            downloads.path(),
-        )
+    let save = async |name: Option<&str>| {
+        y.save(&at, &m1, &[PipeStep::Gunzip], name, None, downloads.path())
+            .await
+            .expect("the run is saved")
     };
-    let first = save(None).await.expect("the run is saved");
-    let second = save(None).await.expect("the run is saved again");
-    let named = save(Some("shipment-statusIn.json"))
-        .await
-        .expect("the run is saved under the name given");
-    let name = |at: &std::path::Path| at.file_name().unwrap().to_string_lossy().into_owned();
+    let first = save(None).await;
+    assert_eq!(first, downloads.path().join("statusIn"));
+    assert_eq!(save(None).await, downloads.path().join("statusIn (1)"));
     assert_eq!(
-        (name(&first), name(&second), name(&named)),
-        (
-            "statusIn.json".to_owned(),
-            "statusIn (1).json".to_owned(),
-            "shipment-statusIn.json".to_owned()
-        )
+        save(Some("shipment-statusIn.json")).await,
+        downloads.path().join("shipment-statusIn.json")
     );
-    assert_eq!(first.parent(), Some(downloads.path()));
     let saved = std::fs::read_to_string(&first).unwrap();
     let json: serde_json::Value = serde_json::from_str(&saved).expect("JSON was saved");
     assert_eq!(json["shipment"]["status"], "delivered");
 }
 
-/// A message written again saves under a count (spec #2838, ruling S5,
-/// #2869): both versions of `statusIn.json.gz` share one path, so the
-/// shell names the version's place in its `follows` chain. m5, the second,
-/// saves after gunzip as `statusIn-2.json` into a folder where m1 saved
-/// `statusIn.json`, which keeps the plain name: no free-name fallback
-/// tells them apart. Its JSON is the second version's.
+/// Two files at one path save apart whether or not one follows the other
+/// (spec #2838, its comments of 2026-12-10, #2891): the first, `version` 1,
+/// keeps the plain name and the second takes `-2`, with no free-name fallback
+/// to tell them apart. With no chain the content type's ending comes after
+/// the count where the view named one, and none where it did not; a chain
+/// that gives an ending gives its own.
 #[tokio::test]
-async fn download_of_a_message_written_again_saves_under_its_count() {
+async fn download_counts_a_file_by_its_path_and_ends_it_by_its_type() {
     let y = yard("loose-files-download-again").await;
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
-    let downloads = tempfile::tempdir().unwrap();
     let (m1, m5) = (y.file(&key, "m1").await, y.file(&key, "m5").await);
     assert_eq!(m1.path, m5.path, "both versions share one path");
-    let mut saved = Vec::new();
-    for (file, version) in [(&m1, 1), (&m5, 2)] {
-        let at = knobas_app::commands::sources::loose_piped_save_inner(
-            &y.pool,
-            &y.secrets,
-            &y.registry,
-            &y.live,
-            loose("yard", &at, file),
-            &[PipeStep::Gunzip],
+    let jq = [
+        PipeStep::Gunzip,
+        PipeStep::Jq {
+            filter: ".shipment".to_owned(),
+        },
+    ];
+    for (content_type, steps, want) in [
+        (None, &[][..], ["orderXml", "orderXml-2"]),
+        (
+            Some("application/xml"),
             &[],
-            None,
-            Some(version),
-            downloads.path(),
-        )
-        .await
-        .unwrap_or_else(|error| panic!("{} is saved: {error:?}", file.key));
-        saved.push(at);
+            ["orderXml.xml", "orderXml-2.xml"],
+        ),
+        (
+            Some("application/gzip"),
+            &[PipeStep::Gunzip],
+            ["orderXml", "orderXml-2"],
+        ),
+        (
+            Some("application/gzip"),
+            &jq,
+            ["orderXml.json", "orderXml-2.json"],
+        ),
+    ] {
+        let downloads = tempfile::tempdir().unwrap();
+        let mut saved = Vec::new();
+        for (file, version) in [(&m1, 1), (&m5, 2)] {
+            let file = LooseFile {
+                path: "Shipping/orderXml".into(),
+                content_type: content_type.map(str::to_owned),
+                follows: None,
+                ..file.clone()
+            };
+            let path = y
+                .save(&at, &file, steps, None, Some(version), downloads.path())
+                .await
+                .unwrap_or_else(|error| panic!("{} is saved: {error:?}", file.key));
+            saved.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+        assert_eq!(saved, want, "{content_type:?} through {steps:?}");
     }
-    let [first, again] = &saved[..] else {
-        panic!("two saves: {saved:?}");
-    };
-    let name = |at: &std::path::Path| at.file_name().unwrap().to_string_lossy().into_owned();
-    assert_eq!(
-        (name(first), name(again)),
-        ("statusIn.json".to_owned(), "statusIn-2.json".to_owned())
+}
+
+/// *Download* of a message whose type the source learned from its bytes
+/// (#2891): `invoiceOut` as the view names it after the read is
+/// `invoiceOut.xml`.
+#[tokio::test]
+async fn download_ends_a_message_in_the_type_its_read_told() {
+    let y = yard("loose-files-download-typed").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let downloads = tempfile::tempdir().unwrap();
+    let before = y.file(&key, "m3").await;
+    assert_eq!(before.content_type, None);
+    let xml = y.bytes(&at, &before).await;
+    let after = y.file(&key, "m3").await;
+    let saved = y
+        .save(&at, &after, &[], None, Some(1), downloads.path())
+        .await
+        .expect("the message is saved");
+    assert_eq!(saved, downloads.path().join("invoiceOut.xml"));
+    assert_eq!(std::fs::read(&saved).unwrap(), xml);
+}
+
+/// **Asked once on the first open** (#2891, spec #2838 story 62): a default's
+/// chain and the plain read of an unchanging message ask in the same moment,
+/// and the fixture is asked for its bytes once. One that may change is asked
+/// by each.
+#[tokio::test]
+async fn a_chain_and_the_plain_read_in_one_moment_ask_the_source_once() {
+    let y = yard("loose-files-one-read").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let m1 = y.file(&key, "m1").await;
+    let (bytes, run, again) = tokio::join!(
+        y.bytes(&at, &m1),
+        y.piped(&at, &m1, &[PipeStep::Gunzip]),
+        y.bytes(&at, &m1)
     );
-    let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(again).unwrap()).expect("JSON was saved");
-    assert_eq!(json["shipment"]["status"], "returned");
+    assert!(matches!(run, PipeRun::Done { .. }), "{run:?}");
+    assert_eq!((bytes.len(), again), (213, bytes));
+    assert_eq!(y.asked().await, 1);
+
+    let m4 = y.file(&key, "m4").await;
+    tokio::join!(y.bytes(&at, &m4), y.bytes(&at, &m4));
+    assert_eq!(y.asked().await, 3);
 }
 
 /// A chain that fails saves nothing and says which step failed and why.
@@ -752,20 +814,10 @@ async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
     let downloads = tempfile::tempdir().unwrap();
     // The EDIFACT message is no gzip.
     let m2 = y.file(&key, "m2").await;
-    let error = knobas_app::commands::sources::loose_piped_save_inner(
-        &y.pool,
-        &y.secrets,
-        &y.registry,
-        &y.live,
-        loose("yard", &at, &m2),
-        &[PipeStep::Gunzip],
-        &[],
-        None,
-        None,
-        downloads.path(),
-    )
-    .await
-    .expect_err("a failed run is refused");
+    let error = y
+        .save(&at, &m2, &[PipeStep::Gunzip], None, None, downloads.path())
+        .await
+        .expect_err("a failed run is refused");
     assert!(
         error.message.starts_with("step 1, gunzip, failed:"),
         "{error:?}"

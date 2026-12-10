@@ -481,11 +481,12 @@ pub async fn loose_piped_inner(
 /// *Download* on a loose file (spec #2838, #2849, ADR-0059): what `steps`
 /// gave over it, written to the Downloads folder under `name`, or where that
 /// is `None` the last part of the name the run gives its output
-/// (`statusIn.json.gz` through gunzip is `statusIn.json`), a free name beside
+/// (`statusIn.json.gz` through gunzip is `statusIn.json`), ended by its
+/// content type where it has no ending (#2891), a free name beside
 /// a file there; answers the path. The value viewer gives its own name
 /// (#2845), as it does to [`entity_file_piped_save`](crate::commands::entity::entity_file_piped_save).
-/// `version` (#2869) is the loose file's place in its chain of `follows`:
-/// a second version's own name takes `-2` before its ending.
+/// `version` (#2869) is the loose file's place among the files of its list
+/// at its path (#2891): a second one's own name takes `-2` before its ending.
 /// The run is read again where [`loose_piped`] reads it, so what it decoded
 /// never crosses to the web view and back. A run that failed writes nothing.
 /// The one press that writes a loose file's content to disk (ADR-0069).
@@ -530,10 +531,13 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
 
 /// [`loose_piped_save`]'s body, reachable from a test: `dir` is the folder
 /// it saves into, `name` the name it saves under where one is given.
-/// Where none is, the run's name, and `version`, the loose file's place
-/// from 1 in its chain of `follows` (spec #2838, ruling S5, #2869), counts
-/// a version written again: the second saves as `<stem>-2<ending>`. Every
-/// version shares one path, so the name alone could not tell them apart.
+/// Where none is, the run's name, with the ending its content type names
+/// where it has none of its own and `steps` change no more than the encoding
+/// ([`named_by_type`], #2891), and `version`, the loose file's place from 1
+/// among the files of its list at its path (spec #2838, its comment of
+/// 2026-12-10 10:56Z, #2891), counts a later one: the second saves as
+/// `<stem>-2<ending>`. Files that share a path share a name, so the name
+/// alone could not tell them apart.
 ///
 /// # Errors
 ///
@@ -551,13 +555,67 @@ pub async fn loose_piped_save_inner(
     version: Option<u32>,
     dir: &std::path::Path,
 ) -> Result<std::path::PathBuf, IpcError> {
+    let content_type = loose.file.content_type.as_deref();
     let run = loose_piped_inner(pool, secrets, registry, live, loose, steps, commands).await?;
     let own = match &run {
-        crate::file_pipeline::PipeRun::Done { name, .. } => counted(name, version),
+        crate::file_pipeline::PipeRun::Done { name, .. } => {
+            counted(&named_by_type(name, steps, content_type), version)
+        }
         // A failed run names nothing: `save_run_in` refuses it with its step.
         crate::file_pipeline::PipeRun::Failed { .. } => String::new(),
     };
     crate::commands::entity::save_run_in(run, dir, name.unwrap_or(&own)).await
+}
+
+/// `name`, what `steps` gave a loose file of `content_type`, with the ending
+/// that type names where it has none (spec #2838, its comment of 2026-12-10
+/// 11:26Z, #2891): `orderXml` of `application/xml` is `orderXml.xml`. A step
+/// that gives an ending has named it already, and one that changes more than
+/// the encoding leaves a type nobody knows, so `name` stays as it is.
+fn named_by_type(
+    name: &str,
+    steps: &[crate::file_pipeline::PipeStep],
+    content_type: Option<&str>,
+) -> String {
+    use crate::file_pipeline::PipeStep;
+    let last = name.rfind('/').map_or(0, |slash| slash + 1);
+    let ended = name[last..].rfind('.').is_some_and(|dot| dot > 0);
+    let typed = steps
+        .iter()
+        .all(|step| matches!(step, PipeStep::Charset { .. }));
+    let ending = content_type
+        .filter(|_| !ended && typed)
+        .and_then(content_ending)
+        .unwrap_or_default();
+    format!("{name}{ending}")
+}
+
+/// The ending a content type names, `None` for one that names none: the
+/// viewer's `contentEnding` (`app/src/lib/render/defaults.ts`), which reads
+/// the same table.
+fn content_ending(content_type: &str) -> Option<String> {
+    static ENDINGS: std::sync::LazyLock<std::collections::HashMap<String, String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!(
+                "../../../../app/src/lib/render/content-endings.json"
+            ))
+            .expect("content-endings.json is a map of strings")
+        });
+    let of = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    ENDINGS.get(&of).cloned().or_else(|| {
+        if of.ends_with("+xml") {
+            Some(".xml".to_owned())
+        } else if of.ends_with("+json") {
+            Some(".json".to_owned())
+        } else {
+            of.strip_prefix("image/").map(|kind| format!(".{kind}"))
+        }
+    })
 }
 
 /// `name` with `version`'s count before its ending (#2869): `statusIn.json`
@@ -1953,8 +2011,8 @@ mod tests {
         );
     }
 
-    /// A version written again saves under its count before its ending
-    /// (ruling S5, #2869): the first dot of the last part, past a leading
+    /// A later file at one path saves under its count before its ending
+    /// (#2869, #2891): the first dot of the last part, past a leading
     /// one, so a chain's endings stay whole; the first version, and one with
     /// no place, keeps the plain name.
     #[test]
@@ -1975,6 +2033,54 @@ mod tests {
         ];
         for (name, version, want) in cases {
             assert_eq!(super::counted(name, version), want, "{name} at {version:?}");
+        }
+    }
+
+    /// A name with no ending takes its content type's (#2891), with no steps
+    /// or with ones that change the encoding alone; a name that has one keeps
+    /// it, and after any other step the type is nobody's to know.
+    #[test]
+    fn a_name_with_no_ending_takes_its_content_type_s() {
+        use crate::file_pipeline::{Charset, PipeStep};
+        let charset = [PipeStep::Charset {
+            charset: Charset::Windows1252,
+        }];
+        let cases = [
+            (
+                "Shipping/orderXml",
+                &[][..],
+                Some("application/xml"),
+                "Shipping/orderXml.xml",
+            ),
+            (
+                "Shipping/orderXml",
+                &[],
+                Some("Text/XML; charset=utf-8"),
+                "Shipping/orderXml.xml",
+            ),
+            (
+                "a.b/orderXml",
+                &charset,
+                Some("application/soap+xml"),
+                "a.b/orderXml.xml",
+            ),
+            ("photo", &[], Some("image/png"), "photo.png"),
+            ("orderXml", &[], None, "orderXml"),
+            ("orderXml", &[], Some("application/x-own"), "orderXml"),
+            ("order.txt", &[], Some("application/xml"), "order.txt"),
+            (
+                "statusIn",
+                &[PipeStep::Gunzip],
+                Some("application/gzip"),
+                "statusIn",
+            ),
+        ];
+        for (name, steps, content_type, want) in cases {
+            assert_eq!(
+                super::named_by_type(name, steps, content_type),
+                want,
+                "{name} of {content_type:?}"
+            );
         }
     }
 }

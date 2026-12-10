@@ -28,14 +28,13 @@
   }
 
   /**
-   * `file`'s place from 1 in its chain of `follows` within `files` (ruling S5, #2869): every version shares one path, so
-   * *Download* names a second one `<stem>-2<ending>`. The chain ends at a file that follows none of the list's, and
-   * counts each file once where it loops back.
+   * `file`'s place from 1 among the files of `files` at its path (#2891): *Download* keeps the first one's name bare and
+   * counts a later one's, `<stem>-2<ending>`. `follows` says nothing here: a step's own variable may share a path with
+   * another's and be no rewrite of it.
    */
-  export function versionIn(files: readonly FileListEntry[], file: LooseFile): number {
-    const seen = new Set<string>([file.key]);
-    for (let at = followed(files, file); at !== null && !seen.has(at.key); at = followed(files, at)) seen.add(at.key);
-    return seen.size;
+  export function placeAtPath(files: readonly FileListEntry[], file: LooseFile): number {
+    const same = files.filter((entry) => entry.file.path === file.path);
+    return Math.max(0, same.findIndex((entry) => entry.file.key === file.key)) + 1;
   }
 </script>
 
@@ -87,8 +86,8 @@
   /** The loose file the shown one follows, where the list holds it (#2848): what *Compare with before* compares it with. */
   const before = $derived(shown === null ? null : followed(files, shown.file));
   const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-  /** The shown file's place in its chain of `follows` (ruling S5, #2869), which *Download* names it by. */
-  const version = $derived(shown === null ? 1 : versionIn(files, shown.file));
+  /** The shown file's place among the list's files at its path (#2891), which *Download* names it by. */
+  const version = $derived(shown === null ? 1 : placeAtPath(files, shown.file));
   /** Whether `entry` follows a file of this list (story 5, #2869): a version written again, which its row says. */
   const again = (entry: FileListEntry) => followed(files, entry.file) !== null;
   // Zen works on the viewer as on a file (#2842): the page is Zen's while the viewer stands.

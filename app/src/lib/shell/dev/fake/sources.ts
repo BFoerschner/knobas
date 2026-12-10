@@ -6,6 +6,7 @@ import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fix
 import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
+import { contentEnding, typeAfter } from "../../../render/defaults";
 import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
@@ -1011,8 +1012,11 @@ export function handlers(): Handlers {
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
       const run = fakeLoosePiped(at.page.path, args["file"] as LooseFile, (args["steps"] ?? []) as PipeStep[]);
       if (run.outcome === "failed") throw { code: "invalid", message: `step ${run.failure.index + 1}, ${run.failure.name}, failed: ${run.failure.error}`, source_id: null };
-      const own = run.name.slice(run.name.lastIndexOf("/") + 1);
-      // A version written again saves under its count (#2869), as the backend's `counted`: before the first dot past the start.
+      const bare = run.name.slice(run.name.lastIndexOf("/") + 1);
+      // A name with no ending takes its content type's (#2891), as the backend's `named_by_type`.
+      const typed = typeAfter((args["steps"] ?? []) as PipeStep[], (args["file"] as LooseFile).content_type ?? null);
+      const own = bare.lastIndexOf(".") > 0 ? bare : `${bare}${contentEnding(typed) ?? ""}`;
+      // A later file at its path saves under its count (#2869), as the backend's `counted`: before the first dot past the start.
       const version = typeof args["version"] === "number" ? args["version"] : 1;
       const dot = own.indexOf(".", 1);
       const counted = version > 1 ? (dot < 0 ? `${own}-${version}` : `${own.slice(0, dot)}-${version}${own.slice(dot)}`) : own;

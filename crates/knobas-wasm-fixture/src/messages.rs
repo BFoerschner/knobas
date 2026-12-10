@@ -309,13 +309,19 @@ fn written_by(place: usize, steps: usize) -> usize {
 /// The chips of a trace entry of transfer `transfer` that heads step `step`
 /// (from 1) of a flow of `steps` steps (#2847): one for each message that
 /// step wrote, named as the message, opening the *Messages* tab with it
-/// picked. None for a step that wrote none.
+/// picked, and saying so where it is one written again, so two chips of one
+/// entry read apart. None for a step that wrote none.
 pub(crate) fn chips(transfer: &str, step: usize, steps: usize) -> Vec<Value> {
     (1..=MESSAGES.len())
         .filter(|place| written_by(*place, steps) == step)
         .map(|place| {
             let (path, state) = opening(transfer, place);
-            json!({ "label": MESSAGES[place - 1].name, "path": path, "state": state })
+            let message = &MESSAGES[place - 1];
+            let label = match message.follows {
+                Some(_) => format!("{} · written again", message.name),
+                None => message.name.to_owned(),
+            };
+            json!({ "label": label, "path": path, "state": state })
         })
         .collect()
 }

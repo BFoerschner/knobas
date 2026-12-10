@@ -672,12 +672,7 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
             _ => None,
         })
         .unwrap_or_else(|| panic!("the step it stopped at: {view:?}"));
-    let names = [
-        "statusIn.json.gz",
-        "ordersOut.edi",
-        "invoiceOut",
-        "desadvOut.idoc",
-    ];
+    let names = ["statusIn", "ordersOut", "invoiceOut", "desadvOut"];
     let mut expected = Vec::new();
     if step >= 2 {
         expected.push((
@@ -730,7 +725,7 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     assert!(
         chipped
             .iter()
-            .any(|(label, state)| label == "statusIn.json.gz" && state == &opening(1)),
+            .any(|(label, state)| label == "statusIn" && state == &opening(1)),
         "the first step's heading opens the first message: {chipped:?}"
     );
     assert!(
