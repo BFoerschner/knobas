@@ -248,7 +248,7 @@
           <button type="button" aria-pressed={comparing} onclick={() => (comparing = true)}>Compare with before</button>
         </span>
       {/if}
-      {#if opened !== null && shown !== null && !comparing}
+      {#if opened !== null && shown !== null}
         <TfRendererSwitch {opened} {shown} pattern={switchPattern} onpick={(r) => (switched = r.id)} onmakedefault={(r) => void makeDefault(r)} />
       {/if}
       {#if steps === null && offer === null && read.kind === "read"}
