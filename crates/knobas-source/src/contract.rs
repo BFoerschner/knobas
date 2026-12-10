@@ -5997,7 +5997,7 @@ mod tests {
     async fn rejects_a_loose_file_with_a_blank_path() {
         rejects(
             Behavior::DrawsAFileListWithABlankPath,
-            "clause 43: loose file \"m-2\" has a blank path",
+            "clause 43: loose file \"m-2\" has a blank path: give it one with an ending, such as \"Shipping/statusIn.json\"",
         )
         .await;
     }
@@ -6017,7 +6017,7 @@ mod tests {
     async fn rejects_a_loose_file_with_a_blank_key() {
         rejects(
             Behavior::DrawsAFileListWithABlankKey,
-            "clause 43: a loose file at \"Shipping/statusIn.json\" has a blank key",
+            "clause 43: a loose file at \"Shipping/statusIn.json\" has a blank key: give it a key of your own that names this file",
         )
         .await;
     }
@@ -6050,7 +6050,7 @@ mod tests {
     async fn rejects_a_loose_file_following_one_the_view_does_not_name() {
         rejects(
             Behavior::DrawsAFileListFollowingAFileItLacks,
-            "clause 43: loose file \"m-2\" follows \"m-9\", which no file list of the view names",
+            "clause 43: loose file \"m-2\" follows \"m-9\", which no file list of the view names: list the file it follows in the same view, or leave out `follows`",
         )
         .await;
     }
@@ -6061,7 +6061,7 @@ mod tests {
     async fn rejects_a_loose_file_naming_an_item_of_no_declared_kind() {
         rejects(
             Behavior::DrawsAFileListNamingAnItemOfNoKind,
-            "clause 43: loose file \"m-2\" names an item of kind \"parcel\"",
+            "clause 43: loose file \"m-2\" names an item of kind \"parcel\", which is not one of the source's entity_kinds ([\"ticket\"]): name a kind your descriptor declares, or leave out `item`",
         )
         .await;
     }

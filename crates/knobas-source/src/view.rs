@@ -417,7 +417,8 @@ impl SourceView {
                 {
                     return Err(format!(
                         "loose file {:?} names an item of kind {:?}, which is not one of the source's \
-                         entity_kinds ({kinds:?}): knobas could never find it in the mirror",
+                         entity_kinds ({kinds:?}): name a kind your descriptor declares, or leave out \
+                         `item`; knobas looks the item up in the mirror by its kind",
                         entry.file.key, item.kind
                     ));
                 }
@@ -499,13 +500,15 @@ impl SourceView {
                 let file = &entry.file;
                 if file.key.trim().is_empty() {
                     return Err(format!(
-                        "a loose file at {:?} has a blank key: the byte read is asked by it",
+                        "a loose file at {:?} has a blank key: give it a key of your own that names \
+                         this file, such as its message's id; knobas hands it back to your byte read",
                         file.path
                     ));
                 }
                 if file.path.trim().is_empty() {
                     return Err(format!(
-                        "loose file {:?} has a blank path: the viewer shows it and the defaults match it",
+                        "loose file {:?} has a blank path: give it one with an ending, such as \
+                         \"Shipping/statusIn.json\"; the viewer shows it and the renderer defaults match it",
                         file.key
                     ));
                 }
@@ -528,7 +531,9 @@ impl SourceView {
                     && !seen.contains(&follows.as_str())
                 {
                     return Err(format!(
-                        "loose file {:?} follows {follows:?}, which no file list of the view names: *Compare with before* reads it from there",
+                        "loose file {:?} follows {follows:?}, which no file list of the view names: list the \
+                         file it follows in the same view, or leave out `follows`; *Compare with before* \
+                         reads that file from the view",
                         file.key
                     ));
                 }
