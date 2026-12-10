@@ -102,4 +102,10 @@ test("on a message under a chain the run is asked with the chain, and the backen
   await until(() => dialogLines().some((l) => l.includes('"status":"delivered"')), "what the chain gave never reached the run");
   const first = ran[0]!;
   expect(first.kind === "loose" ? [first.file.key, first.steps] : null).toEqual([`${TRANSFER}-m1`, [{ step: "gunzip" }]]);
+  // *Run again*, once it ended: the same target, so the backend reads the message again by its key.
+  const again = () => document.querySelector<HTMLButtonElement>(".tf-oo-dialog button[title^='Run it again']");
+  await until(() => again() !== null, "the run never ended");
+  press(again()!);
+  await until(() => ran.length === 2, "Run again asked nothing");
+  expect(ran[1]).toEqual(first);
 });
