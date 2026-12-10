@@ -505,6 +505,12 @@ pub struct SourceSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<String>>", optional)]
     pub write_ops: Vec<String>,
+    /// Whether the keychain holds an account beside this source's credential
+    /// (#2712): the second sign-in of an adapter that `accepts_account`, so
+    /// its Account row says *None stored* until one is. Whether, never which:
+    /// the account itself never crosses (§14). False for an adapter that
+    /// takes no account, and when the keychain would not answer.
+    pub account_stored: bool,
 }
 
 /// What *Test connection* found.

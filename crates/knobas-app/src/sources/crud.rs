@@ -336,7 +336,7 @@ pub async fn add(
             return Err(classified);
         }
     };
-    summarize(pool, row, &template).await
+    summarize(pool, secrets, row, &template).await
 }
 
 /// Whether a failed insert must **leave** the keychain item it just wrote.
@@ -378,6 +378,7 @@ fn classify_insert(error: sqlx::Error, id: &str) -> SourcesError {
 /// [`SourcesError::Db`] if any read fails.
 pub async fn list(
     pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
     registry: &dyn AdapterRegistry,
 ) -> Result<Vec<SourceSummary>, SourcesError> {
     let rows = config::list(pool).await?;
@@ -410,7 +411,10 @@ pub async fn list(
             .as_ref()
             .map(|t| t.roles.clone())
             .unwrap_or_default();
+        let account_stored = template.as_ref().is_some_and(|t| t.accepts_account)
+            && account_stored(secrets, &id).await;
         out.push(SourceSummary {
+            account_stored,
             write_ops: template
                 .as_ref()
                 .map(|t| t.write_ops.clone())
@@ -465,6 +469,7 @@ async fn item_counts(pool: &PgPool) -> Result<std::collections::HashMap<String, 
 /// no such source.
 pub async fn update(
     pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
     registry: &dyn AdapterRegistry,
     id: &str,
     patch: SourcePatch,
@@ -506,7 +511,7 @@ pub async fn update(
     }
 
     let template = template_for(registry, &row.adapter_kind)?;
-    summarize(pool, row, &template).await
+    summarize(pool, secrets, row, &template).await
 }
 
 /// Remove a source: the configuration row first, then its keychain item.
@@ -2238,8 +2243,19 @@ fn builtin_kinds(min: &knobas_source::role::Minimum, template: &SourceDescriptor
         .collect()
 }
 
+/// Whether the keychain holds an account beside source `id`'s credential
+/// (#2712). A store that would not answer reads as none: the row then offers
+/// *Enter…*, which stores one either way.
+async fn account_stored(secrets: &Arc<dyn SecretStore>, id: &str) -> bool {
+    matches!(
+        knobas_secrets::spawn::get(secrets, &knobas_secrets::KeychainAccount::source(id)).await,
+        Ok(Some(secret)) if secret.account.is_some()
+    )
+}
+
 async fn summarize(
     pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
     row: config::SourceConfigRow,
     template: &SourceDescriptor,
 ) -> Result<SourceSummary, SourcesError> {
@@ -2249,6 +2265,7 @@ async fn summarize(
         .fetch_one(pool)
         .await?;
     Ok(SourceSummary {
+        account_stored: template.accepts_account && account_stored(secrets, &id).await,
         item_count: count,
         next_run_at: knobas_sync::scheduler::status_for(pool, &id)
             .await?

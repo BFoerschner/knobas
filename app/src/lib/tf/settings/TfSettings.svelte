@@ -17,7 +17,7 @@
 <script lang="ts">
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import { pageVisible } from "../kept-pages.svelte";
   import TfRailBar from "../TfRailBar.svelte";
@@ -27,6 +27,7 @@
   import type { SourceDescriptor, SourceSummary, SourceSyncStatus } from "../../ipc/sources";
   import { health as sharedHealth, type Health } from "../../shell/health.svelte";
   import { latestRead } from "../../shell/latest-read";
+  import { credentialSaves } from "../../shell/credential-saved.svelte";
   import { layers as sharedLayers, type Layers } from "../layers.svelte";
   import type { EscTarget } from "../escape";
   import TfCrumbs from "../TfCrumbs.svelte";
@@ -202,6 +203,17 @@
       dead = true;
       for (const off of offs.splice(0)) off();
     };
+  });
+
+  // A saved credential may have stored an account (#2712): the list says whether one is, so it is read again. The
+  // first run is the mount, which the effect above reads for.
+  let savesRead = untrack(credentialSaves);
+  $effect(() => {
+    const saves = credentialSaves();
+    if (saves === savesRead) return;
+    savesRead = saves;
+    // Before `ready`, the read that `ready` starts is the fresh one.
+    if (ready) void load();
   });
 
   /** Whether *Add a source* is open (#903) by its button; a source it adds opens its page (ux31). */

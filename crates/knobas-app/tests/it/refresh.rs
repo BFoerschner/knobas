@@ -1888,9 +1888,15 @@ async fn a_followed_item_s_follow_ends_when_its_source_is_turned_off() {
     let f = a_followed_transfer("refresh_follow_off").await;
     let off: knobas_app::sources::SourcePatch =
         serde_json::from_value(json!({ "enabled": false })).unwrap();
-    knobas_app::sources::crud::update(&f.state.pool, f.state.registry.as_ref(), SOURCE, off)
-        .await
-        .expect("turned off");
+    knobas_app::sources::crud::update(
+        &f.state.pool,
+        &f.state.secrets,
+        f.state.registry.as_ref(),
+        SOURCE,
+        off,
+    )
+    .await
+    .expect("turned off");
     until("the follow ends", || async { followed(&f).is_empty() }).await;
     f.state.scheduler.shutdown().await;
 }

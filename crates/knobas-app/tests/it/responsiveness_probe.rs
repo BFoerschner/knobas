@@ -1016,10 +1016,12 @@ async fn what_the_reader_waits_on() {
 
     // -- opening the app -----------------------------------------------------
     let registry = Registry::for_process();
+    let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+        std::sync::Arc::new(knobas_secrets::MemoryStore::new());
     let now = chrono::Utc::now();
     let boot = "open app";
     time(boot, "list_sources", runs, || {
-        knobas_app::sources::crud::list(pool, &registry)
+        knobas_app::sources::crud::list(pool, &secrets, &registry)
     })
     .await;
     time(boot, "credential_health", runs, || {

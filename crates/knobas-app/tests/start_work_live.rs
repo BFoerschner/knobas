@@ -1320,7 +1320,7 @@ async fn a_gitea_issue_is_on_the_tickets_board_beside_a_jira_ticket() {
     // and whose records filled it (#1199), which the board answers for the
     // role (#1299).
     let claimers: Vec<String> =
-        knobas_app::sources::crud::list(&state.pool, state.registry.as_ref())
+        knobas_app::sources::crud::list(&state.pool, &state.secrets, state.registry.as_ref())
             .await
             .expect("the sources")
             .into_iter()

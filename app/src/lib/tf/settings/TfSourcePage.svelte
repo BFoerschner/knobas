@@ -755,9 +755,10 @@
   {#if acceptsAccount}
     <div class="tf-stg-row">
       <div class="tf-stg-l">Account<small>A second sign-in, for what the API key cannot do.</small></div>
+      <!-- Whether one is stored, never which (#2712): with none, it reads as the credential's row does with nothing stored. -->
       <div class="tf-stg-c tf-stg-inl">
-        <span>Kept beside the {word.toLowerCase()}, never shown</span>
-        <button class="tf-btn tf-sm" onclick={openReenter}>Change…</button>
+        <span>{source.account_stored ? `Kept beside the ${word.toLowerCase()}, never shown` : "None stored"}</span>
+        <button class="tf-btn tf-sm" onclick={openReenter}>{source.account_stored ? "Change…" : "Enter…"}</button>
       </div>
     </div>
   {/if}

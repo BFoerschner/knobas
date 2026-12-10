@@ -216,7 +216,9 @@ async fn every_stored_auth_kind_reaches_the_summary_on_both_read_paths() {
         .unwrap();
         assert_eq!(added.auth_kind, Some(method), "add returned the wrong kind");
 
-        let listed = sources::crud::list(&f.pool, &f.registry).await.unwrap();
+        let listed = sources::crud::list(&f.pool, &f.secrets, &f.registry)
+            .await
+            .unwrap();
         let mine = listed.iter().find(|s| s.id == id).unwrap();
         assert_eq!(
             mine.auth_kind,
@@ -368,6 +370,7 @@ async fn a_base_url_with_a_password_in_it_is_refused_at_the_save() {
     for refused in [with_password, "https://me@jira.example.invalid".to_owned()] {
         let err = sources::crud::update(
             &f.pool,
+            &f.secrets,
             &f.registry,
             &f.id,
             SourcePatch {
@@ -630,7 +633,7 @@ async fn a_source_added_by_hand_has_no_next_run_until_it_is_put_on_a_schedule() 
         added.next_run_at.is_none(),
         "a source by hand has no next run"
     );
-    let listed = sources::crud::list(&f.pool, &f.registry)
+    let listed = sources::crud::list(&f.pool, &f.secrets, &f.registry)
         .await
         .unwrap()
         .into_iter()
@@ -641,6 +644,7 @@ async fn a_source_added_by_hand_has_no_next_run_until_it_is_put_on_a_schedule() 
 
     let scheduled = sources::crud::update(
         &f.pool,
+        &f.secrets,
         &f.registry,
         &f.id,
         SourcePatch {
@@ -656,6 +660,7 @@ async fn a_source_added_by_hand_has_no_next_run_until_it_is_put_on_a_schedule() 
 
     let by_hand = sources::crud::update(
         &f.pool,
+        &f.secrets,
         &f.registry,
         &f.id,
         SourcePatch {
@@ -678,6 +683,7 @@ async fn updating_a_source_cannot_change_its_id_or_its_kind() {
 
     let summary = sources::crud::update(
         &f.pool,
+        &f.secrets,
         &f.registry,
         &f.id,
         SourcePatch {
@@ -710,15 +716,22 @@ async fn updating_a_source_cannot_change_its_id_or_its_kind() {
     );
 
     assert!(matches!(
-        sources::crud::update(&f.pool, &f.registry, "nope", SourcePatch::default())
-            .await
-            .unwrap_err(),
+        sources::crud::update(
+            &f.pool,
+            &f.secrets,
+            &f.registry,
+            "nope",
+            SourcePatch::default()
+        )
+        .await
+        .unwrap_err(),
         sources::SourcesError::NotFound(_)
     ));
     // An interval below the floor is refused on update too, not only on add.
     assert!(matches!(
         sources::crud::update(
             &f.pool,
+            &f.secrets,
             &f.registry,
             &f.id,
             SourcePatch {
@@ -754,7 +767,9 @@ async fn the_summary_counts_the_items_a_source_actually_mirrors() {
     .await
     .unwrap();
 
-    let all = sources::crud::list(&f.pool, &f.registry).await.unwrap();
+    let all = sources::crud::list(&f.pool, &f.secrets, &f.registry)
+        .await
+        .unwrap();
     let mine = all.iter().find(|s| s.id == f.id).unwrap();
     assert_eq!(mine.item_count, 1);
 
@@ -823,6 +838,7 @@ fn nothing_in_the_ipc_surface_reads_a_secret_back() {
         roles: Vec::new(),
         role_misses: Vec::new(),
         write_ops: Vec::new(),
+        account_stored: true,
     })
     .unwrap();
     let keys: Vec<&str> = summary
@@ -1101,6 +1117,82 @@ async fn adding_an_account_keeps_the_stored_key_and_turns_the_write_ops_on() {
         ["pause_monitor", "resume_monitor", "create_monitor"],
         "the write ops flipped on with no other change"
     );
+}
+
+/// **#2712: the sources view says whether an account is stored, never which.**
+///
+/// A Kuma added with only its key reads `account_stored: false`, so its
+/// Account row offers *Enter…*; after `set_secret` with an account it reads
+/// true, from the list, from an edit's answer and from a mock source's row
+/// beside it, which takes no account. Neither the account's name nor its
+/// password is in any answer: the list, the edit's or `set_secret`'s.
+#[tokio::test]
+async fn the_sources_view_says_whether_an_account_is_stored_and_never_which() {
+    let f = fixture().await;
+    sources::crud::add(&f.pool, &f.secrets, &f.registry, a_kuma_source(&f.id, None))
+        .await
+        .unwrap();
+    let mock = format!("{}-m", f.id);
+    sources::crud::add(&f.pool, &f.secrets, &f.registry, a_new_source(&mock))
+        .await
+        .unwrap();
+    let stored_of = |rows: &[sources::SourceSummary], id: &str| {
+        rows.iter()
+            .find(|row| row.id == id)
+            .expect("the source's row")
+            .account_stored
+    };
+    let listed = sources::crud::list(&f.pool, &f.secrets, &f.registry)
+        .await
+        .unwrap();
+    assert!(!stored_of(&listed, &f.id), "added with no account");
+
+    let health = sources::crud::set_secret(
+        &f.pool,
+        &f.secrets,
+        &crate::support::shared(f.registry.clone()),
+        &knobas_app::sources::live::LiveSources::default(),
+        &f.id,
+        SecretInput {
+            value: None,
+            account: Some(sources::AccountInput {
+                username: "harbour-admin".to_owned(),
+                password: "tide-4471-secret".to_owned(),
+            }),
+        },
+    )
+    .await
+    .unwrap();
+
+    let listed = sources::crud::list(&f.pool, &f.secrets, &f.registry)
+        .await
+        .unwrap();
+    assert!(stored_of(&listed, &f.id), "the account set is stored");
+    assert!(!stored_of(&listed, &mock), "a mock takes no account");
+    let edited = sources::crud::update(
+        &f.pool,
+        &f.secrets,
+        &f.registry,
+        &f.id,
+        SourcePatch {
+            display_name: Some("Harbour Kuma".to_owned()),
+            ..SourcePatch::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(edited.account_stored, "an edit's answer says so too");
+
+    let answers = [
+        serde_json::to_string(&listed).unwrap(),
+        serde_json::to_string(&edited).unwrap(),
+        serde_json::to_string(&health).unwrap(),
+    ];
+    for answer in answers {
+        for secret in ["harbour-admin", "tide-4471-secret"] {
+            assert!(!answer.contains(secret), "{secret} crossed in {answer}");
+        }
+    }
 }
 
 /// The same rule read the other way: replacing the key does not throw away the

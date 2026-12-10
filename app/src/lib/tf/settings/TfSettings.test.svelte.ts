@@ -82,6 +82,7 @@ function summary(id: string, name: string, state: CredentialHealth["state"], ove
     kinds: [ticket],
     roles: [],
     role_misses: [],
+    account_stored: false,
     ...over,
   };
 }
@@ -714,6 +715,50 @@ test("Add a source: an adapter whose schema declares a secret is refused, not dr
   expect(dialog().querySelector("#tf-add-cfg-api_token")).toBeNull();
   expect(dialogButton("Test connection").disabled).toBe(true);
   expect(dialogButton("Add source").disabled).toBe(true);
+});
+
+// ---- the Account row says whether an account is stored (#2712) ----
+
+/** `ports` over a Jira whose adapter takes an account, as Uptime Kuma's does, listing `stored` as `list_sources` answers it. */
+function accountPorts(stored: () => boolean): SettingsPorts {
+  const p = ports({ listSources: vi.fn(() => Promise.resolve(SOURCES.map((row) => (row.id === "jira" ? { ...row, account_stored: stored() } : row)))) });
+  const adapters = p.listAdapters;
+  p.listAdapters = vi.fn(() => adapters().then((rows) => rows.map((row) => ({ ...row, accepts_account: true }))));
+  return p;
+}
+
+/** The Account row's words and its button's. */
+function accountRow(): { says: string; press: string } {
+  const row = [...target.querySelectorAll(".tf-stg-row")].find((el) => el.querySelector(".tf-stg-l")?.firstChild?.textContent === "Account")!;
+  return { says: row.querySelector(".tf-stg-c span")!.textContent!, press: row.querySelector("button")!.textContent!.trim() };
+}
+
+test("an adapter that takes an account with none stored draws None stored and Enter… on the Account row (#2712)", async () => {
+  await open(["source", "jira"], accountPorts(() => false));
+  expect(accountRow()).toEqual({ says: "None stored", press: "Enter…" });
+});
+
+test("an account stored draws as kept and offers Change… (#2712)", async () => {
+  await open(["source", "jira"], accountPorts(() => true));
+  expect(accountRow()).toEqual({ says: "Kept beside the password, never shown", press: "Change…" });
+});
+
+test("an account entered through the prompt turns the Account row to kept (#2712)", async () => {
+  let stored = false;
+  const p = accountPorts(() => stored);
+  p.setSourceSecret = vi.fn((id: string) => {
+    stored = true;
+    return Promise.resolve(healthOf(id, "ok"));
+  });
+  await open(["source", "jira"], p);
+  button("Enter…").click();
+  flushSync();
+  type("#tf-reenter-user", "knobas");
+  type("#tf-reenter-pass", "knobas-dev");
+  button("Sign in").click();
+  await settle();
+  expect(p.setSourceSecret).toHaveBeenCalledWith("jira", { value: null, account: { username: "knobas", password: "knobas-dev" } });
+  expect(accountRow()).toEqual({ says: "Kept beside the password, never shown", press: "Change…" });
 });
 
 test("a password the source refuses keeps the dialog open and says so", async () => {

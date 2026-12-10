@@ -497,7 +497,12 @@ async fn the_ui_pool_keeps_a_free_connection_while_five_sources_sync() {
                     timed(
                         t0,
                         "list_sources",
-                        knobas_app::sources::crud::list(&ui2, &Registry::for_process()),
+                        knobas_app::sources::crud::list(
+                            &ui2,
+                            &(std::sync::Arc::new(knobas_secrets::MemoryStore::new())
+                                as std::sync::Arc<dyn knobas_secrets::SecretStore>),
+                            &Registry::for_process(),
+                        ),
                     )
                     .await;
                 });

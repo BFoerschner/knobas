@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 
 import type { PipelineRow, PipelineSettings, RunRow } from "../../ipc/entity";
 import type { QueuedWrite, SourceDescriptor, SourceSummary, WriteOpPayload } from "../../ipc/sources";
+import { credentialSaved } from "../../shell/credential-saved.svelte";
 import { health } from "../../shell/health.svelte";
 import { toasts } from "../../shell/toasts.svelte";
 import { echoEvents, echoFollower } from "../echo-events.fixture";
@@ -430,6 +431,28 @@ test("writes the source's credential cannot make are drawn disabled saying why, 
   await settle();
   expect(target.querySelector('[role="dialog"]')).toBeNull();
   expect(drawn.writes).toEqual([]);
+});
+
+test("a saved credential keeps a refused Run… refused until the new answer lands (#2712)", async () => {
+  let answer: (() => void) | null = null;
+  let calls = 0;
+  draw([PIPELINE.entity_id], "PAY-231", {
+    refusedWrites: (asks) => {
+      calls += 1;
+      const refused = asks.map((ask) => ({ ...ask, reason: CANNOT_RUN }));
+      if (calls === 1) return Promise.resolve(refused);
+      return new Promise((done) => (answer = () => done([])));
+    },
+  });
+  await settle();
+  expect(button("Run…")!.getAttribute("aria-disabled")).toBe("true");
+  credentialSaved();
+  await settle();
+  expect(calls, "asked again").toBe(2);
+  expect(button("Run…")!.getAttribute("aria-disabled"), "still refused while the new answer is on its way").toBe("true");
+  answer!();
+  await settle();
+  expect(button("Run…")!.getAttribute("aria-disabled")).toBeNull();
 });
 
 // -- the echo's one lifecycle: queued, sent, gone on the refresh's read (#2104) --
