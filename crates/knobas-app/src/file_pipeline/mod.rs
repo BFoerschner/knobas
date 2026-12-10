@@ -410,6 +410,30 @@ impl PipeRun {
         }
     }
 
+    /// The bytes the last step gave: what a save writes and a command on a
+    /// loose file reads on stdin.
+    ///
+    /// # Errors
+    ///
+    /// `invalid` naming the step that failed and what it said.
+    pub(crate) fn into_bytes(self) -> Result<Vec<u8>, crate::IpcError> {
+        use base64::Engine as _;
+        match self {
+            Self::Done { output, .. } => match output {
+                PipeOutput::Text { text } => Ok(text.into_bytes()),
+                PipeOutput::Bytes { base64, .. } => base64::engine::general_purpose::STANDARD
+                    .decode(base64)
+                    .map_err(crate::IpcError::internal),
+            },
+            Self::Failed { failure } => Err(crate::IpcError::invalid(format!(
+                "step {}, {}, failed: {}",
+                failure.index + 1,
+                failure.name,
+                failure.error
+            ))),
+        }
+    }
+
     fn timed_out(&self) -> bool {
         matches!(self, Self::Failed { failure } if failure.why == PipeWhy::TimedOut)
     }

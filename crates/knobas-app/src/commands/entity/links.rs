@@ -965,37 +965,7 @@ pub(crate) async fn save_run_in(
     dir: &std::path::Path,
     name: &str,
 ) -> Result<std::path::PathBuf, IpcError> {
-    use base64::Engine as _;
-    use tokio::io::AsyncWriteExt as _;
-    let bytes = match run {
-        crate::file_pipeline::PipeRun::Done { output, .. } => match output {
-            crate::file_pipeline::PipeOutput::Text { text } => text.into_bytes(),
-            crate::file_pipeline::PipeOutput::Bytes { base64, .. } => {
-                base64::engine::general_purpose::STANDARD
-                    .decode(base64)
-                    .map_err(IpcError::internal)?
-            }
-        },
-        crate::file_pipeline::PipeRun::Failed { failure } => {
-            return Err(IpcError::invalid(format!(
-                "step {}, {}, failed: {}",
-                failure.index + 1,
-                failure.name,
-                failure.error
-            )));
-        }
-    };
-    let (saved, mut file) = crate::downloads::create_free(dir, &crate::downloads::safe_name(name))
-        .await
-        .map_err(|(at, error)| IpcError::internal(format!("{}: {error}", at.display())))?;
-    file.write_all(&bytes)
-        .await
-        .map_err(|error| IpcError::internal(format!("{}: {error}", saved.display())))?;
-    // A tokio file writes on a worker: flushed, the bytes are there when the path is answered.
-    file.flush()
-        .await
-        .map_err(|error| IpcError::internal(format!("{}: {error}", saved.display())))?;
-    Ok(saved)
+    crate::downloads::save(dir, name, &run.into_bytes()?).await
 }
 
 /// The bytes of `path` at the working tree or the index of `entity_id`'s

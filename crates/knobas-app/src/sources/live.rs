@@ -97,6 +97,54 @@ use super::{SecretInput, SourcesError};
 /// -- which a 64 MiB bound would have kept by dropping nearly every view.
 pub const DEFAULT_BOUND: usize = 128 * 1024 * 1024;
 
+/// How an unchanging loose file's read under way landed (#2891): its bytes
+/// are in the read cache, or the answer with no bytes to keep.
+#[derive(Clone)]
+enum LooseLanding {
+    Kept,
+    Said(Arc<Result<Option<LooseBytes>, SourceError>>),
+}
+
+/// What an asker of an unchanging loose file's bytes does next.
+enum LooseTurn {
+    Kept(Arc<LooseBytes>),
+    Wait(tokio::sync::watch::Receiver<Option<LooseLanding>>),
+    Ask(LooseAsking),
+}
+
+/// The one read of a loose file under way: told how it lands, and no longer
+/// under way once dropped, answered or not.
+struct LooseAsking {
+    live: LiveSources,
+    key: Key,
+    tell: tokio::sync::watch::Sender<Option<LooseLanding>>,
+}
+
+impl Drop for LooseAsking {
+    fn drop(&mut self) {
+        let mut asking = self
+            .live
+            .0
+            .loose
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        asking.remove(&self.key);
+    }
+}
+
+/// `answer` once more, for another asker. An error is copied through its
+/// JSON, the form it crosses from a component in.
+fn again(
+    answer: &Result<Option<LooseBytes>, SourceError>,
+) -> Result<Option<LooseBytes>, SourceError> {
+    match answer {
+        Ok(read) => Ok(read.clone()),
+        Err(error) => Err(serde_json::to_value(error)
+            .and_then(serde_json::from_value)
+            .unwrap_or_else(|_| SourceError::protocol(error.to_string()))),
+    }
+}
+
 /// The built sources and the read cache, one per app (held by
 /// [`SourcesState`](super::SourcesState)). Cheap to clone: clones share both.
 #[derive(Clone)]
@@ -108,6 +156,9 @@ struct Inner {
     /// keychain for one source holds up no other.
     built: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Built>>>>>,
     reads: Mutex<Reads>,
+    /// The reads of an unchanging loose file's bytes under way, by its key
+    /// ([`LiveSources::loose_once`]).
+    loose: Mutex<HashMap<Key, tokio::sync::watch::Receiver<Option<LooseLanding>>>>,
     /// Each build's number, which the views read through it are keyed by.
     builds: AtomicU64,
     /// Advanced by every [`LiveSources::forget`]. A build that saw it move
@@ -278,6 +329,7 @@ impl LiveSources {
         Self(Arc::new(Inner {
             built: Mutex::new(HashMap::new()),
             reads: Mutex::new(Reads::new(bound)),
+            loose: Mutex::new(HashMap::new()),
             builds: AtomicU64::new(0),
             forgets: AtomicU64::new(0),
             behind: Mutex::new(HashMap::new()),
@@ -1197,29 +1249,85 @@ impl LiveSources {
         }
     }
 
-    /// The bytes kept of the loose file keyed `key` (#2844, ADR-0032): what
-    /// [`Self::keep_loose`] kept through this build of the source. The
-    /// second kind of kept read by key, beside a file's at a commit.
-    pub(crate) fn kept_loose(&self, lent: &Lent, key: &str) -> Option<Arc<LooseBytes>> {
-        match self.reads().get(&Self::loose_key(lent, key, None)) {
-            Some(Answer::Loose(kept)) => Some(kept),
-            _ => None,
+    /// The bytes of the unchanging loose file keyed `key` (#2844, ADR-0032):
+    /// what was kept of it through this build of the source, the second kind
+    /// of kept read by key beside a file's at a commit, else what `ask`
+    /// answers. **Asked once** (#2891): a default's chain and the plain read
+    /// ask in the same moment when the file is first opened, and the second
+    /// waits for the first one's answer, an error too.
+    ///
+    /// # Errors
+    ///
+    /// What `ask` answered.
+    pub(crate) async fn loose_once(
+        &self,
+        lent: &Lent,
+        key: &str,
+        ask: impl AsyncFnOnce() -> Result<Option<LooseBytes>, SourceError>,
+    ) -> Result<Option<LooseBytes>, SourceError> {
+        let at = Self::loose_key(lent, key, None);
+        loop {
+            match self.loose_turn(&at) {
+                LooseTurn::Kept(kept) => return Ok(Some(kept.as_ref().clone())),
+                LooseTurn::Wait(mut asked) => {
+                    let landed = match asked.wait_for(Option::is_some).await {
+                        Ok(landed) => landed.clone(),
+                        // Whoever asked went away with no answer: ask anew.
+                        Err(_) => None,
+                    };
+                    match landed {
+                        Some(LooseLanding::Said(answer)) => return again(&answer),
+                        Some(LooseLanding::Kept) | None => {}
+                    }
+                }
+                LooseTurn::Ask(asking) => {
+                    let answer = ask().await;
+                    let landing = match &answer {
+                        Ok(Some(read @ (LooseBytes::Read(_) | LooseBytes::Kept { .. }))) => {
+                            self.keep_loose(&at, read);
+                            LooseLanding::Kept
+                        }
+                        said => LooseLanding::Said(Arc::new(again(said))),
+                    };
+                    asking.tell.send_replace(Some(landing));
+                    return answer;
+                }
+            }
         }
     }
 
-    /// Keep `read`, the bytes of a loose file its view marks as never
-    /// changing, for the session, by the built source and the file's `key`
-    /// (#2844): only bytes, read now or kept by the source; an answer with
-    /// none (too large, gone) is asked again. The caller asks only for an
-    /// unchanging file. Held in memory alone, never on disk, and dropped
-    /// with the built source, as every kept read is.
-    pub(crate) fn keep_loose(&self, lent: &Lent, key: &str, read: &LooseBytes) {
-        if matches!(read, LooseBytes::Read(_) | LooseBytes::Kept { .. }) {
-            self.reads().put(
-                Self::loose_key(lent, key, None),
-                Answer::Loose(Arc::new(read.clone())),
-            );
+    /// Whose turn the read at `key` is. What is kept is looked up while the
+    /// reads under way are held still: one that lands keeps its bytes before
+    /// it leaves them, so no asker finds neither.
+    fn loose_turn(&self, key: &Key) -> LooseTurn {
+        let mut asking = self
+            .0
+            .loose
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(asked) = asking.get(key) {
+            return LooseTurn::Wait(asked.clone());
         }
+        if let Some(Answer::Loose(kept)) = self.reads().get(key) {
+            return LooseTurn::Kept(kept);
+        }
+        let (tell, asked) = tokio::sync::watch::channel(None);
+        asking.insert(key.clone(), asked);
+        LooseTurn::Ask(LooseAsking {
+            live: self.clone(),
+            key: key.clone(),
+            tell,
+        })
+    }
+
+    /// Keep `read`, the bytes of a loose file its view marks as never
+    /// changing, for the session, at its key (#2844): only bytes, read now or
+    /// kept by the source; an answer with none (too large, gone) is asked
+    /// again. Held in memory alone, never on disk, and dropped with the built
+    /// source, as every kept read is.
+    fn keep_loose(&self, key: &Key, read: &LooseBytes) {
+        self.reads()
+            .put(key.clone(), Answer::Loose(Arc::new(read.clone())));
     }
 
     /// A pipeline's kept run over the loose file keyed `key` (#2844):

@@ -847,7 +847,7 @@ mod tests {
             "kind": "loose",
             "source_id": "yard",
             "at": {"page": {"page": "wasm-fixture:survey-desk", "path": "transfer/t-1", "state": {"message": ["t-1-m2"], "tab": ["messages"]}}},
-            "file": {"key": "t-1-m2", "path": "Restow/ordersOut.edi", "content_type": "application/edifact", "size": 185, "unchanging": true},
+            "file": {"key": "t-1-m2", "path": "Restow/ordersOut", "content_type": "application/edifact", "size": 185, "unchanging": true},
             "steps": [{"step": "gunzip"}],
         });
         let target: Target = serde_json::from_value(wire.clone()).unwrap();
@@ -866,7 +866,7 @@ mod tests {
         );
         assert_eq!(
             (file.key.as_str(), file.path.as_str()),
-            ("t-1-m2", "Restow/ordersOut.edi")
+            ("t-1-m2", "Restow/ordersOut")
         );
         assert_eq!(steps, &[crate::file_pipeline::PipeStep::Gunzip]);
         assert_eq!(serde_json::to_value(&target).unwrap(), wire);

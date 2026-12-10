@@ -14,7 +14,7 @@ use knobas_app::file_pipeline::PipeStep;
 use knobas_app::oneoff::run::{Ended, Started, Target};
 use knobas_app::oneoff::runs::Runs;
 use knobas_core::checkout::oneoff::{Draft, Stdin};
-use knobas_source::view::{Block, LooseAt, LooseFile};
+use knobas_source::view::{LooseAt, LooseFile};
 
 use crate::loose_files::{Yard, messages_tab, yard};
 use crate::oneoff::{Collect, child_of, draft, gone, sleeper};
@@ -28,22 +28,6 @@ fn on_stdin(id: &str, command: &str) -> Draft {
 }
 
 impl Yard {
-    /// The loose file keyed `key` as the transfer's *Messages* tab names it.
-    async fn message(&self, transfer: &str, key: &str) -> LooseFile {
-        self.view(&messages_tab(transfer))
-            .await
-            .every_block()
-            .into_iter()
-            .find_map(|block| match block {
-                Block::FileList { files, .. } => files
-                    .iter()
-                    .find(|entry| entry.file.key == key)
-                    .map(|entry| entry.file.clone()),
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("the tab names {key}"))
-    }
-
     /// Runs saved command `command` on `target`, a loose file's, the bytes
     /// read and the chain run as the app does.
     async fn run(
@@ -144,7 +128,7 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
     runs.place(profile.path().join("command-runs"));
 
     // The gzip message, through gunzip and jq: the program reads what the chain gave.
-    let gzip = y.message(&transfer, &format!("{transfer}-m1")).await;
+    let gzip = y.file(&transfer, "m1").await;
     let chain = vec![
         PipeStep::Gunzip,
         PipeStep::Jq {
@@ -163,7 +147,7 @@ async fn a_command_on_a_message_reads_the_chain_s_output_in_an_empty_folder_that
 
     // No chain: the raw bytes, the EDIFACT message in ISO 8859-1 as written.
     // Not UTF-8, so what `cat` printed is the run's result, kept as bytes.
-    let edi = y.message(&transfer, &format!("{transfer}-m2")).await;
+    let edi = y.file(&transfer, "m2").await;
     let (sink, started) = y
         .run(&runs, "cat", loose(&transfer, edi.clone(), Vec::new()))
         .await
@@ -275,7 +259,7 @@ async fn a_placeholder_is_refused_on_a_message_and_a_timeout_kills_the_child() {
     .await
     .unwrap();
     let runs = Arc::new(Runs::new());
-    let edi = y.message(&transfer, &format!("{transfer}-m2")).await;
+    let edi = y.file(&transfer, "m2").await;
 
     for (command, said) in [
         ("named", "{file}"),

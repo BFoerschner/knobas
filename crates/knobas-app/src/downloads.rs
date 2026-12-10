@@ -93,6 +93,29 @@ pub async fn create_free(
     ))
 }
 
+/// `bytes` written into `dir` under `name`, made safe, or a free name beside
+/// a file there ([`create_free`]); answers the path. What *Download* saves
+/// of bytes knobas holds whole. A tokio file writes on a worker, so it is
+/// flushed: the bytes are there when the path is answered.
+///
+/// # Errors
+///
+/// `internal` with the path the file system refused.
+pub(crate) async fn save(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, crate::IpcError> {
+    let refused = |path: &Path, error: &std::io::Error| {
+        crate::IpcError::internal(format!("{}: {error}", path.display()))
+    };
+    let (path, mut file) = create_free(dir, &safe_name(name))
+        .await
+        .map_err(|(path, error)| refused(&path, &error))?;
+    let written = async {
+        file.write_all(bytes).await?;
+        file.flush().await
+    };
+    written.await.map_err(|error| refused(&path, &error))?;
+    Ok(path)
+}
+
 /// Writes one download into `dir`.
 pub struct FileSink {
     dir: PathBuf,

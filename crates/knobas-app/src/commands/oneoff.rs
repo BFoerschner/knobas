@@ -174,8 +174,6 @@ pub async fn loose_input(
     commands: &[crate::file_pipeline::saved::CommandStep],
 ) -> Result<Vec<u8>, IpcError> {
     use crate::commands::sources::LooseRead;
-    use crate::file_pipeline::{PipeOutput, PipeRun};
-    use base64::Engine as _;
     if steps.is_empty() {
         let (read, bytes) =
             crate::commands::sources::loose_bytes_inner(pool, secrets, registry, live, loose)
@@ -196,20 +194,7 @@ pub async fn loose_input(
         pool, secrets, registry, live, loose, steps, commands,
     )
     .await?;
-    match run {
-        PipeRun::Done { output, .. } => match output {
-            PipeOutput::Text { text } => Ok(text.into_bytes()),
-            PipeOutput::Bytes { base64, .. } => base64::engine::general_purpose::STANDARD
-                .decode(base64)
-                .map_err(IpcError::internal),
-        },
-        PipeRun::Failed { failure } => Err(IpcError::invalid(format!(
-            "step {}, {}, failed: {}",
-            failure.index + 1,
-            failure.name,
-            failure.error
-        ))),
-    }
+    run.into_bytes()
 }
 
 /// Tries saved command `command` on pasted text, a chosen file or a chosen
@@ -284,7 +269,6 @@ pub async fn oneoff_save(
     result: bool,
     file: Option<String>,
 ) -> Result<String, IpcError> {
-    use tokio::io::AsyncWriteExt as _;
     let gone = || {
         IpcError::new(
             crate::IpcErrorCode::NotFound,
@@ -303,16 +287,7 @@ pub async fn oneoff_save(
             .into_bytes()
     };
     let dir = crate::commands::downloads_dir()?;
-    let (path, mut out) = crate::downloads::create_free(&dir, &crate::downloads::safe_name(&name))
-        .await
-        .map_err(|(path, error)| IpcError::internal(format!("{}: {error}", path.display())))?;
-    out.write_all(&bytes)
-        .await
-        .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
-    // A tokio file writes on a worker: flushed, the bytes are there when the path is answered.
-    out.flush()
-        .await
-        .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
+    let path = crate::downloads::save(&dir, &name, &bytes).await?;
     Ok(path.display().to_string())
 }
 

@@ -1868,28 +1868,23 @@ pub(crate) async fn read_loose(
     if let Some(size) = file.size.filter(|size| *size > BYTES_CAP) {
         return Ok(Some(LooseBytes::TooLarge { size: Some(size) }));
     }
-    if file.unchanging
-        && let Some(kept) = live.kept_loose(lent, &file.key)
-    {
-        return Ok(Some(kept.as_ref().clone()));
-    }
-    let payload = match &file.item {
-        Some(item) => {
-            let entity = knobas_core::entity::EntityRef::new(source_id, &item.key).to_string();
-            super::live::live_payload(pool, source_id, &entity, Some(&item.kind)).await
-        }
-        None => None,
+    let ask = async || {
+        let payload = match &file.item {
+            Some(item) => {
+                let entity = knobas_core::entity::EntityRef::new(source_id, &item.key).to_string();
+                super::live::live_payload(pool, source_id, &entity, Some(&item.kind)).await
+            }
+            None => None,
+        };
+        lent.source
+            .loose_bytes(at, &file.key, payload.as_ref(), BYTES_CAP)
+            .await
     };
-    let read = lent
-        .source
-        .loose_bytes(at, &file.key, payload.as_ref(), BYTES_CAP)
-        .await?;
-    if file.unchanging
-        && let Some(read) = &read
-    {
-        live.keep_loose(lent, &file.key, read);
+    if file.unchanging {
+        Ok(live.loose_once(lent, &file.key, ask).await?)
+    } else {
+        Ok(ask().await?)
     }
-    Ok(read)
 }
 
 /// The payload the mirror holds live of the item `address` shows on source
