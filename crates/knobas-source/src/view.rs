@@ -397,6 +397,35 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether every loose file of the view that names an item names it by
+    /// one of `kinds`, the source's `entity_kinds` (#2843): knobas looks the
+    /// item up in the mirror by its kind and key to hand its payload to the
+    /// byte read, and a kind the source never emits is an item never found.
+    /// Battery clause 43.
+    ///
+    /// # Errors
+    ///
+    /// The first loose file whose item is of no such kind, in words.
+    pub fn check_loose_items(&self, kinds: &[&str]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::FileList { files, .. } = block else {
+                continue;
+            };
+            for entry in files {
+                if let Some(item) = &entry.file.item
+                    && !kinds.contains(&item.kind.as_str())
+                {
+                    return Err(format!(
+                        "loose file {:?} names an item of kind {:?}, which is not one of the source's \
+                         entity_kinds ({kinds:?}): knobas could never find it in the mirror",
+                        entry.file.key, item.kind
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether every [`Block::FileList`] of the view, those an arrangement
     /// holds too, keeps its shape (spec #2838, #2842): each loose file's key
     /// and path not empty, no two keys alike in the view (the byte read is
@@ -1385,6 +1414,24 @@ pub struct LooseFile {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub unchanging: bool,
+    /// The item it is, where the source keeps it as one (#2843): for a
+    /// message a server no longer has, the item of a message kind whose
+    /// payload holds its bytes. Where the mirror holds that item live,
+    /// knobas hands its payload to the byte read, and never reads it itself
+    /// (ADR-0007). Its kind is one of the descriptor's `entity_kinds`
+    /// (battery clause 43). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub item: Option<LooseItem>,
+}
+
+/// The item a [`LooseFile`] is (#2843): its kind, one of the source's, and
+/// its key, as the sync emits it (`EntityRef::key`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct LooseItem {
+    pub kind: String,
+    pub key: String,
 }
 
 /// One row of a [`Block::FileList`] (spec #2838, #2842): the loose file and
@@ -1413,16 +1460,23 @@ pub enum LooseAt {
 }
 
 /// What [`Source::loose_bytes`](crate::Source::loose_bytes) answers for one
-/// loose file (spec #2838, #2842). Never on the wire as data: the app hands
-/// the bytes to the shell raw.
+/// loose file (spec #2838, #2842, #2843): one of four outcomes. Never on the
+/// wire as data: the app hands the bytes to the shell raw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LooseBytes {
     /// The whole file, read from the server now, at most the cap asked for.
     Read(Vec<u8>),
-    /// The file is longer than the cap, and none of it was kept: its size
-    /// where known (from a read the host's cap stopped, how much was
-    /// offered, a lower bound).
+    /// The whole file, answered from the payload knobas handed (#2843) once
+    /// the server no longer has it, and `at`, when that payload was written
+    /// (RFC 3339).
+    Kept { bytes: Vec<u8>, at: String },
+    /// The file is longer than the cap, or than the adapter's own limit or
+    /// its server's, and none of it was read: its size where known (from a
+    /// read the host's cap stopped, how much was offered, a lower bound).
     TooLarge { size: Option<u64> },
+    /// The server no longer has it, and no payload knobas handed holds it
+    /// (#2843).
+    Gone,
 }
 
 /// One step of a [`Block::Tree`]'s or [`Block::File`]'s trail: a
@@ -2443,6 +2497,10 @@ mod tests {
                             content_type: Some("application/xml".into()),
                             size: Some(812),
                             unchanging: true,
+                            item: Some(LooseItem {
+                                kind: "message".into(),
+                                key: "m-1".into(),
+                            }),
                         },
                         line: Some("Map to DESADV".into()),
                     },
@@ -2453,6 +2511,7 @@ mod tests {
                             content_type: None,
                             size: None,
                             unchanging: false,
+                            item: None,
                         },
                         line: None,
                     },

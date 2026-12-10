@@ -1466,7 +1466,7 @@ fn messages_tab(t: &lanes::Held) -> Option<Value> {
         .iter()
         .find(|(flow, _)| *flow == t.flow)
         .map_or(&[][..], |(_, steps)| *steps);
-    Some(crate::messages::file_list(&t.key, t.flow, steps))
+    Some(crate::messages::file_list(&t.key, t.flow, steps, t.state == "failed"))
 }
 #[cfg(not(since_1_13))]
 fn messages_tab(_: &lanes::Held) -> Option<Value> {

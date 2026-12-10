@@ -83,17 +83,24 @@ enum Wrote {
 }
 
 /// What the byte read of a loose file answers of the bytes it wrote (1.13.0,
-/// #2842): `"read"` or `{"too_large": {"size": N | null}}`.
+/// #2842, #2843): `"read"`, `{"kept": {"at": RFC 3339}}`,
+/// `{"too_large": {"size": N | null}}` or `"gone"`.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum LooseWrote {
     /// What it wrote into the sink is the whole file, read now.
     Read,
-    /// Longer than the cap, its size where known; nothing kept.
+    /// What it wrote into the sink is the whole file, from the payload
+    /// knobas handed, kept at `at`.
+    Kept { at: String },
+    /// Longer than the cap or its own limit, its size where known; nothing
+    /// kept.
     TooLarge {
         #[serde(default)]
         size: Option<u64>,
     },
+    /// No longer there, and kept nowhere.
+    Gone,
 }
 
 /// The byte sink a call's store holds: the bytes a byte read has written,
@@ -278,9 +285,25 @@ impl ByteSlot {
             Some(answered.map_err(convert::error_from(source.needles()))?),
             "loose file's byte read",
         )?;
-        Ok(said.and_then(|said| said.answer).map(|wrote| match wrote {
+        let Some(wrote) = said.and_then(|said| said.answer) else {
+            return Ok(None);
+        };
+        Ok(Some(match wrote {
             LooseWrote::Read => LooseBytes::Read(self.written),
+            LooseWrote::Kept { at } => {
+                // knobas draws when it was kept, so it is held to an instant.
+                if chrono::DateTime::parse_from_rfc3339(&at).is_err() {
+                    return Err(SourceError::protocol(format!(
+                        "the loose file's byte read says it was kept at {at:?}, which is not an RFC 3339 instant"
+                    )));
+                }
+                LooseBytes::Kept {
+                    bytes: self.written,
+                    at,
+                }
+            }
             LooseWrote::TooLarge { size } => LooseBytes::TooLarge { size },
+            LooseWrote::Gone => LooseBytes::Gone,
         }))
     }
 }

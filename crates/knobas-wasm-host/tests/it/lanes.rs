@@ -128,7 +128,9 @@ async fn a_full_sync_keeps_what_asks_for_a_person_and_the_newest_of_each_lane() 
 }
 
 /// A second run later, from the first run's cursor, hands each transfer
-/// that was running as it stands now: the lanes are not handed again.
+/// that was running as it stands now: the lanes are not handed again. A
+/// transfer that failed since brings the message the yard kept of it
+/// (#2843), and nothing else comes.
 #[tokio::test]
 async fn a_later_run_from_the_cursor_shows_a_running_transfer_ended() {
     let (first, cursor) = synced(yard(Some(noon())).as_ref(), None).await;
@@ -142,7 +144,9 @@ async fn a_later_run_from_the_cursor_shows_a_running_transfer_ended() {
     let (second, next) = synced(later.as_ref(), Some(cursor.clone())).await;
     assert_ne!(next, cursor, "a run that handed items moves its cursor");
     assert!(
-        second.iter().all(|i| i.kind == "transfer"),
+        second
+            .iter()
+            .all(|i| i.kind == "transfer" || i.kind == "message"),
         "nothing but transfers moved"
     );
     for was in &running {
@@ -183,7 +187,8 @@ async fn runs_from_the_cursor_keep_the_mirror_as_a_full_sync_would() {
         cursor = next;
         for item in handed {
             assert!(!item.deleted, "+{offset}s: {} is tombstoned", item.entity);
-            if state(&item) == "removed" {
+            // A failed transfer's kept message (#2843) has no state.
+            if item.kind == "transfer" && state(&item) == "removed" {
                 removed += 1;
             }
             mirror.insert(item.entity.to_string(), item);

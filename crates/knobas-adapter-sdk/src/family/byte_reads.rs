@@ -56,18 +56,26 @@ pub enum ByteAnswer {
     TooLarge { size: u64 },
 }
 
-/// What the byte read of a loose file answers of the bytes (1.13.0, #2842):
-/// the bytes themselves went into the [`ByteSink`].
+/// What the byte read of a loose file answers of the bytes (1.13.0, #2842,
+/// #2843): the bytes themselves went into the [`ByteSink`].
 #[cfg(since_1_13)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LooseAnswer {
     /// What was written into the sink is the whole file, read from your
     /// server now.
     Read,
+    /// What was written into the sink is the whole file, taken from the
+    /// payload knobas handed you, since your server no longer has it. `at`
+    /// is when that payload was written, RFC 3339 (`2026-12-01T11:58:20Z`):
+    /// knobas draws it beside the file.
+    Kept { at: String },
     /// The file is longer than the sink's cap or your server's own limit,
     /// its size where you know it, and nothing was written.
     TooLarge { size: Option<u64> },
+    /// Your server no longer has the file, and no payload knobas handed you
+    /// holds it. Nothing was written.
+    Gone,
 }
 
 /// `loose-files.loose-bytes` (1.13.0, #2842): `at` and the payload decoded,

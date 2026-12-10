@@ -803,6 +803,11 @@ pub trait Adapter: Sized + 'static {
     /// [`LooseAnswer::TooLarge`], with nothing written: never answer part of
     /// a file. A key your view did not name is [`SourceError::Protocol`].
     ///
+    /// Once your server no longer has the file: where `payload` holds it
+    /// (an item you keep messages as, which the loose file names by its
+    /// `item`), write its bytes from there and answer [`LooseAnswer::Kept`]
+    /// with when it was kept; else answer [`LooseAnswer::Gone`].
+    ///
     /// The default reads none (`None`): name no loose file without it.
     /// Built against 1.12.0 or earlier, it does not exist, and knobas reads
     /// no loose file.

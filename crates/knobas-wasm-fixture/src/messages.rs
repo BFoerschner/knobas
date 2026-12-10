@@ -17,11 +17,41 @@
 //! Its key is the transfer's key and its place (`reefer-0042-m1`), so a key
 //! names one transfer's message wherever it is asked. The view carries none
 //! of the bytes: only the byte read hands them over.
+//!
+//! A **failed** transfer wrote three more (#2843), one for each other
+//! outcome of the byte read:
+//!
+//! - `manifestOut.xml` (`<transfer>-big`): [`BIG`] bytes, past the yard's
+//!   own limit, [`LIMIT`], so the read answers *too large* with its size.
+//! - `statusOut.xml` (`<transfer>-kept`): the yard no longer has it, but
+//!   kept it as an item of the kind [`MESSAGE`] (`message-<transfer>`),
+//!   whose payload holds its bytes in hex and when it was kept, the
+//!   transfer's end. Every sync that hands a failed transfer hands that
+//!   item too ([`kept_items`]). Handed the payload, the read answers the
+//!   bytes as kept; handed none, as no longer there.
+//! - `ackIn.json` (`<transfer>-gone`): no longer there and never kept.
+//!
+//! The byte read does not look up whether the transfer it is asked about
+//! failed: a key of these shapes is answered for any transfer.
 
 use knobas_adapter_sdk::spi::page::PageAddress;
 use knobas_adapter_sdk::spi::view::LooseAt;
-use knobas_adapter_sdk::{ByteSink, LooseAnswer, SourceError};
+use knobas_adapter_sdk::spi::{EntityRef, KindInfo};
+use knobas_adapter_sdk::{ByteSink, LooseAnswer, SourceError, SyncItem};
 use serde_json::{Value, json};
+
+/// The kind a kept message is an item of (#2843).
+pub(crate) const MESSAGE: &str = "message";
+
+/// The most a message the yard hands over may hold: 1 MiB.
+pub(crate) const LIMIT: u64 = 1024 * 1024;
+
+/// The size of the message past [`LIMIT`]: 3 MiB.
+pub(crate) const BIG: u64 = 3 * 1024 * 1024;
+
+/// What the kept memory counts the byte reads under, where the config says
+/// `"kept_script": true` (#2844): a test reads it back with `kept:get`.
+pub(crate) const ASKS: &str = "loose-asks";
 
 /// The view-state key of the *Messages* tab's pick: the picked message's key.
 pub(crate) const PICK: &str = "message";
@@ -66,9 +96,10 @@ fn key(transfer: &str, place: usize) -> String {
 
 /// The *Messages* tab of transfer `transfer` of flow `flow`, whose steps are
 /// `steps`: a file list of its four messages in the order written, each
-/// with the step that wrote it under its name, picked by [`PICK`].
-pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
-    let files: Vec<Value> = MESSAGES
+/// with the step that wrote it under its name, picked by [`PICK`]; a failed
+/// one's three more after them (#2843).
+pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str], failed: bool) -> Value {
+    let mut files: Vec<Value> = MESSAGES
         .iter()
         .enumerate()
         .map(|(at, message)| {
@@ -88,7 +119,123 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
             })
         })
         .collect();
+    if failed {
+        let last = steps.last().copied().unwrap_or("Start");
+        let kept = kept_bytes(transfer);
+        files.extend([
+            json!({
+                "file": {
+                    "key": format!("{transfer}-big"), "path": format!("{flow}/manifestOut.xml"),
+                    "content_type": "application/xml", "size": BIG, "unchanging": true,
+                },
+                "line": format!("Written by {last}"),
+            }),
+            json!({
+                "file": {
+                    "key": format!("{transfer}-kept"), "path": format!("{flow}/statusOut.xml"),
+                    "content_type": "application/xml", "size": kept.len(), "unchanging": true,
+                    "item": { "kind": MESSAGE, "key": item_key(transfer) },
+                },
+                "line": format!("Written by {last}"),
+            }),
+            json!({
+                "file": {
+                    "key": format!("{transfer}-gone"), "path": format!("{flow}/ackIn.json"),
+                    "content_type": "application/json", "unchanging": true,
+                },
+                "line": format!("Written by {last}"),
+            }),
+        ]);
+    }
     json!({ "type": "file_list", "pick": PICK, "files": files })
+}
+
+/// The kind of a kept message, for the descriptor: never refreshed, and a
+/// sync hands only the failed transfers' (#2843).
+pub(crate) fn kind() -> KindInfo {
+    KindInfo {
+        id: MESSAGE.into(),
+        label: "Message".into(),
+        plural: "Messages".into(),
+        monogram: "MS".into(),
+        full_sync_exhaustive: false,
+        refreshes: false,
+        title_stays_in_mirror: false,
+    }
+}
+
+/// What a kept message's item key starts with; its transfer's key follows.
+const ITEM_PREFIX: &str = "message-";
+
+/// The item key transfer `transfer`'s kept message is synced under.
+fn item_key(transfer: &str) -> String {
+    format!("{ITEM_PREFIX}{transfer}")
+}
+
+/// Whether item key `key` is a kept message's.
+pub(crate) fn is_kept_item(key: &str) -> bool {
+    key.starts_with(ITEM_PREFIX)
+}
+
+/// The bytes of transfer `transfer`'s kept message, `statusOut.xml`.
+fn kept_bytes(transfer: &str) -> Vec<u8> {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<status transfer=\"{transfer}\">\n  <state>held at the quay</state>\n</status>\n"
+    )
+    .into_bytes()
+}
+
+/// The kept-message items of the failed transfers among `walk`: what the
+/// yard keeps of a message once it is gone from it (#2843). Kept at the
+/// transfer's end.
+pub(crate) fn kept_items(source: &str, walk: &[SyncItem]) -> Vec<SyncItem> {
+    walk.iter()
+        .filter(|item| {
+            item.kind == crate::lanes::TRANSFER && item.payload["state"] == "failed"
+        })
+        .map(|item| {
+            let transfer = item.entity.key.as_str();
+            let kept_at = item.payload["finished"]
+                .as_str()
+                .or_else(|| item.payload["started"].as_str())
+                .unwrap_or_default();
+            let hex: String = kept_bytes(transfer)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            SyncItem {
+                entity: EntityRef::new(source, &item_key(transfer)),
+                kind: MESSAGE.into(),
+                title: format!("statusOut.xml of {transfer}"),
+                body_text: format!("statusOut.xml, written by transfer {transfer}"),
+                author: None,
+                updated_at: item.updated_at,
+                payload: json!({
+                    "loose": format!("{transfer}-kept"),
+                    "transfer": transfer,
+                    "content_type": "application/xml",
+                    "kept_at": kept_at,
+                    "hex": hex,
+                }),
+                web_url: None,
+                deleted: false,
+            }
+        })
+        .collect()
+}
+
+/// The bytes a kept message's payload holds, where it is the payload of
+/// the message keyed `key`.
+fn unkept(payload: &Value, key: &str) -> Option<(Vec<u8>, String)> {
+    if payload["loose"].as_str() != Some(key) {
+        return None;
+    }
+    let hex = payload["hex"].as_str()?.as_bytes();
+    let bytes = hex
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    Some((bytes, payload["kept_at"].as_str()?.to_owned()))
 }
 
 /// The byte read of a message (#2842): the bytes of the message keyed `key`
@@ -100,6 +247,7 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
 pub(crate) fn loose_bytes(
     at: &LooseAt,
     key: &str,
+    payload: Option<&Value>,
     sink: &mut ByteSink,
 ) -> Result<Option<LooseAnswer>, SourceError> {
     let transfer = match at {
@@ -109,13 +257,27 @@ pub(crate) fn loose_bytes(
         _ => None,
     }
     .ok_or_else(|| SourceError::protocol(format!("no view of {at:?} names a loose file")))?;
+    // A failed transfer's three more (#2843).
+    if key == format!("{transfer}-big") {
+        return Ok(Some(LooseAnswer::TooLarge { size: Some(BIG) }));
+    }
+    if key == format!("{transfer}-gone") {
+        return Ok(Some(LooseAnswer::Gone));
+    }
+    if key == format!("{transfer}-kept") {
+        let Some((bytes, at)) = payload.and_then(|payload| unkept(payload, key)) else {
+            return Ok(Some(LooseAnswer::Gone));
+        };
+        sink.write(&bytes)?;
+        return Ok(Some(LooseAnswer::Kept { at }));
+    }
     let message = (1..=MESSAGES.len())
         .find(|place| key == self::key(transfer, *place))
         .map(|place| &MESSAGES[place - 1])
         .ok_or_else(|| {
             SourceError::protocol(format!("transfer {transfer} wrote no message {key:?}"))
         })?;
-    if message.bytes.len() as u64 > sink.cap() {
+    if message.bytes.len() as u64 > sink.cap().min(LIMIT) {
         return Ok(Some(LooseAnswer::TooLarge {
             size: Some(message.bytes.len() as u64),
         }));
