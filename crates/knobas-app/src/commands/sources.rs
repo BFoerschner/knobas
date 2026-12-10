@@ -334,10 +334,21 @@ pub async fn loose_bytes<R: tauri::Runtime>(
         },
     )
     .await?;
-    let mut answer = serde_json::to_vec(&read).map_err(IpcError::internal)?;
+    Ok(tauri::ipc::Response::new(framed(&read, &bytes)?))
+}
+
+/// [`loose_bytes`]' raw answer (#2843): `read`'s JSON on one line, then
+/// `bytes`. JSON never holds a raw line break, so the first one ends it;
+/// the shell's `unframeLoose` reads it back.
+///
+/// # Errors
+///
+/// `internal` where the outcome does not serialize.
+fn framed(read: &LooseRead, bytes: &[u8]) -> Result<Vec<u8>, IpcError> {
+    let mut answer = serde_json::to_vec(read).map_err(IpcError::internal)?;
     answer.push(b'\n');
-    answer.extend_from_slice(&bytes);
-    Ok(tauri::ipc::Response::new(answer))
+    answer.extend_from_slice(bytes);
+    Ok(answer)
 }
 
 /// [`loose_bytes`]' body, reachable from a test: the outcome and the bytes
@@ -1722,6 +1733,67 @@ mod tests {
             crate::commands::mirror::keys(read).contains(&"id"),
             "{read}"
         );
+    }
+
+    /// The mirror sends a loose file's reads by their arguments' names
+    /// (#2843): the whole loose file the view named, not its key and path.
+    #[test]
+    fn the_mirror_sends_a_loose_file_whole() {
+        use crate::commands::mirror::{invocation, keys};
+        for (command, args) in [
+            ("loose_bytes", &["sourceId", "at", "file"][..]),
+            ("loose_piped", &["sourceId", "at", "file", "steps"]),
+            (
+                "loose_piped_save",
+                &["sourceId", "at", "file", "steps", "name"],
+            ),
+        ] {
+            assert_eq!(keys(invocation(MIRROR, command)), args, "{command}");
+        }
+    }
+
+    /// `loose_bytes`' raw answer is one line of the outcome's JSON, then the
+    /// bytes, none for an outcome that has none (#2843).
+    #[test]
+    fn a_loose_read_is_framed_as_its_outcome_s_line_then_its_bytes() {
+        use super::{LooseRead, framed};
+        for (read, bytes, wire) in [
+            (
+                LooseRead::Read,
+                &b"<a/>"[..],
+                &b"{\"outcome\":\"read\"}\n<a/>"[..],
+            ),
+            (
+                LooseRead::Kept {
+                    at: "2026-12-01T11:58:20Z".into(),
+                },
+                b"\n",
+                b"{\"outcome\":\"kept\",\"at\":\"2026-12-01T11:58:20Z\"}\n\n",
+            ),
+            (
+                LooseRead::TooLarge {
+                    size: Some(60),
+                    cap: Some(50),
+                },
+                b"",
+                b"{\"outcome\":\"too_large\",\"size\":60,\"cap\":50}\n",
+            ),
+            (
+                LooseRead::TooLarge {
+                    size: None,
+                    cap: None,
+                },
+                b"",
+                b"{\"outcome\":\"too_large\",\"size\":null,\"cap\":null}\n",
+            ),
+            (LooseRead::Gone, b"", b"{\"outcome\":\"gone\"}\n"),
+        ] {
+            assert_eq!(
+                String::from_utf8_lossy(&framed(&read, bytes).unwrap()),
+                String::from_utf8_lossy(wire),
+                "{read:?}"
+            );
+        }
     }
 
     /// **`delete_source` tells the scheduler the source is gone** (#119).
