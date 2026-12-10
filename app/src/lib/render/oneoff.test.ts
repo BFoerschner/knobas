@@ -3,7 +3,8 @@ import { expect, test } from "vitest";
 
 import twin from "./oneoff-twin.json";
 
-import { check, fill, kindOf, shown } from "./oneoff";
+import type { OneOff } from "../ipc/oneoff";
+import { check, fill, kindOf, shown, takesLoose } from "./oneoff";
 
 test("fill makes the words the backend will run, one argument a path", () => {
   const at = { root: "/c/payout-service", file: "src/a b;$(x).ts", dir: "src" };
@@ -22,4 +23,17 @@ test("the twin holds to the Rust: the shared cases of oneoff-twin.json", () => {
     if (c.refused === null) expect(said, c.command).toBeNull();
     else expect(said, c.command).toContain(c.refused);
   }
+});
+
+test("a file pattern takes a loose file by its path or by its content type's ending, and hides no command where neither says (#2891)", () => {
+  const checker = { command: "edicheck --strict", stdin: "file", files: ["*.edi"], repos: [], repo_holds: [] } as unknown as OneOff;
+  const takes = (path: string, type: string | null) => takesLoose(checker, path, type);
+  expect(takes("Shipping/ordersOut.edi", null)).toBe(true);
+  expect(takes("Shipping/ordersOut", "application/edifact")).toBe(true);
+  expect(takes("Shipping/orderXml", "application/xml")).toBe(false);
+  expect(takes("Shipping/orderXml.xml", null)).toBe(false);
+  // Nothing says what these are: text is text, EDIFACT or not.
+  expect(takes("Shipping/ordersOut", null)).toBe(true);
+  expect(takes("Shipping/ordersOut", "application/octet-stream")).toBe(true);
+  expect(takes("Shipping/ordersOut", "text/plain; charset=iso-8859-1")).toBe(true);
 });

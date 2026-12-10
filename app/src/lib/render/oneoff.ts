@@ -4,6 +4,8 @@
  * `kind_of`, `check` and `fill` that the menus and *It will run* read (held to the Rust by `oneoff-twin.json`).
  */
 import { secondsLabel } from "../time/format";
+import { contentEnding } from "./defaults";
+import { endingOf } from "./json-sniff";
 import type { OneOff, OneOffEnded, OneOffFinding, OneOffKind, OneOffLine, OneOffPlace, OneOffResultKind, OneOffStdin, OneOffStyle, OneOffTarget, OneOffUrl } from "../ipc/oneoff";
 
 /** One piece of a line: its text, its classes, and the place or address it is a link to. */
@@ -465,15 +467,27 @@ export function firstPlaceholder(command: string): string | null {
 }
 
 /**
- * Whether `c` takes a loose file at `path` (ADR-0060 amended 2026-12-10): its stdin is the whole file, it holds no
- * placeholder, and its file patterns take the path. One kept to some repositories takes none: a loose file is in none.
+ * Whether `c`'s file patterns take the loose file at `path` of content type `contentType` (#2891): by its path, or by
+ * its path with the ending its type names. A path with no ending whose type names none, or says no more than *text*, is
+ * hidden from no command: whether `*.edi` takes it would be a guess.
  */
-export function takesLoose(c: OneOff, path: string): boolean {
+function takesLoosePath(c: OneOff, path: string, contentType: string | null): boolean {
+  if (c.files.length === 0) return true;
+  const ending = contentEnding(contentType);
+  if (c.files.some((p) => glob(p, path) || (ending !== null && glob(p, `${path}${ending}`)))) return true;
+  return endingOf(path) === "" && (ending === null || ending === ".txt");
+}
+
+/**
+ * Whether `c` takes a loose file at `path` (ADR-0060 amended 2026-12-10): its stdin is the whole file, it holds no
+ * placeholder, and its file patterns take it. One kept to some repositories takes none: a loose file is in none.
+ */
+export function takesLoose(c: OneOff, path: string, contentType: string | null = null): boolean {
   return (
     c.stdin === "file" &&
     words(c.command) !== null &&
     firstPlaceholder(c.command) === null &&
-    (c.files.length === 0 || c.files.some((p) => glob(p, path))) &&
+    takesLoosePath(c, path, contentType) &&
     c.repos.length === 0 &&
     c.repo_holds.length === 0
   );

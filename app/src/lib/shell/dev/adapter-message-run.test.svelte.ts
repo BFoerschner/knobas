@@ -61,7 +61,7 @@ async function openMenu() {
   await until(() => document.querySelector("[role=menu][aria-label=Run]") !== null, "the Run… menu never opened");
 }
 
-test("Run… on a message lists only the commands that read the whole file on stdin, its patterns holding", async () => {
+test("Run… on a message lists only the commands that read the whole file on stdin, `*.edi` taking an EDIFACT message by its content type", async () => {
   await openPage(picking(2), withCommands([]));
   await until(() => drawnAs() !== "reading", "the EDIFACT message was never read");
   await openMenu();
@@ -85,7 +85,7 @@ test("a message its patterns do not take offers the rest, and a run's output ope
   expect([target.source_id, target.file.key, target.steps]).toEqual(["a-yard", `${TRANSFER}-m2`, []]);
   expect(JSON.stringify(target)).not.toContain("UNB+");
   expect(dialogLines()[0]).toMatch(/^UNA:\+\.\? 'UNB\+UNOC/);
-  expect(text(document.querySelector(".tf-oo-dialog .tf-dsub"))).toBe("Restow/ordersOut.edi in Harbour yard, read for this run, on stdin, in an empty folder");
+  expect(text(document.querySelector(".tf-oo-dialog .tf-dsub"))).toBe("Restow/ordersOut in Harbour yard, read for this run, on stdin, in an empty folder");
   expect(document.querySelectorAll(".tf-oo-win a, .tf-oo-link")).toHaveLength(0);
 });
 
@@ -96,7 +96,7 @@ test("on a message under a chain the run is asked with the chain, and the backen
   press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn");
   await openMenu();
-  // `*.edi` does not take a JSON message.
+  // `*.edi` does not take a message known as gzip.
   expect(menuRows()).toEqual(["Show it"]);
   press([...document.querySelectorAll<HTMLElement>("[role=menu][aria-label=Run] [role=menuitem]")][0]!);
   await until(() => dialogLines().some((l) => l.includes('"status":"delivered"')), "what the chain gave never reached the run");
