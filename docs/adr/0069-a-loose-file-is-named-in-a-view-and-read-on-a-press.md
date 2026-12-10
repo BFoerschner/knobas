@@ -33,3 +33,19 @@ An integration server's message is a file in all but one way: it is in no reposi
 - One new byte read and the fields above in a new minor version of the interface, after the version before it is frozen in the SDK. A component built against an older version keeps loading and names no loose file.
 - The pipeline's kept runs gain a second key beside (entity, path, commit, steps): (source, key, steps).
 - ADR-0059 is amended for loose files: a default may be scoped to the page it was saved on and match a loose file's path, and an unscoped default matches one too. ADR-0060 is amended for a command with no checkout. ADR-0020 is amended for the file list, the block that lists loose files beside the viewer. Each with a dated note, by the ticket that changes it.
+
+## Edited and sent back
+
+Added from the grilling of #2836 (2026-12-10), slice 6 of the page, *Recover with changes…*. Built after slice 5, which brings the form block and the direct write outside the passwords role.
+
+- **A loose file is edited in a form field.** The adapter answers an address of its page with a form block, and one of the form's fields holds a loose file. For Orchestra: the variables of a stopped process's token are the fields, and the message the waiting step reads is one more. The *Problem* block's link opens that address.
+- **The raw bytes, as text.** The field edits the loose file's own bytes, read in a character set the reader picks (UTF-8 or Windows-1252) and written back in the same one. A pipeline can't run backwards, so what a chain gave is never edited. A loose file that isn't text, or that wasn't read whole, can't be edited, and the field says why in the Code page's words. The Code page's editor draws it.
+- **Sent by a direct write.** Sent once on the press, never queued, answered before the form closes (ADR-0056). knobas hands the adapter each field's value as read and as edited, and for the loose file its key and the new bytes. The press asks once, with a count of what changed.
+- **The adapter checks that nothing moved.** knobas compares nothing. The adapter reads the target first, inside the write, and refuses where it moved on. A refusal or a silent server keeps the edit on screen with the reason.
+- **Rests nowhere.** No queue row, no draft, no browser storage. Leaving a form that holds unsaved input asks first, which is the form block's rule.
+
+Rejected:
+
+- **Queued, as `CommitFile` is.** A queued write keeps its payload in `knobas.write_queue`, whose rows are never deleted and which every backup carries. An edited order would rest there for good.
+- **The viewer turned editable on the *Messages* tab.** The variables that go with the message would have no place.
+- **A dialog of knobas' own for a recovery.** knobas would have to know what a recovery is. A form field that holds a loose file is all it needs to know.
