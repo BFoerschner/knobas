@@ -70,7 +70,11 @@
 
   type Read = { kind: "reading" } | { kind: "read"; bytes: Uint8Array; text: string; binary: boolean } | { kind: "refused"; why: string };
   let read = $state.raw<Read>({ kind: "reading" });
+  // The key and the path as strings: a watch read lands its list as new objects, and an effect that read `file` itself
+  // would run again on every landing, its pipeline reading the bytes from the source again.
   const key = $derived(file.key);
+  const path = $derived(file.path);
+  const contentType = $derived(file.content_type ?? null);
   $effect(() => {
     const at = key;
     read = { kind: "reading" };
@@ -94,7 +98,7 @@
   // -- the pipeline ------------------------------------------------------------------------------------------------
 
   /** The default's pipeline for the file's path, where one names one. */
-  const fromDefault = $derived(defaultPipeline(file.path, defaults.list, pipelines.list));
+  const fromDefault = $derived(defaultPipeline(path, defaults.list, pipelines.list));
   /** The reader's steps for this file, `null` until they open or change the bar; the default's stand until then. */
   let edited = $state<PipeStep[] | null>(null);
   /** *Not now* pressed on this file's offer. */
@@ -111,13 +115,13 @@
   let pipeRefused = $state<string | null>(null);
   $effect(() => {
     const now = chain;
-    const [at, path] = [key, file.path];
+    const [at, named] = [key, path];
     ran = null;
     pipeRefused = null;
     if (now === null) return;
     let live = true;
     untrack(() => reads)
-      .piped(at, path, now)
+      .piped(at, named, now)
       .then(
         (answer) => live && (ran = answer),
         (cause: unknown) => live && (pipeRefused = ipcErrorMessage(cause)),
@@ -138,13 +142,13 @@
   // -- what is drawn -------------------------------------------------------------------------------------------------
 
   /** The file as read, one object for as long as its bytes stand: what `from.asRead` knows it by. */
-  const asRead = $derived(read.kind === "read" ? { path: file.path, text: read.text, binary: read.binary, size: read.bytes.length } : null);
+  const asRead = $derived(read.kind === "read" ? { path, text: read.text, binary: read.binary, size: read.bytes.length } : null);
   const drawn = $derived.by(() => {
     if (chain === null) return asRead;
     return ran !== null && ran.outcome === "done" ? pipedFile(ran) : null;
   });
   const opened = $derived(
-    drawn === null ? null : drawn === asRead ? openLoose(drawn, file.content_type ?? null, allRenderers(), defaults.list) : openWith(drawn, allRenderers(), defaults.list),
+    drawn === null ? null : drawn === asRead ? openLoose(drawn, contentType, allRenderers(), defaults.list) : openWith(drawn, allRenderers(), defaults.list),
   );
   /** The renderer picked in the header's switch, for this file. */
   let switched = $state<string | null>(null);
@@ -185,12 +189,12 @@
     values: null,
   };
 
-  const cut = $derived(file.path.lastIndexOf("/") + 1);
+  const cut = $derived(path.lastIndexOf("/") + 1);
 </script>
 
 <article class="tf-fileview tf-loose" data-shows={shown?.id ?? read.kind}>
   <header>
-    <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{file.path.slice(0, cut)}</span>{/if}{file.path.slice(cut)}</span>
+    <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{path.slice(0, cut)}</span>{/if}{path.slice(cut)}</span>
     <span class="tf-dim tf-small tf-fmeta">{read.kind === "read" ? sized(read.bytes.length) : file.size !== undefined ? sized(file.size) : ""}{file.content_type !== undefined ? ` · ${file.content_type}` : ""}</span>
     <span class="tf-trail">
       {#if opened !== null && shown !== null}
@@ -202,9 +206,9 @@
     </span>
   </header>
   {#if read.kind === "reading"}
-    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {file.path.slice(cut)}…</p>
+    <p class="tf-empty tf-dim tf-fpad" role="status">Reading {path.slice(cut)}…</p>
   {:else if read.kind === "refused"}
-    <div class="tf-banner tf-err" role="alert">Could not read {file.path.slice(cut)}: {read.why}</div>
+    <div class="tf-banner tf-err" role="alert">Could not read {path.slice(cut)}: {read.why}</div>
   {:else}
     {#if offer !== null}
       {@const step = offer.step}
@@ -222,7 +226,7 @@
         {steps}
         commands={stepCommands.list}
         saved={edited === null && fromDefault !== null ? { name: fromDefault.pipeline.name, pattern: fromDefault.pattern } : null}
-        path={file.path}
+        {path}
         shownAs={shown?.name ?? "Source"}
         failedAt={failure?.index ?? null}
         {running}

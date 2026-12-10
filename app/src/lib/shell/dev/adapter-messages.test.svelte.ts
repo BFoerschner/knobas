@@ -6,7 +6,8 @@
  */
 import { expect, test } from "vitest";
 
-import { key, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+import type { SourceView, ViewBlock } from "../../ipc/entity";
+import { advanceWatch, fakeClock, key, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -87,6 +88,47 @@ test("the gunzip offer pressed puts the step on the message's pipeline and draws
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
   expect(offer()).toBe("");
   expect([...viewer()!.querySelectorAll(".tf-pipe .tf-pname")].map(text)).toEqual(["gunzip"]);
+});
+
+test("under the watch a new message joins at the end, the drawn rows stay, and the open message is read again by nothing", async () => {
+  fakeClock();
+  const asked: string[] = [];
+  const piped: string[] = [];
+  await openPage(MESSAGES, (handlers) => {
+    const counted = countingBytes(asked)(handlers);
+    const view = counted["page_view"]!;
+    let n = 0;
+    return {
+      ...counted,
+      loose_piped: (args) => {
+        piped.push(String(args["key"]));
+        return counted["loose_piped"]!(args);
+      },
+      // Each read of the transfer after the first finds a fifth message, every answer new objects as from the bridge.
+      page_view: (args) => {
+        const answer = view(args) as SourceView | null;
+        if (answer === null || (args["address"] as { path: string }).path !== `transfer/${TRANSFER}` || n++ === 0) return answer;
+        const grown = structuredClone(answer);
+        const list = grown.sections.flatMap((section) => section.blocks).find((block): block is Extract<ViewBlock, { type: "file_list" }> => block.type === "file_list");
+        list?.files.push({ file: { key: `${TRANSFER}-m5`, path: "Restow/ackIn.xml", content_type: "application/xml", size: 64, unchanging: true }, line: "Written by Lash" });
+        return grown;
+      },
+    };
+  });
+  await until(() => offer() !== "", "the offer never came");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
+  await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
+  const rows = [...shown()!.querySelectorAll(".tf-flist-file")];
+  expect([asked, piped]).toEqual([[`${TRANSFER}-m1`], [`${TRANSFER}-m1`]]);
+
+  await advanceWatch(2_000);
+  await until(() => files().length === 5, "the watch never brought the fifth message");
+  expect(files().at(-1)).toBe("ackIn.xml Written by Lash 64 B");
+  const now = [...shown()!.querySelectorAll(".tf-flist-file")];
+  expect(rows.filter((row, at) => row !== now[at]), "the drawn rows are the same nodes, not drawn anew").toEqual([]);
+  await advanceWatch(2_000);
+  expect(drawnAs()).toBe("json");
+  expect([asked, piped], "a watch read asks the open viewer nothing").toEqual([[`${TRANSFER}-m1`], [`${TRANSFER}-m1`]]);
 });
 
 test("an address naming a key the list does not hold says so in the viewer's place", async () => {
