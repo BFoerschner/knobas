@@ -200,7 +200,20 @@ export function targetLabel(target: OneOffTarget, repo: string, rendererName: (i
       return `${target.base}..${target.head} of ${repo}`;
     case "files":
       return `${many(target.paths.length, "file", "files")} of ${repo}`;
+    case "loose":
+      return `${target.file.path} in ${repo}`;
   }
+}
+
+/**
+ * Whether two targets are the same thing to run on: a loose file is its source, its key and its chain, whatever order
+ * its address's words were written in; any other is equal as written.
+ */
+export function sameTarget(a: OneOffTarget, b: OneOffTarget): boolean {
+  if (a.kind === "loose" || b.kind === "loose") {
+    return a.kind === "loose" && b.kind === "loose" && a.source_id === b.source_id && a.file.key === b.file.key && JSON.stringify(a.steps) === JSON.stringify(b.steps);
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 // -- the twins of knobas_core::checkout::oneoff --------------------------------------------------------------------
@@ -440,6 +453,30 @@ export function takesMadeFile(c: OneOff, path: string, facts: Facts): boolean {
 /** Whether `c` takes a generated folder's folder at `path` (`""` its top), whose own files are `own`. */
 export function takesMadeFolder(c: OneOff, path: string, own: readonly string[] | null, facts: Facts): boolean {
   return gitName(c) === null && takesFolder(c, path, own, facts);
+}
+
+/** The first placeholder `command` holds, as written (`{file}`), if any (`knobas_core::checkout::oneoff::first_placeholder`). */
+export function firstPlaceholder(command: string): string | null {
+  for (const w of words(command) ?? []) {
+    const name = namesIn(w)?.[0];
+    if (name !== undefined) return `{${name}}`;
+  }
+  return null;
+}
+
+/**
+ * Whether `c` takes a loose file at `path` (ADR-0060 amended 2026-12-10): its stdin is the whole file, it holds no
+ * placeholder, and its file patterns take the path. One kept to some repositories takes none: a loose file is in none.
+ */
+export function takesLoose(c: OneOff, path: string): boolean {
+  return (
+    c.stdin === "file" &&
+    words(c.command) !== null &&
+    firstPlaceholder(c.command) === null &&
+    (c.files.length === 0 || c.files.some((p) => glob(p, path))) &&
+    c.repos.length === 0 &&
+    c.repo_holds.length === 0
+  );
 }
 
 /** Whether `c` takes the repository itself. */

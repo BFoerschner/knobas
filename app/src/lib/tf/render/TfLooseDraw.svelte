@@ -12,12 +12,15 @@
     empty one. The chain runs in the backend over the bytes it reads itself (`reads.piped`).
   - **The value viewer** (#2845): a value in the XML or JSON view opens in it as in a file, `Take` first, its chain run
     by `reads.piped` on the message's bytes. A chain kept for a field applies where its pattern takes the path.
+  - ***Run…*** (#2851, ADR-0060 amended 2026-12-10), where the host says where its source is (`reads.runs`): the
+    commands that read the whole file on stdin and hold no placeholder, run on what the chain gives, which the backend
+    reads and runs itself, never on bytes this view holds.
   - **The offer** (`TfPipeOffer`): gunzip, unzstd, base64 or *Read as Windows-1252*, worked out from the bytes it holds
     before the file is drawn, so the line and the file land in one frame and nothing moves. Never applied without the
     press.
 -->
 <script lang="ts" module>
-  import type { LooseFile, PipeRun, PipeStep } from "../../ipc/entity";
+  import type { LooseAt, LooseFile, PipeRun, PipeStep } from "../../ipc/entity";
 
   /** What the viewer reads a loose file with: the page's source and the address its view answered for. */
   export interface LooseReads {
@@ -25,6 +28,11 @@
     readonly id: string;
     bytes: (key: string) => Promise<Uint8Array>;
     piped: (key: string, path: string, steps: PipeStep[]) => Promise<PipeRun>;
+    /**
+     * Where *Run…* runs a command on a loose file (#2851): its source's id and name, and the address the view answered
+     * for (`null` while there is none). Absent, no *Run…* is drawn.
+     */
+    readonly runs?: { readonly source: string; readonly name: string; at: () => LooseAt | null };
   }
 </script>
 
@@ -41,6 +49,8 @@
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { renderPort, type RenderPort } from "../../render/port";
+  import type { OneOffTarget } from "../../ipc/oneoff";
+  import TfRunMenu from "../oneoff/TfRunMenu.svelte";
   import type { FileDrawFrom } from "./file-draw";
   import TfFileDraw from "./TfFileDraw.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
@@ -192,6 +202,14 @@
   };
 
   const cut = $derived(path.lastIndexOf("/") + 1);
+
+  /** What *Run…* runs on: the file by its source and key, through the chain shown, read by the backend itself. */
+  const runTarget = $derived.by((): OneOffTarget | null => {
+    const runs = reads.runs;
+    const at = runs?.at() ?? null;
+    if (runs === undefined || at === null) return null;
+    return { kind: "loose", source_id: runs.source, at, file, steps: chain ?? [] };
+  });
 </script>
 
 <article class="tf-fileview tf-loose" data-shows={shown?.id ?? read.kind}>
@@ -204,6 +222,9 @@
       {/if}
       {#if steps === null && offer === null && read.kind === "read"}
         <button type="button" class="tf-btn tf-sm" bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
+      {/if}
+      {#if runTarget !== null && reads.runs !== undefined}
+        <TfRunMenu entityId={reads.runs.source} repo={reads.runs.name} target={runTarget} checkout={null} />
       {/if}
     </span>
   </header>

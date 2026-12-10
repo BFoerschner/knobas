@@ -510,6 +510,12 @@
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
         return heldInFlight(id, () => ports.loosePiped(id, { page: at }, key, path, steps));
       },
+      // *Run…* on a loose file (#2851): the backend reads it again for the run, from this source for the address in front.
+      get runs() {
+        const one = source;
+        if (one === undefined) return undefined;
+        return { source: one.id, name: one.display_name || one.id, at: () => (here === null ? null : { page: here }) };
+      },
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {

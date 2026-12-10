@@ -132,7 +132,37 @@ fn fits(command: &OneOff, target: &Target) -> bool {
         (Kind::Repository, Target::Repository)
         | (Kind::Commit, Target::Commit { .. })
         | (Kind::Range, Target::Range { .. }) => true,
+        (_, Target::Loose { .. }) => loose_refusal(command).is_none(),
         _ => false,
+    }
+}
+
+/// Why `command` is not run on a loose file, if it is not: only a command
+/// whose stdin is the whole file and that holds no placeholder is (ADR-0060,
+/// amended 2026-12-10). A loose file is no file on this disk, and its folder
+/// is an empty one made for the run.
+fn loose_refusal(command: &OneOff) -> Option<String> {
+    use knobas_core::checkout::oneoff::Stdin;
+    let name = &command.name;
+    match command.stdin {
+        Stdin::File => {}
+        Stdin::Selection => {
+            return Some(format!(
+                "{name} reads the selection on stdin, and a loose file is run on whole"
+            ));
+        }
+        Stdin::None => {
+            return Some(format!(
+                "{name} reads no stdin, and a loose file is handed to a command on stdin only"
+            ));
+        }
+    }
+    match rules::first_placeholder(&command.command) {
+        Ok(None) => None,
+        Ok(Some(placeholder)) => Some(format!(
+            "{name} holds {placeholder}, and a loose file is handed to a command on stdin only"
+        )),
+        Err(refusal) => Some(refusal.to_string()),
     }
 }
 
@@ -204,6 +234,8 @@ async fn placed(
                 "a generated folder's file is run in the folder knobas kept".to_owned(),
             ));
         }
+        // On stdin only: the folder it runs in is empty.
+        Target::Loose { .. } => placed.dir = Some(String::new()),
     }
     Ok(placed)
 }
@@ -337,11 +369,73 @@ pub async fn start_made(
 }
 
 /// A folder a try runs in (#2562): the one the person chose, or the throwaway
-/// folder holding their pasted text, in the checkout's place.
+/// folder holding their pasted text, in the checkout's place. A run on a
+/// loose file runs in an empty throwaway folder, the file's bytes on stdin.
 pub struct Picked {
     pub root: PathBuf,
     /// The throwaway folder, removed when the run ends.
     pub throwaway: Option<PathBuf>,
+    /// What stdin holds, where it is no file in the folder.
+    pub stdin: Option<Vec<u8>>,
+}
+
+/// Runs saved command `command_id` on a loose file (ADR-0060, amended
+/// 2026-12-10): `target` names it by its source and key, and `read` is the
+/// backend's own read of its bytes through the target's chain, awaited only
+/// once the command is one a loose file is run on. The command gets what it
+/// gave on stdin, in an empty folder made for the run and removed when it
+/// ends. The run is a row of the session's runs, never of the list on disk.
+///
+/// # Errors
+///
+/// [`Invalid`](crate::IpcErrorCode::Invalid) for a command that is not one of
+/// the person's, that reads no stdin, the selection, or holds a placeholder,
+/// or a target that is no loose file's; as `read`; as [`start_made`].
+pub async fn start_loose_in(
+    runs: &Arc<Runs>,
+    pool: &PgPool,
+    command_id: &str,
+    target: Target,
+    read: impl std::future::Future<Output = Result<Vec<u8>, IpcError>>,
+    sink: Arc<dyn Sink>,
+) -> Result<Started, IpcError> {
+    let Target::Loose { source_id, .. } = &target else {
+        return Err(IpcError::invalid(format!(
+            "{} is no loose file",
+            target.label()
+        )));
+    };
+    let source_id = source_id.clone();
+    let command = list(pool)
+        .await?
+        .into_iter()
+        .find(|c| c.id == command_id)
+        .ok_or_else(|| {
+            IpcError::invalid(format!(
+                "'{command_id}' is not one of your commands: see Settings › Commands"
+            ))
+        })?;
+    if let Some(why) = loose_refusal(&command) {
+        return Err(IpcError::invalid(why));
+    }
+    let stdin = read.await?;
+    let root = crate::try_on::empty_folder("loose")?;
+    let picked = Picked {
+        root: root.clone(),
+        throwaway: Some(root),
+        stdin: Some(stdin),
+    };
+    start_at(
+        runs,
+        pool,
+        &source_id,
+        command_id,
+        target,
+        None,
+        Some(picked),
+        sink,
+    )
+    .await
 }
 
 /// Saved command `command_id` tried on pasted text, a chosen file or a chosen
@@ -444,7 +538,11 @@ pub async fn try_start_in(
         },
         _ => Target::Repository,
     };
-    let picked = Picked { root, throwaway };
+    let picked = Picked {
+        root,
+        throwaway,
+        stdin: None,
+    };
     start_at(
         runs,
         pool,
@@ -496,6 +594,9 @@ async fn start_inner(
     sink: Arc<dyn Sink>,
 ) -> Result<Started, IpcError> {
     let runs = Arc::clone(runs);
+    let mut picked = picked;
+    let given = picked.as_mut().and_then(|p| p.stdin.take());
+    let loose = matches!(target, Target::Loose { .. });
     let command = list(pool)
         .await?
         .into_iter()
@@ -548,7 +649,8 @@ async fn start_inner(
         let placed = placed(picked.root.clone(), &target, None, None).await?;
         (
             picked.root.clone(),
-            Some(picked.root.clone()),
+            // A loose file's empty folder is no `{root}` for *Add to PATH*.
+            (!loose).then(|| picked.root.clone()),
             placed,
             None,
             None,
@@ -663,7 +765,7 @@ async fn start_inner(
         timeout: std::time::Duration::from_secs(u64::from(
             command.timeout_secs.clamp(1, rules::MAX_TIMEOUT),
         )),
-        stdin: run::stdin_of(command.stdin, &placed),
+        stdin: given.or_else(|| run::stdin_of(command.stdin, &placed)),
         root,
         cwd_rel,
         wants,
@@ -677,6 +779,7 @@ async fn start_inner(
             _ => None,
         },
         made: made_on.map(|on| made::Watch::new(on.made, on.on_change)),
+        places: !loose,
     };
     let to_run = Arc::clone(&handle);
     tokio::task::spawn_blocking(move || run::launch(&runs, &to_run, spawn))

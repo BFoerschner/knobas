@@ -87,6 +87,18 @@ pub enum Target {
         folder: String,
         paths: Vec<String>,
     },
+    /// A loose file (ADR-0069; ADR-0060 amended 2026-12-10), named by its
+    /// source, the address or item its view answered for and the file the
+    /// view named, never by its bytes: the backend reads them and runs
+    /// `steps` over them itself, and the command gets what they gave on
+    /// stdin, in an empty folder made for the run.
+    Loose {
+        source_id: String,
+        at: knobas_source::view::LooseAt,
+        file: knobas_source::view::LooseFile,
+        #[serde(default)]
+        steps: Vec<crate::file_pipeline::PipeStep>,
+    },
 }
 
 impl Target {
@@ -112,6 +124,7 @@ impl Target {
             }
             Self::Made { path, .. } => path.clone(),
             Self::MadeFiles { paths, .. } => format!("{} generated files", paths.len()),
+            Self::Loose { file, .. } => file.path.clone(),
         }
     }
 }
@@ -349,6 +362,9 @@ pub struct Spawn {
     /// A run on a generated folder: its files, the only places, and the
     /// watch that says which of them the run changed.
     pub made: Option<super::made::Watch>,
+    /// Whether a place in its output may be a link: not on a loose file,
+    /// whose folder holds nothing and is gone once the run ends.
+    pub places: bool,
 }
 
 enum Chunk {
@@ -445,7 +461,12 @@ pub fn launch(runs: &Arc<Runs>, handle: &Arc<RunHandle>, spawn: Spawn) {
     let handle = Arc::clone(handle);
     std::thread::spawn(move || {
         let raw = Raw::new(spawn.wants, spawn.shows);
-        let held = spawn.made.as_ref().map(super::made::Watch::held);
+        // A loose file's run holds no file a place could name: none is a link.
+        let held = spawn
+            .made
+            .as_ref()
+            .map(super::made::Watch::held)
+            .or_else(|| (!spawn.places).then(Arc::default));
         let ended = consume(
             &handle,
             &mut child,

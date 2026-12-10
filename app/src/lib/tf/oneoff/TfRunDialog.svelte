@@ -74,7 +74,9 @@
   /** A generated folder's run: which renderer made which folder (ADR-0060 amended 2026-11-25). */
   const madeOf = $derived(run.target.kind === "made" || run.target.kind === "made_files" ? { renderer: run.target.renderer, folder: run.target.folder } : null);
   const sub = $derived(
-    madeOf !== null
+    run.target.kind === "loose"
+      ? `${targetLabel(run.target, run.repo)}, read for this run, on stdin, in an empty folder`
+      : madeOf !== null
       ? run.batch !== null
         ? `${targetLabel(run.target, run.repo, rendererName)}, one run a file, ${4} at a time`
         : targetLabel(run.target, run.repo, rendererName)

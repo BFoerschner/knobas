@@ -7,12 +7,15 @@
  * folder, *xmllint* on an order (`*.xml`) and *Tests* on the repository. The fake runs no program: a run plays lines
  * back as the backend sends them, read already (colour runs, places, findings), in batches every 33 ms, the last one
  * carrying how it ended. A command holding `fail` exits 2 with stderr, one holding `missing` does not start, one holding
- * `sleep` runs until stopped or its timeout. `?fake-oneoff=flood` makes *Tests* print 120,000 lines at 20,000 a second
+ * `sleep` runs until stopped or its timeout. On a loose file (#2851) any command the backend runs there plays back what the
+ * message's chain gave, a line a line, as `cat` would print it, with no place in it; any other is refused as there. `?fake-oneoff=flood` makes *Tests* print 120,000 lines at 20,000 a second
  * (the probes' flood); `?fake-oneoff-lines=<n>` sets how many.
  */
 import type { OneOff, OneOffBatch, OneOffDraft, OneOffEnded, OneOffLine, OneOffResult, OneOffRunRow, OneOffTarget } from "../../../ipc/oneoff";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
+import { firstPlaceholder } from "../../../render/oneoff";
+import { fakeLooseBytes, fakeLoosePiped } from "./views/messages";
 
 /** Where the fake runs a command: the checkout, or `?fake-long-paths`' long Windows one with spaces. */
 const SHORT_ROOT = "/Users/mara/code/payout-service";
@@ -91,6 +94,33 @@ export function attach(installed: FakeBridge): void {
 
 function line(n: number, text: string, extra: Partial<OneOffLine> = {}): OneOffLine {
   return { n, stream: "out", text, ...extra };
+}
+
+/** Where a run on a loose file runs: an empty folder of its own under the tries' root, gone when it ends. */
+const LOOSE_ROOT = "/private/var/folders/q7/T/knobas-tries/4242/loose-4242-";
+
+/**
+ * A run on a loose file (#2851, ADR-0060 amended 2026-12-10): refused, as the backend refuses it, for a command that does
+ * not read the whole file on stdin or holds a placeholder; else the lines `cat` prints of what the chain gave.
+ */
+function looseLines(command: OneOff, target: Extract<OneOffTarget, { kind: "loose" }>): OneOffLine[] {
+  const refuse = (message: string) => ({ code: "invalid", message, source_id: null });
+  if (command.stdin === "selection") throw refuse(`${command.name} reads the selection on stdin, and a loose file is run on whole`);
+  if (command.stdin !== "file") throw refuse(`${command.name} reads no stdin, and a loose file is handed to a command on stdin only`);
+  const placeholder = firstPlaceholder(command.command);
+  if (placeholder !== null) throw refuse(`${command.name} holds ${placeholder}, and a loose file is handed to a command on stdin only`);
+  if (!("page" in target.at)) throw refuse(`${target.source_id}'s adapter reads no loose files`);
+  let bytes = fakeLooseBytes(target.at.page.path, target.file.key);
+  if (target.steps.length > 0) {
+    const ran = fakeLoosePiped(target.at.page.path, target.file.key, target.file.path, target.steps);
+    if (ran.outcome === "failed") throw refuse(`step ${ran.failure.index + 1}, ${ran.failure.name}, failed: ${ran.failure.error}`);
+    bytes = ran.output.kind === "text" ? enc(ran.output.text) : Uint8Array.from(atob(ran.output.base64), (c) => c.charCodeAt(0));
+  }
+  const text = new TextDecoder().decode(bytes);
+  return text
+    .split("\n")
+    .filter((l, i, all) => i < all.length - 1 || l !== "")
+    .map((l, n) => line(n, l));
 }
 
 /** What `command` prints on `target`, read as the backend reads it. */
@@ -274,7 +304,8 @@ export function handlers(): Handlers {
       const onMade = target.kind === "made" || target.kind === "made_files";
       const token = args["madeToken"] === null || args["madeToken"] === undefined ? null : String(args["madeToken"]);
       if (onMade && token === null) throw { code: "invalid", message: "a run on a generated folder names the folder knobas kept", source_id: null };
-      const base = onMade ? `/Users/mara/Library/Application Support/knobas/knobas-rendered/3f2a91c0d4e5/site.${(token ?? "").slice(0, 8)}` : root;
+      const loose = target.kind === "loose" ? looseLines(command, target) : null;
+      const base = loose !== null ? `${LOOSE_ROOT}${nextRun + 1}` : onMade ? `/Users/mara/Library/Application Support/knobas/knobas-rendered/3f2a91c0d4e5/site.${(token ?? "").slice(0, 8)}` : root;
       const id = `fake-run-${++nextRun}`;
       const sep = base.includes("\\") ? "\\" : "/";
       const at = (path: string) => (path === "" ? base : `${base}${sep}${sep === "/" ? path : path.replaceAll("/", sep)}`);
@@ -282,7 +313,7 @@ export function handlers(): Handlers {
       const dirOf = target.kind === "folder" || (target.kind === "made" && target.dir) ? target.path : "";
       const argv = (command.command.match(/"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^"|"$/g, "").replace("{file}", at(fileOf)).replace("{dir}", at(dirOf)));
       const run: FakeRun = {
-        row: { id, command: command.id, name: command.name, entity_id: String(args["entityId"]), target, argv, cwd: base, branch: onMade ? null : "feature/retry-window", head: onMade ? null : "7d3f2a1c", started_at: Date.now(), duration_ms: null, ended: null, lines: 0, findings: 0, kept: true },
+        row: { id, command: command.id, name: command.name, entity_id: String(args["entityId"]), target, argv, cwd: base, branch: onMade || loose !== null ? null : "feature/retry-window", head: onMade || loose !== null ? null : "7d3f2a1c", started_at: Date.now(), duration_ms: null, ended: null, lines: 0, findings: 0, kept: true },
         lines: [],
         findings: 0,
         bytes: 0,
@@ -294,7 +325,7 @@ export function handlers(): Handlers {
       if (channel && typeof channel.onmessage === "function") run.sinks.push(channel as { onmessage: (b: OneOffBatch) => void });
       runs.push(run);
       bridge?.emit("oneoff:moved", run.row);
-      const { lines, ended, every, result } = script(command, target);
+      const { lines, ended, every, result } = loose !== null ? { lines: loose, ended: { how: "exit", code: 0 } as OneOffEnded, every: 40, result: undefined } : script(command, target);
       if (result) {
         run.result = result.result;
         made.set(id, result.bytes);
