@@ -394,3 +394,56 @@ async fn a_failed_transfer_s_messages_answer_too_large_gone_and_kept() {
         other => panic!("kept: {other:?}"),
     }
 }
+
+/// The guide's section on loose files quotes the fixture's own code
+/// (#2852): each Rust block in it is the fixture's text, line for line
+/// (indentation aside), where a line `// …` stands for lines left out. So the
+/// example compiles with the fixture and cannot drift from it.
+#[test]
+fn the_guide_s_loose_file_example_is_the_fixture_s_own_code() {
+    const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
+    const FIXTURE: [(&str, &str); 2] = [
+        (
+            "messages.rs",
+            include_str!("../../../knobas-wasm-fixture/src/messages.rs"),
+        ),
+        (
+            "lib.rs",
+            include_str!("../../../knobas-wasm-fixture/src/lib.rs"),
+        ),
+    ];
+    let section = GUIDE
+        .split("\n## ")
+        .find(|part| part.starts_with("Loose files\n"))
+        .expect("pages.md has a section `## Loose files`");
+    let blocks: Vec<&str> = section
+        .split("```rust\n")
+        .skip(1)
+        .map(|rest| rest.split("\n```").next().unwrap_or_default())
+        .collect();
+    assert!(
+        blocks.len() >= 2,
+        "the section quotes the fixture's file list and its byte read: {blocks:?}"
+    );
+    let sources: Vec<(&str, Vec<&str>)> = FIXTURE
+        .iter()
+        .map(|(name, text)| (*name, text.lines().map(str::trim).collect()))
+        .collect();
+    for block in blocks {
+        let lines: Vec<&str> = block.lines().map(str::trim).collect();
+        for quote in lines.split(|line| *line == "// …") {
+            let quote: Vec<&str> = quote.to_vec();
+            if quote.iter().all(|line| line.is_empty()) {
+                continue;
+            }
+            assert!(
+                sources
+                    .iter()
+                    .any(|(_, source)| source.windows(quote.len()).any(|at| at == quote)),
+                "the guide quotes lines none of the fixture's {:?} holds:\n{}",
+                sources.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+                quote.join("\n")
+            );
+        }
+    }
+}
