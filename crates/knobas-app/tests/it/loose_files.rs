@@ -246,7 +246,10 @@ async fn gunzip_on_a_message_and_the_one_it_follows_gives_the_two_texts_compared
     let at = LooseAt::Page(address);
     let mut texts = Vec::new();
     for file in [before, after] {
-        match y.piped(&at, &file.key, &file.path, &[PipeStep::Gunzip]).await {
+        match y
+            .piped(&at, &file.key, &file.path, &[PipeStep::Gunzip])
+            .await
+        {
             PipeRun::Done {
                 output: PipeOutput::Text { text },
                 ..
