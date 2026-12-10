@@ -2831,6 +2831,11 @@ mod tests {
             error.starts_with("a file list's `total` is 2 beside 2 files"),
             "{error}"
         );
+        let error = list(Some(1)).check_file_lists(&keys).unwrap_err();
+        assert!(
+            error.starts_with("a file list's `total` is 1 beside 2 files"),
+            "{error}"
+        );
         let wire = serde_json::to_value(&list(None).sections[0].blocks[0]).unwrap();
         assert!(wire.get("total").is_none(), "{wire}");
         let wire = serde_json::to_value(&list(Some(3)).sections[0].blocks[0]).unwrap();

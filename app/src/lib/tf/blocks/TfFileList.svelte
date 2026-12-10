@@ -18,10 +18,30 @@
     timeline does.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
 -->
+<script module lang="ts">
+  import type { FileListEntry, LooseFile } from "../../ipc/entity";
+
+  /** The file of `files` that `file` follows (#2848), where the list holds it; `null` where it follows none of them. */
+  export function followed(files: readonly FileListEntry[], file: LooseFile): LooseFile | null {
+    const follows = file.follows;
+    return follows === undefined ? null : (files.find((entry) => entry.file.key === follows)?.file ?? null);
+  }
+
+  /**
+   * `file`'s place from 1 in its chain of `follows` within `files` (ruling S5, #2869): every version shares one path, so
+   * *Download* names a second one `<stem>-2<ending>`. The chain ends at a file that follows none of the list's, and
+   * counts each file once where it loops back.
+   */
+  export function versionIn(files: readonly FileListEntry[], file: LooseFile): number {
+    const seen = new Set<string>([file.key]);
+    for (let at = followed(files, file); at !== null && !seen.has(at.key); at = followed(files, at)) seen.add(at.key);
+    return seen.size;
+  }
+</script>
+
 <script lang="ts">
   import { untrack } from "svelte";
 
-  import type { FileListEntry } from "../../ipc/entity";
   import { sized } from "../../render/pipeline";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
   import { zen } from "../zen.svelte";
@@ -65,26 +85,12 @@
       : ((carried === null ? undefined : files.filter((entry) => entry.file.path === carried).at(-1)) ?? files[0] ?? null),
   );
   /** The loose file the shown one follows, where the list holds it (#2848): what *Compare with before* compares it with. */
-  const before = $derived.by(() => {
-    const follows = shown?.file.follows;
-    return follows === undefined ? null : (files.find((entry) => entry.file.key === follows)?.file ?? null);
-  });
+  const before = $derived(shown === null ? null : followed(files, shown.file));
   const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-  /**
-   * The shown file's place from 1 in its chain of `follows` within the list (ruling S5, #2869): every version shares one
-   * path, so *Download* names a second one `<stem>-2<ending>`. A chain that loops stops where it would come back.
-   */
-  const version = $derived.by(() => {
-    const seen = new Set<string>();
-    let at = shown?.file;
-    while (at?.follows !== undefined && !seen.has(at.key)) {
-      seen.add(at.key);
-      at = files.find((entry) => entry.file.key === at!.follows)?.file;
-    }
-    return seen.size + (at === undefined ? 0 : 1);
-  });
+  /** The shown file's place in its chain of `follows` (ruling S5, #2869), which *Download* names it by. */
+  const version = $derived(shown === null ? 1 : versionIn(files, shown.file));
   /** Whether `entry` follows a file of this list (story 5, #2869): a version written again, which its row says. */
-  const again = (entry: FileListEntry) => entry.file.follows !== undefined && files.some((one) => one.file.key === entry.file.follows);
+  const again = (entry: FileListEntry) => followed(files, entry.file) !== null;
   // Zen works on the viewer as on a file (#2842): the page is Zen's while the viewer stands.
   $effect(() => {
     if (reads === null) return;
