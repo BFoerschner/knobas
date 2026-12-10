@@ -70,6 +70,8 @@ const SEEDED: OneOff[] = [
   base("report", "Coverage report", "python3 scripts/coverage-report.py --html {out}.html"),
   base("graph", "Dependency graph", "madge --image {out}.png {dir}"),
   base("schemas", "Order schemas", "xsd2json {dir} --out {outdir}"),
+  // Reads the whole file on stdin and names none: what *Run…* offers on an EDIFACT message (#2851).
+  { ...base("edicheck", "EDIFACT check", "edicheck --strict", ["*.edi"]), stdin: "file" },
 ];
 
 /** A 1 x 1 PNG. */
