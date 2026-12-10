@@ -685,9 +685,9 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     let short = blocks
         .iter()
         .find_map(|b| match b {
-            Block::FileList { files, opens, pick } => {
-                Some((files.len(), opens.clone(), pick.clone()))
-            }
+            Block::FileList {
+                files, opens, pick, ..
+            } => Some((files.len(), opens.clone(), pick.clone())),
             _ => None,
         })
         .unwrap_or_else(|| panic!("a short list: {view:?}"));
