@@ -39,7 +39,7 @@ world adapter {
 
     include refusals-exports;   // export refusals;
     include sink-notes-exports;
-    include byte-reads-exports; // export bytes;
+    include byte-reads-exports; // export bytes; export loose-files;
     include code-reads-exports; // export mirrors; export views; export trees; export tree-views; export walks;
     include passwords-exports;  // export passwords;
     include credentials-exports;
@@ -54,7 +54,7 @@ From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, wi
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
-`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `views`, `trees`, `tree-views`, `mirrors`, `walks`, `passwords`, `follow-up`, `payload-refresh` and `payload-views` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes` to every component, and a component imports only the ones it uses.
+`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `loose-files`, `views`, `trees`, `tree-views`, `mirrors`, `walks`, `passwords`, `follow-up`, `payload-refresh` and `payload-views` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes` to every component, and a component imports only the ones it uses.
 
 The host reads the component's interface version from the name of its `knobas:adapter/source@<version>` export. A component that exports no `knobas:adapter/source` is refused with `the component exports no knobas:adapter/source, so it is not a knobas adapter`.
 
@@ -891,6 +891,25 @@ The host does not check the function's type at load. A function with the wrong t
 
 Source: `crates/knobas-wasm-host/wit/byte-reads.wit`; `file_bytes`, `artifact_bytes`, `attachment_bytes`, `download_attachment` and `read_bytes` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `Policy::refuses_address` in `crates/knobas-wasm-host/src/net.rs`; `LiveSources::bytes_with_standing` in `crates/knobas-app/src/sources/live.rs`; `Adapter::file_bytes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/byte_reads.rs`; [ADR-0065](../../adr/0065-an-external-adapter-does-what-a-built-in-can-under-permissions-the-reader-grants.md) *How a pure answer crosses*; [ADR-0032](../../adr/0032-the-app-keeps-live-reads-in-memory-keyed-by-what-they-stand-at.md).
 
+## Interface `loose-files`, exported, optional, since 1.13.0
+
+```wit
+// wit/byte-reads.wit
+loose-bytes: func(instance: instance, at: json, key: string, payload: option<json>, cap: u64) -> result<json, source-error>;
+```
+
+`Source::loose_bytes`: the bytes of a [loose file](../../../CONTEXT.md#loose-file), a file in no repository that your view names in a `file_list` block ([ADR-0069](../../adr/0069-a-loose-file-is-named-in-a-view-and-read-on-a-press.md), spec #2838, #2842), written into `byte-sink`, at most `cap` of them: 50 MiB, the pipeline's input cap. `at` is a `LooseAt`'s JSON, the view that named it: `{"page": PageAddress}` for an address on your page, `{"item": "<source>:<key>"}` for an item's detail. `key` is the loose file's own `key`, handed back. `payload` is the payload knobas holds live of the item the loose file names, where it names one, so you can answer once your server no longer has the file; knobas never reads it itself. A free function that takes the instance, under the adapter's deadline and memory cap with the HTTP its manifest grants.
+
+knobas asks it only when a person presses to open the file, in the interactive lane, as one of the four reads of the source's page in flight; the watch never asks it. A view never carries a loose file's bytes, so the answer knobas holds for the page (`sync.held_read`) keeps the name, path and size and nothing of the content.
+
+```json
+{"answer": "read"}
+```
+
+`"read"`: what you wrote is the whole file, read from your server now. `{"too_large": {"size": N}}`: the file is longer than the cap or your server's own limit, its size where you know it (`null` where you don't), and nothing written; never answer part of a file. A write past the cap is refused by the sink, and knobas answers the read as too large with how much you offered, whatever you then answer. `null`: you read no loose files, the trait's default; then name none. A key your view did not name is a `protocol` error; a failed read is an error. A component that does not export it, any built against 1.12.0 or earlier, reads no loose file. The Rust SDK's `Adapter::loose_bytes` takes a `ByteSink` and answers a `LooseAnswer`. The parity guard lists it as carried. Contract battery clause 43 holds the `file_list` block: each loose file's key and path not blank, no two keys alike in a view, and its `pick` a key the page names.
+
+Source: `crates/knobas-wasm-host/wit/byte-reads.wit`; `loose_bytes` and `ByteSlot::loose` in `crates/knobas-wasm-host/src/family/byte_reads.rs`; `Source::loose_bytes`, `LooseAt`, `LooseBytes`, `LooseFile` and `Block::FileList` in `crates/knobas-source/src/`; `loose_bytes` and `loose_piped` in `crates/knobas-app/src/commands/sources.rs`; `Adapter::loose_bytes` in `crates/knobas-adapter-sdk/src/lib.rs`; `crates/knobas-wasm-host/tests/it/loose_files.rs`.
+
 ## Interface `views`, exported, optional, since 1.8.0
 
 ```wit
@@ -1107,7 +1126,7 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.10.0 | the `payloads` family's WIT file, `wit/payloads.wit`: its `payloads-imports` world, empty, and its `payloads-exports` world. **Exports**, looked up as optional: `payload-refresh.refresh-with-payload`, a refresh handed the payload the mirror holds. No descriptor key. This row is the one list of what 1.10.0 adds | #2778 |
 | 1.11.0 | no new WIT file. **Exports**, looked up as optional: `payload-views.view-with-payload`, `payload-views.view-with-standing-and-payload` and `payload-views.page-view-with-payload` in `wit/payloads.wit`, the views handed the payload the mirror holds (#2808). The rest of what it adds crosses inside a view's JSON, so a component that emits it is kept off a knobas that cannot draw it: a view action's `bulk` (#2799), a table row's action the rows the reader picks take together; a view action's `items` (#2801), the entity ids an action off a table row acts on, pressed as a bulk of them. **Blocks**: `steps`, the steps bar, each step `{"name", "tone", "tip", "state"}`, where `state` is the view state a press goes to and each of its keys one the page names (#2792); `problem`, Builds' problem block, `{"heading", "detail", "context", "actions"}`, its heading not blank (#2793); `timeline`, what a source records of one item, `{"entries", "total", "focus"}`, each entry `{"at", "tone", "heading", "label", "text", "chips"}` with `at` RFC 3339 to the millisecond, oldest first, at most 500 entries (`total` says how many past that), each chip `{"label", "path", "state"}` an address on the page (#2794), and `focus` the place of the entry the address leads to, which knobas marks and brings into view (#2810). This row is the one list of what 1.11.0 adds | spec #2784, #2792, #2793, #2794, #2799, #2801, #2808, #2810 |
 | 1.12.0 | no new WIT file; it opened so each addition keeps a component that uses it off a v3.4.0-rc3 knobas, which hosts up to 1.11.0 (#2825). **Exports**, looked up as optional: `backfill.sync-anew` in `wit/payloads.wit`, a backfill handed the cursor it discards (#2821), and `rail-counts.rail-draw-with-counts` in `wit/pages.wit`, the rail drawn from the mirror handed its counts (#2826). Inside a view's JSON: a filters block's search may name the `field` its words are read against, a choice of one of a list bound to a key of the view state (`FilterSearch::field`, [pages.md](../pages.md#filters), #2824). This row is the one list of what 1.12.0 adds | #2825, #2821, #2824, #2826 |
-| 1.13.0 | nothing yet: it opens so the next addition keeps a component that uses it off a v3.4.0-rc4 knobas, which hosts up to 1.12.0. This row is the one list of what 1.13.0 adds | #2839 |
+| 1.13.0 | no new WIT file; it opened so each addition keeps a component that uses it off a v3.4.0-rc4 knobas, which hosts up to 1.12.0 (#2839). **Exports**, looked up as optional: `loose-files.loose-bytes` in `wit/byte-reads.wit`, the byte read of a loose file (#2842). Inside a view's JSON: the `file_list` block, `{"files", "pick"}`, each file `{"file": {"key", "path", "content_type", "size", "unchanging"}, "line"}` in your order, and `pick` the view-state key that holds the picked file's key ([pages.md](../pages.md#file-list), #2842). This row is the one list of what 1.13.0 adds | #2839, #2842 |
 
 A minor version only adds. The WIT is versioned rather than one of §10.8's frozen surfaces, but a change to it is announced the same way: in its PR's body, and in a paragraph of `docs/contract.md`'s ledger after §10.8. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 

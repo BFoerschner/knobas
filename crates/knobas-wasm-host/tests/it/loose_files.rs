@@ -90,7 +90,7 @@ async fn a_transfer_s_messages_cross_as_loose_files_without_their_bytes() {
         [
             (m1.as_str(), "statusIn.json.gz", Some("application/gzip"), Some(213), true),
             (m2.as_str(), "ordersOut.edi", Some("application/edifact"), Some(185), true),
-            (m3.as_str(), "invoiceOut", Some("application/xml"), Some(749), true),
+            (m3.as_str(), "invoiceOut", Some("application/xml"), Some(710), true),
             (m4.as_str(), "desadvOut.idoc", Some("text/plain"), Some(121), true),
         ]
     );
@@ -138,7 +138,7 @@ async fn the_byte_read_answers_a_message_s_bytes() {
     let edi = read(2).await;
     assert!(edi.windows(6).any(|w| w == b"M\xfcller"), "ISO 8859-1's ü");
     assert!(std::str::from_utf8(&edi).is_err(), "not UTF-8");
-    assert!(read(3).await.starts_with(b"<?xml"));
+    assert!(read(3).await.starts_with(b"<invoice "));
 }
 
 /// The host holds the cap: a read past it keeps nothing and says the file
@@ -156,7 +156,7 @@ async fn a_byte_read_past_its_cap_keeps_nothing() {
         )
         .await
         .expect("the read crosses");
-    assert_eq!(read, Some(LooseBytes::TooLarge { size: Some(749) }));
+    assert_eq!(read, Some(LooseBytes::TooLarge { size: Some(710) }));
 }
 
 /// A key the view did not name is the adapter's refusal, an error.

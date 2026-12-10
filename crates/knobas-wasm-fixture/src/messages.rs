@@ -8,8 +8,9 @@
 //! - `statusIn.json.gz`: 213 bytes of gzip with JSON inside.
 //! - `ordersOut.edi`: a one-line EDIFACT interchange in ISO 8859-1, its
 //!   buyer `Müller GmbH`.
-//! - `invoiceOut`: XML with a PDF in base64 inside. Its path has no ending,
-//!   so the viewer opens it in the XML view by its content type.
+//! - `invoiceOut`: XML with a PDF in base64 inside. Its path has no ending
+//!   and its text no XML declaration, so the viewer opens it in the XML view
+//!   by its content type and by nothing else.
 //! - `desadvOut.idoc`: a one-line IDoc.
 //!
 //! A message is never written again, so each is marked as never changing.
