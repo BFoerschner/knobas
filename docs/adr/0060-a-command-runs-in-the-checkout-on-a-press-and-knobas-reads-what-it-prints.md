@@ -46,6 +46,7 @@ Spec #2838, #2851 ([ADR-0069](0069-a-loose-file-is-named-in-a-view-and-read-on-a
 - **Places** are text, never links: the folder held nothing and is gone.
 - **What rests.** The run is a row of the session's runs (*Last runs*, the run chip), like any run, and never of `command-runs/runs.json`, which rests on disk and would name a server's messages. *Run again* reads the loose file again by its key. Nothing of the file is written to disk on its way to the program.
 
+## Rejected
 
 - **A copy of the file or folder, as a renderer gets.** A linter reads its settings, its plugins and the project around the file. On a copy it checks nothing, and a copy on every press is a write of the folder.
 - **A tick on a renderer or a sixth command on an application.** A renderer's rules are the opposite of a command's, and an application is a program a person goes to work in.

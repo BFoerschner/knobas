@@ -364,7 +364,7 @@ pub struct Spawn {
     pub made: Option<super::made::Watch>,
     /// Whether a place in its output may be a link: not on a loose file,
     /// whose folder holds nothing and is gone once the run ends.
-    pub places: bool,
+    pub links: bool,
 }
 
 enum Chunk {
@@ -466,7 +466,7 @@ pub fn launch(runs: &Arc<Runs>, handle: &Arc<RunHandle>, spawn: Spawn) {
             .made
             .as_ref()
             .map(super::made::Watch::held)
-            .or_else(|| (!spawn.places).then(Arc::default));
+            .or_else(|| (!spawn.links).then(Arc::default));
         let ended = consume(
             &handle,
             &mut child,
@@ -828,5 +828,52 @@ pub fn stdin_of(stdin: Stdin, placed: &Placed) -> Option<Vec<u8>> {
                 .collect();
             Some(picked.concat().into_bytes())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Target;
+
+    /// The IPC shape of a loose file's target (ADR-0060, amended
+    /// 2026-12-10; contract §10.8): kind `loose`, the source, the address its
+    /// view answered for and the loose file as the view named it, with the
+    /// chain; no bytes. A target sent with no chain reads as none.
+    #[test]
+    fn a_loose_file_s_target_crosses_by_its_source_and_key_with_its_chain() {
+        let wire = serde_json::json!({
+            "kind": "loose",
+            "source_id": "yard",
+            "at": {"page": {"page": "wasm-fixture:survey-desk", "path": "transfer/t-1", "state": {"message": ["t-1-m2"], "tab": ["messages"]}}},
+            "file": {"key": "t-1-m2", "path": "Restow/ordersOut.edi", "content_type": "application/edifact", "size": 185, "unchanging": true},
+            "steps": [{"step": "gunzip"}],
+        });
+        let target: Target = serde_json::from_value(wire.clone()).unwrap();
+        let Target::Loose {
+            source_id,
+            at,
+            file,
+            steps,
+        } = &target
+        else {
+            panic!("a loose target: {target:?}");
+        };
+        assert_eq!(source_id, "yard");
+        assert!(
+            matches!(at, knobas_source::view::LooseAt::Page(page) if page.path == "transfer/t-1")
+        );
+        assert_eq!(
+            (file.key.as_str(), file.path.as_str()),
+            ("t-1-m2", "Restow/ordersOut.edi")
+        );
+        assert_eq!(steps, &[crate::file_pipeline::PipeStep::Gunzip]);
+        assert_eq!(serde_json::to_value(&target).unwrap(), wire);
+
+        let mut bare = wire;
+        bare.as_object_mut().unwrap().remove("steps");
+        let Target::Loose { steps, .. } = serde_json::from_value(bare).unwrap() else {
+            panic!("a loose target");
+        };
+        assert!(steps.is_empty());
     }
 }
