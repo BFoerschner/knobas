@@ -7,6 +7,11 @@
     not written to the address. A pick the list does not hold is said in the viewer's place.
   - **Read on the press.** The viewer reads the picked file's bytes when it opens and never again while it stays: a
     watch read lands the list over it, its rows keyed by their files, and asks the viewer nothing.
+  - **The page's keys** (#2846): `[` and `]` move the pick to the file before and after and write it to the address,
+    stopping at the ends. Where `J` or `K` brought the reader here and the address picks nothing, the list shows the last
+    file whose path is the one picked on the address left, else its first, and writes nothing until the reader moves it.
+  - **Short** (#2847), where the block names the view state its rows open (*Overview*'s list): no viewer and no pick,
+    and a row opens that view state with the pick set to its file, the tab that draws the list whole.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
 -->
 <script lang="ts">
@@ -16,13 +21,15 @@
   import { sized } from "../../render/pipeline";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
   import { zen } from "../zen.svelte";
-  import type { ViewStateHost } from "./TfBlocks.svelte";
+  import type { FilesHost, ViewStateHost } from "./TfBlocks.svelte";
 
   let {
     files,
     pick,
     place,
     reads,
+    keys = null,
+    opens = null,
   }: {
     files: FileListEntry[];
     /** The view-state key that holds the picked file's key. */
@@ -31,12 +38,25 @@
     place: ViewStateHost | null;
     /** How the viewer reads a file; `null` where nothing is read (a detail). */
     reads: LooseReads | null;
+    /** The page's keys (#2846); `null` where none reach the list. */
+    keys?: FilesHost | null;
+    /** The view state a row of a short list opens (#2847); `null` for the list with its viewer. */
+    opens?: Record<string, string[]> | null;
   } = $props();
 
   /** The key the address picks, if it picks one. */
   const named = $derived(place?.values(pick)[0] ?? null);
-  /** The file drawn: the one the address picks, else the first; `null` for a pick the list does not hold. */
-  const shown = $derived(named === null ? (files[0] ?? null) : (files.find((entry) => entry.file.key === named) ?? null));
+  /** The path `J` or `K` carried here (#2846), while the address picks nothing. */
+  const carried = $derived(named === null ? (keys?.carried() ?? null) : null);
+  /**
+   * The file drawn: the one the address picks, else the last with the carried path, else the first; `null` for a pick
+   * the list does not hold.
+   */
+  const shown = $derived(
+    named !== null
+      ? (files.find((entry) => entry.file.key === named) ?? null)
+      : ((carried === null ? undefined : files.filter((entry) => entry.file.path === carried).at(-1)) ?? files[0] ?? null),
+  );
   /** The loose file the shown one follows, where the list holds it (#2848): what *Compare with before* compares it with. */
   const before = $derived.by(() => {
     const follows = shown?.file.follows;
@@ -48,14 +68,46 @@
     if (reads === null) return;
     return untrack(() => zen.viewer());
   });
+  /**
+   * The keys `[` and `]` wrote to the address that it does not name yet, oldest first (#2846): a press moves on from the
+   * last of them, so presses faster than the address lands each move one file.
+   */
+  let going: string[] = [];
+  // The address landed: the keys up to the one it names are done, and one it names that no press wrote ends them all.
+  $effect(() => {
+    const now = named;
+    untrack(() => {
+      const at = now === null ? -1 : going.indexOf(now);
+      going = at < 0 ? [] : going.slice(at + 1);
+    });
+  });
+  // `[` and `]` reach the list while it draws its viewer (#2846): the page's keys, never the adapter's.
+  $effect(() => {
+    if (reads === null || keys === null || place === null) return;
+    const [host, at] = [keys, place];
+    return untrack(() =>
+      host.join({
+        path: () => shown?.file.path ?? null,
+        step: (by) => {
+          const last = going.at(-1);
+          const from = last === undefined ? (shown === null ? -1 : files.indexOf(shown)) : files.findIndex((entry) => entry.file.key === last);
+          const next = from < 0 ? undefined : files[from + by];
+          if (next === undefined) return false;
+          going.push(next.file.key);
+          at.go(pick, [next.file.key]);
+          return true;
+        },
+      }),
+    );
+  });
 </script>
 
 <div class="tf-flist">
   <nav class="tf-flist-files" aria-label="Files">
     {#each files as entry (entry.file.key)}
-      {@const current = entry === shown}
+      {@const current = opens === null && entry === shown}
       {#if place !== null}
-        <a class="tf-flist-file" href={place.href(pick, [entry.file.key])} aria-current={current ? "true" : undefined}>{@render row(entry)}</a>
+        <a class="tf-flist-file" href={opens === null ? place.href(pick, [entry.file.key]) : place.hrefAt({ ...opens, [pick]: [entry.file.key] })} aria-current={current ? "true" : undefined}>{@render row(entry)}</a>
       {:else}
         <span class="tf-flist-file">{@render row(entry)}</span>
       {/if}

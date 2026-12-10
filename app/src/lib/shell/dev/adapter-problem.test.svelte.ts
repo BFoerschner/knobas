@@ -37,7 +37,15 @@ test("a stopped transfer's Overview opens with its problem, drawn as the run pag
   await openPage(`${YARD}/transfer/${FAILED}`);
   await until(() => problem() !== null, "the problem never drew");
   // The run page's order: the heading, the source's words, the actions, the quiet line.
-  expect(lines(problem())).toEqual(["Lift", "The crane did not answer within 30 s.", "Retry", "2 other transfers of the Rail lane wait at Lift."]);
+  // Its links stand beside its action (#2847): the message *Lift* read and the answer it got.
+  expect(lines(problem())).toEqual([
+    "Lift",
+    "The crane did not answer within 30 s.",
+    "Retry",
+    "Message read: statusIn.json.gz",
+    "Answer: ordersOut.edi",
+    "2 other transfers of the Rail lane wait at Lift.",
+  ]);
   const facts = shown()!.querySelector("dl")!;
   expect(problem()!.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING, "the facts come after it").toBeTruthy();
   expect(factLabels()).toEqual(["Lane", "Flow", "Container", "Bay", "Started", "Took"]);

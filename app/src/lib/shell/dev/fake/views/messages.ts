@@ -10,7 +10,7 @@
  * `statusOut.xml`, which the yard no longer has and kept (the fake answers it as kept, at {@link KEPT_AT}, with no
  * mirror behind it); and `ackIn.json`, gone and never kept.
  */
-import type { FileListEntry, LooseFile, PipeRun, PipeStep, ViewBlock } from "../../../../ipc/entity";
+import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock } from "../../../../ipc/entity";
 import { frameLoose } from "../../../../ipc/sources";
 
 /** The view-state key of the *Messages* tab's pick, and the tab's value of `tab`. */
@@ -72,6 +72,39 @@ export function messagesOf(transfer: string, flow: string, steps: readonly strin
     );
   }
   return { type: "file_list", files, pick: MESSAGE_PICK };
+}
+
+/**
+ * *Overview*'s short list of transfer `transfer`'s messages (#2847), as the fixture's `short_list`: the *Messages* tab's
+ * list drawn short, each row opening that tab with its message picked.
+ */
+export function shortMessagesOf(transfer: string, flow: string, steps: readonly string[], failed = false): ViewBlock {
+  return { ...(messagesOf(transfer, flow, steps, failed) as Extract<ViewBlock, { type: "file_list" }>), opens: { tab: [MESSAGES_TAB] } };
+}
+
+/** The address of transfer `transfer`'s message `place` (from 1) on its *Messages* tab: its path and view state. */
+function opening(transfer: string, place: number): { path: string; state: Record<string, string[]> } {
+  return { path: `transfer/${transfer}`, state: { [MESSAGE_PICK]: [`${transfer}-m${place}`], tab: [MESSAGES_TAB] } };
+}
+
+/**
+ * The chips of the trace entry heading step `step` (from 1) of transfer `transfer`, of a flow of `steps` steps (#2847),
+ * as the fixture's `messages::chips`: one for each message the step wrote, the steps writing them in turn.
+ */
+export function messageChips(transfer: string, step: number, steps: number): TimelineChip[] {
+  return MESSAGES.flatMap((message, at) => (at % Math.max(1, steps) + 1 === step ? [{ label: message.name, ...opening(transfer, at + 1) }] : []));
+}
+
+/**
+ * The links of transfer `transfer`'s problem block where it stopped at step `step` (from 1) (#2847), as the fixture's
+ * `messages::links`: the message the step read, the one the step before it wrote, and the answer it got, its own.
+ */
+export function messageLinks(transfer: string, step: number): PageLink[] {
+  const link = (label: string, place: number): PageLink[] => {
+    const message = MESSAGES[place - 1];
+    return message === undefined || place < 1 ? [] : [{ label: `${label}: ${message.name}`, ...opening(transfer, place) }];
+  };
+  return [...link("Message read", step - 1), ...link("Answer", step)];
 }
 
 /** The message keyed `key` of the transfer at `path` (`transfer/<key>`), or a refusal as the fixture's. */
