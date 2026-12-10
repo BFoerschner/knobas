@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 
-import { defaultPipeline, openLoose, openWith, scoped, withDefault, type RendererDefault } from "./defaults";
+import type { NamedPipeline } from "../ipc/app";
+import { defaultPipeline, makeDefaultPattern, openLoose, openWith, scoped, typeAfter, withDefault, type RendererDefault } from "./defaults";
 import { allRenderers, IMAGE, MARKDOWN, SOURCE, type Renderer } from "./registry";
 
 const PUML: Renderer = {
@@ -71,10 +72,47 @@ describe("openLoose", () => {
   });
 
   test("a content type that names nothing the file can be drawn as leaves it to its path", () => {
-    expect(openLoose(invoice, "application/edifact", ALL, []).renderer?.id).toBe("source");
-    expect(openLoose(invoice, null, ALL, []).renderer?.id).toBe("source");
+    const edifact = { path: "Load/ordersOut", binary: false, text: "UNA:+.? 'UNB+UNOC:3'" };
+    expect(openLoose(edifact, "application/edifact", ALL, []).renderer?.id).toBe("source");
+    expect(openLoose(edifact, null, ALL, []).renderer?.id).toBe("source");
     // JSON named for text that is no JSON is not drawn as JSON.
-    expect(openLoose(invoice, "application/json", ALL, []).renderer?.id).toBe("source");
+    expect(openLoose(edifact, "application/json", ALL, []).renderer?.id).toBe("source");
+  });
+
+  test("a file with no ending and no type that says more is known as XML or JSON by its text (#2891)", () => {
+    const opens = (text: string, path = "Load/statusIn", type: string | null = null) => openLoose({ path, binary: false, text }, type, ALL, []);
+    expect(opens(invoice.text).renderer?.id).toBe("xml");
+    expect(opens('{"status":"delivered"}\n').renderer?.id).toBe("json");
+    expect(opens('{"status":"delivered"}\n').offered.map((r) => r.id)).toContain("source");
+    expect(opens("<a/>", "Load/statusIn", "text/plain").renderer?.id).toBe("xml");
+    // A path with an ending says what it is.
+    expect(opens('{"status":"delivered"}', "Load/statusIn.txt").renderer?.id).toBe("source");
+    for (const text of ["[2026-12-01] started [ok]", "{braces} in words}", "<html><body></body></html>", "<mara@harbour.example> wrote:", "[", "{", ""]) {
+      expect([text, opens(text).renderer?.id]).toEqual([text, "source"]);
+    }
+  });
+
+  test("a default for an ending takes a loose file known by it, and Make default still names the file", () => {
+    const mine: RendererDefault[] = [{ pattern: "*.json", renderer: "source", pipeline: null }];
+    const status = { path: "Load/statusIn", binary: false, text: '{"status":"delivered"}' };
+    expect(openLoose(status, null, ALL, mine)).toMatchObject({ renderer: { id: "source" }, pattern: "*.json" });
+    expect(makeDefaultPattern(openLoose(status, null, ALL, mine), status.path)).toBe("statusIn");
+  });
+
+  test("only a chain that changes the encoding alone leaves the content type known", () => {
+    expect(typeAfter([], "application/xml")).toBe("application/xml");
+    expect(typeAfter([{ step: "charset", charset: "windows1252" }], "application/xml")).toBe("application/xml");
+    expect(typeAfter([{ step: "charset", charset: "windows1252" }, { step: "gunzip" }], "application/xml")).toBeNull();
+  });
+
+  test("a pattern that ends in .* takes a loose file with no ending, and no repository's file", () => {
+    const unwrap: NamedPipeline = { id: "unwrap", name: "Unwrap", steps: [{ step: "gunzip" }] };
+    const any: RendererDefault[] = [{ pattern: "Shipping/desadvIn.*", renderer: "source", pipeline: "unwrap" }];
+    const page = "wasm-fixture:survey-desk";
+    expect(defaultPipeline("Shipping/desadvIn", any, [unwrap], page)?.pattern).toBe("Shipping/desadvIn.*");
+    expect(defaultPipeline("Shipping/desadvIn", any, [unwrap])).toBeNull();
+    expect(openWith({ path: "Shipping/desadvIn", binary: false, text: "x" }, ALL, any).pattern).toBeNull();
+    for (const path of ["Shipping/desadvInX", "Billing/desadvIn", "Shipping/desadvOut"]) expect(defaultPipeline(path, any, [unwrap], page)).toBeNull();
   });
 });
 

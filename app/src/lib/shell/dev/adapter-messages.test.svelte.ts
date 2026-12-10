@@ -46,24 +46,25 @@ function countingBytes(asked: string[]): (handlers: Handlers) => Handlers {
   });
 }
 
-test("Messages lists the five messages in order with their steps and sizes, the second statusIn.json.gz marked written again, and the first is picked and shown", async () => {
+test("Messages lists the five messages in order with their steps and sizes, the second statusIn marked written again, and the first is picked and shown", async () => {
   const asked: string[] = [];
   await openPage(MESSAGES, countingBytes(asked));
   await until(() => files().length === 8, "the messages never drew");
   expect(files()).toEqual([
-    "statusIn.json.gz Written by Unlash 213 B *",
-    "ordersOut.edi Written by Lift 185 B",
-    "invoiceOut Written by Lash 710 B",
-    "desadvOut.idoc Written by Unlash 121 B",
+    "statusIn Written by Unlash 213 B *",
+    "ordersOut Written by Lift 185 B",
+    // Its size and its content type are known only once it was read (#2891).
+    "invoiceOut Written by Lash",
+    "desadvOut Written by Unlash 121 B",
     // It follows the first (#2848): the list says so, from `follows` alone (story 5, #2869).
-    "statusIn.json.gz Written by Lift · written again 210 B",
+    "statusIn Written by Lift · written again 210 B",
     // The failed transfer's three more (#2843): the last has no size its view knows.
-    "manifestOut.xml Written by Lash 3.0 MB",
-    "statusOut.xml Written by Lash 117 B",
-    "ackIn.json Written by Lash",
+    "manifestOut Written by Lash 3.0 MB",
+    "statusOut Written by Lash 117 B",
+    "ackIn Written by Lash",
   ]);
   await until(() => drawnAs() !== "reading", "the first message was never read");
-  expect(viewed()).toBe("Restow/statusIn.json.gz");
+  expect(viewed()).toBe("Restow/statusIn");
   // The first is picked without a word in the address, and only it was read.
   expect(location.hash).toBe(MESSAGES);
   expect(asked).toEqual([`${TRANSFER}-m1`]);
@@ -71,11 +72,11 @@ test("Messages lists the five messages in order with their steps and sizes, the 
   expect(offer()).toBe("These bytes look gzip-compressed.");
 });
 
-test("a pick in the address opens that message, and the XML one opens in the XML view by its content type", async () => {
+test("a pick in the address opens that message, and the XML one, whose type nobody knows yet, opens in the XML view by its text", async () => {
   await openPage(picking(3));
   await until(() => drawnAs() === "xml", "the invoice never opened in the XML view");
   expect(viewed()).toBe("Restow/invoiceOut");
-  expect(files().filter((row) => row.endsWith("*"))).toEqual(["invoiceOut Written by Lash 710 B *"]);
+  expect(files().filter((row) => row.endsWith("*"))).toEqual(["invoiceOut Written by Lash *"]);
   // Nothing on a message opens a file: no link in what it draws.
   expect(viewer()!.querySelectorAll("a[href]")).toHaveLength(0);
 });
@@ -86,7 +87,7 @@ test("a row is a link to its message's address, and pressed it opens that messag
   const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-filelist-file")[1]!;
   expect(row.getAttribute("href")).toBe(picking(2));
   press(row);
-  await until(() => viewed() === "Restow/ordersOut.edi" && drawnAs() !== "reading", "the EDIFACT message never opened");
+  await until(() => viewed() === "Restow/ordersOut" && drawnAs() !== "reading", "the EDIFACT message never opened");
   // ISO 8859-1 with an `ü`: not UTF-8, offered as Windows-1252.
   expect(offer()).toBe("These bytes are not UTF-8.");
 });
@@ -120,7 +121,7 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
         if (answer === null || (args["address"] as { path: string }).path !== `transfer/${TRANSFER}` || n++ === 0) return answer;
         const grown = structuredClone(answer);
         const list = grown.sections.flatMap((section) => section.blocks).find((block): block is Extract<ViewBlock, { type: "file_list" }> => block.type === "file_list");
-        list?.files.push({ file: { key: `${TRANSFER}-m6`, path: "Restow/ackIn.xml", content_type: "application/xml", size: 64, unchanging: true }, line: "Written by Lash" });
+        list?.files.push({ file: { key: `${TRANSFER}-m6`, path: "Restow/receiptIn", content_type: "application/xml", size: 64, unchanging: true }, line: "Written by Lash" });
         return grown;
       },
     };
@@ -133,7 +134,7 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
 
   await advanceWatch(2_000);
   await until(() => files().length === 9, "the watch never brought another message");
-  expect(files().at(-1)).toBe("ackIn.xml Written by Lash 64 B");
+  expect(files().at(-1)).toBe("receiptIn Written by Lash 64 B");
   const now = [...shown()!.querySelectorAll(".tf-filelist-file")];
   expect(rows.filter((row, at) => row !== now[at]), "the drawn rows are the same nodes, not drawn anew").toEqual([]);
   await advanceWatch(2_000);
@@ -169,17 +170,17 @@ test("Zen works on a message as on a file: Z draws the page in Zen mode while th
 test("a message too large says its size and whose limit, one gone says so, and one kept draws under when it was kept", async () => {
   await openPage(picking(`${TRANSFER}-big`));
   await until(() => why() !== "", "the large message said nothing");
-  expect(why()).toBe("Not read: manifestOut.xml is 3.0 MB, more than the source hands over (its own limit or its server's).");
+  expect(why()).toBe("Not read: manifestOut is 3.0 MB, more than the source hands over (its own limit or its server's).");
   expect(drawnAs()).toBe("large");
   expect(text(viewer()!.querySelector("header .tf-fmeta"))).toBe("3.0 MB · application/xml");
 
   location.hash = picking(`${TRANSFER}-gone`);
-  await until(() => viewed() === "Restow/ackIn.json" && drawnAs() === "gone", "the gone message never said so");
-  expect(why()).toBe("ackIn.json is no longer on the server, and nothing kept it.");
+  await until(() => viewed() === "Restow/ackIn" && drawnAs() === "gone", "the gone message never said so");
+  expect(why()).toBe("ackIn is no longer on the server, and nothing kept it.");
 
   location.hash = picking(`${TRANSFER}-kept`);
   await until(() => drawnAs() === "xml", "the kept message was never drawn as XML");
-  expect(why()).toMatch(/^The server no longer has statusOut\.xml\. This is the copy the source kept \S.* \d{2}:\d{2}\.$/);
+  expect(why()).toMatch(/^The server no longer has statusOut\. This is the copy the source kept \S.* \d{2}:\d{2}\.$/);
 });
 
 test("past knobas' own cap the viewer says so with the cap, and the Pipeline offers nothing to run", async () => {
@@ -188,7 +189,7 @@ test("past knobas' own cap the viewer says so with the cap, and the Pipeline off
     loose_bytes: () => frameLoose({ outcome: "too_large", size: 60 * 1024 * 1024, cap: 50 * 1024 * 1024 }),
   }));
   await until(() => why() !== "", "the large message said nothing");
-  expect(why()).toBe("Not read: desadvOut.idoc is 60.0 MB, more than knobas reads of a loose file (50.0 MB).");
+  expect(why()).toBe("Not read: desadvOut is 60.0 MB, more than knobas reads of a loose file (50.0 MB).");
   expect([...viewer()!.querySelectorAll("button")].map(text)).not.toContain("Pipeline");
 });
 
@@ -202,7 +203,7 @@ test("a read that failed says why and offers Read again, which reads it again", 
     },
   }));
   await until(() => drawnAs() === "refused", "the failure was never drawn");
-  expect(text(viewer()!.querySelector("[role=alert]"))).toBe("Could not read statusIn.json.gz: the yard did not answer within 30 s Read again");
+  expect(text(viewer()!.querySelector("[role=alert]"))).toBe("Could not read statusIn: the yard did not answer within 30 s Read again");
   failing = false;
   press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Read again")!);
   await until(() => offer() !== "", "the message was never read again");
@@ -216,7 +217,7 @@ test("Read again on a message a default's chain runs over runs the chain again t
   await openPage(picking(4), (handlers) => ({
     ...handlers,
     named_pipelines: () => [hex],
-    renderer_defaults: () => [{ pattern: "*.idoc", renderer: "text", pipeline: "hex-it" }],
+    renderer_defaults: () => [{ pattern: "*/desadvOut.*", renderer: "text", pipeline: "hex-it" }],
     loose_bytes: (args) => {
       if (failing) throw refused;
       return handlers["loose_bytes"]!(args);
@@ -250,7 +251,7 @@ test("Compare with before shows only on a message written again, and runs gunzip
   expect(compare(), "the first message follows none").toBeNull();
 
   location.hash = picking(5);
-  await until(() => viewed() === "Restow/statusIn.json.gz" && offer() !== "" && compare() !== null, "the message written again never opened");
+  await until(() => viewed() === "Restow/statusIn" && offer() !== "" && compare() !== null, "the message written again never opened");
   unwrap();
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
   expect(piped).toEqual([`${TRANSFER}-m5`]);
@@ -322,11 +323,11 @@ test("Download saves what the chain gave, asked of the backend by the message's 
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
   press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Download")!);
   await until(() => saved.length === 1 && text(document.querySelector(".tf-toasts")).includes("Saved"), "Download never saved");
-  expect(saved).toEqual([{ key: `${TRANSFER}-m1`, path: "Restow/statusIn.json.gz", steps: [{ step: "gunzip" }], version: 1 }]);
-  expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn.json to Downloads");
+  expect(saved).toEqual([{ key: `${TRANSFER}-m1`, path: "Restow/statusIn", steps: [{ step: "gunzip" }], version: 1 }]);
+  expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn to Downloads");
 });
 
-test("Download of the message written again asks for it as the second version, and it saves as statusIn-2.json", async () => {
+test("Download of the message written again asks for it as the second version, and it saves as statusIn-2", async () => {
   const saved: unknown[] = [];
   await openPage(picking(5), (handlers) => ({
     ...handlers,
@@ -340,9 +341,103 @@ test("Download of the message written again asks for it as the second version, a
   await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
   press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Download")!);
   await until(() => saved.length === 1 && text(document.querySelector(".tf-toasts")).includes("Saved"), "Download never saved");
-  // Both versions share one path (ruling S5, #2869): the count tells the two files apart.
+  // Both versions share one path (#2891): the count tells the two files apart.
   expect(saved).toEqual([{ key: `${TRANSFER}-m5`, version: 2 }]);
-  expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn-2.json to Downloads");
+  expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn-2 to Downloads");
+});
+
+test("Download of a message with no chain ends its name in the type its read told, once the list names it", async () => {
+  fakeClock();
+  await openPage(picking(3));
+  await until(() => drawnAs() === "xml", "the invoice never opened in the XML view");
+  const toast = () => text(document.querySelector(".tf-toasts"));
+  const download = () => press([...viewer()!.querySelectorAll("header button")].find((b) => text(b) === "Download")!);
+  download();
+  await until(() => toast().includes("Saved invoiceOut to Downloads"), `nobody knows the type yet: ${toast()}`);
+  await advanceWatch(2_000);
+  await until(() => files()[2] === "invoiceOut Written by Lash 710 B *", "the watch never brought the size");
+  download();
+  await until(() => toast().includes("Saved invoiceOut.xml to Downloads"), `the type never named the file: ${toast()}`);
+});
+
+/** `handlers` with the first view of the transfer naming no content type, and each after it naming `types`' by key. */
+function typedLater(types: Readonly<Record<string, string>>): (handlers: Handlers) => Handlers {
+  return (handlers) => {
+    const view = handlers["page_view"]!;
+    let n = 0;
+    return {
+      ...handlers,
+      page_view: (args) => {
+        const answer = structuredClone(view(args)) as SourceView;
+        const later = n++ > 0;
+        for (const block of answer.sections.flatMap((section) => section.blocks)) {
+          if (block.type !== "file_list") continue;
+          for (const { file } of block.files) {
+            const type = types[file.key];
+            if (type === undefined) continue;
+            delete file.content_type;
+            if (later) file.content_type = type;
+          }
+        }
+        return answer;
+      },
+    };
+  };
+}
+
+test("a watch read that brings the open message's content type draws nothing anew: its view, its header and its place stand", async () => {
+  fakeClock();
+  // Known as Markdown from the second view on, which would draw it in another view.
+  await openPage(picking(4), typedLater({ [`${TRANSFER}-m4`]: "text/markdown", [`${TRANSFER}-m2`]: "text/markdown" }));
+  await until(() => drawnAs() === "source", "the IDoc never opened as Source");
+  const meta = () => text(viewer()!.querySelector("header .tf-fmeta"));
+  const [drawn, words] = [[...viewer()!.children], meta()];
+  await advanceWatch(2_000);
+  await advanceWatch(2_000);
+  expect([drawnAs(), meta()]).toEqual(["source", words]);
+  expect([...viewer()!.children].filter((node, at) => node !== drawn[at]), "the same nodes").toEqual([]);
+  // Opened after the type was known, a message has it.
+  location.hash = picking(2);
+  await until(() => viewed() === "Restow/ordersOut" && drawnAs() === "markdown", `the type never drew the next one: ${drawnAs() ?? ""}`);
+});
+
+test("a content type the watch brings leaves an open comparison as it is and asks for neither side again", async () => {
+  fakeClock();
+  const asked: string[] = [];
+  const types = { [`${TRANSFER}-m1`]: "application/gzip", [`${TRANSFER}-m5`]: "application/gzip" };
+  await openPage(picking(5), (handlers) => countingBytes(asked)(typedLater(types)(handlers)));
+  await until(() => offer() !== "" && compare() !== null, "the message written again never opened");
+  press(compare()!);
+  await until(() => viewer()!.querySelector(".tf-lcmp [role=alert]") !== null, "the comparison never answered");
+  const panel = viewer()!.querySelector(".tf-lcmp [role=alert]");
+  expect(asked).toEqual([`${TRANSFER}-m5`, `${TRANSFER}-m1`]);
+  await advanceWatch(2_000);
+  await advanceWatch(2_000);
+  expect(asked).toEqual([`${TRANSFER}-m5`, `${TRANSFER}-m1`]);
+  expect(viewer()!.querySelector(".tf-lcmp [role=alert]")).toBe(panel);
+});
+
+test("the header's buttons keep their room, off, while ] reads the next message", async () => {
+  let land: (() => void) | null = null;
+  await openPage(picking(3), (handlers) => ({
+    ...handlers,
+    loose_bytes: async (args) => {
+      if ((args["file"] as LooseFile).key === `${TRANSFER}-m4`) await new Promise<void>((done) => (land = done));
+      return handlers["loose_bytes"]!(args);
+    },
+  }));
+  await until(() => drawnAs() === "xml", "the invoice never opened in the XML view");
+  const buttons = () => [...viewer()!.querySelectorAll<HTMLButtonElement>("header .tf-trail button")];
+  const before = buttons();
+  expect(before.map((b) => [text(b), b.disabled])).toEqual([["Render as XML view", false], ["Pipeline", false], ["Download", false], ["Run…", false]]);
+  key("]");
+  await until(() => drawnAs() === "reading" && land !== null, "the next message was never read");
+  expect(buttons().map((b) => [text(b), b.disabled])).toEqual([["Render as XML view", true], ["Pipeline", true], ["Download", true], ["Run…", true]]);
+  expect(buttons(), "the same buttons").toEqual(before);
+  (land as unknown as () => void)();
+  await until(() => drawnAs() === "source", "the IDoc never opened");
+  expect(buttons().map((b) => [text(b), b.disabled])).toEqual([["Render as Source", false], ["Pipeline", false], ["Download", false], ["Run…", false]]);
+  expect(buttons(), "the same buttons").toEqual(before);
 });
 
 test("Download on a chain that failed is off and says why", async () => {
@@ -405,7 +500,7 @@ test("a default's pipeline that fails on a message says which step failed, what 
   await openPage(picking(4), (handlers) => ({
     ...handlers,
     named_pipelines: () => [hex],
-    renderer_defaults: () => [{ pattern: "*.idoc", renderer: "text", pipeline: "hex-it" }],
+    renderer_defaults: () => [{ pattern: "*/desadvOut.*", renderer: "text", pipeline: "hex-it" }],
   }));
   await until(() => viewer()?.querySelector(".tf-stepfail") != null, "the failed step was never said");
   const said = viewer()!.querySelector(".tf-stepfail")!;

@@ -17,14 +17,14 @@ describe("a side of the comparison", () => {
   });
 
   test("a read that holds a NUL byte is binary, with no text to compare", () => {
-    expect(sideOfBytes(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]), "Shipping/statusIn.json.gz", "application/gzip")).toEqual({
+    expect(sideOfBytes(new Uint8Array([0x1f, 0x8b, 0x08, 0x00]), "Shipping/statusIn", "application/gzip")).toEqual({
       kind: "failed",
       why: "it is binary, with no text to compare: put a step that decodes it on the pipeline",
     });
   });
 
   test("a chain's text is the side, named by what the chain named it", () => {
-    expect(sideOfRun(done("statusIn.json", '{"a":1}\n'))).toEqual({ kind: "text", text: '{"a":1}', name: "statusIn.json", contentType: null });
+    expect(sideOfRun(done("statusIn.json", '{"a":1}\n'), [{ step: "gunzip" }], "application/gzip")).toEqual({ kind: "text", text: '{"a":1}', name: "statusIn.json", contentType: null });
   });
 
   test("a chain that failed, or gave bytes, says why", () => {
@@ -32,8 +32,8 @@ describe("a side of the comparison", () => {
       outcome: "failed",
       failure: { index: 1, name: "jq", why: "error", error: "not JSON", input: { size: 4, head: "", binary: false } },
     };
-    expect(sideOfRun(failed)).toEqual({ kind: "failed", why: "its pipeline failed at step 2, jq: not JSON" });
-    expect(sideOfRun({ outcome: "done", name: "a.bin", output: { kind: "bytes", base64: "AAEC", size: 3 } })).toEqual({
+    expect(sideOfRun(failed, [], null)).toEqual({ kind: "failed", why: "its pipeline failed at step 2, jq: not JSON" });
+    expect(sideOfRun({ outcome: "done", name: "a.bin", output: { kind: "bytes", base64: "AAEC", size: 3 } }, [], null)).toEqual({
       kind: "failed",
       why: "its pipeline gave 3 B of bytes, not text",
     });
@@ -41,8 +41,9 @@ describe("a side of the comparison", () => {
 });
 
 describe("what two sides compare as", () => {
-  test("two JSON texts compare by element, and their lines are diffed too", () => {
-    const got = compareSides("Restow/statusIn.json.gz", sideOfRun(done("statusIn.json", '{"status":"delivered"}')), sideOfRun(done("statusIn.json", '{"status":"returned"}')));
+  test("what gunzip gave two files with no ending compares by element where both are JSON, and their lines are diffed too", () => {
+    const unwrapped = (text: string) => sideOfRun(done("Restow/statusIn", text), [{ step: "gunzip" }], "application/gzip");
+    const got = compareSides("Restow/statusIn", unwrapped('{"status":"delivered"}'), unwrapped('{"status":"returned"}'));
     expect(got.kind).toBe("compared");
     if (got.kind !== "compared") return;
     expect(got.as).toBe("json");
@@ -59,6 +60,12 @@ describe("what two sides compare as", () => {
     expect(got.kind === "compared" && got.as).toBe("xml");
   });
 
+  test("XML read in another character set is the XML its content type says it was", () => {
+    const side = (text: string) => sideOfRun(done("Restow/invoiceOut", text), [{ step: "charset", charset: "windows1252" }], "application/xml");
+    const got = compareSides("Restow/invoiceOut", side("<a>1</a>"), side("<a>2</a>"));
+    expect(got.kind === "compared" && got.as).toBe("xml");
+  });
+
   test("an ending the viewer reads as XML or JSON names the kind before the content type does", () => {
     const named = (name: string, type: string | null) => compareSides(name, sideOfBytes(utf8("<a/>"), name, type), sideOfBytes(utf8("<a/>"), name, type));
     expect(named("Shipping/app.config", null)).toMatchObject({ as: "xml" });
@@ -70,15 +77,15 @@ describe("what two sides compare as", () => {
   });
 
   test("anything else, or XML beside JSON, compares by line", () => {
-    const plain = (text: string) => sideOfBytes(utf8(text), "Restow/desadvOut.idoc", "text/plain");
-    const got = compareSides("Restow/desadvOut.idoc", plain("EDI_DC40 1"), plain("EDI_DC40 2"));
+    const plain = (text: string) => sideOfBytes(utf8(text), "Restow/desadvOut", "text/plain");
+    const got = compareSides("Restow/desadvOut", plain("EDI_DC40 1"), plain("EDI_DC40 2"));
     expect(got.kind === "compared" && got.as).toBeNull();
-    const mixed = compareSides("x", sideOfRun(done("a.xml", "<a/>")), sideOfRun(done("a.json", "{}")));
+    const mixed = compareSides("x", sideOfRun(done("a.xml", "<a/>"), [], null), sideOfRun(done("a.json", "{}"), [], null));
     expect(mixed.kind === "compared" && mixed.as).toBeNull();
   });
 
   test("a side that failed is named with its reason in place of the diff, once both have answered", () => {
-    const ok = sideOfRun(done("a.json", "{}"));
+    const ok = sideOfRun(done("a.json", "{}"), [], null);
     const bad = { kind: "failed", why: "it could not be read: gone" } as const;
     expect(compareSides("a", bad, { kind: "reading" })).toEqual({ kind: "waiting" });
     expect(compareSides("a", bad, ok)).toEqual({ kind: "failed", before: "it could not be read: gone", after: null });

@@ -168,8 +168,9 @@
 .tf-fileview .tf-fpad { padding: 12px; }
 /* An example opened in the XML view (E1, #2626): its meta takes only the room the name and the trail leave, so *Copy*
    and *Save to Downloads* stay on the name's line when the explorer's meta (seed, parts, lines) replaces the seed's
-   shorter one. Cut, the whole line is its title. */
-.tf-exhead > .tf-fmeta { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+   shorter one. Cut, the whole line is its title. A loose file's header too (#2891): the facts give way before the
+   controls take a second line, so `[` and `]` onto a file with *Compare with before* move nothing under the header. */
+.tf-exhead > .tf-fmeta, .tf-loose > header > .tf-fmeta { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-banner { display: flex; gap: 10px; align-items: center; padding: 8px 12px; font-size: calc(var(--t-sm) * var(--fs)); border-bottom: 1px solid var(--rule); }
 .tf-banner.tf-warn { background: var(--warn-bg); color: var(--warn); }
 .tf-banner.tf-info { background: var(--info-bg); color: var(--info); }
@@ -671,7 +672,7 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 .tf-psave label { display: inline-flex; align-items: center; gap: 6px; }
 /* Its own line, under the fields and buttons (F-237). */
 .tf-psave .tf-psave-note { flex: 1 1 100%; text-align: right; }
-.tf-psave input { height: var(--control-h-sm); padding: 0 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--field); color: var(--ink); }
+.tf-psave input { max-width: 100%; height: var(--control-h-sm); padding: 0 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--field); color: var(--ink); }
 .tf-suggest { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--rule); background: var(--info-bg); color: var(--info); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-stepfail .tf-sfcols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .tf-stepfail .tf-sfcols b { display: block; font-size: calc(var(--t-xs) * var(--fs)); margin-bottom: 4px; }

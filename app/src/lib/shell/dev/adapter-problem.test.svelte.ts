@@ -42,8 +42,8 @@ test("a stopped transfer's Overview opens with its problem, drawn as the run pag
     "Lift",
     "The crane did not answer within 30 s.",
     "Retry",
-    "Message read: statusIn.json.gz",
-    "Answer: ordersOut.edi",
+    "Message read: statusIn",
+    "Answer: ordersOut",
     "2 other transfers of the Rail lane wait at Lift.",
   ]);
   const facts = shown()!.querySelector("dl")!;

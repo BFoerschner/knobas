@@ -41,6 +41,7 @@
     made = null,
     priority = 1,
     small = true,
+    off = null,
     store = sharedStore,
     layers = sharedLayers,
   }: {
@@ -65,6 +66,8 @@
     /** Which `X` opens where several stand: the file's over the folder's over the repository's. */
     priority?: number;
     small?: boolean;
+    /** Why nothing can be run yet, which draws the button off: a loose file still being read, or one not read (#2891). */
+    off?: string | null;
     store?: OneOffs;
     layers?: Layers;
   } = $props();
@@ -101,7 +104,7 @@
   const takes = $derived(
     store.commands.filter((c) =>
       target.kind === "loose"
-        ? takesLoose(c, target.file.path)
+        ? takesLoose(c, target.file.path, target.file.content_type ?? null)
         : target.kind === "range"
         ? takesRange(c, facts)
         : target.kind === "commit"
@@ -169,8 +172,11 @@
   $effect(() => {
     const p = priority;
     return store.menu(p, () => {
-      if (!notCloned) open = true;
+      if (!notCloned && off === null) open = true;
     });
+  });
+  $effect(() => {
+    if (off !== null) open = false;
   });
 
   const tone = (c: OneOff, t: OneOffTarget = targetFor(c)) => {
@@ -197,8 +203,8 @@
     aria-haspopup="menu"
     aria-expanded={open}
     aria-label="Run…"
-    disabled={notCloned}
-    title={notCloned ? "Not cloned on this machine" : "Run one of your commands on this (X)"}
+    disabled={notCloned || off !== null}
+    title={off ?? (notCloned ? "Not cloned on this machine" : "Run one of your commands on this (X)")}
     onclick={(event) => {
       event.stopPropagation();
       open = !open;

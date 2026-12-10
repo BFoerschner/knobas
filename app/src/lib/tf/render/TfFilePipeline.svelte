@@ -14,14 +14,16 @@
   #2265: *Add step* also lists the person's own command steps (*Your commands*, saved in Settings › Renderers).
   *Save as default for `*.json.gz`…* asks for a name and a pattern and hands them to `onsave`; a pipeline shown
   because it is a pattern's default says so where *Not saved* stands. On a loose file (#2850) `saves` puts one such
-  button per pattern in its place, each in its own words (*Save as default for desadvOut.idoc in Restow…*, *…in every
-  folder*), and the same form opens on the pattern pressed.
+  button per pattern in its place, each in its own words (*Save as default for desadvOut in Restow…*, *…in every
+  folder…*), and the same form opens on the pattern pressed.
 
   On a value (the XML view's design, 2026-11-23, section 16; `source="value"`): `value → step → step → renderer`, the
   last box a select of the renderers that can take what the chain gives, and where the chain came from said in
   `status` (*knobas's guess*, *Kept as …*).
 -->
 <script lang="ts">
+  import { untrack } from "svelte";
+
   import type { CommandStep } from "../../ipc/app";
   import type { PipeFormat, PipeStep } from "../../ipc/entity";
   import { CHARSETS, FORMATS, STEP_CHOICES, moveStep, nameAfter, stepName, withStep } from "../../render/pipeline";
@@ -111,6 +113,8 @@
   let over = $state<number | null>(null);
   /** The *Save as default* form, while it is open. */
   let saving = $state<{ name: string; pattern: string } | null>(null);
+  /** The pattern field's width in characters, set as the form opens: a longer pattern shows its end, and typing moves nothing. */
+  const patternSize = $derived(saving === null ? 20 : untrack(() => Math.min(60, Math.max(20, (saving?.pattern.length ?? 0) + 1))));
   let storing = $state(false);
   let saveFace = $state<HTMLButtonElement | null>(null);
   /** What *Save* waits for, in words beside it (design system, the enabled rule). */
@@ -362,7 +366,7 @@
       }}
     >
       <label>Name <input aria-label="Pipeline name" bind:value={saving.name} placeholder="Gzipped JSON" spellcheck="false" /></label>
-      <label>Default for <input class="tf-pmono" aria-label="File pattern" bind:value={saving.pattern} spellcheck="false" /></label>
+      <label>Default for <input class="tf-pmono" aria-label="File pattern" size={patternSize} bind:value={saving.pattern} spellcheck="false" /></label>
       {#if saveNeeds !== null}<p class="tf-dwhy" role="status">{saveNeeds}</p>{/if}
       <button type="submit" class="tf-btn tf-sm tf-primary" disabled={storing || saveNeeds !== null}>Save</button>
       <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => (saving = null)}>Cancel</button>

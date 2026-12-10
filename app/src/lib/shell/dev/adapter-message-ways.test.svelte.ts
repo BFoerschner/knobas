@@ -36,28 +36,28 @@ async function opened(n: number, name: string): Promise<void> {
 
 test("a trace chip on the step that wrote a message opens Messages with it picked", async () => {
   await openPage(`${AT}?tab=trace`);
-  const chip = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a.tf-tl-chip") ?? [])].find((a) => text(a) === "ordersOut.edi") ?? null;
+  const chip = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a.tf-tl-chip") ?? [])].find((a) => text(a) === "ordersOut") ?? null;
   await until(() => chip() !== null, "the trace never drew the chip");
   // *Lift*, the second step, wrote the second message: its heading carries the chip.
   expect(text(chip()!.closest("li")?.querySelector(".tf-tl-label") ?? chip()!.closest("li"))).toContain("Lift");
   press(chip()!);
-  await opened(2, "ordersOut.edi");
+  await opened(2, "ordersOut");
 });
 
 test("the problem block links the message its step read and the answer it got, beside its action, and each opens it", async () => {
   await openPage(AT);
   await until(() => links().length === 2, "the problem's links never drew");
-  expect(links().map(text)).toEqual(["Message read: statusIn.json.gz", "Answer: ordersOut.edi"]);
+  expect(links().map(text)).toEqual(["Message read: statusIn", "Answer: ordersOut"]);
   expect([...problem()!.querySelectorAll("button")].map(text)).toEqual(["Retry"]);
   press(links()[1]!);
-  await opened(2, "ordersOut.edi");
+  await opened(2, "ordersOut");
   expect(writes, "a link writes nothing").toEqual([]);
 });
 
 test("Overview lists the first messages short, says how many there are, with no viewer, and a row opens Messages with it picked", async () => {
   await openPage(AT);
   await until(() => files().length === 4, "the short list never drew");
-  expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc"]);
+  expect(files(), "nothing is picked on the short list").toEqual(["statusIn", "ordersOut", "invoiceOut", "desadvOut"]);
   // Cut at a limit (#2869), the list says so, as a timeline does: a failed transfer wrote eight (#2843).
   expect(text(shown()!.querySelector(".tf-filelist-cut"))).toBe("Showing the first 4 of 8 files.");
   expect(viewer()).toBeNull();

@@ -27,7 +27,11 @@
  *   (`page`), `null` for a repository's file, so a file never meets a scoped row; a row with no scope takes both.
  */
 import type { NamedPipeline, RendererDefault } from "../ipc/app";
+import CONTENT_ENDINGS from "./content-endings.json";
+import { endingOf, isJsonFile } from "./json-sniff";
+import type { PipeStep } from "../ipc/entity";
 import { accepts, fits, SOURCE, type Renderer } from "./registry";
+import { isXmlFile } from "./xml-sniff";
 
 export type { RendererDefault };
 
@@ -64,6 +68,16 @@ function inScope(d: RendererDefault, page: string | null): boolean {
 }
 
 /**
+ * Whether `pattern` takes the file at `path` read on `page`. A loose file's path may have no ending (spec #2838, #2891),
+ * so there a pattern that ends in `.*` takes the name without one too: `Shipping/desadvIn.*` takes `Shipping/desadvIn`.
+ * A repository's file (`page` `null`) is taken by its own name alone.
+ */
+function takes(pattern: string, path: string, page: string | null): boolean {
+  if (accepts(pattern, path)) return true;
+  return page !== null && pattern.endsWith(".*") && endingOf(path) === "" && accepts(pattern.slice(0, -2), path);
+}
+
+/**
  * The rows of `defaults` whose pattern takes `path` on `page`, the one that decides first. Of two equally specific
  * patterns, the page's own row decides before one with no scope: `*.json` made a default on a message wins there over
  * the `*.json` every file shares, which it was saved beside (#2850).
@@ -71,7 +85,7 @@ function inScope(d: RendererDefault, page: string | null): boolean {
 function taking(path: string, defaults: readonly RendererDefault[], page: string | null): RendererDefault[] {
   return defaults
     .map((d, at) => ({ d, at }))
-    .filter(({ d }) => inScope(d, page) && accepts(d.pattern, path))
+    .filter(({ d }) => inScope(d, page) && takes(d.pattern, path, page))
     .sort((a, b) => specificity(b.d.pattern) - specificity(a.d.pattern) || Number(scoped(b.d)) - Number(scoped(a.d)) || a.at - b.at)
     .map(({ d }) => d);
 }
@@ -115,14 +129,15 @@ export function openWith(
 }
 
 /**
- * The ending a content type names (spec #2838, #2842): the one a file of that type would have, which picks the renderer
- * a loose file opens with where no default takes its path. A structured suffix (`+xml`, `+json`) names its format;
- * parameters (`; charset=…`) are left out. `null` for a type that names none knobas draws by.
+ * The ending a content type names (spec #2838, #2842): the one a file of that type would have. It picks the renderer a
+ * loose file opens with where no default takes its path, and *Download* ends its name in it (#2891): the backend's
+ * `content_ending` reads the same `content-endings.json`. A structured suffix (`+xml`, `+json`) names its format;
+ * parameters (`; charset=…`) are left out. `null` for a type that names none.
  */
 export function contentEnding(contentType: string | null): string | null {
   if (contentType === null) return null;
   const type = contentType.split(";")[0]!.trim().toLowerCase();
-  const known = CONTENT_ENDINGS[type];
+  const known = (CONTENT_ENDINGS as Readonly<Record<string, string>>)[type];
   if (known !== undefined) return known;
   if (type.endsWith("+xml")) return ".xml";
   if (type.endsWith("+json")) return ".json";
@@ -130,23 +145,47 @@ export function contentEnding(contentType: string | null): string | null {
   return null;
 }
 
-const CONTENT_ENDINGS: Readonly<Record<string, string>> = {
-  "application/xml": ".xml",
-  "text/xml": ".xml",
-  "application/json": ".json",
-  "application/x-ndjson": ".ndjson",
-  "application/pdf": ".pdf",
-  "text/markdown": ".md",
-  "text/html": ".html",
-  "application/java-archive": ".jar",
-  "image/svg+xml": ".svg",
-  "image/jpeg": ".jpg",
-};
+/** The last character of `text` that is no white space; empty where it has none. */
+function lastOf(text: string): string {
+  let at = text.length - 1;
+  while (at >= 0 && /\s/.test(text[at]!)) at -= 1;
+  return at < 0 ? "" : text[at]!;
+}
 
 /**
- * What a loose file opens with (spec #2838, #2842): the default whose pattern takes its path best, as a file does;
- * where none does, the renderer its content type names ({@link contentEnding}), if that one takes the file as read;
- * else what its path alone opens it with. The content type's renderer joins the switcher's list first.
+ * The ending `text` shows it would have (#2891), for a file whose path has none: `.xml` where it starts with a tag or an
+ * XML declaration and ends with `>`, `.json` where it starts as an object or an array and ends as one. Its start and its
+ * end alone are read, never the whole. A page of HTML is no XML document. `null` for any other text.
+ */
+export function textEnding(text: string): ".xml" | ".json" | null {
+  const last = lastOf(text);
+  if (last === ">") return isXmlFile(text, "loose.xml") && !/^\s*(<!doctype\s+html|<html)\b/i.test(text.slice(0, 256)) ? ".xml" : null;
+  if (last !== "}" && last !== "]") return null;
+  // `[2026-12-01] started [ok]` is a log's line: what follows the bracket has to start a value.
+  return isJsonFile(text, "loose.json") && /^\ufeff?\s*(\{\s*["}]|\[\s*([\]{["-]|-?\d+(\.\d+)?([eE][+-]?\d+)?\s*[,\]]|true\b|false\b|null\b))/.test(text.slice(0, 4096)) ? ".json" : null;
+}
+
+/** The content type of what `steps` gave a file of `contentType` (#2891): its own where they change the encoding alone, else unknown. */
+export function typeAfter(steps: readonly PipeStep[], contentType: string | null): string | null {
+  return steps.every((step) => step.step === "charset") ? contentType : null;
+}
+
+/**
+ * The endings a loose file is known by beside its path, the one that decides first: its content type's, then, where its
+ * path has none, its text's (#2891).
+ */
+export function knownEndings(file: { path: string; binary: boolean; text?: string }, contentType: string | null): string[] {
+  const typed = contentEnding(contentType);
+  const said = endingOf(file.path) === "" && !file.binary && file.text !== undefined ? textEnding(file.text) : null;
+  return [typed, said].filter((ending) => ending !== null);
+}
+
+/**
+ * What a loose file, or what its pipeline gave, opens with (spec #2838, #2842): the default whose pattern takes its path
+ * best, as a file does; where none does, what a file of its content type's ending opens with, if that takes the file as
+ * read, and where it has no type and no ending, what one of its text's does ({@link knownEndings}, #2891). So a default
+ * for `*.json` takes a message known as JSON. Else what its path alone opens it with. That renderer joins the
+ * switcher's list.
  */
 export function openLoose(
   file: { path: string; binary: boolean; text?: string },
@@ -157,13 +196,13 @@ export function openLoose(
 ): Opened {
   const opened = openWith(file, all, defaults, page);
   if (opened.pattern !== null) return opened;
-  const ending = contentEnding(contentType);
-  if (ending === null) return opened;
-  // Source takes any text whatever its type: it is no renderer the type names.
-  const named = openWith({ ...file, path: `loose${ending}` }, all, []).renderer;
-  if (named === null || named.id === SOURCE.id) return opened;
-  const offered = opened.offered.includes(named) ? opened.offered : [named, ...opened.offered];
-  return { offered, renderer: named, pattern: null };
+  for (const ending of knownEndings(file, contentType)) {
+    const named = openWith({ ...file, path: `${file.path}${ending}` }, all, defaults, page);
+    // Source takes any text whatever its type: it is no renderer the ending names, unless a default names it.
+    if (named.renderer === null || (named.pattern === null && named.renderer.id === SOURCE.id)) continue;
+    return { ...named, offered: [...named.offered, ...opened.offered.filter((r) => !named.offered.includes(r))] };
+  }
+  return opened;
 }
 
 /** The pattern *Make default* writes for a file: `*.<extension>`, lowercase, or the file's whole name without one. */
@@ -209,7 +248,7 @@ function withRow(list: readonly RendererDefault[], pattern: string, given: strin
 
 /**
  * What the bar on a loose file offers to save a pipeline as (spec #2838, #2850), each kept for the page it is read on:
- * its own folder and name (`Restow/desadvOut.idoc`), and that name under any folder, its folder a `*`. The words
+ * its own folder and name (`Restow/desadvOut`), and that name under any folder, its folder a `*`. The words
  * come from the path. A path with no folder offers its name alone.
  */
 export function looseSaves(path: string): { pattern: string; words: string }[] {
@@ -218,7 +257,7 @@ export function looseSaves(path: string): { pattern: string; words: string }[] {
   if (cut <= 0) return [{ pattern: name, words: `Save as default for ${name}…` }];
   return [
     { pattern: path, words: `Save as default for ${name} in ${path.slice(0, cut)}…` },
-    { pattern: `*/${name}`, words: "…in every folder" },
+    { pattern: `*/${name}`, words: "…in every folder…" },
   ];
 }
 

@@ -7,16 +7,20 @@
     with, here with `from` filled (the JSON view's query, *Use as this file's pipeline*) and no repository: relative links
     and images, places in the address, the schema check and the JAR view stay off, and nothing on it opens a file.
   - **What it opens with** (`openLoose`): the default whose pattern takes its path best, as a file; else the renderer
-    its content type names; else what its path does. *Render as* switches as on the Code page.
+    its content type names, and for a path with no ending the one its text shows (#2891); else what its path does. What
+    the chain gave opens the same way, its content type kept where the chain changed the encoding alone. *Render as*
+    switches as on the Code page. The content type is the one the list named when the file opened: one the source learns
+    from the read and a watch read brings later redraws nothing under the reader.
   - **The pipeline bar** is the Code page's, and its failed step (`TfStepFailure`). A default that names a pipeline for its path runs it; *Pipeline* opens an
     empty one. The chain runs in the backend over the bytes it reads itself (`reads.piped`).
   - **Defaults kept for the page** (#2850, ADR-0059): the bar saves a chain as *Save as default for `<name>` in
-    `<folder>`…* or *…in every folder* (`looseSaves`), and *Render as*'s *Make default* saves a renderer, each scoped to
+    `<folder>`…* or *…in every folder…* (`looseSaves`), and *Render as*'s *Make default* saves a renderer, each scoped to
     the page (`reads.page`), so it takes that page's loose files and never a repository's file. Defaults with no scope take a loose file as they take a file. The bar
     says which default ran, and *on this page* for a scoped one.
   - ***Download*** (#2849, ADR-0059): what the chain gave, or the bytes as read where there is no chain, saved to the
-    Downloads folder by the backend under the name the run gives (`statusIn.json` from `statusIn.json.gz` through
-    gunzip). The backend runs the chain again where it runs it here, so nothing decoded crosses back. Off while the
+    Downloads folder by the backend under the name the run gives, with the content type's ending where the chain gives
+    none of its own and the type is known (`invoiceOut.xml`), and a count where an earlier file of the list has its path
+    (`version`, #2891). The backend runs the chain again where it runs it here, so nothing decoded crosses back. Off while the
     chain runs and where it failed, saying why: the one press that writes a loose file's content to disk (ADR-0069).
     The value viewer's *Download* is the same save, under the name the value viewer gives. While *Compare with before*
     is drawn it still saves this version's output, not the comparison, and its title says so (#2869).
@@ -32,6 +36,8 @@
     whose limit (knobas' 50 MiB, or the source's own or its server's); *no longer there*; and *kept*, the file drawn as
     read under a line that says the server no longer has it and when the source kept it. A read that failed says why
     and offers *Read again*.
+  - **The header keeps its room** (#2891): *Render as*, *Pipeline*, *Download* and *Run…* stay drawn and off while the
+    next file is read or a chain runs, so stepping with `[` and `]` moves nothing.
   - **Compare with before** (#2848): on a loose file that follows another (`before`), the header's *This version |
     Compare with before*. Pressed, the one before is read as this one is, through the same chain, and what the two gave
     is compared in the file's place (`TfLooseCompare`). Nothing is read for it before the press.
@@ -68,7 +74,7 @@
   import { folderRenderFrame } from "../../ipc/app";
   import { ipcErrorMessage } from "../../ipc";
   import { ipcCommands, type CommandPort } from "../../render/command";
-  import { defaultPipeline, looseSaves, makeDefaultPattern, openLoose, openWith, withPipeline } from "../../render/defaults";
+  import { defaultPipeline, looseSaves, makeDefaultPattern, openLoose, typeAfter, withPipeline } from "../../render/defaults";
   import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
   import { isBinary, pipedFile, savedAs, sized, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
@@ -104,7 +110,7 @@
     file: LooseFile;
     /** The loose file it follows (`file.follows`), where its list holds one: *Compare with before* compares the two. */
     before?: LooseFile | null;
-    /** Its place from 1 in its list's chain of `follows` (#2869): *Download* names a version written again by its count. */
+    /** Its place from 1 among its list's files at its path (#2891): *Download* counts a later one's name. */
     version?: number;
     reads: LooseReads;
     defaults?: RendererDefaults;
@@ -130,7 +136,19 @@
   // would run again on every landing, its pipeline reading the bytes from the source again.
   const key = $derived(file.key);
   const path = $derived(file.path);
-  const contentType = $derived(file.content_type ?? null);
+  // As the list named it when the file opened (#2891): a source may learn it from this very read, and a watch read that
+  // brought it would draw the open file anew.
+  const contentType = $derived.by(() => {
+    void key;
+    return untrack(() => file.content_type ?? null);
+  });
+  /** What the byte read answered, as the viewer draws it. */
+  function readOf({ read: got, bytes }: LooseGot): Read {
+    if (got.outcome === "too_large") return { kind: "large", size: got.size, cap: got.cap };
+    if (got.outcome === "gone") return { kind: "gone" };
+    const binary = isBinary(bytes);
+    return { kind: "read", bytes, binary, text: binary ? "" : new TextDecoder().decode(bytes), kept: got.outcome === "kept" ? got.at : null };
+  }
   $effect(() => {
     void key;
     void again;
@@ -139,15 +157,7 @@
     untrack(() => reads)
       .bytes(untrack(() => file))
       .then(
-        ({ read: got, bytes }) => {
-          if (!live) return;
-          if (got.outcome === "too_large") read = { kind: "large", size: got.size, cap: got.cap };
-          else if (got.outcome === "gone") read = { kind: "gone" };
-          else {
-            const binary = isBinary(bytes);
-            read = { kind: "read", bytes, binary, text: binary ? "" : new TextDecoder().decode(bytes), kept: got.outcome === "kept" ? got.at : null };
-          }
-        },
+        (got) => live && (read = readOf(got)),
         (cause: unknown) => live && (read = { kind: "refused", why: ipcErrorMessage(cause) }),
       );
     return () => {
@@ -193,31 +203,34 @@
   // As strings, for the reason `key` is: a watch read lands the list, and with it `before`, as new objects.
   const beforeKey = $derived(before?.key ?? null);
   const beforePath = $derived(before?.path ?? null);
-  const beforeType = $derived(before?.content_type ?? null);
+  const beforeType = $derived.by(() => {
+    void beforeKey;
+    return untrack(() => before?.content_type ?? null);
+  });
   /** Comparing, while the list still holds the one it follows: a watch read that drops it shows this version again. */
   const compared = $derived(comparing && beforeKey !== null);
   let earlier = $state.raw<CompareSide>({ kind: "reading" });
+  /** A version's side with no chain over it: what its read gave, or why it gave none. */
+  function sideOfRead(got: Read, named: string, type: string | null): CompareSide {
+    if (got.kind === "reading") return { kind: "reading" };
+    if (got.kind === "refused") return unread(got.why);
+    return got.kind === "read" ? sideOfBytes(got.bytes, named, type) : unread(unreadWhy(got, named));
+  }
   $effect(() => {
     if (!compared || beforeKey === null || beforePath === null) return;
-    const [now, at, named, type] = [chain, beforeKey, beforePath, beforeType];
+    const [now, named, type] = [chain, beforePath, beforeType];
     earlier = { kind: "reading" };
     let live = true;
-    void at;
     const from = untrack(() => reads);
     const one = untrack(() => before);
     if (one === null) return;
     const asked: Promise<CompareSide> =
       now === null
         ? from.bytes(one).then(
-            ({ read: got, bytes }) =>
-              got.outcome === "gone"
-                ? unread(unreadWhy({ kind: "gone" }, named))
-                : got.outcome === "too_large"
-                  ? unread(unreadWhy({ kind: "large", size: got.size, cap: got.cap }, named))
-                  : sideOfBytes(bytes, named, type),
+            (got) => sideOfRead(readOf(got), named, type),
             (cause: unknown) => unread(ipcErrorMessage(cause)),
           )
-        : from.piped(one, now).then(sideOfRun, (cause: unknown) => unpiped(ipcErrorMessage(cause)));
+        : from.piped(one, now).then((run) => sideOfRun(run, now, type), (cause: unknown) => unpiped(ipcErrorMessage(cause)));
     void asked.then((side) => live && (earlier = side));
     return () => {
       live = false;
@@ -225,12 +238,9 @@
   });
   /** This file's side: what it read, or what its chain gave. */
   const later = $derived.by((): CompareSide => {
-    if (read.kind === "reading") return { kind: "reading" };
-    if (read.kind === "refused") return unread(read.why);
-    if (read.kind === "large" || read.kind === "gone") return unread(unreadWhy(read));
-    if (chain === null) return sideOfBytes(read.bytes, path, contentType);
+    if (chain === null || read.kind !== "read") return sideOfRead(read, path, contentType);
     if (pipeRefused !== null) return unpiped(pipeRefused);
-    return ran === null ? { kind: "reading" } : sideOfRun(ran);
+    return ran === null ? { kind: "reading" } : sideOfRun(ran, chain, contentType);
   });
 
   // -- the offer, from the bytes in hand, before the file is drawn --------------------------------------------------
@@ -247,9 +257,7 @@
     if (chain === null) return asRead;
     return ran !== null && ran.outcome === "done" ? pipedFile(ran) : null;
   });
-  const opened = $derived(
-    drawn === null ? null : drawn === asRead ? openLoose(drawn, contentType, allRenderers(), defaults.list, page) : openWith(drawn, allRenderers(), defaults.list, page),
-  );
+  const opened = $derived(drawn === null ? null : openLoose(drawn, typeAfter(chain ?? [], contentType), allRenderers(), defaults.list, page));
   /** The renderer picked in the header's switch, for this file. */
   let switched = $state<string | null>(null);
   $effect(() => {
@@ -268,8 +276,25 @@
   });
   const switchPattern = $derived(opened === null || drawn === null ? "" : makeDefaultPattern(opened, drawn.path));
 
+  // -- the header's room (#2891) -----------------------------------------------------------------------------------
+
+  /** Nothing of the file is drawn yet: it is being read, or its chain runs. */
+  const waiting = $derived(read.kind === "reading" || (read.kind === "read" && running));
+  /** What the switch draws from, where a renderer takes the file, and whether *Pipeline* stands; `null` with no file read. */
+  const head = $derived(
+    waiting || read.kind !== "read"
+      ? null
+      : { picker: opened === null || shown === null ? null : { opened, shown, pattern: switchPattern }, pipeline: steps === null && offer === null },
+  );
+  /** The last file's, kept while the next one is read, off. */
+  let lastHead = $state.raw<typeof head>(null);
+  $effect(() => {
+    if (head !== null) lastHead = head;
+  });
+  const heading = $derived(head ?? (waiting ? lastHead : null));
+
   async function makeDefault(chosen: Renderer) {
-    // A default made on a message is kept for its page (story 38), as the bar's saves are: a repository's file is untouched.
+    // A default made on a loose file is kept for its page (story 38), as the bar's saves are: a repository's file is untouched.
     if (await saveAsDefault((list) => defaults.save(list), defaults.list, switchPattern, chosen, page)) switched = null;
   }
 
@@ -289,15 +314,13 @@
   }
 
   /** Why *Download* is off, or `null` where it can be pressed. */
-  const notSaved = $derived(
-    running
-      ? "The pipeline is still running"
-      : failure !== null
-        ? `Step ${failure.index + 1}, ${failure.name}, failed: nothing to save`
-        : pipeRefused !== null
-          ? `The pipeline could not read the file: nothing to save`
-          : null,
-  );
+  const notSaved = $derived.by((): string | null => {
+    if (read.kind === "reading") return "The file is still being read";
+    if (read.kind !== "read") return "Nothing was read: nothing to save";
+    if (running) return "The pipeline is still running";
+    if (failure !== null) return `Step ${failure.index + 1}, ${failure.name}, failed: nothing to save`;
+    return pipeRefused === null ? null : "The pipeline could not read the file: nothing to save";
+  });
   async function download() {
     try {
       const saved = await reads.save(file, $state.snapshot(chain) ?? [], undefined, version);
@@ -342,6 +365,9 @@
   /** The size the header says: the bytes read, else what the read or the view knows. */
   const size = $derived(read.kind === "read" ? read.bytes.length : read.kind === "large" && read.size !== null ? read.size : (file.size ?? null));
 
+  /** The facts after its path: its size and its content type, each where it is known. */
+  const facts = $derived([size === null ? null : sized(size), contentType].filter((fact) => fact !== null).join(" · "));
+
   /** What *Run…* runs on: the file by its source and key, through the chain shown, read by the backend itself. */
   const runTarget = $derived.by((): OneOffTarget | null => {
     const runs = reads.runs;
@@ -354,7 +380,7 @@
 <article class="tf-fileview tf-loose" data-shows={shown?.id ?? read.kind}>
   <header>
     <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{path.slice(0, cut)}</span>{/if}{path.slice(cut)}</span>
-    <span class="tf-dim tf-small tf-fmeta">{size !== null ? sized(size) : ""}{file.content_type !== undefined ? ` · ${file.content_type}` : ""}</span>
+    <span class="tf-dim tf-small tf-fmeta" title={facts}>{facts}</span>
     <span class="tf-trail">
       {#if before !== null}
         <span class="tf-seg" role="group" aria-label="Show">
@@ -362,18 +388,15 @@
           <button type="button" aria-pressed={comparing} onclick={() => (comparing = true)}>Compare with before</button>
         </span>
       {/if}
-      {#if opened !== null && shown !== null}
-        <TfRendererSwitch {opened} {shown} pattern={switchPattern} onpick={(r) => (switched = r.id)} onmakedefault={(r) => void makeDefault(r)} />
+      {#if heading !== null && heading.picker !== null}
+        <TfRendererSwitch {...heading.picker} off={head === null} onpick={(r) => (switched = r.id)} onmakedefault={(r) => void makeDefault(r)} />
       {/if}
-      {#if steps === null && offer === null && read.kind === "read"}
-        <button type="button" class="tf-btn tf-sm" bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
+      {#if heading !== null && heading.pipeline}
+        <button type="button" class="tf-btn tf-sm" disabled={head === null} bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
       {/if}
-      {#if read.kind === "read"}
-        <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? (compared ? "Save this version's output to Downloads" : "Save what it shows to Downloads")} onclick={() => void download()}>Download</button>
-      {/if}
-      <!-- With *Download*, once read: drawn before it, it would move when *Download* lands. -->
-      {#if read.kind === "read" && runTarget !== null && reads.runs !== undefined}
-        <TfRunMenu entityId={reads.runs.source} repo={reads.runs.name} target={runTarget} checkout={null} />
+      <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? (compared ? "Save this version's output to Downloads" : "Save what it shows to Downloads")} onclick={() => void download()}>Download</button>
+      {#if runTarget !== null && reads.runs !== undefined}
+        <TfRunMenu entityId={reads.runs.source} repo={reads.runs.name} target={runTarget} checkout={null} off={read.kind === "reading" ? "The file is still being read" : read.kind !== "read" ? "Nothing was read to run a command on" : null} />
       {/if}
     </span>
   </header>
