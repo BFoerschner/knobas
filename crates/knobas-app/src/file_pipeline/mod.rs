@@ -751,7 +751,9 @@ pub async fn run_on_loose(
     let lent = live
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
-    let pipeline = pipeline_key(steps, commands, limits);
+    // The path names the run's output, and the value viewer hands one of its
+    // own, so it is part of what the run is kept by.
+    let pipeline = format!("{}\n{}", file.path, pipeline_key(steps, commands, limits));
     if file.unchanging
         && let Some(kept) = live.kept_loose_run(&lent, &file.key, &pipeline)
     {

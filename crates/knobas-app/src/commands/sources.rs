@@ -463,6 +463,83 @@ pub async fn loose_piped_inner(
     }
 }
 
+/// *Download* on a loose file (spec #2838, #2849, ADR-0059): what `steps`
+/// gave over it, written to the Downloads folder under `name`, or where that
+/// is `None` the last part of the name the run gives its output
+/// (`statusIn.json.gz` through gunzip is `statusIn.json`), a free name beside
+/// a file there; answers the path. The value viewer gives its own name
+/// (#2845), as it does to [`entity_file_piped_save`](crate::commands::entity::entity_file_piped_save).
+/// The run is read again where [`loose_piped`] reads it, so what it decoded
+/// never crosses to the web view and back. A run that failed writes nothing.
+/// The one press that writes a loose file's content to disk (ADR-0069).
+///
+/// # Errors
+///
+/// As [`loose_piped`]; a failed run, naming its step and what it said; no
+/// Downloads folder; the write.
+#[tauri::command]
+pub async fn loose_piped_save<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    at: knobas_source::view::LooseAt,
+    file: knobas_source::view::LooseFile,
+    steps: Vec<crate::file_pipeline::PipeStep>,
+    name: Option<String>,
+) -> Result<String, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let commands = crate::commands::api::commands_for(&app, &steps).await?;
+    let dir = dirs::download_dir().ok_or_else(|| {
+        IpcError::new(
+            crate::IpcErrorCode::Internal,
+            "This computer has no Downloads folder.",
+        )
+    })?;
+    let saved = loose_piped_save_inner(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        (&source_id, &at, &file),
+        &steps,
+        &commands,
+        name.as_deref(),
+        &dir,
+    )
+    .await?;
+    Ok(saved.display().to_string())
+}
+
+/// [`loose_piped_save`]'s body, reachable from a test: `dir` is the folder
+/// it saves into, `name` the name it saves under where one is given.
+///
+/// # Errors
+///
+/// As [`loose_piped_save`].
+#[allow(clippy::too_many_arguments)]
+pub async fn loose_piped_save_inner(
+    pool: &sqlx::PgPool,
+    secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
+    registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    live: &crate::sources::live::LiveSources,
+    loose: (
+        &str,
+        &knobas_source::view::LooseAt,
+        &knobas_source::view::LooseFile,
+    ),
+    steps: &[crate::file_pipeline::PipeStep],
+    commands: &[crate::file_pipeline::saved::CommandStep],
+    name: Option<&str>,
+    dir: &std::path::Path,
+) -> Result<std::path::PathBuf, IpcError> {
+    let run = loose_piped_inner(pool, secrets, registry, live, loose, steps, commands).await?;
+    let name = match (name, &run) {
+        (Some(name), _) => name.to_owned(),
+        (None, crate::file_pipeline::PipeRun::Done { name, .. }) => name.clone(),
+        (None, crate::file_pipeline::PipeRun::Failed { .. }) => loose.2.path.clone(),
+    };
+    crate::commands::entity::save_run_in(run, dir, &name).await
+}
+
 /// The rail of source `source_id`'s adapter page `page`, the custom role
 /// (spec #2719, #2735, [`crud::page_rail`]): one source's rows, read live.
 /// `None` is no rail. The page stacks every source's answer into one tree.

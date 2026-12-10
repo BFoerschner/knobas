@@ -26,11 +26,12 @@
   import { apiAnswerBody, apiAnswerPiped, apiAnswerPipedSave, apiSaveAnswer, jsonQueryOpen, textPiped, textPipedSave } from "../../ipc/api";
   import { ipcErrorMessage } from "../../ipc";
   import type { PipeFailure, PipeStep } from "../../ipc/entity";
-  import { inputOf, sized } from "../../render/pipeline";
+  import { sized } from "../../render/pipeline";
   import { commandSteps } from "../../render/pipelines.svelte";
   import { renderPort } from "../../render/port";
   import { push } from "../../shell/toasts.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
+  import TfStepFailure from "./TfStepFailure.svelte";
   import { docViewModule } from "./doc/doc-module";
   import { answerName, bodyKind, type BodyKind, type BodyView } from "./oas-answer";
 
@@ -182,14 +183,7 @@
 {#if refused !== null}
   <p class="tf-oas-fnote" role="alert">{refused === "The answer is no longer kept." ? refused : `The answer could not be read: ${refused}`}</p>
 {:else if shown !== null && "failure" in shown}
-  {@const f = shown.failure}
-  <div class="tf-stepfail" role="alert">
-    <b>Step {f.index + 1}, {f.name}, failed.</b>
-    <div class="tf-sfcols">
-      <div><b>What it said</b><pre>{f.error}</pre></div>
-      <div><b>Its input, {inputOf(chain, f.index, commandSteps.list)}, {sized(f.input.size)}</b><pre>{f.input.head}</pre></div>
-    </div>
-  </div>
+  <TfStepFailure failure={shown.failure} steps={chain} commands={commandSteps.list} />
 {:else if shown !== null && "none" in shown}
   <p class="tf-oas-fnote">{shown.none}</p>
 {:else if text !== null}

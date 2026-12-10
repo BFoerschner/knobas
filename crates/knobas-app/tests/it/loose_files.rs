@@ -592,3 +592,143 @@ async fn after_a_decode_nothing_of_the_message_is_on_disk() {
         "{held:?}"
     );
 }
+
+/// *Download* (#2849): what gunzip gave the gzip message is saved under the
+/// message's name with the ending the step gives, `statusIn.json`, and a
+/// second press takes a free name beside it. The decoded JSON is what lands.
+/// A name given, as the value viewer gives its own (#2845), is the one used.
+#[tokio::test]
+async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
+    let y = yard("loose-files-download").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let downloads = tempfile::tempdir().unwrap();
+    let m1 = y.file(&key, "m1").await;
+    let save = |name: Option<&'static str>| {
+        knobas_app::commands::sources::loose_piped_save_inner(
+            &y.pool,
+            &y.secrets,
+            &y.registry,
+            &y.live,
+            ("yard", &at, &m1),
+            &[PipeStep::Gunzip],
+            &[],
+            name,
+            downloads.path(),
+        )
+    };
+    let first = save(None).await.expect("the run is saved");
+    let second = save(None).await.expect("the run is saved again");
+    let named = save(Some("shipment-statusIn.json"))
+        .await
+        .expect("the run is saved under the name given");
+    let name = |at: &std::path::Path| at.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        (name(&first), name(&second), name(&named)),
+        (
+            "statusIn.json".to_owned(),
+            "statusIn (1).json".to_owned(),
+            "shipment-statusIn.json".to_owned()
+        )
+    );
+    assert_eq!(first.parent(), Some(downloads.path()));
+    let saved = std::fs::read_to_string(&first).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&saved).expect("JSON was saved");
+    assert_eq!(json["shipment"]["status"], "delivered");
+}
+
+/// A chain that fails saves nothing and says which step failed and why.
+#[tokio::test]
+async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
+    let y = yard("loose-files-download-failed").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let downloads = tempfile::tempdir().unwrap();
+    // The EDIFACT message is no gzip.
+    let m2 = y.file(&key, "m2").await;
+    let error = knobas_app::commands::sources::loose_piped_save_inner(
+        &y.pool,
+        &y.secrets,
+        &y.registry,
+        &y.live,
+        ("yard", &at, &m2),
+        &[PipeStep::Gunzip],
+        &[],
+        None,
+        downloads.path(),
+    )
+    .await
+    .expect_err("a failed run is refused");
+    assert!(
+        error.message.starts_with("step 1, gunzip, failed:"),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read_dir(downloads.path()).unwrap().count(), 0);
+}
+
+/// The value viewer inside a message (#2845, ADR-0059): `Take` cuts the XML
+/// message's attachment out of the bytes the backend reads itself, and
+/// base64 decode gives a PDF's bytes. The web view names the byte range,
+/// never the value.
+#[tokio::test]
+async fn take_and_base64_on_the_xml_message_s_value_give_a_pdf() {
+    let y = yard("loose-files-value").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let message = y.file(&key, "m3").await;
+    let xml = y.bytes(&at, &message).await;
+    let open = b"type=\"application/pdf\">";
+    let from = xml
+        .windows(open.len())
+        .position(|w| w == open)
+        .expect("the attachment's start tag")
+        + open.len();
+    let to = from
+        + xml[from..]
+            .iter()
+            .position(|b| *b == b'<')
+            .expect("the attachment's end tag");
+
+    let run = y
+        .piped(
+            &at,
+            &message,
+            &[
+                PipeStep::Take {
+                    from: from as u64,
+                    to: to as u64,
+                    read: knobas_app::file_pipeline::TakeAs::XmlText,
+                },
+                PipeStep::Base64Decode,
+            ],
+        )
+        .await;
+    // The fixture's PDF is written in ASCII alone, so the run answers it as
+    // text; a PDF with binary bytes would come as bytes. Either is the PDF.
+    let pdf = match run {
+        PipeRun::Done {
+            output: PipeOutput::Text { text },
+            ..
+        } => text.into_bytes(),
+        PipeRun::Done {
+            output: PipeOutput::Bytes { base64, .. },
+            ..
+        } => {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD
+                .decode(base64)
+                .expect("the output's base64")
+        }
+        other => panic!("the chain ran: {other:?}"),
+    };
+    assert!(
+        pdf.starts_with(b"%PDF-1.4"),
+        "{:?}",
+        String::from_utf8_lossy(&pdf[..16.min(pdf.len())])
+    );
+    assert!(
+        pdf.ends_with(b"%%EOF\n"),
+        "{}",
+        String::from_utf8_lossy(&pdf)
+    );
+}

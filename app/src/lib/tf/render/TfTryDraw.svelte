@@ -36,15 +36,16 @@
 
   import { folderRenderFrame, type CommandStep, type NamedPipeline, type RendererDefault } from "../../ipc/app";
   import { ipcErrorMessage } from "../../ipc";
-  import { defaultPipeline, makeDefaultPattern, openWith, withDefault } from "../../render/defaults";
-  import { inputOf, pipedFile, sized, stepName } from "../../render/pipeline";
+  import { defaultPipeline, makeDefaultPattern, openWith } from "../../render/defaults";
+  import { saveAsDefault } from "../../render/defaults.svelte";
+  import { pipedFile, sized, stepName } from "../../render/pipeline";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { renderPort, type RenderPort } from "../../render/port";
-  import { push } from "../../shell/toasts.svelte";
   import { isText, tryName } from "../settings/try-on";
   import TfFileDraw from "./TfFileDraw.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
   import TfRendererSwitch from "./TfRendererSwitch.svelte";
+  import TfStepFailure from "./TfStepFailure.svelte";
 
   const realPorts: TryDrawPorts = { bytes: tryBytes, piped: tryPiped, commands: ipcCommands, frame: folderRenderFrame };
 
@@ -186,12 +187,7 @@
 
   async function makeDefault(chosen: Renderer) {
     if (savedefaults === null || drawn === null || opened === null) return;
-    try {
-      await savedefaults(withDefault([...defaults], makeDefaultPattern(opened, drawn.path), chosen.id));
-      switched = null;
-    } catch (cause) {
-      push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
-    }
+    if (await saveAsDefault(savedefaults, defaults, makeDefaultPattern(opened, drawn.path), chosen)) switched = null;
   }
 </script>
 
@@ -226,13 +222,7 @@
     {:else if pipeRefused !== null}
       <div class="tf-banner tf-err" role="alert">The pipeline could not read {name}: {pipeRefused}</div>
     {:else if failure !== null}
-      <div class="tf-stepfail" role="alert">
-        <b>Step {failure.index + 1}, {failure.name}, failed.</b>
-        <div class="tf-sfcols">
-          <div><b>What it said</b><pre>{failure.error}</pre></div>
-          <div><b>Its input, {inputOf(steps, failure.index, commandSteps)}, {sized(failure.input.size)}</b><pre>{failure.input.head}</pre></div>
-        </div>
-      </div>
+      <TfStepFailure {failure} {steps} commands={commandSteps} />
     {:else if drawn === null}
       <p class="tf-empty tf-dim" role="status">Running {steps.map((s) => stepName(s, commandSteps)).join(" → ")}…</p>
     {:else}

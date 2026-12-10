@@ -105,6 +105,7 @@ fn mapped(pattern: &str, renderer: &str) -> renderers::RendererDefault {
         pattern: pattern.to_owned(),
         renderer: renderer.to_owned(),
         pipeline: None,
+        scope: None,
     }
 }
 
@@ -167,4 +168,67 @@ async fn a_default_without_a_pattern_or_mapped_twice_is_refused() {
         renderers::defaults(&pool).await.unwrap().is_empty(),
         "nothing was stored"
     );
+}
+
+/// A pipeline default scoped to the adapter page it was saved on (spec
+/// #2838, #2850) is saved and read back with its scope, beside an unscoped
+/// row of the same pattern; a row stored before the scope existed still reads,
+/// as unscoped; and one pattern twice in one scope is refused.
+#[tokio::test]
+async fn a_scoped_default_reads_back_with_its_page_and_an_old_row_reads_unscoped() {
+    let pool = scratch("renderer_defaults_scoped").await;
+    knobas_app::settings::write_value(
+        &pool,
+        renderers::DEFAULTS_KEY,
+        &serde_json::json!([{ "pattern": "*.json", "renderer": "json" }]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        renderers::defaults(&pool).await.unwrap(),
+        [mapped("*.json", "json")]
+    );
+
+    let scoped = |pattern: &str, scope: &str| renderers::RendererDefault {
+        pipeline: Some("unwrap".to_owned()),
+        scope: Some(scope.to_owned()),
+        ..mapped(pattern, "")
+    };
+    let list = [
+        mapped("*.json", "json"),
+        scoped("Discharge/desadvOut.idoc", " wasm-fixture:survey-desk "),
+        scoped("*.json", "wasm-fixture:survey-desk"),
+    ];
+    let saved = renderers::save_defaults(&pool, &list).await.unwrap();
+    assert_eq!(
+        saved,
+        [
+            mapped("*.json", "json"),
+            scoped("Discharge/desadvOut.idoc", "wasm-fixture:survey-desk"),
+            scoped("*.json", "wasm-fixture:survey-desk"),
+        ]
+    );
+    assert_eq!(renderers::defaults(&pool).await.unwrap(), saved);
+    let stored: serde_json::Value =
+        sqlx::query_scalar("select value from knobas.setting where key = $1")
+            .bind(renderers::DEFAULTS_KEY)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (stored[0].get("scope"), &stored[1]["scope"]),
+        (None, &serde_json::json!("wasm-fixture:survey-desk")),
+        "an unscoped row is stored as before: {stored}"
+    );
+
+    let error = renderers::save_defaults(
+        &pool,
+        &[
+            scoped("*.json", "wasm-fixture:survey-desk"),
+            scoped("*.JSON", "wasm-fixture:survey-desk"),
+        ],
+    )
+    .await
+    .unwrap_err();
+    assert!(error.message.contains("*.JSON"), "{}", error.message);
 }
