@@ -285,9 +285,31 @@ pub async fn page_view<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
-/// The bytes of the loose file keyed `key` that source `source_id`'s view of
-/// `at` named (spec #2838, #2842, [`crud::loose_bytes`]), raw: read live on
-/// the press that opens it, in the interactive lane, and kept nowhere.
+/// What the byte read of a loose file came to (spec #2838, #2843): the
+/// first line of [`loose_bytes`]' raw answer, its JSON, before the bytes.
+/// Every outcome but [`Read`](Self::Read) and [`Kept`](Self::Kept) comes
+/// with no bytes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+#[ts(export_to = "sources.ts")]
+pub enum LooseRead {
+    /// Read from the source's server now.
+    Read,
+    /// Answered from what the source kept of it, once its server no longer
+    /// has it: `at` is when it was kept, RFC 3339.
+    Kept { at: String },
+    /// Not read: `size` in bytes where known. `cap` is the most knobas
+    /// reads of a loose file where knobas refused it (`size` past it); `null`
+    /// where the source did, over its own limit or its server's.
+    TooLarge { size: Option<u64>, cap: Option<u64> },
+    /// The source's server no longer has it, and nothing kept it.
+    Gone,
+}
+
+/// The bytes of loose file `file` that source `source_id`'s view of `at`
+/// named (spec #2838, #2842, #2843, [`crud::loose_bytes`]), raw: a line of
+/// [`LooseRead`]'s JSON, then the bytes, none for an outcome that has none.
+/// Read on the press that opens it, in the interactive lane.
 ///
 /// # Errors
 ///
@@ -297,30 +319,33 @@ pub async fn loose_bytes<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     at: knobas_source::view::LooseAt,
-    key: String,
+    file: knobas_source::view::LooseFile,
 ) -> Result<tauri::ipc::Response, IpcError> {
     let state = crate::sources::state(&app)?;
-    let bytes = loose_bytes_inner(
+    let (read, bytes) = loose_bytes_inner(
         &state.pool,
         &state.secrets,
         &state.registry,
         &state.live,
         &source_id,
         &at,
-        &key,
+        &file,
     )
     .await?;
-    Ok(tauri::ipc::Response::new(bytes))
+    let mut answer = serde_json::to_vec(&read).map_err(IpcError::internal)?;
+    answer.push(b'\n');
+    answer.extend_from_slice(&bytes);
+    Ok(tauri::ipc::Response::new(answer))
 }
 
-/// [`loose_bytes`]' body, reachable from a test: the bytes as read.
+/// [`loose_bytes`]' body, reachable from a test: the outcome and the bytes
+/// as read.
 ///
 /// # Errors
 ///
 /// `not_found` for a source id no source is configured under;
 /// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
-/// maps; `invalid` for a file past the cap, named with its size, and for a
-/// source whose adapter reads no loose files.
+/// maps; `invalid` for a source whose adapter reads no loose files.
 pub async fn loose_bytes_inner(
     pool: &sqlx::PgPool,
     secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
@@ -328,50 +353,50 @@ pub async fn loose_bytes_inner(
     live: &crate::sources::live::LiveSources,
     source_id: &str,
     at: &knobas_source::view::LooseAt,
-    key: &str,
-) -> Result<Vec<u8>, IpcError> {
+    file: &knobas_source::view::LooseFile,
+) -> Result<(LooseRead, Vec<u8>), IpcError> {
     use knobas_source::view::{BYTES_CAP, LooseBytes};
-    let read = crud::loose_bytes(pool, secrets, registry, live, source_id, at, key)
+    let read = crud::loose_bytes(pool, secrets, registry, live, source_id, at, file)
         .await
         .map_err(|error| crate::sources::to_ipc(&error, Some(source_id)))?;
-    let mib = |n: u64| format!("{:.1} MiB", n as f64 / (1024.0 * 1024.0));
-    match read {
-        Some(LooseBytes::Read(bytes)) => Ok(bytes),
-        Some(LooseBytes::TooLarge { size }) => Err(IpcError::invalid(match size {
-            Some(size) => format!(
-                "{key} is {}; knobas reads a loose file up to {}",
-                mib(size),
-                mib(BYTES_CAP)
-            ),
-            None => format!(
-                "{key} is larger than knobas reads a loose file, {}",
-                mib(BYTES_CAP)
-            ),
-        })),
-        None => Err(IpcError::invalid(format!(
-            "{source_id}'s adapter reads no loose files"
-        ))),
-    }
+    Ok(match read {
+        Some(LooseBytes::Read(bytes)) => (LooseRead::Read, bytes),
+        Some(LooseBytes::Kept { bytes, at }) => (LooseRead::Kept { at }, bytes),
+        Some(LooseBytes::TooLarge { size }) => (
+            LooseRead::TooLarge {
+                size,
+                cap: size
+                    .is_some_and(|size| size > BYTES_CAP)
+                    .then_some(BYTES_CAP),
+            },
+            Vec::new(),
+        ),
+        Some(LooseBytes::Gone) => (LooseRead::Gone, Vec::new()),
+        None => {
+            return Err(IpcError::invalid(format!(
+                "{source_id}'s adapter reads no loose files"
+            )));
+        }
+    })
 }
 
-/// A file pipeline over the loose file keyed `key` that source
-/// `source_id`'s view of `at` named (spec #2838, #2842): `steps` in order
-/// over its bytes, read as [`loose_bytes`] reads them, each on the last
-/// one's output, as `entity_file_piped` runs them over a repository's file.
-/// `path` is the loose file's path, which names its output. Every step is
-/// capped as there. Nothing is kept yet (#2844 keeps an unchanging file's).
+/// A file pipeline over loose file `file` that source `source_id`'s view
+/// of `at` named (spec #2838, #2842): `steps` in order over its bytes, read
+/// as [`loose_bytes`] reads them, each on the last one's output, as
+/// `entity_file_piped` runs them over a repository's file. The loose file's
+/// path names its output. Every step is capped as there.
 ///
 /// # Errors
 ///
-/// As [`loose_bytes_inner`]; the saved command steps cannot be read. A step
-/// that fails is an answer.
+/// As [`loose_bytes_inner`]; `invalid` for a loose file with no bytes to
+/// run over (too large, or no longer there); the saved command steps cannot
+/// be read. A step that fails is an answer.
 #[tauri::command]
 pub async fn loose_piped<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     at: knobas_source::view::LooseAt,
-    key: String,
-    path: String,
+    file: knobas_source::view::LooseFile,
     steps: Vec<crate::file_pipeline::PipeStep>,
 ) -> Result<crate::file_pipeline::PipeRun, IpcError> {
     let state = crate::sources::state(&app)?;
@@ -381,8 +406,7 @@ pub async fn loose_piped<R: tauri::Runtime>(
         &state.secrets,
         &state.registry,
         &state.live,
-        (&source_id, &at, &key),
-        &path,
+        (&source_id, &at, &file),
         &steps,
         &commands,
     )
@@ -394,24 +418,37 @@ pub async fn loose_piped<R: tauri::Runtime>(
 ///
 /// # Errors
 ///
-/// As [`loose_bytes_inner`].
-#[allow(clippy::too_many_arguments)]
+/// As [`loose_piped`].
 pub async fn loose_piped_inner(
     pool: &sqlx::PgPool,
     secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
     registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
     live: &crate::sources::live::LiveSources,
-    (source_id, at, key): (&str, &knobas_source::view::LooseAt, &str),
-    path: &str,
+    (source_id, at, file): (
+        &str,
+        &knobas_source::view::LooseAt,
+        &knobas_source::view::LooseFile,
+    ),
     steps: &[crate::file_pipeline::PipeStep],
     commands: &[crate::file_pipeline::saved::CommandStep],
 ) -> Result<crate::file_pipeline::PipeRun, IpcError> {
-    let bytes = loose_bytes_inner(pool, secrets, registry, live, source_id, at, key).await?;
+    let (read, bytes) =
+        loose_bytes_inner(pool, secrets, registry, live, source_id, at, file).await?;
+    if !matches!(read, LooseRead::Read | LooseRead::Kept { .. }) {
+        return Err(IpcError::invalid(format!(
+            "{} has no bytes to run a pipeline over: {}",
+            file.path,
+            match read {
+                LooseRead::Gone => "it is no longer there",
+                _ => "it is too large to read",
+            }
+        )));
+    }
     Ok(crate::file_pipeline::run_bytes_with(
         steps,
         commands,
         bytes,
-        path,
+        &file.path,
         crate::file_pipeline::Limits::default(),
     )
     .await)
