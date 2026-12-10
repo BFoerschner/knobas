@@ -23,7 +23,8 @@ export type FileRoute = (typeof FILE_ROUTES)[number];
 
 /**
  * Where the archive reads a JAR opens with stand: the repository's (`read`); a repository that has none, where the JAR
- * is a binary file not drawn (`unread`); or no repository at all (`outside`, *Try it on*), where it says so.
+ * is a binary file not drawn (`unread`); or no repository at all (`outside`, *Try it on*, a loose file), where it
+ * says so.
  */
 export type ArchiveReads = "read" | "unread" | "outside";
 
@@ -58,19 +59,36 @@ export function docKindOf(renderer: Renderer | null, path: string): DocKind {
 }
 
 /**
- * The Code page's repository, as the file view's leaves read and move in it. *Try it on* has none, and the parts that
- * need one stay off: relative links and images, the explorers' places in the address, the XML view's schema check and
- * jq, the JAR view.
+ * **Where the file came from** (#2840): what any bytes can do, whatever holds them. The Code page fills it from the
+ * repository's file; a loose file (spec #2838) from its source and key. Nothing here needs a repository, so a file drawn
+ * with this and no {@link FileDrawRepo} still has its query, its value viewer and *Use as this file's pipeline*.
+ * Settings' *Try it on* fills neither: it runs its chain itself (`TfTryDraw`), and its query and value viewer stay off.
  */
-export interface FileDrawRepo {
-  /** The repository: what the views keep their state by. */
+export interface FileDrawFrom {
+  /** What the views keep their state by: the repository, or where a loose file came from. */
   readonly id: string;
-  /** The entity the file is read from: what Markdown's image sizes are kept by. */
-  readonly entity: string;
-  /** The file as read (not a pipeline's output): Markdown's base, the JAR's path, its blob. */
-  readonly file: { readonly path: string; readonly sha: string | null };
+  /** What tells the file as read from other content: its blob, where the source said one. */
+  readonly sha: string | null;
   /** Whether `drawn` is the file as read, not a pipeline's output. */
   asRead(drawn: object): boolean;
+  /** jq on a JSON file: the file as the backend reads it where `drawn` is the file as read, else the text drawn. */
+  query(drawn: { path: string; text: string }): Promise<number>;
+  /** *Use as this file's pipeline*: the filter added to the file's pipeline as a jq step. */
+  pipeline(path: string, filter: string): void;
+  /** A value's pipeline run and its save (*Download*), for the file as read; `null` where none runs. */
+  readonly values: ((path: string) => NonNullable<DocProps["values"]>) | null;
+}
+
+/**
+ * The Code page's repository, as the file view's leaves read and move in it: what needs one. Without it (*Try it on*, a
+ * loose file) these stay off: relative links and images, the explorers' places in the address, the XML view's schema
+ * check and its reads beside the file, the JAR view.
+ */
+export interface FileDrawRepo {
+  /** The entity the file is read from: what Markdown's image sizes are kept by. */
+  readonly entity: string;
+  /** The file as read (not a pipeline's output): Markdown's base, the JAR's path. */
+  readonly file: { readonly path: string };
   /** What the address names: a file, a place in it, a line. */
   readonly path: string | null;
   readonly place: string | null;
@@ -100,10 +118,4 @@ export interface FileDrawRepo {
   /** The XML view's reads of the repository and its schema check (`TfDocView`'s `files` and `schema`). */
   readonly files: NonNullable<DocProps["files"]>;
   readonly schema: NonNullable<DocProps["schema"]>;
-  /** jq on a JSON file: the file as the backend reads it where `drawn` is the file as read, else the text drawn. */
-  query(drawn: { path: string; text: string }): Promise<number>;
-  /** *Use as this file's pipeline*: the filter added to the file's pipeline as a jq step. */
-  pipeline(path: string, filter: string): void;
-  /** A value's pipeline run and save, for the file as read; `null` where none runs. */
-  readonly values: ((path: string) => NonNullable<DocProps["values"]>) | null;
 }

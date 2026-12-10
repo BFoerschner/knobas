@@ -127,7 +127,7 @@
   import type { RepoPorts } from "./TfRepo.svelte";
   import type { JarPorts } from "../render/TfJar.svelte";
   import TfFileDraw from "../render/TfFileDraw.svelte";
-  import type { FileDrawRepo } from "../render/file-draw";
+  import type { FileDrawFrom, FileDrawRepo } from "../render/file-draw";
   import { onRefreshed } from "./refreshed.svelte";
   import { ago } from "../../shell/time";
   import TfRepoLastCommit from "./TfRepoLastCommit.svelte";
@@ -2114,18 +2114,37 @@
    * A rendered file's words (a README, a diagram, a command's output) are ⌘F's (Round 17): `TfFileDraw` mounts the bar.
    */
   const drawnBytes = $derived(file !== null && drawn === shownFile && bytesRead !== null ? { read: bytesRead, size: file.size } : null);
-  /** The repository as the file's leaves read and move in it (#2581): the Code page's half of `TfFileDraw`. */
-  const fileRepo: FileDrawRepo = {
+  /** What the file's bytes can do (#2840): the half of `TfFileDraw` that a loose file fills too. */
+  const fileFrom: FileDrawFrom = {
     get id() {
       return repoId;
     },
+    get sha() {
+      return file?.sha ?? null;
+    },
+    asRead: (drawnNow) => drawnNow === shownFile,
+    // The file as the backend reads it where the view draws the file; else what the view draws (a pipeline's answer).
+    query: (doc) =>
+      doc === shownFile ? jsonQueryOpen({ entityId: at, path: doc.path, commit: fileReadAt(disk, doc.path, file?.commit ?? null) }) : jsonQueryOpen({ text: doc.text }),
+    pipeline: (inFile, filter) => pipes.set(inFile, [...(steps ?? []), { step: "jq", filter }]),
+    get values() {
+      const piped = ports.piped;
+      if (piped === undefined) return null;
+      return (inFile: string) => {
+        const entity = at;
+        const readAt = fileReadAt(disk, inFile, file?.commit ?? null);
+        return { run: (chain: PipeStep[]) => piped(entity, inFile, readAt, chain), save: (chain: PipeStep[], name: string) => entityFilePipedSave(entity, inFile, readAt, chain, name) };
+      };
+    },
+  };
+  /** The repository as the file's leaves read and move in it (#2581): what needs one, the Code page's own half. */
+  const fileRepo: FileDrawRepo = {
     get entity() {
       return at;
     },
     get file() {
-      return { path: file?.path ?? "", sha: file?.sha ?? null };
+      return { path: file?.path ?? "" };
     },
-    asRead: (drawnNow) => drawnNow === shownFile,
     get path() {
       return path;
     },
@@ -2161,19 +2180,6 @@
     },
     get schema() {
       return docSchema;
-    },
-    // The file as the backend reads it where the view draws the file; else what the view draws (a pipeline's answer).
-    query: (doc) =>
-      doc === shownFile ? jsonQueryOpen({ entityId: at, path: doc.path, commit: fileReadAt(disk, doc.path, file?.commit ?? null) }) : jsonQueryOpen({ text: doc.text }),
-    pipeline: (inFile, filter) => pipes.set(inFile, [...(steps ?? []), { step: "jq", filter }]),
-    get values() {
-      const piped = ports.piped;
-      if (piped === undefined) return null;
-      return (inFile: string) => {
-        const entity = at;
-        const readAt = fileReadAt(disk, inFile, file?.commit ?? null);
-        return { run: (chain: PipeStep[]) => piped(entity, inFile, readAt, chain), save: (chain: PipeStep[], name: string) => entityFilePipedSave(entity, inFile, readAt, chain, name) };
-      };
     },
   };
 
@@ -2898,6 +2904,7 @@
         frame={(doc) => folderPorts.frame(doc)}
         room=".tf-fileview"
         find
+        from={fileFrom}
         repo={fileRepo}
         bind:typed
         bind:opener={specOpener}

@@ -6,7 +6,8 @@
     renderers; *Drawn by* on the panel picks one, else the default does, and the header's *Render as ▾* switches as on
     the Code page (and *Make default* writes the same default). A pipeline runs where the panel names one, or where a
     default names one for the file's name (*As the Code page does*); its bar is the Code page's, and a change runs at once.
-  - **The same drawing.** The Code page's own dispatch draws it (`TfFileDraw`, #2581), with no repository: Source's lines, Markdown, Mermaid, D2 and Graphviz, a page in the
+  - **The same drawing.** The Code page's own dispatch draws it (`TfFileDraw`, #2581), with no repository and nothing
+    filled for where it came from (#2840: no query, no value viewer): Source's lines, Markdown, Mermaid, D2 and Graphviz, a page in the
     frame that runs no script, a command renderer's output, an image, a PDF, the XML and JSON view, the API explorer and
     the schema explorer (a set of one file: nothing else is beside it). A JAR, which Code reads through the archive's
     backend reads, is not drawn here, and says so.

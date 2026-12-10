@@ -5,9 +5,12 @@
 
   - **The file**: its path and text (a pipeline's output, where one ran), and the bytes as read where they stand beside
     it, for the leaves that read bytes (a PDF, a binary image).
-  - **The repository** (`repo`, the Code page's): relative links and images, an explorer's place in the address, the
-    XML view's schema check, jq and values, the JAR view's archive reads. Without one (*Try it on*) those stay off, and
-    a JAR says it is drawn on the Code page.
+  - **Where it came from** (`from`, #2840): what any bytes can do, the state the views keep by it, the JSON view's jq,
+    the value viewer's run and *Download*, *Use as this file's pipeline*. The Code page fills it from the repository's
+    file, a loose file from its source and key; *Try it on* leaves it out, and those stay off.
+  - **The repository** (`repo`, the Code page's): what needs one, relative links and images, an explorer's place in
+    the address, the XML view's schema check and its reads beside the file, the JAR view's archive reads. Without one
+    (*Try it on*, a loose file) those stay off, and a JAR says it is drawn on the Code page.
   - **The page around it**: the frame a page draws in and the room it takes, the command port, and ⌘F's find bar over a
     rendered file's words (`find`, the Code page's; Settings keeps its own ⌘F).
 
@@ -27,7 +30,7 @@
   import TfHtmlPage from "./TfHtmlPage.svelte";
   import TfPdf from "./TfPdf.svelte";
   import { docViewModule } from "./doc/doc-module";
-  import { docKindOf, routeOf, type FileDrawRepo } from "./file-draw";
+  import { docKindOf, routeOf, type FileDrawFrom, type FileDrawRepo } from "./file-draw";
   import { explorerModule } from "./oas-module";
   import type { SpecOpener } from "./oas-open.svelte";
   import { xsdModule } from "./xsd/xsd-module";
@@ -41,6 +44,7 @@
     frame,
     room,
     find = false,
+    from = null,
     repo = null,
     typed = $bindable(""),
     opener = $bindable(null),
@@ -58,6 +62,7 @@
     room: string;
     /** ⌘F's find bar over a rendered file's words. */
     find?: boolean;
+    from?: FileDrawFrom | null;
     repo?: FileDrawRepo | null;
     /** What is typed into Source's *Find in file*: the Code page keeps it across files. */
     typed?: string;
@@ -109,7 +114,7 @@
       read={r?.images ?? null}
       at={r !== null && r.path === spec.path ? r.place : null}
       line={r !== null && r.path === spec.path ? r.line : null}
-      repo={r?.id ?? ""}
+      repo={from?.id ?? ""}
       bind:opener
       fileHref={r?.placeLink ?? (() => null)}
       oncopylink={r === null ? null : (at, label) => r.copyPlace(spec.path, at, label)}
@@ -133,7 +138,7 @@
     <TfXsd
       text={schema.text}
       path={schema.path}
-      repo={r?.id ?? ""}
+      repo={from?.id ?? ""}
       read={r === null ? () => Promise.resolve(null) : r.text}
       paths={r === null ? () => Promise.resolve([schema.path]) : r.paths}
       readOther={r?.readOther ?? null}
@@ -168,21 +173,22 @@
   <!-- An XML or JSON file (the XML view, 2026-11-23): its view and its worker load with the first document opened. -->
   {@const doc = drawn}
   {@const r = repo}
+  {@const f = from}
   {@const json = renderer?.id === "json"}
   {#await docViewModule() then { default: TfDocView }}
     <TfDocView
       text={doc.text}
       path={doc.path}
       kind={docKindOf(renderer, doc.path)}
-      jq={!json || r === null ? null : { open: () => r.query(doc) }}
-      onpipeline={!json || r === null || !r.asRead(doc) ? null : (filter) => r.pipeline(doc.path, filter)}
-      repo={r?.id ?? ""}
-      sha={r !== null && r.asRead(doc) ? r.file.sha : null}
+      jq={!json || f === null ? null : { open: () => f.query(doc) }}
+      onpipeline={!json || f === null || !f.asRead(doc) ? null : (filter) => f.pipeline(doc.path, filter)}
+      repo={f?.id ?? ""}
+      sha={f !== null && f.asRead(doc) ? f.sha : null}
       {render}
       line={r !== null && r.path === doc.path ? r.line : null}
       files={r?.files ?? null}
       schema={r?.schema ?? null}
-      values={r === null || r.values === null || !r.asRead(doc) ? null : r.values(doc.path)}
+      values={f === null || f.values === null || !f.asRead(doc) ? null : f.values(doc.path)}
     />
   {/await}
 {:else if route === "markdown"}
