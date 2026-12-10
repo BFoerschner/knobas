@@ -198,9 +198,7 @@ fn kept_bytes(transfer: &str) -> Vec<u8> {
 /// transfer's end.
 pub(crate) fn kept_items(source: &str, walk: &[SyncItem]) -> Vec<SyncItem> {
     walk.iter()
-        .filter(|item| {
-            item.kind == crate::lanes::TRANSFER && item.payload["state"] == "failed"
-        })
+        .filter(|item| item.kind == crate::lanes::TRANSFER && item.payload["state"] == "failed")
         .map(|item| {
             let transfer = item.entity.key.as_str();
             let kept_at = item.payload["finished"]

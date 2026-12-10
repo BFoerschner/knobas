@@ -1230,7 +1230,10 @@ impl LiveSources {
         key: &str,
         pipeline: &str,
     ) -> Option<Arc<crate::file_pipeline::PipeRun>> {
-        match self.reads().get(&Self::loose_key(lent, key, Some(pipeline))) {
+        match self
+            .reads()
+            .get(&Self::loose_key(lent, key, Some(pipeline)))
+        {
             Some(Answer::Piped(kept)) => Some(kept),
             _ => None,
         }
@@ -1658,7 +1661,9 @@ enum Ask {
     Read(String),
     /// A loose file's bytes, keyed by its key in `Key::entity` (#2844), or
     /// with `pipeline` a run over them.
-    Loose { pipeline: Option<String> },
+    Loose {
+        pipeline: Option<String>,
+    },
 }
 
 impl Key {

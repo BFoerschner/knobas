@@ -354,7 +354,10 @@ async fn a_message_too_large_gone_or_kept_says_so() {
     assert_eq!(y.read(&at, &gone).await, (LooseRead::Gone, Vec::new()));
 
     let kept = y.file(&transfer, "kept").await;
-    assert!(kept.item.is_some(), "it names the item it is kept as: {kept:?}");
+    assert!(
+        kept.item.is_some(),
+        "it names the item it is kept as: {kept:?}"
+    );
     assert_eq!(
         y.read(&at, &kept).await,
         (LooseRead::Gone, Vec::new()),
@@ -428,14 +431,15 @@ async fn a_never_changing_message_is_read_once_and_its_chain_run_once() {
     assert!(file.unchanging, "{file:?}");
     let first = y.bytes(&at, &file).await;
     assert_eq!(y.bytes(&at, &file).await, first);
-    assert_eq!(y.asked().await, 1, "a second press asks the fixture nothing");
+    assert_eq!(
+        y.asked().await,
+        1,
+        "a second press asks the fixture nothing"
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("ran");
-    let steps = [
-        PipeStep::Gunzip,
-        PipeStep::Command { id: "count".into() },
-    ];
+    let steps = [PipeStep::Gunzip, PipeStep::Command { id: "count".into() }];
     let commands = [counting(&log)];
     let once = y.piped_with(&at, &file, &steps, &commands).await;
     assert!(matches!(once, PipeRun::Done { .. }), "{once:?}");
@@ -490,7 +494,11 @@ async fn a_changed_config_drops_what_was_kept() {
 }
 
 /// Every file under `dir`, to `depth` folders down, written since `since`.
-fn written_since(dir: &std::path::Path, since: std::time::SystemTime, depth: u8) -> Vec<std::path::PathBuf> {
+fn written_since(
+    dir: &std::path::Path,
+    since: std::time::SystemTime,
+    depth: u8,
+) -> Vec<std::path::PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -544,7 +552,9 @@ async fn after_a_decode_nothing_of_the_message_is_on_disk() {
             if component {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
             for mark in marks {
                 assert!(
                     !bytes.windows(mark.len()).any(|w| w == mark),

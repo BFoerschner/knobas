@@ -757,8 +757,7 @@ pub async fn run_on_loose(
     {
         return Ok(LoosePiped::Ran(kept));
     }
-    let read =
-        crate::sources::crud::read_loose(pool, live, &lent, source_id, at, file).await?;
+    let read = crate::sources::crud::read_loose(pool, live, &lent, source_id, at, file).await?;
     let bytes = match read {
         Some(LooseBytes::Read(bytes) | LooseBytes::Kept { bytes, .. }) => bytes,
         Some(LooseBytes::TooLarge { .. }) => return Ok(LoosePiped::TooLarge),
