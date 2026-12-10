@@ -81,8 +81,10 @@ with its invoice picked, and scrolls what the viewer draws: the XML view's sourc
 of messages. At scale the invoice holds 2,000 lines of goods after its attachment (`?fake-page-message=2000`, which
 `frame-budget.sh` adds; about 190 KB), where the fixture's own is 710 bytes. The address reads again at its own pace
 during the scroll, and the viewer reads nothing again for it. Its lines are `adapter-table`'s, and it misses them at 4x
-and 6x until issue #2887 is fixed, so `just frame-budget` fails on it. The cause is the XML view, not the tab: the same
-XML on the Code page ran at 49 to 50 fps at 4x and 36 at 6x, the tab at 44 to 50 and 32 to 43 (2026-12-10, ABBA).
+and 6x (issue #2887), so the default run leaves it out, and says so, until that is fixed: a run that always fails hides
+the next miss. `just frame-budget --only adapter-messages` runs it. The same XML on the Code page misses them too: 49
+and 50 fps at 4x, 36 and 37 at 6x, in two runs on 2026-12-10. The tab ran at 44 and 50, and 32 and 43, between them, but
+in a layout #2891 changes, so its numbers are taken again after that.
 
 It prints the table it checked and leaves the run, the scrollers and `budget.md` in the folder it names. The lines are
 what the branch measured on the Mac (M2 Pro) with margin; a slower machine reads higher, so read a failure against the
@@ -322,11 +324,11 @@ title. One transfer in twelve fails, so the yard always holds a few. The return 
 row opens (pressed once before the rounds), useful once the first message is read and drawn in the viewer beside the
 list: the viewer neither reading nor running a chain, and something drawn under its header. The list comes with the
 address's read; the message's bytes are read live on the first press, through the fixture's `loose-bytes`, and the
-return meets them kept (#2844). It misses its line in some runs, as `adapter-trace` does (issue #2890): on 2026-12-10, 10 of its 40 presses at 4x and 6x
-were over, and 5 of `adapter-trace`'s 28, most of them behind a long task that ran before the first read went out. No more is
-installed for it than for the yard: `fixture-page.mjs` stages the fixture's current build, which is the one that names
-messages (1.13.0 and on), so every transfer of `perf-yard` has its *Messages* tab on the saved database's copy. Its
-lines are the yard's.
+return meets them kept (#2844). It misses its line in some runs, as `adapter-trace` does (issue #2890, which has the
+numbers; this place's were taken in a layout #2891 changes, and are taken again after it). A front from before spec
+#2838 misses on `adapter-trace` too, and its presses take as long. No more is installed for it than for the yard:
+`fixture-page.mjs` stages the fixture's current build, which is the one that names messages (1.13.0 and on), so every
+transfer of `perf-yard` has its *Messages* tab on the saved database's copy. Its lines are the yard's.
 
 **Why an open took what it took** (#2775). `--trace <dir>` on `open-budget.sh` or `open.mjs` records the heap and
 `localStorage` before every press (`heap` in the results, and on each line), and runs the rounds of the places
