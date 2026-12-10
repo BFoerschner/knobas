@@ -1245,6 +1245,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // (spec #2838, #2842), appended at the foot (§10.8).
         commands::sources::loose_bytes,
         commands::sources::loose_piped,
+        // *Download* on a loose file (spec #2838, #2849), appended at the foot
+        // (§10.8).
+        commands::sources::loose_piped_save,
     ]
 }
 

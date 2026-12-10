@@ -10,6 +10,10 @@
     its content type names; else what its path does. *Render as* switches as on the Code page.
   - **The pipeline bar** is the Code page's. A default that names a pipeline for its path runs it; *Pipeline* opens an
     empty one. The chain runs in the backend over the bytes it reads itself (`reads.piped`).
+  - ***Download*** (#2849, ADR-0059): what the chain gave, or the bytes as read where there is no chain, saved to the
+    Downloads folder by the backend under the name the run gives (`statusIn.json` from `statusIn.json.gz` through
+    gunzip). The backend runs the chain again where it runs it here, so nothing decoded crosses back. Off while the
+    chain runs and where it failed, saying why: the one press that writes a loose file's content to disk (ADR-0069).
   - **The offer** (`TfPipeOffer`): gunzip, unzstd, base64 or *Read as Windows-1252*, worked out from the bytes it holds
     before the file is drawn, so the line and the file land in one frame and nothing moves. Never applied without the
     press.
@@ -23,6 +27,8 @@
     readonly id: string;
     bytes: (key: string) => Promise<Uint8Array>;
     piped: (key: string, path: string, steps: PipeStep[]) => Promise<PipeRun>;
+    /** *Download* (#2849): what `steps` gave, saved to the Downloads folder by the backend; answers the path. */
+    save: (key: string, path: string, steps: PipeStep[]) => Promise<string>;
   }
 </script>
 
@@ -177,6 +183,25 @@
     }
   }
 
+  /** Why *Download* is off, or `null` where it can be pressed. */
+  const notSaved = $derived(
+    running
+      ? "The pipeline is still running"
+      : failure !== null
+        ? `Step ${failure.index + 1}, ${failure.name}, failed: nothing to save`
+        : pipeRefused !== null
+          ? `The pipeline could not read the file: nothing to save`
+          : null,
+  );
+  async function download() {
+    try {
+      const saved = await reads.save(key, path, $state.snapshot(chain) ?? []);
+      push({ text: `Saved ${saved.slice(Math.max(saved.lastIndexOf("/"), saved.lastIndexOf("\\")) + 1)} to Downloads` });
+    } catch (cause) {
+      push({ text: `Could not save it: ${ipcErrorMessage(cause)}`, tone: "err" });
+    }
+  }
+
   /** Where it came from (#2840): its source and key. No repository, so nothing here opens a file. */
   const from: FileDrawFrom = {
     get id() {
@@ -202,6 +227,9 @@
       {/if}
       {#if steps === null && offer === null && read.kind === "read"}
         <button type="button" class="tf-btn tf-sm" bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
+      {/if}
+      {#if read.kind === "read"}
+        <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? "Save what it shows to Downloads"} onclick={() => void download()}>Download</button>
       {/if}
     </span>
   </header>

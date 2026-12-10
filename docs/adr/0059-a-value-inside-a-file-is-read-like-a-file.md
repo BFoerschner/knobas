@@ -27,3 +27,7 @@ Stands beside [ADR-0032](0032-the-app-keeps-live-reads-in-memory-keyed-by-what-t
 - `Take`'s places count from after a byte-order mark: the web view reads the file's text without one.
 - A file pipeline can now be run on part of a file, by anything that can name the part.
 - The witnesses are `file_pipeline`'s unit tests (each step, `Take`'s bounds), `tests/it/file_pipeline.rs` (kept the second time, nothing on disk after a decode), `value-guess.test.ts` (the look-alikes) and `TfValueViewer.test.svelte.ts`.
+
+## Amended 2026-12-10: *Download* of a loose file (#2849, spec #2838, [ADR-0069](0069-a-loose-file-is-named-in-a-view-and-read-on-a-press.md))
+
+A [loose file](../../CONTEXT.md#loose-file)'s viewer has *Download* in its header. It saves what the chain in the bar gave, or the bytes as read where the bar holds no step, to the Downloads folder. The name is the last part of the name the run gives its output: `Discharge/statusIn.json.gz` through gunzip is `statusIn.json`, and a name already taken gets a free one beside it. One command, `loose_piped_save`, runs the chain again where `loose_piped` runs it, so what it decoded never crosses to the web view and back, as `entity_file_piped_save` does for a file. A run that failed writes nothing and is refused with its step and what it said, and the button is off with that reason while the bar shows the failure. It is the one press that writes a loose file's content to disk.

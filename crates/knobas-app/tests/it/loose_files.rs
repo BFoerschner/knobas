@@ -229,3 +229,67 @@ async fn a_key_no_view_named_is_refused() {
     .expect_err("no such message");
     assert!(error.message.contains("wrote no message"), "{error:?}");
 }
+
+/// *Download* (#2849): what gunzip gave the gzip message is saved under the
+/// message's name with the ending the step gives, `statusIn.json`, and a
+/// second press takes a free name beside it. The decoded JSON is what lands.
+#[tokio::test]
+async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
+    let y = yard("loose-files-download").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let downloads = tempfile::tempdir().unwrap();
+    let m1 = format!("{key}-m1");
+    let save = || {
+        knobas_app::commands::sources::loose_piped_save_inner(
+            &y.pool,
+            &y.secrets,
+            &y.registry,
+            &y.live,
+            ("yard", &at, &m1),
+            "Discharge/statusIn.json.gz",
+            &[PipeStep::Gunzip],
+            &[],
+            downloads.path(),
+        )
+    };
+    let first = save().await.expect("the run is saved");
+    let second = save().await.expect("the run is saved again");
+    let name = |at: &std::path::Path| at.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        (name(&first), name(&second)),
+        ("statusIn.json".to_owned(), "statusIn (1).json".to_owned())
+    );
+    assert_eq!(first.parent(), Some(downloads.path()));
+    let saved = std::fs::read_to_string(&first).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&saved).expect("JSON was saved");
+    assert_eq!(json["shipment"]["status"], "delivered");
+}
+
+/// A chain that fails saves nothing and says which step failed and why.
+#[tokio::test]
+async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
+    let y = yard("loose-files-download-failed").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let downloads = tempfile::tempdir().unwrap();
+    // The EDIFACT message is no gzip.
+    let error = knobas_app::commands::sources::loose_piped_save_inner(
+        &y.pool,
+        &y.secrets,
+        &y.registry,
+        &y.live,
+        ("yard", &at, &format!("{key}-m2")),
+        "Discharge/ordersOut.edi",
+        &[PipeStep::Gunzip],
+        &[],
+        downloads.path(),
+    )
+    .await
+    .expect_err("a failed run is refused");
+    assert!(
+        error.message.starts_with("step 1, gunzip, failed:"),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read_dir(downloads.path()).unwrap().count(), 0);
+}

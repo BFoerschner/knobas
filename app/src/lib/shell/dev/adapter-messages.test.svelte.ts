@@ -155,3 +155,33 @@ test("Zen works on a message as on a file: Z draws the page in Zen mode while th
   await until(() => viewer() === null, "the viewer stayed");
   await until(() => !zen(), "Zen mode outlived the viewer");
 });
+
+test("Download saves what the chain gave, asked of the backend by the message's key, path and steps", async () => {
+  const saved: unknown[] = [];
+  await openPage(MESSAGES, (handlers) => ({
+    ...handlers,
+    loose_piped_save: (args) => {
+      saved.push({ key: args["key"], path: args["path"], steps: args["steps"] });
+      return handlers["loose_piped_save"]!(args);
+    },
+  }));
+  await until(() => offer() !== "", "the offer never came");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
+  await until(() => drawnAs() === "json", "what gunzip gave was never drawn as JSON");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Download")!);
+  await until(() => saved.length === 1 && text(document.querySelector(".tf-toasts")).includes("Saved"), "Download never saved");
+  expect(saved).toEqual([{ key: `${TRANSFER}-m1`, path: "Restow/statusIn.json.gz", steps: [{ step: "gunzip" }] }]);
+  expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn.json to Downloads");
+});
+
+test("Download on a chain that failed is off and says why", async () => {
+  await openPage(picking(4));
+  await until(() => drawnAs() !== "reading", "the IDoc message was never read");
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Pipeline")!);
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Add step…")!);
+  press([...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find((b) => text(b).startsWith("gzip"))!);
+  await until(() => viewer()?.querySelector(".tf-stepfail") !== null, "the failing step was never said");
+  const download = [...viewer()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => text(b) === "Download")!;
+  expect(download.disabled).toBe(true);
+  expect(download.title).toBe("Step 1, gunzip, failed: nothing to save");
+});
