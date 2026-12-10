@@ -415,15 +415,16 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
         "{top}"
     );
     assert_eq!(top["actions"], json!([]));
-    // Its two tabs, as a live transfer's (#2794): *Overview* draws its facts,
-    // and *Trace* the trace the payload draws, as a *Timeline*.
+    // Its tabs, as a live transfer's (#2794): *Overview* draws its facts,
+    // and *Trace* the trace the payload draws, as a *Timeline*; *Messages*
+    // lists its messages (#2842).
     let tabs: Vec<&str> = top["tabs"]
         .as_array()
         .expect("its tabs")
         .iter()
         .map(|tab| tab["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tabs, ["Overview", "Trace"]);
+    assert_eq!(tabs, ["Overview", "Trace", "Messages"]);
     let blocks = json_of(&kept)["sections"][0]["blocks"].clone();
     let types: Vec<&str> = blocks
         .as_array()

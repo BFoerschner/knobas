@@ -629,7 +629,14 @@ async fn steps_of(
         .iter()
         .map(|t| (t.name.as_str(), t.value.as_deref()))
         .collect();
-    assert_eq!(tabs, [("Overview", None), ("Trace", Some("trace"))]);
+    assert_eq!(
+        tabs,
+        [
+            ("Overview", None),
+            ("Trace", Some("trace")),
+            ("Messages", Some("messages"))
+        ]
+    );
     for step in steps {
         assert!(
             step.tip.starts_with(&step.name),
