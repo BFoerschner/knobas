@@ -520,6 +520,12 @@
         if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
         return heldInFlight(id, () => ports.loosePipedSave(id, { page: at }, key, path, steps, name ?? null, version ?? null));
       },
+      // *Run…* on a loose file (#2851): the backend reads it again for the run, from this source for the address in front.
+      get runs() {
+        const one = source;
+        if (one === undefined) return undefined;
+        return { source: one.id, name: one.display_name || one.id, at: () => (here === null ? null : { page: here }) };
+      },
     },
     // The page's keys on a file list's viewer (#2846): `[` and `]`, and the path `J` and `K` carry.
     files: {

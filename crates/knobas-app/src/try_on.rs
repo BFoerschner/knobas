@@ -237,6 +237,23 @@ pub fn leaf(path: &Path) -> String {
 
 // -- throwaway files -----------------------------------------------------------
 
+/// A fresh, empty folder under [`root`] for `kind`: a try's, or the one a
+/// command on a loose file runs in (ADR-0060, amended 2026-12-10). The caller
+/// removes it; what is left goes at the quit ([`sweep`]).
+///
+/// # Errors
+///
+/// The file system's.
+pub fn empty_folder(kind: &str) -> Result<PathBuf, IpcError> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = root().join(format!("{kind}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| IpcError::internal(format!("{}: {error}", dir.display())))?;
+    Ok(dir)
+}
+
 /// A folder under [`root`] holding one file of pasted text: what a command or
 /// an application is run on when the person pasted their example.
 #[derive(Debug)]
@@ -254,16 +271,11 @@ impl Throwaway {
     ///
     /// As [`checked_name`]; text past [`BYTES_CAP`]; the file system's.
     pub fn write(kind: &str, name: &str, text: &str) -> Result<Self, IpcError> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = checked_name(name)?;
         if text.len() as u64 > BYTES_CAP {
             return Err(too_large("The text", text.len() as u64));
         }
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = root().join(format!("{kind}-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)
-            .map_err(|error| IpcError::internal(format!("{}: {error}", dir.display())))?;
+        let dir = empty_folder(kind)?;
         let file = dir.join(&name);
         std::fs::write(&file, text).map_err(|error| {
             let _ = std::fs::remove_dir_all(&dir);

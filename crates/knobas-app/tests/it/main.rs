@@ -86,6 +86,7 @@ mod live_reads;
 mod live_sources;
 mod look_again;
 mod loose_files;
+mod loose_runs;
 mod monitor_on_its_way_ipc;
 mod notes_export_ipc;
 mod notes_search_ipc;

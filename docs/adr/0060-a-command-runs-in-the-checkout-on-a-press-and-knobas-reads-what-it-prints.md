@@ -36,6 +36,16 @@ Björn, on ux55: "The command run doesn't work on a rendered folder. I also can'
 - **What it runs on.** A command for a file runs on the chosen file or the pasted text's file, on stdin where it reads stdin; one for a folder or a repository on the chosen folder, or on the throwaway folder holding the pasted text. A file's command is refused on a folder.
 - **What rests.** The run is a live read as any other and the dialog shows it, but it is no row in the list of runs, neither the session's (*Last runs*, the run chip) nor `command-runs/runs.json`; the throwaway folder is removed when it ends, and the run stops when its dialog closes, since nothing else shows it. *Run again* tries it again on the same example. A place in its output opens no page: no page shows the folder.
 
+## Amended 2026-12-10: a command on a loose file
+
+Spec #2838, #2851 ([ADR-0069](0069-a-loose-file-is-named-in-a-view-and-read-on-a-press.md)): *Run…* on a loose file, such as an integration server's message. **A command on a loose file gets it on stdin only, in an empty folder made for the run.**
+
+- **What is offered.** Only a command whose stdin is the whole file and that holds no placeholder. Every other is left out of the menu, not greyed, since it can never apply: a loose file is no file on this disk, and nothing about it is a folder, a line or a git name. A command kept to some repositories is not offered either: a loose file is in none. The backend refuses a command that reads no stdin, reads the selection or holds a placeholder, saying which.
+- **What it runs on.** Its target names the loose file by its source, the address or item its view answered for and its key, with the chain shown, never by its bytes. The backend reads the bytes and runs the chain itself, and the command gets what the chain gave on stdin, or the bytes as read where the chain is empty.
+- **Where it runs.** An empty throwaway folder made for the run, under the tries' root, and removed when it ends, before its dialog is told. *Add to PATH*'s `{root}` folders are left out. The environment, the limits, the kill and the reader of its output are as above.
+- **Places** are text, never links: the folder held nothing and is gone.
+- **What rests.** The run is a row of the session's runs (*Last runs*, the run chip), like any run, and never of `command-runs/runs.json`, which rests on disk and would name a server's messages. *Run again* reads the loose file again by its key. Nothing of the file is written to disk on its way to the program.
+
 ## Rejected
 
 - **A copy of the file or folder, as a renderer gets.** A linter reads its settings, its plugins and the project around the file. On a copy it checks nothing, and a copy on every press is a write of the folder.

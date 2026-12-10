@@ -22,6 +22,9 @@
     is drawn it still saves this version's output, not the comparison, and its title says so (#2869).
   - **The value viewer** (#2845): a value in the XML or JSON view opens in it as in a file, `Take` first, its chain run
     by `reads.piped` on the message's bytes. A chain kept for a field applies where its pattern takes the path.
+  - ***Run…*** (#2851, ADR-0060 amended 2026-12-10), where the host says where its source is (`reads.runs`): the
+    commands that read the whole file on stdin and hold no placeholder, run on what the chain gives, which the backend
+    reads and runs itself, never on bytes this view holds.
   - **The offer** (`TfPipeOffer`): gunzip, unzstd, base64 or *Read as Windows-1252*, worked out from the bytes it holds
     before the file is drawn, so the line and the file land in one frame and nothing moves. Never applied without the
     press.
@@ -30,7 +33,7 @@
     is compared in the file's place (`TfLooseCompare`). Nothing is read for it before the press.
 -->
 <script lang="ts" module>
-  import type { LooseFile, PipeRun, PipeStep } from "../../ipc/entity";
+  import type { LooseAt, LooseFile, PipeRun, PipeStep } from "../../ipc/entity";
 
   /** What the viewer reads a loose file with: the page's source and the address its view answered for. */
   export interface LooseReads {
@@ -45,6 +48,11 @@
      * part of the name the run gives where there is none (the value viewer's names its own); answers the path.
      */
     save: (key: string, path: string, steps: PipeStep[], name?: string, version?: number) => Promise<string>;
+    /**
+     * Where *Run…* runs a command on a loose file (#2851): its source's id and name, and the address the view answered
+     * for (`null` while there is none). Absent, no *Run…* is drawn.
+     */
+    readonly runs?: { readonly source: string; readonly name: string; at: () => LooseAt | null } | undefined;
   }
 </script>
 
@@ -63,6 +71,8 @@
   import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
   import TfLooseCompare from "./TfLooseCompare.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
+  import type { OneOffTarget } from "../../ipc/oneoff";
+  import TfRunMenu from "../oneoff/TfRunMenu.svelte";
   import { push } from "../../shell/toasts.svelte";
   import type { FileDrawFrom } from "./file-draw";
   import TfFileDraw from "./TfFileDraw.svelte";
@@ -295,6 +305,14 @@
   };
 
   const cut = $derived(path.lastIndexOf("/") + 1);
+
+  /** What *Run…* runs on: the file by its source and key, through the chain shown, read by the backend itself. */
+  const runTarget = $derived.by((): OneOffTarget | null => {
+    const runs = reads.runs;
+    const at = runs?.at() ?? null;
+    if (runs === undefined || at === null) return null;
+    return { kind: "loose", source_id: runs.source, at, file, steps: chain ?? [] };
+  });
 </script>
 
 <article class="tf-fileview tf-loose" data-shows={shown?.id ?? read.kind}>
@@ -316,6 +334,10 @@
       {/if}
       {#if read.kind === "read"}
         <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? (compared ? "Save this version's output to Downloads" : "Save what it shows to Downloads")} onclick={() => void download()}>Download</button>
+      {/if}
+      <!-- With *Download*, once read: drawn before it, it would move when *Download* lands. -->
+      {#if read.kind === "read" && runTarget !== null && reads.runs !== undefined}
+        <TfRunMenu entityId={reads.runs.source} repo={reads.runs.name} target={runTarget} checkout={null} />
       {/if}
     </span>
   </header>

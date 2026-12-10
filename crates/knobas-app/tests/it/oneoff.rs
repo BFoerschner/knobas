@@ -21,7 +21,7 @@ use knobas_app::oneoff::runs::{Runs, Sink};
 use knobas_core::checkout::oneoff::{Draft, EnvVar, StartIn};
 use sqlx::PgPool;
 
-async fn scratch(name: &str) -> PgPool {
+pub(crate) async fn scratch(name: &str) -> PgPool {
     knobas_db::test_util::scratch_database(name)
         .await
         .pool(4)
@@ -53,7 +53,7 @@ async fn repo(pool: &PgPool, dir: &Path, token: &str) -> String {
     id
 }
 
-fn draft(id: &str, command: &str) -> Draft {
+pub(crate) fn draft(id: &str, command: &str) -> Draft {
     Draft {
         id: Some(id.to_owned()),
         name: id.to_owned(),
@@ -63,7 +63,7 @@ fn draft(id: &str, command: &str) -> Draft {
 }
 
 #[derive(Default)]
-struct Collect(Mutex<Vec<Batch>>);
+pub(crate) struct Collect(Mutex<Vec<Batch>>);
 
 impl Sink for Collect {
     fn send(&self, batch: &Batch) -> bool {
@@ -73,11 +73,11 @@ impl Sink for Collect {
 }
 
 impl Collect {
-    fn ended(&self) -> Option<Ended> {
+    pub(crate) fn ended(&self) -> Option<Ended> {
         self.0.lock().unwrap().iter().find_map(|b| b.ended.clone())
     }
 
-    fn texts(&self) -> Vec<String> {
+    pub(crate) fn texts(&self) -> Vec<String> {
         let batches = self.0.lock().unwrap();
         let mut lines: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
         for batch in batches.iter() {
@@ -88,7 +88,17 @@ impl Collect {
         lines.into_values().collect()
     }
 
-    async fn wait(&self, within: Duration) -> Ended {
+    /// How many places the lines it was sent hold.
+    pub(crate) fn places(&self) -> usize {
+        let batches = self.0.lock().unwrap();
+        batches
+            .iter()
+            .flat_map(|b| b.lines.iter().chain(b.changed.iter()))
+            .map(|line| line.places.len())
+            .sum()
+    }
+
+    pub(crate) async fn wait(&self, within: Duration) -> Ended {
         let deadline = Instant::now() + within;
         loop {
             if let Some(ended) = self.ended() {
@@ -245,14 +255,14 @@ async fn pwd_and_env_as_the_run_sees_them() {
 }
 
 /// A script that starts a child which sleeps, and says the child's pid.
-fn sleeper(dir: &Path) -> String {
+pub(crate) fn sleeper(dir: &Path) -> String {
     let script = dir.join("sleeper.sh");
     std::fs::write(&script, "#!/bin/sh\nsleep 300 &\necho child=$!\nwait\n").unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     script.to_string_lossy().into_owned()
 }
 
-async fn child_of(sink: &Collect) -> i32 {
+pub(crate) async fn child_of(sink: &Collect) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some(pid) = sink
@@ -304,7 +314,7 @@ async fn a_timeout_and_a_stop_kill_the_child_it_started() {
 
 /// Wait until process `pid` is gone, or fail naming `what`: the run ends
 /// before its child is reaped, so the child may outlive the ending a moment.
-async fn gone(pid: i32, what: &str) {
+pub(crate) async fn gone(pid: i32, what: &str) {
     tokio::time::timeout(Duration::from_secs(20), async {
         while alive(pid) {
             tokio::time::sleep(Duration::from_millis(20)).await;

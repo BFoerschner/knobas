@@ -44,7 +44,7 @@ import { TRY_ENTITY, type TryOn } from "../ipc/app";
 import { EVENTS } from "../ipc";
 import { listen } from "@tauri-apps/api/event";
 import { push } from "../shell/toasts.svelte";
-import { endedShort, fill, kindOf, shown, stateOf, targetLabel } from "./oneoff";
+import { endedShort, fill, kindOf, sameTarget, shown, stateOf, targetLabel } from "./oneoff";
 
 /** What the store asks of the backend: the real commands, or a test's. */
 export interface OneOffPorts {
@@ -255,6 +255,8 @@ export class Run {
   }
 
   private put(line: OneOffLine): void {
+    // A run on a loose file ran in an empty folder that is gone: a place in its output is text (ADR-0060 amended 2026-12-10).
+    if (this.target.kind === "loose" && (line.places?.length ?? 0) > 0) line = { ...line, places: [] };
     const lines = this.lines;
     const last = lines[lines.length - 1];
     if (last === undefined || line.n > last.n) lines.push(line);
@@ -621,8 +623,7 @@ export class OneOffs {
 
   /** The earlier runs of a command on one thing, newest first. */
   history(run: Run): OneOffRunRow[] {
-    const key = JSON.stringify(run.target);
-    return this.rows.filter((r) => r.command === run.command.id && r.entity_id === run.entityId && JSON.stringify(r.target) === key);
+    return this.rows.filter((r) => r.command === run.command.id && r.entity_id === run.entityId && sameTarget(r.target, run.target));
   }
 
   /** The *Run…* menus standing, each with how specific it is. */
