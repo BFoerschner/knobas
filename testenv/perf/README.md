@@ -80,8 +80,9 @@ Both hold `adapter-table`'s lines and are the fixture's only: the fixture's own 
 with its invoice picked, and scrolls what the viewer draws: the XML view's source lines, its own box beside the list
 of messages. At scale the invoice holds 2,000 lines of goods after its attachment (`?fake-page-message=2000`, which
 `frame-budget.sh` adds; about 190 KB), where the fixture's own is 710 bytes. The address reads again at its own pace
-during the scroll, and the viewer reads nothing again for it. It holds `adapter-table`'s lines, as the Code page's
-file view, whose viewer it is, would.
+during the scroll, and the viewer reads nothing again for it. Its lines are `adapter-table`'s, and it misses them at 4x
+and 6x until issue #2887 is fixed, so `just frame-budget` fails on it. The cause is the XML view, not the tab: the same
+XML on the Code page ran at 49 to 50 fps at 4x and 36 at 6x, the tab at 44 to 50 and 32 to 43 (2026-12-10, ABBA).
 
 It prints the table it checked and leaves the run, the scrollers and `budget.md` in the folder it names. The lines are
 what the branch measured on the Mac (M2 Pro) with margin; a slower machine reads higher, so read a failure against the
@@ -320,7 +321,10 @@ title. One transfer in twelve fails, so the yard always holds a few. The return 
 **A transfer's messages** (`adapter-messages`, spec #2838, #2853) presses the *Messages* tab of the address the first
 row opens (pressed once before the rounds), useful once the first message is read and drawn in the viewer beside the
 list: the viewer neither reading nor running a chain, and something drawn under its header. The list comes with the
-address's read; the message's bytes are read live on the press, through the fixture's `loose-bytes`. No more is
+address's read; the message's bytes are read live on the first press, through the fixture's `loose-bytes`, and the
+return meets them kept (#2844). Read a miss against `adapter-trace` in the same run: on 2026-12-10 four rounds at load 4
+to 12 gave 111 to 269 ms for the first press at 4x and 186 to 610 drawn at 6x, and `adapter-trace` spread as widely
+(94 to 385, and 99 to 511, over three of them). No more is
 installed for it than for the yard: `fixture-page.mjs` stages the fixture's current build, which is the one that names
 messages (1.13.0 and on), so every transfer of `perf-yard` has its *Messages* tab on the saved database's copy. Its
 lines are the yard's.
@@ -819,8 +823,9 @@ and the viewer draws the new one (neither reading nor running a chain); `J` walk
 the message, ready once the next transfer's title is drawn and so is its message of the same path. `J` starts on a
 row whose next row runs the same flow, since a message's path names its flow and the walk carries the path. The backend
 keeps a message that never changes for the session (#2844), so a press that met one read before would time memory:
-each press reads a message no press of the run read before, the keys of those read kept in the tab's
-`sessionStorage` across the cases and throttles (`READ_MESSAGES`). Both cases pick from the yard's drawn rows, enough
+each press reads a message no press before it read, the keys of those read kept in the tab's `sessionStorage` across
+the cases and throttles (`READ_MESSAGES`). That holds within one size's run on a backend just started: the next size
+starts a browser of its own, and may meet messages the backend kept. Both cases pick from the yard's drawn rows, enough
 for the seven presses at each of the three throttles. Their lines are the yard's keys'.
 
 `everything-letter` has lines of its own since the one-letter pass (2026-11-15,
