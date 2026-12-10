@@ -518,6 +518,12 @@
       bytes: (file) => looseInFlight((id, at) => ports.looseBytes(id, at, file)),
       piped: (file, steps) => looseInFlight((id, at) => ports.loosePiped(id, at, file, steps)),
       save: (file, steps, name) => looseInFlight((id, at) => ports.loosePipedSave(id, at, file, steps, name ?? null)),
+      // *Run…* on a loose file (#2851): the backend reads it again for the run, from this source for the address in front.
+      get runs() {
+        const one = source;
+        if (one === undefined) return undefined;
+        return { source: one.id, name: one.display_name || one.id, at: () => (here === null ? null : { page: here }) };
+      },
     },
     // The page's keys on a file list's viewer (#2846): `[` and `]`, and the path `J` and `K` carry.
     files: {

@@ -24,11 +24,11 @@ use crate::external_adapter_install::{add_source, install_fixture, scratch};
 
 const PAGE: &str = "wasm-fixture:survey-desk";
 
-struct Yard {
-    pool: PgPool,
-    registry: Arc<dyn AdapterRegistry>,
-    secrets: Arc<dyn SecretStore>,
-    live: knobas_app::sources::live::LiveSources,
+pub(crate) struct Yard {
+    pub(crate) pool: PgPool,
+    pub(crate) registry: Arc<dyn AdapterRegistry>,
+    pub(crate) secrets: Arc<dyn SecretStore>,
+    pub(crate) live: knobas_app::sources::live::LiveSources,
     /// The source as `add_source` built it, which a sync runs through.
     built: Box<dyn knobas_source::Source>,
     /// The profile's store, where the installed adapter rests.
@@ -42,7 +42,7 @@ fn at_noon() -> serde_json::Value {
 
 /// The fixture installed and its yard added as source `yard`, keyless, in a
 /// session that holds its page reads in the scratch database.
-async fn yard(label: &str) -> Yard {
+pub(crate) async fn yard(label: &str) -> Yard {
     // The jq step runs in a child: the app's own binary (#2314), the one
     // Cargo built beside this test.
     knobas_app::file_pipeline::use_helper(env!("CARGO_BIN_EXE_knobas-app"));
@@ -68,7 +68,7 @@ async fn yard(label: &str) -> Yard {
 }
 
 impl Yard {
-    async fn view(&self, address: &PageAddress) -> knobas_source::view::SourceView {
+    pub(crate) async fn view(&self, address: &PageAddress) -> knobas_source::view::SourceView {
         knobas_app::sources::crud::page_view(
             &self.pool,
             &self.secrets,
@@ -83,7 +83,7 @@ impl Yard {
     }
 
     /// The key of the yard's first transfer at noon.
-    async fn transfer(&self) -> String {
+    pub(crate) async fn transfer(&self) -> String {
         self.view(&PageAddress::new(PAGE, ""))
             .await
             .every_block()
@@ -220,7 +220,7 @@ fn loose<'a>(source_id: &'a str, at: &'a LooseAt, file: &'a LooseFile) -> LooseR
     }
 }
 
-fn messages_tab(key: &str) -> PageAddress {
+pub(crate) fn messages_tab(key: &str) -> PageAddress {
     let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
     address.state.insert("tab".into(), vec!["messages".into()]);
     address

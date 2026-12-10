@@ -496,17 +496,22 @@ impl Runs {
                 Some(u64::try_from(handle.started.elapsed().as_millis()).unwrap_or(u64::MAX));
         }
         *lock(&handle.pid) = None;
+        // A try's throwaway file, and a loose file's empty folder, go before the
+        // last batch says it ended.
+        if let Some(dir) = lock(&handle.throwaway).take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
         handle.flush(handle.started, Some(ended));
         lock(&handle.sinks).clear();
         let row = handle.row();
-        // A try is no row in the list of runs (#2562), and its throwaway file goes with it.
+        // A try is no row in the list of runs (#2562). A run on a loose file is a
+        // row of the session's only: the list rests on disk, and would name a
+        // server's messages (ADR-0060, amended 2026-12-10).
         if let Some(history) = self.history.get()
             && row.entity_id != crate::try_on::TRY_ENTITY
+            && !matches!(row.target, Target::Loose { .. })
         {
             history.ended(row.clone());
-        }
-        if let Some(dir) = lock(&handle.throwaway).take() {
-            let _ = std::fs::remove_dir_all(dir);
         }
         self.emit(&row);
         self.cap(KEPT_RUNS, KEPT_BYTES);
