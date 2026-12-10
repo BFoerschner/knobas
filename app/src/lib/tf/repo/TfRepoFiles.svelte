@@ -103,8 +103,8 @@
   import { Windowed } from "../../shell/windowed.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
   import { allRenderers, BYTES_CAP, type Renderer } from "../../render/registry";
-  import { defaultPipeline, MADE_DEFAULTS, makeDefaultPattern, openWith, withDefault, withPipeline } from "../../render/defaults";
-  import { rendererDefaults as appDefaults, type RendererDefaults } from "../../render/defaults.svelte";
+  import { defaultPipeline, MADE_DEFAULTS, makeDefaultPattern, openWith, withPipeline } from "../../render/defaults";
+  import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
   import TfRendererSwitch from "../render/TfRendererSwitch.svelte";
   import { echoOn, settleEchoes, watchEchoes } from "../queued.svelte";
   import TfOpenIn from "../openin/TfOpenIn.svelte";
@@ -112,12 +112,13 @@
   import TfCommitFile from "./TfCommitFile.svelte";
   import TfFilePipeline from "../render/TfFilePipeline.svelte";
   import TfPipeOffer from "../render/TfPipeOffer.svelte";
+  import TfStepFailure from "../render/TfStepFailure.svelte";
   import type { PipeRun, PipeStep } from "../../ipc/entity";
   import { entityFilePipedSave } from "../../ipc/entity";
   import { filesDeclaring, jsonQueryOpen, xmlCheck, xsdLocations } from "../../ipc/api";
   import type { Elsewhere } from "../../render/xsd-locate";
   import { elsewhereOf } from "../render/xsd/xsd-point";
-  import { inputOf, pipedFile, pipelinePattern, savedAs, sized, suggestion } from "../../render/pipeline";
+  import { pipedFile, pipelinePattern, savedAs, suggestion } from "../../render/pipeline";
   import {
     commandSteps as appCommandSteps,
     namedPipelines as appPipelines,
@@ -1631,12 +1632,7 @@
   const switchPattern = $derived(drawn === null || opened === null ? "" : makeDefaultPattern(opened, drawn.path));
 
   async function makeDefault(path: string, chosen: Renderer) {
-    try {
-      await defaults.save(withDefault(defaults.list, switchPattern, chosen.id));
-      picks.delete(path);
-    } catch (cause) {
-      push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
-    }
+    if (await saveAsDefault((list) => defaults.save(list), defaults.list, switchPattern, chosen)) picks.delete(path);
   }
 
   /** What is typed into *Find in file*: it stays as the reader moves between files (#2299). */
@@ -2902,13 +2898,7 @@
           edited={pipes.has(at)}
         />
         {#if pipeFailure !== null}
-          <div class="tf-stepfail" role="alert">
-            <b>Step {pipeFailure.index + 1}, {pipeFailure.name}, failed.</b>
-            <div class="tf-sfcols">
-              <div><b>What it said</b><pre>{pipeFailure.error}</pre></div>
-              <div><b>Its input, {inputOf(steps, pipeFailure.index, stepCommands.list)}, {sized(pipeFailure.input.size)}</b><pre>{pipeFailure.input.head}</pre></div>
-            </div>
-          </div>
+          <TfStepFailure failure={pipeFailure} {steps} commands={stepCommands.list} />
         {:else if pipeRefused !== null}
           <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
         {/if}

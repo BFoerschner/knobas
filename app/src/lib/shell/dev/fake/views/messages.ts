@@ -2,7 +2,8 @@
  * `?fake-ipc`: a transfer's messages (spec #2838, #2842), the same five invented ones the fixture's 1.13.0 build names
  * (`crates/knobas-wasm-fixture/src/messages.rs`, whose files these bytes are, in base64): the loose files of a
  * transfer's *Messages* tab and what `loose_bytes` answers for each. The fake runs no real pipeline: `loose_piped`
- * answers the steps a message needs from what it holds (gunzip's JSON, the EDIFACT read as Windows-1252), which checks
+ * answers the steps a message needs from what it holds (gunzip's JSON, the EDIFACT read as Windows-1252, the
+ * invoice's attachment taken and base64-decoded), which checks
  * the viewer is wired up, not what a chain decodes. The real chain runs in the app's tests.
  */
 import type { FileListEntry, PipeRun, PipeStep, ViewBlock } from "../../../../ipc/entity";
@@ -70,6 +71,12 @@ export function fakeLoosePiped(path: string, key: string, name: string, steps: r
     if (step.step === "gunzip" && message.unwrapped !== undefined) {
       bytes = new TextEncoder().encode(message.unwrapped);
       named = named.replace(/\.gz$/, "");
+    } else if (step.step === "take") {
+      // The value's bytes as written: the fake's messages hold no reference or escape inside one.
+      if (step.to > bytes.length || step.from > step.to) return { outcome: "failed", failure: { index, name: "take", why: "error", error: `bytes ${step.from} to ${step.to} are past the file's end`, input: { size: bytes.length, head: "", binary: false } } };
+      bytes = bytes.slice(step.from, step.to);
+    } else if (step.step === "base64_decode") {
+      bytes = Uint8Array.from(atob(new TextDecoder().decode(bytes).replace(/\s+/g, "")), (c) => c.charCodeAt(0));
     } else if (step.step === "charset") {
       let text = "";
       for (const b of bytes) text += String.fromCharCode(b);
@@ -78,5 +85,12 @@ export function fakeLoosePiped(path: string, key: string, name: string, steps: r
       return { outcome: "failed", failure: { index, name: step.step, why: "error", error: `the dev fake does not run ${step.step} on a message`, input: { size: bytes.length, head: "", binary: false } } };
     }
   }
-  return { outcome: "done", name: named, output: { kind: "text", text: new TextDecoder().decode(bytes) } };
+  // Text where the bytes are UTF-8, as the backend answers; else the bytes.
+  try {
+    return { outcome: "done", name: named, output: { kind: "text", text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) } };
+  } catch {
+    let raw = "";
+    for (const b of bytes) raw += String.fromCharCode(b);
+    return { outcome: "done", name: named, output: { kind: "bytes", base64: btoa(raw), size: bytes.length } };
+  }
 }
