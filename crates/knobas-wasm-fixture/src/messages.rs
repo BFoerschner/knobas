@@ -92,23 +92,23 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
 }
 
 /// The byte read of a message (#2842): the bytes of the message keyed `key`
-/// of the transfer whose address `at` is, written into `sink`. `None` for an
-/// address that is no transfer's on the fixture's page; a key that is no
-/// message of that transfer is a protocol error.
+/// of the transfer whose address `at` is, written into `sink`. An `at` that
+/// is no transfer's address on the fixture's page, an item's detail among
+/// them, names no loose file, and a key that is no message of that transfer
+/// is no message: each a protocol error. `None` would say the fixture reads
+/// no loose files at all.
 pub(crate) fn loose_bytes(
     at: &LooseAt,
     key: &str,
     sink: &mut ByteSink,
 ) -> Result<Option<LooseAnswer>, SourceError> {
-    let LooseAt::Page(PageAddress { page, path, .. }) = at else {
-        return Ok(None);
-    };
-    let Some(transfer) = path.strip_prefix(crate::family::pages::TRANSFER) else {
-        return Ok(None);
-    };
-    if page != crate::ROLE {
-        return Ok(None);
+    let transfer = match at {
+        LooseAt::Page(PageAddress { page, path, .. }) if page == crate::ROLE => {
+            path.strip_prefix(crate::family::pages::TRANSFER)
+        }
+        _ => None,
     }
+    .ok_or_else(|| SourceError::protocol(format!("no view of {at:?} names a loose file")))?;
     let message = (1..=MESSAGES.len())
         .find(|place| key == self::key(transfer, *place))
         .map(|place| &MESSAGES[place - 1])

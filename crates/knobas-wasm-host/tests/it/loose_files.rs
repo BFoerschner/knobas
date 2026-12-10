@@ -203,7 +203,8 @@ async fn a_byte_read_past_its_cap_keeps_nothing() {
     assert_eq!(read, Some(LooseBytes::TooLarge { size: Some(710) }));
 }
 
-/// A key the view did not name is the adapter's refusal, an error.
+/// A key the view did not name, or an `at` whose view names no loose file,
+/// is the adapter's refusal, an error.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_no_view_named_fails_the_read() {
     let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -218,6 +219,21 @@ async fn a_key_no_view_named_fails_the_read() {
         .await
         .expect_err("no such message");
     assert!(error.to_string().contains("wrote no message"), "{error}");
+    // Nor does a view that names no loose file: an item's detail, the yard's
+    // first address. Each is a refusal, never "reads no loose files".
+    for at in [
+        LooseAt::Item(format!("yard:{key}")),
+        LooseAt::Page(PageAddress::new(PAGE, "")),
+    ] {
+        let error = source
+            .loose_bytes(&at, &format!("{key}-m1"), None, BYTES_CAP)
+            .await
+            .expect_err("no view of it names a loose file");
+        assert!(
+            error.to_string().contains("names a loose file"),
+            "{at:?}: {error}"
+        );
+    }
 }
 
 /// A component built against 1.12.0 has no *Messages* tab, names no loose
