@@ -191,6 +191,14 @@ test("a chain kept for the field, with a pattern that takes the message's path, 
   expect(text(valueViewer()!.querySelector(".tf-xv-flow"))).toContain("Kept as Attachment as PDF.");
 });
 
+test("a chain kept for the field in files whose pattern does not take the message's path is not offered on it", async () => {
+  const kept = { id: "attachment-pdf", name: "Attachment as PDF", steps: [{ step: "base64_decode" }], fields: [{ files: "*/statusIn*", field: "invoice/attachment", end: "pdf" }] };
+  await openPage(picking(3), (handlers) => ({ ...handlers, named_pipelines: () => [kept] }));
+  await until(() => chips().length > 0, "the attachment's chip never drew");
+  const [chip] = chips();
+  expect([text(chip!.querySelector("span")), text(chip!.querySelector("b"))]).toEqual(["base64", "PDF"]);
+});
+
 test("a default's pipeline that fails on a message says which step failed, what it said and its input", async () => {
   const hex = { id: "hex-it", name: "Hex it", steps: [{ step: "hex_decode" }] };
   await openPage(picking(4), (handlers) => ({
