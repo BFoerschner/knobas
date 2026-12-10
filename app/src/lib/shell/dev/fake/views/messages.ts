@@ -48,12 +48,18 @@ export function messagesOf(transfer: string, flow: string, steps: readonly strin
   return { type: "file_list", files, pick: MESSAGE_PICK };
 }
 
+/** The most messages *Overview*'s short list names (#2869), as the fixture's `messages::SHORT`. */
+const SHORT = 4;
+
 /**
  * *Overview*'s short list of transfer `transfer`'s messages (#2847), as the fixture's `short_list`: the *Messages* tab's
- * list drawn short, each row opening that tab with its message picked.
+ * list drawn short, each row opening that tab with its message picked, cut at the first {@link SHORT} with how many
+ * there are (#2869).
  */
 export function shortMessagesOf(transfer: string, flow: string, steps: readonly string[]): ViewBlock {
-  return { ...(messagesOf(transfer, flow, steps) as Extract<ViewBlock, { type: "file_list" }>), opens: { tab: [MESSAGES_TAB] } };
+  const list = messagesOf(transfer, flow, steps) as Extract<ViewBlock, { type: "file_list" }>;
+  const cut = list.files.length > SHORT ? { files: list.files.slice(0, SHORT), total: list.files.length } : {};
+  return { ...list, opens: { tab: [MESSAGES_TAB] }, ...cut };
 }
 
 /** The address of transfer `transfer`'s message `place` (from 1) on its *Messages* tab: its path and view state. */

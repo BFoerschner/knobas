@@ -6208,8 +6208,9 @@ items?: Array<string>, };
  *   none of them. `pick` is the key of the view state that names the picked
  *   file's key: with none set the first is picked, and that pick is not
  *   written to the address; a key the list does not hold draws a line in
- *   the viewer saying so. Battery clause 43. `knobas:adapter@1.13.0` and
- *   later.
+ *   the viewer saying so. A list cut at a limit sends the first and says
+ *   how many there are in `total` (#2869). Battery clause 43.
+ *   `knobas:adapter@1.13.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6451,7 +6452,16 @@ pick: string,
  * it names is one the page names (battery clause 43). `None`, the
  * default, is the list with its viewer. Left out when `None`.
  */
-opens?: Record<string, string[]>, };
+opens?: Record<string, string[]>, 
+/**
+ * How many loose files the source holds, where it holds more than
+ * it sent (spec #2838, story 16, #2869): the list is cut at a limit,
+ * and the shell says the first are shown and how many there are, as
+ * a [`Block::Timeline`]'s `total` does. Past `files.len()` (battery
+ * clause 43). `None`, the default, is a list that is all of them.
+ * Left out when `None`.
+ */
+total?: number, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

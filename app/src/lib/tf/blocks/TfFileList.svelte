@@ -12,6 +12,8 @@
     file whose path is the one picked on the address left, else its first, and writes nothing until the reader moves it.
   - **Short** (#2847), where the block names the view state its rows open (*Overview*'s list): no viewer and no pick,
     and a row opens that view state with the pick set to its file, the tab that draws the list whole.
+  - **Cut** (#2869): a list the source cut at a limit says under its rows that these are the first of how many, as a
+    timeline does.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
 -->
 <script lang="ts">
@@ -30,6 +32,7 @@
     reads,
     keys = null,
     opens = null,
+    total = null,
   }: {
     files: FileListEntry[];
     /** The view-state key that holds the picked file's key. */
@@ -42,6 +45,8 @@
     keys?: FilesHost | null;
     /** The view state a row of a short list opens (#2847); `null` for the list with its viewer. */
     opens?: Record<string, string[]> | null;
+    /** How many files the source holds where it cut the list at a limit (#2869); `null` for a list that is all of them. */
+    total?: number | null;
   } = $props();
 
   /** The key the address picks, if it picks one. */
@@ -114,6 +119,9 @@
     {:else}
       <p class="tf-dim tf-flist-none">No files.</p>
     {/each}
+    {#if total !== null && total > files.length}
+      <p class="tf-dim tf-flist-cut">Showing the first {files.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} files.</p>
+    {/if}
   </nav>
   {#if reads !== null}
     <div class="tf-flist-view">

@@ -617,7 +617,8 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
 /// The ways into a message (spec #2838, #2847, 1.13.0) cross typed: a
 /// failed transfer's *Problem* block links the message its step read and the
 /// answer it got, its *Overview* lists its messages short, each row opening
-/// the *Messages* tab, and the trace entry that heads each step carries a
+/// the *Messages* tab, cut at the first four with how many there are in
+/// `total` (#2869), and the trace entry that heads each step carries a
 /// chip for each message the step wrote, opening it. A component built
 /// against 1.12.0 draws its *Problem* block as before, with no links, and
 /// neither the short list nor a message's chip.
@@ -686,17 +687,21 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
         .iter()
         .find_map(|b| match b {
             Block::FileList {
-                files, opens, pick, ..
-            } => Some((files.len(), opens.clone(), pick.clone())),
+                files,
+                opens,
+                pick,
+                total,
+            } => Some((files.len(), opens.clone(), pick.clone(), *total)),
             _ => None,
         })
         .unwrap_or_else(|| panic!("a short list: {view:?}"));
     assert_eq!(
         short,
         (
-            5,
+            4,
             Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
-            "message".to_owned()
+            "message".to_owned(),
+            Some(5),
         )
     );
     let (entries, _) = timeline_of(source.as_ref(), &key).await;

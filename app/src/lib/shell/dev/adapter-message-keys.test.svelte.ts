@@ -155,7 +155,7 @@ test("[ and ] do nothing where no file list is drawn, nor in a text field", asyn
   expect(location.hash).toBe(`${AT}?tab=trace`);
   // *Overview*'s short list has no viewer, so the keys pass it by too.
   location.hash = AT;
-  await until(() => shown()?.querySelector(".tf-item-facts") != null && files().length === 5, "the transfer's Overview never drew");
+  await until(() => shown()?.querySelector(".tf-item-facts") != null && files().length === 4, "the transfer's Overview never drew");
   expect(unmoved("]"), "the key is left to others").toBe(true);
   expect(location.hash).toBe(AT);
 

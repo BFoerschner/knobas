@@ -1037,8 +1037,9 @@ where
     // 43. A file list keeps its shape (spec #2838, #2842, interface
     //     1.13.0): each loose file's key and path not empty, no two keys
     //     alike in a view, a `follows` naming a loose file of the same view
-    //     (#2848), its pick a key the page names, and a short list's
-    //     `opens` (#2847) naming only keys the page names -- see
+    //     (#2848), its pick a key the page names, a short list's
+    //     `opens` (#2847) naming only keys the page names, and a `total`
+    //     only past the files it sent (#2869) -- see
     //     `SourceView::check_file_lists`. Held in this loop, the tabs it
     //     reads included (a transfer's messages stand on its *Messages*
     //     tab).
@@ -3863,6 +3864,10 @@ mod tests {
         /// The same, its second loose file following `m-9`, which no file
         /// list of the view names (clause 43, #2848).
         DrawsAFileListFollowingAFileItLacks,
+        /// The same, its *Overview*'s short list of one file saying the
+        /// source holds 1, where the conforming one says 2 (clause 43,
+        /// #2869): a `total` at what it sent cuts nothing.
+        DrawsAFileListCutAtWhatItSent,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4108,7 +4113,8 @@ mod tests {
                         | Behavior::DrawsAFileListWithABlankKey
                         | Behavior::DrawsAFileListPickedByAKeyThePageLacks
                         | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
-                        | Behavior::DrawsAFileListFollowingAFileItLacks => {
+                        | Behavior::DrawsAFileListFollowingAFileItLacks
+                        | Behavior::DrawsAFileListCutAtWhatItSent => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab", "file"]),
@@ -4815,7 +4821,8 @@ mod tests {
                 Behavior::DrawsAFileListWithABlankKey => Some((" ", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListPickedByAKeyThePageLacks
                 | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
-                | Behavior::DrawsAFileListFollowingAFileItLacks => {
+                | Behavior::DrawsAFileListFollowingAFileItLacks
+                | Behavior::DrawsAFileListCutAtWhatItSent => {
                     Some(("m-2", "Shipping/statusIn.json"))
                 }
                 _ => None,
@@ -4825,6 +4832,13 @@ mod tests {
                 serde_json::json!({ "view": ["files"] })
             } else {
                 serde_json::json!({ "tab": ["files"] })
+            };
+            // How many files the short list's source holds (#2869): past the
+            // one it sends, in the conforming list.
+            let total = if self.behavior == Behavior::DrawsAFileListCutAtWhatItSent {
+                1
+            } else {
+                2
             };
             // The conforming list's second file follows its first (#2848).
             let follows = match self.behavior {
@@ -4859,7 +4873,7 @@ mod tests {
                             { "name": "Overview", "key": "tab", "value": null },
                             { "name": "Files", "key": "tab", "value": "files" },
                         ],
-                    }, { "type": "file_list", "pick": pick, "opens": opens, "files": [
+                    }, { "type": "file_list", "pick": pick, "opens": opens, "total": total, "files": [
                         { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml" } },
                     ] }])
                 };
@@ -6035,6 +6049,17 @@ mod tests {
         rejects(
             Behavior::DrawsAFileListFollowingAFileItLacks,
             "clause 43: loose file \"m-2\" follows \"m-9\", which no file list of the view names",
+        )
+        .await;
+    }
+
+    /// A list cut at a limit says how many the source holds (#2869): a
+    /// `total` at or below the files sent says a cut that is none.
+    #[tokio::test]
+    async fn rejects_a_file_list_whose_total_is_no_more_than_it_sent() {
+        rejects(
+            Behavior::DrawsAFileListCutAtWhatItSent,
+            "clause 43: a file list's `total` is 1 beside 1 files",
         )
         .await;
     }

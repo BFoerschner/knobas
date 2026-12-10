@@ -54,10 +54,12 @@ test("the problem block links the message its step read and the answer it got, b
   expect(writes, "a link writes nothing").toEqual([]);
 });
 
-test("Overview lists the messages short, with no viewer, and a row opens Messages with it picked", async () => {
+test("Overview lists the first messages short, says how many there are, with no viewer, and a row opens Messages with it picked", async () => {
   await openPage(AT);
-  await until(() => files().length === 5, "the short list never drew");
-  expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc", "statusIn.json.gz"]);
+  await until(() => files().length === 4, "the short list never drew");
+  expect(files(), "nothing is picked on the short list").toEqual(["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc"]);
+  // Cut at a limit (#2869), the list says so, as a timeline does.
+  expect(text(shown()!.querySelector(".tf-flist-cut"))).toBe("Showing the first 4 of 5 files.");
   expect(viewer()).toBeNull();
   const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-flist-file")[2]!;
   expect(row.getAttribute("href")).toBe(picking(3));

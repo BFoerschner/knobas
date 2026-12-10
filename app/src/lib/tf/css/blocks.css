@@ -178,6 +178,6 @@
 .tf-flist-name { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-flist-name .tf-dim { font-size: calc(var(--t-xs) * var(--fs)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-flist-size { flex: none; font-size: calc(var(--t-xs) * var(--fs)); font-variant-numeric: tabular-nums; }
-.tf-flist-none { margin: 0; padding: 6px 8px; }
+.tf-flist-none, .tf-flist-cut { margin: 0; padding: 6px 8px; }
 .tf-flist-view { min-width: 0; }
 @media (max-width: 1180px) { .tf-flist { grid-template-columns: minmax(0, 1fr); } .tf-flist-files { position: static; } }

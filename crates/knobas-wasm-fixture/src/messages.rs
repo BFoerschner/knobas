@@ -2,7 +2,7 @@
 //! files its *Messages* tab lists, and their bytes, which the byte read
 //! answers on a press.
 //!
-//! Every transfer carries the same four invented messages, written in this
+//! Every transfer carries the same five invented messages, written in this
 //! order by the first steps of its flow, as the mockup's process did:
 //!
 //! - `statusIn.json.gz`: 213 bytes of gzip with JSON inside.
@@ -25,7 +25,8 @@
 //! Three ways open a message in one press (#2847): a chip on the trace entry
 //! that heads the step that wrote it, the links of a stopped transfer's
 //! *Problem* block (the message its step read and the answer it got), and
-//! *Overview*'s short list. Each opens the *Messages* tab with it picked.
+//! *Overview*'s short list, which names the first [`SHORT`] and says how
+//! many there are (#2869). Each opens the *Messages* tab with it picked.
 
 use knobas_adapter_sdk::spi::page::PageAddress;
 use knobas_adapter_sdk::spi::view::LooseAt;
@@ -163,12 +164,24 @@ pub(crate) fn links(transfer: &str, step: usize) -> Vec<Value> {
     .collect()
 }
 
+/// The most messages *Overview*'s short list names (#2869): the rest are
+/// the *Messages* tab's.
+pub(crate) const SHORT: usize = 4;
+
 /// *Overview*'s short list of transfer `transfer`'s messages (#2847): the
 /// *Messages* tab's list drawn short, without the viewer, each row opening
-/// that tab with its message picked.
+/// that tab with its message picked. Cut at the first [`SHORT`], saying how
+/// many there are (#2869), so the fixture's view uses a file list's `total`.
 pub(crate) fn short_list(transfer: &str, flow: &str, steps: &[&str]) -> Value {
     let mut list = file_list(transfer, flow, steps);
     list["opens"] = json!({ "tab": [TAB] });
+    if let Some(files) = list["files"].as_array_mut()
+        && files.len() > SHORT
+    {
+        let total = files.len();
+        files.truncate(SHORT);
+        list["total"] = json!(total);
+    }
     list
 }
 
