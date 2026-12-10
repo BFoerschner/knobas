@@ -13,6 +13,9 @@
   - **The offer** (`TfPipeOffer`): gunzip, unzstd, base64 or *Read as Windows-1252*, worked out from the bytes it holds
     before the file is drawn, so the line and the file land in one frame and nothing moves. Never applied without the
     press.
+  - **Compare with before** (#2848): on a loose file that follows another (`before`), the header's *This version |
+    Compare with before*. Pressed, the one before is read as this one is, through the same chain, and what the two gave
+    is compared in the file's place (`TfLooseCompare`). Nothing is read for it before the press.
 -->
 <script lang="ts" module>
   import type { LooseFile, PipeRun, PipeStep } from "../../ipc/entity";
@@ -38,6 +41,8 @@
   import { inputOf, pipedFile, sized, stepName, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
+  import { sideOfBytes, sideOfRun, type CompareSide } from "./loose-compare";
+  import TfLooseCompare from "./TfLooseCompare.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
   import { push } from "../../shell/toasts.svelte";
   import type { FileDrawFrom } from "./file-draw";
@@ -48,6 +53,7 @@
 
   let {
     file,
+    before = null,
     reads,
     defaults = appDefaults,
     pipelines = appPipelines,
@@ -57,6 +63,8 @@
     render = renderPort(),
   }: {
     file: LooseFile;
+    /** The loose file it follows (`file.follows`), where its list holds one: *Compare with before* compares the two. */
+    before?: LooseFile | null;
     reads: LooseReads;
     defaults?: RendererDefaults;
     pipelines?: NamedPipelines;
@@ -103,10 +111,13 @@
   let edited = $state<PipeStep[] | null>(null);
   /** *Not now* pressed on this file's offer. */
   let notNow = $state(false);
+  /** *Compare with before* pressed on this file. */
+  let comparing = $state(false);
   $effect(() => {
     void key;
     edited = null;
     notNow = false;
+    comparing = false;
   });
   const steps = $derived(edited ?? fromDefault?.pipeline.steps ?? null);
   const chain = $derived(steps !== null && steps.length > 0 ? steps : null);
@@ -132,6 +143,40 @@
   });
   const running = $derived(chain !== null && ran === null && pipeRefused === null);
   const failure = $derived(ran !== null && ran.outcome === "failed" ? ran.failure : null);
+
+  // -- compare with before: the one it follows, read and run through the same chain on the press --------------------
+
+  // As strings, for the reason `key` is: a watch read lands the list, and with it `before`, as new objects.
+  const beforeKey = $derived(before?.key ?? null);
+  const beforePath = $derived(before?.path ?? null);
+  const beforeType = $derived(before?.content_type ?? null);
+  let earlier = $state.raw<CompareSide>({ kind: "reading" });
+  $effect(() => {
+    if (!comparing || beforeKey === null || beforePath === null) return;
+    const [now, at, named, type] = [chain, beforeKey, beforePath, beforeType];
+    earlier = { kind: "reading" };
+    let live = true;
+    const from = untrack(() => reads);
+    const asked: Promise<CompareSide> =
+      now === null
+        ? from.bytes(at).then(
+            (bytes) => sideOfBytes(bytes, named, type),
+            (cause: unknown) => ({ kind: "failed", why: `it could not be read: ${ipcErrorMessage(cause)}` }),
+          )
+        : from.piped(at, named, now).then(sideOfRun, (cause: unknown) => ({ kind: "failed", why: `its pipeline could not read it: ${ipcErrorMessage(cause)}` }));
+    void asked.then((side) => live && (earlier = side));
+    return () => {
+      live = false;
+    };
+  });
+  /** This file's side: what it read, or what its chain gave. */
+  const later = $derived.by((): CompareSide => {
+    if (read.kind === "reading") return { kind: "reading" };
+    if (read.kind === "refused") return { kind: "failed", why: `it could not be read: ${read.why}` };
+    if (chain === null) return sideOfBytes(read.bytes, path, contentType);
+    if (pipeRefused !== null) return { kind: "failed", why: `its pipeline could not read it: ${pipeRefused}` };
+    return ran === null ? { kind: "reading" } : sideOfRun(ran);
+  });
 
   // -- the offer, from the bytes in hand, before the file is drawn --------------------------------------------------
 
@@ -197,7 +242,13 @@
     <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{path.slice(0, cut)}</span>{/if}{path.slice(cut)}</span>
     <span class="tf-dim tf-small tf-fmeta">{read.kind === "read" ? sized(read.bytes.length) : file.size !== undefined ? sized(file.size) : ""}{file.content_type !== undefined ? ` · ${file.content_type}` : ""}</span>
     <span class="tf-trail">
-      {#if opened !== null && shown !== null}
+      {#if before !== null}
+        <span class="tf-seg" role="group" aria-label="Show">
+          <button type="button" aria-pressed={!comparing} onclick={() => (comparing = false)}>This version</button>
+          <button type="button" aria-pressed={comparing} onclick={() => (comparing = true)}>Compare with before</button>
+        </span>
+      {/if}
+      {#if opened !== null && shown !== null && !comparing}
         <TfRendererSwitch {opened} {shown} pattern={switchPattern} onpick={(r) => (switched = r.id)} onmakedefault={(r) => void makeDefault(r)} />
       {/if}
       {#if steps === null && offer === null && read.kind === "read"}
@@ -248,7 +299,9 @@
         <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
       {/if}
     {/if}
-    {#if drawn === null && chain !== null && failure === null && pipeRefused === null}
+    {#if comparing}
+      <TfLooseCompare {path} before={earlier} after={later} />
+    {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
       <p class="tf-empty tf-dim tf-fpad" role="status">Running {chain.map((s) => stepName(s, stepCommands.list)).join(" → ")}…</p>
     {:else if drawn !== null}
       <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
