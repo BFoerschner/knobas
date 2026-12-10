@@ -107,7 +107,7 @@
      * `K` step through the rest. `null` where a row opens nothing: an item's detail, which stands on no page, draws every
      * row plain.
      */
-    openRow: ((rows: readonly WalkRow[], at: number, table: string) => void) | null;
+    openRow: ((rows: readonly WalkRow[], at: number, table: string, state?: ViewState) => void) | null;
     /**
      * The key of the row table `table` picks as it draws: the one the reader left when `Esc` brought them back from a walk
      * that table started (#2773).

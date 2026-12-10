@@ -2,12 +2,12 @@
  * Ways into a message over the fake (spec #2838, #2847): a trace entry that heads a step carries a chip for each
  * message the step wrote, a stopped transfer's *Problem* block links the message its step read and the answer it got,
  * and *Overview* lists the messages short, without the viewer. Each opens the *Messages* tab with that message picked,
- * in one press. A link writes nothing, so over a draw from the mirror it stays a link while the block's actions are
+ * in one press. A row of the yard opens the transfer's *Messages* tab in one press too (story 57, #2869). A link writes nothing, so over a draw from the mirror it stays a link while the block's actions are
  * disabled.
  */
 import { expect, test } from "vitest";
 
-import { openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { cells, drawnRows, key, lines, openPage, press, rowOf, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -65,6 +65,22 @@ test("Overview lists the first messages short, says how many there are, with no 
   expect(row.getAttribute("href")).toBe(picking(3));
   press(row);
   await opened(3, "invoiceOut");
+});
+
+test("a yard row's Messages link opens the transfer's Messages tab in one press, and J steps on keeping it", async () => {
+  await openPage(YARD);
+  await until(() => rowOf(TRANSFER) !== undefined, "the yard never drew the transfer");
+  const keys = drawnRows().map((row) => lines(cells(row)[1])[0]!);
+  const next = keys[keys.indexOf(TRANSFER) + 1]!;
+  const link = rowOf(TRANSFER)!.querySelector<HTMLAnchorElement>(".tf-vt-links a")!;
+  expect(text(link)).toBe("Messages");
+  expect(link.getAttribute("href")).toBe(`${AT}?tab=messages`);
+  press(link);
+  await until(() => location.hash === `${AT}?tab=messages` && files().length === 5 && viewer() !== null, "the Messages tab never opened");
+  expect(writes, "a link writes nothing").toEqual([]);
+  // Opened from the row, the yard is the list `J` walks, and the next transfer opens on its tab.
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=messages`);
 });
 
 test("over a draw from the mirror the problem's action is disabled and its links are not", async () => {

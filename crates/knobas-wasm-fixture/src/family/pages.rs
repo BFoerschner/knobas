@@ -1118,14 +1118,17 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
 }
 
 /// One transfer's row at `now`. A transfer that has not ended counts its
-/// time on from its start.
+/// time on from its start. From the 1.13.0 build on, one the yard's log
+/// still reaches links its *Messages* tab (#2869); one it let go draws no
+/// such tab.
 fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
     let tone = tone(t.state);
     let (step, took, since) = match t.finished {
         Some(end) => (t.step, end - t.started, Value::Null),
         None => (t.step, now - t.started, json!(lanes::spelled(t.started))),
     };
-    json!({
+    #[cfg_attr(not(since_1_13), allow(unused_mut))]
+    let mut row = json!({
         "key": t.key,
         "path": format!("{TRANSFER}{}", t.key),
         "entity": format!("{source}:{}", t.key),
@@ -1142,7 +1145,12 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
             { "type": "instant", "at": lanes::spelled(t.started) },
             { "type": "duration", "seconds": took.max(0), "since": since },
         ],
-    })
+    });
+    #[cfg(since_1_13)]
+    if lanes::logged(&t.key, now).is_some() {
+        row["links"] = json!([crate::messages::row_link(&t.key)]);
+    }
+    row
 }
 
 /// One transfer's address (#2733): a head with its state and step, and

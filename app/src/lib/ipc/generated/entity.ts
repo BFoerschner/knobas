@@ -5514,7 +5514,19 @@ entity?: string,
  * `disabled` reason; one that can never apply to it is left out. Left
  * out when empty.
  */
-actions?: Array<ViewAction>, };
+actions?: Array<ViewAction>, 
+/**
+ * The row's links (spec #2838, story 57, #2869, interface 1.13.0):
+ * words that open an address on the same page and source, as a
+ * problem block's links do, drawn at the row's end before its actions.
+ * A press is the link's, never the row's: one whose `path` is the
+ * row's opens it as the row does, with its view state, so `J` and `K`
+ * step on from there (a transfer's *Messages* tab, one press from the
+ * yard). A link is no write. Worded, and naming only keys its page
+ * names (battery clause 37). On an item's detail, which has no view
+ * state, none is drawn. Left out when empty.
+ */
+links?: Array<PageLink>, };
 
 /**
  * How [`PipeStep::Take`] reads the bytes it cuts out of the file.

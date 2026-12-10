@@ -26,7 +26,8 @@
 //! that heads the step that wrote it, the links of a stopped transfer's
 //! *Problem* block (the message its step read and the answer it got), and
 //! *Overview*'s short list, which names the first [`SHORT`] and says how
-//! many there are (#2869). Each opens the *Messages* tab with it picked.
+//! many there are (#2869). Each opens the *Messages* tab with it picked. A
+//! transfer's row of the yard links its *Messages* tab ([`row_link`], #2869).
 
 use knobas_adapter_sdk::spi::page::PageAddress;
 use knobas_adapter_sdk::spi::view::LooseAt;
@@ -167,6 +168,13 @@ pub(crate) fn links(transfer: &str, step: usize) -> Vec<Value> {
 /// The most messages *Overview*'s short list names (#2869): the rest are
 /// the *Messages* tab's.
 pub(crate) const SHORT: usize = 4;
+
+/// The link on transfer `transfer`'s row of the yard (story 57, #2869): its
+/// *Messages* tab, one press from the list.
+pub(crate) fn row_link(transfer: &str) -> Value {
+    let path = format!("{}{transfer}", crate::family::pages::TRANSFER);
+    json!({ "label": "Messages", "path": path, "state": { "tab": [TAB] } })
+}
 
 /// *Overview*'s short list of transfer `transfer`'s messages (#2847): the
 /// *Messages* tab's list drawn short, without the viewer, each row opening

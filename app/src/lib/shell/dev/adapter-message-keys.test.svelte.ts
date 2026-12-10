@@ -92,7 +92,8 @@ async function onMessage(n: number, change: (handlers: Handlers) => Handlers): P
   const keys = rowKeys();
   const at = keys.indexOf(TRANSFER);
   press(drawnRows()[at]!);
-  const tab = () => shown()?.querySelector<HTMLAnchorElement>('a[href$="tab=messages"]') ?? null;
+  // The page head's tab, not a yard row's link to it (#2869), which the yard still draws the moment the address moves.
+  const tab = () => shown()?.querySelector<HTMLAnchorElement>('a[href$="tab=messages"]:not(.tf-vt-links a)') ?? null;
   await until(() => location.hash === AT && tab() !== null, "the transfer never opened");
   press(tab()!);
   await until(() => files().length === 5 && viewer() !== null, "the messages never drew");

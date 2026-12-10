@@ -398,34 +398,43 @@ impl SourceView {
     }
 
     /// Whether every link of every [`Block::Problem`] of the view, those an
-    /// arrangement holds too, is worded and names only keys of `keys`, the
-    /// view state its page names (spec #2838, #2847): a key the page does not
-    /// name is dropped from the address, so the link would lead elsewhere. A
-    /// detail names none, so a link there that sets a key is refused, as a
-    /// timeline's chip is. Battery clause 37.
+    /// arrangement holds too, and of every row of its tables (#2869), is
+    /// worded and names only keys of `keys`, the view state its page names
+    /// (spec #2838, #2847): a key the page does not name is dropped from the
+    /// address, so the link would lead elsewhere. A detail names none, so a
+    /// link there that sets a key is refused, as a timeline's chip is.
+    /// Battery clause 37.
     ///
     /// # Errors
     ///
     /// The first link that breaks it, in words.
     pub fn check_problem_links(&self, keys: &[String]) -> Result<(), String> {
-        for block in self.every_block() {
-            let Block::Problem { heading, links, .. } = block else {
-                continue;
-            };
+        let each = |on: String, links: &[PageLink]| {
             for link in links {
                 if link.label.trim().is_empty() {
-                    return Err(format!(
-                        "a link of problem block {heading:?} (to {:?}) has no words",
-                        link.path
-                    ));
+                    return Err(format!("a link of {on} (to {:?}) has no words", link.path));
                 }
                 if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
                     return Err(format!(
-                        "link {:?} of problem block {heading:?} sets key {key:?}, which its page does not name \
-                         in `state_keys` ({keys:?})",
+                        "link {:?} of {on} sets key {key:?}, which its page does not name in `state_keys` \
+                         ({keys:?})",
                         link.label
                     ));
                 }
+            }
+            Ok(())
+        };
+        for block in self.every_block() {
+            match block {
+                Block::Problem { heading, links, .. } => {
+                    each(format!("problem block {heading:?}"), links)?;
+                }
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        each(format!("row {:?}", row.key), &row.links)?;
+                    }
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -2425,6 +2434,11 @@ mod tests {
                         bulk: false,
                         items: Vec::new(),
                     }],
+                    links: vec![PageLink {
+                        label: "Messages".into(),
+                        path: "transfer/reefer-89806319".into(),
+                        state: [("tab".to_owned(), vec!["messages".to_owned()])].into(),
+                    }],
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
                 no_match: Some("No transfer is in that state.".into()),
@@ -2682,6 +2696,46 @@ mod tests {
             error.starts_with(r#"loose file "m-2" follows "m-3", which no file list"#),
             "{error}"
         );
+    }
+
+    /// A table row's links (spec #2838, story 57, #2869, clause 37) are held
+    /// as a problem block's: worded, and setting only keys its page names.
+    #[test]
+    fn a_row_s_links_are_worded_and_set_only_keys_its_page_names() {
+        let table = |label: &str, key: &str| {
+            let block: Block = serde_json::from_value(serde_json::json!({
+                "type": "table", "columns": [], "empty": "None.", "no_match": null,
+                "rows": [{ "key": "rail-1", "cells": [], "path": "transfer/rail-1",
+                           "links": [{ "label": label, "path": "transfer/rail-1",
+                                       "state": { key: ["messages"] } }] }],
+            }))
+            .unwrap();
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![block],
+                }],
+            }])
+        };
+        let keys = ["tab".to_owned()];
+        assert_eq!(table("Messages", "tab").check_problem_links(&keys), Ok(()));
+        let error = table(" ", "tab").check_problem_links(&keys).unwrap_err();
+        assert!(
+            error.starts_with(r#"a link of row "rail-1" (to "transfer/rail-1") has no words"#),
+            "{error}"
+        );
+        let error = table("Messages", "view")
+            .check_problem_links(&keys)
+            .unwrap_err();
+        assert!(
+            error.starts_with(r#"link "Messages" of row "rail-1" sets key "view""#),
+            "{error}"
+        );
+        let error = table("Messages", "tab").check_problem_links(&[]).unwrap_err();
+        assert!(error.contains(r#"sets key "tab""#), "{error}");
     }
 
     /// A list cut at a limit says how many the source holds (spec #2838,
