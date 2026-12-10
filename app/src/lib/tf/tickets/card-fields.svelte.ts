@@ -4,11 +4,13 @@
  * (`moves.svelte.ts`). The newest page offering answers; the menu reads it reactively, so an answer of
  * `ticket_fields` that lands while the menu stands redraws it.
  */
+import { untrack } from "svelte";
 import { SvelteMap } from "svelte/reactivity";
 
 import type { FieldOption, MiniBoardCard, TicketField } from "../../ipc/entity";
 import type { QueuedWrite, WriteOpPayload } from "../../ipc/sources";
 import { submitWrite as realSubmitWrite } from "../../ipc/entity";
+import { credentialSaves } from "../../shell/credential-saved.svelte";
 import { askRefused, type RefusedWritesPort } from "../../shell/refused-writes";
 import type { WriteFollower } from "../../shell/follow-write";
 import type { FieldOffer } from "../context/items";
@@ -108,6 +110,9 @@ function laneWords(by: LanedBy, key: string): string {
 export function createCardFields(host: CardFieldsHost): CardFields {
   /** `refused_writes` for `edit_ticket` on a ticket: the assignee's own, and the edit's as a whole. */
   const refusals = new SvelteMap<string, { assignee: string | null; edit: string | null }>();
+  /** The saved credentials `refusals` were asked under: a save asks each again on its next menu (#2712). */
+  let refusalsUnder = untrack(credentialSaves);
+  const asked = new Set<string>();
   const port = (): FieldsPort | undefined => host.fields;
 
   function why(card: MiniBoardCard, id: string): string | null {
@@ -186,7 +191,13 @@ export function createCardFields(host: CardFieldsHost): CardFields {
       const card = host.cardOf(entityId);
       if (card === null || !host.edits(card.source_id)) return;
       void askFields(card, when, port());
-      if (refusals.has(entityId)) return;
+      const saves = untrack(credentialSaves);
+      if (saves !== refusalsUnder) {
+        refusalsUnder = saves;
+        asked.clear();
+      }
+      if (asked.has(entityId)) return;
+      asked.add(entityId);
       void askRefused(
         [
           { entity: entityId, op: "edit_ticket", field: "assignee" },
@@ -194,6 +205,8 @@ export function createCardFields(host: CardFieldsHost): CardFields {
         ],
         host.refused,
       ).then((answer) => {
+        // An answer for the credential before a save that lands after it says nothing about the new one.
+        if (refusalsUnder !== saves) return;
         const of = (field: string | null) => answer.find((one) => one.entity === entityId && one.op === "edit_ticket" && (one.field ?? null) === field)?.reason ?? null;
         refusals.set(entityId, { assignee: of("assignee"), edit: of(null) });
       });

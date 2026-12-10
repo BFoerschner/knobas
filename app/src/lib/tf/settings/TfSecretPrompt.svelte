@@ -8,6 +8,7 @@
 <script lang="ts">
   import { ipcErrorMessage } from "../../ipc";
   import type { CredentialHealth, SourceSummary } from "../../ipc/sources";
+  import { credentialSaved } from "../../shell/credential-saved.svelte";
   import { push } from "../../shell/toasts.svelte";
   import { accountHalfDone, accountOf, ACCOUNT_INCOMPLETE } from "../../sources/account";
   import type { Layers } from "../layers.svelte";
@@ -64,6 +65,8 @@
     secretError = null;
     try {
       const next = await ports.setSourceSecret(source.id, { value: secret === "" ? null : secret, account });
+      // Stored, refused or not: every surface that asked what the old credential may write asks again (#2712).
+      credentialSaved();
       secret = "";
       accountUser = "";
       accountPassword = "";

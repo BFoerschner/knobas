@@ -19,10 +19,13 @@
  * time and refuses by name (CONTEXT.md, *Reachable transition*).
  *
  * The credential's grant for a move (`refused_writes`, `transition`) rides with it: asked once per ticket per session
- * wherever reach is asked, and kept by entity.
+ * wherever reach is asked, again after a credential is saved (#2712), and kept by entity.
  */
+import { untrack } from "svelte";
+
 import type { MiniBoardCard, SourceStatuses } from "../../ipc/entity";
 import { reachableTransitions } from "../../ipc/entity";
+import { credentialSaves } from "../../shell/credential-saved.svelte";
 import { askRefused, type RefusedWritesPort } from "../../shell/refused-writes";
 import { sourceRoles } from "../roles.svelte";
 
@@ -106,6 +109,8 @@ let now: () => number = () => Date.now();
 /** The credential's answer for a move, by entity: the reason it is refused, `null` allowed, absent not known. */
 const grants = $state<Record<string, string | null>>({});
 const grantsAsked = new Set<string>();
+/** The saved credentials `grantsAsked` was asked under: a save asks each ticket's grant again on its next ask (#2712). */
+let grantsUnder = untrack(credentialSaves);
 
 /** What the window holds of where `ticket` can go now, or `null`; reactive. */
 export function reachOf(ticket: ReachKey): Reach | null {
@@ -215,11 +220,18 @@ export function moveRefusal(entityId: string): string | null | undefined {
   return grants[entityId];
 }
 
-/** Ask once a session whether the credential may move `entityId` (`refused_writes`, `transition`). */
+/** Ask once a session, and again after a credential is saved, whether the credential may move `entityId` (`refused_writes`, `transition`). */
 export function askGrant(entityId: string, read?: RefusedWritesPort): void {
+  const saves = untrack(credentialSaves);
+  if (saves !== grantsUnder) {
+    grantsUnder = saves;
+    grantsAsked.clear();
+  }
   if (grantsAsked.has(entityId)) return;
   grantsAsked.add(entityId);
   void askRefused([{ entity: entityId, op: "transition" }], read).then((answer) => {
+    // An answer for the credential before a save that lands after it says nothing about the new one.
+    if (grantsUnder !== saves) return;
     grants[entityId] = answer.find((refused) => refused.entity === entityId && refused.op === "transition")?.reason ?? null;
   });
 }

@@ -86,7 +86,7 @@ pub async fn apply(
                 sync_by_hand: source.sync_by_hand,
                 enabled: Some(source.enabled),
             };
-            crud::update(pool, registry.as_ref(), &id, patch).await?;
+            crud::update(pool, secrets, registry.as_ref(), &id, patch).await?;
             Applied::Updated
         }
         None => {

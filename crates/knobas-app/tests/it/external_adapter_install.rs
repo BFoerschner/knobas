@@ -769,7 +769,9 @@ async fn the_installed_pages_are_read_with_the_enabled_sources_that_fill_them() 
     .await;
     let off: knobas_app::sources::SourcePatch =
         serde_json::from_value(serde_json::json!({ "enabled": false })).unwrap();
-    knobas_app::sources::crud::update(&pool, &registry, "harbour-b", off)
+    let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+        std::sync::Arc::new(knobas_secrets::MemoryStore::new());
+    knobas_app::sources::crud::update(&pool, &secrets, &registry, "harbour-b", off)
         .await
         .unwrap();
     assert_eq!(

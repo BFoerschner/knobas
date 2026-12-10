@@ -207,8 +207,9 @@
    * that need more than the run (#2055), asked once per pipeline.
    */
   let refused = $state<RefusedWrite[]>([]);
+  // No reset before the ask: `refusalOf` reads by entity, and a saved credential asks again (#2712), so a refused
+  // write stays refused until the new answer lands rather than drawing as allowed while it is on its way.
   $effect(() => {
-    refused = [];
     const asks = [{ entity: pipelineId, op: RUN_OP }, ...runFieldAsks(pipelineId)];
     return askInto(asks, ports.refusedWrites, (answer) => (refused = answer));
   });

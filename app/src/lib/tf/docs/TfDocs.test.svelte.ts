@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect, type MockInstance, test, vi }
 
 import type { DocBlock, DocPage, DocsTree, TableCell, WriteAsk } from "../../ipc/entity";
 import type { QueuedWrite } from "../../ipc/sources";
+import { credentialSaved } from "../../shell/credential-saved.svelte";
 import type { WriteFollower } from "../../shell/follow-write";
 
 import { installFindKey } from "../filter-keys";
@@ -341,6 +342,27 @@ test("the writes the page's credential cannot make are drawn disabled saying why
   [...target.querySelectorAll<HTMLButtonElement>(".tf-compose button")][0]!.click();
   await settle();
   expect(io.submitWrite).not.toHaveBeenCalled();
+});
+
+test("a credential saved through the prompt asks the open page's writes again, and *Comment* is offered (#2712)", async () => {
+  const refuse = { value: true };
+  const reason = "Comments go in under an account: add one to this source's credential in Settings.";
+  const io = await draw(
+    ["confluence:2"],
+    ports({
+      docsPage: vi.fn(async () => RICH),
+      refusedWrites: vi.fn(async (asks: WriteAsk[]) => (refuse.value ? asks.filter((ask) => ask.op === "comment").map((ask) => ({ ...ask, reason })) : [])),
+    }),
+  );
+  const comment = () => [...target.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Comment")!;
+  expect(comment().getAttribute("aria-disabled")).toBe("true");
+  expect(comment().title).toBe(reason);
+  refuse.value = false;
+  credentialSaved();
+  await settle();
+  expect(io.refusedWrites).toHaveBeenCalledTimes(2);
+  expect(comment().getAttribute("aria-disabled")).toBeNull();
+  expect(comment().title).toBe("");
 });
 
 // ---- *This job* (#863, R-2.5, R-2.8) ----

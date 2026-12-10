@@ -177,6 +177,9 @@ function fixtureSource(
     // only a username-and-password source carries here.
     config: (authKind === "UserPassword" ? { username: "mara.oyelaran" } : {}) as Record<string, unknown>,
     auth_kind: authKind,
+    // Settings reads no account kept beside any fixture's credential (#2712), and a saved one is answered, never stored, so
+    // Kuma's Account row offers *Enter…*. The Monitors tab draws Kuma's writes regardless (`monitors.ts`): it reads no list.
+    account_stored: false,
     health: {
       source_id: id,
       state,
@@ -382,6 +385,23 @@ const FIXTURE_ADAPTERS: SourceDescriptor[] = [
     payload_paths: [
       { kind: "kestrel_view", frame: "saved_view", state: NO_STATE, system_name: "Kestrel", source_query: [["filter", "text"]], board_type: [["layout"]] } as KindPaths,
     ],
+    config_schema: { type: "object", properties: {} },
+  }),
+  // The fixture's `kuma` source's adapter (#2712): the one that takes an account beside its API key, so the source's
+  // page draws its Account row, *None stored* until one is.
+  descriptor({
+    id: "kuma",
+    adapter_kind: "kuma",
+    name: "Uptime Kuma",
+    capabilities: [],
+    adapter_version: "0.1.0",
+    auth_methods: ["ApiToken"],
+    accepts_account: true,
+    min_sync_interval_secs: 45,
+    by_hand_by_default: false,
+    roles: [{ role: "monitoring", reads: [] }],
+    write_ops: [],
+    entity_kinds: [{ id: "monitor", label: "Monitor", plural: "Monitors", monogram: "MO", full_sync_exhaustive: true }],
     config_schema: { type: "object", properties: {} },
   }),
 ];

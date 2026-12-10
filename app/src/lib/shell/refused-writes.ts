@@ -23,6 +23,7 @@
  * drawn.
  */
 import { refusedWrites, type RefusedWrite, type WriteAsk } from "../ipc/entity";
+import { credentialSaves } from "./credential-saved.svelte";
 
 export type { RefusedWrite, WriteAsk };
 
@@ -74,12 +75,16 @@ export function refusalOf(
  * {@link askRefused} for an `$effect`: hands the answer to `land` unless the
  * effect ran again or its component went first, and returns the cleanup that
  * says so: `$effect(() => askInto(asks, port, (answer) => (refused = answer)))`.
+ * The effect asks again when a credential is saved (#2712), since the same
+ * asks can then have another answer.
  */
 export function askInto(
   asks: readonly WriteAsk[],
   read: RefusedWritesPort | undefined,
   land: (answer: RefusedWrite[]) => void,
 ): () => void {
+  // Read before the ask, inside the caller's effect: a save runs the effect again.
+  credentialSaves();
   let live = true;
   void askRefused(asks, read).then((answer) => {
     if (live) land(answer);

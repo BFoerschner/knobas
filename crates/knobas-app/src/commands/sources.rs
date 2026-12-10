@@ -764,7 +764,7 @@ pub async fn list_sources<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Vec<SourceSummary>, IpcError> {
     let state = crate::sources::state(&app)?;
-    crud::list(&state.pool, state.registry.as_ref())
+    crud::list(&state.pool, &state.secrets, state.registry.as_ref())
         .await
         .map_err(|error| to_ipc(&error, None))
 }
@@ -796,9 +796,15 @@ pub async fn update_source<R: tauri::Runtime>(
     patch: SourcePatch,
 ) -> Result<SourceSummary, IpcError> {
     let state = crate::sources::state(&app)?;
-    let summary = crud::update(&state.pool, state.registry.as_ref(), &id, patch)
-        .await
-        .map_err(|error| to_ipc(&error, Some(&id)))?;
+    let summary = crud::update(
+        &state.pool,
+        &state.secrets,
+        state.registry.as_ref(),
+        &id,
+        patch,
+    )
+    .await
+    .map_err(|error| to_ipc(&error, Some(&id)))?;
     // Re-enabling a source, or shortening its interval, may have made it due.
     state.scheduler.wake();
     Ok(summary)

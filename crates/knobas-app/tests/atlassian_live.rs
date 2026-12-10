@@ -3383,6 +3383,7 @@ async fn test_source_answers_the_configured_arm_once_the_saved_source_names_the_
     //    it: `username` rides along because the column is replaced, not merged.
     crud::update(
         &state.pool,
+        &state.secrets,
         state.registry.as_ref(),
         JIRA,
         SourcePatch {
