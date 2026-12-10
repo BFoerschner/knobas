@@ -588,6 +588,14 @@ async fn a_changed_config_drops_what_was_kept() {
     assert_eq!(y.asked().await, before + 1, "the rebuilt source is asked");
 }
 
+/// A folder for a test's *Download*, outside the temp folder: a saved message
+/// is decoded data on disk, which
+/// [`after_a_decode_nothing_of_the_message_is_on_disk`] looks for there while
+/// the other tests run.
+fn downloads() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+}
+
 /// Every file under `dir`, to `depth` folders down, written since `since`.
 fn written_since(
     dir: &std::path::Path,
@@ -685,7 +693,7 @@ async fn download_saves_what_the_chain_gave_under_the_message_s_name() {
     let y = yard("loose-files-download").await;
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
-    let downloads = tempfile::tempdir().unwrap();
+    let downloads = downloads();
     let m1 = y.file(&key, "m1").await;
     let save = async |name: Option<&str>| {
         y.save(&at, &m1, &[PipeStep::Gunzip], name, None, downloads.path())
@@ -741,7 +749,7 @@ async fn download_counts_a_file_by_its_path_and_ends_it_by_its_type() {
             ["orderXml.json", "orderXml-2.json"],
         ),
     ] {
-        let downloads = tempfile::tempdir().unwrap();
+        let downloads = downloads();
         let mut saved = Vec::new();
         for (file, version) in [(&m1, 1), (&m5, 2)] {
             let file = LooseFile {
@@ -768,7 +776,7 @@ async fn download_ends_a_message_in_the_type_its_read_told() {
     let y = yard("loose-files-download-typed").await;
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
-    let downloads = tempfile::tempdir().unwrap();
+    let downloads = downloads();
     let before = y.file(&key, "m3").await;
     assert_eq!(before.content_type, None);
     let xml = y.bytes(&at, &before).await;
@@ -781,37 +789,13 @@ async fn download_ends_a_message_in_the_type_its_read_told() {
     assert_eq!(std::fs::read(&saved).unwrap(), xml);
 }
 
-/// **Asked once on the first open** (#2891, spec #2838 story 62): a default's
-/// chain and the plain read of an unchanging message ask in the same moment,
-/// and the fixture is asked for its bytes once. One that may change is asked
-/// by each.
-#[tokio::test]
-async fn a_chain_and_the_plain_read_in_one_moment_ask_the_source_once() {
-    let y = yard("loose-files-one-read").await;
-    let key = y.transfer().await;
-    let at = LooseAt::Page(messages_tab(&key));
-    let m1 = y.file(&key, "m1").await;
-    let (bytes, run, again) = tokio::join!(
-        y.bytes(&at, &m1),
-        y.piped(&at, &m1, &[PipeStep::Gunzip]),
-        y.bytes(&at, &m1)
-    );
-    assert!(matches!(run, PipeRun::Done { .. }), "{run:?}");
-    assert_eq!((bytes.len(), again), (213, bytes));
-    assert_eq!(y.asked().await, 1);
-
-    let m4 = y.file(&key, "m4").await;
-    tokio::join!(y.bytes(&at, &m4), y.bytes(&at, &m4));
-    assert_eq!(y.asked().await, 3);
-}
-
 /// A chain that fails saves nothing and says which step failed and why.
 #[tokio::test]
 async fn download_of_a_failed_chain_saves_nothing_and_says_why() {
     let y = yard("loose-files-download-failed").await;
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
-    let downloads = tempfile::tempdir().unwrap();
+    let downloads = downloads();
     // The EDIFACT message is no gzip.
     let m2 = y.file(&key, "m2").await;
     let error = y

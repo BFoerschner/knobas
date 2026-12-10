@@ -1265,9 +1265,18 @@ impl LiveSources {
         key: &str,
         ask: impl AsyncFnOnce() -> Result<Option<LooseBytes>, SourceError>,
     ) -> Result<Option<LooseBytes>, SourceError> {
-        let at = Self::loose_key(lent, key, None);
+        self.loose_once_at(&Self::loose_key(lent, key, None), ask)
+            .await
+    }
+
+    /// [`Self::loose_once`] at its key in the read cache.
+    async fn loose_once_at(
+        &self,
+        at: &Key,
+        ask: impl AsyncFnOnce() -> Result<Option<LooseBytes>, SourceError>,
+    ) -> Result<Option<LooseBytes>, SourceError> {
         loop {
-            match self.loose_turn(&at) {
+            match self.loose_turn(at) {
                 LooseTurn::Kept(kept) => return Ok(Some(kept.as_ref().clone())),
                 LooseTurn::Wait(mut asked) => {
                     let landed = match asked.wait_for(Option::is_some).await {
@@ -1284,7 +1293,7 @@ impl LiveSources {
                     let answer = ask().await;
                     let landing = match &answer {
                         Ok(Some(read @ (LooseBytes::Read(_) | LooseBytes::Kept { .. }))) => {
-                            self.keep_loose(&at, read);
+                            self.keep_loose(at, read);
                             LooseLanding::Kept
                         }
                         said => LooseLanding::Said(Arc::new(again(said))),
@@ -2149,5 +2158,86 @@ mod tests {
             Some((None, Some(Standing::Fixed)))
         );
         assert_eq!(held_view(serde_json::json!({ "sections": 3 })), None);
+    }
+
+    fn loose_at(key: &str) -> Key {
+        Key {
+            generation: 1,
+            entity: key.to_owned(),
+            ask: Ask::Loose { pipeline: None },
+        }
+    }
+
+    /// **One read of an unchanging loose file** (#2891, spec #2838 story 62):
+    /// a default's chain and the plain read ask in the same moment, the
+    /// source is asked once, and both get its bytes. A press after it is
+    /// answered from what was kept.
+    #[tokio::test]
+    async fn two_askers_of_a_loose_file_ask_its_source_once() {
+        let (live, at) = (LiveSources::default(), loose_at("m-1"));
+        let asks = AtomicUsize::new(0);
+        let answered = tokio::sync::Notify::new();
+        let ask = async || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            answered.notified().await;
+            Ok(Some(LooseBytes::Read(b"<a/>".to_vec())))
+        };
+        let (first, second, ()) = tokio::join!(
+            live.loose_once_at(&at, ask),
+            live.loose_once_at(&at, ask),
+            async {
+                tokio::task::yield_now().await;
+                answered.notify_waiters();
+            }
+        );
+        let bytes = Some(LooseBytes::Read(b"<a/>".to_vec()));
+        assert_eq!(
+            (first.unwrap(), second.unwrap()),
+            (bytes.clone(), bytes.clone())
+        );
+        assert_eq!(live.loose_once_at(&at, ask).await.unwrap(), bytes);
+        assert_eq!(asks.load(Ordering::Relaxed), 1);
+    }
+
+    /// An answer with no bytes is every waiting asker's, an error in full,
+    /// and is asked for anew by the next.
+    #[tokio::test]
+    async fn a_loose_read_that_failed_fails_its_askers_and_is_asked_again() {
+        let (live, at) = (LiveSources::default(), loose_at("m-1"));
+        let asks = AtomicUsize::new(0);
+        let ask = async || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            Err(SourceError::Unreachable("no answer within 30 s".into()))
+        };
+        let (first, second) =
+            tokio::join!(live.loose_once_at(&at, ask), live.loose_once_at(&at, ask));
+        for answer in [first, second] {
+            assert!(
+                matches!(&answer, Err(SourceError::Unreachable(why)) if why == "no answer within 30 s"),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(asks.load(Ordering::Relaxed), 1);
+        live.loose_once_at(&at, ask).await.unwrap_err();
+        assert_eq!(asks.load(Ordering::Relaxed), 2);
+    }
+
+    /// Whoever asked went away before the answer: the one waiting asks.
+    #[tokio::test]
+    async fn an_asker_that_went_away_leaves_the_read_to_the_next() {
+        let (live, at) = (LiveSources::default(), loose_at("m-1"));
+        let gone = async {
+            let never = live.loose_once_at(&at, async || std::future::pending().await);
+            tokio::select! {
+                biased;
+                _ = never => unreachable!(),
+                () = async { for _ in 0..3 { tokio::task::yield_now().await; } } => {}
+            }
+        };
+        let next = live.loose_once_at(&at, async || Ok(Some(LooseBytes::Gone)));
+        let ((), answer) = tokio::join!(gone, next);
+        assert_eq!(answer.unwrap(), Some(LooseBytes::Gone));
+        assert!(live.0.loose.lock().unwrap().is_empty());
     }
 }
