@@ -322,9 +322,8 @@ title. One transfer in twelve fails, so the yard always holds a few. The return 
 row opens (pressed once before the rounds), useful once the first message is read and drawn in the viewer beside the
 list: the viewer neither reading nor running a chain, and something drawn under its header. The list comes with the
 address's read; the message's bytes are read live on the first press, through the fixture's `loose-bytes`, and the
-return meets them kept (#2844). Read a miss against `adapter-trace` in the same run: on 2026-12-10 four rounds at load 4
-to 12 gave 111 to 269 ms for the first press at 4x and 186 to 610 drawn at 6x, and `adapter-trace` spread as widely
-(94 to 385, and 99 to 511, over three of them). No more is
+return meets them kept (#2844). It misses its line in some runs, as `adapter-trace` does (issue #2890): on 2026-12-10, 10 of its 40 presses at 4x and 6x
+were over, and 5 of `adapter-trace`'s 28, most of them behind a long task that ran before the first read went out. No more is
 installed for it than for the yard: `fixture-page.mjs` stages the fixture's current build, which is the one that names
 messages (1.13.0 and on), so every transfer of `perf-yard` has its *Messages* tab on the saved database's copy. Its
 lines are the yard's.
@@ -825,8 +824,9 @@ row whose next row runs the same flow, since a message's path names its flow and
 keeps a message that never changes for the session (#2844), so a press that met one read before would time memory:
 each press reads a message no press before it read, the keys of those read kept in the tab's `sessionStorage` across
 the cases and throttles (`READ_MESSAGES`). That holds within one size's run on a backend just started: the next size
-starts a browser of its own, and may meet messages the backend kept. Both cases pick from the yard's drawn rows, enough
-for the seven presses at each of the three throttles. Their lines are the yard's keys'.
+starts a browser of its own, and may meet messages the backend kept. Both cases pick from the yard's drawn rows. `J`
+carries message 2, 3 or 4, and where a message has run out of rows it takes another: message 4 may change, so it is
+never kept and never runs out. Their lines are the yard's keys'.
 
 `everything-letter` has lines of its own since the one-letter pass (2026-11-15,
 `docs/decisions/2026-11-15-one-letter-is-answered-by-names.md`): 70, 100 and 130 ms at 1x, 4x and 6x, where it measured

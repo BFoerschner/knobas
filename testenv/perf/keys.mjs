@@ -420,15 +420,19 @@ const FLOW = `(r) => (r.textContent.match(/Discharge|Load|Restow/) ?? [""])[0]`;
 /**
  * A transfer opened from the yard's row, on its *Messages* tab with its message `before` (from 1) open, where `J` walks
  * to the next row keeping the message (#2846, #2853): the first drawn row whose next row runs the same flow, so the next
- * transfer holds a message of the same path, and whose next row's message no press has read.
+ * transfer holds a message of the same path, and whose next row's message no press has read. A third of the rows
+ * qualify, too few for one message at three throttles: where `before` has run out, another of messages 2 to 4 is
+ * walked. Message 4 may change, so the backend never keeps it (#2844) and it is never used up. Message 1 is left out:
+ * message 5 has its path, and a walk opens the last of a path.
  */
 const messageWalk = (before) => `${yard}
   ${readMessages}
-  const n = ${Number(before)};
   const flow = ${FLOW};
   const rows = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})];
-  const at = rows.findIndex((r, i) => i + 1 < rows.length && flow(r) !== "" && flow(r) === flow(rows[i + 1]) && !read.has(rows[i + 1].dataset.key + "-m" + n));
-  if (at < 0) throw new Error("no drawn transfer whose next runs its flow with message " + n + " unread");
+  const walks = (n) => rows.findIndex((r, i) => i + 1 < rows.length && flow(r) !== "" && flow(r) === flow(rows[i + 1]) && (n === 4 || !read.has(rows[i + 1].dataset.key + "-m" + n)));
+  const n = [${Number(before)}, 3, 2, 4].find((one) => walks(one) >= 0);
+  if (n === undefined) throw new Error("no drawn transfer whose next runs its flow");
+  const at = walks(n);
   reading(rows[at].dataset.key + "-m" + n, rows[at + 1].dataset.key + "-m" + n);
   rows[at].click();
   ${until(`location.hash.startsWith(${JSON.stringify(`${YARD}/`)}) && !!document.querySelector(".tf-kept:not([hidden]) .tf-pv .tf-tabs a[href*='tab=messages']")`)}
@@ -457,9 +461,9 @@ const CASES = [
   { name: "adapter-trace-show", presses: [["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"], ["Problems", "Enter"], ["Everything", "Enter"], ["Steps", "Enter"]], setup: traceShow, root: TRACE_ROOT, reads: [], ready: TRACED },
   { name: "adapter-walk-j", presses: [["0", "j"], ["4", "j"], ["8", "j"], ["2", "j"], ["6", "j"], ["10", "j"], ["12", "j"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   // A transfer's *Messages* tab with a message open (spec #2838, #2853): `]` from message 1, 2 or 3 to the next, and `J` to
-  // the next transfer with message 3 or 2 kept. Each press reads a message no press before it read (`READ_MESSAGES`).
+  // the next transfer with message 3, 2 or 4 kept. Each press reads a message no press before it read (`READ_MESSAGES`).
   { name: "adapter-message-next", presses: [["1", "]"], ["2", "]"], ["3", "]"], ["2", "]"], ["1", "]"], ["2", "]"], ["3", "]"]], setup: messageNext, root: ADAPTER_ROOT, reads: [["loose_bytes"]], ready: MESSAGE_SHOWN },
-  { name: "adapter-message-walk-j", presses: [["3", "j"], ["2", "j"], ["3", "j"], ["2", "j"], ["3", "j"], ["2", "j"], ["3", "j"]], setup: messageWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: MESSAGE_WALKED },
+  { name: "adapter-message-walk-j", presses: [["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"]], setup: messageWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: MESSAGE_WALKED },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
   { name: "tickets-not-project", presses: [["-project:PA", "Y"], ["-project:OP", "S"], ["-project:SCLDAT", "A"], ["-project:SCLMO", "B"], ["-project:SCLSE", "C"], ["-project:SCLWE", "B"], ["-project:SCLOP", "S"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
