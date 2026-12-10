@@ -3835,6 +3835,11 @@ mod tests {
         DrawsAFileListWithABlankPath,
         /// The same, both loose files keyed alike (clause 43).
         DrawsAFileListKeyedTwice,
+        /// The same, its second loose file's key blank (clause 43).
+        DrawsAFileListWithABlankKey,
+        /// The same, picked by `message`, a key the page does not name
+        /// (clause 43).
+        DrawsAFileListPickedByAKeyThePageLacks,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4074,7 +4079,9 @@ mod tests {
                         }
                         Behavior::DrawsAFileListOnATab
                         | Behavior::DrawsAFileListWithABlankPath
-                        | Behavior::DrawsAFileListKeyedTwice => {
+                        | Behavior::DrawsAFileListKeyedTwice
+                        | Behavior::DrawsAFileListWithABlankKey
+                        | Behavior::DrawsAFileListPickedByAKeyThePageLacks => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab", "file"]),
@@ -4778,7 +4785,16 @@ mod tests {
                 Behavior::DrawsAFileListOnATab => Some(("m-2", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListWithABlankPath => Some(("m-2", " ")),
                 Behavior::DrawsAFileListKeyedTwice => Some(("m-1", "Shipping/statusIn.json")),
+                Behavior::DrawsAFileListWithABlankKey => Some((" ", "Shipping/statusIn.json")),
+                Behavior::DrawsAFileListPickedByAKeyThePageLacks => {
+                    Some(("m-2", "Shipping/statusIn.json"))
+                }
                 _ => None,
+            };
+            let pick = if self.behavior == Behavior::DrawsAFileListPickedByAKeyThePageLacks {
+                "message"
+            } else {
+                "file"
             };
             if let Some((key, path)) = second_file
                 && address.page == "test:thing"
@@ -4789,7 +4805,7 @@ mod tests {
                     .get("tab")
                     .is_some_and(|tab| tab == &["files"]);
                 let block = if on_files {
-                    serde_json::json!({ "type": "file_list", "pick": "file", "files": [
+                    serde_json::json!({ "type": "file_list", "pick": pick, "files": [
                         { "file": { "key": "m-1", "path": "Shipping/desadvIn.xml",
                                     "content_type": "application/xml", "size": 812, "unchanging": true },
                           "line": "Map to DESADV" },
@@ -5897,6 +5913,27 @@ mod tests {
         rejects(
             Behavior::DrawsAFileListKeyedTwice,
             "clause 43: two loose files of the view share the key \"m-1\"",
+        )
+        .await;
+    }
+
+    /// The byte read is asked by the key, so a blank one is refused.
+    #[tokio::test]
+    async fn rejects_a_loose_file_with_a_blank_key() {
+        rejects(
+            Behavior::DrawsAFileListWithABlankKey,
+            "clause 43: a loose file at \"Shipping/statusIn.json\" has a blank key",
+        )
+        .await;
+    }
+
+    /// A key the page does not name is dropped from the address, so no pick
+    /// under it would stand.
+    #[tokio::test]
+    async fn rejects_a_file_list_picked_by_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAFileListPickedByAKeyThePageLacks,
+            "clause 43: a file list picks by key \"message\", which its page does not name",
         )
         .await;
     }
