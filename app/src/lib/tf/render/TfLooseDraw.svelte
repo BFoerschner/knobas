@@ -172,10 +172,12 @@
   const steps = $derived(edited ?? fromDefault?.pipeline.steps ?? null);
   const chain = $derived(steps !== null && steps.length > 0 ? steps : null);
 
-  // Asked anew when the chain or the file's key changes, never when a watch landing brings the file as a new object.
+  // Asked anew when the chain or the file's key changes, or on *Read again*, never when a watch landing brings the file
+  // as a new object.
   const piped = pipeRun(() => {
     const now = chain;
     void key;
+    void again;
     return now === null ? null : () => reads.piped(file, now);
   });
   const ran = $derived(piped.ran);
@@ -425,9 +427,7 @@
       <span>Could not read {name}: {read.why}</span>
       <button type="button" class="tf-btn tf-sm" onclick={() => (again += 1)}>Read again</button>
     </div>
-  {:else if read.kind === "large"}
-    <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read)}</p>
-  {:else if read.kind === "gone"}
+  {:else if read.kind === "large" || read.kind === "gone"}
     <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read)}</p>
   {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
     <TfPipeState what="the file" running={chain} commands={stepCommands.list} pad />

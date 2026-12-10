@@ -208,6 +208,30 @@ test("a read that failed says why and offers Read again, which reads it again", 
   expect(drawnAs()).not.toBe("refused");
 });
 
+test("Read again on a message a default's chain runs over runs the chain again too", async () => {
+  const hex = { id: "hex-it", name: "Hex it", steps: [{ step: "hex_decode" }] };
+  let failing = true;
+  const refused = { code: "unreachable", message: "the yard did not answer within 30 s", source_id: "a-yard" };
+  await openPage(picking(4), (handlers) => ({
+    ...handlers,
+    named_pipelines: () => [hex],
+    renderer_defaults: () => [{ pattern: "*.idoc", renderer: "text", pipeline: "hex-it" }],
+    loose_bytes: (args) => {
+      if (failing) throw refused;
+      return handlers["loose_bytes"]!(args);
+    },
+    loose_piped: (args) => {
+      if (failing) throw refused;
+      return handlers["loose_piped"]!(args);
+    },
+  }));
+  await until(() => drawnAs() === "refused", "the failure was never drawn");
+  failing = false;
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Read again")!);
+  await until(() => viewer()?.querySelector(".tf-stepfail") != null, "the chain never ran again");
+  expect(viewer()!.querySelector(".tf-banner.tf-err")).toBeNull();
+});
+
 /** The viewer's header choice between the message and *Compare with before*, `null` where it offers none. */
 const compare = () => [...(viewer()?.querySelectorAll<HTMLButtonElement>("header .tf-seg button") ?? [])].find((b) => text(b) === "Compare with before") ?? null;
 const unwrap = () => press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);

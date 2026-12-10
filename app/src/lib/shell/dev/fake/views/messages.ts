@@ -131,9 +131,26 @@ export function fakeLooseBytes(path: string, file: LooseFile): Uint8Array {
   return otherAt(path, file.key) ?? frameLoose({ outcome: "read" }, bytesOf(messageAt(path, file.key)));
 }
 
+/**
+ * The message a chain runs over (#2843): the kept one's bytes as the source kept them; one too large or gone is refused
+ * with the backend's words, as it has no bytes to run over.
+ */
+function pipedAt(path: string, file: LooseFile): Message {
+  const transfer = path.startsWith("transfer/") ? path.slice("transfer/".length) : null;
+  const none = (why: string) => ({ code: "invalid", message: `${file.path} has no bytes to run a pipeline over: ${why}`, source_id: null });
+  if (file.key === `${transfer}-big`) throw none("it is too large to read");
+  if (file.key === `${transfer}-gone`) throw none("it is no longer there");
+  if (file.key === `${transfer}-kept`) {
+    let raw = "";
+    for (const b of keptBytes(transfer!)) raw += String.fromCharCode(b);
+    return { name: "statusOut.xml", contentType: "application/xml", base64: btoa(raw) };
+  }
+  return messageAt(path, file.key);
+}
+
 /** `loose_piped`: the steps the fake knows on a message, as the backend would answer them. */
 export function fakeLoosePiped(path: string, file: LooseFile, steps: readonly PipeStep[]): PipeRun {
-  const message = messageAt(path, file.key);
+  const message = pipedAt(path, file);
   let bytes = bytesOf(message);
   let named = file.path;
   for (const [index, step] of steps.entries()) {
