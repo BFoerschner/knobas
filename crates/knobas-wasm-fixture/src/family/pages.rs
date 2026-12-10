@@ -45,8 +45,8 @@
 //! yard holds none.
 //!
 //! **A transfer's trace** (#2790): its address answers the trace the
-//! fixture derives from the clock (`lanes::trace`), in the current build
-//! alone. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
+//! fixture derives from the clock (`lanes::trace`), from the 1.11.0 build
+//! on. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
 //! *Steps* block after it, a segment per step the trace reached (#2792); a
 //! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
 //! draws the trace as a *Timeline* block (#2794), its first
@@ -61,7 +61,7 @@
 //!
 //! **An action that names its items** (#2801): scoped to a lane, the
 //! yard's head carries *Retry all N…*, which names every failed transfer of
-//! that lane as an entity id, in the current build alone. The shell asks
+//! that lane as an entity id, from the 1.11.0 build on. The shell asks
 //! once with the count and writes *Retry…* to each of them.
 //!
 //! **A stopped channel's banner** (#2802, 1.11.0): a transfer that reached
@@ -126,7 +126,7 @@ pub(crate) fn page_view(
                     .cloned()
                     .or_else(|| lanes::logged(key, now))
             });
-            // Its trace (#2790), in the current build alone.
+            // Its trace (#2790), from the 1.11.0 build on.
             #[cfg(since_1_11)]
             let trace = fixture.lanes.and_then(|now| lanes::trace(key, now));
             #[cfg(not(since_1_11))]

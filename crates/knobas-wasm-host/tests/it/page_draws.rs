@@ -166,10 +166,10 @@ async fn the_rail_drawn_from_the_mirror_is_the_rail_the_source_answers() {
 
 /// The rail drawn handed the mirror's counts (#2826,
 /// `rail-counts.rail-draw-with-counts`): handed the counts of the records,
-/// the 1.12.0 component draws the source's rail; handed counts of more than
-/// the records hold, it counts from the counts, lane by lane. A component
-/// built against 1.11.0 exports none, and the host asks it `rail-draw`
-/// with the records alone.
+/// a component built against 1.12.0 or later draws the source's rail;
+/// handed counts of more than the records hold, it counts from the counts,
+/// lane by lane. A component built against 1.11.0 exports none, and the
+/// host asks it `rail-draw` with the records alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rail_drawn_with_the_mirror_s_counts_counts_from_them() {
     use knobas_source::Tone;
