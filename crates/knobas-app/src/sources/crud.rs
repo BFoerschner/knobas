@@ -1801,6 +1801,37 @@ pub async fn page_view(
         .map(|(view, _)| Some(view))
 }
 
+/// The bytes of the loose file keyed `key` that source `source_id`'s view
+/// of `at` named (spec #2838, #2842, ADR-0069): that source asked live,
+/// whole up to the pipeline's input cap ([`BYTES_CAP`](knobas_source::view::BYTES_CAP)),
+/// and nothing kept or written anywhere. A person's read: the command that
+/// asks it runs in the interactive lane, and the page counts it among the
+/// source's four in flight.
+///
+/// `Ok(None)` is a source whose adapter reads no loose files.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure.
+pub async fn loose_bytes(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    at: &knobas_source::view::LooseAt,
+    key: &str,
+) -> Result<Option<knobas_source::view::LooseBytes>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    Ok(lent
+        .source
+        .loose_bytes(at, key, None, knobas_source::view::BYTES_CAP)
+        .await?)
+}
+
 /// The payload the mirror holds live of the item `address` shows on source
 /// `source_id` (#2808): the item whose kind opens at `address`'s path on
 /// its page (`KindPaths::opens_at`), its key in place of `{key}`, of that

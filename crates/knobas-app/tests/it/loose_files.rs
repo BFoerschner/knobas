@@ -1,0 +1,220 @@
+//! **A loose file on an adapter page** (spec #2838, #2842, ADR-0069): the
+//! fixture installed from its manifest, a source of it added with its yard on
+//! and its clock pinned, a transfer's *Messages* tab read through
+//! `sources::crud::page_view` as the page asks it, and a message's bytes read
+//! through the commands' bodies (`loose_bytes_inner`, `loose_piped_inner`),
+//! with the real pipeline behind them.
+
+use std::sync::Arc;
+
+use knobas_app::file_pipeline::{PipeOutput, PipeRun, PipeStep};
+use knobas_app::sources::Registry;
+use knobas_secrets::{MemoryStore, SecretStore};
+use knobas_source::page::PageAddress;
+use knobas_source::view::{Block, LooseAt};
+use knobas_sync::scheduler::AdapterRegistry;
+use sqlx::PgPool;
+
+use crate::external_adapter_install::{add_source, install_fixture, scratch};
+
+const PAGE: &str = "wasm-fixture:survey-desk";
+
+struct Yard {
+    pool: PgPool,
+    registry: Arc<dyn AdapterRegistry>,
+    secrets: Arc<dyn SecretStore>,
+    live: knobas_app::sources::live::LiveSources,
+    _store: tempfile::TempDir,
+}
+
+/// The fixture installed and its yard added as source `yard`, keyless, in a
+/// session that holds its page reads in the scratch database.
+async fn yard(label: &str) -> Yard {
+    // The jq step runs in a child: the app's own binary (#2314), the one
+    // Cargo built beside this test.
+    knobas_app::file_pipeline::use_helper(env!("CARGO_BIN_EXE_knobas-app"));
+    let (pool, _connector) = scratch(label).await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+    add_source(
+        &pool,
+        &registry,
+        "yard",
+        serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+    )
+    .await;
+    sqlx::query("update knobas.source_config set auth_kind = 'none' where id = 'yard'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let live = knobas_app::sources::live::LiveSources::default();
+    live.hold_in(pool.clone());
+    Yard {
+        pool,
+        registry: Arc::new(registry),
+        secrets: Arc::new(MemoryStore::new()),
+        live,
+        _store: store,
+    }
+}
+
+impl Yard {
+    async fn view(&self, address: &PageAddress) -> knobas_source::view::SourceView {
+        knobas_app::sources::crud::page_view(
+            &self.pool,
+            &self.secrets,
+            &self.registry,
+            &self.live,
+            "yard",
+            address,
+        )
+        .await
+        .expect("the read runs")
+        .expect("the fixture brings the page")
+    }
+
+    /// The key of the yard's first transfer at noon.
+    async fn transfer(&self) -> String {
+        self.view(&PageAddress::new(PAGE, ""))
+            .await
+            .every_block()
+            .into_iter()
+            .find_map(|block| match block {
+                Block::Table { rows, .. } => rows.first().map(|row| row.key.clone()),
+                _ => None,
+            })
+            .expect("the yard holds a transfer at noon")
+    }
+
+    async fn bytes(&self, at: &LooseAt, key: &str) -> Vec<u8> {
+        knobas_app::commands::sources::loose_bytes_inner(
+            &self.pool,
+            &self.secrets,
+            &self.registry,
+            &self.live,
+            "yard",
+            at,
+            key,
+        )
+        .await
+        .expect("the byte read runs")
+    }
+
+    async fn piped(&self, at: &LooseAt, key: &str, path: &str, steps: &[PipeStep]) -> PipeRun {
+        knobas_app::commands::sources::loose_piped_inner(
+            &self.pool,
+            &self.secrets,
+            &self.registry,
+            &self.live,
+            ("yard", at, key),
+            path,
+            steps,
+            &[],
+        )
+        .await
+        .expect("the pipeline runs")
+    }
+}
+
+fn messages_tab(key: &str) -> PageAddress {
+    let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+    address.state.insert("tab".into(), vec!["messages".into()]);
+    address
+}
+
+/// The transfer's *Messages* tab names its four messages and not a byte of
+/// any, and the answer the page holds for it, in `sync.held_read`, holds
+/// their names and sizes and none of their content.
+#[tokio::test]
+async fn the_messages_tab_names_four_loose_files_and_holds_no_content() {
+    let y = yard("loose-files-view").await;
+    let key = y.transfer().await;
+    let view = y.view(&messages_tab(&key)).await;
+    let files: Vec<(String, Option<u64>)> = view
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::FileList { files, .. } => Some(
+                files
+                    .iter()
+                    .map(|entry| (entry.file.path.clone(), entry.file.size))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("a file list");
+    let names: Vec<&str> = files
+        .iter()
+        .map(|(path, _)| path.rsplit('/').next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        names,
+        ["statusIn.json.gz", "ordersOut.edi", "invoiceOut", "desadvOut.idoc"]
+    );
+
+    let held: Vec<String> = sqlx::query_scalar(
+        "select answer::text from sync.held_read where source_id = 'yard' and answer::text like '%file_list%'",
+    )
+    .fetch_all(&y.pool)
+    .await
+    .unwrap();
+    let [held] = held.as_slice() else {
+        panic!("the tab's answer is held once: {held:?}");
+    };
+    assert!(held.contains("statusIn.json.gz") && held.contains("213"), "{held}");
+    for content in ["delivered", "Müller", "JVBERi0", "EDI_DC40", "INV-0042"] {
+        assert!(!held.contains(content), "the held read keeps {content:?}: {held}");
+    }
+}
+
+/// The byte read answers a message's bytes through the app, and the real
+/// pipeline, gunzip then jq, gives the gzip message's JSON field.
+#[tokio::test]
+async fn a_message_s_bytes_are_read_and_a_real_chain_decodes_them() {
+    let y = yard("loose-files-bytes").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let gzip = y.bytes(&at, &format!("{key}-m1")).await;
+    assert_eq!((gzip.len(), &gzip[..2]), (213, &[0x1f, 0x8b][..]));
+
+    let run = y
+        .piped(
+            &at,
+            &format!("{key}-m1"),
+            "Discharge/statusIn.json.gz",
+            &[
+                PipeStep::Gunzip,
+                PipeStep::Jq {
+                    filter: ".shipment.status".to_owned(),
+                },
+            ],
+        )
+        .await;
+    match run {
+        PipeRun::Done {
+            output: PipeOutput::Text { text },
+            ..
+        } => assert_eq!(text.trim(), "\"delivered\""),
+        other => panic!("the chain ran: {other:?}"),
+    }
+}
+
+/// A key the view did not name is the adapter's refusal, said as an error.
+#[tokio::test]
+async fn a_key_no_view_named_is_refused() {
+    let y = yard("loose-files-refused").await;
+    let key = y.transfer().await;
+    let error = knobas_app::commands::sources::loose_bytes_inner(
+        &y.pool,
+        &y.secrets,
+        &y.registry,
+        &y.live,
+        "yard",
+        &LooseAt::Page(messages_tab(&key)),
+        "elsewhere-m1",
+    )
+    .await
+    .expect_err("no such message");
+    assert!(error.message.contains("wrote no message"), "{error:?}");
+}

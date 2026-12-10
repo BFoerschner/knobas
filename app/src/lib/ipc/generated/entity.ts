@@ -2262,6 +2262,17 @@ export type FieldOptions = { options: Array<FieldOption>,
 complete: boolean, };
 
 /**
+ * One row of a [`Block::FileList`] (spec #2838, #2842): the loose file and
+ * the line drawn under its name (for a message, the step that wrote it).
+ * Every string is source text, interpolated.
+ */
+export type FileListEntry = { file: LooseFile, 
+/**
+ * Left out when `None`.
+ */
+line?: string, };
+
+/**
  * A [`LineThread`] on a file the diff no longer holds (issue #709): written
  * on `path` in an earlier round, which a later push reverted or dropped.
  * Outdated by definition -- there is no line left to be on -- and drawn in
@@ -3304,6 +3315,52 @@ export type LoggedBy = {
  * username as the assignee is.
  */
 author: string, seconds: number, };
+
+/**
+ * What a view that names a loose file answered for (spec #2838, #2842): an
+ * address on the adapter's page (`{"page": PageAddress}`), or an item's
+ * detail (`{"item": "<source>:<key>"}`). [`Source::loose_bytes`](crate::Source::loose_bytes)
+ * is handed it back with the loose file's key.
+ */
+export type LooseAt = { "page": PageAddress } | { "item": string };
+
+/**
+ * A loose file (spec #2838, ADR-0069; CONTEXT.md *loose file*): a file in no
+ * repository that a view names and the source hands over only on a press,
+ * through [`Source::loose_bytes`](crate::Source::loose_bytes). A view never
+ * carries a byte of its content, so a held read (`sync.held_read`) keeps
+ * its name, path and size and nothing else.
+ */
+export type LooseFile = { 
+/**
+ * The adapter's own name for it, which the byte read is handed back:
+ * for an integration server's message, its id. Not empty, and apart
+ * from every other loose file of the view (battery clause 43).
+ */
+key: string, 
+/**
+ * The path the adapter composes, which the viewer shows and the
+ * renderer defaults match as a file's: for a message, its scenario,
+ * its variable and an ending from its content type
+ * (`Shipping/desadvIn.xml`). Not empty (battery clause 43).
+ */
+path: string, 
+/**
+ * Its media type where known (`application/xml`): the renderer it opens
+ * with where no default's pattern matches its path. Left out when
+ * `None`.
+ */
+content_type?: string, 
+/**
+ * Its size in bytes where known. Left out when `None`.
+ */
+size?: number, 
+/**
+ * Whether its bytes never change: a message once written is never
+ * written again, and a new version is a new loose file. Left out when
+ * `false`.
+ */
+unchanging?: boolean, };
 
 /**
  * What a *Mark … as read* covers (ADR-0063): every run, the runs of a set of
@@ -6123,6 +6180,16 @@ items?: Array<string>, };
  *   `context` a quiet line (how many others stopped there); `actions`
  *   the writes that answer it, each queued as an actions block's is.
  *   `None` and empty draw none. `knobas:adapter@1.11.0` and later.
+ * - `file_list`: Loose files in the order the adapter gives (spec #2838,
+ *   #2842, ADR-0069; CONTEXT.md *file list*), each a [`FileListEntry`]: a
+ *   [`LooseFile`] and a line drawn under its name. The shell draws the
+ *   viewer beside the picked one, reading its bytes on the press
+ *   ([`Source::loose_bytes`](crate::Source::loose_bytes)); the view carries
+ *   none of them. `pick` is the key of the view state that names the picked
+ *   file's key: with none set the first is picked, and that pick is not
+ *   written to the address; a key the list does not hold draws a line in
+ *   the viewer saying so. Battery clause 43. `knobas:adapter@1.13.0` and
+ *   later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6335,7 +6402,17 @@ detail: string | null,
 /**
  * Absent on the wire reads as `None`.
  */
-context: string | null, actions: Array<ViewAction>, };
+context: string | null, actions: Array<ViewAction>, } | { "type": "file_list", 
+/**
+ * In the adapter's order, the first picked where `pick` names none.
+ */
+files: Array<FileListEntry>, 
+/**
+ * The view-state key that holds the picked file's key: one its page
+ * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
+ * battery clause 43).
+ */
+pick: string, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

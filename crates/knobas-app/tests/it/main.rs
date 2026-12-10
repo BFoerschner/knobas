@@ -53,6 +53,7 @@ mod external_kept;
 mod external_mirror_first;
 mod external_page;
 mod external_page_draw;
+mod loose_files;
 mod external_passwords;
 mod external_sink_notes;
 mod external_tickets;

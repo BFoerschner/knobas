@@ -285,6 +285,138 @@ pub async fn page_view<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The bytes of the loose file keyed `key` that source `source_id`'s view of
+/// `at` named (spec #2838, #2842, [`crud::loose_bytes`]), raw: read live on
+/// the press that opens it, in the interactive lane, and kept nowhere.
+///
+/// # Errors
+///
+/// See [`loose_bytes_inner`].
+#[tauri::command]
+pub async fn loose_bytes<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    at: knobas_source::view::LooseAt,
+    key: String,
+) -> Result<tauri::ipc::Response, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let bytes = loose_bytes_inner(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &at,
+        &key,
+    )
+    .await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// [`loose_bytes`]' body, reachable from a test: the bytes as read.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps; `invalid` for a file past the cap, named with its size, and for a
+/// source whose adapter reads no loose files.
+pub async fn loose_bytes_inner(
+    pool: &sqlx::PgPool,
+    secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
+    registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    live: &crate::sources::live::LiveSources,
+    source_id: &str,
+    at: &knobas_source::view::LooseAt,
+    key: &str,
+) -> Result<Vec<u8>, IpcError> {
+    use knobas_source::view::{BYTES_CAP, LooseBytes};
+    let read = crud::loose_bytes(pool, secrets, registry, live, source_id, at, key)
+        .await
+        .map_err(|error| crate::sources::to_ipc(&error, Some(source_id)))?;
+    let mib = |n: u64| format!("{:.1} MiB", n as f64 / (1024.0 * 1024.0));
+    match read {
+        Some(LooseBytes::Read(bytes)) => Ok(bytes),
+        Some(LooseBytes::TooLarge { size }) => Err(IpcError::invalid(match size {
+            Some(size) => format!(
+                "{key} is {}; knobas reads a loose file up to {}",
+                mib(size),
+                mib(BYTES_CAP)
+            ),
+            None => format!(
+                "{key} is larger than knobas reads a loose file, {}",
+                mib(BYTES_CAP)
+            ),
+        })),
+        None => Err(IpcError::invalid(format!(
+            "{source_id}'s adapter reads no loose files"
+        ))),
+    }
+}
+
+/// A file pipeline over the loose file keyed `key` that source
+/// `source_id`'s view of `at` named (spec #2838, #2842): `steps` in order
+/// over its bytes, read as [`loose_bytes`] reads them, each on the last
+/// one's output, as `entity_file_piped` runs them over a repository's file.
+/// `path` is the loose file's path, which names its output. Every step is
+/// capped as there. Nothing is kept yet (#2844 keeps an unchanging file's).
+///
+/// # Errors
+///
+/// As [`loose_bytes_inner`]; the saved command steps cannot be read. A step
+/// that fails is an answer.
+#[tauri::command]
+pub async fn loose_piped<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    at: knobas_source::view::LooseAt,
+    key: String,
+    path: String,
+    steps: Vec<crate::file_pipeline::PipeStep>,
+) -> Result<crate::file_pipeline::PipeRun, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let commands = crate::commands::api::commands_for(&app, &steps).await?;
+    loose_piped_inner(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        (&source_id, &at, &key),
+        &path,
+        &steps,
+        &commands,
+    )
+    .await
+}
+
+/// [`loose_piped`]'s body, reachable from a test: `commands` are the saved
+/// command steps a command step names.
+///
+/// # Errors
+///
+/// As [`loose_bytes_inner`].
+#[allow(clippy::too_many_arguments)]
+pub async fn loose_piped_inner(
+    pool: &sqlx::PgPool,
+    secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
+    registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    live: &crate::sources::live::LiveSources,
+    (source_id, at, key): (&str, &knobas_source::view::LooseAt, &str),
+    path: &str,
+    steps: &[crate::file_pipeline::PipeStep],
+    commands: &[crate::file_pipeline::saved::CommandStep],
+) -> Result<crate::file_pipeline::PipeRun, IpcError> {
+    let bytes = loose_bytes_inner(pool, secrets, registry, live, source_id, at, key).await?;
+    Ok(crate::file_pipeline::run_bytes_with(
+        steps,
+        commands,
+        bytes,
+        path,
+        crate::file_pipeline::Limits::default(),
+    )
+    .await)
+}
+
 /// The rail of source `source_id`'s adapter page `page`, the custom role
 /// (spec #2719, #2735, [`crud::page_rail`]): one source's rows, read live.
 /// `None` is no rail. The page stacks every source's answer into one tree.

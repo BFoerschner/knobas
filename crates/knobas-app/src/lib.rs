@@ -1202,6 +1202,8 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // The rail of a source's page (spec #2719, #2735), appended at the
         // foot (§10.8).
         commands::sources::page_rail,
+        commands::sources::loose_bytes,
+        commands::sources::loose_piped,
         // The reader's pace for a source's page (spec #2719, #2743),
         // appended at the foot (§10.8).
         commands::sources::page_pace,
