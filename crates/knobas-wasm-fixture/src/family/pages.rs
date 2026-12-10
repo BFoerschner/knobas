@@ -242,7 +242,9 @@ const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas
 /// record knobas kept (#2808): its head with no action and no pace, since
 /// nothing of it moves, saying so, the same two tabs and steps bar as its
 /// live address (#2794), and on `tab` *Trace* the kept `trace` as its
-/// *Timeline*, leading to `entry` (#2810), else its facts.
+/// *Timeline*, leading to `entry` (#2810), else its facts. No *Messages*
+/// tab (story 2, #2869): the record holds no message, and a tab opens on
+/// something.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn dropped(
     t: &lanes::Held,
@@ -263,7 +265,7 @@ fn dropped(
             "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
             "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
             "sub": format!("{GONE} At {}, step {} of {}.", t.step_name, t.step, t.steps),
-            "facts": [], "actions": [], "tabs": transfer_tabs(),
+            "facts": [], "actions": [], "tabs": kept_tabs(),
         }),
         steps(trace),
         if tab == Some(TRACE_TAB) {
@@ -1466,6 +1468,18 @@ fn transfer_tabs() -> Value {
     #[cfg(since_1_13)]
     if let Some(all) = tabs.as_array_mut() {
         all.push(json!({ "name": "Messages", "key": "tab", "value": crate::messages::TAB }));
+    }
+    tabs
+}
+
+/// The tabs of a transfer drawn from the record knobas kept (#2808):
+/// [`transfer_tabs`] without *Messages* (story 2, #2869), which would open on
+/// nothing.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+fn kept_tabs() -> Value {
+    let mut tabs = transfer_tabs();
+    if let Some(all) = tabs.as_array_mut() {
+        all.retain(|tab| tab["value"] != "messages");
     }
     tabs
 }

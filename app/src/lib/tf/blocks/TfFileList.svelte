@@ -12,6 +12,8 @@
     file whose path is the one picked on the address left, else its first, and writes nothing until the reader moves it.
   - **Short** (#2847), where the block names the view state its rows open (*Overview*'s list): no viewer and no pick,
     and a row opens that view state with the pick set to its file, the tab that draws the list whole.
+  - **Written again** (story 5, #2869): a row whose file follows another of the list says so after its line, from
+    `follows` alone: it is the one that offers *Compare with before*.
   - **Cut** (#2869): a list the source cut at a limit says under its rows that these are the first of how many, as a
     timeline does.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
@@ -68,6 +70,8 @@
     return follows === undefined ? null : (files.find((entry) => entry.file.key === follows)?.file ?? null);
   });
   const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+  /** Whether `entry` follows a file of this list (story 5, #2869): a version written again, which its row says. */
+  const again = (entry: FileListEntry) => entry.file.follows !== undefined && files.some((one) => one.file.key === entry.file.follows);
   // Zen works on the viewer as on a file (#2842): the page is Zen's while the viewer stands.
   $effect(() => {
     if (reads === null) return;
@@ -135,6 +139,7 @@
 </div>
 
 {#snippet row(entry: FileListEntry)}
-  <span class="tf-flist-name"><b class="tf-mono">{nameOf(entry.file.path)}</b>{#if entry.line !== undefined}<span class="tf-dim">{entry.line}</span>{/if}</span>
+  {@const said = [...(entry.line === undefined ? [] : [entry.line]), ...(again(entry) ? ["written again"] : [])].join(" · ")}
+  <span class="tf-flist-name"><b class="tf-mono">{nameOf(entry.file.path)}</b>{#if said !== ""}<span class="tf-dim">{said}</span>{/if}</span>
   {#if entry.file.size !== undefined}<span class="tf-flist-size tf-dim">{sized(entry.file.size)}</span>{/if}
 {/snippet}

@@ -42,7 +42,7 @@ function countingBytes(asked: string[]): (handlers: Handlers) => Handlers {
   });
 }
 
-test("Messages lists the five messages in order with their steps and sizes, and the first is picked and shown", async () => {
+test("Messages lists the five messages in order with their steps and sizes, the second statusIn.json.gz marked written again, and the first is picked and shown", async () => {
   const asked: string[] = [];
   await openPage(MESSAGES, countingBytes(asked));
   await until(() => files().length === 5, "the messages never drew");
@@ -51,7 +51,8 @@ test("Messages lists the five messages in order with their steps and sizes, and 
     "ordersOut.edi Written by Lift 185 B",
     "invoiceOut Written by Lash 710 B",
     "desadvOut.idoc Written by Unlash 121 B",
-    "statusIn.json.gz Written by Lift 210 B",
+    // It follows the first (#2848): the list says so, from `follows` alone (story 5, #2869).
+    "statusIn.json.gz Written by Lift · written again 210 B",
   ]);
   await until(() => drawnAs() !== "reading", "the first message was never read");
   expect(viewed()).toBe("Restow/statusIn.json.gz");
