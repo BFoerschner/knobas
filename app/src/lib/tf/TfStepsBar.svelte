@@ -5,7 +5,8 @@
 
   The Builds run page draws it under its header; the *Steps* block draws it too. What a press on a segment does is the
   caller's (`link`): a segment it gives no link draws no press. With no segments, the bar keeps its room as a quiet
-  outline, saying `empty` once there is something to say.
+  outline, saying `empty` once there is something to say. A bar drawn from a part of a longer whole says which (`part`,
+  #2861) in a quiet line at its start, beside its segments, so it takes no height.
 -->
 <script lang="ts" generics="T extends BarSegment">
   import { fitLabel } from "./time/day-view";
@@ -17,6 +18,7 @@
     link,
     empty,
     held = false,
+    part = null,
   }: {
     /** The steps in order, placed in percent of the bar; the bar fits them to its width. */
     segments: readonly T[];
@@ -26,6 +28,8 @@
     empty: string | null;
     /** Held under a header that has not drawn yet (`held-head.svelte.ts`). */
     held?: boolean;
+    /** The part of a longer whole the steps are drawn from, in words; `null` for a bar of every step (Builds' run page). */
+    part?: string | null;
   } = $props();
 
   let barPx = $state(0);
@@ -78,21 +82,29 @@
   </svg>
 {/snippet}
 
-{#if fitted.length > 0}
-  <div class="tf-stepsbar" class:tf-heldbelow={held} {@attach measureBar}>
-    <svg role="group" aria-label="Steps" width="100%" height="30">
-      {#each fitted as segment, i (i)}
-        {@const to = link(segment)}
-        {#if to !== null}
-          <a href={to.href} aria-label={segment.tip} onclick={to.onclick}>{@render face(segment, i)}</a>
-        {:else}
-          <g role="img" aria-label={segment.tip}>{@render face(segment, i)}</g>
-        {/if}
-      {/each}
-    </svg>
-  </div>
+{#if part !== null}
+  <div class="tf-sbrow"><span class="tf-sbpart">{part}</span>{@render bar()}</div>
 {:else}
-  <!-- The bar's room from the first frame (the nothing-moves pass, 2026-11-17): the run page's log is read live from the
-       source, and the bar landing with it pushed the run's panels 29 px down. An empty track while it reads, then what it found. -->
-  <div class="tf-stepsbar tf-sbnone" class:tf-heldbelow={held}>{#if empty !== null}<span>{empty}</span>{/if}</div>
+  {@render bar()}
 {/if}
+
+{#snippet bar()}
+  {#if fitted.length > 0}
+    <div class="tf-stepsbar" class:tf-heldbelow={held} {@attach measureBar}>
+      <svg role="group" aria-label="Steps" width="100%" height="30">
+        {#each fitted as segment, i (i)}
+          {@const to = link(segment)}
+          {#if to !== null}
+            <a href={to.href} aria-label={segment.tip} onclick={to.onclick}>{@render face(segment, i)}</a>
+          {:else}
+            <g role="img" aria-label={segment.tip}>{@render face(segment, i)}</g>
+          {/if}
+        {/each}
+      </svg>
+    </div>
+  {:else}
+    <!-- The bar's room from the first frame (the nothing-moves pass, 2026-11-17): the run page's log is read live from the
+         source, and the bar landing with it pushed the run's panels 29 px down. An empty track while it reads, then what it found. -->
+    <div class="tf-stepsbar tf-sbnone" class:tf-heldbelow={held}>{#if empty !== null}<span>{empty}</span>{/if}</div>
+  {/if}
+{/snippet}

@@ -269,7 +269,9 @@ impl SourceView {
     /// Whether every [`Block::Timeline`] of the view, those an arrangement
     /// holds too, keeps its shape (#2794): at most [`TIMELINE_ENTRIES`]
     /// entries, a `total` past what it sent and a `focus` on one it sent
-    /// (#2810), each instant RFC 3339 and never before the one before it,
+    /// (#2810), a `start` (#2861) only beside a `total` its entries end
+    /// within, an `earlier` link only where entries stand before the first,
+    /// worded and on the page's keys, each instant RFC 3339 and never before the one before it,
     /// and each chip worded and naming only keys of `keys`, the view state
     /// its page names (a key the page does not name is dropped from the
     /// address, so such a chip leads nowhere new), and each change of an
@@ -286,14 +288,16 @@ impl SourceView {
                 entries,
                 total,
                 focus,
+                start,
+                earlier,
             } = block
             else {
                 continue;
             };
             if entries.len() > TIMELINE_ENTRIES {
                 return Err(format!(
-                    "a timeline sends {} entries, past the {TIMELINE_ENTRIES} it holds: send the first \
-                     {TIMELINE_ENTRIES} and the count in `total`",
+                    "a timeline sends {} entries, past the {TIMELINE_ENTRIES} it holds: send at most \
+                     {TIMELINE_ENTRIES}, the count in `total` and where they begin in `start`",
                     entries.len()
                 ));
             }
@@ -314,6 +318,39 @@ impl SourceView {
                      sent, from 0",
                     entries.len()
                 ));
+            }
+            if let Some(start) = start {
+                let Some(total) = total else {
+                    return Err(format!(
+                        "a timeline's `start` is {start} without a `total`: say how many entries the whole has"
+                    ));
+                };
+                let end = start.saturating_add(entries.len() as u64);
+                if end > *total {
+                    return Err(format!(
+                        "a timeline of {} entries from `start` {start} ends past its `total` of {total}",
+                        entries.len()
+                    ));
+                }
+            }
+            if let Some(earlier) = earlier {
+                if start.unwrap_or(0) == 0 {
+                    return Err(format!(
+                        "a timeline's `earlier` link {:?} stands on one that begins at the first entry: \
+                         nothing is before it",
+                        earlier.label
+                    ));
+                }
+                if earlier.label.trim().is_empty() {
+                    return Err("a timeline's `earlier` link has no words".to_owned());
+                }
+                if let Some(key) = earlier.state.keys().find(|key| !keys.contains(key)) {
+                    return Err(format!(
+                        "a timeline's `earlier` link {:?} sets key {key:?}, which its page does not name in \
+                         `state_keys` ({keys:?})",
+                        earlier.label
+                    ));
+                }
             }
             let mut before: Option<chrono::DateTime<chrono::FixedOffset>> = None;
             for (n, entry) in entries.iter().enumerate() {
@@ -372,16 +409,23 @@ impl SourceView {
     /// arrangement holds too, names only keys of `keys`, the view state its
     /// page names (#2792): a press goes to the view state a step names, and a
     /// key the page does not name is dropped from the address, so such a step
-    /// leads nowhere new. Battery clause 36.
+    /// leads nowhere new. A `window` (#2861) is a part of a whole
+    /// ([`ViewWindow::check`]). Battery clause 36.
     ///
     /// # Errors
     ///
-    /// The first step that names a key `keys` lacks, in words.
+    /// The first window that is none, or step that names a key `keys` lacks,
+    /// in words.
     pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
-            let Block::Steps { steps } = block else {
+            let Block::Steps { steps, window } = block else {
                 continue;
             };
+            if let Some(window) = window {
+                window
+                    .check()
+                    .map_err(|error| format!("a steps block's {error}"))?;
+            }
             for step in steps {
                 let named = step.state.iter().flat_map(|state| state.keys());
                 if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
@@ -496,8 +540,9 @@ impl SourceView {
     /// asked by the key), a `follows` naming a loose file of the view (#2848:
     /// *Compare with before* reads it from there), its `pick` a key of
     /// `keys`, the view state its page names (a key the page does not name
-    /// is dropped from the address, so no pick would stand), and a `total`
-    /// only past the files it sent (#2869). Battery clause 43.
+    /// is dropped from the address, so no pick would stand), a `total`
+    /// only past the files it sent (#2869), and a `window` (#2861) that is a
+    /// part of a whole ([`ViewWindow::check`]). Battery clause 43.
     ///
     /// # Errors
     ///
@@ -510,10 +555,16 @@ impl SourceView {
                 pick,
                 opens,
                 total,
+                window,
             } = block
             else {
                 continue;
             };
+            if let Some(window) = window {
+                window
+                    .check()
+                    .map_err(|error| format!("a file list's {error}"))?;
+            }
             if !keys.contains(pick) {
                 return Err(format!(
                     "a file list picks by key {pick:?}, which its page does not name in `state_keys` ({keys:?})"
@@ -1006,8 +1057,10 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   (the headings) and *Problems* (the entries in the `err` and `warn`
 ///   tones, each under the heading it falls under). Read again by the
 ///   watch, the entries drawn keep their place and new ones join at the end.
-///   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
-///   says how many it holds in `total`. An entry may name what it changed
+///   At most [`TIMELINE_ENTRIES`]; past that the source sends a window of
+///   them, says how many it holds in `total` and, from 1.14.0 on, where the
+///   window begins in `start`, with the way to the entries before it
+///   ([`EarlierLink`], #2861). An entry may name what it changed
 ///   ([`EntryChange`], #2860, `knobas:adapter@1.14.0` and later), a line each
 ///   under it. `focus` names the entry the address
 ///   leads to (#2810), which the shell marks and brings into view when the
@@ -1020,7 +1073,8 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   that view state, so the adapter decides where a step leads (an entry of
 ///   a trace, a tab); one that names none is not pressable. Drawn right after
 ///   a page head, it is part of that head, above its tabs, as the run page's
-///   bar is. `knobas:adapter@1.11.0` and later.
+///   bar is. One drawn from a part of a longer whole says which in `window`
+///   ([`ViewWindow`], #2861, 1.14.0). `knobas:adapter@1.11.0` and later.
 /// - `problem`: Builds' problem block (spec #2784, #2793): what stopped and
 ///   why, the one loud thing on a page. `heading` names it, drawn in the
 ///   error colour; `detail` is the source's own words, drawn preformatted;
@@ -1036,7 +1090,9 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   file's key: with none set the first is picked, and that pick is not
 ///   written to the address; a key the list does not hold draws a line in
 ///   the viewer saying so. A list cut at a limit sends the first and says
-///   how many there are in `total` (#2869). Battery clause 43.
+///   how many there are in `total` (#2869); one whose files come from a part
+///   of a longer whole says which in `window` (#2861, 1.14.0). Battery
+///   clause 43.
 ///   `knobas:adapter@1.13.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
@@ -1255,7 +1311,8 @@ pub enum Block {
         /// Oldest first, at most [`TIMELINE_ENTRIES`] (battery clause 38).
         entries: Vec<TimelineEntry>,
         /// How many entries the source holds, where it holds more than it
-        /// sent: the shell says the first are shown and how many there are.
+        /// sent: without a `start` the shell says the first are shown and how
+        /// many there are.
         /// `None`, the default, is a timeline whose entries are all of it.
         /// Left out when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1271,10 +1328,34 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         focus: Option<u64>,
+        /// The place in the whole (from 0) of the first entry sent, where the
+        /// timeline shows a window of a longer one (spec #2857, #2861,
+        /// `knobas:adapter@1.14.0` and later): with `total` the shell says
+        /// *entries 27 to 526 of 527*. `focus` stays a place in `entries`.
+        /// Only beside a `total` (battery clause 38). `None`, the default,
+        /// leaves `total` its meaning: the first are shown. Left out when
+        /// `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        start: Option<u64>,
+        /// The way to the entries before the first one sent (spec #2857,
+        /// #2861, `knobas:adapter@1.14.0` and later), drawn in the
+        /// timeline's note. Only where `start` is past 0 (battery clause
+        /// 38). Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        earlier: Option<EarlierLink>,
     },
     Steps {
         /// In the order drawn, the first at the bar's start.
         steps: Vec<Step>,
+        /// Which entries of the whole its steps are drawn from, where that is
+        /// a part (spec #2857, #2861, `knobas:adapter@1.14.0` and later): the
+        /// shell says so at the bar's start. `None`, the default, is a bar of
+        /// every step taken. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        window: Option<ViewWindow>,
     },
     Problem {
         /// Not blank (battery clause 37).
@@ -1323,6 +1404,14 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         total: Option<u64>,
+        /// Which entries of a longer whole, such as a trace, the files come
+        /// from, where that is a part (spec #2857, #2861,
+        /// `knobas:adapter@1.14.0` and later): the shell says which under the
+        /// rows, where `total` would say the first are shown. `None`, the
+        /// default, is a list drawn from the whole. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        window: Option<ViewWindow>,
     },
 }
 
@@ -1421,10 +1510,60 @@ pub struct PageTab {
 }
 
 /// The most entries one [`Block::Timeline`] holds (spec #2784, #2794): a
-/// timeline is read whole up to it, and past it the source sends the first
-/// this many and says in `total` how many it holds. 500, the first limit;
-/// paging past it is a later slice's.
+/// timeline is read whole up to it, and past it the source sends a window of
+/// at most this many and says in `total` how many it holds, and in `start`
+/// where the window begins (#2861).
 pub const TIMELINE_ENTRIES: usize = 500;
+
+/// Which part of a longer whole a block covers (spec #2857, #2861,
+/// `knobas:adapter@1.14.0` and later). Both ends from 0 and inclusive:
+/// *entries 27 to 526 of 527*.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ViewWindow {
+    pub first: u64,
+    pub last: u64,
+    /// How many entries the whole has.
+    pub total: u64,
+}
+
+impl ViewWindow {
+    /// Whether it is a part of a whole: its ends in order and within
+    /// `total`, and not all of it, which a block leaves unsaid.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with it, in words that follow the block's own.
+    pub fn check(&self) -> Result<(), String> {
+        let Self { first, last, total } = *self;
+        if first > last || last >= total {
+            return Err(format!(
+                "window is entries {first} to {last} of {total}: both ends are places in the whole, from 0, \
+                 the first no later than the last"
+            ));
+        }
+        if first == 0 && last + 1 == total {
+            return Err(format!(
+                "window is all {total} entries: it is set only where the block shows a part"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The way to the part of a [`Block::Timeline`] before the one it shows (spec
+/// #2857, #2861, `knobas:adapter@1.14.0` and later): words, such as *Read the
+/// 500 before*, and the view state a press opens, on the same page, source
+/// and path in place of the address's own. Every key it names is one the page
+/// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
+/// battery clause 38).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct EarlierLink {
+    pub label: String,
+    #[ts(type = "Record<string, string[]>")]
+    pub state: crate::page::ViewState,
+}
 
 /// One entry of a [`Block::Timeline`] (spec #2784, #2794). Every string is
 /// source text, interpolated.
@@ -2774,6 +2913,11 @@ mod tests {
                 ],
                 total: Some(1204),
                 focus: Some(1),
+                start: Some(702),
+                earlier: Some(EarlierLink {
+                    label: "Read the 500 before".into(),
+                    state: [("from".to_owned(), vec!["202".to_owned()])].into(),
+                }),
             },
             Block::Steps {
                 steps: vec![
@@ -2796,6 +2940,11 @@ mod tests {
                         state: None,
                     },
                 ],
+                window: Some(ViewWindow {
+                    first: 27,
+                    last: 526,
+                    total: 527,
+                }),
             },
             Block::Problem {
                 heading: "Lift".into(),
@@ -2848,6 +2997,11 @@ mod tests {
                 pick: "message".into(),
                 opens: Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
                 total: Some(7),
+                window: Some(ViewWindow {
+                    first: 27,
+                    last: 526,
+                    total: 527,
+                }),
             },
         ];
         for block in &probes {
@@ -2901,6 +3055,7 @@ mod tests {
             pick: "message".into(),
             opens: None,
             total: None,
+            window: None,
         };
         let view = |blocks: Vec<Block>| {
             SourceView::new(vec![ViewSection {
@@ -3149,6 +3304,8 @@ mod tests {
                 }],
                 total: None,
                 focus: None,
+                start: None,
+                earlier: None,
             }
         );
         assert_eq!(serde_json::to_value(&block).unwrap(), wire);
@@ -3189,6 +3346,8 @@ mod tests {
                         entries,
                         total,
                         focus,
+                        start: None,
+                        earlier: None,
                     }],
                 }],
             }])
@@ -3256,6 +3415,105 @@ mod tests {
             past.contains("`focus` is 2") && past.contains("2 entries"),
             "{past}"
         );
+    }
+
+    /// #2861, battery clauses 36, 38 and 43: a window's ends are places in
+    /// the whole, in order, and it is a part of it; a timeline's `start`
+    /// stands beside a `total` its entries end within, and its `earlier` link
+    /// only where entries stand before its first, worded and on the page's
+    /// keys. Each is left out on the wire when unset.
+    #[test]
+    fn a_window_is_a_part_of_a_whole() {
+        let keys = ["tab".to_owned(), "from".to_owned(), "message".to_owned()];
+        let view = |block: serde_json::Value| -> SourceView {
+            serde_json::from_value(serde_json::json!({
+                "sections": [{ "id": "page", "title": "Transfer", "count": null, "deferred": false,
+                    "blocks": [block] }],
+                "actions": [],
+            }))
+            .unwrap()
+        };
+        let window = |first: u64, last: u64, total: u64| serde_json::json!({ "first": first, "last": last, "total": total });
+        let steps = |window| {
+            view(serde_json::json!({ "type": "steps", "steps": [], "window": window }))
+                .check_steps(&keys)
+        };
+        let files = |window| {
+            view(serde_json::json!({ "type": "file_list", "files": [], "pick": "message", "window": window }))
+                .check_file_lists(&keys)
+        };
+        for fine in [window(27, 526, 527), window(0, 499, 527), window(5, 5, 7)] {
+            assert_eq!(steps(fine.clone()), Ok(()));
+            assert_eq!(files(fine), Ok(()));
+        }
+        for (wrong, said) in [
+            (window(27, 527, 527), "window is entries 27 to 527 of 527:"),
+            (window(3, 2, 9), "window is entries 3 to 2 of 9:"),
+            (window(0, 526, 527), "window is all 527 entries:"),
+        ] {
+            let on = steps(wrong.clone()).unwrap_err();
+            assert!(on.starts_with(&format!("a steps block's {said}")), "{on}");
+            let on = files(wrong).unwrap_err();
+            assert!(on.starts_with(&format!("a file list's {said}")), "{on}");
+        }
+
+        let entry = serde_json::json!({ "at": "2026-12-01T11:59:40.250Z", "tone": "ok", "label": "Lift", "text": "Done" });
+        let timeline = |more: serde_json::Value| {
+            let mut block = serde_json::json!({ "type": "timeline", "entries": [entry, entry] });
+            for (key, value) in more.as_object().unwrap() {
+                block[key] = value.clone();
+            }
+            view(block).check_timelines(&keys)
+        };
+        let earlier =
+            |label: &str, key: &str| serde_json::json!({ "label": label, "state": { key: ["0"] } });
+        for fine in [
+            serde_json::json!({ "total": 29, "start": 27, "focus": 1, "earlier": earlier("Read the 500 before", "from") }),
+            serde_json::json!({ "total": 3, "start": 0 }),
+            serde_json::json!({ "total": 3 }),
+        ] {
+            assert_eq!(timeline(fine), Ok(()));
+        }
+        for (wrong, said) in [
+            (
+                serde_json::json!({ "start": 27 }),
+                "a timeline's `start` is 27 without a `total`:",
+            ),
+            (
+                serde_json::json!({ "total": 28, "start": 27 }),
+                "a timeline of 2 entries from `start` 27 ends past its `total` of 28",
+            ),
+            (
+                serde_json::json!({ "total": 29, "earlier": earlier("Before", "from") }),
+                "a timeline's `earlier` link \"Before\" stands on one that begins at the first entry:",
+            ),
+            (
+                serde_json::json!({ "total": 29, "start": 0, "earlier": earlier("Before", "from") }),
+                "a timeline's `earlier` link \"Before\" stands on one that begins at the first entry:",
+            ),
+            (
+                serde_json::json!({ "total": 29, "start": 27, "earlier": earlier(" ", "from") }),
+                "a timeline's `earlier` link has no words",
+            ),
+            (
+                serde_json::json!({ "total": 29, "start": 27, "earlier": earlier("Before", "at") }),
+                "a timeline's `earlier` link \"Before\" sets key \"at\", which its page does not name",
+            ),
+            (
+                serde_json::json!({ "total": 29, "start": 27, "focus": 27 }),
+                "a timeline's `focus` is 27 beside 2 entries",
+            ),
+        ] {
+            let error = timeline(wrong).unwrap_err();
+            assert!(error.starts_with(said), "{error}");
+        }
+        for wire in [
+            serde_json::json!({ "type": "steps", "steps": [] }),
+            serde_json::json!({ "type": "file_list", "files": [], "pick": "message" }),
+        ] {
+            let block: Block = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&block).unwrap(), wire);
+        }
     }
 
     /// #2860, battery clause 38: an entry's changes are named, each with a
@@ -4273,7 +4531,10 @@ mod tests {
                 count: None,
                 deferred: false,
                 blocks: vec![Block::Stack {
-                    blocks: vec![Block::Steps { steps }],
+                    blocks: vec![Block::Steps {
+                        steps,
+                        window: None,
+                    }],
                 }],
             }])
         };

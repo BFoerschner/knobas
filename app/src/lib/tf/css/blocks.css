@@ -147,6 +147,7 @@
    an error is tinted with an edge, a warning edged. The count holds its room, so a press moves nothing. */
 .tf-tl-bar { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .tf-tl-count { min-height: 1lh; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-tl-count a { text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 .tf-tl-list { list-style: none; margin: 0; padding: 4px 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-tl-e { display: grid; grid-template-columns: 104px 8px 150px minmax(0, 1fr); gap: 4px 10px; align-items: baseline; padding: 4px 14px; }
 .tf-tl-e:hover { background: var(--sheet-2); }

@@ -408,6 +408,8 @@ export type {
 export type { FileListEntry, LooseAt, LooseFile } from "./generated/entity";
 // What a timeline's entry changed (spec #2857, #2860), and what a name held: text or a loose file.
 export type { EntryChange, HeldValue } from "./generated/entity";
+// The part of a longer whole a block shows, and the way to the one before (#2861).
+export type { EarlierLink, ViewWindow } from "./generated/entity";
 
 /**
  * The most rows `list_entities` and `room_suggestions` answer in one read:

@@ -1019,7 +1019,9 @@ where
     // 36. A step of a steps block names only keys its page names (#2792): a
     //     press goes to the view state the step names, and a key the page
     //     does not name is dropped, so the press would lead nowhere new --
-    //     see `SourceView::check_steps`. Held on the same addresses as 33,
+    //     see `SourceView::check_steps`, which also holds the window a bar is
+    //     drawn from (spec #2857, #2861, interface 1.14.0) a part of its
+    //     whole. Held on the same addresses as 33,
     //     and on every item's detail (`check_views`), which names no keys.
     // 37. A problem block names what stopped (#2793): its heading is not
     //     blank -- see `SourceView::check_problems`. Its links (spec #2838,
@@ -1030,7 +1032,10 @@ where
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
     //     entries, a `total` only past what it sent, a `focus` only on an
     //     entry it sent (#2810), instants RFC 3339 and oldest first, chips
-    //     worded and naming only keys its page names, and an entry's changes
+    //     worded and naming only keys its page names, a `start` (spec #2857,
+    //     #2861, interface 1.14.0) only beside a `total` the entries end
+    //     within, an `earlier` link only where entries stand before the
+    //     first, worded and on those keys, and an entry's changes
     //     (spec #2857, #2860, interface 1.14.0) named, each with a value
     //     before or after that keeps its shape -- see
     //     `SourceView::check_timelines`. On the same addresses and on every
@@ -1041,8 +1046,9 @@ where
     //     1.13.0): each loose file's key and path not empty, no two keys
     //     alike in a view, a `follows` naming a loose file of the same view
     //     (#2848), its pick a key the page names, a short list's
-    //     `opens` (#2847) naming only keys the page names, and a `total`
-    //     only past the files it sent (#2869) -- see
+    //     `opens` (#2847) naming only keys the page names, a `total` only
+    //     past the files it sent (#2869), and a `window` (spec #2857, #2861,
+    //     interface 1.14.0) that is a part of its whole -- see
     //     `SourceView::check_file_lists`; and an item a loose file names
     //     of one of the source's `entity_kinds` (#2843) -- see
     //     `SourceView::check_loose_items`. Held in this loop, the tabs it
@@ -3829,6 +3835,10 @@ mod tests {
         /// The same steps block, one step setting `at`, a key the page does
         /// not name (clause 36).
         DrawsAStepOnAKeyItsPageLacks,
+        /// The same steps block, its window past the whole's last entry,
+        /// where the conforming one is entries 27 and 28 of 29 (clause 36,
+        /// #2861).
+        DrawsStepsOfAWindowPastItsWhole,
         /// Claims `test:thing` with a page whose first address draws a
         /// problem block headed `Lift`: conforming (clause 37, #2793).
         DrawsAProblem,
@@ -3855,6 +3865,9 @@ mod tests {
         /// a name, where the conforming one names `status` (clause 38,
         /// #2860).
         DrawsATimelineWithAnUnnamedChange,
+        /// The same timeline, its two entries beginning at 28 of 29, where
+        /// the conforming one begins at 27 (clause 38, #2861).
+        DrawsATimelineEndingPastItsTotal,
         /// Claims `test:thing` with a page that names the keys `tab` and
         /// `file`, whose first address draws a head with the tabs
         /// *Overview* and *Files* (`tab=files`), and whose *Files* draws a
@@ -3881,6 +3894,9 @@ mod tests {
         /// source holds 1, where the conforming one says 2 (clause 43,
         /// #2869): a `total` at what it sent cuts nothing.
         DrawsAFileListCutAtWhatItSent,
+        /// The same, its files from a window of entries 4 to 3, where the
+        /// conforming one's are from 2 to 3 of 5 (clause 43, #2861).
+        DrawsAFileListOfAWindowBackwards,
         /// The same, its second loose file naming an item of kind `parcel`,
         /// which the descriptor does not declare (clause 43, #2843).
         DrawsAFileListNamingAnItemOfNoKind,
@@ -4106,10 +4122,12 @@ mod tests {
                         }
                         Behavior::DrawsStepsOnItsKeys
                         | Behavior::DrawsAStepOnAKeyItsPageLacks
+                        | Behavior::DrawsStepsOfAWindowPastItsWhole
                         | Behavior::DrawsATimelineOnATab
                         | Behavior::DrawsATimelineGoingBackOnATab
                         | Behavior::DrawsATimelineFocusedPastItsEntries
-                        | Behavior::DrawsATimelineWithAnUnnamedChange => {
+                        | Behavior::DrawsATimelineWithAnUnnamedChange
+                        | Behavior::DrawsATimelineEndingPastItsTotal => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4132,6 +4150,7 @@ mod tests {
                         | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
                         | Behavior::DrawsAFileListFollowingAFileItLacks
                         | Behavior::DrawsAFileListCutAtWhatItSent
+                        | Behavior::DrawsAFileListOfAWindowBackwards
                         | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
                             vec![
                                 RoleClaim::new("test:thing", [])
@@ -4767,7 +4786,9 @@ mod tests {
                 ])));
             }
             let key = match self.behavior {
-                Behavior::DrawsStepsOnItsKeys => Some("tab"),
+                Behavior::DrawsStepsOnItsKeys | Behavior::DrawsStepsOfAWindowPastItsWhole => {
+                    Some("tab")
+                }
                 Behavior::DrawsAStepOnAKeyItsPageLacks => Some("at"),
                 _ => None,
             };
@@ -4775,8 +4796,12 @@ mod tests {
                 && address.page == "test:thing"
                 && address.path.is_empty()
             {
+                let last = match self.behavior {
+                    Behavior::DrawsStepsOfAWindowPastItsWhole => 29,
+                    _ => 28,
+                };
                 let steps = serde_json::from_value::<crate::view::Block>(serde_json::json!({
-                    "type": "steps", "steps": [
+                    "type": "steps", "window": { "first": 27, "last": last, "total": 29 }, "steps": [
                         { "name": "Load", "tone": "ok", "tip": "Load", "state": { key: ["trace"] } },
                         { "name": "Weigh", "tone": "err", "tip": "Weigh" },
                     ],
@@ -4841,6 +4866,7 @@ mod tests {
                 | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
                 | Behavior::DrawsAFileListFollowingAFileItLacks
                 | Behavior::DrawsAFileListCutAtWhatItSent
+                | Behavior::DrawsAFileListOfAWindowBackwards
                 | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
                     Some(("m-2", "Shipping/statusIn.json"))
                 }
@@ -4858,6 +4884,11 @@ mod tests {
                 1
             } else {
                 2
+            };
+            // Where the trace's entries the files come from begin (#2861).
+            let first = match self.behavior {
+                Behavior::DrawsAFileListOfAWindowBackwards => 4,
+                _ => 2,
             };
             // The conforming list's second file follows its first (#2848).
             let follows = match self.behavior {
@@ -4882,7 +4913,8 @@ mod tests {
                     .get("tab")
                     .is_some_and(|tab| tab == &["files"]);
                 let blocks = if on_files {
-                    serde_json::json!([{ "type": "file_list", "pick": pick, "files": [
+                    serde_json::json!([{ "type": "file_list", "pick": pick,
+                        "window": { "first": first, "last": 3, "total": 5 }, "files": [
                         { "file": { "key": "m-1", "path": "Shipping/desadvIn",
                                     "content_type": "application/xml", "size": 812, "unchanging": true,
                                     "item": { "kind": "ticket", "key": "1" } },
@@ -4953,7 +4985,8 @@ mod tests {
             let second = match self.behavior {
                 Behavior::DrawsATimelineOnATab
                 | Behavior::DrawsATimelineFocusedPastItsEntries
-                | Behavior::DrawsATimelineWithAnUnnamedChange => Some("2026-12-01T11:59:41.007Z"),
+                | Behavior::DrawsATimelineWithAnUnnamedChange
+                | Behavior::DrawsATimelineEndingPastItsTotal => Some("2026-12-01T11:59:41.007Z"),
                 Behavior::DrawsATimelineGoingBackOnATab => Some("2026-12-01T11:59:40.249Z"),
                 _ => None,
             };
@@ -4962,6 +4995,11 @@ mod tests {
             let focus = match self.behavior {
                 Behavior::DrawsATimelineFocusedPastItsEntries => 2,
                 _ => 1,
+            };
+            // Where its two entries begin in the whole's 29 (#2861).
+            let start = match self.behavior {
+                Behavior::DrawsATimelineEndingPastItsTotal => 28,
+                _ => 27,
             };
             // What the failure changed (#2860).
             let changed = match self.behavior {
@@ -4982,7 +5020,8 @@ mod tests {
                         { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed.",
                           "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }],
                           "changes": [{ "name": changed, "after": { "type": "text", "text": "stopped" } }] },
-                    ], "focus": focus })
+                    ], "focus": focus, "total": 29, "start": start,
+                       "earlier": { "label": "Read the 27 before", "state": { "tab": ["trace"] } } })
                 } else {
                     serde_json::json!({
                         "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
@@ -6131,6 +6170,36 @@ mod tests {
         rejects(
             Behavior::DrawsATimelineFocusedPastItsEntries,
             "clause 38: a timeline's `focus` is 2 beside 2 entries",
+        )
+        .await;
+    }
+
+    /// #2861: a window's entries stand in the whole it names.
+    #[tokio::test]
+    async fn rejects_a_timeline_whose_window_ends_past_its_total() {
+        rejects(
+            Behavior::DrawsATimelineEndingPastItsTotal,
+            "clause 38: a timeline of 2 entries from `start` 28 ends past its `total` of 29",
+        )
+        .await;
+    }
+
+    /// #2861: so do a steps bar's.
+    #[tokio::test]
+    async fn rejects_a_steps_block_whose_window_ends_past_its_whole() {
+        rejects(
+            Behavior::DrawsStepsOfAWindowPastItsWhole,
+            "clause 36: a steps block's window is entries 27 to 29 of 29",
+        )
+        .await;
+    }
+
+    /// #2861: and the entries a file list's files come from.
+    #[tokio::test]
+    async fn rejects_a_file_list_whose_window_runs_backwards() {
+        rejects(
+            Behavior::DrawsAFileListOfAWindowBackwards,
+            "clause 43: a file list's window is entries 4 to 3 of 5",
         )
         .await;
     }

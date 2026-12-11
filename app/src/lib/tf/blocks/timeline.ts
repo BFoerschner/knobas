@@ -3,6 +3,7 @@
  * is said. The filter is the block's and calls nobody: a press answers in the frame after it, with no read.
  */
 import type { HeldValue, TimelineEntry } from "../../ipc/entity";
+import { windowWords } from "./window";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
 export type TimelineShow = "all" | "steps" | "problems";
@@ -59,6 +60,35 @@ export function wholeInView(el: Element): boolean {
   return true;
 }
 
+/** The nearest box around `el` that scrolls it up and down: the page's scroller, or a side panel's. */
+function scrollerOf(el: Element): Element | null {
+  for (let at = el.parentElement; at !== null; at = at.parentElement) {
+    const y = getComputedStyle(at).overflowY;
+    if (y === "auto" || y === "scroll") return at;
+  }
+  return null;
+}
+
+/**
+ * Holds what a reader sees of `list` where it stands while entries leave above it (#2861, ADR-0067: nothing moves once
+ * drawn): a running trace's window slides as it grows, and no browser the app runs in holds the place itself. Called
+ * before the list is drawn anew, it answers what to call after. A reader who has not scrolled into the list watches it
+ * slide: there is nothing above them to leave.
+ */
+export function holdInView(list: Element): () => void {
+  const scroller = scrollerOf(list);
+  const port = scroller?.getBoundingClientRect();
+  if (scroller === null || port === undefined || list.getBoundingClientRect().top >= port.top) return () => {};
+  const seen = [...list.children].flatMap((el): [Element, number][] => {
+    const { top, bottom } = el.getBoundingClientRect();
+    return bottom > port.top && top < port.bottom ? [[el, top]] : [];
+  });
+  return () => {
+    const kept = seen.find(([el]) => el.isConnected);
+    if (kept !== undefined) scroller.scrollTop += kept[0].getBoundingClientRect().top - kept[1];
+  };
+}
+
 /** The most of a text value its line draws: more than the widest line holds, so the line's own end cuts it first. */
 const LINE_LENGTH = 240;
 
@@ -87,10 +117,15 @@ export function entryClock(at: string): { clock: string; ms: string } {
 
 /**
  * The quiet line beside the filter: how many entries are shown, and of a timeline past its limit, that these are the
- * first of how many. `null` where there is nothing to say: every entry is shown and the source holds no more.
+ * first of how many, or which ones of the whole where it says where they begin (`start`, #2861). `null` where there is
+ * nothing to say: every entry is shown and the source holds no more.
  */
-export function shownLine(shown: number, sent: number, total: number | undefined): string | null {
+export function shownLine(shown: number, sent: number, total: number | undefined, start?: number): string | null {
   const held = total !== undefined && total > sent ? total : null;
+  if (held !== null && start !== undefined && sent > 0) {
+    const part = windowWords({ first: start, last: start + sent - 1, total: held });
+    return shown === sent ? `Showing ${part}.` : `${shown.toLocaleString("en-US")} of ${part}.`;
+  }
   const of = held === null ? null : `the first ${sent.toLocaleString("en-US")} of ${held.toLocaleString("en-US")} entries`;
   if (shown === sent) return of === null ? null : `Showing ${of}.`;
   return `${shown.toLocaleString("en-US")} of ${of ?? `${sent.toLocaleString("en-US")} entries`}.`;

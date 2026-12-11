@@ -126,6 +126,10 @@
 .tf-stepsbar > svg { display: block; }
 /* Its room while the log is read, and where the log has no steps: a quiet outline, its words muted (the nothing-moves pass). */
 .tf-stepsbar.tf-sbnone { box-sizing: border-box; border: 1px solid var(--rule); display: flex; align-items: center; padding: 0 10px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+/* What part of a longer whole the bar is drawn from (#2861, a *Steps* block's alone): a quiet line at its start. */
+.tf-sbrow { display: flex; align-items: center; gap: 12px; margin: 0 22px 14px; }
+.tf-sbrow > .tf-stepsbar { flex: 1; min-width: 0; margin: 0; }
+.tf-sbpart { flex: none; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 .tf-sbseg { fill: var(--ok-bg); }
 .tf-sbgap { fill: var(--sheet); }
 .tf-sbseg.tf-err { fill: var(--err); }

@@ -5,7 +5,9 @@
 
   Its *Everything / Steps / Problems* filter is the block's own (`timeline.ts`) and calls nobody. The entries are keyed by
   their place, so a read of the watch that adds entries draws them at the end and the drawn ones keep theirs. A timeline
-  past the source's limit says it shows the first and how many there are.
+  past the source's limit says it shows the first and how many there are, or which ones where it names their `start`
+  (#2861), with the link to the ones before. An entry's key is then its place in the whole, so a window that slides as a
+  running trace grows keeps the entries drawn, and holds them where they stand under a reader who scrolled into them.
 
   What an entry changed (#2860) stands under it, a line each, in every filter that keeps the entry: the name, what it was
   and what it became, or *gone*. A local one's edge is dashed. A text is drawn on one line and said whole on hover; a loose
@@ -20,40 +22,62 @@
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
   import type { HeldValue, TimelineChip, TimelineEntry } from "../../ipc/entity";
-  import { entryClock, shownEntries, shownLine, SHOWS, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
+  import { entryClock, holdInView, shownEntries, shownLine, SHOWS, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
 
   let {
     entries,
     total,
     focus,
+    start,
+    earlier = null,
     hrefOf,
   }: {
     entries: TimelineEntry[];
     total: number | undefined;
     /** The place of the entry the address leads to, or none (#2810). */
     focus: number | undefined;
+    /** The place in the whole of the first entry, where the timeline shows a window of a longer one (#2861). */
+    start: number | undefined;
+    /** The way to the entries before the first: its words and its address. */
+    earlier?: { label: string; href: string } | null;
     /** The address a chip opens, as its link's `href`; `null` where the view stands on no page, which draws it unlinked. */
     hrefOf: (chip: TimelineChip) => string | null;
   } = $props();
 
   let show = $state<TimelineShow>("all");
   const shown = $derived(shownEntries(entries, show));
-  const line = $derived(shownLine(shown.length, entries.length, total));
+  const line = $derived(shownLine(shown.length, entries.length, total, start));
+  /** The place in the whole of the first entry. */
+  const first = $derived(start ?? 0);
 
   let list = $state<HTMLOListElement>();
-  /** The focus last brought into view, so a read that leaves it the same scrolls nothing. Not reactive. */
+  /** Where the entries began when last drawn, and what puts the reader's place back once they are drawn anew. Not reactive. */
+  let drawnFrom: number | undefined;
+  let putBack: (() => void) | null = null;
+  $effect.pre(() => {
+    const [was, now] = [drawnFrom, first];
+    drawnFrom = now;
+    if (was !== undefined && now > was) putBack = untrack(() => (list === undefined ? null : holdInView(list)));
+  });
+  $effect(() => {
+    void first;
+    putBack?.();
+    putBack = null;
+  });
+  /** The focus last brought into view, by its place in the whole, so a read that leaves it the same scrolls nothing. Not reactive. */
   let landed: number | undefined;
   $effect(() => {
     const at = focus;
-    if (at === landed) return;
-    landed = at;
+    const place = at === undefined ? undefined : first + at;
+    if (place === landed) return;
+    landed = place;
     if (at === undefined) return;
     untrack(() => {
       if (!shownEntries(entries, show).includes(at)) show = "all";
     });
     // After this flush draws the mark (and the entries *Everything* brings back), before the frame paints.
     void tick().then(() => {
-      if (at !== landed) return;
+      if (place !== landed) return;
       flushSync();
       const entry = list?.querySelector('li[aria-current="true"]');
       if (entry && !wholeInView(entry)) entry.scrollIntoView?.({ block: "start" });
@@ -80,7 +104,7 @@
       {/each}
     </div>
     <!-- Holds its room whether or not it says anything, so a press moves nothing under it. -->
-    <span class="tf-tl-count">{line ?? ""}</span>
+    <span class="tf-tl-count">{line ?? ""}{#if earlier !== null}{" "}<a href={earlier.href}>{earlier.label}</a>{/if}</span>
   </div>
   {#if entries.length === 0}
     <p class="tf-item-meta">Nothing is recorded yet.</p>
@@ -88,7 +112,7 @@
     <p class="tf-item-meta">{show === "steps" ? "No entry starts a step." : "No entry is a problem."}</p>
   {:else}
     <ol class="tf-tl-list" bind:this={list}>
-      {#each shown as at (at)}
+      {#each shown as at (first + at)}
         {@const entry = entries[at]!}
         {@const when = entryClock(entry.at)}
         <li class={["tf-tl-e", `tf-tl-${entry.tone}`, { "tf-tl-head": entry.heading === true }]} aria-current={at === focus ? "true" : undefined}>

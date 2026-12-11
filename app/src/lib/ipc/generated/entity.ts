@@ -1728,6 +1728,16 @@ for_you: Array<DocForYou>, };
 export type DownloadTarget = { "kind": "log" } | { "kind": "file", path: string, } | { "kind": "folder", path: string, } | { "kind": "all" };
 
 /**
+ * The way to the part of a [`Block::Timeline`] before the one it shows (spec
+ * #2857, #2861, `knobas:adapter@1.14.0` and later): words, such as *Read the
+ * 500 before*, and the view state a press opens, on the same page, source
+ * and path in place of the address's own. Every key it names is one the page
+ * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
+ * battery clause 38).
+ */
+export type EarlierLink = { label: string, state: Record<string, string[]>, };
+
+/**
  * One id, as a page draws it beside the id: what kind of thing it is, its
  * title and its state chip. The same columns, read by the same rules, as
  * the detail read's row ([`crate::detail`]), so a brief and a detail of
@@ -6271,8 +6281,10 @@ items?: Array<string>, };
  *   (the headings) and *Problems* (the entries in the `err` and `warn`
  *   tones, each under the heading it falls under). Read again by the
  *   watch, the entries drawn keep their place and new ones join at the end.
- *   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
- *   says how many it holds in `total`. An entry may name what it changed
+ *   At most [`TIMELINE_ENTRIES`]; past that the source sends a window of
+ *   them, says how many it holds in `total` and, from 1.14.0 on, where the
+ *   window begins in `start`, with the way to the entries before it
+ *   ([`EarlierLink`], #2861). An entry may name what it changed
  *   ([`EntryChange`], #2860, `knobas:adapter@1.14.0` and later), a line each
  *   under it. `focus` names the entry the address
  *   leads to (#2810), which the shell marks and brings into view when the
@@ -6285,7 +6297,8 @@ items?: Array<string>, };
  *   that view state, so the adapter decides where a step leads (an entry of
  *   a trace, a tab); one that names none is not pressable. Drawn right after
  *   a page head, it is part of that head, above its tabs, as the run page's
- *   bar is. `knobas:adapter@1.11.0` and later.
+ *   bar is. One drawn from a part of a longer whole says which in `window`
+ *   ([`ViewWindow`], #2861, 1.14.0). `knobas:adapter@1.11.0` and later.
  * - `problem`: Builds' problem block (spec #2784, #2793): what stopped and
  *   why, the one loud thing on a page. `heading` names it, drawn in the
  *   error colour; `detail` is the source's own words, drawn preformatted;
@@ -6301,7 +6314,9 @@ items?: Array<string>, };
  *   file's key: with none set the first is picked, and that pick is not
  *   written to the address; a key the list does not hold draws a line in
  *   the viewer saying so. A list cut at a limit sends the first and says
- *   how many there are in `total` (#2869). Battery clause 43.
+ *   how many there are in `total` (#2869); one whose files come from a part
+ *   of a longer whole says which in `window` (#2861, 1.14.0). Battery
+ *   clause 43.
  *   `knobas:adapter@1.13.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
@@ -6485,7 +6500,8 @@ width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", tex
 entries: Array<TimelineEntry>, 
 /**
  * How many entries the source holds, where it holds more than it
- * sent: the shell says the first are shown and how many there are.
+ * sent: without a `start` the shell says the first are shown and how
+ * many there are.
  * `None`, the default, is a timeline whose entries are all of it.
  * Left out when `None`.
  */
@@ -6499,11 +6515,35 @@ total?: number,
  * never on a read that leaves it the same. `None`, the default, is
  * a timeline that leads to no entry. Left out when `None`.
  */
-focus?: number, } | { "type": "steps", 
+focus?: number, 
+/**
+ * The place in the whole (from 0) of the first entry sent, where the
+ * timeline shows a window of a longer one (spec #2857, #2861,
+ * `knobas:adapter@1.14.0` and later): with `total` the shell says
+ * *entries 27 to 526 of 527*. `focus` stays a place in `entries`.
+ * Only beside a `total` (battery clause 38). `None`, the default,
+ * leaves `total` its meaning: the first are shown. Left out when
+ * `None`.
+ */
+start?: number, 
+/**
+ * The way to the entries before the first one sent (spec #2857,
+ * #2861, `knobas:adapter@1.14.0` and later), drawn in the
+ * timeline's note. Only where `start` is past 0 (battery clause
+ * 38). Left out when `None`.
+ */
+earlier?: EarlierLink, } | { "type": "steps", 
 /**
  * In the order drawn, the first at the bar's start.
  */
-steps: Array<Step>, } | { "type": "problem", 
+steps: Array<Step>, 
+/**
+ * Which entries of the whole its steps are drawn from, where that is
+ * a part (spec #2857, #2861, `knobas:adapter@1.14.0` and later): the
+ * shell says so at the bar's start. `None`, the default, is a bar of
+ * every step taken. Left out when `None`.
+ */
+window?: ViewWindow, } | { "type": "problem", 
 /**
  * Not blank (battery clause 37).
  */
@@ -6553,7 +6593,15 @@ opens?: Record<string, string[]>,
  * clause 43). `None`, the default, is a list that is all of them.
  * Left out when `None`.
  */
-total?: number, };
+total?: number, 
+/**
+ * Which entries of a longer whole, such as a trace, the files come
+ * from, where that is a part (spec #2857, #2861,
+ * `knobas:adapter@1.14.0` and later): the shell says which under the
+ * rows, where `total` would say the first are shown. `None`, the
+ * default, is a list drawn from the whole. Left out when `None`.
+ */
+window?: ViewWindow, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell
@@ -6631,6 +6679,17 @@ deferred: boolean, blocks: Array<ViewBlock>, };
  * Every string in it is source text, interpolated.
  */
 export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, };
+
+/**
+ * Which part of a longer whole a block covers (spec #2857, #2861,
+ * `knobas:adapter@1.14.0` and later). Both ends from 0 and inclusive:
+ * *entries 27 to 526 of 527*.
+ */
+export type ViewWindow = { first: number, last: number, 
+/**
+ * How many entries the whole has.
+ */
+total: number, };
 
 /**
  * Where the working tree stood when an answer was read: what the page keeps
