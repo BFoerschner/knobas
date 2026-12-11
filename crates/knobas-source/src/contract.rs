@@ -1068,9 +1068,10 @@ where
     //     interface 1.14.0): its loose file's key and path not empty, one
     //     that never changes, of a type knobas draws; a width and a height,
     //     both or neither, not 0; and each mark labelled, its tip, where
-    //     given, not blank, its count, where given, not 0, its box not empty and within the width and the height
-    //     given, its radius, where given, on a box only and from 0 to half
-    //     its smaller side (#2902), opening only keys the page names -- see
+    //     given, not blank, its count, where given, not 0, its box not
+    //     empty and within the width and the height given, its radius, where
+    //     given, on a box only and from 0 to half its smaller side (#2902),
+    //     opening only keys the page names -- see
     //     `SourceView::check_pictures`. An item its loose file names is held
     //     by 43. Held in this loop, the tabs it reads included.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();

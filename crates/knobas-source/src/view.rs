@@ -780,11 +780,10 @@ impl SourceView {
     /// shell reads it once a session), of one of [`PICTURE_TYPES`]; a width
     /// and a height of at least a pixel, both given or neither; and each mark
     /// labelled, its tip, where given, not blank, its count, where given,
-    /// not 0, its box not empty and
-    /// within the width and the height that are given, its radius, where
-    /// given, on a [`MarkShape::Box`] only and from 0 to half the box's
-    /// smaller side (#2902), opening only keys of `keys`, the view state its
-    /// page names. A source that can't place its
+    /// not 0, its box not empty and within the width and the height that are
+    /// given, its radius, where given, on a [`MarkShape::Box`] only and from
+    /// 0 to half the box's smaller side (#2902), opening only keys of
+    /// `keys`, the view state its page names. A source that can't place its
     /// marks hands none and says why in a [`Block::Note`]. Battery clause 45.
     ///
     /// # Errors
@@ -2396,8 +2395,9 @@ pub struct FileListEntry {
 pub const PICTURE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/svg+xml"];
 
 /// The shape of what a [`PictureMark`] marks (#2902), within the mark's box.
-/// The shell draws it 2 px wide in the mark's tone at every scale, tinted
-/// with the tone, its badge where the shape begins.
+/// The shell draws its outline in the mark's tone, the line 2 px wide at
+/// every scale, fills it with a light tint of the tone, and puts the badge
+/// where the shape begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export_to = "entity.ts")]

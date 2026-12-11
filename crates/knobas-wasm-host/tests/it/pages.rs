@@ -800,10 +800,10 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
 /// among them: a *Count* that stopped in its third pass has each step it
 /// took marked once on its box, as a box with its picture's round corners
 /// (#2902), the loop's three with their count, the one it stopped at in its
-/// tone, its tip naming each step and its state, and
-/// each opening *Trace* at the entry that began the step last. `Restow`'s
-/// picture is smaller than its boxes, so it comes with no mark, under the
-/// fixture's note. The bytes come from the byte read alone, a PNG. A
+/// tone, its tip naming each step and its state, and each opening *Trace* at
+/// the entry that began the step last. `Restow`'s picture is smaller than
+/// its boxes, so it comes with no mark, under the fixture's note. The bytes
+/// come from the byte read alone, a PNG. A
 /// component built against 1.13.0 has no *Diagram* tab and draws no picture
 /// on the same address.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

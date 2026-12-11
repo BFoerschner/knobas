@@ -132,7 +132,19 @@ test("a mark of each shape lies on its item, its badge where the shape begins, a
       null,
       "ellipse 20 20 20 20 in 40x40",
     ]);
-    // Where each badge's middle stands, on a picture at its own width and at half of it. The badge is as large at both.
+    // A shape's line keeps its width as the shape is stretched; the one with no shape has its box's frame, as before #2902.
+    for (const mark of marks()) {
+      const drawing = mark.querySelector("svg.tf-picture-shape");
+      // The frame by its class: jsdom computes no border whose colour is a variable.
+      expect(mark.classList.contains("tf-picture-frame")).toBe(drawing === null);
+      if (drawing === null) {
+        expect(getComputedStyle(mark.querySelector(".tf-picture-badge")!).left).toBe("-10px");
+        continue;
+      }
+      expect(getComputedStyle(drawing).getPropertyValue("stroke-width")).toBe("2px");
+      expect(getComputedStyle(drawing.firstElementChild!).getPropertyValue("vector-effect")).toBe("non-scaling-stroke");
+    }
+    // Where each badge's middle stands, on a picture at its own width and at half of it: its place is a share of the box.
     for (const scale of [1, 0.5]) {
       const middle = (n: number, w: number, h: number): [number, number] => {
         const { left, top, transform } = getComputedStyle(marks()[n]!.querySelector(".tf-picture-badge")!);

@@ -114,7 +114,7 @@
     const box = { left: share(mark.x, of.width), top: share(mark.y, of.height), width: share(mark.width, of.width), height: share(mark.height, of.height) };
     return (node) => void Object.assign(node.style, box);
   }
-  /** Where a mark's badge stands, by its shape; with none, on its box's frame. */
+  /** A mark's class by its shape, which places its badge; with none, its box's frame is drawn too. */
   const SHAPED = { none: "tf-picture-frame", box: "tf-picture-box", ellipse: "tf-picture-ellipse", diamond: "tf-picture-diamond" };
   /** What a mark is called: its tip, else its label, and how often where it says. */
   const called = (mark: PictureMark) => mark.tip ?? (mark.count === undefined ? mark.label : `${mark.label}, ${mark.count} ${mark.count === 1 ? "time" : "times"}`);
