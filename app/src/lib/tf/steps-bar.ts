@@ -54,9 +54,10 @@ type BlockSegment = BarSegment & { step: Step };
 /**
  * A *Steps* block's steps as the bar's segments (#2792), in order, each an equal share before fitting. A loop (#2865) is
  * one segment, in the tone of its last pass, its name followed by how many ran. It takes the root of their number in
- * shares, so its ticks have room and a hundred passes still leave the other steps theirs.
+ * shares, so its ticks have room and a hundred passes still leave the other steps theirs. A bar drawn from a `part` of a
+ * longer whole holds the passes of that part alone, and says so: *125 passes shown* of a loop that ran 130 times.
  */
-export function blockSegments(steps: readonly Step[]): BlockSegment[] {
+export function blockSegments(steps: readonly Step[], part = false): BlockSegment[] {
   const shares = steps.map((step) => Math.sqrt(Math.max(1, step.passes?.length ?? 1)));
   const all = shares.reduce((sum, share) => sum + share, 0);
   let before = 0;
@@ -65,8 +66,8 @@ export function blockSegments(steps: readonly Step[]): BlockSegment[] {
     before += shares[i]!;
     const last = step.passes?.at(-1);
     if (step.passes === undefined || last === undefined) return { name: step.name, state: TONE_SEGMENT[step.tone], tip: step.tip, x, width, step };
-    const ran = counted(step.passes.length, "pass", "passes", thousands);
-    const passes = step.passes.map(({ label, tone, tip }) => ({ state: TONE_SEGMENT[tone], tip: tip === "" ? label : `${label}: ${tip}` }));
+    const ran = `${counted(step.passes.length, "pass", "passes", thousands)}${part ? " shown" : ""}`;
+    const passes = step.passes.map(({ label, tone, tip }) => ({ state: TONE_SEGMENT[tone], tip: tip === undefined ? label : `${label}: ${tip}` }));
     return { name: `${step.name} · ${ran}`, state: TONE_SEGMENT[last.tone], tip: step.tip, x, width, step, passes };
   });
 }
@@ -74,7 +75,7 @@ export function blockSegments(steps: readonly Step[]): BlockSegment[] {
 /** One pass of a loop (#2865), drawn as a tick on its segment. */
 export interface BarPass {
   state: SegmentState;
-  /** What the tick says on hover and to a screen reader: the pass's label, then its tip. */
+  /** What the tick says on hover and to a screen reader: the pass's label, then its tip where it has one. */
   tip: string;
 }
 

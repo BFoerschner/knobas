@@ -105,6 +105,9 @@ export function messageFile(transfer: string, flow: string, place: number): Loos
   };
 }
 
+/** A page address's view state. */
+export type ViewState = Record<string, string[]>;
+
 /** A window of a transfer's trace, as the fixture's `Shown` hands it to its messages (#2861). */
 export interface TracePart {
   window: ViewWindow;
@@ -154,10 +157,10 @@ const SHORT = 4;
  * list drawn short, each row opening that tab with its message picked, cut at the first {@link SHORT} with how many
  * there are (#2869).
  */
-export function shortMessagesOf(transfer: string, flow: string, steps: readonly string[], failed = false, part: TracePart | null = null): ViewBlock {
+export function shortMessagesOf(transfer: string, flow: string, steps: readonly string[], stay: ViewState, failed = false, part: TracePart | null = null): ViewBlock {
   const list = messagesOf(transfer, flow, steps, failed, part) as Extract<ViewBlock, { type: "file_list" }>;
   const cut = list.files.length > SHORT ? { files: list.files.slice(0, SHORT), total: list.files.length } : {};
-  return { ...list, opens: { tab: [MESSAGES_TAB] }, ...cut };
+  return { ...list, opens: { ...stay, tab: [MESSAGES_TAB] }, ...cut };
 }
 
 /**
@@ -185,33 +188,36 @@ export function messagesWrittenAt(flow: string, step: number, pass: number | nul
 /** The variable the message at `place` was written to. */
 export const messageName = (place: number): string => MESSAGES[place - 1]!.name;
 
-/** The address of transfer `transfer`'s message `place` (from 1) on its *Messages* tab: its path and view state. */
-function opening(transfer: string, place: number): { path: string; state: Record<string, string[]> } {
-  return { path: `transfer/${transfer}`, state: { [MESSAGE_PICK]: [`${transfer}-m${place}`], tab: [MESSAGES_TAB] } };
+/**
+ * The address of transfer `transfer`'s message `place` (from 1) on its *Messages* tab: its path and view state, which
+ * carries `stay`, what the page's address keeps beside the message (as the fixture's `Shown::messages`).
+ */
+function opening(transfer: string, place: number, stay: ViewState): { path: string; state: ViewState } {
+  return { path: `transfer/${transfer}`, state: { ...stay, [MESSAGE_PICK]: [`${transfer}-m${place}`], tab: [MESSAGES_TAB] } };
 }
 
 /**
  * The chips of a trace entry of transfer `transfer` that heads a step which wrote the messages at `places` (#2847), as
  * the fixture's `messages::chips`: one for each, one written again saying so.
  */
-export function messageChips(transfer: string, places: readonly number[]): TimelineChip[] {
-  return places.map((place) => messageOpens(transfer, place));
+export function messageChips(transfer: string, places: readonly number[], stay: ViewState): TimelineChip[] {
+  return places.map((place) => messageOpens(transfer, place, stay));
 }
 
 /** The chip that opens transfer `transfer`'s message `place` (from 1), one written again saying so. */
-export function messageOpens(transfer: string, place: number): PageLink {
+export function messageOpens(transfer: string, place: number, stay: ViewState): PageLink {
   const { name, follows } = MESSAGES[place - 1]!;
-  return { label: follows === undefined ? name : `${name} · written again`, ...opening(transfer, place) };
+  return { label: follows === undefined ? name : `${name} · written again`, ...opening(transfer, place, stay) };
 }
 
 /**
  * The links of transfer `transfer`'s problem block where it stopped at step `step` (from 1) (#2847), as the fixture's
  * `messages::links`: the message the step read, the one the step before it wrote, and the answer it got, its own.
  */
-export function messageLinks(transfer: string, step: number): PageLink[] {
+export function messageLinks(transfer: string, step: number, stay: ViewState): PageLink[] {
   const link = (label: string, place: number): PageLink[] => {
     const message = MESSAGES[place - 1];
-    return message === undefined || place < 1 ? [] : [{ label: `${label}: ${message.name}`, ...opening(transfer, place) }];
+    return message === undefined || place < 1 ? [] : [{ label: `${label}: ${message.name}`, ...opening(transfer, place, stay) }];
   };
   return [...link("Message read", step - 1), ...link("Answer", step)];
 }

@@ -1037,7 +1037,8 @@ where
     //     worded and naming only keys its page names, a `start` (spec #2857,
     //     #2861, interface 1.14.0) only beside a `total` the entries end
     //     within, an `earlier` link only where entries stand before the
-    //     first, worded and on those keys, and an entry's changes
+    //     first and a `later` one only where some stand after the last,
+    //     each worded and on those keys, and an entry's changes
     //     (spec #2857, #2860, interface 1.14.0) named, a local one's line
     //     not blank, each with a value before or after that keeps its
     //     shape -- see `SourceView::check_timelines`. On the same addresses and on every
@@ -4873,7 +4874,7 @@ mod tests {
                     "type": "steps", "window": { "first": 27, "last": last, "total": 29 }, "steps": [
                         { "name": "Load", "tone": "ok", "tip": "Load", "state": { key: ["trace"] } },
                         { "name": "Weigh", "tone": "err", "tip": "Weigh", "passes": [
-                            { "label": "B01", "tone": "ok", "tip": "", "state": { "tab": ["trace"] } },
+                            { "label": "B01", "tone": "ok", "state": { "tab": ["trace"] } },
                             { "label": second, "tone": "err", "tip": "Weigh failed" },
                         ] },
                     ],

@@ -1252,7 +1252,8 @@ async fn a_loop_s_passes_cross_typed_and_a_1_13_component_hands_none() {
     let tones: Vec<Tone> = stopped[1].passes.iter().map(|pass| pass.tone).collect();
     assert_eq!((stopped.len(), stopped[1].tone), (2, Tone::Err));
     assert_eq!(tones, [Tone::Ok, Tone::Ok, Tone::Err]);
-    assert!(stopped[1].passes[2].tip.contains("Compare failed."));
+    let tip = stopped[1].passes[2].tip.as_deref();
+    assert!(tip.is_some_and(|tip| tip.contains("Compare failed.")));
 
     let long = bar(source.as_ref(), &one("Tally", "failed")).await;
     let named: Vec<(&str, usize)> = long
@@ -1272,12 +1273,21 @@ async fn a_loop_s_passes_cross_typed_and_a_1_13_component_hands_none() {
 
 /// The timeline `address` answers, as what it says of its window: the first
 /// and last entry's text and how many there are, `start`, `total`, `focus`
-/// and the `earlier` link.
+/// and the `earlier` and `later` links.
 #[derive(Debug)]
 struct Part {
     entries: Vec<knobas_source::view::TimelineEntry>,
     said: (Option<u64>, Option<u64>, Option<u64>),
     earlier: Option<(String, knobas_source::page::ViewState)>,
+    later: Option<(String, knobas_source::page::ViewState)>,
+}
+
+/// The view state of `pairs`, a value each.
+fn state_of(pairs: &[(&str, &str)]) -> knobas_source::page::ViewState {
+    let pairs = pairs.iter();
+    pairs
+        .map(|(key, value)| ((*key).to_owned(), vec![(*value).to_owned()]))
+        .collect()
 }
 
 fn part_of(view: &SourceView) -> Part {
@@ -1291,14 +1301,54 @@ fn part_of(view: &SourceView) -> Part {
                 total,
                 focus,
                 earlier,
+                later,
             } => Some(Part {
                 entries: entries.clone(),
                 said: (*start, *total, *focus),
                 earlier: earlier.clone().map(|link| (link.label, link.state)),
+                later: later.clone().map(|link| (link.label, link.state)),
             }),
             _ => None,
         });
     timeline.unwrap_or_else(|| panic!("a timeline: {view:?}"))
+}
+
+/// The view state of every way to a message `view` names: the links of its
+/// problem block, its short list, and the held files of its trace's changes
+/// and its variables.
+fn opened_messages(view: &SourceView) -> Vec<knobas_source::page::ViewState> {
+    use knobas_source::view::HeldValue;
+    let of = |value: &Option<HeldValue>| match value {
+        Some(HeldValue::File { opens, .. }) => Some(opens.state.clone()),
+        _ => None,
+    };
+    let mut states = Vec::new();
+    for block in view.every_block() {
+        match block {
+            Block::Problem { links, .. } => {
+                states.extend(links.iter().map(|link| link.state.clone()));
+            }
+            Block::FileList { opens, .. } => states.extend(opens.clone()),
+            Block::Timeline { entries, .. } => {
+                let changes = entries.iter().flat_map(|entry| &entry.changes);
+                states.extend(
+                    changes
+                        .flat_map(|c| [of(&c.before), of(&c.after)])
+                        .flatten(),
+                );
+            }
+            Block::ValuesByStep { writes, .. } => {
+                states.extend(
+                    writes
+                        .iter()
+                        .flat_map(|w| [of(&w.before), of(&w.after)])
+                        .flatten(),
+                );
+            }
+            _ => {}
+        }
+    }
+    states
 }
 
 /// The window the steps block, the file list and the values by step block of
@@ -1320,7 +1370,7 @@ fn windows_of(view: &SourceView) -> Vec<Option<(u64, u64, u64)>> {
 
 /// A long trace is read from its newest end (#2861, 1.14.0): the Tally of
 /// 527 entries answers 27 to 526, says where they begin and leads to the 500
-/// before, which its `from` answers. The steps bar and the messages cover the
+/// before, which its `from` answers, and that one back to the newest. The steps bar and the messages cover the
 /// same window and say so. An address that leads to an entry or a message
 /// outside of it shows the window that holds it, with `focus` a place among
 /// the entries sent. Clauses 36, 38 and 43 hold each of these addresses,
@@ -1339,15 +1389,9 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
         .expect("a Tally")
         .key
         .clone();
-    let state = |pairs: &[(&str, &str)]| -> knobas_source::page::ViewState {
-        let pairs = pairs.iter();
-        pairs
-            .map(|(key, value)| ((*key).to_owned(), vec![(*value).to_owned()]))
-            .collect()
-    };
     let read = async |pairs: &[(&str, &str)]| {
         let mut address = PageAddress::new(PAGE, format!("transfer/{long}"));
-        address.state = state(pairs);
+        address.state = state_of(pairs);
         let view = source.page_view(&address).await.unwrap().unwrap();
         assert_eq!(view.check_timelines(&keys), Ok(()), "{pairs:?}");
         assert_eq!(view.check_steps(&keys), Ok(()), "{pairs:?}");
@@ -1360,11 +1404,12 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
     assert_eq!(part.said, (Some(27), Some(527), None));
     assert_eq!(part.entries[0].text, "Weigh worked");
     assert_eq!(part.entries[499].tone, Tone::Err);
-    let before = state(&[("tab", "trace"), ("from", "0")]);
+    let before = state_of(&[("tab", "trace"), ("from", "0")]);
     assert_eq!(
         part.earlier,
-        Some(("Read the 500 before".to_owned(), before))
+        Some(("Read the 500 before".to_owned(), before.clone()))
     );
+    assert_eq!(part.later, None, "nothing is after the last");
     assert_eq!(windows_of(&newest), [Some((27, 526, 527))]);
 
     let older = read(&[("tab", "trace"), ("from", "0")]).await;
@@ -1373,7 +1418,15 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
     assert_eq!(part.said, (Some(0), Some(527), None));
     assert_eq!(part.entries[0].text, "Step 1 of 4");
     assert_eq!(part.earlier, None, "nothing is before the first");
+    let back = Some(("Read the newest".to_owned(), state_of(&[("tab", "trace")])));
+    assert_eq!(part.later, back);
     assert_eq!(windows_of(&older), [Some((0, 499, 527))]);
+
+    // One between the two leads both ways.
+    let between = part_of(&read(&[("tab", "trace"), ("from", "10")]).await);
+    assert_eq!(between.said, (Some(10), Some(527), None));
+    assert_eq!(between.earlier.map(|(_, state)| state), Some(before));
+    assert_eq!(between.later, back);
 
     // A step's press in either window opens its entry in that window.
     for (view, window) in [(&newest, (27, 526, 527)), (&older, (0, 499, 527))] {
@@ -1434,6 +1487,35 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
     );
     assert_eq!(windows_of(&opened), [Some((0, 499, 527)); 2]);
 
+    // A message opened from the trace, its changes and *Variables* alike,
+    // keeps the window and the entry the reader chose, so the tabs beside it
+    // are where they left them; one opened from the newest window and no
+    // entry carries neither.
+    for (pairs, stays) in [
+        (&[("tab", "trace")][..], &[][..]),
+        (&[("tab", "trace"), ("from", "0")], &[("from", "0")]),
+        (
+            &[("tab", "trace"), ("from", "0"), ("entry", "2")],
+            &[("from", "0"), ("entry", "2")],
+        ),
+        (
+            &[("tab", "variables"), ("from", "0"), ("entry", "2")],
+            &[("from", "0"), ("entry", "2")],
+        ),
+        (
+            &[("from", "0"), ("entry", "2")],
+            &[("from", "0"), ("entry", "2")],
+        ),
+    ] {
+        let opened = opened_messages(&read(pairs).await);
+        assert!(!opened.is_empty(), "{pairs:?}");
+        for mut state in opened {
+            state.remove("message");
+            assert_eq!(state.remove("tab"), Some(vec!["messages".to_owned()]));
+            assert_eq!(state, state_of(stays), "{pairs:?}");
+        }
+    }
+
     // So do the variables (#2862), in the window before too.
     for (pairs, window) in [
         (&[("tab", "variables")][..], (27, 526, 527)),
@@ -1458,7 +1540,7 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
     let view = older.page_view(&trace_tab(&long)).await.unwrap().unwrap();
     assert_eq!(windows_of(&view), [None]);
     let part = part_of(&view);
-    assert_eq!((part.said.0, part.earlier), (None, None));
+    assert_eq!((part.said.0, part.earlier, part.later), (None, None, None));
 }
 
 /// The steps a transfer's address draws after its head (#2792), as

@@ -7,7 +7,7 @@
   import type { HeldValue, PageLink } from "../../ipc/entity";
   import { valueWords } from "./values-by-step";
 
-  export { held, nameButton, wasHeld };
+  export { cut, held, nameButton, wasHeld };
 </script>
 
 <!-- `most`: how many characters of a text are drawn. -->

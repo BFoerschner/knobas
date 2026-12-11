@@ -6,7 +6,7 @@
   Its *Everything / Steps / Problems* filter is the block's own (`timeline.ts`) and calls nobody. The entries are keyed by
   their place, so a read of the watch that adds entries draws them at the end and the drawn ones keep theirs. A timeline
   past the source's limit says it shows the first and how many there are, or which ones where it names their `start`
-  (#2861), with the link to the ones before. An entry's key is then its place in the whole, so a window that slides as a
+  (#2861), with the links to the ones before and back to the newest. An entry's key is then its place in the whole, so a window that slides as a
   running trace grows keeps the entries drawn, and holds them where they stand under a reader who scrolled into them,
   whether entries leave above them or join there.
 
@@ -28,6 +28,7 @@
   import { flushSync, tick, untrack } from "svelte";
   import type { HeldValue, TimelineChip, TimelineEntry } from "../../ipc/entity";
   import { scrollRestoring } from "../return-place";
+  import { cut } from "./TfHeldValue.svelte";
   import { entryClock, holdInView, shownEntries, shownLine, SHOWS, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
 
   let {
@@ -35,7 +36,7 @@
     total,
     focus,
     start,
-    earlier = null,
+    others = [],
     hrefOf,
   }: {
     entries: TimelineEntry[];
@@ -44,8 +45,8 @@
     focus: number | undefined;
     /** The place in the whole of the first entry, where the timeline shows a window of a longer one (#2861). */
     start: number | undefined;
-    /** The way to the entries before the first: its words and its address. */
-    earlier?: { label: string; href: string } | null;
+    /** The ways to the entries it does not show, the ones before and then the ones after: each its words and its address. */
+    others?: { label: string; href: string }[];
     /** The address a chip opens, as its link's `href`; `null` where the view stands on no page, which draws it unlinked. */
     hrefOf: (chip: TimelineChip) => string | null;
   } = $props();
@@ -127,7 +128,7 @@
 {#snippet held(value: HeldValue, was: boolean)}
   {#if value.type === "file"}{@render opened(value.opens)}
   {:else if value.text === ""}<span class="tf-tl-none">empty</span>
-  {:else}<span class={["tf-mono tf-tl-value", { "tf-tl-was": was }]} title={wholeValue(value)}>{valueLine(value)}</span>{/if}
+  {:else}<span class={["tf-mono tf-tl-value", { "tf-tl-was": was }]} title={wholeValue(value)}>{valueLine(value)}</span>{@render cut(value)}{/if}
 {/snippet}
 
 <div class="tf-tl">
@@ -138,7 +139,7 @@
       {/each}
     </div>
     <!-- Holds its room whether or not it says anything, so a press moves nothing under it. -->
-    <span class="tf-tl-count">{line ?? ""}{#if earlier !== null}{" "}<a href={earlier.href}>{earlier.label}</a>{/if}</span>
+    <span class="tf-tl-count">{line ?? ""}{#each others as other, o (o)}{o === 0 ? " " : " · "}<a href={other.href}>{other.label}</a>{/each}</span>
   </div>
   {#if entries.length === 0}
     <p class="tf-item-meta">Nothing is recorded yet.</p>

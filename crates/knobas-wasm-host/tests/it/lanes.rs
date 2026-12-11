@@ -483,6 +483,13 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
     assert!(text(last).starts_with("Let go by the yard at"), "{last}");
     let instants: Vec<&str> = rows.iter().map(|row| row["at"].as_str().unwrap()).collect();
     assert!(instants.windows(2).all(|w| w[0] < w[1]), "{instants:?}");
+    // It has no *Messages* tab, so a message it names is its words alone.
+    let trace = timeline.to_string();
+    assert!(
+        trace.contains(r#"{"text":"statusIn","type":"text"}"#),
+        "{trace}"
+    );
+    assert!(!trace.contains("\"message\""), "{trace}");
     let mut on_diagram = address.clone();
     on_diagram
         .state

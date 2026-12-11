@@ -115,14 +115,14 @@ test("a loop that stopped is drawn in its last pass's tone, and that pass's tick
 test("a loop of 130 passes is one segment of the window it is drawn from", async () => {
   await openPage(`${YARD}/transfer/${LONG}`);
   await until(() => steps().length > 0, "the steps never drew");
-  expect(steps.names()).toEqual(["Place to Weigh · 125 passes"]);
+  expect(steps.names()).toEqual(["Place to Weigh · 125 passes shown"]);
   expect(steps.passes(0)).toHaveLength(125);
   expect(steps.passes(0)[0]!.says).toBe("6: pass 6");
   expect(steps.passes(0).at(-1)!.drawn).toBe("err");
 });
 
 test("a pass that names no view state draws a tick no press reaches, and says its label alone where it has no tip", async () => {
-  const pass = { label: "B01", tone: "ok" as const, tip: "" };
+  const pass = { label: "B01", tone: "ok" as const };
   const view: SourceView = {
     actions: [],
     sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks: [{ type: "steps", steps: [{ name: "Weigh", tone: "ok", tip: "Weigh, done", state: { tab: ["trace"] }, passes: [pass] }] }] }],

@@ -6,7 +6,7 @@
  * as a transfer's *Variables* tab (#2862), and {@link valueOf} one value of a trace entry's change (#2860).
  */
 import type { HeldValue as BlockValue, Tone, ViewBlock } from "../../../../ipc/entity";
-import { messageFile, messageName, messageOpens, messagesWrittenAt } from "./messages";
+import { messageFile, messageName, messageOpens, messagesWrittenAt, type ViewState } from "./messages";
 
 /** The value of key `tab` that opens a transfer's *Variables* (#2862). */
 export const VARIABLES_TAB = "variables";
@@ -257,8 +257,8 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
 export const named = (name: string, local: string | null) => ({ name, ...(local === null ? {} : { local: `local to ${local}` }) });
 
 /** What a variable of transfer `transfer` of flow `flow` held, as the fixture's `variables::held` hands it to a block. */
-export function valueOf(transfer: string, flow: string, held: HeldValue): BlockValue {
-  if ("message" in held) return { type: "file", file: messageFile(transfer, flow, held.message), opens: messageOpens(transfer, held.message) };
+export function valueOf(transfer: string, flow: string, held: HeldValue, stay: ViewState): BlockValue {
+  if ("message" in held) return { type: "file", file: messageFile(transfer, flow, held.message), opens: messageOpens(transfer, held.message, stay) };
   return held.text.length > VALUE_TEXT ? { type: "text", text: held.text.slice(0, VALUE_TEXT), cut: true } : { type: "text", text: held.text };
 }
 
@@ -268,9 +268,9 @@ export function valueOf(transfer: string, flow: string, held: HeldValue): BlockV
  * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
  * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
  */
-export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end }: { first: number; end: number }, opening: (at: number) => Record<string, string[]>): ViewBlock {
+export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>): ViewBlock {
   const last = end - 1;
-  const value = (held: HeldValue) => valueOf(transfer, about.flow, held);
+  const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
   return {
     type: "values_by_step",

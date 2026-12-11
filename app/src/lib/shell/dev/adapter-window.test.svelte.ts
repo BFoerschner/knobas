@@ -1,9 +1,9 @@
 /**
  * A long trace over the fake (spec #2857, #2861): the transfer of 527 entries is read from its newest end, so *Trace*
- * shows where it stopped and says which entries it shows; *Read the 500 before* opens the window before. Every part of the
- * page that is drawn from the trace shows the same window and says so: the steps bar and the messages too. A step's press
- * brings its entry into view inside a window, and a window that slides as a running trace grows moves nothing under a
- * reader who scrolled into it.
+ * shows where it stopped and says which entries it shows; *Read the 500 before* opens the window before and *Read the
+ * newest* leads back. Every part of the page that is drawn from the trace shows the same window and says so: the steps
+ * bar and the messages too. A step's press brings its entry into view inside a window, and a window that slides as a
+ * running trace grows moves nothing under a reader who scrolled into it.
  */
 import { expect, test } from "vitest";
 
@@ -43,8 +43,37 @@ test("Read the 500 before opens the window before at the same address, and nothi
   await until(() => timeline()[0]?.words[1] === "Step 1 of 4", "the window before never drew");
   expect(location.hash).toBe(BEFORE);
   expect(reads).toContain(`a-yard transfer/${LONG}?from=0&tab=trace`);
-  expect(timeline.line()).toBe("Showing entries 0 to 499 of 527.");
+  expect(timeline.line()).toBe("Showing entries 0 to 499 of 527. Read the newest");
   expect(barNote()).toBe("Entries 0 to 499 of 527");
+});
+
+test("Read the newest is the way back from a window before to the newest end", async () => {
+  await openPage(TRACE);
+  await until(() => timeline.elements().length === 500, "the trace never drew");
+  press(link("Read the 500 before")!);
+  await until(() => link("Read the newest") !== undefined, "the window before never offered the way back");
+  press(link("Read the newest")!);
+  await until(() => timeline.line() === "Showing entries 27 to 526 of 527. Read the 500 before", "the newest end never drew");
+  expect(location.hash).toBe(TRACE);
+  expect(timeline().at(-1)!.words[1]).toMatch(/^Weigh failed\./);
+});
+
+test("a window between the two ends leads both ways", async () => {
+  await openPage(`${AT}?from=10&tab=trace`);
+  await until(() => timeline.elements().length > 0, "the trace never drew");
+  expect(timeline.line()).toBe("Showing entries 10 to 509 of 527. Read the 500 before · Read the newest");
+});
+
+test("a message opened from the window before leaves the tabs beside it in that window, at the entry chosen", async () => {
+  await openPage(`${AT}?entry=2&from=0&tab=trace`);
+  await until(() => timeline.elements().length > 0, "the trace never drew");
+  press(link("statusIn")!);
+  await until(() => files().length > 0, "the messages never drew");
+  expect(location.hash).toBe(`${AT}?entry=2&from=0&message=${LONG}-m1&tab=messages`);
+  press(link("Trace")!);
+  await until(() => timeline.elements().length > 0, "the trace never came back");
+  expect(timeline.line()).toBe("Showing entries 0 to 499 of 527. Read the newest");
+  expect(timeline.marked()[0]!.slice(0, 2)).toEqual(["Zero", "Step 2 of 4"]);
 });
 
 test("the steps bar and the Messages list say which entries they are drawn from, and a message outside opens the window that holds it", async () => {
@@ -83,7 +112,7 @@ test("a step's press marks its entry and brings it into view inside the window",
   location.hash = TRACE;
   await until(() => timeline.line().startsWith("Showing entries 27 to 526 of 527."), "the newest window never drew");
   location.hash = `${AT}?entry=2&tab=trace`;
-  await until(() => timeline.line() === "Showing entries 0 to 499 of 527.", "the entry's window never drew");
+  await until(() => timeline.line() === "Showing entries 0 to 499 of 527. Read the newest", "the entry's window never drew");
   expect(timeline.marked()[0]!.slice(0, 2)).toEqual(["Zero", "Step 2 of 4"]);
 });
 

@@ -110,6 +110,13 @@ export function heldAt(row: ValueRow, at: number): { value: HeldValue | undefine
 /** What column `at` is called; what stood before the first one by the block's label for it, *Before* where it has none. */
 export const columnWords = ({ columns, before }: { columns: readonly ValueColumn[]; before: string | undefined }, at: number): string => columns[at]?.label ?? before ?? "Before";
 
+/** Since when a name holds what stood before the first column, in the block's words for it: *since before entry 27*, *since start*. */
+export const sinceBefore = (before: string | undefined): string => {
+  const label = columnWords({ columns: [], before }, -1);
+  // A label's own capital goes inside the sentence, but not that of a name or an abbreviation: *SAP*, *B03*.
+  return `since ${/^[A-Z][a-z ]/.test(label) ? `${label[0]!.toLowerCase()}${label.slice(1)}` : label}`;
+};
+
 /** The most of a text a tip says: a value may be 64 KiB, and a tip is read at a glance. */
 const TIP = 1_000;
 
@@ -123,7 +130,11 @@ export function valueWords(value: HeldValue, most = TIP): string {
 /** `value` as a tip says it: its words, and that the adapter cut it where it did. */
 export const tipWords = (value: HeldValue): string => (value.type === "text" && value.cut === true ? `${valueWords(value)} (cut by the source)` : valueWords(value));
 
+/** Where a window's entries stand in their whole: *27 to 526 of 527*. */
+const placeWords = ({ first, last, total }: ViewWindow): string => `${thousands(first)} to ${thousands(last)} of ${thousands(total)}`;
+
 /** The part of a whole a block covers, as each block that covers one says it: *entries 27 to 526 of 527*. */
-export function windowWords({ first, last, total }: ViewWindow): string {
-  return `entries ${thousands(first)} to ${thousands(last)} of ${thousands(total)}`;
-}
+export const windowWords = (window: ViewWindow): string => `entries ${placeWords(window)}`;
+
+/** {@link windowWords} where they stand alone, as at a steps bar's start: *Entries 27 to 526 of 527*. */
+export const windowTitle = (window: ViewWindow): string => `Entries ${placeWords(window)}`;
