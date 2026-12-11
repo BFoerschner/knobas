@@ -13,7 +13,11 @@
  * A failed transfer wrote three more (#2843), as the fixture's: `manifestOut`, past the yard's own limit;
  * `statusOut`, which the yard no longer has and kept (the fake answers it as kept, at {@link KEPT_AT}, with no
  * mirror behind it); and `ackIn`, gone and never kept.
+ *
+ * At the frame budget's scale (`?fake-page-message=<n>`, #2853) the invoice holds n lines of goods after its
+ * attachment, a message to scroll.
  */
+import { onFakeReset } from "../../fake-seed";
 import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock } from "../../../../ipc/entity";
 import { frameLoose } from "../../../../ipc/sources";
 import { nameAfter } from "../../../../render/pipeline";
@@ -46,12 +50,39 @@ const MESSAGES: readonly Message[] = [
 
 /** The keys of the late messages whose bytes were read, in this fake's life: what the fixture keeps in its memory. */
 const learned = new Set<string>();
-/** For tests: no message was read yet. */
-export function forgetMessages(): void {
-  learned.clear();
+onFakeReset(() => learned.clear());
+
+/** The goods a long invoice's lines name, in turn. */
+const GOODS = ["Lashing rod, galvanised", "Twistlock, semi-automatic", "Turnbuckle, 70 t", "Reefer plug cover", "Corner casting guard"];
+/**
+ * The long invoice at scale (`?fake-page-message=<n>`, #2853); `null` for the fixture's own. Made once: every read of a
+ * transfer's address says its size, and making it there would land in the scroll the frame budget measures.
+ */
+let longInvoice: Uint8Array | null = null;
+onFakeReset(() => {
+  longInvoice = null;
+});
+
+/** The invoice holds `count` lines of goods (`?fake-page-message=<n>`): the frame budget's message to scroll (#2853). */
+export function lengthenInvoices(count: number): void {
+  const lines = Math.max(0, Math.trunc(count));
+  const own = MESSAGES.find((message) => message.name === "invoiceOut");
+  longInvoice = lines === 0 || own === undefined ? null : lengthened(decoded(own), lines);
 }
 
-const bytesOf = (message: Message) => Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
+/** The invoice's XML with `count` lines of goods after its attachment, before its end tag. */
+function lengthened(bytes: Uint8Array, count: number): Uint8Array {
+  const xml = new TextDecoder().decode(bytes);
+  const end = xml.lastIndexOf("</invoice>");
+  const lines = Array.from({ length: count }, (_, at) => {
+    const no = at + 1;
+    return `    <line no="${no}" sku="SKU-${String(no).padStart(5, "0")}" qty="${(no % 9) + 1}" unit="EA" price="${((no * 37) % 900 + 10).toFixed(2)}">${GOODS[at % GOODS.length]}</line>\n`;
+  });
+  return new TextEncoder().encode(`${xml.slice(0, end)}  <lines>\n${lines.join("")}  </lines>\n${xml.slice(end)}`);
+}
+
+const decoded = (message: Message) => Uint8Array.from(atob(message.base64), (c) => c.charCodeAt(0));
+const bytesOf = (message: Message) => (message.name === "invoiceOut" && longInvoice !== null ? longInvoice : decoded(message));
 
 /** The size of a failed transfer's message past the yard's own limit: 3 MiB, as the fixture's `BIG`. */
 const BIG = 3 * 1024 * 1024;

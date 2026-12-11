@@ -37,6 +37,7 @@ import { attach, failedLine, isStalled, launch, runCase, sizeFrom, tracer, unles
 import * as bigFolders from "./big-folders.mjs";
 import * as bigCompare from "./big-compare.mjs";
 import * as extremes from "./extremes.mjs";
+import { looseDrawn } from "./loose-drawn.mjs";
 
 const args = process.argv.slice(2);
 /** `--size WxH@scale`: the page's CSS pixels and device scale (cdp.mjs; 1440x868@1 by default). */
@@ -86,6 +87,8 @@ const shown = ".tf-kept:not([hidden])";
 /** The fixture's page, its nav entry's section (#2727), and its yard on the source `fixture-page.mjs` adds (#2755). */
 const PAGE = "wasm-fixture.survey-desk";
 const YARD = `#/${PAGE}/perf-yard`;
+/** A loose file drawn in a file list's viewer. */
+const MESSAGE_DRAWN = looseDrawn(shown);
 
 /**
  * The places. `start`: the address the app is opened at for a first visit; `press`: what is pressed (a selector,
@@ -157,6 +160,14 @@ const PLACES = [
   // A transfer's *Trace* (spec #2784, #2806): its tab pressed on the address a row opened (`before`), useful once the
   // timeline's first entry is drawn; *Overview* shows the address again before the return.
   { name: "adapter-trace", rounds: ["first", "return"], start: YARD, before: `${shown} .tf-vt-body [role=row].tf-row`, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, useful: `${shown} .tf-tl-e`, min: 1, back: `${shown} .tf-tabs a:first-child` },
+  // A transfer's *Messages* (spec #2838, #2853): its tab pressed on the address a row opened (`before`), useful once the
+  // first message is read and the viewer beside the list says what it is: a gzip, so its offer and that it is not drawn.
+  // The bytes are read live on the first press (a person's read, ADR-0069), the list from the address's held read.
+  // *Overview* shows the address again before the return.
+  { name: "adapter-messages", rounds: ["first", "return"], start: YARD, before: `${shown} .tf-vt-body [role=row].tf-row`, press: `${shown} .tf-tabs a[href*="tab=messages"]`, hash: `${YARD}/`, useful: MESSAGE_DRAWN, min: 1, back: `${shown} .tf-tabs a:first-child` },
+  // The same tab opened on a message that is drawn: the invoice's row in *Overview*'s short list (#2847), useful once the
+  // XML view shows its lines, as the Code page does a file's.
+  { name: "adapter-message-xml", rounds: ["first", "return"], start: YARD, before: `${shown} .tf-vt-body [role=row].tf-row`, press: `${shown} a[href*="-m3"][href*="tab=messages"]`, hash: `${YARD}/`, useful: `${shown} .tf-loose[data-shows=xml] .tf-code > div`, min: 4, back: `${shown} .tf-tabs a:first-child` },
   // A failed transfer's *Overview* (spec #2784, story 79, #2817): a row of the yard narrowed to *Failed* pressed, useful
   // once its problem block is drawn. Back by the narrowed yard's address, so the return presses a failed row again.
   { name: "adapter-problem", rounds: ["first", "return"], start: `${YARD}?state=failed`, press: `${shown} .tf-vt-body [role=row].tf-row`, hash: `${YARD}/`, useful: `${shown} .tf-problem`, min: 1, backGo: `${YARD}?state=failed` },
