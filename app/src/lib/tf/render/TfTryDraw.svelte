@@ -38,7 +38,7 @@
   import { ipcErrorMessage } from "../../ipc";
   import { defaultPipeline, makeDefaultPattern, openWith } from "../../render/defaults";
   import { saveAsDefault } from "../../render/defaults.svelte";
-  import { pipedFile, sized } from "../../render/pipeline";
+  import { pipedBytes, pipedFile, sized } from "../../render/pipeline";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { renderPort, type RenderPort } from "../../render/port";
   import { isText, tryName } from "../settings/try-on";
@@ -160,7 +160,16 @@
   const notTaken = $derived(opened !== null && wanted !== "auto" && switched === null && !opened.offered.some((r) => r.id === wanted) ? (allRenderers().find((r) => r.id === wanted)?.name ?? wanted) : null);
   const drawAs = $derived(shown?.id ?? null);
   /** The example's bytes as read, for the leaf that reads bytes (a PDF, an image): never under a pipeline's output. */
-  const drawnBytes = $derived(drawn?.bytes ? { read: () => Promise.resolve(drawn.bytes!), size: drawn.size } : null);
+  const drawnBytes = $derived.by(() => {
+    if (drawn === null) return null;
+    // What the chain gave is read only when a leaf that reads bytes asks (#2901).
+    if (steps.length > 0 && ran !== null && ran.outcome === "done") {
+      const done = ran;
+      return { read: () => Promise.resolve(pipedBytes(done)), size: drawn.size };
+    }
+    const bytes = drawn.bytes;
+    return bytes !== null ? { read: () => Promise.resolve(bytes), size: drawn.size } : null;
+  });
 
   async function makeDefault(chosen: Renderer) {
     if (savedefaults === null || drawn === null || opened === null) return;

@@ -976,3 +976,50 @@ async fn take_and_base64_on_the_xml_message_s_value_give_a_pdf() {
         String::from_utf8_lossy(&pdf)
     );
 }
+
+/// An XPath step on a message (#2901): the chain a saved default holds,
+/// `//attachment/text()` then base64 decode, takes the invoice's attachment
+/// out of the bytes the backend reads itself and gives the PDF, under the
+/// message's name with no XML ending; the attachment's element comes out as
+/// XML, named so.
+#[tokio::test]
+async fn an_xpath_step_on_the_xml_message_takes_its_attachment_out() {
+    let y = yard("loose-files-xpath").await;
+    let key = y.transfer().await;
+    let at = LooseAt::Page(messages_tab(&key));
+    let message = y.file(&key, "m3").await;
+    let xpath = |expression: &str| PipeStep::Xpath {
+        expression: expression.to_owned(),
+    };
+
+    let run = y
+        .piped(
+            &at,
+            &message,
+            &[xpath("//attachment/text()"), PipeStep::Base64Decode],
+        )
+        .await;
+    let PipeRun::Done {
+        name,
+        output: PipeOutput::Text { text },
+    } = run
+    else {
+        panic!("the chain ran, and the fixture's PDF is ASCII: {run:?}");
+    };
+    assert!(text.starts_with("%PDF-1.4") && text.ends_with("%%EOF\n"), "{text}");
+    assert_eq!(name, message.path);
+
+    let run = y.piped(&at, &message, &[xpath("/invoice/attachment")]).await;
+    let PipeRun::Done {
+        name,
+        output: PipeOutput::Text { text },
+    } = run
+    else {
+        panic!("the element: {run:?}");
+    };
+    assert!(
+        text.starts_with("<attachment name=\"invoice-0042.pdf\" type=\"application/pdf\">JVBERi0"),
+        "{text}"
+    );
+    assert_eq!(name, format!("{}.xml", message.path));
+}

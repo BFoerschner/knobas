@@ -84,7 +84,7 @@ Measured on the built app (`testenv/perf/doc.mjs`, the same setting as X2; the d
 
 ## Not in this pass
 
-An XPath step in file pipelines. XML and JSON compared by element. JSON Schema. YAML. Folds across restarts. A query in an address. Thumbnails.
+An XPath step in file pipelines (built since, #2901: the field's engine ported to the backend, `file_pipeline/xpath`). XML and JSON compared by element. JSON Schema. YAML. Folds across restarts. A query in an address. Thumbnails.
 
 ## Measured
 

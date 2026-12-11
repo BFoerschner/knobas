@@ -115,6 +115,19 @@ test("unscoped defaults apply to a message as to a file: its pipeline runs and i
   expect([viewed(), steps(), said()]).toEqual(["Restow/statusIn", ["gunzip"], "Gzipped, the default for statusIn.*"]);
 });
 
+// #2901: an integration server's envelope, its part inside it in base64. The XPath step takes the part out and base64
+// decode gives the PDF, which opens as one: the chain's output, named by its first bytes, read by the PDF view.
+test("a saved default with an XPath step opens a message's inner part: the invoice's attachment, a PDF", async () => {
+  const pdf: NamedPipeline = { id: "pdf", name: "Invoice PDF", steps: [{ step: "xpath", expression: "//attachment/text()" }, { step: "base64_decode" }] };
+  await openPage(`${YARD}/transfer/${RAIL}?message=${RAIL}-m3&tab=messages`, (handlers) => ({
+    ...handlers,
+    named_pipelines: () => [pdf],
+    renderer_defaults: (): RendererDefault[] => [{ pattern: "Restow/invoiceOut", renderer: "", pipeline: "pdf", scope: "wasm-fixture:survey-desk" }],
+  }));
+  await until(() => drawnAs() === "pdf", `the attachment was never drawn as a PDF: ${drawnAs()}`);
+  expect([viewed(), steps(), said()]).toEqual(["Restow/invoiceOut", ["XPath", "base64 decode"], "Invoice PDF, the default for Restow/invoiceOut on this page"]);
+});
+
 test("Settings › Renderers lists a scoped default beside the others, naming its page, and removes it", async () => {
   const saved = { defaults: [] as RendererDefault[], pipelines: [] as NamedPipeline[] };
   const scoped: RendererDefault = { pattern: "Restow/desadvOut", renderer: "", pipeline: "idoc", scope: "wasm-fixture:survey-desk" };

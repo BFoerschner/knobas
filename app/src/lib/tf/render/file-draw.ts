@@ -7,6 +7,7 @@
  */
 import type { ComponentProps } from "svelte";
 
+import type { PipeStep } from "../../ipc/entity";
 import { commandIdOf } from "../../render/command";
 import type { DocKind } from "../../render/doc-model";
 import { endingOf, isDelimited, isJsonLines } from "../../render/json-sniff";
@@ -74,8 +75,8 @@ export interface FileDrawFrom {
   asRead(drawn: object): boolean;
   /** jq on a JSON file: the file as the backend reads it where `drawn` is the file as read, else the text drawn. */
   query(drawn: { path: string; text: string }): Promise<number>;
-  /** *Use as this file's pipeline*: the filter added to the file's pipeline as a jq step. */
-  pipeline(path: string, filter: string): void;
+  /** *Use as this file's pipeline*: the query added to the file's pipeline as a step, jq's or XPath's (#2901). */
+  pipeline(path: string, step: PipeStep): void;
   /** A value's pipeline run and its save (*Download*), for the file as read; `null` where none runs. */
   readonly values: ((path: string) => NonNullable<DocProps["values"]>) | null;
 }
