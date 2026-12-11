@@ -336,3 +336,28 @@ test("no browser storage holds what is typed in a form, while it is typed or aft
     if (sessionWas !== undefined) Object.defineProperty(window, "sessionStorage", sessionWas);
   }
 });
+
+/** The top bar's nav entry called `name`. */
+function navEntry(name: string): HTMLAnchorElement {
+  const found = [...document.querySelectorAll<HTMLAnchorElement>(".tf-nav a")].find((a) => a.firstChild?.textContent?.trim() === name);
+  if (!found) throw new Error(`no nav entry "${name}"`);
+  return found;
+}
+
+test("leaving for another section asks, and after Discard the page kept for the way back holds the source's values", async () => {
+  await openSettings();
+  type("Speed limit", "30");
+  field("Speed limit").blur();
+
+  press(navEntry("Inbox"));
+  await until(() => asked() !== null, "the nav entry asked nothing");
+  press(dialogButton("Discard"));
+  await until(() => location.hash.startsWith("#/inbox"), "Discard never went to the Inbox");
+
+  // The nav entry goes back to the page as it was left, its address and its form with it.
+  press(navEntry("Survey desk"));
+  await until(() => location.hash === SETTINGS && form() !== null, "the page never came back");
+  expect(asked()).toBeNull();
+  expect(field("Speed limit").value, "nothing of the edit kept").toBe("25");
+  expect(marks()).toEqual([]);
+});
