@@ -59,12 +59,22 @@ test("Overview lists the first messages short, says how many there are, with no 
   await until(() => files().length === 4, "the short list never drew");
   expect(files(), "nothing is picked on the short list").toEqual(["statusIn", "ordersOut", "invoiceOut", "desadvOut"]);
   // Cut at a limit (#2869), the list says so, as a timeline does: a failed transfer wrote eight (#2843).
-  expect(text(shown()!.querySelector(".tf-filelist-cut"))).toBe("Showing the first 4 of 8 files.");
+  expect(text(shown()!.querySelector(".tf-filelist-cut"))).toBe("Showing the first 4 of 8 files. All files");
   expect(viewer()).toBeNull();
+  // It draws no viewer, so `[` and `]` do nothing here and it says no keys (#2892).
+  expect(shown()!.querySelector(".tf-filelist-keys")).toBeNull();
   const row = shown()!.querySelectorAll<HTMLAnchorElement>(".tf-filelist-file")[2]!;
   expect(row.getAttribute("href")).toBe(picking(3));
   press(row);
   await opened(3, "invoiceOut");
+});
+
+test("the short list's cut line opens Messages, which holds the whole list, with no message picked in the address (#2892)", async () => {
+  await openPage(AT);
+  await until(() => files().length === 4, "the short list never drew");
+  press(shown()!.querySelector(".tf-filelist-cut a")!);
+  await until(() => files().length === 8 && viewer() !== null, "Messages never drew the whole list");
+  expect(location.hash).toBe(`${AT}?tab=messages`);
 });
 
 test("a yard row's Messages link opens the transfer's Messages tab in one press, and J steps on keeping it", async () => {

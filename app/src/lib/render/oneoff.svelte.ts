@@ -318,6 +318,16 @@ export class OneOffs {
     this.ports = ports;
   }
 
+  /** For tests: nothing read, run or kept, as the window starts. The menus leave with the pages that draw them. */
+  startOver(): void {
+    this.commands = [];
+    this.rows = [];
+    this.open = null;
+    this.loaded = false;
+    this.mine.clear();
+    this.kept.clear();
+  }
+
   /** The runs still going. */
   get running(): OneOffRunRow[] {
     return this.rows.filter((r) => r.ended === null || r.ended === undefined);

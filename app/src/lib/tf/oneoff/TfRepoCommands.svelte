@@ -11,7 +11,7 @@
   import { push } from "../../shell/toasts.svelte";
   import { layers as sharedLayers, type Layers } from "../layers.svelte";
   import TfDialog from "../settings/TfDialog.svelte";
-  import { KIND_WORDS } from "../settings/command-page";
+  import { kindWords } from "../settings/command-page";
 
   let {
     entityId,
@@ -55,7 +55,7 @@
           <label class="tf-stg-tick">
             <input type="checkbox" disabled={o.refused != null || (o.copied != null && o.theirs == null)} bind:checked={ticked[o.name]} />
             <b>{o.name}</b>
-            <span class="tf-dim">{o.kind != null ? KIND_WORDS[o.kind] : "Cannot be read"}{o.copied != null ? (o.theirs != null ? ", changed since you added it" : ", added") : ""}</span>
+            <span class="tf-dim">{o.kind != null ? kindWords(o.kind, o.stdin) : "Cannot be read"}{o.copied != null ? (o.theirs != null ? ", changed since you added it" : ", added") : ""}</span>
           </label>
           <code class="tf-mono tf-oo-offerline">{o.command}</code>
           {#if o.theirs != null}<code class="tf-mono tf-oo-offerline tf-oo-theirs">Yours: {o.theirs}</code>{/if}

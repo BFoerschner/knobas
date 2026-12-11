@@ -6,6 +6,7 @@
 import { ITEMS, MEMBERS, type FoldTable } from "./doc-folds";
 import { J_ARR, J_LIT, J_NUM, J_OBJ, J_STR, jsonPathOf, jsonStepOf, jsonValue, type JsonOutline } from "./json-outline";
 import type { Crumb, Picked, ResultRow, ValueAt } from "./doc-model";
+import { counted } from "./value-guess";
 
 /** The first value that starts on each line (from 1), or -1. */
 export function jsonByLine(o: JsonOutline): Int32Array {
@@ -149,13 +150,11 @@ export function jsonValuesOn(o: JsonOutline, byLine: Int32Array, line: number, a
         if (SAYS_NAME.test(k) && v !== "") fileName = v;
       }
     const raw = src.text.slice(from, to);
-    const head = jsonValue(o, id).slice(0, HEAD);
-    let bare = 0;
-    for (let i = 0; i < raw.length; i += 1) {
-      const c = raw.charCodeAt(i);
-      if (c !== 32 && c !== 10 && c !== 13 && c !== 9) bare += 1;
-    }
-    out.push({ line: o.line[id]!, node: id, name: jsonStepOf(o, id), field: fieldOf(o, id), from: byteAt(from), to: byteAt(to), read: "json_string", head, length: raw.length, bare, said, fileName });
+    const value = jsonValue(o, id);
+    const head = value.slice(0, HEAD);
+    // With its escapes read: a writer may put `\/` for each slash of base64, and `\r\n` at each line's end.
+    const { bare, pad } = counted(value);
+    out.push({ line: o.line[id]!, node: id, name: jsonStepOf(o, id), field: fieldOf(o, id), from: byteAt(from), to: byteAt(to), read: "json_string", head, length: raw.length, bare, pad, said, fileName });
   }
   return out;
 }

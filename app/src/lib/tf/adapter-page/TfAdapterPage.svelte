@@ -529,6 +529,7 @@
     // The page's keys on a file list's viewer (#2846): `[` and `]`, and the path `J` and `K` carry.
     files: {
       carried: () => (source === undefined ? null : carriedAt(section, source.id, place.path)),
+      walks: () => source !== undefined && walkOn(section, source.id, place.path) !== null,
       join: (list) => {
         fileLists.push(list);
         return () => fileLists.splice(fileLists.indexOf(list), 1);

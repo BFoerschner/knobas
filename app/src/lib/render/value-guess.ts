@@ -135,10 +135,30 @@ const JWT = /^eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]*$/;
 const B64 = /^[A-Za-z0-9+/\s]+={0,2}\s*$/;
 const DATA = /^data:([\w.+-]+\/[\w.+-]+)?(?:;charset=[\w-]+)?(;base64)?,/i;
 
-/** How long a whole value is, where only its start is at hand: in characters, and with its white space taken out. */
+/** How long a whole value is, where only its start is at hand. */
 export interface Whole {
+  /** In characters, as the file writes it. */
   length: number;
+  /** In characters, its references and escapes read and its white space taken out. */
   bare: number;
+  /** How many `=` end it, which base64 decodes to nothing: 0, 1 or 2. */
+  pad: number;
+}
+
+/** Whether `start`, a value's first characters, holds nothing but what base64 is written in. */
+export const readsAsBase64 = (start: string): boolean => B64.test(start);
+
+/** What {@link Whole} counts in `value`, its references and escapes already read. */
+export function counted(value: string): Pick<Whole, "bare" | "pad"> {
+  let bare = 0;
+  let pad = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c === 32 || c === 10 || c === 13 || c === 9) continue;
+    bare += 1;
+    pad = c === 61 ? pad + 1 : 0;
+  }
+  return { bare, pad: Math.min(pad, 2) };
 }
 
 /**
@@ -160,8 +180,8 @@ export function guess(value: string, said: Said = {}, whole?: Whole): Guess | nu
   if (said.hex === true && /^(?:[0-9a-fA-F]{2}\s*)+$/.test(v)) {
     return { what: "hex", steps: [{ step: "hex_decode" }], end: endFor(said.mime, null), sure: true, chip: { lead: "", bold: "hex", tail: "" }, why: "hex, as its schema says", sniffed: null, bytes: Math.floor(v.replace(/\s+/g, "").length / 2) };
   }
-  const bare = whole?.bare ?? v.replace(/\s+/g, "").length;
-  const looks = length >= 24 && B64.test(v) && bare % 4 === 0;
+  const { bare, pad } = whole ?? counted(v);
+  const looks = length >= 24 && readsAsBase64(v) && bare % 4 === 0;
   if (said.base64 === true || looks) {
     const head = b64Head(v, 48);
     let kind = sniffBytes(head);
@@ -173,8 +193,7 @@ export function guess(value: string, said: Said = {}, whole?: Whole): Guess | nu
     }
     const steps: PipeStep[] = [{ step: "base64_decode" }];
     if (kind?.kind === "gzip") steps.push({ step: "gunzip" });
-    const pad = v.endsWith("==") ? 2 : v.endsWith("=") ? 1 : 0;
-    const bytes = Math.floor((bare * 3) / 4) - (whole === undefined ? pad : 0);
+    const bytes = Math.floor((bare * 3) / 4) - pad;
     const word = kind?.word ?? (said.mime ?? "bytes");
     const end: End = kind?.kind === "gzip" ? "text" : endFor(said.mime ?? null, kind);
     const why = said.base64 === true ? "base64, as the file says" : `base64 that holds ${kind!.kind === "text" ? "text" : `a ${kind!.word}`}, by how its start decodes`;

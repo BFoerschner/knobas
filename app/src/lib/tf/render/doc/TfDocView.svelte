@@ -532,7 +532,7 @@
     if (list === undefined) return null;
     for (const v of list) {
       const k = keptFor(v.field, path, kept.list);
-      const g = guessOf(v.head, v.said, { length: v.length, bare: v.bare });
+      const g = guessOf(v.head, v.said, v);
       if (k !== null || g !== null) return { value: v, guess: g, kept: k === null ? null : { pipeline: k.pipeline, end: k.kept.end } };
     }
     return null;
@@ -573,7 +573,7 @@
       push({ text: "This line holds no value to look at." });
       return;
     }
-    const g = guessOf(v.head, v.said, { length: v.length, bare: v.bare });
+    const g = guessOf(v.head, v.said, v);
     const k = keptFor(v.field, path, kept.list);
     looking = {
       value: lookedAt(v),
