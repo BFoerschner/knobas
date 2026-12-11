@@ -738,6 +738,246 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
     assert!(!types.contains(&"values_by_step".to_owned()), "{types:?}");
 }
 
+/// Every tab of every transfer of `source`'s yard, where its first step
+/// leads, and the window before where a trace names one (`earlier`): the
+/// addresses the battery, which opens each kind's first item alone, does not
+/// reach (#2867).
+async fn every_transfer_s_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceView)> {
+    let read = async |address: &PageAddress| {
+        let view = source.page_view(address).await;
+        view.expect("the read crosses")
+            .unwrap_or_else(|| panic!("a view of {address:?}"))
+    };
+    let mut all = Vec::new();
+    for row in yard_rows(source).await {
+        let first = PageAddress::new(PAGE, format!("transfer/{}", row.key));
+        let view = read(&first).await;
+        let Block::PageHead { tabs, .. } = head(&view) else {
+            panic!("a page head first: {view:?}");
+        };
+        let set = tabs.iter().filter_map(|tab| {
+            let value = tab.value.clone()?;
+            let mut address = first.clone();
+            address.state.insert(tab.key.clone(), vec![value]);
+            Some(address)
+        });
+        let mut next: Vec<PageAddress> = set.collect();
+        if let Some(Block::Steps { steps, .. }) = view.sections[0].blocks.get(1) {
+            let mut address = first.clone();
+            address.state = steps[0].state.clone().expect("a step opens its entry");
+            next.push(address);
+        }
+        all.push((first, view));
+        while let Some(address) = next.pop() {
+            let view = read(&address).await;
+            for block in view.every_block() {
+                if let Block::Timeline {
+                    earlier: Some(earlier),
+                    ..
+                } = block
+                {
+                    let mut before = PageAddress::new(PAGE, address.path.clone());
+                    before.state = earlier.state.clone();
+                    next.push(before);
+                }
+            }
+            all.push((address, view));
+        }
+    }
+    all
+}
+
+/// The fixture keeps the clause of every block it draws, on every tab of
+/// every transfer and not only on the first one's, which is all the battery
+/// opens (#2867). `docs/adapters/pages.md` (*What knobas checks*) tells an
+/// author to hold their own page so. Each case the guide names is among what
+/// it holds: were one gone from the yard, its clause would pass over nothing.
+/// And the blocks of one view name one window, which no clause compares.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
+    use knobas_source::view::HeldValue;
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let descriptor = source.descriptor();
+    let kinds: Vec<&str> = descriptor
+        .entity_kinds
+        .iter()
+        .map(|k| k.id.as_str())
+        .collect();
+    let claims = descriptor.roles.iter();
+    let page = claims.filter_map(|claim| claim.page.as_ref()).next();
+    let keys = page.expect("the fixture has the page").state_keys.clone();
+    let cut = |value: &Option<HeldValue>| matches!(value, Some(HeldValue::Text { cut: true, .. }));
+    let mut cases = std::collections::BTreeSet::new();
+    for (address, view) in every_transfer_s_tabs(source.as_ref()).await {
+        for held in [
+            view.check_bulk(),
+            view.check_steps(&keys),
+            view.check_problems(),
+            view.check_problem_links(&keys),
+            view.check_timelines(&keys),
+            view.check_named_items(),
+            view.check_search_fields(&keys),
+            view.check_file_lists(&keys),
+            view.check_loose_items(&kinds),
+            view.check_values_by_step(&keys),
+            view.check_pictures(&keys),
+        ] {
+            assert_eq!(held, Ok(()), "{address:?}");
+        }
+        let mut windows = std::collections::BTreeSet::new();
+        for block in view.every_block() {
+            let mut case = |there: bool, name: &'static str| {
+                if there {
+                    cases.insert(name);
+                }
+            };
+            match block {
+                Block::Steps { steps, window } => {
+                    case(
+                        steps.iter().any(|s| !s.passes.is_empty()),
+                        "a step's passes",
+                    );
+                    case(window.is_some(), "a steps bar's window");
+                    windows.extend(window.map(|w| (w.first, w.last, w.total)));
+                }
+                Block::Timeline {
+                    entries,
+                    start,
+                    earlier,
+                    focus,
+                    total,
+                    ..
+                } => {
+                    let sent = entries.len() as u64;
+                    windows.extend(start.zip(*total).map(|(s, of)| (s, s + sent - 1, of)));
+                    case(focus.is_some(), "a timeline's focus");
+                    case(start.is_some(), "a timeline's start");
+                    case(earlier.is_some(), "an earlier link");
+                    let mut changes = entries.iter().flat_map(|entry| &entry.changes);
+                    case(
+                        changes.any(|c| c.local.is_some() && c.after.is_none()),
+                        "a local change gone",
+                    );
+                }
+                Block::FileList { window, .. } => {
+                    case(window.is_some(), "a file list's window");
+                    windows.extend(window.map(|w| (w.first, w.last, w.total)));
+                }
+                Block::ValuesByStep {
+                    writes,
+                    before,
+                    window,
+                    ..
+                } => {
+                    case(writes.iter().any(|w| cut(&w.after)), "a value cut");
+                    case(before.is_some(), "values before the first column");
+                    case(window.is_some(), "the values' window");
+                    windows.extend(window.map(|w| (w.first, w.last, w.total)));
+                }
+                Block::Picture { marks, .. } => {
+                    case(marks.is_empty(), "a picture without marks");
+                    case(marks.iter().any(|m| m.count.is_some()), "a mark's count");
+                }
+                _ => {}
+            }
+        }
+        assert!(windows.len() <= 1, "{address:?} names {windows:?}");
+    }
+    assert_eq!(
+        Vec::from_iter(cases),
+        [
+            "a file list's window",
+            "a local change gone",
+            "a mark's count",
+            "a picture without marks",
+            "a step's passes",
+            "a steps bar's window",
+            "a timeline's focus",
+            "a timeline's start",
+            "a value cut",
+            "an earlier link",
+            "the values' window",
+            "values before the first column",
+        ]
+    );
+}
+
+/// Whether `example` is `answer`, shortened: an object may leave fields out,
+/// a list entries, in their order, and a text its end, where it ends in `…`.
+fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (example, answer) {
+        (Value::Object(some), Value::Object(all)) => some
+            .iter()
+            .all(|(key, value)| all.get(key).is_some_and(|of| shortens(value, of))),
+        (Value::Array(some), Value::Array(all)) => {
+            let mut rest = all.iter();
+            some.iter().all(|one| rest.any(|of| shortens(one, of)))
+        }
+        (Value::String(some), Value::String(all)) => match some.strip_suffix('…') {
+            Some(begun) => all.starts_with(begun),
+            None => some == all,
+        },
+        _ => example == answer,
+    }
+}
+
+/// `value` and every value within it.
+fn each_within(value: &serde_json::Value) -> Vec<&serde_json::Value> {
+    use serde_json::Value;
+    let inner: Vec<&Value> = match value {
+        Value::Object(fields) => fields.values().collect(),
+        Value::Array(entries) => entries.iter().collect(),
+        _ => Vec::new(),
+    };
+    let mut all = vec![value];
+    all.extend(inner.into_iter().flat_map(each_within));
+    all
+}
+
+/// Each JSON example of the guide's sections on a transfer's blocks is what
+/// the fixture answers for one of its transfers, shortened (#2867), so it
+/// parses, keeps its clause's fields and cannot drift from the component an
+/// author is told to read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_guide_s_examples_of_a_transfer_s_blocks_are_the_fixture_s_answers() {
+    const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let answers: Vec<serde_json::Value> = every_transfer_s_tabs(source.as_ref())
+        .await
+        .iter()
+        .map(|(_, view)| serde_json::to_value(view).expect("a view"))
+        .collect();
+    let parts: Vec<&serde_json::Value> = answers.iter().flat_map(each_within).collect();
+    for (name, held) in [
+        ("Steps", 2),
+        ("Problem", 1),
+        ("Timeline", 2),
+        ("File list", 1),
+        ("Values by step", 2),
+        ("Picture", 1),
+    ] {
+        let section = GUIDE
+            .split("\n### ")
+            .find(|part| part.starts_with(&format!("{name}\n")))
+            .unwrap_or_else(|| panic!("pages.md has a section `### {name}`"));
+        let examples: Vec<&str> = section
+            .split("```json\n")
+            .skip(1)
+            .map(|rest| rest.split("\n```").next().unwrap_or_default())
+            .collect();
+        assert_eq!(examples.len(), held, "the examples under {name}");
+        for example in examples {
+            let example: serde_json::Value = serde_json::from_str(example)
+                .unwrap_or_else(|error| panic!("{name}: {error}: {example}"));
+            assert!(
+                parts.iter().any(|part| shortens(&example, part)),
+                "no transfer of the yard answers this example of {name}: {example:#}"
+            );
+        }
+    }
+}
+
 /// The kinds of block `address` answers, by their wire `type`.
 async fn block_types(source: &dyn Source, address: &PageAddress) -> Vec<String> {
     let view = source
