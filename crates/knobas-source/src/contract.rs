@@ -1019,7 +1019,9 @@ where
     // 36. A step of a steps block names only keys its page names (#2792): a
     //     press goes to the view state the step names, and a key the page
     //     does not name is dropped, so the press would lead nowhere new --
-    //     see `SourceView::check_steps`, which also holds the window a bar is
+    //     see `SourceView::check_steps`, which also holds a loop's passes
+    //     (spec #2857, #2865, interface 1.14.0) labelled and on those keys,
+    //     and the window a bar is
     //     drawn from (spec #2857, #2861, interface 1.14.0) a part of its
     //     whole. Held on the same addresses as 33,
     //     and on every item's detail (`check_views`), which names no keys.
@@ -3839,6 +3841,9 @@ mod tests {
         /// where the conforming one is entries 27 and 28 of 29 (clause 36,
         /// #2861).
         DrawsStepsOfAWindowPastItsWhole,
+        /// The same steps block, its loop's second pass without a label,
+        /// where the conforming one's is `B02` (clause 36, #2865).
+        DrawsAPassWithoutALabel,
         /// Claims `test:thing` with a page whose first address draws a
         /// problem block headed `Lift`: conforming (clause 37, #2793).
         DrawsAProblem,
@@ -4123,6 +4128,7 @@ mod tests {
                         Behavior::DrawsStepsOnItsKeys
                         | Behavior::DrawsAStepOnAKeyItsPageLacks
                         | Behavior::DrawsStepsOfAWindowPastItsWhole
+                        | Behavior::DrawsAPassWithoutALabel
                         | Behavior::DrawsATimelineOnATab
                         | Behavior::DrawsATimelineGoingBackOnATab
                         | Behavior::DrawsATimelineFocusedPastItsEntries
@@ -4786,9 +4792,9 @@ mod tests {
                 ])));
             }
             let key = match self.behavior {
-                Behavior::DrawsStepsOnItsKeys | Behavior::DrawsStepsOfAWindowPastItsWhole => {
-                    Some("tab")
-                }
+                Behavior::DrawsStepsOnItsKeys
+                | Behavior::DrawsStepsOfAWindowPastItsWhole
+                | Behavior::DrawsAPassWithoutALabel => Some("tab"),
                 Behavior::DrawsAStepOnAKeyItsPageLacks => Some("at"),
                 _ => None,
             };
@@ -4800,10 +4806,17 @@ mod tests {
                     Behavior::DrawsStepsOfAWindowPastItsWhole => 29,
                     _ => 28,
                 };
+                let second = match self.behavior {
+                    Behavior::DrawsAPassWithoutALabel => " ",
+                    _ => "B02",
+                };
                 let steps = serde_json::from_value::<crate::view::Block>(serde_json::json!({
                     "type": "steps", "window": { "first": 27, "last": last, "total": 29 }, "steps": [
                         { "name": "Load", "tone": "ok", "tip": "Load", "state": { key: ["trace"] } },
-                        { "name": "Weigh", "tone": "err", "tip": "Weigh" },
+                        { "name": "Weigh", "tone": "err", "tip": "Weigh", "passes": [
+                            { "label": "B01", "tone": "ok", "tip": "", "state": { "tab": ["trace"] } },
+                            { "label": second, "tone": "err", "tip": "Weigh failed" },
+                        ] },
                     ],
                 }))
                 .expect("a steps block");
@@ -6190,6 +6203,16 @@ mod tests {
         rejects(
             Behavior::DrawsStepsOfAWindowPastItsWhole,
             "clause 36: a steps block's window is entries 27 to 29 of 29",
+        )
+        .await;
+    }
+
+    /// #2865: a pass is told by its label.
+    #[tokio::test]
+    async fn rejects_a_loop_s_pass_without_a_label() {
+        rejects(
+            Behavior::DrawsAPassWithoutALabel,
+            "clause 36: pass 1 of step \"Weigh\" has a blank label",
         )
         .await;
     }

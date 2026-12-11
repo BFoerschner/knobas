@@ -409,13 +409,14 @@ impl SourceView {
     /// arrangement holds too, names only keys of `keys`, the view state its
     /// page names (#2792): a press goes to the view state a step names, and a
     /// key the page does not name is dropped from the address, so such a step
-    /// leads nowhere new. A `window` (#2861) is a part of a whole
+    /// leads nowhere new. A loop's passes (#2865) are labelled, and each
+    /// names only those keys. A `window` (#2861) is a part of a whole
     /// ([`ViewWindow::check`]). Battery clause 36.
     ///
     /// # Errors
     ///
-    /// The first window that is none, or step that names a key `keys` lacks,
-    /// in words.
+    /// The first window that is none, step or pass that names a key `keys`
+    /// lacks, or pass without a label, in words.
     pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::Steps { steps, window } = block else {
@@ -433,6 +434,22 @@ impl SourceView {
                         "step {:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})",
                         step.name
                     ));
+                }
+                for (n, pass) in step.passes.iter().enumerate() {
+                    if pass.label.trim().is_empty() {
+                        return Err(format!(
+                            "pass {n} of step {:?} has a blank label: it is told by it",
+                            step.name
+                        ));
+                    }
+                    let named = pass.state.iter().flat_map(|state| state.keys());
+                    if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
+                        return Err(format!(
+                            "pass {:?} of step {:?} sets key {key:?}, which its page does not name in \
+                             `state_keys` ({keys:?})",
+                            pass.label, step.name
+                        ));
+                    }
                 }
             }
         }
@@ -1071,7 +1088,9 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   segment each, the names fitted to the bar's width. A step that names a
 ///   view state is pressed to go there, the same page, source and path with
 ///   that view state, so the adapter decides where a step leads (an entry of
-///   a trace, a tab); one that names none is not pressable. Drawn right after
+///   a trace, a tab); one that names none is not pressable. A step with
+///   passes is a loop ([`StepPass`], #2865, 1.14.0): one segment with a tick
+///   for each, pressed as a step is. Drawn right after
 ///   a page head, it is part of that head, above its tabs, as the run page's
 ///   bar is. One drawn from a part of a longer whole says which in `window`
 ///   ([`ViewWindow`], #2861, 1.14.0). `knobas:adapter@1.11.0` and later.
@@ -1673,6 +1692,36 @@ pub struct Step {
     pub name: String,
     pub tone: Tone,
     pub tip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, string[]>")]
+    pub state: Option<crate::page::ViewState>,
+    /// The passes it ran, in order, where the step is a loop (spec #2857,
+    /// #2865, `knobas:adapter@1.14.0` and later): one segment however many,
+    /// with a tick for each, in the tone of its last pass in place of `tone`,
+    /// and how many ran after its name. The adapter finds them: the shell
+    /// folds no steps. Left out when empty, so a step without passes is as it
+    /// was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<StepPass>>", optional)]
+    pub passes: Vec<StepPass>,
+}
+
+/// One time round a loop, a [`Step`] with `passes` (spec #2857, #2865): drawn
+/// as a tick on the loop's one segment, in its tone. On hover and to a screen
+/// reader the tick says its label, then its tip.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct StepPass {
+    /// What the pass is told by, such as the batch it worked on (`B03`). Not
+    /// blank (battery clause 36).
+    pub label: String,
+    /// The pass the item stands or stopped in has the item's.
+    pub tone: Tone,
+    /// Empty where the label says it all.
+    pub tip: String,
+    /// The view state a press on the tick goes to, as a step's: every key it
+    /// names is one the page names (battery clause 36). `None` draws a tick
+    /// no press reaches. Left out when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "Record<string, string[]>")]
     pub state: Option<crate::page::ViewState>,
@@ -2932,12 +2981,27 @@ mod tests {
                             ]
                             .into(),
                         ),
+                        passes: vec![],
                     },
                     Step {
                         name: "Weigh".into(),
                         tone: Tone::Err,
                         tip: "Weigh, step 2 of 2".into(),
                         state: None,
+                        passes: vec![
+                            StepPass {
+                                label: "B01".into(),
+                                tone: Tone::Ok,
+                                tip: String::new(),
+                                state: Some([("entry".to_owned(), vec!["2".to_owned()])].into()),
+                            },
+                            StepPass {
+                                label: "B02".into(),
+                                tone: Tone::Err,
+                                tip: "Weigh failed".into(),
+                                state: None,
+                            },
+                        ],
                     },
                 ],
                 window: Some(ViewWindow {
@@ -4523,6 +4587,7 @@ mod tests {
                     .map(|(k, v)| ((*k).to_owned(), vec![(*v).to_owned()]))
                     .collect()
             }),
+            passes: vec![],
         };
         let view = |steps: Vec<Step>| {
             SourceView::new(vec![ViewSection {
@@ -4552,6 +4617,31 @@ mod tests {
         assert!(
             error.contains("\"Weigh\"") && error.contains("\"at\""),
             "names the step and the key: {error}"
+        );
+        // #2865: a loop's passes are told by their labels, and each names
+        // only the page's keys too.
+        let looped = |label: &str, key: &str| {
+            let passes = serde_json::json!([
+                { "label": "B01", "tone": "ok", "tip": "" },
+                { "label": label, "tone": "err", "tip": "stopped", "state": { key: ["3"] } },
+            ]);
+            view(vec![Step {
+                passes: serde_json::from_value(passes).unwrap(),
+                ..step("Weigh", None)
+            }])
+            .check_steps(&keys)
+        };
+        assert_eq!(looped("B02", "entry"), Ok(()));
+        assert_eq!(
+            looped(" ", "entry"),
+            Err("pass 1 of step \"Weigh\" has a blank label: it is told by it".to_owned())
+        );
+        let error = looped("B02", "at").unwrap_err();
+        assert!(
+            error.starts_with(
+                "pass \"B02\" of step \"Weigh\" sets key \"at\", which its page does not name"
+            ),
+            "{error}"
         );
         let wire = serde_json::to_value(step("Weigh", None)).unwrap();
         assert_eq!(

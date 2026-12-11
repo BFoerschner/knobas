@@ -64,7 +64,6 @@ pub struct Change {
 }
 
 /// The entries of one step, or of one pass of a loop.
-#[allow(dead_code)] // Drawn by #2862's columns and #2865's ticks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     /// The step's name, or the value of the variable that names the pass.
@@ -318,7 +317,6 @@ fn packing_list(about: &About) -> String {
 /// The steps and passes of `trace`, a whole one, whose entries lie in `first`
 /// to `last` (indices, both in), each cut to them: a block's columns and a
 /// steps bar's segments. Consecutive ones of `pass` are one loop.
-#[allow(dead_code)] // Drawn by #2862's columns and #2865's ticks.
 pub fn spans(trace: &[Entry], (first, last): (usize, usize)) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     // What names the pass. A pass walked again after a *Restart…* finds it

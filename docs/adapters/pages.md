@@ -178,6 +178,17 @@ A note over a table is how a page says why rows stopped, one note for each cause
 
 The steps bar Builds draws a run with (1.11.0): a segment for each step in order, its `name` fitted to the bar's width, toned by `tone`, with `tip` on hover and for a screen reader. A step's `state` is where a press goes: the same page, source and path with that view state in place of the address's own. Every key it sets must be one of your `state_keys`, which the battery's clause 36 holds. A step without `state` is drawn but not pressable. Right after the page head, the bar is drawn in the head, above its tabs; anywhere else it is drawn where it stands. Draw the steps taken, not a tail of steps to come.
 
+`passes` (1.14.0, #2865) makes a step a loop:
+
+```json
+{"name": "Locate to Compare", "tone": "err", "tip": "Locate to Compare, steps 2 to 4 of 5. Compare failed.",
+ "state": {"tab": ["trace"], "entry": ["1"]}, "passes": [
+  {"label": "B01", "tone": "ok", "tip": "pass 1", "state": {"tab": ["trace"], "entry": ["1"]}},
+  {"label": "B02", "tone": "err", "tip": "pass 2. Compare failed.", "state": {"tab": ["trace"], "entry": ["4"]}}]}
+```
+
+Without it, a loop of 130 passes over two steps is 260 segments. With it, knobas draws one segment, *Locate to Compare · 2 passes*, in the tone of the last pass, with a tick for each pass in its own tone. Hand the passes that ran, in order, and no tail of passes to come. `label` says which one a pass is, such as the batch it worked on, and stands before its `tip` on hover; the `tip` may be empty. Give the last pass the tone the item stands in, and those before it `ok`. A pass's `state` is where a press on its tick goes, as a step's is, usually the pass's first entry; leave it out and no press reaches the tick. knobas finds no loop itself: fold the steps that repeat in your adapter. Clause 36 fails a pass with a blank label, or one whose `state` sets a key that is not one of your `state_keys`.
+
 `window` (1.14.0, #2861) says the steps are drawn from a part of a longer whole, such as the newest entries of a long trace: `"window": {"first": 27, "last": 526, "total": 527}`, both ends from 0 and inclusive. knobas says *Entries 27 to 526 of 527* at the bar's start. Leave it out where the bar holds every step taken: clause 36 fails a window that is all of its whole, as it does one whose ends are out of order or past `total`.
 
 ### Problem

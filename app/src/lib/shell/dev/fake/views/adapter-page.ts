@@ -30,14 +30,14 @@
  * steps, {@link STOPPED_COUNT} stopped in its third, and {@link LONG}'s trace holds 527 entries over 130 passes. Every
  * transfer's trace carries what each entry changed (`variables.ts`); {@link transferTrace} answers it.
  */
-import type { EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { heldOf, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart } from "./messages";
-import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, type About, type Entry, type HeldValue } from "./variables";
+import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, spansOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -646,22 +646,33 @@ function openingAt(at: number, trace: Entry[], shown: Shown): Record<string, str
 }
 
 /**
- * A transfer's steps bar (#2792), as the fixture's `steps`: a segment per step its trace reached, each before the last
- * passed, the last toned by how the trace ends after it (or running), each opening *Trace* at its entry.
+ * A transfer's steps bar (#2792), as the fixture's `steps`: a segment per step the entries `shown` fall in, one for a
+ * loop's passes however many, with a tick for each (#2865). Each before the last passed, the last is toned by how the
+ * trace ends after it (or running), and each opens *Trace* at its first entry shown.
  */
-function stepsOf(trace: Entry[], shown: Shown): ViewBlock {
-  const headings = trace.flatMap((entry, at) => (entry.heading ? [{ entry, at }] : []));
-  const last = headings.at(-1)?.at;
-  const ends = endsOf(trace);
-  return {
-    type: "steps",
-    steps: headings.filter(({ at }) => at >= shown.first && at < shown.end).map(({ entry, at }) => {
-      const place = `${entry.stepName}, ${entry.text.toLowerCase()}`;
-      const [tone, tip]: [Tone, string] = at !== last ? ["ok", place] : ends !== undefined ? [ends.tone, `${place}. ${ends.text}`] : ["info", `${place}. Running`];
-      return { name: entry.stepName, tone, tip, state: openingAt(at, trace, shown) };
-    }),
-    ...(shown.part === null ? {} : { window: shown.part.window }),
-  };
+function stepsOf(trace: Entry[], one: Transfer, shown: Shown): ViewBlock {
+  const { steps: names, repeats } = courseOf(one.about.flow, one.steps);
+  const ends = endsOf(trace)?.text ?? "Running";
+  const tip = (place: string, span: Span) => (span.last + 1 === trace.length ? `${place}. ${ends}` : place);
+  const steps: Step[] = [];
+  let looped = false;
+  for (const span of spansOf(trace, shown.first, shown.end - 1)) {
+    const state = openingAt(span.first, trace, shown);
+    if (span.pass === null || repeats === null) {
+      steps.push({ name: span.label, tone: span.tone, tip: tip(`${span.label}, step ${span.step} of ${names.length}`, span), state });
+      looped = false;
+      continue;
+    }
+    const [from, to] = repeats;
+    const name = `${names[from - 1]} to ${names[to - 1]}`;
+    if (!looped) steps.push({ name, tone: span.tone, tip: "", state, passes: [] });
+    looped = true;
+    const loop = steps.at(-1)!;
+    loop.tone = span.tone;
+    loop.tip = tip(`${name}, steps ${from} to ${to} of ${names.length}`, span);
+    loop.passes!.push({ label: span.label, tone: span.tone, tip: tip(`pass ${span.pass}`, span), state });
+  }
+  return { type: "steps", steps, ...(shown.part === null ? {} : { window: shown.part.window }) };
 }
 
 /**
@@ -858,7 +869,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         // Its messages (#2842), as the fixture's 1.13.0 build names them.
         { name: "Messages", key: "tab", value: MESSAGES_TAB },
       ] }),
-    ...(trace === null ? [] : [stepsOf(trace, shown)]),
+    ...(trace === null ? [] : [stepsOf(trace, found, shown)]),
     ...(tab === "trace"
       ? trace === null
         ? []

@@ -2,8 +2,8 @@
  * `?fake-ipc`: what a transfer held as it went (#2859, spec #2857), as the fixture's 1.14.0 build derives it
  * (`crates/knobas-wasm-fixture/src/variables.rs`, whose names, kinds and rules these are): a trace entry's changes, the
  * start state a *Load* keeps, the variables before an entry, and the steps and passes of a trace. The values follow the
- * fake's own transfers, so a number differs from the fixture's where its transfers do. Nothing here is drawn yet: the
- * blocks of spec #2857 map it.
+ * fake's own transfers, so a number differs from the fixture's where its transfers do. The page's blocks
+ * (`adapter-page.ts`) map it.
  */
 import type { Tone } from "../../../../ipc/entity";
 import { messageName, messagesWrittenAt } from "./messages";

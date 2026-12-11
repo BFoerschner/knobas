@@ -900,6 +900,81 @@ async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
     assert!(!entries.is_empty() && entries.iter().all(|e| e.changes.is_empty()));
 }
 
+/// A loop crosses as one step with its passes (#2865, 1.14.0): the Count that
+/// walked twelve bays draws three segments, the second with a pass for each
+/// bay, told by it, each opening *Trace* at its first entry; the one that
+/// stopped in its third has three passes, the last toned as it stands; and
+/// the Tally's 130 passes are one step, of which its window shows 125. Clause
+/// 36 holds each. A component built against 1.13.0 hands no pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_s_passes_cross_typed_and_a_1_13_component_hands_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let one = |flow: &str, state: &str| {
+        let mut rows = rows.iter();
+        let found = rows.find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let bar = async |source: &dyn Source, key: &str| {
+        let view = source.page_view(&trace_tab(key)).await.unwrap().unwrap();
+        assert_eq!(view.check_steps(&keys), Ok(()), "{key}");
+        let blocks = view.every_block().into_iter();
+        let mut bars = blocks.filter_map(|block| match block {
+            Block::Steps { steps, .. } => Some(steps.clone()),
+            _ => None,
+        });
+        bars.next().expect("a steps bar")
+    };
+
+    let walked = one("Count", "done");
+    let steps = bar(source.as_ref(), &walked).await;
+    let named: Vec<(&str, Tone, usize)> = steps
+        .iter()
+        .map(|step| (step.name.as_str(), step.tone, step.passes.len()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("Open", Tone::Ok, 0),
+            ("Locate to Compare", Tone::Ok, 12),
+            ("Close", Tone::Ok, 0)
+        ]
+    );
+    let (entries, _) = timeline_of(source.as_ref(), &walked).await;
+    for (n, pass) in steps[1].passes.iter().enumerate() {
+        assert_eq!(pass.label, format!("B{:02}", n + 1));
+        let state = pass.state.as_ref().expect("it opens its first entry");
+        assert_eq!(state["tab"], ["trace"]);
+        let at: usize = state["entry"][0].parse().unwrap();
+        let text = format!("Step 2 of 5, pass {}", n + 1);
+        assert_eq!(entries[at].text, text, "the pass' first entry");
+    }
+
+    let stopped = bar(source.as_ref(), &one("Count", "failed")).await;
+    let tones: Vec<Tone> = stopped[1].passes.iter().map(|pass| pass.tone).collect();
+    assert_eq!((stopped.len(), stopped[1].tone), (2, Tone::Err));
+    assert_eq!(tones, [Tone::Ok, Tone::Ok, Tone::Err]);
+    assert!(stopped[1].passes[2].tip.contains("Compare failed."));
+
+    let long = bar(source.as_ref(), &one("Tally", "failed")).await;
+    let named: Vec<(&str, usize)> = long
+        .iter()
+        .map(|step| (step.name.as_str(), step.passes.len()))
+        .collect();
+    assert_eq!(named, [("Place to Weigh", 125)]);
+    assert_eq!(long[0].passes[0].label, "6");
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let steps = bar(older.as_ref(), &walked).await;
+    assert!(!steps.is_empty() && steps.iter().all(|step| step.passes.is_empty()));
+}
+
 /// The timeline `address` answers, as what it says of its window: the first
 /// and last entry's text and how many there are, `start`, `total`, `focus`
 /// and the `earlier` link.
@@ -1011,7 +1086,10 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
         else {
             panic!("a steps bar: {view:?}");
         };
-        let state = steps[1].state.clone().expect("a step opens its entry");
+        let step = steps.last().expect("the window falls in a step");
+        // The loop's last pass, whose first entry the window holds.
+        let pass = step.passes.last().expect("the loop's passes");
+        let state = pass.state.clone().expect("a pass opens its entry");
         let pairs: Vec<(&str, &str)> = state
             .iter()
             .map(|(key, values)| (key.as_str(), values[0].as_str()))
@@ -1021,7 +1099,7 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
         let part = part_of(&opened);
         let focus = usize::try_from(part.said.2.expect("it leads to the step")).unwrap();
         assert!(part.entries[focus].heading);
-        assert_eq!(part.entries[focus].label, steps[1].name);
+        assert_eq!(part.entries[focus].label, "Place");
     }
     // One outside of the newest window, as a link kept from before names it.
     let opened = read(&[("tab", "trace"), ("entry", "2")]).await;

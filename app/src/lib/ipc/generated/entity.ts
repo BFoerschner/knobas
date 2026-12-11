@@ -5468,7 +5468,42 @@ export type StateChip = { text: string, tone: Tone | null, };
  * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
  * clause 36). `None` draws a step no press reaches. Left out when `None`.
  */
-export type Step = { name: string, tone: Tone, tip: string, state?: Record<string, string[]>, };
+export type Step = { name: string, tone: Tone, tip: string, state?: Record<string, string[]>, 
+/**
+ * The passes it ran, in order, where the step is a loop (spec #2857,
+ * #2865, `knobas:adapter@1.14.0` and later): one segment however many,
+ * with a tick for each, in the tone of its last pass in place of `tone`,
+ * and how many ran after its name. The adapter finds them: the shell
+ * folds no steps. Left out when empty, so a step without passes is as it
+ * was.
+ */
+passes?: Array<StepPass>, };
+
+/**
+ * One time round a loop, a [`Step`] with `passes` (spec #2857, #2865): drawn
+ * as a tick on the loop's one segment, in its tone. On hover and to a screen
+ * reader the tick says its label, then its tip.
+ */
+export type StepPass = { 
+/**
+ * What the pass is told by, such as the batch it worked on (`B03`). Not
+ * blank (battery clause 36).
+ */
+label: string, 
+/**
+ * The pass the item stands or stopped in has the item's.
+ */
+tone: Tone, 
+/**
+ * Empty where the label says it all.
+ */
+tip: string, 
+/**
+ * The view state a press on the tick goes to, as a step's: every key it
+ * names is one the page names (battery clause 36). `None` draws a tick
+ * no press reaches. Left out when `None`.
+ */
+state?: Record<string, string[]>, };
 
 /**
  * One proposal, as the tray draws it: the row, and **both** its ends.
@@ -6295,7 +6330,9 @@ items?: Array<string>, };
  *   segment each, the names fitted to the bar's width. A step that names a
  *   view state is pressed to go there, the same page, source and path with
  *   that view state, so the adapter decides where a step leads (an entry of
- *   a trace, a tab); one that names none is not pressable. Drawn right after
+ *   a trace, a tab); one that names none is not pressable. A step with
+ *   passes is a loop ([`StepPass`], #2865, 1.14.0): one segment with a tick
+ *   for each, pressed as a step is. Drawn right after
  *   a page head, it is part of that head, above its tabs, as the run page's
  *   bar is. One drawn from a part of a longer whole says which in `window`
  *   ([`ViewWindow`], #2861, 1.14.0). `knobas:adapter@1.11.0` and later.

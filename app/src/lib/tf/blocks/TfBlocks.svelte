@@ -236,12 +236,16 @@
 
 <!-- A *Steps* block (#2792): the shared steps bar, a segment per step. A step that names a view state is a link to the
      address with that state; one that names none, or one on a detail, which has no view state, draws no press. A bar drawn
-     from a part of a longer whole says which at its start (#2861). -->
+     from a part of a longer whole says which at its start (#2861). A loop's passes are pressed as a step is (#2865). -->
 {#snippet stepsBar({ steps, window: part }: Extract<ViewBlock, { type: "steps" }>)}
   {@const state = host.viewState}
   <TfStepsBar
     segments={blockSegments(steps)}
     link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}
+    passHref={(segment, pass) => {
+      const at = segment.step.passes?.[pass]?.state;
+      return at === undefined || state === null ? null : state.hrefAt(at);
+    }}
     empty="No steps yet."
     part={part === undefined ? null : `Entries${windowWords(part).slice("entries".length)}`}
   />

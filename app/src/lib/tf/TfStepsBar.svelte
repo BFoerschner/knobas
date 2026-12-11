@@ -4,14 +4,15 @@
   the bar has room for every name, and a name is whole or ends in an ellipsis, never cut mid-letter (`fitSteps`).
 
   The Builds run page draws it under its header; the *Steps* block draws it too. What a press on a segment does is the
-  caller's (`link`): a segment it gives no link draws no press. With no segments, the bar keeps its room as a quiet
+  caller's (`link`): a segment it gives no link draws no press. A loop's passes (#2865) are ticks in a strip along the
+  foot of its one segment, each pressed over its whole height (`passHref`); Builds draws none. With no segments, the bar keeps its room as a quiet
   outline, saying `empty` once there is something to say. A bar drawn from a part of a longer whole says which (`part`,
   #2861) in a quiet line at its start, beside its segments, so it takes no height.
 -->
 <script lang="ts" generics="T extends BarSegment">
   import { fitLabel } from "./time/day-view";
   import { fonts } from "./fonts.svelte";
-  import { fitSteps, isCommand, type BarSegment } from "./steps-bar";
+  import { fitSteps, isCommand, type BarPass, type BarSegment } from "./steps-bar";
 
   let {
     segments,
@@ -19,6 +20,7 @@
     empty,
     held = false,
     part = null,
+    passHref = () => null,
   }: {
     /** The steps in order, placed in percent of the bar; the bar fits them to its width. */
     segments: readonly T[];
@@ -30,6 +32,8 @@
     held?: boolean;
     /** The part of a longer whole the steps are drawn from, in words; `null` for a bar of every step (Builds' run page). */
     part?: string | null;
+    /** Where a press on the tick of pass `pass` (from 0) of a loop leads; `null` draws a tick no press reaches. */
+    passHref?: (segment: T, pass: number) => string | null;
   } = $props();
 
   let barPx = $state(0);
@@ -66,6 +70,8 @@
   const STEP_INSET = 18;
   /** A px over its measure, so percentages rounding on the way back cannot cost a name its end. */
   const fitted = $derived(fitSteps(segments, barPx, (name) => nameWidth(name) + STEP_INSET + 1));
+  /** Whether the ticks of `segment`'s `n` passes are wide enough to stand apart; narrower ones run together into a strip. */
+  const apart = (segment: T, n: number) => barPx === 0 || ((segment.width / 100) * barPx) / n >= 4;
   /** A step's name at what its segment holds: whole, or ended with an ellipsis, never cut mid-letter. */
   function stepLabel(name: string, widthPct: number): string | null {
     if (barPx === 0) return name;
@@ -79,6 +85,26 @@
     <rect class={`tf-sbseg tf-${segment.state}`} width="100%" height="100%" />
     {#if i > 0}<rect class="tf-sbgap" width="2" height="100%" />{/if}
     {#if stepLabel(segment.name, segment.width) !== null}<text class:tf-sbcmd={isCommand(segment.name)} x="10" y="19">{stepLabel(segment.name, segment.width)}</text>{/if}
+  </svg>
+{/snippet}
+
+<!-- A loop's ticks, over its segment: what each draws is in the strip, what it takes a press on is its whole column. A
+     tick no press reaches lets the press through to the segment. -->
+{#snippet ticks(segment: T, passes: readonly BarPass[])}
+  {@const each = 100 / passes.length}
+  {@const gaps = apart(segment, passes.length)}
+  <svg role="group" aria-label={segment.name} x={`${segment.x}%`} width={`${segment.width}%`} height="100%">
+    <rect class="tf-sbstrip" y="23" width="100%" height="7" />
+    {#each passes as pass, p (p)}
+      {@const href = passHref(segment, p)}
+      {#snippet tick()}
+        <title>{pass.tip}</title>
+        <rect class="tf-sbhit" x={`${p * each}%`} width={`${each}%`} height="100%" />
+        <rect class={`tf-sbtick tf-${pass.state}`} x={`${p * each}%`} y={pass.state === "ok" ? 27 : 24} width={`${each}%`} height={pass.state === "ok" ? 3 : 6} />
+        {#if gaps && p > 0}<rect class="tf-sbstrip" x={`${p * each}%`} y="23" width="1" height="7" />{/if}
+      {/snippet}
+      {#if href !== null}<a {href} aria-label={pass.tip}>{@render tick()}</a>{:else}<g role="img" aria-label={pass.tip}>{@render tick()}</g>{/if}
+    {/each}
   </svg>
 {/snippet}
 
@@ -99,6 +125,7 @@
           {:else}
             <g role="img" aria-label={segment.tip}>{@render face(segment, i)}</g>
           {/if}
+          {#if segment.passes !== undefined}{@render ticks(segment, segment.passes)}{/if}
         {/each}
       </svg>
     </div>

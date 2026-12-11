@@ -274,7 +274,7 @@ fn dropped(
             "sub": format!("{GONE} At {}, step {} of {}.", t.step_name, t.step, t.steps),
             "facts": [], "actions": [], "tabs": kept_tabs(),
         }),
-        steps(trace, shown),
+        steps(trace, t, shown),
         if tab == Some(TRACE_TAB) {
             timeline(trace, t, entry, shown)
         } else {
@@ -1231,7 +1231,7 @@ fn transfer(
         blocks[0]["tabs"] = transfer_tabs();
         let facts = blocks[0]["facts"].take();
         blocks[0]["facts"] = json!([]);
-        blocks.extend(trace.map(|trace| steps(trace, shown)));
+        blocks.extend(trace.map(|trace| steps(trace, t, shown)));
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(|trace| timeline(trace, t, entry, shown)));
         } else if tab == Some("messages")
@@ -1710,14 +1710,81 @@ fn changes(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
     Vec::new()
 }
 
-/// A transfer's steps bar (#2792): a segment for each step its trace
+/// A transfer's steps bar from the 1.14.0 build on (#2865): a segment for
+/// each step the entries `shown` fall in, in trace order, and one for a loop's
+/// passes however many, named by its steps, with a tick for each (`B03`,
+/// [`crate::variables::spans`]). A step and a pass before the last passed, one
+/// that failed and was walked again or skipped too, since it got past; the
+/// last takes the tone of how the trace ends after it, or `info` while it
+/// runs. A press opens *Trace* at the step's, or the pass', first entry shown.
+#[cfg(since_1_14)]
+fn steps(trace: &[lanes::Entry], t: &lanes::Held, shown: &Shown) -> Value {
+    let course = lanes::Course::of(t.flow);
+    let (names, repeats) = course.map_or((&[][..], None), |course| (course.steps, course.repeats));
+    let last = shown.end.saturating_sub(1);
+    let spans = if trace.is_empty() {
+        Vec::new()
+    } else {
+        crate::variables::spans(trace, (shown.first, last))
+    };
+    let ends = match lanes::ends(trace) {
+        Some(end) => end.text.clone(),
+        None => "Running".to_owned(),
+    };
+    // What the trace's last span says besides its place: how it ended.
+    let tip = |place: String, span: &crate::variables::Span| {
+        if span.last + 1 == trace.len() {
+            format!("{place}. {ends}")
+        } else {
+            place
+        }
+    };
+    let mut steps: Vec<Value> = Vec::new();
+    for loops in spans.chunk_by(|a, b| a.pass.is_some() && b.pass.is_some()) {
+        let (first, end) = (&loops[0], &loops[loops.len() - 1]);
+        let state = shown.opening(first.first);
+        steps.push(match first.pass {
+            None => {
+                let place = format!("{}, step {} of {}", first.label, first.step, names.len());
+                json!({ "name": first.label, "tone": first.tone, "tip": tip(place, first), "state": state })
+            }
+            Some(_) => {
+                let (from, to) = repeats.map_or((1, 1), |(from, to, _)| (from, to));
+                let name = format!("{} to {}", names[from - 1], names[to - 1]);
+                let place = format!("{name}, steps {from} to {to} of {}", names.len());
+                let passes: Vec<Value> = loops
+                    .iter()
+                    .map(|span| {
+                        let pass = format!("pass {}", span.pass.unwrap_or(1));
+                        json!({
+                            "label": span.label, "tone": span.tone, "tip": tip(pass, span),
+                            "state": shown.opening(span.first),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "name": name, "tone": end.tone, "tip": tip(place, end), "state": state,
+                    "passes": passes,
+                })
+            }
+        });
+    }
+    let mut block = json!({ "type": "steps", "steps": steps });
+    if let Some(part) = shown.part() {
+        block["window"] = part;
+    }
+    block
+}
+
+/// A transfer's steps bar up to the 1.13.0 build (#2792): a segment for each
+/// step its trace
 /// reached, in trace order (a step a resume or a retry walks again is
 /// reached again), and no tail of steps to come. Each before the last
 /// passed; the last takes the tone of how the trace ends after it (failed,
 /// waiting, paused, done), or `info` while it runs. A press opens *Trace*
-/// at the step's entry, `entry` being its index in the trace. Those that
-/// began among the entries `shown`, which the bar says (#2861).
-fn steps(trace: &[lanes::Entry], shown: &Shown) -> Value {
+/// at the step's entry, `entry` being its index in the trace.
+#[cfg(not(since_1_14))]
+fn steps(trace: &[lanes::Entry], _: &lanes::Held, _: &Shown) -> Value {
     let headings: Vec<(usize, &lanes::Entry)> = trace
         .iter()
         .enumerate()
@@ -1727,7 +1794,6 @@ fn steps(trace: &[lanes::Entry], shown: &Shown) -> Value {
     let ends = lanes::ends(trace);
     let steps: Vec<Value> = headings
         .iter()
-        .filter(|(at, _)| (shown.first..shown.end).contains(at))
         .map(|(at, entry)| {
             let place = format!("{}, {}", entry.step_name, entry.text.to_lowercase());
             let (tone, tip) = match ends {
@@ -1737,15 +1803,11 @@ fn steps(trace: &[lanes::Entry], shown: &Shown) -> Value {
             };
             json!({
                 "name": entry.step_name, "tone": tone, "tip": tip,
-                "state": shown.opening(*at),
+                "state": { "tab": [TRACE_TAB], "entry": [at.to_string()] },
             })
         })
         .collect();
-    let mut block = json!({ "type": "steps", "steps": steps });
-    if let Some(part) = shown.part() {
-        block["window"] = part;
-    }
-    block
+    json!({ "type": "steps", "steps": steps })
 }
 
 /// A transfer's trace as a *Timeline* (#2794): an entry each, its instant
