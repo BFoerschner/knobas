@@ -5,13 +5,15 @@
  * there were two copies of it). A page's own switch, the view of a *values by step* block picked on it (#2863), is kept
  * the same way, by the page's role.
  */
-import { SvelteMap } from "svelte/reactivity";
+import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
 export class SourceSetting<T> {
   /** Each source's value as read or written. A source not read yet has no entry. */
   readonly #held = new SvelteMap<string, T>();
   /** The reads under way, by source, so a source is asked once. */
   readonly #asking = new Map<string, Promise<unknown>>();
+  /** The sources whose last read failed, until one answers. */
+  readonly #unanswered = new SvelteSet<string>();
   /** What the backend last said it holds, by source: what a write that failed puts back. */
   readonly #stored = new Map<string, T>();
   /** The write of each source's last choice, whose answer alone is drawn: the next choice waits for it. */
@@ -27,14 +29,26 @@ export class SourceSetting<T> {
         sourceId,
         read(sourceId).then(
           (value) => {
+            this.#unanswered.delete(sourceId);
             if (!this.#stored.has(sourceId)) this.#stored.set(sourceId, value);
             if (!this.#held.has(sourceId)) this.#held.set(sourceId, value);
           },
-          () => void this.#asking.delete(sourceId),
+          () => {
+            this.#asking.delete(sourceId);
+            this.#unanswered.add(sourceId);
+          },
         ),
       );
     }
     return this.#held.get(sourceId);
+  }
+
+  /**
+   * Whether the last read of `sourceId` failed, for a switch that draws something until {@link get} knows. Reading it
+   * where `get` is read asks once more as the first read fails, then again whenever the two are read anew.
+   */
+  unanswered(sourceId: string): boolean {
+    return this.#unanswered.has(sourceId);
   }
 
   /**
@@ -75,6 +89,7 @@ export class SourceSetting<T> {
   forget(): void {
     this.#held.clear();
     this.#asking.clear();
+    this.#unanswered.clear();
     this.#stored.clear();
     this.#last.clear();
   }

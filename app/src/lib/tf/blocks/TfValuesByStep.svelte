@@ -7,11 +7,11 @@
 
   - **The view** is the one the reader picked on this page, whatever the item (`BlockHost.valuesView`); until they pick
     one, the grid where the block opened with few enough columns, else *At a step*. It's settled as the block first
-    draws, so a read that brings a tenth column changes no view.
+    draws a name, so a read that brings a tenth column changes no view.
   - **The picked column** of *At a step* and the name filter of *Changes* are kept here, through a read and while
     another view stands. Until the reader picks a column it's the one the block opens on, wherever a read moves that.
   - **A name's history** (#2864, `TfValueHistory.svelte`) opens beside the view, from a press on the name or a value of it
-    in any of them, and stays through a read and a switch. `Esc`, its *Close* and a press on what opened it close it.
+    in any of them, and stays through a read and a switch. `Esc`, its *Close*, a press on the name and one on the value it's marked at close it.
 
   A block over part of a longer whole says which entries it covers.
 -->
@@ -51,16 +51,19 @@
   const focus = $derived(focusColumn(block));
   const before = $derived(block.before?.label);
 
-  const opened = untrack(() => firstView(block));
+  /** Settled with the first name drawn, and not reactive: a block that began empty has shown no view yet. */
+  let settled: ValuesView | undefined;
+  const opened = $derived(rows.length === 0 ? firstView(block) : (settled ??= firstView(block)));
   let own = $state<ValuesView | null>(null);
   /** `undefined` until the page's pick is read: drawn then, so no other view flashes before it. */
   const view = $derived.by(() => {
     const picked = kept === null ? own : kept.picked();
     return picked === undefined ? undefined : (picked ?? opened);
   });
+  /** The reader's pick, of the view already shown too: it's kept from then on, for the items it would not come first on. */
   function show(next: ValuesView) {
     if (kept === null) own = next;
-    else if (next !== view) kept.pick(next);
+    else if (next !== kept.picked()) kept.pick(next);
   }
 
   /** The last entry of the column the reader picked, `-1` for the one before the first; `null` while they picked none. */
@@ -75,13 +78,15 @@
    * slides on may leave the block without it, and the panel stays and says so.
    */
   let history = $state.raw<(Pick<ValueRow, "key" | "name" | "local"> & { at: string | null }) | null>(null);
-  const historyOf: OpenHistory = ({ key, name, local }, write) => {
+  const historyOf: OpenHistory = ({ key, name, local }, write, on) => {
     const at = write === undefined ? null : write === BEFORE ? BEFORE : (changes.find((change) => change.write === write)?.key ?? null);
-    history = history?.key === key && (at === null || history.at === at) ? null : { key, name, local, at };
+    history = history?.key === key && (on === "name" || at === null || history.at === at) ? null : { key, name, local, at };
   };
-  const past = $derived(history === null ? [] : changes.filter((change) => change.row === history!.key));
+  // By the key alone: a mark that moves is no change of the writes, whose place in view `TfValueHistory` keeps.
+  const named = $derived(history?.key ?? null);
+  const past = $derived(named === null ? [] : changes.filter((change) => change.row === named));
   /** What stood before the first column, but where a write of the block's before it says so itself. */
-  const stood = $derived(history === null || (past[0]?.column ?? 0) < 0 ? undefined : rows.find((row) => row.key === history!.key)?.start);
+  const stood = $derived(named === null || (past[0]?.column ?? 0) < 0 ? undefined : rows.find((row) => row.key === named)?.start);
   const shown = pageVisible();
   const open = $derived(history !== null && view !== undefined && rows.length > 0);
   $effect(() => {
@@ -131,7 +136,7 @@
         {:else if narrow.length > 0}
           <TfValuesChanges columns={block.columns} {before} changes={narrow} open={history?.key ?? null} onopen={historyOf} {hrefOf} />
         {:else}
-          <p class="tf-item-meta">{changes.length === 0 ? "Nothing was written yet." : `No name holds “${filter.trim()}”.`}</p>
+          <p class="tf-item-meta">{changes.length === 0 ? "Nothing was written yet." : `No write to a name with “${filter.trim()}” in it.`}</p>
         {/if}
       </div>
       {#if history !== null}

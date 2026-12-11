@@ -91,13 +91,14 @@
 
   /** A press in `row`: on its name, or on the cell of a column, `-1` for the one before the first. */
   function pressed(event: MouseEvent, row: ValueRow) {
-    if (!rowPressed(event)) return;
+    const on = rowPressed(event);
+    if (on === null) return;
     const cell = (event.target as Element).closest<HTMLTableCellElement>("td");
-    if (cell === null) return onopen(row, undefined);
+    if (cell === null) return onopen(row, undefined, "name");
     let at = before === undefined ? 0 : -1;
     for (let left = cell.previousElementSibling; left instanceof HTMLTableCellElement && left.tagName === "TD"; left = left.previousElementSibling) at += left.colSpan;
     if (at >= columns.length) return;
-    onopen(row, writeAt(row, at));
+    onopen(row, writeAt(row, at), on);
     void keepInView(event.clientX);
   }
 

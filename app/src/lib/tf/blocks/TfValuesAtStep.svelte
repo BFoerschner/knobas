@@ -20,8 +20,8 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
   import { held, wasHeld } from "./TfHeldValue.svelte";
-  import { columnWords, DRAWN, type ValueRow } from "./values-by-step";
-  import { atColumn, BEFORE, rowPressed, slidBy, type Change, type KeptValue, type OpenHistory } from "./values-views";
+  import { columnWords, type ValueRow } from "./values-by-step";
+  import { atColumn, BEFORE, DRAWN, rowPressed, slidBy, type Change, type KeptValue, type OpenHistory } from "./values-views";
 
   let {
     columns,
@@ -71,7 +71,7 @@
   let drawn: { columns: ValueColumn[]; first: number; at: number } | undefined;
   let stood = 0;
   /** A pick of the reader's that the side has yet to bring into view. */
-  let pressed = false;
+  let walked = false;
   // Read before the columns change: a side that got shorter has its scroll cut to its new end by the browser.
   $effect.pre(() => {
     const [now, from] = [columns, first];
@@ -100,17 +100,23 @@
     const stands = was.at - gone;
     if (stands === now.at) return;
     const top = (stands - now.first) * row + ROOM;
-    if (pressed || (top >= box.scrollTop && top + row <= box.scrollTop + box.clientHeight)) reveal(now.at);
+    if (walked || (top >= box.scrollTop && top + row <= box.scrollTop + box.clientHeight)) reveal(now.at);
     // The reader's pick alone moves the page. Guarded: jsdom has no `scrollIntoView`.
-    if (pressed) box.children[now.at - now.first]?.scrollIntoView?.({ block: "nearest" });
-    pressed = false;
+    if (walked) box.children[now.at - now.first]?.scrollIntoView?.({ block: "nearest" });
+    walked = false;
   });
 
   /** The reader's pick, of the one already shown too: from then on it stays, whatever a read brings. */
   function pick(n: number) {
     if (n < first || n >= columns.length) return;
-    pressed = n !== at;
+    walked = n !== at;
     onpick(n);
+  }
+
+  /** A press on the row of the name `of`, whose value `write` left here. */
+  function pressed(event: MouseEvent, of: Parameters<OpenHistory>[0], write: Parameters<OpenHistory>[1]) {
+    const on = rowPressed(event);
+    if (on !== null) onopen(of, write, on);
   }
 
   const shown = pageVisible();
@@ -160,7 +166,7 @@
           <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">Changed here</th></tr>
           {#each left.wrote as { key, row, write } (key)}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
-            <tr class={{ "tf-vbs-local": write.local !== undefined, "tf-vbs-open": row === open }} onclick={(event) => rowPressed(event) && onopen({ key: row, name: write.name, local: write.local }, write)}>
+            <tr class={{ "tf-vbs-local": write.local !== undefined, "tf-vbs-open": row === open }} onclick={(event) => pressed(event, { key: row, name: write.name, local: write.local }, write)}>
               <td class="tf-vbs-chg">{@render name(row, write.name, write.local)}</td>
               <td>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
               <td class="tf-dim">{#if write.before !== undefined}was {@render wasHeld(write.before, hrefOf, DRAWN)}{:else}new{/if}</td>
@@ -182,7 +188,7 @@
     <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">{at < 0 ? title : `${title}, left alone`}</th></tr>
     {#each values as { row, value, by } (row.key)}
       <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
-      <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => rowPressed(event) && onopen(row, by?.write ?? BEFORE)}>
+      <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row, by?.write ?? BEFORE)}>
         <td>{@render name(row.key, row.name, row.local)}</td>
         <td>{@render held(value, hrefOf, DRAWN)}</td>
         <!-- What stood before the first column says so in the block's own words: *Start*, *Before entry 27*. -->

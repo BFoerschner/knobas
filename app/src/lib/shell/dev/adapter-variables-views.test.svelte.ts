@@ -66,6 +66,39 @@ test("a picked view is kept for the page: the next transfer opens in it, short o
   expect(kept).toEqual([[DESK, "changes"]]);
 });
 
+test("the view that came first is picked too by a press on it, and a block that began empty opens as its first names fit it", async () => {
+  let last = 0;
+  await openSliding(() => {
+    const view = sliding(last, last === 0 ? 1 : 12);
+    const block = view.sections[0]!.blocks[1]!;
+    if (last === 0 && block.type === "values_by_step") Object.assign(block, { columns: [], writes: [], before: undefined, focus: undefined, window: undefined });
+    return view;
+  }, "No values are recorded.");
+  last = 500;
+  await advanceWatch(2_000);
+  await until(() => valuesViews().length === 3, "the first names never drew");
+  expect(valuesViews()).toEqual(["Grid", "At a step*", "Changes"]);
+  valuesViews.show("At a step");
+  await go(DISCHARGE);
+  expect(valuesViews()).toEqual(["Grid", "At a step*", "Changes"]);
+});
+
+test("a kept view whose read fails is asked for again, and the block draws meanwhile", async () => {
+  let reads = 0;
+  await openVariables(DISCHARGE, (handlers) => ({
+    ...handlers,
+    page_values_view: () => {
+      reads += 1;
+      return reads < 3 ? Promise.reject({ code: "not_ready", message: "starting" }) : "changes";
+    },
+  }));
+  expect(valuesViews(), "both reads failed: the view that fits").toEqual(["Grid*", "At a step", "Changes"]);
+  expect(reads).toBe(2);
+  await go(LOAD);
+  await until(() => valuesViews()[2] === "Changes*", "the kept view was never asked for again");
+  expect(reads).toBe(3);
+});
+
 test("the next start opens in the view the page kept", async () => {
   await openVariables(LONG, picked("grid"));
   expect(valuesViews()).toEqual(["Grid*", "At a step", "Changes"]);
@@ -177,7 +210,7 @@ test("the name filter narrows the changes to one name, and says how many it keep
   expect(new Set(changes().map(([, , name]) => name))).toEqual(new Set(["status"]));
   expect(text(shown())).toContain(`${changes().length} of ${all} writes`);
   changes.filter("ladder");
-  expect(text(shown())).toContain("No name holds “ladder”.");
+  expect(text(shown())).toContain("No write to a name with “ladder” in it.");
   keyOn(changes.field(), "Escape");
   expect(changes()).toHaveLength(all);
 });
@@ -230,13 +263,13 @@ function sliding(last: number, many: number): SourceView {
   };
 }
 /** Opens {@link sliding} with each read answered by `view`. */
-async function openSliding(view: () => SourceView): Promise<void> {
+async function openSliding(view: () => SourceView, says?: string): Promise<void> {
   fakeClock();
   await openPage(`${YARD}/sliding`, (handlers) => ({
     ...handlers,
     page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view() : handlers["page_view"]!(args)),
   }));
-  await until(() => valuesViews().length === 3, "the values never drew");
+  await until(() => (says === undefined ? valuesViews().length === 3 : text(shown()).includes(says)), "the values never drew");
 }
 
 test("a name gone and set anew in one step says both, and a picked step stays picked as its window slides past it", async () => {

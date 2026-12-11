@@ -1,15 +1,15 @@
 <!--
   The history of one name of a *values by step* block (spec #2857, #2864), beside the view it was opened from
   (`TfValuesByStep.svelte`): every write of it in the order they happened, each with its column, its time, what the name
-  held and what it holds since, after what stood before the first column. The write it was opened at is marked, and in
-  view as it opens.
+  held and what it holds since, after what stood before the first column. The write it was opened at is marked and
+  brought into view.
 
   A text is drawn to its first characters, and whole on a press, where the other views cut it. A file is the chip that
   opens its address. A read adds its writes at the end; one whose window slid on drops some at the start, and the ones in
   view stay where they are.
 -->
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { untrack } from "svelte";
   import type { HeldValue, PageLink, ValueColumn } from "../../ipc/entity";
   import { held, wasHeld } from "./TfHeldValue.svelte";
   import { entryClock } from "./timeline";
@@ -53,11 +53,15 @@
   const long = (value: HeldValue | undefined) => value?.type === "text" && value.text.length > MOST;
 
   let list = $state<HTMLElement>();
-  onMount(() => {
-    const marked = list?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (list === undefined || !marked) return;
-    const end = marked.offsetTop + marked.offsetHeight - list.clientHeight;
-    if (end > list.scrollTop) list.scrollTop = end;
+  // As it opens, and as a press on another value moves the mark. A read moves none.
+  $effect(() => {
+    void at;
+    const box = list;
+    const marked = box?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (box === undefined || !marked) return;
+    const end = marked.offsetTop + marked.offsetHeight - box.clientHeight;
+    if (end > box.scrollTop) box.scrollTop = end;
+    else if (marked.offsetTop < box.scrollTop) box.scrollTop = marked.offsetTop;
   });
   // Writes that went at the start took their height with them: the first one in view that is left is put back where it stood.
   let inView: { row: HTMLElement; under: number }[] = [];

@@ -297,4 +297,3 @@ a.tf-vbs-v { text-decoration: none; }
 /* A value asked for whole: in a box of its own, so the writes after it stay near. */
 .tf-vbs-hist li > .tf-vbs-whole { max-height: 320px; overflow-y: auto; }
 @media (max-width: 900px) { .tf-vbs-at { grid-template-columns: minmax(0, 1fr); } .tf-vbs-side { position: static; max-height: 220px; } }
-@media (max-width: 700px) { .tf-vbs-beside { grid-template-columns: minmax(0, 1fr); } .tf-vbs-hist { position: static; } }

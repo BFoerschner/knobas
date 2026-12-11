@@ -1,6 +1,7 @@
 /**
- * What the *At a step* and *Changes* views of a *values by step* block draw (#2863), and which view comes first. All of
- * it is the block's own data, as the grid's is (`values-by-step.ts`, `values-grid.ts`).
+ * What the *At a step* and *Changes* views of a *values by step* block draw (#2863), which view comes first, and how a
+ * press in any of the three opens a name's history (#2864). All of it is the block's own data, as the grid's is
+ * (`values-by-step.ts`, `values-grid.ts`).
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import type { ValuesView } from "../../ipc/sources";
@@ -18,6 +19,9 @@ const FITS = 9;
 
 /** The view drawn first where the reader has picked none for the page: the grid where it fits, else *At a step*. A pass is one column. */
 export const firstView = ({ columns }: Pick<ValuesBlock, "columns">): ValuesView => (columns.length <= FITS ? "grid" : "at_step");
+
+/** The most characters of a value that a row of *At a step* and *Changes* draws, over as many lines as they take. */
+export const DRAWN = 200;
 
 /** A write as the views list it. */
 export interface Change extends PlacedWrite {
@@ -112,11 +116,14 @@ export function slidBy(was: readonly ValueColumn[], now: readonly ValueColumn[])
 /** In place of a write, what stood before the first column: where a history is opened at no write of the block's. */
 export const BEFORE = "before";
 
+/** What a press on a row was on: its name, or a value or the room beside one. */
+export type Pressed = "name" | "value";
+
 /**
- * Opens the history of the name `of` beside the view (#2864), at `write`, {@link BEFORE} or neither, or closes it where
- * that is what it shows.
+ * Opens the history of the name `of` beside the view (#2864), at `write`, {@link BEFORE} or neither. Where that name's is
+ * open, a press on the name closes it, and so does one on the value it's marked at; another value moves the mark.
  */
-export type OpenHistory = (of: Pick<ValueRow, "key" | "name" | "local">, write: ValueWrite | typeof BEFORE | undefined) => void;
+export type OpenHistory = (of: Pick<ValueRow, "key" | "name" | "local">, write: ValueWrite | typeof BEFORE | undefined, on: Pressed) => void;
 
 /** Where a history of `row` opens from column `at`: the write whose value stands there. */
 export function writeAt(row: ValueRow, at: number): ValueWrite | typeof BEFORE | undefined {
@@ -125,12 +132,14 @@ export function writeAt(row: ValueRow, at: number): ValueWrite | typeof BEFORE |
 }
 
 /**
- * Whether a click on a row is the row's press: not one on a link in it, one that ended a selection of its words, which
+ * What a click on a row pressed, `null` where it is no press of the row's: one on a link in it, one that ended a selection of its words, which
  * stay selectable, or one with a modifier.
  */
-export function rowPressed(event: MouseEvent): boolean {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
-  if (event.target instanceof Element && event.target.closest("a") !== null) return false;
+export function rowPressed(event: MouseEvent): Pressed | null {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null;
+  const on = event.target instanceof Element ? event.target : null;
+  if (on !== null && on.closest("a") !== null) return null;
   const selection = getSelection();
-  return selection === null || selection.isCollapsed || !(event.currentTarget as HTMLElement).contains(selection.anchorNode);
+  if (selection !== null && !selection.isCollapsed && (event.currentTarget as HTMLElement).contains(selection.anchorNode)) return null;
+  return on !== null && on.closest(".tf-vbs-name") !== null ? "name" : "value";
 }

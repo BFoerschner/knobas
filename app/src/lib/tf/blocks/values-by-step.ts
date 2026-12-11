@@ -97,9 +97,6 @@ export function heldAt(row: ValueRow, at: number): { value: HeldValue | undefine
   return { value: by === undefined ? row.start : by.write.after, by };
 }
 
-/** The most characters of a value that a row of *At a step* and *Changes* draws, over as many lines as they take. */
-export const DRAWN = 200;
-
 /** What column `at` is called; what stood before the first one by the block's label for it, *Before* where it has none. */
 export const columnWords = ({ columns, before }: { columns: readonly ValueColumn[]; before: string | undefined }, at: number): string => columns[at]?.label ?? before ?? "Before";
 

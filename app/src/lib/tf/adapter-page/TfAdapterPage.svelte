@@ -269,8 +269,14 @@
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
   });
-  /** The view of a *values by step* block picked on this page (#2863), asked for as the page opens, ahead of its first answer. */
-  const valuesView = $derived(page === undefined ? null : pickedView(page.role));
+  /**
+   * The view of a *values by step* block picked on this page (#2863), asked for as the page opens, ahead of its first
+   * answer. Read anew on each address, so one that could not be read is asked for again.
+   */
+  const valuesView = $derived.by(() => {
+    void asking;
+    return page === undefined ? null : pickedView(page.role);
+  });
   $effect(() => {
     if (ready) void valuesView;
   });

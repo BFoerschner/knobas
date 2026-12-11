@@ -18,10 +18,12 @@ const picked: SourceSetting<ValuesView | null> = createSourceSetting();
 
 /**
  * The view picked on the page of role `page`, `null` for none; asked of the backend the first time, `undefined` until it
- * answers. A read that fails is no pick: the block then draws the view that fits it, rather than nothing.
+ * answers. After a read that failed it says none, so the block draws the view that fits it rather than nothing; the next
+ * read that answers puts the kept one in its place.
  */
 export function pickedView(page: string, ports: ValuesViewPorts = BRIDGE): ValuesView | null | undefined {
-  return picked.get(page, (role) => ports.pageValuesView(role).catch(() => null));
+  const view = picked.get(page, ports.pageValuesView);
+  return view === undefined && picked.unanswered(page) ? null : view;
 }
 
 /** Pick `view` for the page of role `page`: drawn at once, then what the backend stored; a failed save rejects. */

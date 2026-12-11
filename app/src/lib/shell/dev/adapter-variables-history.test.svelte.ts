@@ -73,6 +73,11 @@ test("a name opens its history in every view, whose own place stays", async () =
   key("ArrowUp");
   expect(atStep.picked()).toBe("Lift");
   expect(valueHistory()?.name).toBe("status");
+  // Its name is the button that opened it, whichever step stands by now.
+  press(nameIn(atStep.element(), "status"));
+  expect(valueHistory()).toBeNull();
+  press(nameIn(atStep.element(), "status"));
+  expect(steps()![2]).toBe("Lift*");
 
   valuesViews.show("Changes");
   expect(valueHistory()?.name, "a switch leaves it open").toBe("status");
@@ -232,6 +237,12 @@ test("as its window slides on, the history stays open at its write, and a name t
   await slide(501);
   expect(steps()!.slice(0, 4)).toEqual(["Before entry 992", "496", "496", "497"]);
   expect(list.scrollTop, "two writes went above the ones in view").toBe(50);
+  // A value pressed past what the list shows brings its write into view, and none does on a read.
+  press(valuesGrid.cell("box", "501"));
+  expect([steps()!.indexOf("501*"), list.scrollTop]).toEqual([12, 13 * 50 - 150]);
+  press(valuesGrid.cell("box", "498"));
+  expect([steps()!.indexOf("498*"), list.scrollTop]).toEqual([6, 300]);
+  list.scrollTop = 50;
   await slide(502);
   expect(steps()!.slice(0, 5)).toEqual(["Before entry 994", "497", "497", "498", "498*"]);
   expect(list.scrollTop, "496's went from its top, so 497's first is as near to its place as it gets").toBe(0);
