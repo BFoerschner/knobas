@@ -40,6 +40,7 @@ import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf } from "./pictures";
+import { fakeLaneSave, laneForm, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
 import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
@@ -371,6 +372,9 @@ export function fakeYardAction(payload: unknown): { apply: () => void } | { refu
     if (closing === GATE.has("closed")) return { refused: `the yard's gate is ${closing ? "closed" : "open"} already` };
     return { apply: () => (closing ? GATE.add("closed") : GATE.delete("closed")) };
   }
+  // A lane's *Save* (#2872) targets the lane's item.
+  const lane = fakeLaneSave(op);
+  if (lane !== null) return lane;
   // A channel's writes (#2796) target the channel's item.
   const channel = fakeChannelAction(op);
   if (channel !== null) return channel;
@@ -916,6 +920,9 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
  */
 function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = transfers(Date.now(), sourceId)): SourceView {
   const tab = state["tab"]?.[0];
+  const scope = state["scope"]?.[0];
+  // A lane's settings (#2872): its own address has a *Settings* tab, read at a minute's pace, drawing its form.
+  const settings = tab === SETTINGS_TAB && scope !== undefined ? laneForm(sourceId, scope) : null;
   const [rangeValue, rangeWords] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
   const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];
@@ -965,9 +972,12 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
         gateAction(),
         ...retryAll(state["scope"]?.[0], all),
       ],
-      tabs: TABS,
+      tabs: scope === undefined ? TABS : [...TABS, SETTINGS_TAB_OF],
+      ...(settings === null ? {} : { pace: "1m" as const }),
     }),
-    ...(tab === CHANNELS_TAB
+    ...(settings !== null
+      ? [settings]
+      : tab === CHANNELS_TAB
       ? [channelsTable(sourceId, state["scope"]?.[0])]
       : tab === "lanes"
       ? [lanesTab(all)]

@@ -1,0 +1,118 @@
+<!--
+  A *form* block (spec #2870, #2872; CONTEXT.md *form*): an entry's fields, each drawn by its kind with its label, its
+  hint beside it and its description under it, and one *Save*. A field the reader changed is marked *was → is*; one
+  edited back to its value as read loses its mark. A number that doesn't parse says so under it and holds *Save* off
+  with that reason. *Reset* puts every field back. *Save* is off while nothing changed, and its reason stands beside it
+  in words, as the Controls section's enabled rule asks.
+
+  *Save* is a source action pressed as any other is (`host.act`): queued on the form's item, or on the address it
+  stands on where it names none, with the changed fields' new values by field id, and echoed beside it, *queued* then
+  *sent*, as a page head's write is. A read that lands keeps each edit that still differs from the value read, so once a
+  saved value is read back its mark goes. Drawn from the mirror, the fields are read-only and *Save* is off with the
+  reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
+  another lane.
+-->
+<script lang="ts">
+  import type { FormField, ViewAction } from "../../ipc/entity";
+  import TfStateChip from "../TfStateChip.svelte";
+  import type { ActOn, BlockHost } from "./TfBlocks.svelte";
+  import { changedValues, fieldProblem, keptEdits, markOf, saveBlocked, shownValue, type FormBlock } from "./form";
+
+  let { block, host }: { block: FormBlock; host: BlockHost } = $props();
+
+  /** The reader's edits by field id: only those that differ from the value read. */
+  let edits = $state(new Map<string, string>());
+
+  // A read that lands keeps only the edits that still differ from what it read.
+  $effect.pre(() => {
+    const fields = block.fields;
+    const kept = keptEdits(fields, edits);
+    if (kept.size !== edits.size) edits = kept;
+  });
+
+  const id = $props.id();
+  const saveLabel = $derived(block.save.label ?? "Save");
+  const blocked = $derived(saveBlocked(block, edits));
+  const changed = $derived(changedValues(block.fields, edits));
+  /** *Save* as the source action it queues, with the changed values; where it is pressed, for its echo. */
+  const action = $derived<ViewAction>({
+    write_op: "source_action",
+    label: saveLabel,
+    fields: [],
+    confirm: null,
+    primary: true,
+    danger: false,
+    entity: block.item ?? null,
+    values: { ...Object.fromEntries(changed), id: block.save.id },
+    disabled: blocked,
+    with_settings: false,
+    line_comments: "none",
+  });
+  const on = $derived<ActOn>({ entity: null, title: block.title ?? "", place: "form" });
+  const echo = $derived(host.echo?.([action], on) ?? null);
+
+  function edit(field: FormField, value: string): void {
+    if (field.read_only === true) return;
+    const next = new Map(edits);
+    next.set(field.id, value);
+    edits = keptEdits(block.fields, next);
+  }
+
+  function save(): void {
+    if (blocked === null) host.act(action, on);
+  }
+</script>
+
+<section class="tf-bform" aria-label={block.title ?? "Form"}>
+  {#if block.title !== undefined}<h3 class="tf-cgroup-h">{block.title}</h3>{/if}
+  <div class="tf-formgrid tf-bform-grid">
+    {#each block.fields as field (field.id)}
+      {@const kind = field.kind}
+      {@const value = shownValue(field, edits)}
+      {@const mark = markOf(field, edits)}
+      {@const problem = fieldProblem(field, edits)}
+      {@const fid = `${id}-${field.id}`}
+      {@const readOnly = field.read_only === true}
+      <label for={fid}>{field.label}</label>
+      <div class="tf-bform-f" class:tf-bform-changed={mark !== null}>
+        {#if kind.type === "long_text"}
+          <textarea id={fid} rows="3" readonly={readOnly} {value} oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
+        {:else if kind.type === "choice"}
+          <select id={fid} disabled={readOnly} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
+            {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+          </select>
+        {:else if kind.type === "on_off"}
+          <input id={fid} type="checkbox" role="switch" disabled={readOnly} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
+        {:else}
+          <input
+            id={fid}
+            type="text"
+            inputmode={kind.type === "number" ? "decimal" : undefined}
+            readonly={readOnly}
+            aria-invalid={problem !== null ? "true" : undefined}
+            {value}
+            oninput={(e) => edit(field, e.currentTarget.value)}
+          />
+        {/if}
+        {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
+      </div>
+      {#if problem !== null}<span class="tf-bform-bad" role="status">{problem}</span>{/if}
+      {#if mark !== null}<span class="tf-chg tf-bform-mark" title={mark}>{mark}</span>{/if}
+      {#if field.description !== undefined}<span class="tf-bform-desc">{field.description}</span>{/if}
+    {/each}
+  </div>
+  <div class="tf-bform-acts">
+    {#if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}
+    {#if blocked !== null}<p class="tf-dwhy" role="status">{blocked}</p>{/if}
+    <button
+      type="button"
+      class="tf-btn tf-sm"
+      aria-disabled={edits.size === 0 ? "true" : undefined}
+      title={edits.size === 0 ? "Nothing to reset." : undefined}
+      onclick={() => {
+        if (edits.size > 0) edits = new Map();
+      }}>Reset</button
+    >
+    <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null ? "true" : undefined} title={blocked ?? undefined} onclick={save}>{saveLabel}</button>
+  </div>
+</section>

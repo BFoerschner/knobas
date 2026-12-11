@@ -364,3 +364,18 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-picture-count { font-weight: 400; }
 a.tf-picture-frame:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
 a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
+
+/* A form block (#2872): its fields on the dialogs' form grid, a label column and a field column, no wider than a form
+   reads well; a field's hint beside it, and under it in the field's column what's wrong with it, its mark (*was → is*,
+   one line, whole in its title) and its description. *Reset* and *Save* at its end, the reason *Save* is off before them. */
+.tf-bform { max-width: 720px; margin: 12px 0; }
+.tf-bform-grid { --tf-label: calc(150px * var(--size-ui)); }
+.tf-bform-f { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.tf-bform-f > :is(input:not([type="checkbox"]), select, textarea) { flex: 1; min-width: 0; }
+.tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > :is(select, input):disabled { background: transparent; color: var(--ink-2); }
+.tf-bform-hint { flex: none; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-bform-grid.tf-formgrid > span:is(.tf-bform-desc, .tf-bform-bad, .tf-bform-mark) { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-bform-grid.tf-formgrid > span.tf-bform-bad { color: var(--err); }
+.tf-bform-grid.tf-formgrid > span.tf-bform-mark { color: var(--info); font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tf-bform-acts { display: flex; gap: var(--control-gap); align-items: center; justify-content: flex-end; margin-top: 12px; }
+.tf-bform-acts > .tf-dwhy { margin-right: auto; }
