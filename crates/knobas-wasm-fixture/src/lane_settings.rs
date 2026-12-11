@@ -45,9 +45,6 @@ const KEPT: &str = "lane-settings-";
 /// What the kept memory holds a lane's versions under, before its key.
 const VERSIONS: &str = "lane-versions-";
 
-/// How many versions of a lane the fixture keeps, the oldest let go first.
-const KEEP: usize = 10;
-
 /// A lane's modes: the value and the words of each option.
 const MODES: [(&str, &str); 3] = [
     ("steady", "Steady"),
@@ -203,9 +200,12 @@ pub(crate) struct History(Vec<Version>);
 
 impl History {
     /// Lane `key`'s versions: those kept, else its first settings as
-    /// version 1; and where its settings changed past the newest kept (a
-    /// test's `kept:set`), those as the newest version, so the newest is
-    /// always the settings the lane holds. `None` for no lane of the yard.
+    /// version 1; and where its kept settings changed past the newest kept
+    /// version outside the fixture's writes (a test's `kept:set`, standing
+    /// in for a change another client saved, which a source keeps as a
+    /// version), those as the newest version, so the newest is always the
+    /// settings the lane holds. The next landed write keeps it under that
+    /// number. `None` for no lane of the yard.
     pub(crate) fn of(key: &str) -> Option<Self> {
         let settings = Settings::of(key)?;
         let mut versions = memory::get_text(&format!("{VERSIONS}{key}"))
@@ -358,8 +358,6 @@ fn keep(
         from,
         settings,
     });
-    let gone = versions.len().saturating_sub(KEEP);
-    versions.drain(..gone);
     memory::set_text(
         &format!("{VERSIONS}{lane}"),
         &History(versions).to_json().to_string(),
@@ -413,11 +411,13 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
 }
 
 /// What lane `key`'s *Settings* tab draws after its head (#2876): its
-/// `history` in a side panel beside the form of its `settings`.
+/// `history` in a side panel beside the form of its `settings`. The panel
+/// holds every column's least and the row actions' 156 px, and shares
+/// the rest of the room with the form, so a narrower window narrows both.
 pub(crate) fn tab(source: &str, key: &str, settings: &Settings, history: &History) -> Value {
     json!({
         "type": "side_panel",
-        "width": { "type": "between", "least": 440, "most": 540 },
+        "width": { "type": "wrap", "px": 440 },
         "panel": history.table(source, key),
         "main": form(source, key, settings),
     })

@@ -3,9 +3,9 @@
  * (`crates/knobas-wasm-fixture/src/lane_settings.rs`): on a lane's own address (`scope=<lane>`), the head's third tab,
  * read at a minute's pace, a *form* block targeting the lane's item with its key (read-only), its name, a note, a speed
  * limit (a number, `km/h` beside it), a mode (a choice) and night shifts (on/off), saved by the source action
- * {@link SAVE_LANE}. A save the fake's queue sends ({@link fakeLaneSave}) keeps the new settings, so the next read
- * shows them, and refuses a speed limit that is no number (an empty one is none), a mode with no option, a blank name
- * and a field the form doesn't draw, as the fixture does.
+ * {@link SAVE_LANE}. A save or a revert the fake's queue sends ({@link fakeLaneSave}) keeps the new settings, so the
+ * next read shows them. A save refuses a speed limit that is no number (an empty one is none), a mode with no option, a
+ * blank name and a field the form doesn't draw, as the fixture does.
  *
  * Beside the form, the lane's history (#2876, {@link laneSettings}): a table of its versions in a side panel, newest
  * first, the newest marked current, and *Revert…* ({@link REVERT_LANE}) on each earlier one, asking in the fixture's
@@ -62,10 +62,9 @@ interface Version {
   settings: Settings;
 }
 
-/** The versions the fixture keeps of each lane, oldest first, once a save or a revert landed: at most {@link KEEP}. */
+/** The versions the fixture keeps of each lane, oldest first, once a save or a revert landed: every one. */
 const VERSIONS = new Map<string, Version[]>();
 keepSeed(VERSIONS);
-const KEEP = 10;
 
 const same = (one: Settings, other: Settings): boolean => JSON.stringify(one) === JSON.stringify(other);
 
@@ -87,7 +86,7 @@ function keep(lane: string, settings: Settings, from: number | null): void {
   const versions = historyOf(lane) ?? [];
   const number = (versions.at(-1)?.number ?? 0) + 1;
   KEPT.set(lane, settings);
-  VERSIONS.set(lane, [...versions, { number, at: new Date().toISOString(), from, settings }].slice(-KEEP));
+  VERSIONS.set(lane, [...versions, { number, at: new Date().toISOString(), from, settings }]);
 }
 
 /** Field by field, the label of each and its value in words, as the form says them. */
@@ -168,7 +167,7 @@ export function laneSettings(sourceId: string, lane: string): ViewBlock | null {
   const form = laneForm(sourceId, lane);
   const versions = historyOf(lane);
   if (form === null || versions === undefined) return null;
-  return { type: "side_panel", width: { type: "between", least: 440, most: 540 }, panel: historyTable(sourceId, lane, versions), main: form } as ViewBlock;
+  return { type: "side_panel", width: { type: "wrap", px: 440 }, panel: historyTable(sourceId, lane, versions), main: form } as ViewBlock;
 }
 
 /** The *form* of lane `lane`'s settings on source `sourceId`; `null` for no lane of the yard. */
@@ -214,7 +213,10 @@ function saved(settings: Settings, fields: Record<string, string>): Settings | s
   return next;
 }
 
-/** A lane's *Save* (#2872): what landing it keeps, or the fixture's reason; `null` for a write that is no lane's save. */
+/**
+ * A lane's *Save* (#2872) or a version's *Revert…* (#2876): what landing it keeps, or the fixture's reason; `null` for a
+ * write that is neither.
+ */
 export function fakeLaneSave(op: { entity?: string; id?: string; fields?: Record<string, string> } | undefined): { apply: () => void } | { refused: string } | null {
   if ((op?.id !== SAVE_LANE && op?.id !== REVERT_LANE) || op.entity === undefined) return null;
   const lane = keyOf(op.entity).replace(/^lane-/, "");
