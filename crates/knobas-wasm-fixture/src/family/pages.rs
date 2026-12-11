@@ -245,11 +245,12 @@ const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas
 
 /// The transfer address of `t`, which the yard no longer has, drawn from the
 /// record knobas kept (#2808): its head with no action and no pace, since
-/// nothing of it moves, saying so, the same two tabs and steps bar as its
-/// live address (#2794), and on `tab` *Trace* the kept `trace` as its
-/// *Timeline*, leading to `entry` (#2810), on *Diagram* its flow's picture
-/// marked from that trace (#2866), else its facts. No *Messages* tab (story
-/// 2, #2869): the record holds no message, and a tab opens on something.
+/// nothing of it moves, saying so, the steps bar of its live address
+/// (#2794) and the tabs of it that still open something, and on `tab`
+/// *Trace* the kept `trace` as its *Timeline*, leading to `entry` (#2810),
+/// on *Diagram* its flow's picture marked from that trace (#2866), else its
+/// facts. No *Messages* tab (story 2, #2869): the record holds no message,
+/// and a tab opens on something.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn dropped(
     t: &lanes::Held,

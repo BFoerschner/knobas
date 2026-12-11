@@ -6402,7 +6402,8 @@ items?: Array<string>, };
  *   plate in either theme, each [`PictureMark`] on its box at every width.
  *   An image that can't be read is a line in its place saying why. A source
  *   that can't place its marks hands none, and says so in a `note` of its
- *   own. Battery clause 45. `knobas:adapter@1.14.0` and later.
+ *   own. For an adapter's page: an item's detail reads no bytes and says so
+ *   in its place. Battery clause 45. `knobas:adapter@1.14.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.

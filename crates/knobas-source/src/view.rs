@@ -678,8 +678,8 @@ impl SourceView {
     /// and a height, where given, of at least a pixel; and each mark
     /// labelled, its tip, where given, not blank, its box not empty and
     /// within the width and the height that are given, opening only keys of
-    /// `keys`, the view state its page names. A source that can't place its marks hands none and says why in
-    /// a [`Block::Note`]. Battery clause 45.
+    /// `keys`, the view state its page names. A source that can't place its
+    /// marks hands none and says why in a [`Block::Note`]. Battery clause 45.
     ///
     /// # Errors
     ///
@@ -1255,7 +1255,8 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   plate in either theme, each [`PictureMark`] on its box at every width.
 ///   An image that can't be read is a line in its place saying why. A source
 ///   that can't place its marks hands none, and says so in a `note` of its
-///   own. Battery clause 45. `knobas:adapter@1.14.0` and later.
+///   own. For an adapter's page: an item's detail reads no bytes and says so
+///   in its place. Battery clause 45. `knobas:adapter@1.14.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.

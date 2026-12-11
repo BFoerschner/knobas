@@ -2,8 +2,9 @@
  * `?fake-ipc`: the picture of each flow (spec #2857, #2866), as the fixture's 1.14.0 build draws a transfer's *Diagram*
  * tab (`crates/knobas-wasm-fixture/src/pictures.rs`, whose PNGs these bytes are, in base64): black ink on nothing, so
  * it is drawn for white paper. The marks are the steps the transfer's trace reached, a loop's once with how many passes
- * ran it, the one it stands or stopped at in the tone the trace ends in, each with its name and state as its tip and opening *Trace* at the entry that began
- * its step last. `Restow`'s picture is smaller than its steps' boxes, so it stands alone under a note.
+ * ran it, the one it stands or stopped at in the tone the trace ends in, each with its name and state as its tip and
+ * opening *Trace* at the entry that began its step last. `Restow`'s picture is smaller than its steps' boxes, so it
+ * stands alone under a note.
  */
 import { onFakeReset } from "../../fake-seed";
 import type { PictureMark, Tone, ViewBlock } from "../../../../ipc/entity";

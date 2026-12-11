@@ -11,7 +11,8 @@
 //! The marks are the steps the transfer took, each on its step's box with
 //! the step's number: passed, or the one it stands or stopped at in the tone
 //! its trace ends in, its name and state in its tip. A loop's step is marked
-//! once, with how many passes ran it. A mark opens *Trace* at the entry that began its step last.
+//! once, with how many passes ran it. A mark opens *Trace* at the entry that
+//! began its step last.
 //!
 //! `Restow`'s picture is drawn at less than half the size its boxes were
 //! measured at, so they don't fit it: the tab draws the picture alone under
