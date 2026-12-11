@@ -128,6 +128,7 @@ pub(super) fn run(
             })?;
         }
         PipeStep::Jq { filter } => super::jq::run(filter, input, &mut out)?,
+        PipeStep::Xpath { expression } => super::xpath::run(expression, input, &mut out, stop)?,
         PipeStep::Pretty { format } => pretty(*format, input, &mut out)?,
         PipeStep::Convert { from, to } => convert(*from, *to, input, &mut out)?,
         PipeStep::HexDump => hex_dump(input, &mut out)?,

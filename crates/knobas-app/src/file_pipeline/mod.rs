@@ -41,6 +41,7 @@ mod jq;
 pub mod saved;
 mod steps;
 mod values;
+mod xpath;
 
 #[cfg(feature = "test-util")]
 pub use child::use_helper;
@@ -159,6 +160,11 @@ pub enum PipeStep {
     Jq {
         filter: String,
     },
+    /// An XPath 1.0 expression (#2901): what it finds, a line each; an
+    /// element as its XML, anything else as its text.
+    Xpath {
+        expression: String,
+    },
     /// The input laid out again in its own format.
     Pretty {
         format: PipeFormat,
@@ -213,6 +219,7 @@ impl PipeStep {
             Self::Bunzip2 => "bzip2 decompress".to_owned(),
             Self::Unxz => "xz decompress".to_owned(),
             Self::Jq { .. } => "jq".to_owned(),
+            Self::Xpath { .. } => "XPath".to_owned(),
             Self::Pretty { format } => format!("pretty-print {}", format.name()),
             Self::Convert { from, to } => format!("{} to {}", from.name(), to.name()),
             Self::HexDump => "hex dump".to_owned(),
@@ -241,7 +248,10 @@ impl PipeStep {
 
     /// The name the output goes by, given the input's: an unwrap takes its
     /// extension off, a step that writes a format puts that format's on.
-    fn rename(&self, name: &str) -> String {
+    /// XPath names it by what it gave (`output`): XML where it gave an
+    /// element, else the name without its ending, so what it gave, text
+    /// or a base64 value decoded after it, is not taken for XML.
+    fn rename(&self, name: &str, output: &[u8]) -> String {
         let strip = |extensions: &[&str]| {
             extensions
                 .iter()
@@ -262,6 +272,13 @@ impl PipeStep {
             Self::Bunzip2 => strip(&["bz2", "bz"]),
             Self::Unxz => strip(&["xz"]),
             Self::Jq { .. } => with_extension(name, "json"),
+            Self::Xpath { .. } => {
+                if output.trim_ascii_start().starts_with(b"<") {
+                    with_extension(name, "xml")
+                } else {
+                    without_extension(name)
+                }
+            }
             Self::Pretty { format } | Self::Convert { to: format, .. } => {
                 if extension(name).is_some_and(|ext| format_of(ext) == Some(*format)) {
                     name.to_owned()
@@ -304,6 +321,13 @@ fn strip_extension(name: &str, ext: &str) -> Option<String> {
     extension(name)
         .filter(|found| found.eq_ignore_ascii_case(ext))
         .map(|found| name[..name.len() - found.len() - 1].to_owned())
+}
+
+fn without_extension(name: &str) -> String {
+    match extension(name) {
+        Some(found) => name[..name.len() - found.len() - 1].to_owned(),
+        None => name.to_owned(),
+    }
 }
 
 fn with_extension(name: &str, ext: &str) -> String {
@@ -507,7 +531,7 @@ async fn run(
                 };
             }
         }
-        name = step.rename(&name);
+        name = step.rename(&name, carried.bytes());
     }
     let bytes = carried.bytes();
     let output = match std::str::from_utf8(bytes) {
