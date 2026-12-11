@@ -7,6 +7,7 @@
  * **column** is meant by its place in the block's columns, from 0; `-1` is before the first one.
  */
 import type { HeldValue, ValueColumn, ValueWrite, ViewBlock, ViewWindow } from "../../ipc/entity";
+import { thousands } from "../counted";
 
 /** The block, as the adapter sends it. */
 export type ValuesBlock = Extract<ViewBlock, { type: "values_by_step" }>;
@@ -83,6 +84,15 @@ export function focusColumn({ columns, focus }: Pick<ValuesBlock, "columns" | "f
   return at < 0 ? columns.length - 1 : at;
 }
 
+/**
+ * The column the item stands or stopped in, whatever the block opens on: where its adapter doesn't say, the one it opens
+ * on. `-1` where the block covers another part of the whole.
+ */
+export function standsColumn(block: Pick<ValuesBlock, "columns" | "focus" | "stands">): number {
+  const { columns, stands } = block;
+  return stands === undefined ? focusColumn(block) : columns.findIndex(({ first, last }) => first <= stands && stands <= last);
+}
+
 /** The writes of `row` in column `at`, in order. */
 export function writesIn(row: ValueRow, at: number): ValueWrite[] {
   return row.writes.filter(({ column }) => column === at).map(({ write }) => write);
@@ -110,8 +120,10 @@ export function valueWords(value: HeldValue, most = TIP): string {
   return value.text.length > most ? `${value.text.slice(0, most)}…` : value.text;
 }
 
+/** `value` as a tip says it: its words, and that the adapter cut it where it did. */
+export const tipWords = (value: HeldValue): string => (value.type === "text" && value.cut === true ? `${valueWords(value)} (cut by the source)` : valueWords(value));
+
 /** The part of a whole a block covers, as each block that covers one says it: *entries 27 to 526 of 527*. */
 export function windowWords({ first, last, total }: ViewWindow): string {
-  const said = (n: number) => n.toLocaleString("en-US");
-  return `entries ${said(first)} to ${said(last)} of ${said(total)}`;
+  return `entries ${thousands(first)} to ${thousands(last)} of ${thousands(total)}`;
 }

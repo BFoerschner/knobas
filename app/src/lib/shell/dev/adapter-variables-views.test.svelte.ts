@@ -4,9 +4,9 @@
  */
 import { afterEach, expect, test, vi } from "vitest";
 
-import type { SourceView, ValueWrite } from "../../ipc/entity";
+import type { SourceView } from "../../ipc/entity";
 import { COUNTED, LONG, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, atStep, changes, fakeClock, key, keyOn, NOON, openPage, press, reads, shown, text, until, usePageHarness, valueHistory, valuesGrid, valuesViews, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, atStep, changes, fakeClock, key, keyOn, openSliding, openVariables, press, reads, said, shown, slidingValues, text, until, usePageHarness, valueHistory, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => {
@@ -16,20 +16,11 @@ afterEach(() => {
 
 /** A done *Load*, which keeps a start state, a done and a running *Discharge*, which keep none. */
 const [LOAD, DISCHARGE, RUNNING] = ["feeder-89806315", "reefer-89806316", "reefer-89806319"] as const;
-const DESK = "wasm-fixture:survey-desk";
-
-async function openVariables(id: string, change?: (handlers: Handlers) => Handlers): Promise<void> {
-  await openPage(`${YARD}/transfer/${id}?tab=variables`, change);
-  await until(() => valuesViews().length === 3, "the values never drew");
-}
 const go = async (id: string): Promise<void> => {
   const left = shown()?.querySelector("h1");
   location.hash = `${YARD}/transfer/${id}?tab=variables`;
   await until(() => valuesViews().length === 3 && shown()?.querySelector("h1") !== left, "the next transfer never drew");
 };
-/** The fake with `view` picked on the page before. */
-const picked = (view: string) => (handlers: Handlers): Handlers => ({ ...handlers, page_values_view: (args: Record<string, unknown>) => (args["page"] === DESK ? view : null) });
-
 test("a short transfer opens in the grid and a long one at its focus, and a switch asks nobody", async () => {
   await openVariables(LONG);
   expect(valuesViews()).toEqual(["Grid", "At a step*", "Changes"]);
@@ -63,17 +54,13 @@ test("a picked view is kept for the page: the next transfer opens in it, short o
   expect(valuesViews()).toEqual(["Grid", "At a step", "Changes*"]);
   await go(COUNTED);
   expect(valuesViews()).toEqual(["Grid", "At a step", "Changes*"]);
-  expect(kept).toEqual([[DESK, "changes"]]);
+  expect(kept).toEqual([["wasm-fixture:survey-desk", "changes"]]);
 });
 
 test("the view that came first is picked too by a press on it, and a block that began empty opens as its first names fit it", async () => {
   let last = 0;
-  await openSliding(() => {
-    const view = sliding(last, last === 0 ? 1 : 12);
-    const block = view.sections[0]!.blocks[1]!;
-    if (last === 0 && block.type === "values_by_step") Object.assign(block, { columns: [], writes: [], before: undefined, focus: undefined, window: undefined });
-    return view;
-  }, "No values are recorded.");
+  const empty = { columns: [], writes: [], before: undefined, focus: undefined, window: undefined };
+  await openDrawn(() => withValues(sliding(last, last === 0 ? 1 : 12), last === 0 ? empty : {}), "No values are recorded.");
   last = 500;
   await advanceWatch(2_000);
   await until(() => valuesViews().length === 3, "the first names never drew");
@@ -100,7 +87,7 @@ test("a kept view whose read fails is asked for again, and the block draws meanw
 });
 
 test("the next start opens in the view the page kept", async () => {
-  await openVariables(LONG, picked("grid"));
+  await openVariables(LONG, viewPicked("grid"));
   expect(valuesViews()).toEqual(["Grid*", "At a step", "Changes"]);
 });
 
@@ -143,7 +130,7 @@ test("at a step: its writes first with what each was before, then the rest with 
 });
 
 test("the up and down keys move the picked step, stop at the ends and leave a field alone", async () => {
-  await openVariables(LOAD, picked("at_step"));
+  await openVariables(LOAD, viewPicked("at_step"));
   expect(atStep.picked()).toBe("Sail");
   key("ArrowUp");
   expect(atStep.picked()).toBe("Seal");
@@ -168,7 +155,7 @@ test("the up and down keys move the picked step, stop at the ends and leave a fi
 
 test("at a step follows a running transfer's newest step until one is picked, and then stays on it", async () => {
   fakeClock();
-  await openVariables(RUNNING, picked("at_step"));
+  await openVariables(RUNNING, viewPicked("at_step"));
   const first = atStep.picked();
   const before = atStep().steps.length;
   walkOn(1);
@@ -187,7 +174,7 @@ test("at a step follows a running transfer's newest step until one is picked, an
 });
 
 test("changes are every write in order, with its step, its time, what it was and what it is", async () => {
-  await openVariables(DISCHARGE, picked("changes"));
+  await openVariables(DISCHARGE, viewPicked("changes"));
   const rows = changes();
   const times = rows.map(([when]) => when);
   expect(times).toEqual([...times].sort());
@@ -201,7 +188,7 @@ test("changes are every write in order, with its step, its time, what it was and
 });
 
 test("the name filter narrows the changes to one name, and says how many it keeps", async () => {
-  await openVariables(DISCHARGE, picked("changes"));
+  await openVariables(DISCHARGE, viewPicked("changes"));
   const all = changes().length;
   expect(text(shown())).toContain(`${all} writes`);
   changes.filter("stat");
@@ -217,7 +204,7 @@ test("the name filter narrows the changes to one name, and says how many it keep
 
 test("a watch read lands under the name filter, and leaves its words and the view", async () => {
   fakeClock();
-  await openVariables(RUNNING, picked("changes"));
+  await openVariables(RUNNING, viewPicked("changes"));
   // Typed and not left: a block that held it back would draw none of the next writes.
   changes.filter("status");
   changes.field().setSelectionRange(2, 4);
@@ -233,42 +220,20 @@ test("a watch read lands under the name filter, and leaves its words and the vie
   expect(changes.element()!.querySelector("tbody tr") === first, "the drawn rows stay").toBe(true);
 });
 
-/** A running item's values over a window of `many` passes of two entries each, the newest `last`: each pass lets go of `box` and sets it anew. */
-function sliding(last: number, many: number): SourceView {
-  const passes = Array.from({ length: many }, (_, n) => last - many + 1 + n);
-  const [first, end] = [passes[0]! * 2, last * 2 + 1];
-  const value = (n: number) => ({ type: "text" as const, text: `box ${n}` });
-  const write = (entry: number, rest: Partial<ValueWrite>): ValueWrite => ({ name: "box", local: "local to Scan", entry, at: new Date(NOON + entry * 1_000).toISOString(), ...rest });
-  return {
-    actions: [],
-    sections: [
-      {
-        id: "page",
-        title: "Yard",
-        count: null,
-        deferred: false,
-        blocks: [
-          { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
-          {
-            type: "values_by_step",
-            columns: passes.map((n) => ({ label: String(n), tone: n === last ? "info" : "ok", first: n * 2, last: n * 2 + 1 })),
-            writes: passes.flatMap((n) => [write(n * 2, { before: value(n - 1) }), write(n * 2 + 1, { after: value(n) })]),
-            before: { label: `Before entry ${first}`, values: [{ name: "box", local: "local to Scan", value: value(passes[0]! - 1) }] },
-            focus: end,
-            window: { first, last: end, total: end + 1 },
-          },
-        ],
-      },
-    ],
-  };
-}
-/** Opens {@link sliding} with each read answered by `view`. */
-async function openSliding(view: () => SourceView, says?: string): Promise<void> {
+/** A running item's values over a window of `many` passes, the newest `last`: each lets go of `box` and sets it anew. */
+const sliding = (last: number, many: number) =>
+  slidingValues(
+    last,
+    many,
+    2,
+    (n, first) => [wrote("box", first, { ...LOCAL, before: said(`box ${n - 1}`) }), wrote("box", first + 1, { ...LOCAL, after: said(`box ${n}`) })],
+    [{ name: "box", ...LOCAL, value: said(`box ${last - many}`) }],
+  );
+const LOCAL = { local: "local to Scan" };
+/** Opens {@link sliding}'s address under a fake clock, once its values, or the words `says`, are drawn. */
+async function openDrawn(view: () => SourceView, says?: string): Promise<void> {
   fakeClock();
-  await openPage(`${YARD}/sliding`, (handlers) => ({
-    ...handlers,
-    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view() : handlers["page_view"]!(args)),
-  }));
+  await openSliding(view);
   await until(() => (says === undefined ? valuesViews().length === 3 : text(shown()).includes(says)), "the values never drew");
 }
 
@@ -285,7 +250,7 @@ test("a name gone and set anew in one step says both, and a picked step stays pi
     },
   });
   let last = 500;
-  await openSliding(() => sliding(last, 40));
+  await openDrawn(() => sliding(last, 40));
   expect(atStep.picked()).toBe("500");
   expect(atStep().rows).toEqual([["Changed here"], ["box local to Scan", "gone", "was box 499"], ["box local to Scan", "box 500", "new"]]);
   // 41 rows, the last one in view.
@@ -310,12 +275,7 @@ test("a name gone and set anew in one step says both, and a picked step stays pi
 
 test("a block with a start state alone draws it in each view, and one with nothing draws no view", async () => {
   let held = ["carrier"];
-  await openSliding(() => {
-    const view = sliding(0, 1);
-    const values = held.map((name) => ({ name, value: { type: "text" as const, text: "set" } }));
-    view.sections[0]!.blocks[1] = { type: "values_by_step", columns: [], writes: [], before: { label: "Start", values } };
-    return view;
-  });
+  await openDrawn(() => withValues(sliding(0, 1), { columns: [], writes: [], focus: undefined, window: undefined, before: { label: "Start", values: held.map((name) => ({ name, value: said("set") })) } }));
   expect(valuesViews()[0]).toBe("Grid*");
   valuesViews.show("At a step");
   expect(atStep()).toEqual({ steps: ["Start*"], title: "Start", rows: [["Its own"], ["carrier", "set", ""]] });
@@ -333,7 +293,7 @@ test("a block with a start state alone draws it in each view, and one with nothi
 
 test("changes keep their drawn rows as a window slides on", async () => {
   let last = 500;
-  await openSliding(() => sliding(last, 12));
+  await openDrawn(() => sliding(last, 12));
   valuesViews.show("Changes");
   const row = () => [...changes.element()!.querySelectorAll("tbody tr")].find((tr) => text(tr).includes("box 495") && text(tr).includes("gone"));
   expect(changes()).toHaveLength(24);

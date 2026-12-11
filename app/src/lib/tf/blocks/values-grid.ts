@@ -4,13 +4,13 @@
  * those drawn and a landing reads no layout it doesn't need.
  */
 import type { HeldValue, ValueColumn } from "../../ipc/entity";
-import { columnAt, valueWords, type ValueRow } from "./values-by-step";
+import { columnAt, tipWords, type ValueRow } from "./values-by-step";
 
 /** A cell of a row, from column `at`. A value that holds and an empty stretch are one cell over `span` columns. */
 export type GridCell =
   /**
-   * A write of this column set it: the value it left, what stood before the column (`undefined`: nothing), and how many
-   * writes set it. `ended` where its name was gone in this column first, so the value is a new one and no change of `was`;
+   * A write of this column set it: the value it left, what the column's first write took the place of by its own word
+   * (`undefined`: nothing), as the other views say it, and how many writes set it. `ended` where its name was gone in this column first, so the value is a new one and no change of `was`;
    * `gone` where the name is gone after it.
    */
   | { kind: "set"; at: number; value: HeldValue; was: HeldValue | undefined; sets: number; ended: boolean; gone: boolean }
@@ -33,7 +33,7 @@ export function gridCells(row: ValueRow, columns: number): GridCell[] {
   const placed = row.writes.filter(({ column }) => column >= 0);
   for (let i = 0; i < placed.length; ) {
     const { column, write } = placed[i]!;
-    const was = held ?? write.before;
+    const was = write.before;
     stretch(column, write.after === undefined);
     let value: HeldValue | undefined;
     let [sets, ended, gone] = [0, false, false];
@@ -55,15 +55,14 @@ export function cellTip(cell: GridCell): string | undefined {
     case "none":
       return undefined;
     case "holds":
-      return `Still ${valueWords(cell.value)}`;
+      return `Still ${tipWords(cell.value)}`;
     case "gone":
-      return cell.was === undefined ? "Gone here." : `Gone here. It was ${valueWords(cell.was)}.`;
+      return cell.was === undefined ? "Gone here." : `Gone here. It was ${tipWords(cell.was)}.`;
     case "set":
       return [
-        valueWords(cell.value),
-        ...(cell.value.type === "text" && cell.value.cut === true ? ["The source cut it."] : []),
+        tipWords(cell.value),
         ...(cell.ended ? ["One before it is gone here."] : []),
-        ...(cell.was === undefined ? [] : [`It was ${valueWords(cell.was)}.`]),
+        ...(cell.was === undefined ? [] : [`It was ${tipWords(cell.was)}.`]),
         ...(cell.sets > 1 ? [`Written ${cell.sets} times here, this one last.`] : []),
         ...(cell.gone ? ["Gone here too."] : []),
       ].join("\n");

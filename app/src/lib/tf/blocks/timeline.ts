@@ -4,6 +4,7 @@
  */
 import type { HeldValue, TimelineEntry } from "../../ipc/entity";
 import { scrollerOf } from "../../shell/near-view";
+import { thousands } from "../counted";
 import { windowWords } from "./values-by-step";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
@@ -124,9 +125,9 @@ export function shownLine(shown: number, sent: number, total: number | undefined
   const held = total !== undefined && total > sent ? total : null;
   if (held !== null && start !== undefined && sent > 0) {
     const part = windowWords({ first: start, last: start + sent - 1, total: held });
-    return shown === sent ? `Showing ${part}.` : `${shown.toLocaleString("en-US")} of ${part}.`;
+    return shown === sent ? `Showing ${part}.` : `${thousands(shown)} of ${part}.`;
   }
-  const of = held === null ? null : `the first ${sent.toLocaleString("en-US")} of ${held.toLocaleString("en-US")} entries`;
+  const of = held === null ? null : `the first ${thousands(sent)} of ${thousands(held)} entries`;
   if (shown === sent) return of === null ? null : `Showing ${of}.`;
-  return `${shown.toLocaleString("en-US")} of ${of ?? `${sent.toLocaleString("en-US")} entries`}.`;
+  return `${thousands(shown)} of ${of ?? `${thousands(sent)} entries`}.`;
 }

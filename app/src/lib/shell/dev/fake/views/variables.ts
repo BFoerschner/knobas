@@ -265,8 +265,8 @@ export function valueOf(transfer: string, flow: string, held: HeldValue): BlockV
 /**
  * Transfer `transfer`'s *Variables* tab (#2862), as the fixture's `variables::values_by_step`: the writes of `trace`, its
  * whole one, a column a step and a column a pass; of a long trace the entries the address shows (`first` to before `end`,
- * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest, and a column's
- * header on what `opening` answers for its first entry.
+ * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
+ * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
  */
 export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end }: { first: number; end: number }, opening: (at: number) => Record<string, string[]>): ViewBlock {
   const last = end - 1;
@@ -286,6 +286,7 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     ),
     ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })) } }),
     focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
+    stands: trace.length - 1,
     ...(end - first === trace.length ? {} : { window: { first, last, total: trace.length } }),
   };
 }
