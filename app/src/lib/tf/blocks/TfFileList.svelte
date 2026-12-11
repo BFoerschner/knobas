@@ -45,6 +45,7 @@
 
   import type { ViewWindow } from "../../ipc/entity";
   import { sized } from "../../render/pipeline";
+  import { thousands } from "../counted";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
   import { zen } from "../zen.svelte";
   import type { FilesHost, ViewStateHost } from "./TfBlocks.svelte";
@@ -150,7 +151,7 @@
     {/each}
     {#if (total !== null && total > files.length) || part !== null}
       <p class="tf-dim tf-filelist-cut">
-        {#if total !== null && total > files.length}Showing the first {files.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} files.{#if opens !== null && place !== null}{" "}<a href={place.hrefAt(opens)}>All files</a>{/if}{/if}
+        {#if total !== null && total > files.length}Showing the first {thousands(files.length)} of {thousands(total)} files.{#if opens !== null && place !== null}{" "}<a href={place.hrefAt(opens)}>All files</a>{/if}{/if}
         {#if part !== null}From {windowWords(part)}.{/if}
       </p>
     {/if}

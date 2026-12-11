@@ -7,7 +7,7 @@
 <script lang="ts">
   import type { PageLink, ValueColumn } from "../../ipc/entity";
   import TfWindowedRows from "../TfWindowedRows.svelte";
-  import { held, wasHeld } from "./TfHeldValue.svelte";
+  import { held, nameButton, wasHeld } from "./TfHeldValue.svelte";
   import { entryClock } from "./timeline";
   import { columnWords } from "./values-by-step";
   import { DRAWN, rowPressed, type Change, type OpenHistory } from "./values-views";
@@ -50,7 +50,7 @@
       <tr class={{ "tf-vbs-local": write.local !== undefined, "tf-vbs-open": key === open }} onclick={(event) => pressed(event, change)} {@attach attach}>
         <td class="tf-num"><time datetime={write.at}>{when.clock}<span class="tf-vbs-ms">{when.ms}</span></time></td>
         <td>{columnWords({ columns, before }, column)}</td>
-        <td><button type="button" class="tf-vbs-name tf-mono" aria-expanded={key === open}>{write.name}</button>{#if write.local !== undefined}{" "}<span class="tf-dim">{write.local}</span>{/if}</td>
+        <td>{@render nameButton(write.name, write.local, key === open)}</td>
         <td class="tf-dim">{#if write.before !== undefined}{@render wasHeld(write.before, hrefOf, DRAWN)}{/if}</td>
         <td>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
       </tr>

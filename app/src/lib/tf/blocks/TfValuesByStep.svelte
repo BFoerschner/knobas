@@ -9,7 +9,7 @@
     one, the grid where the block opened with few enough columns, else *At a step*. It's settled as the block first
     draws a name, so a read that brings a tenth column changes no view.
   - **The picked column** of *At a step* and the name filter of *Changes* are kept here, through a read and while
-    another view stands. Until the reader picks a column it's the one the block opens on, wherever a read moves that.
+    another view stands, and with the open history for the address, so Back from a message finds them. Until the reader picks a column it's the one the block opens on, wherever a read moves that.
   - **A name's history** (#2864, `TfValueHistory.svelte`) opens beside the view, from a press on the name or a value of it
     in any of them, and stays through a read and a switch. `Esc`, its *Close*, a press on the name and one on the value it's marked at close it.
 
@@ -19,7 +19,7 @@
   import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
   import type { ValuesView } from "../../ipc/sources";
-  import { thousands } from "../counted";
+  import { counted, thousands } from "../counted";
   import { filterKeys } from "../filter-keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
@@ -28,8 +28,8 @@
   import TfValuesChanges from "./TfValuesChanges.svelte";
   import TfValuesGrid from "./TfValuesGrid.svelte";
   import TfValueHistory from "./TfValueHistory.svelte";
-  import { focusColumn, valueRows, windowWords, type ValueRow, type ValuesBlock } from "./values-by-step";
-  import { BEFORE, changesOf, firstView, narrowed, pickedColumn, VIEWS, type OpenHistory } from "./values-views";
+  import { focusColumn, standsColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
+  import { BEFORE, changesOf, firstView, narrowed, pickedColumn, VIEWS, type OpenedHistory, type OpenHistory } from "./values-views";
 
   let {
     block,
@@ -38,7 +38,7 @@
     hrefAt,
   }: {
     block: ValuesBlock;
-    /** The view the reader picked on the page; `null` on a detail, whose pick lasts as long as the block is drawn. */
+    /** The view the reader picked on the page, and where they stood on this address; `null` on a detail, where both last as long as the block is drawn. */
     kept: ValuesViewHost | null;
     /** The address a held file's chip opens, as its link's `href`; `null` where the view stands on no page. */
     hrefOf: (opens: PageLink) => string | null;
@@ -49,6 +49,7 @@
   const rows = $derived(valueRows(block));
   const changes = $derived(changesOf(block));
   const focus = $derived(focusColumn(block));
+  const stands = $derived(standsColumn(block));
   const before = $derived(block.before?.label);
 
   /** Settled with the first name drawn, and not reactive: a block that began empty has shown no view yet. */
@@ -66,18 +67,24 @@
     else if (next !== kept.picked()) kept.pick(next);
   }
 
+  /** Where the reader left the block on this address before, such as for a message opened from it. */
+  const left = untrack(() => kept?.place());
   /** The last entry of the column the reader picked, `-1` for the one before the first; `null` while they picked none. */
-  let picked = $state<number | null>(null);
+  let picked = $state<number | null>(left?.picked ?? null);
   const at = $derived(picked === null ? focus : pickedColumn(block, picked));
 
-  let filter = $state("");
+  let filter = $state(left?.filter ?? "");
   const narrow = $derived(narrowed(changes, filter));
 
   /**
    * The name whose history is open, and the key of the write it was opened at. The name and not its row: a window that
    * slides on may leave the block without it, and the panel stays and says so.
    */
-  let history = $state.raw<(Pick<ValueRow, "key" | "name" | "local"> & { at: string | null }) | null>(null);
+  let history = $state.raw<OpenedHistory | null>(left?.history ?? null);
+  $effect(() => {
+    const place = { picked, filter, history };
+    untrack(() => kept?.keep(place));
+  });
   const historyOf: OpenHistory = ({ key, name, local }, write, on) => {
     const at = write === undefined ? null : write === BEFORE ? BEFORE : (changes.find((change) => change.write === write)?.key ?? null);
     history = history?.key === key && (on === "name" || at === null || history.at === at) ? null : { key, name, local, at };
@@ -102,12 +109,12 @@
     if (inside) name?.focus({ preventScroll: true });
   }
 
-  const writes = (n: number) => `${thousands(n)} ${n === 1 ? "write" : "writes"}`;
+  const writes = (n: number) => counted(n, "write", "writes", thousands);
 </script>
 
 <div class="tf-vbs" bind:this={root}>
   {#if rows.length === 0}
-    <p class="tf-item-meta">No values are recorded.</p>
+    <p class="tf-item-meta">No values are recorded.{#if block.window !== undefined}{" "}Showing {windowWords(block.window)}.{/if}</p>
   {:else if view !== undefined}
     <div class="tf-vbs-bar">
       <div class="tf-seg" role="group" aria-label="View">
@@ -130,9 +137,9 @@
     <div class={["tf-vbs-body", { "tf-vbs-beside": history !== null }]}>
       <div class="tf-vbs-view">
         {#if view === "grid"}
-          <TfValuesGrid columns={block.columns} {before} {rows} {focus} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
+          <TfValuesGrid columns={block.columns} {before} {rows} {focus} {stands} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
         {:else if view === "at_step"}
-          <TfValuesAtStep columns={block.columns} {before} {rows} {changes} {at} onpick={(n) => (picked = block.columns[n]?.last ?? -1)} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
+          <TfValuesAtStep columns={block.columns} {before} {rows} {changes} {at} {stands} onpick={(n) => (picked = block.columns[n]?.last ?? -1)} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
         {:else if narrow.length > 0}
           <TfValuesChanges columns={block.columns} {before} changes={narrow} open={history?.key ?? null} onopen={historyOf} {hrefOf} />
         {:else}

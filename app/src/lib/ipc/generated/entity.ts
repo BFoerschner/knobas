@@ -3426,8 +3426,9 @@ unchanging?: boolean,
 /**
  * The key of the loose file this one follows, where there is one: a
  * message written again follows the one written before it, and the
- * viewer offers *Compare with before* on it (#2848). A loose file of the
- * same view (battery clause 43). Left out when `None`.
+ * viewer offers *Compare with before* on it (#2848). Among the files a
+ * file list names, one that a list of the same view names too (battery
+ * clause 43); a [`HeldValue`]'s is not read. Left out when `None`.
  */
 follows?: string, 
 /**
@@ -3981,11 +3982,12 @@ state: Record<string, string[]>, };
 export type PageCrumb = { name: string, path: string | null, };
 
 /**
- * A link of a [`Block::Problem`] (spec #2838, #2847): words that open an
- * address on the same page and source, its path and its view state, as a
- * timeline's chip does. Every key the state names is one the page names
+ * Words that open an address on the same page and source, its path and its
+ * view state, as a timeline's chip does: a link of a [`Block::Problem`]
+ * (spec #2838, #2847), and what the chip of a [`HeldValue::File`] opens
+ * (#2862). Every key the state names is one the page names
  * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
- * clause 37).
+ * clause 37 for a problem's, 44 for a held file's).
  */
 export type PageLink = { label: string, path: string, 
 /**
@@ -6150,10 +6152,14 @@ export type UrlMatch = { entity_id: string, kind: string, };
  * One column of a [`Block::ValuesByStep`] (spec #2857, #2862): a step, or
  * one pass of a loop.
  */
-export type ValueColumn = { label: string, 
+export type ValueColumn = { 
+/**
+ * Not blank (battery clause 44).
+ */
+label: string, 
 /**
  * How it ended, or stands: drawn on its header, and on the whole column
- * where it holds the block's focus.
+ * where the item stands in it (the block's `stands`).
  */
 tone: Tone, 
 /**
@@ -6171,7 +6177,8 @@ state?: Record<string, string[]>, };
 
 /**
  * One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
- * changed or let go at one entry.
+ * changed or let go at one entry. It has a `before`, an `after` or both
+ * (battery clause 44).
  */
 export type ValueWrite = { 
 /**
@@ -6190,7 +6197,8 @@ local?: string,
  */
 entry: number, 
 /**
- * The entry's instant, in RFC 3339.
+ * The entry's instant, in RFC 3339, and none before the last write's
+ * (battery clause 44).
  */
 at: string, 
 /**
@@ -6209,7 +6217,15 @@ after?: HeldValue, };
  * #2857, #2862), under a label of their own: `Start` where the adapter knows
  * what the item started with, `Before entry 27` at a window's edge.
  */
-export type ValuesBefore = { label: string, values: Array<NamedValue>, };
+export type ValuesBefore = { 
+/**
+ * Not blank (battery clause 44).
+ */
+label: string, 
+/**
+ * Each name with its line once (battery clause 44).
+ */
+values: Array<NamedValue>, };
 
 /**
  * One write a view offers: a toolbar button ([`SourceView::actions`]) or one
@@ -6474,10 +6490,12 @@ items?: Array<string>, };
  *   CONTEXT.md *values by step*): `writes` in the order they happened, each
  *   a [`ValueWrite`] of one name, and the `columns` they fall in, each a
  *   [`ValueColumn`] over a range of entries (a step, or one pass of a
- *   loop). The shell builds its grid from them, a row a name and a column a
- *   column, and asks nobody. `before` holds the values that stood before
+ *   loop). The shell builds three views from them, the grid (a row a name
+ *   and a column a column), *At a step* and *Changes*, and each name's
+ *   history, and asks nobody. `before` holds the values that stood before
  *   the first column, under a label of their own; `focus` is the entry the
- *   block opens on. Entries are counted from 0 in the item's whole record,
+ *   block opens on, and `stands` the one the item stands at. Entries are
+ *   counted from 0 in the item's whole record,
  *   also where `window` says that the block covers part of it. The block
  *   carries no entries itself. Battery clause 44. `knobas:adapter@1.14.0`
  *   and later.
@@ -6795,12 +6813,28 @@ writes: Array<ValueWrite>,
  */
 before?: ValuesBefore, 
 /**
- * The entry the block opens on: where a stopped item stopped, the
- * newest one of a running item. It falls in a column, and is absent
- * only where the block has none (battery clause 44). Left out when
- * `None`.
+ * The entry the block opens on: the one the address names, where
+ * the adapter reads one from it, else the one the item stands or
+ * stopped at, or the newest the block covers where its `window`
+ * leaves that one out. Counted from 0 in the item's whole record, unlike a
+ * [`Block::Timeline`]'s `focus`, which is a place among that block's
+ * own entries. It falls in a column, and is absent only where the
+ * block has none (battery clause 44). Left out when `None`.
  */
 focus?: number, 
+/**
+ * The entry the item stands at: where a stopped one stopped, the
+ * newest one of a running item, whatever the block opens on. Its
+ * column is drawn in its tone in the grid and marked in *At a step*.
+ * Counted from 0 in the item's whole record, unlike a
+ * [`Block::Timeline`]'s `focus`. It falls in a column, or among the
+ * entries of the whole that `window` leaves out, and then no column
+ * is drawn so (battery clause 44): an entry the item stands at has a
+ * column, though it wrote nothing. `None`, the default, is an item
+ * that stands at `focus`, or a block without columns. Left out when
+ * `None`.
+ */
+stands?: number, 
 /**
  * Which of the item's entries the block covers, where it is not all
  * of them: the shell says so. Every column and write lies in it

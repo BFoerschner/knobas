@@ -6,6 +6,7 @@
  */
 
 import type { Step, Tone } from "../ipc/entity";
+import { counted, thousands } from "./counted";
 
 /**
  * How a segment is drawn: `err` failed, `run` running, `ok` passed, `wait` not
@@ -64,7 +65,7 @@ export function blockSegments(steps: readonly Step[]): BlockSegment[] {
     before += shares[i]!;
     const last = step.passes?.at(-1);
     if (step.passes === undefined || last === undefined) return { name: step.name, state: TONE_SEGMENT[step.tone], tip: step.tip, x, width, step };
-    const ran = `${step.passes.length.toLocaleString("en-US")} ${step.passes.length === 1 ? "pass" : "passes"}`;
+    const ran = counted(step.passes.length, "pass", "passes", thousands);
     const passes = step.passes.map(({ label, tone, tip }) => ({ state: TONE_SEGMENT[tone], tip: tip === "" ? label : `${label}: ${tip}` }));
     return { name: `${step.name} · ${ran}`, state: TONE_SEGMENT[last.tone], tip: step.tip, x, width, step, passes };
   });

@@ -119,6 +119,16 @@ export const BEFORE = "before";
 /** What a press on a row was on: its name, or a value or the room beside one. */
 export type Pressed = "name" | "value";
 
+/** A name whose history is open, and the key of the write it was opened at ({@link BEFORE} for what stood before the first column). */
+export type OpenedHistory = Pick<ValueRow, "key" | "name" | "local"> & { at: string | null };
+
+/** Where the reader stands in a block: the step picked, by its last entry, the name filter and the open history. */
+export interface ValuesPlace {
+  picked: number | null;
+  filter: string;
+  history: OpenedHistory | null;
+}
+
 /**
  * Opens the history of the name `of` beside the view (#2864), at `write`, {@link BEFORE} or neither. Where that name's is
  * open, a press on the name closes it, and so does one on the value it's marked at; another value moves the mark.

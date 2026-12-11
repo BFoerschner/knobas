@@ -324,10 +324,11 @@ fn packing_list(about: &About) -> String {
 /// whole one and not empty, as a *values by step* block, a column a step and
 /// a column a pass, whose header opens *Trace* at its first entry. Of a long
 /// trace it covers the entries the address shows ([`Shown`], #2861), with
-/// what it held before them under *Before entry N*; one that is whole begins with *Start* where
-/// its flow keeps a start state. It opens on `entry`, the one the address
-/// names, where the block covers it, else on the newest, where the transfer
-/// stands or stopped.
+/// what it held before them under *Before entry N*; one that is whole begins
+/// with *Start* where its flow keeps a start state. It opens on `entry`, the
+/// one the address names, where the block covers it, else on the newest it
+/// covers. The transfer stands or stopped at the trace's last entry, whatever
+/// the address says.
 pub fn values_by_step(
     transfer: &str,
     about: &About,
@@ -365,7 +366,7 @@ pub fn values_by_step(
     let focus = entry.filter(|at| (first..=last).contains(at));
     let mut block = json!({
         "type": "values_by_step", "columns": columns, "writes": writes,
-        "focus": focus.unwrap_or(last),
+        "focus": focus.unwrap_or(last), "stands": trace.len() - 1,
     });
     let (label, started) = if first == 0 {
         ("Start".to_owned(), start(about))

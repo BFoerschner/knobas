@@ -613,11 +613,12 @@ fn variables_tab(key: &str) -> PageAddress {
 
 /// The *values by step* block crosses typed from a 1.14.0 component (#2862)
 /// on a transfer's *Variables* tab, and a 1.13.0 component has no such tab
-/// and draws none on its address. Each transfer that carries a case keeps
-/// the block's shape (clause 44), which the battery reads on the first
-/// transfer alone: a *Load* its start state, a *Discharge* a local name let
+/// and draws none on its address. Every transfer's keeps the block's shape
+/// (clause 44), which the battery reads on the first transfer alone, and
+/// these carry its cases: a *Load* its start state, a *Discharge* a local name let
 /// go, the stopped *Count* a column a pass and a text cut at 64 KiB, the
-/// *Tally* its newest 500 entries of 527.
+/// *Tally* its newest 500 entries of 527. An `entry` in the address moves
+/// where the block opens, and not where the transfer stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none() {
     use knobas_source::view::{
@@ -628,6 +629,7 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
         writes: Vec<ValueWrite>,
         before: Option<ValuesBefore>,
         focus: Option<u64>,
+        stands: Option<u64>,
         window: Option<ViewWindow>,
     }
     let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
@@ -644,15 +646,16 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
         let page = claims.into_iter().find_map(|claim| claim.page);
         page.expect("the fixture has the page").state_keys
     };
-    let read = async |key: &str| {
-        let view = source.page_view(&variables_tab(key)).await;
+    let read_at = async |address: &PageAddress| {
+        let view = source.page_view(address).await;
         let view = view.expect("the read crosses").expect("a view");
-        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{key}");
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{address:?}");
         let Some(Block::ValuesByStep {
             columns,
             writes,
             before,
             focus,
+            stands,
             window,
         }) = view.sections[0].blocks.last().cloned()
         else {
@@ -663,9 +666,16 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
             writes,
             before,
             focus,
+            stands,
             window,
         }
     };
+    let read = async |key: &str| read_at(&variables_tab(key)).await;
+    for row in &rows {
+        let view = source.page_view(&variables_tab(&row.key)).await;
+        let view = view.expect("the read crosses").expect("a view");
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{}", row.key);
+    }
     let labels = |values: &Values| -> Vec<String> {
         values.columns.iter().map(|c| c.label.clone()).collect()
     };
@@ -704,7 +714,19 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
     assert_eq!(labels(&stopped), ["Open", "B01", "B02", "B03"]);
     let pass = stopped.columns.last().unwrap();
     assert_eq!((pass.tone, pass.first, pass.last), (Tone::Err, 7, 10));
-    assert_eq!(stopped.focus, Some(10), "it opens where it stopped");
+    assert_eq!(
+        (stopped.focus, stopped.stands),
+        (Some(10), Some(10)),
+        "it opens where it stopped"
+    );
+    let mut at_three = variables_tab(&one("Count", "failed"));
+    at_three.state.insert("entry".into(), vec!["3".into()]);
+    let from_three = read_at(&at_three).await;
+    assert_eq!(
+        (from_three.focus, from_three.stands),
+        (Some(3), Some(10)),
+        "the address's entry is where it opens, and it stopped where it did"
+    );
     let opens = pass.state.as_ref().expect("a header opens the trace");
     assert_eq!(
         (&opens["tab"][0][..], &opens["entry"][0][..]),
@@ -723,6 +745,15 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
         total: 527,
     };
     assert_eq!((long.window, long.focus), (Some(window), Some(526)));
+    assert_eq!(long.stands, Some(526));
+    let mut start = variables_tab(&one("Tally", "failed"));
+    start.state.insert("from".into(), vec!["0".into()]);
+    let start = read_at(&start).await;
+    assert_eq!(
+        (start.focus, start.stands),
+        (Some(499), Some(526)),
+        "an earlier part opens on its newest entry, and the transfer stopped past it"
+    );
     assert_eq!(long.before.expect("what it held").label, "Before entry 27");
     assert_eq!((long.columns.len(), long.columns[0].first), (125, 27));
 

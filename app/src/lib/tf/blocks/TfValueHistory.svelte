@@ -52,6 +52,12 @@
   }
   const long = (value: HeldValue | undefined) => value?.type === "text" && value.text.length > MOST;
 
+  let panel = $state<HTMLElement>();
+  // A narrow window's history stands at the view's top and not beside what was pressed. Guarded: jsdom has no `scrollIntoView`.
+  $effect(() => {
+    if (panel !== undefined && getComputedStyle(panel).position === "static") panel.scrollIntoView?.({ block: "nearest" });
+  });
+
   let list = $state<HTMLElement>();
   // As it opens, and as a press on another value moves the mark. A read moves none.
   $effect(() => {
@@ -82,7 +88,7 @@
   });
 </script>
 
-<div class="tf-vbs-hist" role="region" aria-label="History of {name}">
+<div class="tf-vbs-hist" role="region" aria-label="History of {name}" bind:this={panel}>
   <header class="tf-vbs-hhead">
     <div>
       <h3 class="tf-mono">{name}</h3>

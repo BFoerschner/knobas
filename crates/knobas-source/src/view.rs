@@ -683,10 +683,14 @@ impl SourceView {
 
     /// Whether every [`Block::ValuesByStep`] of the view, those an arrangement
     /// holds too, keeps its shape (spec #2857, #2862): its columns in order,
-    /// apart and inside its window; every name, and the line of a local one,
-    /// not blank; its writes in order, each instant RFC 3339, and each entry
-    /// in a column's range or before the first one; its `focus` in a column,
-    /// and absent only where it has none; each value's text at most
+    /// apart and inside its window; every label, every name, and the line of
+    /// a local one, not blank; no name and line twice among the values
+    /// before the first column; its writes in order, by their entries and
+    /// their instants, each instant RFC 3339, each entry in a column's range
+    /// or before the first one, and each with a value before or after; its
+    /// `focus` in a column, and absent only where it has none; its `stands`,
+    /// where it has one, in a column or among the entries its window leaves
+    /// out; each value's text at most
     /// [`VALUE_TEXT`] bytes and each loose file keyed, with a path and a
     /// worded chip; and every key a column or a chip opens one of `keys`,
     /// the view state its page names. Battery clause 44.
@@ -701,6 +705,7 @@ impl SourceView {
                 writes,
                 before,
                 focus,
+                stands,
                 window,
             } = block
             else {
@@ -718,24 +723,46 @@ impl SourceView {
                 }
                 Ok(())
             };
+            if before.as_ref().is_some_and(|b| b.label.trim().is_empty()) {
+                return Err("the values before the first column have a blank label".to_owned());
+            }
+            let mut stood = std::collections::BTreeSet::new();
             for one in before.iter().flat_map(|before| &before.values) {
-                named(
-                    &one.name,
-                    one.local.as_deref(),
-                    "a value before the first column",
-                )?;
+                let (name, local) = (&one.name, one.local.as_deref());
+                named(name, local, "a value before the first column")?;
+                if !stood.insert((name, local)) {
+                    return Err(format!(
+                        "what stood before the first column holds {name:?} ({}) twice: a name with its line \
+                         held one value there",
+                        local.unwrap_or("the item's own")
+                    ));
+                }
             }
             let held_in = |entry: u64| columns.iter().any(|c| (c.first..=c.last).contains(&entry));
             let mut last = 0;
+            let mut came: Option<(chrono::DateTime<chrono::FixedOffset>, &str)> = None;
             for (n, write) in writes.iter().enumerate() {
                 let (name, entry) = (&write.name, write.entry);
                 named(name, write.local.as_deref(), &format!("write {n}"))?;
-                if let Err(error) = chrono::DateTime::parse_from_rfc3339(&write.at) {
+                if write.before.is_none() && write.after.is_none() {
                     return Err(format!(
+                        "write {n} (of {name:?}) has a value neither before nor after: it changed nothing"
+                    ));
+                }
+                let at = chrono::DateTime::parse_from_rfc3339(&write.at).map_err(|error| {
+                    format!(
                         "write {n} (of {name:?}) is at {:?}, not RFC 3339: {error}",
+                        write.at
+                    )
+                })?;
+                if let Some((_, said)) = came.filter(|(before, _)| at < *before) {
+                    return Err(format!(
+                        "write {n} (of {name:?}) at {:?} comes after one at {said:?}: writes are in the order \
+                         they happened",
                         write.at
                     ));
                 }
+                came = Some((at, &write.at));
                 if entry < last {
                     return Err(format!(
                         "write {n} (of {name:?}) at entry {entry} comes after one at entry {last}: writes \
@@ -752,6 +779,19 @@ impl SourceView {
                     ));
                 }
             }
+            // A block over another part of the whole leaves out the entry the
+            // item stands at, and says so all the same: no column is drawn so.
+            let left_out = |entry: u64| {
+                window.as_ref().is_some_and(|window| {
+                    !(window.first..=window.last).contains(&entry) && entry < window.total
+                })
+            };
+            if let Some(stands) = stands.filter(|entry| !held_in(*entry) && !left_out(*entry)) {
+                return Err(format!(
+                    "a values by step block's `stands` is entry {stands}, which is in no column's range and \
+                     not one its window leaves out"
+                ));
+            }
             match focus {
                 Some(focus) if !held_in(*focus) => {
                     return Err(format!(
@@ -761,7 +801,7 @@ impl SourceView {
                 None if !columns.is_empty() => {
                     return Err(
                         "a values by step block has columns and no `focus`: name the entry it opens on, \
-                         the one the item stands or stopped at"
+                         such as the one the item stands at"
                             .to_owned(),
                     );
                 }
@@ -1349,10 +1389,12 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   CONTEXT.md *values by step*): `writes` in the order they happened, each
 ///   a [`ValueWrite`] of one name, and the `columns` they fall in, each a
 ///   [`ValueColumn`] over a range of entries (a step, or one pass of a
-///   loop). The shell builds its grid from them, a row a name and a column a
-///   column, and asks nobody. `before` holds the values that stood before
+///   loop). The shell builds three views from them, the grid (a row a name
+///   and a column a column), *At a step* and *Changes*, and each name's
+///   history, and asks nobody. `before` holds the values that stood before
 ///   the first column, under a label of their own; `focus` is the entry the
-///   block opens on. Entries are counted from 0 in the item's whole record,
+///   block opens on, and `stands` the one the item stands at. Entries are
+///   counted from 0 in the item's whole record,
 ///   also where `window` says that the block covers part of it. The block
 ///   carries no entries itself. Battery clause 44. `knobas:adapter@1.14.0`
 ///   and later.
@@ -1701,13 +1743,29 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         before: Option<ValuesBefore>,
-        /// The entry the block opens on: where a stopped item stopped, the
-        /// newest one of a running item. It falls in a column, and is absent
-        /// only where the block has none (battery clause 44). Left out when
-        /// `None`.
+        /// The entry the block opens on: the one the address names, where
+        /// the adapter reads one from it, else the one the item stands or
+        /// stopped at, or the newest the block covers where its `window`
+        /// leaves that one out. Counted from 0 in the item's whole record, unlike a
+        /// [`Block::Timeline`]'s `focus`, which is a place among that block's
+        /// own entries. It falls in a column, and is absent only where the
+        /// block has none (battery clause 44). Left out when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         focus: Option<u64>,
+        /// The entry the item stands at: where a stopped one stopped, the
+        /// newest one of a running item, whatever the block opens on. Its
+        /// column is drawn in its tone in the grid and marked in *At a step*.
+        /// Counted from 0 in the item's whole record, unlike a
+        /// [`Block::Timeline`]'s `focus`. It falls in a column, or among the
+        /// entries of the whole that `window` leaves out, and then no column
+        /// is drawn so (battery clause 44): an entry the item stands at has a
+        /// column, though it wrote nothing. `None`, the default, is an item
+        /// that stands at `focus`, or a block without columns. Left out when
+        /// `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        stands: Option<u64>,
         /// Which of the item's entries the block covers, where it is not all
         /// of them: the shell says so. Every column and write lies in it
         /// (battery clause 44). `None`, the default, is a block that covers
@@ -1939,11 +1997,12 @@ pub struct TimelineChip {
     pub state: crate::page::ViewState,
 }
 
-/// A link of a [`Block::Problem`] (spec #2838, #2847): words that open an
-/// address on the same page and source, its path and its view state, as a
-/// timeline's chip does. Every key the state names is one the page names
+/// Words that open an address on the same page and source, its path and its
+/// view state, as a timeline's chip does: a link of a [`Block::Problem`]
+/// (spec #2838, #2847), and what the chip of a [`HeldValue::File`] opens
+/// (#2862). Every key the state names is one the page names
 /// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
-/// clause 37).
+/// clause 37 for a problem's, 44 for a held file's).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct PageLink {
@@ -2111,9 +2170,10 @@ impl HeldValue {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct ValueColumn {
+    /// Not blank (battery clause 44).
     pub label: String,
     /// How it ended, or stands: drawn on its header, and on the whole column
-    /// where it holds the block's focus.
+    /// where the item stands in it (the block's `stands`).
     pub tone: Tone,
     /// The first and the last entry it covers, both inclusive, from 0 in the
     /// item's whole record.
@@ -2129,7 +2189,8 @@ pub struct ValueColumn {
 }
 
 /// One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
-/// changed or let go at one entry.
+/// changed or let go at one entry. It has a `before`, an `after` or both
+/// (battery clause 44).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct ValueWrite {
@@ -2144,7 +2205,8 @@ pub struct ValueWrite {
     pub local: Option<String>,
     /// The entry it happened at, from 0 in the item's whole record.
     pub entry: u64,
-    /// The entry's instant, in RFC 3339.
+    /// The entry's instant, in RFC 3339, and none before the last write's
+    /// (battery clause 44).
     pub at: String,
     /// What it held before; `None` where it had no value. Left out when
     /// `None`.
@@ -2164,7 +2226,9 @@ pub struct ValueWrite {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct ValuesBefore {
+    /// Not blank (battery clause 44).
     pub label: String,
+    /// Each name with its line once (battery clause 44).
     pub values: Vec<NamedValue>,
 }
 
@@ -2182,17 +2246,22 @@ pub struct NamedValue {
 }
 
 /// Whether `columns`, a [`Block::ValuesByStep`]'s, stand in order, apart and
-/// inside `window`, each opening only keys of `keys`.
+/// inside `window`, each labelled and opening only keys of `keys`.
 fn check_columns(
     columns: &[ValueColumn],
     window: Option<&ViewWindow>,
     keys: &[String],
 ) -> Result<(), String> {
     let mut ended: Option<u64> = None;
-    for column in columns {
+    for (n, column) in columns.iter().enumerate() {
         let ValueColumn {
             label, first, last, ..
         } = column;
+        if label.trim().is_empty() {
+            return Err(format!(
+                "column {n} (entries {first} to {last}) has a blank label: its header has no words"
+            ));
+        }
         if first > last {
             return Err(format!(
                 "column {label:?} covers entries {first} to {last}: its first is not after its last"
@@ -2311,8 +2380,9 @@ pub struct LooseFile {
     pub unchanging: bool,
     /// The key of the loose file this one follows, where there is one: a
     /// message written again follows the one written before it, and the
-    /// viewer offers *Compare with before* on it (#2848). A loose file of the
-    /// same view (battery clause 43). Left out when `None`.
+    /// viewer offers *Compare with before* on it (#2848). Among the files a
+    /// file list names, one that a list of the same view names too (battery
+    /// clause 43); a [`HeldValue`]'s is not read. Left out when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub follows: Option<String>,
@@ -3593,7 +3663,8 @@ mod tests {
                         },
                     }],
                 }),
-                focus: Some(29),
+                focus: Some(27),
+                stands: Some(29),
                 window: Some(ViewWindow {
                     first: 27,
                     last: 526,
@@ -3922,8 +3993,13 @@ mod tests {
                     "opens": { "label": "statusIn", "path": "transfer/1", "state": { "tab": ["messages"] } },
                 } },
             ],
-            "before": { "label": "Before entry 27", "values": [{ "name": "box", "value": text("5") }] },
-            "focus": 33,
+            "before": { "label": "Before entry 27", "values": [
+                { "name": "box", "value": text("5") },
+                { "name": "gross", "local": "local to Lift", "value": text("480 kg") },
+                { "name": "gross", "local": "local to Weigh", "value": text("500 kg") },
+            ] },
+            "focus": 29,
+            "stands": 33,
             "window": { "first": 27, "last": 33, "total": 34 },
         });
         let check = |block: &Value| {
@@ -3945,6 +4021,27 @@ mod tests {
             Ok(()),
             "an item nothing happened to yet"
         );
+        // A block over an earlier part: the item stands past its window.
+        let mut earlier = sound.clone();
+        earlier["window"]["total"] = json!(40);
+        earlier["stands"] = json!(39);
+        assert_eq!(check(&earlier), Ok(()));
+        earlier["stands"] = json!(40);
+        let error = check(&earlier).expect_err("past the whole");
+        assert!(error.contains("`stands` is entry 40"), "{error}");
+        earlier["stands"] = json!(3);
+        assert_eq!(check(&earlier), Ok(()), "before the window");
+        // Without a window the block covers the whole, so a column holds it.
+        let mut whole = sound.clone();
+        whole.as_object_mut().unwrap().remove("window");
+        assert_eq!(check(&whole), Ok(()));
+        whole["stands"] = json!(34);
+        let error = check(&whole).expect_err("past every column");
+        assert!(error.contains("`stands` is entry 34"), "{error}");
+        let error =
+            check(&json!({ "type": "values_by_step", "columns": [], "writes": [], "stands": 0 }))
+                .expect_err("no column to stand in");
+        assert!(error.contains("`stands` is entry 0"), "{error}");
         // 64 KiB stands.
         let mut full = sound.clone();
         full["writes"][0]["after"]["text"] = json!("x".repeat(VALUE_TEXT));
@@ -4014,6 +4111,36 @@ mod tests {
                 "`focus` is entry 27, which is in no column's range",
             ),
             ("/focus", Value::Null, "has columns and no `focus`"),
+            (
+                "/stands",
+                json!(27),
+                "`stands` is entry 27, which is in no column's range",
+            ),
+            (
+                "/columns/1/label",
+                json!(" "),
+                "column 1 (entries 31 to 33) has a blank label",
+            ),
+            (
+                "/before/label",
+                json!(""),
+                "the values before the first column have a blank label",
+            ),
+            (
+                "/before/values/1/local",
+                json!("local to Weigh"),
+                "holds \"gross\" (local to Weigh) twice",
+            ),
+            (
+                "/writes/1/after",
+                Value::Null,
+                "write 1 (of \"gross\") has a value neither before nor after",
+            ),
+            (
+                "/writes/2/at",
+                json!("2026-12-01T12:59:40.999+01:00"),
+                "write 2 (of \"statusIn\") at \"2026-12-01T12:59:40.999+01:00\" comes after one at \"2026-12-01T11:59:41Z\"",
+            ),
             (
                 "/writes/0/after/text",
                 json!("x".repeat(VALUE_TEXT + 1)),
