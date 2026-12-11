@@ -122,6 +122,14 @@ git tag -a v1.2.0 -m "..." && git push origin v1.2.0
 gh workflow run release.yml --ref main -f tag=v1.2.0 -f platforms=all
 ```
 
+**The full timing run (`testenv/perf/README.md`) and `just moves` over every
+place come before a full release, not before a pre-release** (Björn,
+2026-12-11). A full pass took the Mac 8.8 hours in November. Before a
+pre-release, run `just gate` on the version bump and say in the notes that the
+full timing run hasn't been done, with the open speed misses. A spec still times the
+pages it adds or changes. For `v3.4.0` the run waits for slice 5 of the
+adapter's page (#2896).
+
 | `platforms` | runner | artifacts | billed at |
 |---|---|---|---|
 | `macos` | `macos-latest` | `.dmg` (arm64 only) | 10x |
