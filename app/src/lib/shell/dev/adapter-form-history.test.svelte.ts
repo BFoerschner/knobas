@@ -66,7 +66,7 @@ test("beside the form, the lane's versions stand newest first, the newest marked
 
   await saveSpeed("30");
   expect(versions()).toEqual([
-    ["Version 2", "current", "Speed limit 25 → 30", ""],
+    ["Version 2", "current", "Speed limit 30", ""],
     ["Version 1", "First settings", "Revert"],
   ]);
 });
@@ -90,8 +90,8 @@ test("Revert… on an earlier version asks in the fixture's sentence, queues and
   await advanceWatch(2_800);
   expect(fieldValue("Speed limit"), "the form read again").toBe("25");
   expect(versions()).toEqual([
-    ["Version 3", "current, back to version 1", "Speed limit 30 → 25", ""],
-    ["Version 2", "Speed limit 25 → 30", "Revert"],
+    ["Version 3", "current, back to version 1", "Speed limit 25", ""],
+    ["Version 2", "Speed limit 30", "Revert"],
     ["Version 1", "First settings", "Revert"],
   ]);
 });

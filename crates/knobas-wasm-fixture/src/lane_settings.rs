@@ -154,8 +154,10 @@ const SAID: [(&str, Say); 5] = [
     }),
 ];
 
-/// What changed from `before` to `after`, each changed field as `Label
-/// was → is`; `First settings` where there is no version before.
+/// What changed from `before` to `after`: each changed field as `Label
+/// value`, the value it took (the version before holds what it was, and a
+/// table cell is cut, not wrapped); `First settings` where there is no
+/// version before.
 fn changes(before: Option<&Settings>, after: &Settings) -> String {
     let Some(before) = before else {
         return "First settings".to_owned();
@@ -164,6 +166,7 @@ fn changes(before: Option<&Settings>, after: &Settings) -> String {
         .iter()
         .filter_map(|(label, say)| {
             let (was, is) = (say(before), say(after));
+            let changed = was != is;
             let word = |value: String| {
                 if value.is_empty() {
                     "nothing".to_owned()
@@ -171,7 +174,7 @@ fn changes(before: Option<&Settings>, after: &Settings) -> String {
                     value
                 }
             };
-            (was != is).then(|| format!("{label} {} → {}", word(was), word(is)))
+            changed.then(|| format!("{label} {}", word(is)))
         })
         .collect();
     if said.is_empty() {
@@ -322,9 +325,9 @@ impl History {
         json!({
             "type": "table",
             "columns": [
-                { "label": "Version", "kind": "key", "width": { "type": "between", "least": 96, "most": 132 } },
-                { "label": "Saved", "kind": "instant", "width": { "type": "pixels", "px": 84 } },
-                { "label": "Changed", "kind": "text", "width": { "type": "wrap", "px": 140 } },
+                { "label": "Version", "kind": "key", "width": { "type": "pixels", "px": 92 } },
+                { "label": "Saved", "kind": "instant", "width": { "type": "pixels", "px": 64 } },
+                { "label": "Changed", "kind": "text", "width": { "type": "wrap", "px": 120 } },
             ],
             "rows": rows,
             "empty": "No version kept.",
@@ -414,7 +417,7 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
 pub(crate) fn tab(source: &str, key: &str, settings: &Settings, history: &History) -> Value {
     json!({
         "type": "side_panel",
-        "width": { "type": "between", "least": 380, "most": 460 },
+        "width": { "type": "between", "least": 440, "most": 540 },
         "panel": history.table(source, key),
         "main": form(source, key, settings),
     })

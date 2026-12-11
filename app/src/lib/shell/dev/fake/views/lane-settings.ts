@@ -99,10 +99,10 @@ const SAID: [keyof Settings, string, (settings: Settings) => string][] = [
   ["night", "Night shifts", (one) => (one.night ? "on" : "off")],
 ];
 
-/** What changed from `before` to `after`, each field as *Label was → is*. */
+/** What changed from `before` to `after`, each changed field as *Label value*, the value it took, as the fixture's `changes`. */
 function changes(before: Settings | undefined, after: Settings): string {
   if (before === undefined) return "First settings";
-  const said = SAID.filter(([id]) => before[id] !== after[id]).map(([, label, say]) => `${label} ${say(before) || "nothing"} → ${say(after) || "nothing"}`);
+  const said = SAID.filter(([id]) => before[id] !== after[id]).map(([, label, say]) => `${label} ${say(after) || "nothing"}`);
   return said.length === 0 ? "Nothing changed" : said.join("; ");
 }
 
@@ -150,9 +150,9 @@ function historyTable(sourceId: string, lane: string, versions: Version[]): View
   return {
     type: "table",
     columns: [
-      { label: "Version", kind: "key", width: { type: "between", least: 96, most: 132 } },
-      { label: "Saved", kind: "instant", width: px(84) },
-      { label: "Changed", kind: "text", width: { type: "wrap", px: 140 } },
+      { label: "Version", kind: "key", width: px(92) },
+      { label: "Saved", kind: "instant", width: px(64) },
+      { label: "Changed", kind: "text", width: { type: "wrap", px: 120 } },
     ],
     rows,
     empty: "No version kept.",
@@ -168,7 +168,7 @@ export function laneSettings(sourceId: string, lane: string): ViewBlock | null {
   const form = laneForm(sourceId, lane);
   const versions = historyOf(lane);
   if (form === null || versions === undefined) return null;
-  return { type: "side_panel", width: { type: "between", least: 380, most: 460 }, panel: historyTable(sourceId, lane, versions), main: form } as ViewBlock;
+  return { type: "side_panel", width: { type: "between", least: 440, most: 540 }, panel: historyTable(sourceId, lane, versions), main: form } as ViewBlock;
 }
 
 /** The *form* of lane `lane`'s settings on source `sourceId`; `null` for no lane of the yard. */
