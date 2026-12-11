@@ -1,6 +1,7 @@
 /** What knobas takes a value for (the XML view's design, 2026-11-23, section 17). */
 import { expect, test } from "vitest";
 
+import { answerDoc, type DocSessions, type ValueAt } from "./doc-model";
 import { guess, sniffBytes } from "./value-guess";
 
 /** Section 3's look-alikes: letters and digits nothing should offer to decode, and two that are real base64 of something. */
@@ -36,4 +37,23 @@ test("gzip in base64 is unwrapped, and drawn as text", () => {
   const g = guess("H4sIAAAAAAAAE1XKsQ3CMBAF0D5T/BIkgmwnAZQNEBQULOCIi3USvkP2kYnYhMUogVe/4MKu9b51")!;
   expect(g.steps).toEqual([{ step: "base64_decode" }, { step: "gunzip" }]);
   expect(g.end).toBe("text");
+});
+
+test("a base64 value's chip says the size its bytes have, whatever ends it and however the file writes it (#2892)", () => {
+  const chip = (text: string, as: "xml" | "json", line: number) => {
+    const sessions: DocSessions = new Map();
+    answerDoc(sessions, 1, { kind: "open", text, as });
+    const v = (answerDoc(sessions, 1, { kind: "values", lines: [line], all: false }) as Record<number, ValueAt[]>)[line]![0]!;
+    return guess(v.head, v.said, v)!.chip.tail;
+  };
+  // Long enough to be more than the start of a value that a chip reads, and one of each ending: `=`, `==` and none.
+  for (const size of [388, 389, 390, 9_001]) {
+    const pdf = new Uint8Array(size).fill(0xff);
+    pdf.set(new TextEncoder().encode("%PDF-1.4"));
+    const b64 = btoa(String.fromCharCode(...pdf));
+    const says = size === 9_001 ? "8.8 KB" : `${size} B`;
+    expect(chip(`<a>\n<b encoding="base64">${b64}</b>\n</a>`, "xml", 2)).toBe(says);
+    expect(chip(`<a>\n<b encoding="base64">${b64.replace(/.{76}/g, "$&&#xD;")}</b>\n</a>`, "xml", 2)).toBe(says);
+    expect(chip(`{\n"b": ${JSON.stringify(b64).replaceAll("/", "\\/")}\n}`, "json", 2)).toBe(says);
+  }
 });

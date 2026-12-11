@@ -13,6 +13,7 @@ import { layOutXml } from "./doc-line";
 import { compareDocs } from "./doc-compare";
 import { CHARACTERS, ELEMENTS, LINES, type FoldTable } from "./doc-folds";
 import { COMMENT, EL, TEXT, CDATA, PI, decode, lineOfNode, nameOf, namePathOf, nodeAtPath, pathOf, readXml, stepOf, stringOf, type XmlOutline } from "./xml-outline";
+import { counted } from "./value-guess";
 import { XPathError, compile, describe, prefixesOf, run, type Answer } from "./xml-xpath";
 
 /** One crumb of the way down: a name, and the line it stands on. */
@@ -120,6 +121,8 @@ export interface ValueAt {
   /** Its whole length in characters, and without its white space. */
   length: number;
   bare: number;
+  /** How many `=` end it (`Whole` in `value-guess.ts`). */
+  pad: number;
   /** What the file says of it. */
   said: { mime?: string; base64?: boolean };
   /** A name the document gives beside it: openTRANS's `FILE_NAME`, a `filename` attribute. */
@@ -661,12 +664,9 @@ export function valuesOn(k: Kept, line: number, all: boolean): ValueAt[] {
   const so = src.outline as XmlOutline;
   const place = (from: number, to: number, read: ValueAt["read"], node: number, name: string, f: string, raw: string, what: typeof said) => {
     const head = decode(raw.length > HEAD ? raw.slice(0, HEAD) : raw);
-    let bare = 0;
-    for (let i = 0; i < raw.length; i += 1) {
-      const c = raw.charCodeAt(i);
-      if (c !== 32 && c !== 10 && c !== 13 && c !== 9) bare += 1;
-    }
-    out.push({ line: o.line[el]!, node, name, field: f, from: byteAt(src, from), to: byteAt(src, to), read, head, length: raw.length, bare, said: what, fileName });
+    // With its references read: a writer may end each line of base64 in `&#xD;`.
+    const { bare, pad } = counted(raw.includes("&") ? decode(raw) : raw);
+    out.push({ line: o.line[el]!, node, name, field: f, from: byteAt(src, from), to: byteAt(src, to), read, head, length: raw.length, bare, pad, said: what, fileName });
   };
   for (let a = o.a0[el]!, e = a + o.an[el]!; a < e; a += 1) {
     const n = o.names[o.aName[a]!]!;
