@@ -77,6 +77,28 @@ test("a name gone and set anew in one column is a new value: its line ends there
   expect(cellTip(cell)).toBe("300 kg\nOne before it is gone here.\nIt was 512 kg.");
 });
 
+test("what a write took the place of is what the write says, as the other views have it", () => {
+  // The values before say one thing and the first write another: the write's word stands, with none where it says none.
+  const of = (first: ValueWrite) => {
+    const [row] = valueRows({ columns: COLUMNS, before: { label: "Start", values: [{ name: "s", value: said("booked") }] }, writes: [first] });
+    return cellTip(gridCells(row!, 3).find((cell) => cell.kind === "set" || cell.kind === "gone")!);
+  };
+  expect(of(write("s", 5, null, "sent"))).toBe("sent");
+  expect(of(write("s", 5, "valid", "sent"))).toBe("sent\nIt was valid.");
+  expect(of(write("s", 5, "valid", null))).toBe("Gone here. It was valid.");
+});
+
+test("a value the adapter cut says so in each tip it stands in", () => {
+  const cut: HeldValue = { type: "text", text: "00001;", cut: true };
+  const [row] = valueRows({ columns: COLUMNS, writes: [{ ...write("list", 3, null, "x"), after: cut }, { ...write("list", 8, "x", "short"), before: cut }] });
+  const [set, holds, next] = gridCells(row!, 3).map(cellTip);
+  expect(set).toBe("00001; (cut by the source)");
+  expect(holds).toBe("Still 00001; (cut by the source)");
+  expect(next).toBe("short\nIt was 00001; (cut by the source).");
+  const [gone] = valueRows({ columns: COLUMNS, writes: [{ ...write("list", 3, "x", null), before: cut }] });
+  expect(cellTip(gridCells(gone!, 3)[0]!)).toBe("Gone here. It was 00001; (cut by the source).");
+});
+
 test("a column keeps its width whatever joins, and the grid opens with the focus in view", () => {
   const tracks = { before: "Before entry 1", columns: COLUMNS };
   const [step, pass] = [columnWidth("Map to IDoc"), columnWidth("B03")];

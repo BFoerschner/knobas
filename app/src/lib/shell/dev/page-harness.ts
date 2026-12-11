@@ -260,8 +260,8 @@ export const pills = (): string[] =>
   pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
 
 /**
- * The shown page's values by step grid (#2862) as a reader reads it: the words of its columns' headers, the one the block
- * opens on marked `*`, and each row as its name, its line where it is local, and the words of its cell in each column. A
+ * The shown page's values by step grid (#2862) as a reader reads it: the words of its columns' headers, the one the item
+ * stands in marked `*`, and each row as its name, its line where it is local, and the words of its cell in each column. A
  * cell that says the value holds says `holds`, one whose name is gone `gone`, and one before it was set nothing.
  */
 export const valuesGrid = Object.assign(
@@ -325,7 +325,7 @@ const tableRows = (table: Element | null | undefined): string[][] => [...(table?
  */
 export const atStep = Object.assign(
   (): { steps: string[]; title: string; rows: string[][] } => ({
-    steps: stepButtons().map((b) => `${[...b.children].map(text).filter((words) => words !== "").join(" ")}${b.getAttribute("aria-current") === "true" ? "*" : ""}`),
+    steps: stepButtons().map((b) => `${[...b.children].filter((part) => !part.matches(".tf-sr")).map(text).filter((words) => words !== "").join(" ")}${b.getAttribute("aria-current") === "true" ? "*" : ""}`),
     title: text(atStep.element()?.querySelector("h3")),
     rows: tableRows(atStep.element()?.querySelector("table")),
   }),
@@ -333,6 +333,8 @@ export const atStep = Object.assign(
     element: (): HTMLElement | null => stepList()?.parentElement ?? null,
     /** The column picked, as its side names it. */
     picked: (): string => text(stepButtons().find((b) => b.getAttribute("aria-current") === "true")?.children[1]),
+    /** The column marked as the one the item stands in, as its side names it; `""` for none. */
+    stands: (): string => text(stepButtons().find((b) => text(b).endsWith("where it stands"))?.children[1]),
     /** The side's column `words`, to press. */
     step: (words: string): HTMLButtonElement => {
       const found = stepButtons().find((b) => [...b.children].some((part) => text(part) === words));

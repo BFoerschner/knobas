@@ -138,6 +138,32 @@ test("a message in the history opens Messages at that version, where one written
   expect(button("Compare with before").disabled).toBe(false);
 });
 
+test("back from a message the picked step, the filter and the open history are as they were, for that transfer alone", async () => {
+  await openVariables(LONG, "at_step");
+  press(atStep.step("47"));
+  press(nameIn(atStep.element(), "box"));
+  valuesViews.show("Changes");
+  changes.filter("statusIn");
+  const at = steps();
+  press(changes.element()!.querySelector("tbody a")!);
+  await until(() => location.hash.includes("tab=messages") && valuesViews().length === 0, "the message never opened");
+  history.back();
+  await until(() => valuesViews().length === 3, "the values never drew again");
+  expect(changes.field().value).toBe("statusIn");
+  expect(changes().every(([, , name]) => name === "statusIn")).toBe(true);
+  expect([valueHistory()?.name, steps()]).toEqual(["box", at]);
+  valuesViews.show("At a step");
+  expect(atStep.picked()).toBe("47");
+  // A closed history stays closed, and another transfer begins at its own focus.
+  key("Escape");
+  location.hash = `${YARD}/transfer/${LOAD}?tab=variables`;
+  await until(() => atStep().steps.some((step) => step.startsWith("Sail")), "the next transfer never drew");
+  expect([atStep.picked(), valueHistory()]).toEqual(["Sail", null]);
+  location.hash = `${YARD}/transfer/${LONG}?tab=variables`;
+  await until(() => atStep().steps.some((step) => step.startsWith("47")), "the first transfer never drew again");
+  expect([atStep.picked(), valueHistory()]).toEqual(["47", null]);
+});
+
 test("a watch read keeps it open and adds what was written since", async () => {
   fakeClock();
   await openVariables(RUNNING, "grid");
@@ -165,6 +191,24 @@ test("a name set and gone in every pass says each, and a value longer than its r
   expect(text(valueHistory.element())).toContain("The source cut it.");
   press(button("Show less"));
   expect(drawn()).toBeLessThan(600);
+});
+
+test("a value the adapter cut says so where it is the one before too, in every view", async () => {
+  const cut = { type: "text" as const, text: "00001;", cut: true };
+  const view = sliding(500, 2);
+  const block = view.sections[0]!.blocks[1]!;
+  if (block.type === "values_by_step") block.writes = [{ name: "list", entry: 1000, at: new Date(NOON).toISOString(), before: cut, after: { type: "text", text: "short" } }];
+  await openPage(`${YARD}/sliding`, (handlers: Handlers) => ({
+    ...handlers,
+    page_values_view: () => "at_step",
+    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view : handlers["page_view"]!(args)),
+  }));
+  await until(() => valuesViews().length === 3, "the values never drew");
+  expect(atStep().rows).toContainEqual(["list", "short", "was 00001; cut"]);
+  press(nameIn(atStep.element(), "list"));
+  expect(valueHistory()!.writes.map((row) => row.at(-1))).toEqual(["00001; cut → short"]);
+  valuesViews.show("Changes");
+  expect(changes().map((row) => row.slice(2))).toEqual([["list", "00001; cut", "short"]]);
 });
 
 test("in a windowed block it begins with what stood before the window", async () => {

@@ -26,6 +26,7 @@
   import type { WalkRow } from "../adapter-page/walk.svelte";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
   import type { ValuesView } from "../../ipc/sources";
+  import type { ValuesPlace } from "./values-views";
 
   /**
    * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
@@ -163,6 +164,9 @@
     /** The picked view, `null` for none, `undefined` until the backend has said. */
     picked: () => ValuesView | null | undefined;
     pick: (view: ValuesView) => void;
+    /** Where the reader stood in the block on the address drawn; `undefined` for nowhere yet. */
+    place: () => ValuesPlace | undefined;
+    keep: (place: ValuesPlace) => void;
   }
 
   /** A file list's viewer as the page's keys reach it (#2846). */

@@ -7,7 +7,7 @@ import { expect, test, vi } from "vitest";
 
 import type { SourceView } from "../../ipc/entity";
 import { COUNTED, LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, text, until, usePageHarness, valuesGrid, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, atStep, fakeClock, NOON, openPage, press, reads, shown, text, timeline, until, usePageHarness, valuesGrid, valuesViews, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -66,12 +66,26 @@ test("a loop has a column a pass, and the pass it stopped in is marked in its to
   expect(valuesGrid().columns).toEqual(["Name", "Open", ...Array.from({ length: 12 }, (_, n) => `B${String(n + 1).padStart(2, "0")}`), "Close*"]);
 });
 
+test("opened from another step the block opens there, and the column it stopped in keeps its tone", async () => {
+  await openPage(`${YARD}/transfer/${STOPPED_COUNT}?entry=3&tab=trace`, (handlers) => ({ ...handlers, page_values_view: () => null }));
+  await until(() => timeline().length > 0, "the trace never drew");
+  press([...shown()!.querySelectorAll("a")].find((a) => text(a) === "Variables")!);
+  await until(() => valuesGrid().columns.length > 0, "the grid never drew");
+  expect(location.hash, "the step picked on Trace stays in the address").toContain("entry=3");
+  // Entry 3 is in the first pass, and the count stopped in the third.
+  expect(valuesGrid().columns).toEqual(["Name", "Open", "B01", "B02", "B03*"]);
+  expect(valuesGrid.scroller().querySelector(".tf-vbs-band")!.classList.contains("tf-vbs-err")).toBe(true);
+  valuesViews.show("At a step");
+  expect(atStep.picked()).toBe("B01");
+  expect(atStep.stands()).toBe("B03");
+});
+
 test("a value the adapter cut says so, and one longer than a line stands on one, whole on hover", async () => {
   await openVariables(STOPPED_COUNT);
   const list = valuesGrid.cell("packingList", "Open");
   expect(text(list)).toMatch(/^00001;.* cut$/);
   expect(text(list).length, "a cell draws a line of it").toBeLessThan(300);
-  expect(list.title).toContain("The source cut it.");
+  expect(list.title).toContain("(cut by the source)");
   await nextVariables(LOAD);
   expect(valuesGrid.cell("instructions", "Start").title).toContain("customs inspection booked at the gate.");
 });
@@ -193,6 +207,18 @@ test("a grid at its end that loses a column keeps the others where they are", as
   } finally {
     for (const spy of [width, scroll, scrolled]) spy.mockRestore();
   }
+});
+
+test("a window in which no name held a value says it is a window", async () => {
+  const view = sliding(526, 500);
+  const block = view.sections[0]!.blocks[1]!;
+  if (block.type === "values_by_step") Object.assign(block, { writes: [], before: undefined });
+  await openPage(`${YARD}/sliding`, (handlers) => ({
+    ...handlers,
+    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view : handlers["page_view"]!(args)),
+  }));
+  await until(() => text(shown()).includes("No values are recorded."), "it never said so");
+  expect(text(shown())).toContain("Showing entries 27 to 526 of 527.");
 });
 
 test("values that stood before anything happened are drawn, and a block that holds none says so", async () => {

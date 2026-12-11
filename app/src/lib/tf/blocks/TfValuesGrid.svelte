@@ -2,11 +2,11 @@
   The grid of a *values by step* block (#2862): a row a name, a column a step or a pass, after the column of what stood
   before the first one. A cell holds a value where a write of its column set it; a line runs on while it holds, over as
   many columns as it does, and ends in a mark where the name is gone with its path. The item's own names stand first, then
-  the local ones, dashed. The column the block opens on is drawn in its tone.
+  the local ones, dashed. The column the item stands or stopped in is drawn in its tone.
 
   - **The names stay** while the grid scrolls sideways, and each column's width follows from its label alone
     (`values-grid.ts`), so a column that joins under the watch takes empty room and moves none of those drawn.
-  - **It opens with its focus in view**, set before the first frame paints. After that the scroll is the reader's: a read
+  - **It opens with its focus in view**, the column the address names or else the one the item stands in, set before the first frame paints. After that the scroll is the reader's: a read
     lands new columns and writes under it, and one whose window slid on leaves the columns in view where they are.
   - A value stands on one line, its first characters alone, whole on hover as far as a tip goes. A file is the chip that opens it.
   - **A press on a cell or a name** opens the name's history beside the grid (#2864), at the write whose value stands in
@@ -15,9 +15,9 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import type { PageLink, ValueColumn } from "../../ipc/entity";
-  import { held } from "./TfHeldValue.svelte";
+  import { held, nameButton } from "./TfHeldValue.svelte";
   import { cellTip, columnEdges, columnWidth, gridCells, NAMES, scrolledOver, scrolledTo, type GridTracks } from "./values-grid";
-  import { valueWords, type ValueRow } from "./values-by-step";
+  import { tipWords, type ValueRow } from "./values-by-step";
   import { rowPressed, writeAt, type OpenHistory } from "./values-views";
 
   let {
@@ -25,6 +25,7 @@
     before,
     rows,
     focus,
+    stands,
     open,
     onopen,
     hrefOf,
@@ -36,6 +37,8 @@
     rows: ValueRow[];
     /** The place of the column the block opens on. */
     focus: number;
+    /** The place of the column the item stands in. */
+    stands: number;
     /** The key of the name whose history stands beside the view. */
     open: string | null;
     onopen: OpenHistory;
@@ -78,9 +81,9 @@
     }
   });
 
-  /** The focus' column from the header down, behind the cells: one that spans several columns has no background in each. */
+  /** The column the item stands in, from the header down, behind the cells: one that spans several columns has no background in each. */
   const band = $derived.by(() => {
-    const edges = columnEdges(tracks)[focus];
+    const edges = columnEdges(tracks)[stands];
     if (edges === undefined) return undefined;
     const { left, width } = edges;
     return (node: HTMLElement) => {
@@ -120,7 +123,7 @@
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller takes focus so the arrows scroll it (arrival focus, design system Dialogs) -->
 <div class="tf-vbs-wrap" tabindex="0" role="region" aria-label="Values by step" bind:this={scroller}>
-  {#if band !== undefined}<div class={["tf-vbs-band", `tf-vbs-${columns[focus]!.tone}`]} {@attach band}></div>{/if}
+  {#if band !== undefined}<div class={["tf-vbs-band", `tf-vbs-${columns[stands]!.tone}`]} {@attach band}></div>{/if}
   <table class="tf-vbs-grid">
     <colgroup>
       <col width={NAMES} />
@@ -133,7 +136,7 @@
         <th scope="col" class="tf-vbs-n">Name</th>
         {#if before !== undefined}<th scope="col" class="tf-vbs-h tf-vbs-muted" title={before}>{before}</th>{/if}
         {#each columns as column, at (at)}
-          <th scope="col" class={["tf-vbs-h", `tf-vbs-${column.tone}`, { "tf-vbs-on": at === focus }]} title={column.label} aria-current={at === focus ? "step" : undefined}
+          <th scope="col" class={["tf-vbs-h", `tf-vbs-${column.tone}`, { "tf-vbs-on": at === stands }]} title={column.label} aria-current={at === stands ? "step" : undefined}
             >{#if column.state !== undefined && hrefAt !== null}<a href={hrefAt(column.state)}>{column.label}</a>{:else}{column.label}{/if}</th
           >
         {/each}
@@ -148,9 +151,9 @@
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
             <tr class={{ "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row)}>
               <th scope="row" class="tf-vbs-n" title={row.local === undefined ? row.name : `${row.name}, ${row.local}`}
-                ><button type="button" class="tf-vbs-name tf-mono" aria-expanded={row.key === open}>{row.name}</button>{#if row.local !== undefined}{" "}<span class="tf-dim">{row.local}</span>{/if}</th
+                >{@render nameButton(row.name, row.local, row.key === open)}</th
               >
-              {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : valueWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start, hrefOf, DRAWN)}</div>{/if}</td>{/if}
+              {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : tipWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start, hrefOf, DRAWN)}</div>{/if}</td>{/if}
               {#each gridCells(row, columns.length) as cell (cell.at)}
                 {#if cell.kind === "set"}
                   <td class={["tf-vbs-c", { "tf-vbs-chg": cell.was !== undefined && !cell.ended }]} title={cellTip(cell)}

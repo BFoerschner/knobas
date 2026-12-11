@@ -89,7 +89,7 @@
   import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
-  import { pickedView, pickView } from "./values-views.svelte";
+  import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
 
@@ -437,6 +437,8 @@
     page === undefined ? [] : [{ name: page.name }, { name: source?.display_name || sourceId || "", ...(source ? { href: pageHash(section, source.id, "") } : {}) }],
   );
   const view = $derived(reads.view);
+  /** The address drawn, where its view has one *values by step* block: of two, one place would be the other's too. */
+  const valuesAt = $derived(view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock).filter((block) => block.type === "values_by_step").length === 1 ? reads.drawn : null);
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(pageHead(view) !== null);
 
@@ -558,6 +560,10 @@
       pick: (view) => {
         if (page === undefined) return;
         pickView(page.role, view).catch((cause: unknown) => push({ text: `Could not keep the view for ${page.name}: ${ipcErrorMessage(cause)}`, tone: "err" }));
+      },
+      place: () => (valuesAt === null ? undefined : placeAt(valuesAt)),
+      keep: (place) => {
+        if (valuesAt !== null) keepPlace(valuesAt, place);
       },
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.

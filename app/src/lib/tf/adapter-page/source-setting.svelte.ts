@@ -20,68 +20,68 @@ export class SourceSetting<T> {
   readonly #last = new Map<string, Promise<unknown>>();
 
   /**
-   * `sourceId`'s value, asked of the backend with `read` the first time, `undefined` until it answers. A read that was
+   * `key`'s value, asked of the backend with `read` the first time, `undefined` until it answers. A read that was
    * not answered is asked again the next time it is wanted, never left unknown for good.
    */
-  get(sourceId: string, read: (sourceId: string) => Promise<T>): T | undefined {
-    if (!this.#held.has(sourceId) && !this.#asking.has(sourceId)) {
+  get(key: string, read: (key: string) => Promise<T>): T | undefined {
+    if (!this.#held.has(key) && !this.#asking.has(key)) {
       this.#asking.set(
-        sourceId,
-        read(sourceId).then(
+        key,
+        read(key).then(
           (value) => {
-            this.#unanswered.delete(sourceId);
-            if (!this.#stored.has(sourceId)) this.#stored.set(sourceId, value);
-            if (!this.#held.has(sourceId)) this.#held.set(sourceId, value);
+            this.#unanswered.delete(key);
+            if (!this.#stored.has(key)) this.#stored.set(key, value);
+            if (!this.#held.has(key)) this.#held.set(key, value);
           },
           () => {
-            this.#asking.delete(sourceId);
-            this.#unanswered.add(sourceId);
+            this.#asking.delete(key);
+            this.#unanswered.add(key);
           },
         ),
       );
     }
-    return this.#held.get(sourceId);
+    return this.#held.get(key);
   }
 
   /**
-   * Whether the last read of `sourceId` failed, for a switch that draws something until {@link get} knows. Reading it
+   * Whether the last read of `key` failed, for a switch that draws something until {@link get} knows. Reading it
    * where `get` is read asks once more as the first read fails, then again whenever the two are read anew.
    */
-  unanswered(sourceId: string): boolean {
-    return this.#unanswered.has(sourceId);
+  unanswered(key: string): boolean {
+    return this.#unanswered.has(key);
   }
 
   /**
-   * Set `sourceId`'s value: drawn at once, then what the backend stored, which it answers. A write that fails puts back
+   * Set `key`'s value: drawn at once, then what the backend stored, which it answers. A write that fails puts back
    * what the backend holds and rejects, so the caller says so and nothing claims it took (#2770). A value chosen before
    * the last one is stored is written after it, and only its own answer is drawn: the earlier one's would take the
    * reader's choice back for a moment, or for good where the two writes met in the other order (#2863).
    */
-  async choose(sourceId: string, value: T, write: (sourceId: string, value: T) => Promise<T>): Promise<T> {
-    this.#held.set(sourceId, value);
-    const before = this.#last.get(sourceId);
+  async choose(key: string, value: T, write: (key: string, value: T) => Promise<T>): Promise<T> {
+    this.#held.set(key, value);
+    const before = this.#last.get(key);
     // `async`, so a write that throws before it answers is one that failed.
-    const asked = async () => write(sourceId, value);
+    const asked = async () => write(key, value);
     const writing = before === undefined ? asked() : before.then(asked);
     const done = writing.catch(() => {});
-    this.#last.set(sourceId, done);
-    const last = () => this.#last.get(sourceId) === done;
+    this.#last.set(key, done);
+    const last = () => this.#last.get(key) === done;
     try {
       const stored = await writing;
-      this.#stored.set(sourceId, stored);
-      if (last()) this.#held.set(sourceId, stored);
+      this.#stored.set(key, stored);
+      if (last()) this.#held.set(key, stored);
       return stored;
     } catch (error) {
       if (last()) {
-        if (this.#stored.has(sourceId)) this.#held.set(sourceId, this.#stored.get(sourceId) as T);
+        if (this.#stored.has(key)) this.#held.set(key, this.#stored.get(key) as T);
         else {
-          this.#held.delete(sourceId);
-          this.#asking.delete(sourceId);
+          this.#held.delete(key);
+          this.#asking.delete(key);
         }
       }
       throw error;
     } finally {
-      if (last()) this.#last.delete(sourceId);
+      if (last()) this.#last.delete(key);
     }
   }
 

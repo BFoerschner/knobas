@@ -213,7 +213,7 @@
 .tf-vbs-ok { --vbs-tone: var(--ok); --vbs-bg: var(--ok-bg); } .tf-vbs-warn { --vbs-tone: var(--warn); --vbs-bg: var(--warn-bg); }
 .tf-vbs-err { --vbs-tone: var(--err); --vbs-bg: var(--err-bg); } .tf-vbs-info { --vbs-tone: var(--info); --vbs-bg: var(--info-bg); }
 .tf-vbs-muted { --vbs-tone: var(--rule); --vbs-bg: var(--muted-bg); }
-/* The column the block opens on, where the item stands or stopped, in its tone from its header down. */
+/* The column the item stands or stopped in, in its tone from its header down. */
 .tf-vbs-band { position: absolute; top: 0; bottom: 0; background: var(--vbs-bg); }
 .tf-vbs-grid thead th.tf-vbs-on { background: var(--vbs-bg); color: var(--vbs-tone); }
 .tf-vbs-grid .tf-vbs-g > th { overflow: visible; background: var(--sheet-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; }
@@ -228,7 +228,7 @@
 .tf-vbs-v { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tf-vbs-v.tf-mono { font-weight: 600; }
 a.tf-vbs-v { text-decoration: none; }
-/* A chip's tint is the focus column's while the item runs, so it has an edge of its own. */
+/* A chip's tint is the standing column's while the item runs, so it has an edge of its own. */
 .tf-vbs-v.tf-chip { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 25%, transparent); }
 .tf-vbs-x { flex: none; font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
 /* A change of a value that stood there before: the mark of a diff's changed line. */
@@ -251,6 +251,8 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-step > :first-child { flex: none; display: flex; }
 .tf-vbs-step > .tf-cut { flex: 1; }
 .tf-vbs-step:hover { background: var(--sheet-2); }
+/* The column the item stands in, in its tone as the grid's is, under the picked one's ground. */
+.tf-vbs-stands { background: var(--vbs-bg); box-shadow: inset 3px 0 0 var(--vbs-tone); }
 .tf-vbs-step[aria-current="true"] { background: var(--sel-row); color: var(--on-sel-row); --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); }
 .tf-vbs-step[aria-current="true"] .tf-rg { --rg-x: var(--sel-row); }
 .tf-vbs-step[aria-current="true"] .tf-rg-none { color: inherit; opacity: .7; }
