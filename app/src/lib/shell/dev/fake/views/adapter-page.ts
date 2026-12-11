@@ -639,7 +639,7 @@ interface Shown {
 /**
  * Which entries of `trace` the address with view state `state` shows, as the fixture's `Shown::of`: the newest
  * {@link TIMELINE_ENTRIES}, or those from `from` on, never fewer; and where it leads to an entry, or picks a message,
- * outside of them, those from it on.
+ * outside of them, the ones it stands among, counted from the trace's start.
  */
 function shownOf(trace: Entry[], one: Transfer, state: PageAddress["state"]): Shown {
   const number = (key: string) => (/^\d+$/.test(state[key]?.[0] ?? "") ? Number(state[key]![0]) : undefined);
@@ -647,7 +647,7 @@ function shownOf(trace: Entry[], one: Transfer, state: PageAddress["state"]): Sh
   let first = Math.min(number("from") ?? newest, newest);
   const picked = state["tab"]?.[0] === MESSAGES_TAB ? state[MESSAGE_PICK]?.[0] : undefined;
   const at = picked === undefined ? number("entry") : messageEntry(picked, one.row.key, one.about.flow, trace);
-  if (at !== undefined && at < trace.length && (at < first || at >= first + TIMELINE_ENTRIES)) first = Math.min(at, newest);
+  if (at !== undefined && at < trace.length && (at < first || at >= first + TIMELINE_ENTRIES)) first = Math.min(at - (at % TIMELINE_ENTRIES), newest);
   const end = Math.min(trace.length, first + TIMELINE_ENTRIES);
   const places = trace.slice(first, end).flatMap((entry) => (entry.heading ? messagesWrittenAt(one.about.flow, entry.step, entry.pass) : []));
   return { first, end, part: end - first < trace.length ? { window: { first, last: end - 1, total: trace.length }, places } : null };

@@ -58,6 +58,12 @@ test("the steps bar and the Messages list say which entries they are drawn from,
   await until(() => files()[1] === "ordersOut", "the window that holds the message never drew");
   expect(files()).toEqual(["statusIn", "ordersOut", "invoiceOut", "desadvOut"]);
   expect(listNote()).toBe("From entries 0 to 499 of 527.");
+  // A press on another of them leaves the list as it is.
+  location.hash = `${AT}?message=${LONG}-m3&tab=messages`;
+  await until(() => reads.some((read) => read.includes(`${LONG}-m3`)), "the other message was never read");
+  await until(() => text(shown()?.querySelector(".tf-filelist [aria-current]")).includes("invoiceOut"), "the other message was never picked");
+  expect(files()).toEqual(["statusIn", "ordersOut", "invoiceOut", "desadvOut"]);
+  expect(listNote()).toBe("From entries 0 to 499 of 527.");
   // *Overview*'s short list too.
   location.hash = AT;
   await until(() => listNote() === "From entries 27 to 526 of 527.", "the short list never said its window");
@@ -73,11 +79,49 @@ test("a step's press marks its entry and brings it into view inside the window",
   expect(timeline.marked()[0]!.slice(0, 2)).toEqual(["Zero", "Step 2 of 4"]);
   await until(() => scrolled.length === 1, "the entry was never brought into view");
   expect(scrolled[0]).toBe(timeline.elements()[2]);
-  // The same entry's address without its window opens the one that holds it.
+  // The same entry's address without its window, from the newest one, opens the one it stands in.
+  location.hash = TRACE;
+  await until(() => timeline.line().startsWith("Showing entries 27 to 526 of 527."), "the newest window never drew");
   location.hash = `${AT}?entry=2&tab=trace`;
-  await until(() => timeline.line().startsWith("Showing entries 2 to 501 of 527."), "the entry's own window never drew");
+  await until(() => timeline.line() === "Showing entries 0 to 499 of 527.", "the entry's window never drew");
   expect(timeline.marked()[0]!.slice(0, 2)).toEqual(["Zero", "Step 2 of 4"]);
-  expect(scrolled, "the same entry stays where it is").toHaveLength(1);
+});
+
+test("a tick of a late pass opens Trace drawn down to its entry", async () => {
+  const scrolled = watchScrolls();
+  await openPage(AT);
+  await until(() => steps().length > 0, "the steps never drew");
+  press(steps.pass(0, 105));
+  await until(() => scrolled.length === 1, "the pass's entry was never brought into view");
+  expect(scrolled[0]).toBe(shown()!.querySelector('li.tf-tl-e[aria-current="true"]'));
+  expect(timeline.marked()[0]!.slice(0, 2)).toEqual(["Place", "Step 3 of 4, pass 111"]);
+});
+
+test("a long trace draws its first entries first, and whole at once on the way back to it", async () => {
+  await openPage(TRACE);
+  /** How many entries the trace held when it first drew. */
+  const landed = () =>
+    new Promise<number>((done) => {
+      const seen = new MutationObserver(() => {
+        const n = document.querySelectorAll("li.tf-tl-e").length;
+        if (n === 0) return;
+        seen.disconnect();
+        done(n);
+      });
+      seen.observe(document.body, { childList: true, subtree: true });
+    });
+  await until(() => timeline.elements().length === 500, "the trace never drew");
+  location.hash = `${AT}?tab=messages`;
+  await until(() => files().length > 0 && timeline.elements().length === 0, "the messages never drew");
+  const back = landed();
+  history.back();
+  expect(await back, "the reader stands where they left at once").toBe(500);
+  location.hash = AT;
+  await until(() => timeline.elements().length === 0, "Overview never drew");
+  const anew = landed();
+  location.hash = `${AT}?from=0&tab=trace`;
+  expect(await anew).toBe(60);
+  await until(() => timeline.elements().length === 500, "the rest never joined");
 });
 
 // -- A window that slides.

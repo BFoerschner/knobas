@@ -3,6 +3,7 @@
  * is said. The filter is the block's and calls nobody: a press answers in the frame after it, with no read.
  */
 import type { HeldValue, TimelineEntry } from "../../ipc/entity";
+import { scrollerOf } from "../../shell/near-view";
 import { windowWords } from "./values-by-step";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
@@ -60,17 +61,11 @@ export function wholeInView(el: Element): boolean {
   return true;
 }
 
-/** The nearest box around `el` that scrolls it up and down: the page's scroller, or a side panel's. */
-function scrollerOf(el: Element): Element | null {
-  for (let at = el.parentElement; at !== null; at = at.parentElement) {
-    const y = getComputedStyle(at).overflowY;
-    if (y === "auto" || y === "scroll") return at;
-  }
-  return null;
-}
+/** What a scroller still owes of the px {@link holdInView} moved it: it stands on whole ones, and a watch would add the rests up. */
+const owed = new WeakMap<Element, number>();
 
 /**
- * Holds what a reader sees of `list` where it stands while entries leave above it (#2861, ADR-0067: nothing moves once
+ * Holds what a reader sees of `list` where it stands while entries leave or join above it (#2861, ADR-0067: nothing moves once
  * drawn): a running trace's window slides as it grows, and no browser the app runs in holds the place itself. Called
  * before the list is drawn anew, it answers what to call after. A reader who has not scrolled into the list watches it
  * slide: there is nothing above them to leave.
@@ -85,17 +80,22 @@ export function holdInView(list: Element): () => void {
   });
   return () => {
     const kept = seen.find(([el]) => el.isConnected);
-    if (kept !== undefined) scroller.scrollTop += kept[0].getBoundingClientRect().top - kept[1];
+    if (kept === undefined) return;
+    const was = scroller.scrollTop;
+    const by = kept[0].getBoundingClientRect().top - kept[1] + (owed.get(scroller) ?? 0);
+    scroller.scrollTop = was + by;
+    const rest = by - (scroller.scrollTop - was);
+    owed.set(scroller, Math.abs(rest) < 1 ? rest : 0);
   };
 }
 
 /** The most of a text value its line draws: more than the widest line holds, so the line's own end cuts it first. */
 const LINE_LENGTH = 240;
 
-/** A text value on its one line (#2860): its spaces and line breaks run together, a long one's end left off. */
-export function valueLine(text: string): string {
+/** A text value on its one line (#2860): its spaces and line breaks run together, a long one's end left off, and an ellipsis where that or the source cut it. */
+export function valueLine({ text, cut }: Extract<HeldValue, { type: "text" }>): string {
   const line = text.slice(0, LINE_LENGTH).replace(/\s+/g, " ").trim();
-  return text.length > LINE_LENGTH ? `${line}…` : line;
+  return text.length > LINE_LENGTH || cut === true ? `${line}…` : line;
 }
 
 /** A text value whole, as it is said on hover, with a word where the source cut it. */

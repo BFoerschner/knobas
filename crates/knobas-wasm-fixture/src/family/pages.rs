@@ -1491,8 +1491,10 @@ fn entry_of(address: &PageAddress) -> Option<usize> {
 /// Up to the 1.13.0 build the first ones. From 1.14.0 on the newest, or those
 /// from `from` on, which *Read the 500 before* names; a window is always full,
 /// so one that would run past the trace's end begins earlier. An address that
-/// names an entry, or a message, outside of them shows those from it on: what
-/// a link leads to is shown however long the trace has grown since.
+/// names an entry, or a message, outside of them shows the 500 it stands
+/// among, counted from the trace's start: what a link leads to is shown
+/// however long the trace has grown since, and a press from one message to
+/// the next of the list leaves the list as it is.
 pub(crate) struct Shown {
     /// The first one, and the one after the last, as places in the trace.
     pub(crate) first: usize,
@@ -1518,7 +1520,7 @@ impl Shown {
         if let Some(at) = named(address, found, trace).filter(|at| *at < total)
             && !(first..first + TIMELINE_ENTRIES).contains(&at)
         {
-            first = at.min(newest);
+            first = (at - at % TIMELINE_ENTRIES).min(newest);
         }
         let end = total.min(first + TIMELINE_ENTRIES);
         Self {

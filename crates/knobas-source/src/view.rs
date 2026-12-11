@@ -417,8 +417,9 @@ impl SourceView {
     ///
     /// # Errors
     ///
-    /// The first window that is none, step or pass that names a key `keys`
-    /// lacks, or pass without a label, in words.
+    /// The first fault, in words: a window that is no part of a whole, a
+    /// step or a pass that names a key `keys` lacks, or a pass without a
+    /// label.
     pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::Steps { steps, window } = block else {

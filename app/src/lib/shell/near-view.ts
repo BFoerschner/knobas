@@ -58,7 +58,7 @@ export function whileNear(grow: () => boolean, margin = 1600) {
 }
 
 /** The nearest box that scrolls `el` up and down, or `null` (the viewport). */
-function scrollerOf(el: HTMLElement): Element | null {
+export function scrollerOf(el: Element): Element | null {
   for (let at = el.parentElement; at !== null; at = at.parentElement) {
     const y = getComputedStyle(at).overflowY;
     if (y === "auto" || y === "scroll") return at;

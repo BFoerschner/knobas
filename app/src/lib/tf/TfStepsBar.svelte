@@ -5,8 +5,8 @@
 
   The Builds run page draws it under its header; the *Steps* block draws it too. What a press on a segment does is the
   caller's (`link`): a segment it gives no link draws no press. A loop's passes (#2865) are ticks in a strip along the
-  foot of its one segment, each pressed over its whole height (`passHref`); Builds draws none. With no segments, the bar keeps its room as a quiet
-  outline, saying `empty` once there is something to say. A bar drawn from a part of a longer whole says which (`part`,
+  foot of its one segment, each pressed over its whole height (`passHref`); Builds draws none. With no segments, the bar
+  keeps its room as a quiet outline, saying `empty` once there is something to say. A bar drawn from a part of a longer whole says which (`part`,
   #2861) in a quiet line at its start, beside its segments, so it takes no height.
 -->
 <script lang="ts" generics="T extends BarSegment">
@@ -88,8 +88,8 @@
   </svg>
 {/snippet}
 
-<!-- A loop's ticks, over its segment: what each draws is in the strip, what it takes a press on is its whole column. A
-     tick no press reaches lets the press through to the segment. -->
+<!-- A loop's ticks, over its segment: what each draws is in the strip, what it takes a press on is its whole column,
+     so the segment itself is pressed where a pass names no view state. Such a tick says its tip over its strip alone. -->
 {#snippet ticks(segment: T, passes: readonly BarPass[])}
   {@const each = 100 / passes.length}
   {@const gaps = apart(segment, passes.length)}

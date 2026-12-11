@@ -7,14 +7,16 @@
   their place, so a read of the watch that adds entries draws them at the end and the drawn ones keep theirs. A timeline
   past the source's limit says it shows the first and how many there are, or which ones where it names their `start`
   (#2861), with the link to the ones before. An entry's key is then its place in the whole, so a window that slides as a
-  running trace grows keeps the entries drawn, and holds them where they stand under a reader who scrolled into them.
+  running trace grows keeps the entries drawn, and holds them where they stand under a reader who scrolled into them,
+  whether entries leave above them or join there.
 
   What an entry changed (#2860) stands under it, a line each, in every filter that keeps the entry: the name, what it was
   and what it became, or *gone*. A local one's edge is dashed. A text is drawn on one line and said whole on hover; a loose
   file is a chip that opens its address, as an entry's chips are.
 
-  A long list draws the window first, as Monitors does: its first entries in the frame it lands or a filter answers, and
-  more under them on each frame after. 500 entries with what each changed are 8,000 elements, 200 ms of a press at once.
+  A long list draws the window first: its first entries, more than the window holds, in the frame it lands or a filter
+  answers, and more under them on each frame after, so nothing in view moves. 500 entries with what each changed are 8,000
+  elements, 200 ms of a press at once. A return to a place in the list draws it whole, so the reader stands there at once.
 
   `focus` (#2810) is the entry the address leads to, as a press on a step names it: drawn marked (`aria-current`, an ink
   outline, as a selection is) and brought to the top of the page where it is not wholly in view, before the frame paints.
@@ -25,6 +27,7 @@
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
   import type { HeldValue, TimelineChip, TimelineEntry } from "../../ipc/entity";
+  import { scrollRestoring } from "../return-place";
   import { entryClock, holdInView, shownEntries, shownLine, SHOWS, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
 
   let {
@@ -49,10 +52,10 @@
 
   let show = $state<TimelineShow>("all");
   const shown = $derived(shownEntries(entries, show));
-  /** How many entries the first frame draws, more than a tall window holds, and how many join on each frame after. */
-  const FIRST_ENTRIES = 60;
+  /** How many entries the first frame draws, more than the window holds (an entry is 28 px high or more), and how many join on each frame after. */
+  const FIRST_ENTRIES = Math.max(60, Math.ceil(window.innerHeight / 20));
   const FILL_ENTRIES = 60;
-  let fill = $state(FIRST_ENTRIES);
+  let fill = $state(scrollRestoring() ? Infinity : FIRST_ENTRIES);
   /** What is drawn now: to the entry the address leads to and a window past it at least, or it could not be scrolled to. */
   const drawn = $derived.by(() => {
     const least = focus === undefined ? 0 : shown.indexOf(focus) + 1 + FIRST_ENTRIES;
@@ -60,10 +63,13 @@
   });
   $effect(() => {
     if (fill === Infinity) return;
-    // Every entry is drawn: one the watch brings from here on draws as it lands.
+    // Every entry is drawn, or a return began once the list had landed: one the watch brings from here on draws as it lands.
     const all = drawn.length === shown.length;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => (timer = setTimeout(() => (fill = all ? Infinity : fill + FILL_ENTRIES))));
+    const frame = requestAnimationFrame(() => {
+      if (all || scrollRestoring()) fill = Infinity;
+      else timer = setTimeout(() => (fill += FILL_ENTRIES));
+    });
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(timer);
@@ -85,7 +91,7 @@
   $effect.pre(() => {
     const [was, now] = [drawnFrom, first];
     drawnFrom = now;
-    if (was !== undefined && now > was) putBack = untrack(() => (list === undefined ? null : holdInView(list)));
+    if (was !== undefined && now !== was) putBack = untrack(() => (list === undefined ? null : holdInView(list)));
   });
   $effect(() => {
     void first;
@@ -121,7 +127,7 @@
 {#snippet held(value: HeldValue, was: boolean)}
   {#if value.type === "file"}{@render opened(value.opens)}
   {:else if value.text === ""}<span class="tf-tl-none">empty</span>
-  {:else}<span class={["tf-mono tf-tl-value", { "tf-tl-was": was }]} title={wholeValue(value)}>{valueLine(value.text)}</span>{/if}
+  {:else}<span class={["tf-mono tf-tl-value", { "tf-tl-was": was }]} title={wholeValue(value)}>{valueLine(value)}</span>{/if}
 {/snippet}
 
 <div class="tf-tl">
@@ -155,7 +161,7 @@
             <ul class="tf-tl-changes" aria-label="Changes">
               {#each entry.changes as change, c (c)}
                 <li class={["tf-tl-change", { "tf-tl-local": change.local === true }]}>
-                  <span class="tf-mono tf-tl-name" title={change.local === true ? "Local to one path" : undefined}>{change.name}</span>
+                  <span class="tf-mono tf-tl-name" title={change.local === true ? `${change.name}, local to one path` : change.name}>{change.name}</span>
                   {#if change.before !== undefined}{@render held(change.before, true)}{" "}<span class="tf-tl-to">→</span>{:else}<span class="tf-tl-to">=</span>{/if}
                   {#if change.after !== undefined}{@render held(change.after, false)}{:else}<span class="tf-tl-none">gone</span>{/if}
                 </li>

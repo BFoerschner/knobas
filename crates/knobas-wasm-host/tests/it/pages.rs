@@ -1239,11 +1239,12 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
         assert!(part.entries[focus].heading);
         assert_eq!(part.entries[focus].label, "Place");
     }
-    // One outside of the newest window, as a link kept from before names it.
+    // One outside of the newest window, as a link kept from before names it:
+    // the 500 it stands among, the ones *Read the 500 before* shows.
     let opened = read(&[("tab", "trace"), ("entry", "2")]).await;
     let part = part_of(&opened);
-    assert_eq!(part.said, (Some(2), Some(527), Some(0)));
-    assert_eq!(part.entries[0].text, "Step 2 of 4");
+    assert_eq!(part.said, (Some(0), Some(527), Some(2)));
+    assert_eq!(part.entries[2].text, "Step 2 of 4");
 
     // The messages the window's entries wrote, without the one a message
     // written again follows where the window begins after it.

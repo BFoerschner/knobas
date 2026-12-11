@@ -205,7 +205,7 @@ test("a value longer than its line is drawn cut, with its whole on hover", async
   await openPage(`${YARD}/transfer/${STOPPED_COUNT}?tab=trace`);
   await until(() => timeline().length > 3, "the trace never drew");
   const list = changesOf(timeline.elements()[0]).find((change) => text(change).startsWith("packingList"))!;
-  const value = list.querySelector<HTMLElement>("[title]")!;
+  const value = list.querySelector<HTMLElement>(".tf-tl-value")!;
   expect(text(value)).toMatch(/^00001;.*…$/);
   expect(text(value).length).toBeLessThan(250);
   // The fake's list is 70,000 bytes, which the adapter cuts at what a value holds (64 KiB) and says so.
@@ -214,7 +214,7 @@ test("a value longer than its line is drawn cut, with its whole on hover", async
   expect(value.title).toMatch(/\(cut by the source\)$/);
   // A short value says itself on hover too.
   const status = changesOf(timeline.elements()[0]).find((change) => text(change).startsWith("status "))!;
-  expect(status.querySelector<HTMLElement>("[title]")!.title).toBe("opening");
+  expect(status.querySelector<HTMLElement>(".tf-tl-value")!.title).toBe("opening");
 });
 
 test("Steps and Problems keep the changes of the entries they keep", async () => {
