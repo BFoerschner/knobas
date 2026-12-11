@@ -779,8 +779,8 @@ impl SourceView {
                     ));
                 }
             }
-            // A block over an earlier part leaves out the entry the item
-            // stands at, and says so all the same: no column is drawn so.
+            // A block over another part of the whole leaves out the entry the
+            // item stands at, and says so all the same: no column is drawn so.
             let left_out = |entry: u64| {
                 window.as_ref().is_some_and(|window| {
                     !(window.first..=window.last).contains(&entry) && entry < window.total
@@ -801,7 +801,7 @@ impl SourceView {
                 None if !columns.is_empty() => {
                     return Err(
                         "a values by step block has columns and no `focus`: name the entry it opens on, \
-                         the one the item stands at unless the address names another"
+                         such as the one the item stands at"
                             .to_owned(),
                     );
                 }
@@ -1745,7 +1745,8 @@ pub enum Block {
         before: Option<ValuesBefore>,
         /// The entry the block opens on: the one the address names, where
         /// the adapter reads one from it, else the one the item stands or
-        /// stopped at. Counted from 0 in the item's whole record, unlike a
+        /// stopped at, or the newest the block covers where its `window`
+        /// leaves that one out. Counted from 0 in the item's whole record, unlike a
         /// [`Block::Timeline`]'s `focus`, which is a place among that block's
         /// own entries. It falls in a column, and is absent only where the
         /// block has none (battery clause 44). Left out when `None`.
@@ -1758,8 +1759,10 @@ pub enum Block {
         /// Counted from 0 in the item's whole record, unlike a
         /// [`Block::Timeline`]'s `focus`. It falls in a column, or among the
         /// entries of the whole that `window` leaves out, and then no column
-        /// is drawn so (battery clause 44). `None`, the default, is an item
-        /// that stands at `focus`. Left out when `None`.
+        /// is drawn so (battery clause 44): an entry the item stands at has a
+        /// column, though it wrote nothing. `None`, the default, is an item
+        /// that stands at `focus`, or a block without columns. Left out when
+        /// `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         stands: Option<u64>,
@@ -4026,6 +4029,18 @@ mod tests {
         earlier["stands"] = json!(40);
         let error = check(&earlier).expect_err("past the whole");
         assert!(error.contains("`stands` is entry 40"), "{error}");
+        earlier["stands"] = json!(3);
+        assert_eq!(check(&earlier), Ok(()), "before the window");
+        // Without a window the block covers the whole, so a column holds it.
+        let mut whole = sound.clone();
+        whole.as_object_mut().unwrap().remove("window");
+        assert_eq!(check(&whole), Ok(()));
+        whole["stands"] = json!(34);
+        let error = check(&whole).expect_err("past every column");
+        assert!(error.contains("`stands` is entry 34"), "{error}");
+        let error = check(&json!({ "type": "values_by_step", "columns": [], "writes": [], "stands": 0 }))
+            .expect_err("no column to stand in");
+        assert!(error.contains("`stands` is entry 0"), "{error}");
         // 64 KiB stands.
         let mut full = sound.clone();
         full["writes"][0]["after"]["text"] = json!("x".repeat(VALUE_TEXT));

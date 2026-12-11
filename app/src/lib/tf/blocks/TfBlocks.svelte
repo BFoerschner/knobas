@@ -160,11 +160,13 @@
     valuesView?: ValuesViewHost | undefined;
   }
 
-  /** The view of a *values by step* block that the reader picked on the page (#2863), for every item of it. */
+  /** What the page keeps of a *values by step* block: the view the reader picked (#2863), for every item of it, and where they stood, per address. */
   export interface ValuesViewHost {
     /** The picked view, `null` for none, `undefined` until the backend has said. */
     picked: () => ValuesView | null | undefined;
     pick: (view: ValuesView) => void;
+    /** The address drawn, in one string: the block of another one is made anew, though its place in the view is the same. */
+    address: () => string | null;
     /** Where the reader stood in the block on the address drawn; `undefined` for nowhere yet. */
     place: () => ValuesPlace | undefined;
     keep: (place: ValuesPlace) => void;
@@ -383,7 +385,9 @@
     <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} part={block.window ?? null} />
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
-    <TfValuesByStep {block} kept={host.valuesView ?? null} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+    {#key host.valuesView?.address()}
+      <TfValuesByStep {block} kept={host.valuesView ?? null} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+    {/key}
   {:else if block.type === "picture"}
     <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. -->
     {@const [state, reads] = [host.viewState, host.loose]}

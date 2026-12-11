@@ -437,8 +437,10 @@
     page === undefined ? [] : [{ name: page.name }, { name: source?.display_name || sourceId || "", ...(source ? { href: pageHash(section, source.id, "") } : {}) }],
   );
   const view = $derived(reads.view);
+  /** Every block of the view, those an arrangement holds too. */
+  const drawnBlocks = () => view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock) ?? [];
   /** The address drawn, where its view has one *values by step* block: of two, one place would be the other's too. */
-  const valuesAt = $derived(view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock).filter((block) => block.type === "values_by_step").length === 1 ? reads.drawn : null);
+  const valuesAt = $derived(drawnBlocks().filter((block) => block.type === "values_by_step").length === 1 ? reads.drawn : null);
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(pageHead(view) !== null);
 
@@ -552,15 +554,16 @@
         fileLists.push(list);
         return () => fileLists.splice(fileLists.indexOf(list), 1);
       },
-      named: () => view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock).flatMap((block) => (block.type === "file_list" ? block.files : [])) ?? [],
+      named: () => drawnBlocks().flatMap((block) => (block.type === "file_list" ? block.files : [])),
     },
-    // The view of a *values by step* block (#2863): the page's, whatever the item and its source.
+    // The view of a *values by step* block (#2863) is the page's, whatever the item and its source; where the reader stood is the address's.
     valuesView: {
       picked: () => valuesView,
       pick: (view) => {
         if (page === undefined) return;
         pickView(page.role, view).catch((cause: unknown) => push({ text: `Could not keep the view for ${page.name}: ${ipcErrorMessage(cause)}`, tone: "err" }));
       },
+      address: () => reads.drawn,
       place: () => (valuesAt === null ? undefined : placeAt(valuesAt)),
       keep: (place) => {
         if (valuesAt !== null) keepPlace(valuesAt, place);

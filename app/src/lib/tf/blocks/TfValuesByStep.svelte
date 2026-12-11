@@ -38,7 +38,7 @@
     hrefAt,
   }: {
     block: ValuesBlock;
-    /** The view the reader picked on the page; `null` on a detail, whose pick lasts as long as the block is drawn. */
+    /** The view the reader picked on the page, and where they stood on this address; `null` on a detail, where both last as long as the block is drawn. */
     kept: ValuesViewHost | null;
     /** The address a held file's chip opens, as its link's `href`; `null` where the view stands on no page. */
     hrefOf: (opens: PageLink) => string | null;
