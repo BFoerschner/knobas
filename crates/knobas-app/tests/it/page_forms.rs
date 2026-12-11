@@ -162,6 +162,20 @@ async fn a_save_whose_lane_changed_since_it_was_read_is_held() {
     assert_eq!(settled(&state, queued[0].id).await, WriteState::Held);
     let (_, fields, _) = form_of(&state, "reefer").await;
     assert_eq!(value(&fields, "speed"), "20", "nothing written over it");
+    // The change someone else made is the lane's newest version (#2876), so
+    // the version marked current is the one the form shows.
+    let history: Vec<(String, Option<String>, bool)> = history_of(&state, "reefer")
+        .await
+        .into_iter()
+        .map(|(key, second, revert)| (key, second, revert.is_some()))
+        .collect();
+    assert_eq!(
+        history,
+        [
+            ("Version 2".to_owned(), Some("current".to_owned()), false),
+            ("Version 1".to_owned(), None, true)
+        ]
+    );
     state.scheduler.shutdown().await;
 }
 
