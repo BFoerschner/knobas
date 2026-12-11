@@ -285,6 +285,40 @@ pub async fn page_view<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// Send a source action **directly** (spec #2870, #2874,
+/// [`crud::direct_action`]): a form's *Test*, at once, never queued, to the
+/// source its target names, which must declare it direct. Its answer is
+/// *done* with an optional line, *refused* with the source's reason, or
+/// *unanswered* when it went out and none came. In the interactive lane, as
+/// a person's; the page counts it toward the source's four in flight.
+///
+/// # Errors
+///
+/// `invalid` for a target that is no entity id, `not_found` for a source no
+/// longer configured, `internal` for an action the source does not declare
+/// direct (refused by name, nothing sent), and the source's failure as any
+/// write's maps.
+#[tauri::command]
+pub async fn direct_action<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    action: knobas_source::direct::DirectAction,
+) -> Result<crud::DirectReply, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let source_id = action
+        .entity
+        .split_once(':')
+        .map(|(source, _)| source.to_owned());
+    crud::direct_action(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        action,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, source_id.as_deref()))
+}
+
 /// What the byte read of a loose file came to (spec #2838, #2843): the
 /// first line of [`loose_bytes`]' raw answer, its JSON, before the bytes.
 /// Every outcome but [`Read`](Self::Read) and [`Kept`](Self::Kept) comes

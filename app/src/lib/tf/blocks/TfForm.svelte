@@ -11,12 +11,17 @@
   saved value is read back its mark goes. Drawn from the mirror, the fields are read-only and *Save* is off with the
   reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
   another lane.
+
+  *Test* (#2874), where the form has one and the host sends it (`host.direct`), sends its action directly with every
+  field as read and as edited: nothing is queued and nothing read after it. Its answer stands beside the buttons in its
+  tone, until a field changes or *Test* is pressed again; an answer to values since edited is dropped.
 -->
 <script lang="ts">
   import type { FormField, ViewAction } from "../../ipc/entity";
+  import { ipcErrorMessage } from "../../ipc";
   import TfStateChip from "../TfStateChip.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
-  import { changedValues, fieldProblem, keptEdits, markOf, saveBlocked, shownValue, type FormBlock } from "./form";
+  import { changedValues, directFields, fieldProblem, keptEdits, markOf, saidOf, saveBlocked, shownValue, testBlocked, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -49,13 +54,46 @@
     line_comments: "none",
   });
   const on = $derived<ActOn>({ entity: null, title: block.title ?? "", place: "form" });
+  const testLabel = $derived(block.test?.label ?? "Test");
+  const testOff = $derived(testBlocked(block, edits));
+  /** What *Test* answered, beside the buttons; `null` once a field changes. */
+  let said = $state<Said | null>(null);
+  /** Whether a *Test* is out. */
+  let testing = $state(false);
+  /** Each *Test* and each edit counts: an answer to an earlier one lands nowhere. */
+  let asked = 0;
   const echo = $derived(host.echo?.([action], on) ?? null);
+
+  /** A field changed: what *Test* said, or will say, is of other values. */
+  function forgetTest(): void {
+    asked += 1;
+    said = null;
+    testing = false;
+  }
 
   function edit(field: FormField, value: string): void {
     if (field.read_only === true) return;
     const next = new Map(edits);
     next.set(field.id, value);
     edits = keptEdits(block.fields, next);
+    forgetTest();
+  }
+
+  async function test(): Promise<void> {
+    const direct = host.direct;
+    if (block.test === undefined || direct === undefined || testOff !== null || testing) return;
+    forgetTest();
+    const mine = asked;
+    testing = true;
+    let answer: Said;
+    try {
+      answer = saidOf(await direct({ id: block.test.id, item: block.item ?? null, fields: directFields(block.fields, edits) }), testLabel);
+    } catch (error) {
+      answer = { tone: "err", text: ipcErrorMessage(error) };
+    }
+    if (mine !== asked) return;
+    said = answer;
+    testing = false;
   }
 
   function save(): void {
@@ -111,6 +149,7 @@
     {/each}
   </div>
   <div class="tf-bform-acts">
+    {#if said !== null}<p class="tf-bform-said tf-{said.tone}" role="status">{said.text}</p>{/if}
     {#if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}
     {#if blocked !== null}<p class="tf-dwhy" role="status">{blocked}</p>{/if}
     <button
@@ -119,9 +158,21 @@
       aria-disabled={edits.size === 0 ? "true" : undefined}
       title={edits.size === 0 ? "Nothing to reset." : undefined}
       onclick={() => {
-        if (edits.size > 0) edits = new Map();
+        if (edits.size > 0) {
+          edits = new Map();
+          forgetTest();
+        }
       }}>Reset</button
     >
+    {#if block.test !== undefined && host.direct !== undefined}
+      <button
+        type="button"
+        class="tf-btn tf-sm"
+        aria-disabled={testOff !== null || testing ? "true" : undefined}
+        title={testOff ?? undefined}
+        onclick={() => void test()}>{testing ? (block.test.label === undefined ? "Testing…" : `${testLabel}…`) : testLabel}</button
+      >
+    {/if}
     <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null ? "true" : undefined} title={blocked ?? undefined} onclick={save}>{saveLabel}</button>
   </div>
 </section>

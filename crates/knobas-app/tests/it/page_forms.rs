@@ -4,11 +4,15 @@
 //! settings as a form; its *Save* is queued as the page queues it, one
 //! source action on the lane's item carrying the changed fields' new values
 //! by field id, and goes through the write queue like every other write.
+//! Its *Test* is a direct call (#2874), answered at once, queued nowhere.
 
 use std::collections::BTreeMap;
 
+use knobas_app::sources::crud::DirectReply;
 use knobas_app::sources::{SourcesState, write_queue};
 use knobas_core::write_queue::WriteState;
+use knobas_source::Tone;
+use knobas_source::direct::{DirectAction, DirectField, DirectLine};
 use knobas_source::page::PageAddress;
 use knobas_source::view::{Block, FormField, FormKind};
 use serde_json::json;
@@ -162,5 +166,131 @@ async fn a_save_whose_lane_changed_since_it_was_read_is_held() {
     assert_eq!(settled(&state, queued[0].id).await, WriteState::Held);
     let (_, fields, _) = form_of(&state, "reefer").await;
     assert_eq!(value(&fields, "speed"), "20", "nothing written over it");
+    state.scheduler.shutdown().await;
+}
+
+/// A lane's *Test* as the shell sends it (#2874): the form's test action
+/// on its item, with every field as read and `speed` edited.
+fn tested(item: &str, fields: &[FormField], id: &str, speed: &str) -> DirectAction {
+    DirectAction {
+        id: id.to_owned(),
+        entity: item.to_owned(),
+        address: None,
+        fields: fields
+            .iter()
+            .map(|field| {
+                let read = value(fields, &field.id);
+                let edited = if field.id == "speed" {
+                    speed.to_owned()
+                } else {
+                    read.clone()
+                };
+                DirectField::Plain {
+                    id: field.id.clone(),
+                    read,
+                    edited,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The form's *Test* action's id.
+async fn test_of(state: &SourcesState, lane: &str) -> String {
+    let view = read(state, &settings_of(lane)).await;
+    match view.every_block().last() {
+        Some(Block::Form {
+            test: Some(test), ..
+        }) => test.id.clone(),
+        other => panic!("a form with Test on {lane}'s Settings tab: {other:?}"),
+    }
+}
+
+/// How many writes the queue holds, and how many activity lines there are.
+async fn rows(state: &SourcesState) -> (i64, i64) {
+    sqlx::query_as(
+        "select (select count(*) from knobas.write_queue), (select count(*) from knobas.activity)",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap()
+}
+
+/// **Test is a direct call** (#2874): the reefer lane's *Test* answers the
+/// fixture's line for a speed limit it takes and its reason for one over
+/// 40, at once. It changes nothing on the source, reads nothing after it
+/// (the lane changed on the source before it, and the mirror still holds
+/// what it held), and leaves no row in the write queue and no activity
+/// line. The lane's *Save*, which is queued, sent directly is refused by
+/// name with nothing sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_answers_at_once_and_changes_and_reads_nothing() {
+    let state = movable("page_forms_test").await;
+    synced(&state).await;
+    let (item, fields, save_id) = form_of(&state, "reefer").await;
+    let test_id = test_of(&state, "reefer").await;
+    let (_, activity) = rows(&state).await;
+
+    // Someone else changes the lane's speed limit on the source.
+    let kept = knobas_app::sources::crud::reachable_transitions(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        r#"yard:kept:set lane-settings-reefer {"name":"Reefer lane","note":"","speed":"20","mode":"steady","night":false}"#,
+    )
+    .await
+    .expect("the script runs");
+    assert_eq!(kept, ["ok"]);
+
+    let direct = |action: DirectAction| {
+        knobas_app::sources::crud::direct_action(
+            &state.pool,
+            &state.secrets,
+            &state.registry,
+            &state.live,
+            action,
+        )
+    };
+    assert_eq!(
+        direct(tested(&item, &fields, &test_id, "35")).await.unwrap(),
+        DirectReply::Done {
+            line: Some(DirectLine {
+                tone: Tone::Ok,
+                text: "The yard would take these settings.".into()
+            })
+        }
+    );
+    assert_eq!(
+        direct(tested(&item, &fields, &test_id, "45")).await.unwrap(),
+        DirectReply::Refused {
+            reason: "Reefer lane can't be set faster than 40 km/h: 45 km/h is over it".into()
+        }
+    );
+    let refused = direct(tested(&item, &fields, &save_id, "35"))
+        .await
+        .expect_err("a queued action is not sent directly")
+        .to_string();
+    assert!(
+        refused.contains("\"save_lane_settings\"") && refused.contains("nothing was sent"),
+        "{refused}"
+    );
+
+    assert_eq!(
+        mirrored(&state, &item).await["speed"],
+        "25",
+        "nothing read after it"
+    );
+    let (_, fields, _) = form_of(&state, "reefer").await;
+    assert_eq!(
+        value(&fields, "speed"),
+        "20",
+        "nothing changed on the source"
+    );
+    assert_eq!(
+        rows(&state).await,
+        (0, activity),
+        "no queue row, no activity line"
+    );
     state.scheduler.shutdown().await;
 }

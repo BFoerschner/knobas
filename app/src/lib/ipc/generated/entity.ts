@@ -1,4 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
+import type { SecretText } from "./passwords";
 import type { BuildParameter, Markup, ReviewSide, Trigger, WriteState } from "./sources";
 
 /**
@@ -1244,6 +1245,42 @@ reason: string,
  * RFC 3339 on the wire.
  */
 at: string, };
+
+/**
+ * A source action sent directly: what
+ * [`Source::direct_action`](crate::Source::direct_action) is handed.
+ */
+export type DirectAction = { 
+/**
+ * The source action's id, one the descriptor declares direct.
+ */
+id: string, 
+/**
+ * Its target, an entity id in this source's namespace: the form's item,
+ * or, for a form that names none, the address's
+ * [`target`](PageAddress::target).
+ */
+entity: string, 
+/**
+ * The page address the form was drawn on, where it targets that rather
+ * than an item. Left out when `None`.
+ */
+address?: PageAddress, 
+/**
+ * Every field of the form, in its order.
+ */
+fields: Array<DirectField>, };
+
+/**
+ * One field of the form a direct action is sent from: every field, changed
+ * or not, by its id.
+ */
+export type DirectField = { "kind": "plain", id: string, read: string, edited: string, } | { "kind": "secret", id: string, set: boolean, edited: SecretText | null, };
+
+/**
+ * A line a direct action answers with: drawn beside the form in its tone.
+ */
+export type DirectLine = { tone: Tone, text: string, };
 
 /**
  * One step of a page's parent chain.

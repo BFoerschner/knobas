@@ -5,9 +5,12 @@
  * limit (a number, `km/h` beside it), a mode (a choice) and night shifts (on/off), saved by the source action
  * {@link SAVE_LANE}. A save the fake's queue sends ({@link fakeLaneSave}) keeps the new settings, so the next read
  * shows them, and refuses a speed limit that is no number (an empty one is none), a mode with no option, a blank name
- * and a field the form doesn't draw, as the fixture does.
+ * and a field the form doesn't draw, as the fixture does. Its *Test* ({@link TEST_LANE}, #2874) is sent directly
+ * ({@link fakeLaneTest}): it refuses a speed limit over 40 with the fixture's reason, takes anything else with its line,
+ * and keeps nothing.
  */
-import type { ViewBlock } from "../../../../ipc/entity";
+import type { DirectAction, ViewBlock } from "../../../../ipc/entity";
+import type { DirectReply } from "../../../../ipc/sources";
 import { keyOf } from "../../../../time/format";
 import { keepSeed } from "../../fake-seed";
 
@@ -16,6 +19,9 @@ export const SETTINGS_TAB = "settings";
 
 /** The source action a lane's *Save* queues. */
 export const SAVE_LANE = "save_lane_settings";
+
+/** The source action a lane's *Test* sends directly, a check (#2874). */
+export const TEST_LANE = "test_lane_settings";
 
 /** The *Settings* tab, on a lane's own address only. */
 export const SETTINGS_TAB_OF = { name: "Settings", key: "tab", value: SETTINGS_TAB };
@@ -64,6 +70,7 @@ export function laneForm(sourceId: string, lane: string): ViewBlock | null {
       { id: "night", label: "Night shifts", description: "The lane runs between 22:00 and 06:00 too.", kind: { type: "on_off", value: settings.night } },
     ],
     save: { id: SAVE_LANE },
+    test: { id: TEST_LANE },
   };
 }
 
@@ -98,4 +105,27 @@ export function fakeLaneSave(op: { entity?: string; id?: string; fields?: Record
   if (settings === undefined) return { refused: `the yard has no lane "${op.entity}"` };
   const next = saved(settings, op.fields ?? {});
   return typeof next === "string" ? { refused: next } : { apply: () => KEPT.set(lane, next) };
+}
+
+/**
+ * A source action sent directly to the yard (#2874), as the fixture answers one: a lane's *Test* refuses a speed limit
+ * over 40 km/h (or one that is no number) with its reason and takes anything else with its line, keeping nothing; any
+ * other action is refused by name, nothing sent, as the backend refuses one the descriptor does not declare direct.
+ */
+export function fakeLaneTest(action: DirectAction): DirectReply {
+  const source = action.entity.slice(0, action.entity.indexOf(":"));
+  if (action.id !== TEST_LANE) {
+    throw { code: "internal", message: `source: source "${source}" does not declare the source action "${action.id}" as one sent directly, so nothing was sent`, source_id: source };
+  }
+  const lane = keyOf(action.entity).replace(/^lane-/, "");
+  const settings = settingsOf(lane);
+  if (settings === undefined) throw { code: "internal", message: `source: the yard has no lane "${keyOf(action.entity)}"`, source_id: source };
+  const field = action.fields.find((one) => one.id === "speed");
+  const speed = (field?.kind === "plain" ? field.edited : settings.speed).trim();
+  if (speed !== "") {
+    const limit = Number(speed);
+    if (!Number.isFinite(limit)) return { kind: "refused", reason: `the speed limit "${speed}" is no number` };
+    if (limit > 40) return { kind: "refused", reason: `${settings.name} can't be set faster than 40 km/h: ${speed} km/h is over it` };
+  }
+  return { kind: "done", line: { tone: "ok", text: "The yard would take these settings." } };
 }

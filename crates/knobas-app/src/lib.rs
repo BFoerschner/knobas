@@ -1198,6 +1198,7 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // foot (§10.8).
         commands::sources::installed_pages,
         commands::sources::page_view,
+        commands::sources::direct_action,
         commands::sources::page_held,
         // The rail of a source's page (spec #2719, #2735), appended at the
         // foot (§10.8).

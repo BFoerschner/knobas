@@ -1801,6 +1801,62 @@ pub async fn page_view(
         .map(|(view, _)| Some(view))
 }
 
+/// What a source action sent directly came to (spec #2870, #2874): the
+/// source's answer, or that it went out and none came. A failure is an
+/// error, as any write's.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export_to = "sources.ts")]
+pub enum DirectReply {
+    /// Done, with the source's line where it has one.
+    Done {
+        line: Option<knobas_source::direct::DirectLine>,
+    },
+    /// The source would not, and why, in its words.
+    Refused { reason: String },
+    /// It went out and no answer came ([`NO_ANSWER`]): it may have been
+    /// stored, and knobas never sends it again.
+    Unanswered { message: String },
+}
+
+/// What a source action sent directly says when it went out and got no
+/// answer (#2874).
+pub const NO_ANSWER: &str = "No answer from the source: it may have been stored";
+
+/// Send `action` directly to the source its target names (spec #2870,
+/// #2874, ADR-0065): at once, never queued, a form's *Test* or a *Save* that
+/// changes a secret. Only an action the source's descriptor declares direct
+/// is sent; any other is refused by name with nothing sent. Nothing of it
+/// rests: no queue row, no activity line, no log line with a value, no read
+/// cache. Nothing is read after it here: a check changes nothing, and a
+/// direct write's read-back is its caller's. It runs in the interactive
+/// lane, the default, as a person's.
+///
+/// # Errors
+///
+/// [`SourcesError::Invalid`] for a target that is no entity id,
+/// [`SourcesError::NotFound`] for a source no longer configured, and the
+/// source's own refusal of an undeclared action or failure, as any write's.
+pub async fn direct_action(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    action: knobas_source::direct::DirectAction,
+) -> Result<DirectReply, SourcesError> {
+    use knobas_source::direct::DirectAnswer;
+    let lent = live.source(pool, secrets, registry, &action.entity).await?;
+    lent.source.descriptor().declares_direct(&action.id)?;
+    match lent.source.direct_action(action).await {
+        Ok(DirectAnswer::Done { line }) => Ok(DirectReply::Done { line }),
+        Ok(DirectAnswer::Refused { reason }) => Ok(DirectReply::Refused { reason }),
+        Err(knobas_source::SourceError::Unconfirmed { .. }) => Ok(DirectReply::Unanswered {
+            message: NO_ANSWER.to_owned(),
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// A loose file as a read asks for it (#2843): the source whose view named
 /// it, the address or item that view answered for, and the loose file as
 /// it named it.
