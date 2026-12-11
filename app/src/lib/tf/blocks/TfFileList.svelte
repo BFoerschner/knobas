@@ -15,7 +15,8 @@
   - **Written again** (story 5, #2869): a row whose file follows another of the list says so after its line, from
     `follows` alone: it is the one that offers *Compare with before*.
   - **Cut** (#2869): a list the source cut at a limit says under its rows that these are the first of how many, as a
-    timeline does.
+    timeline does. A short one's line links the view state its rows open, which holds the whole list (#2892).
+  - **Its keys said** (#2892): the list with its viewer ends in `[` `]` *file*, and `J` `K` *row* where they step.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
 -->
 <script module lang="ts">
@@ -142,7 +143,13 @@
       <p class="tf-dim tf-filelist-none">No files.</p>
     {/each}
     {#if total !== null && total > files.length}
-      <p class="tf-dim tf-filelist-cut">Showing the first {files.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} files.</p>
+      <p class="tf-dim tf-filelist-cut">Showing the first {files.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} files.{#if opens !== null && place !== null}{" "}<a href={place.hrefAt(opens)}>All files</a>{/if}</p>
+    {/if}
+    {#if reads !== null && keys !== null}
+      <p class="tf-filelist-keys">
+        <span title="The file before and the file after"><kbd>[</kbd><kbd>]</kbd> file</span>
+        {#if keys.walks()}<span title="The next and the previous row of the table this was opened from"><kbd>J</kbd><kbd>K</kbd> row</span>{/if}
+      </p>
     {/if}
   </nav>
   {#if reads !== null}

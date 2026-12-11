@@ -182,5 +182,9 @@
 .tf-filelist-name .tf-dim { font-size: calc(var(--t-xs) * var(--fs)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-filelist-size { flex: none; font-size: calc(var(--t-xs) * var(--fs)); font-variant-numeric: tabular-nums; }
 .tf-filelist-none, .tf-filelist-cut { margin: 0; padding: 6px 8px; }
+.tf-filelist-cut a { text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+/* The list's keys (#2892), under its files: as the document rail's (`.tf-oas-keys`). */
+.tf-filelist-keys { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 3px -6px 0; padding: 8px 14px 4px; border-top: 1px solid var(--rule-2); font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-filelist-keys span { display: inline-flex; align-items: center; gap: 3px; }
 .tf-filelist-view { min-width: 0; }
 @media (max-width: 1180px) { .tf-filelist { grid-template-columns: minmax(0, 1fr); } .tf-filelist-files { position: static; } }

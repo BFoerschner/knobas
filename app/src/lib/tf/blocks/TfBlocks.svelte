@@ -170,6 +170,8 @@
      * pick in the address shows the last file with it, else its first. `null` on any other address.
      */
     carried: () => string | null;
+    /** Whether `J` and `K` step here: the address was opened from a table, and the list says the two keys (#2892). */
+    walks: () => boolean;
     /** The list joins the page's keys while it draws its viewer; answers its leave. */
     join: (list: FileListKeys) => () => void;
   }
