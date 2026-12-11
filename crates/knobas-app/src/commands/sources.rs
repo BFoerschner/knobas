@@ -619,20 +619,23 @@ fn head_of(output: &crate::file_pipeline::PipeOutput) -> Vec<u8> {
 /// its bytes: the viewer's `sniffBytes` for a PDF, an image, a zip, gzip and
 /// zstd (`app/src/lib/render/value-guess.ts`).
 fn head_ending(head: &[u8]) -> Option<&'static str> {
-    let known: [(&[u8], usize, &str); 8] = [
-        (b"%PDF-", 0, ".pdf"),
-        (b"\x89PNG", 0, ".png"),
-        (b"\xff\xd8\xff", 0, ".jpg"),
-        (b"GIF8", 0, ".gif"),
-        (b"WEBP", 8, ".webp"),
-        (b"PK\x03\x04", 0, ".zip"),
-        (b"\x1f\x8b", 0, ".gz"),
-        (b"\x28\xb5\x2f\xfd", 0, ".zst"),
+    if head.starts_with(b"RIFF") && head.get(8..).is_some_and(|h| h.starts_with(b"WEBP")) {
+        return Some(".webp");
+    }
+    let known: [(&[u8], &str); 8] = [
+        (b"%PDF-", ".pdf"),
+        (b"\x89PNG", ".png"),
+        (b"\xff\xd8\xff", ".jpg"),
+        (b"GIF87a", ".gif"),
+        (b"GIF89a", ".gif"),
+        (b"PK\x03\x04", ".zip"),
+        (b"\x1f\x8b", ".gz"),
+        (b"\x28\xb5\x2f\xfd", ".zst"),
     ];
     known
         .into_iter()
-        .find(|(magic, at, _)| head.get(*at..).is_some_and(|h| h.starts_with(magic)))
-        .map(|(_, _, ending)| ending)
+        .find(|(magic, _)| head.starts_with(magic))
+        .map(|(_, ending)| ending)
 }
 
 /// The ending a content type names, `None` for one that names none: the
@@ -2188,6 +2191,11 @@ mod tests {
             "Shipping/invoiceOut"
         );
         assert_eq!(named("invoice.bin", b"%PDF-1.4"), "invoice.bin");
+        // The viewer's `sniffBytes` words: a WebP is a RIFF file, a GIF says its version.
+        assert_eq!(named("still", b"RIFF\0\0\0\0WEBPVP8 "), "still.webp");
+        assert_eq!(named("note", b"xxxxxxxxWEBP"), "note");
+        assert_eq!(named("anim", b"GIF89a\x01\0"), "anim.gif");
+        assert_eq!(named("gift", b"GIF8 card"), "gift");
     }
 }
 
