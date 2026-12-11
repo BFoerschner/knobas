@@ -312,6 +312,10 @@ a.tf-vbs-v { text-decoration: none; }
 @media (max-width: 1100px) { .tf-vbs-side, .tf-vbs-hist { max-height: clamp(200px, 100vh - 420px, 720px); } }
 @media (min-width: 901px) and (max-width: 1100px) { .tf-vbs-beside .tf-vbs-at { grid-template-columns: 130px minmax(0, 1fr); gap: 12px; } }
 @media (max-width: 900px) { .tf-vbs-at { grid-template-columns: minmax(0, 1fr); } .tf-vbs-side { position: static; max-height: 220px; } }
+/* There the whole page scrolls, so a history can't keep in view: it's brought there as it opens (`TfValueHistory`). A window
+   narrower still, as a zoomed one is, leaves the values no room beside it, so it stands over them. */
+@media (max-width: 900px) { .tf-vbs-hist { position: static; } }
+@media (max-width: 760px) { .tf-vbs-beside { grid-template-columns: minmax(0, 1fr); } .tf-vbs-hist { order: -1; max-height: 220px; } }
 
 /* A picture (spec #2857, #2866, `TfPicture.svelte`): an image on a light plate in either theme, since it is drawn for
    white paper. So the plate is white and takes the light side's tones, whichever theme is on. It is as wide as the block,

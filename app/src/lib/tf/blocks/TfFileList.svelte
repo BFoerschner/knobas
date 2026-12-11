@@ -43,6 +43,7 @@
   import { untrack } from "svelte";
 
   import { sized } from "../../render/pipeline";
+  import { thousands } from "../counted";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
   import { zen } from "../zen.svelte";
   import type { FilesHost, ViewStateHost } from "./TfBlocks.svelte";
@@ -143,7 +144,7 @@
       <p class="tf-dim tf-filelist-none">No files.</p>
     {/each}
     {#if total !== null && total > files.length}
-      <p class="tf-dim tf-filelist-cut">Showing the first {files.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} files.{#if opens !== null && place !== null}{" "}<a href={place.hrefAt(opens)}>All files</a>{/if}</p>
+      <p class="tf-dim tf-filelist-cut">Showing the first {thousands(files.length)} of {thousands(total)} files.{#if opens !== null && place !== null}{" "}<a href={place.hrefAt(opens)}>All files</a>{/if}</p>
     {/if}
     {#if reads !== null && keys !== null && (files.length > 1 || keys.walks())}
       <p class="tf-filelist-keys">

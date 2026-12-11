@@ -3,6 +3,7 @@
  * is said. The filter is the block's and calls nobody: a press answers in the frame after it, with no read.
  */
 import type { TimelineEntry } from "../../ipc/entity";
+import { thousands } from "../counted";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
 export type TimelineShow = "all" | "steps" | "problems";
@@ -77,7 +78,7 @@ export function entryClock(at: string): { clock: string; ms: string } {
  */
 export function shownLine(shown: number, sent: number, total: number | undefined): string | null {
   const held = total !== undefined && total > sent ? total : null;
-  const of = held === null ? null : `the first ${sent.toLocaleString("en-US")} of ${held.toLocaleString("en-US")} entries`;
+  const of = held === null ? null : `the first ${thousands(sent)} of ${thousands(held)} entries`;
   if (shown === sent) return of === null ? null : `Showing ${of}.`;
-  return `${shown.toLocaleString("en-US")} of ${of ?? `${sent.toLocaleString("en-US")} entries`}.`;
+  return `${thousands(shown)} of ${of ?? `${thousands(sent)} entries`}.`;
 }

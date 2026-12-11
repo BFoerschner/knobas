@@ -11,6 +11,7 @@ usePageHarness();
 afterEach(() => {
   getSelection()?.removeAllRanges();
   vi.restoreAllMocks();
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 /** A done *Load*, which keeps a start state, and a running *Discharge*, which keeps none. */
@@ -52,6 +53,27 @@ test("a cell of the grid opens its name's history beside it, at the write that s
   expect(steps()![0]).toBe("Start*");
   expect(valuesGrid.scroller().scrollLeft, "the grid stays where it is").toBe(40);
   expect(reads).toEqual([]);
+});
+
+test("a history that stands over the view, as in a narrow window, is brought into view as it opens, and by no read", async () => {
+  // jsdom has no stylesheet, so the history is in the flow as a narrow window's is, and no `scrollIntoView` either.
+  const brought: string[] = [];
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      const name = this.getAttribute("aria-label") ?? "";
+      if (name.startsWith("History")) brought.push(name);
+    },
+  });
+  fakeClock();
+  await openVariables(RUNNING, viewPicked("grid"));
+  press(valuesGrid.cell("status", "Berth"));
+  expect(brought).toEqual(["History of status"]);
+  const before = steps()!.length;
+  walkOn(1);
+  await advanceWatch(2_000);
+  await until(() => steps()!.length > before, "no write joined");
+  expect(brought).toEqual(["History of status"]);
 });
 
 test("a name opens its history in every view, whose own place stays", async () => {
