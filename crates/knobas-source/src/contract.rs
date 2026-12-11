@@ -994,7 +994,8 @@ where
     //     by key or past the mirror names the table it is of, so at most one
     //     table of a view names no `id` and no two share one -- see
     //     `SourceView::check_tables`. Held on the first address of each page
-    //     and on the addresses clause 31 opens, wherever the source answers.
+    //     and on the addresses clause 31 opens, wherever the source answers,
+    //     and, from #2872 on, on the address each row of a page's rail opens.
     //     The external host refuses such a view as a failed read
     //     (`family::pages::page_view`), and that is how the battery sees an
     //     external adapter's, so a page's first address whose read fails
@@ -1014,6 +1015,20 @@ where
         };
         if let Some(path) = opens.path_of(&item.entity.key) {
             addresses.push(crate::page::PageAddress::new(opens.page.clone(), path));
+        }
+    }
+    // And the address each row of a page's rail opens (#2872): a lane's
+    // *Settings* tab stands only on the lane's own address.
+    for claim in d.roles.iter().filter(|claim| claim.page.is_some()) {
+        let Ok(Some(rail)) = s.page_rail(&claim.role).await else {
+            continue;
+        };
+        let mut rows: Vec<&crate::page::RailRow> = rail.rows.iter().collect();
+        while let Some(row) = rows.pop() {
+            let mut address = crate::page::PageAddress::new(claim.role.clone(), row.path.clone());
+            address.state = row.state.clone();
+            addresses.push(address);
+            rows.extend(&row.rows);
         }
     }
     // 36. A step of a steps block names only keys its page names (#2792): a
@@ -1080,6 +1095,13 @@ where
     //     opening only keys the page names -- see
     //     `SourceView::check_pictures`. An item its loose file names is held
     //     by 43. Held in this loop, the tabs it reads included.
+    // 46. A form keeps its shape (spec #2870, #2872, interface 1.15.0): each
+    //     field labelled, its id not blank and apart from the form's others,
+    //     a choice holding a value among its options, a number holding a
+    //     number or nothing, and its *Save* and *Test* source actions the
+    //     descriptor declares -- see `SourceView::check_forms`. Held in this
+    //     loop, the tabs it reads included, and on the addresses a page's
+    //     rail opens, which this loop reads too (a lane's *Settings* tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1142,6 +1164,9 @@ where
                 }
                 if let Err(error) = view.check_pictures(keys) {
                     panic!("page_view of {address:?}: clause 45: {error}");
+                }
+                if let Err(error) = view.check_forms(&d.source_actions) {
+                    panic!("page_view of {address:?}: clause 46: {error}");
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
@@ -3970,6 +3995,20 @@ mod tests {
         /// The same, its loose file naming an item of kind `parcel`, which
         /// the descriptor does not declare (clause 43, #2843).
         DrawsAPictureNamingAnItemOfNoKind,
+        /// Declares the source action `save_thing` and claims `test:thing`
+        /// with a page that names the key `tab`, whose first address draws a
+        /// head with the tabs *Overview* and *Settings* (`tab=settings`), and
+        /// whose *Settings* draws a form of a text and a choice saved by
+        /// `save_thing`: conforming (clause 46, #2872).
+        DrawsAFormOnATab,
+        /// The same, its two fields both named `name` (clause 46).
+        DrawsAFormWithFieldsNamedAlike,
+        /// The same, its choice holding `dusk`, none of its options (clause
+        /// 46).
+        DrawsAFormWithAChoiceOffItsOptions,
+        /// The same, saved by `store_thing`, which the descriptor does not
+        /// declare (clause 46).
+        DrawsAFormSavingAnUndeclaredAction,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4095,6 +4134,10 @@ mod tests {
                     | Behavior::UnknownWriteOpId
                     | Behavior::WriteCapabilityWithoutOps
                     | Behavior::DeclaresASourceAction
+                    | Behavior::DrawsAFormOnATab
+                    | Behavior::DrawsAFormWithFieldsNamedAlike
+                    | Behavior::DrawsAFormWithAChoiceOffItsOptions
+                    | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::PerformsAnUndeclaredSourceAction
                     | Behavior::SourceActionsWithoutTheOp
                     | Behavior::SourceActionOpWithoutActions
@@ -4206,7 +4249,11 @@ mod tests {
                         | Behavior::DrawsAPictureWithABlankLabel
                         | Behavior::DrawsAPictureMarkedOnAKeyThePageLacks
                         | Behavior::DrawsAPictureWithARadiusOnAnEllipse
-                        | Behavior::DrawsAPictureNamingAnItemOfNoKind => {
+                        | Behavior::DrawsAPictureNamingAnItemOfNoKind
+                        | Behavior::DrawsAFormOnATab
+                        | Behavior::DrawsAFormWithFieldsNamedAlike
+                        | Behavior::DrawsAFormWithAChoiceOffItsOptions
+                        | Behavior::DrawsAFormSavingAnUndeclaredAction => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4263,7 +4310,11 @@ mod tests {
                     Behavior::DeclaresASourceAction
                     | Behavior::PerformsAnUndeclaredSourceAction
                     | Behavior::SourceActionOpWithoutActions
-                    | Behavior::RepeatsASourceAction => vec!["source_action".into()],
+                    | Behavior::RepeatsASourceAction
+                    | Behavior::DrawsAFormOnATab
+                    | Behavior::DrawsAFormWithFieldsNamedAlike
+                    | Behavior::DrawsAFormWithAChoiceOffItsOptions
+                    | Behavior::DrawsAFormSavingAnUndeclaredAction => vec!["source_action".into()],
                     // Something to write, so the capability clause passes and
                     // clause 11 is the one this fails.
                     Behavior::SourceActionsWithoutTheOp => vec!["comment".into()],
@@ -4274,6 +4325,10 @@ mod tests {
                     | Behavior::PerformsAnUndeclaredSourceAction
                     | Behavior::SourceActionsWithoutTheOp => vec!["add_label".into()],
                     Behavior::RepeatsASourceAction => vec!["add_label".into(), "add_label".into()],
+                    Behavior::DrawsAFormOnATab
+                    | Behavior::DrawsAFormWithFieldsNamedAlike
+                    | Behavior::DrawsAFormWithAChoiceOffItsOptions
+                    | Behavior::DrawsAFormSavingAnUndeclaredAction => vec!["save_thing".into()],
                     _ => Vec::new(),
                 },
                 clone_from: match self.behavior {
@@ -5059,6 +5114,54 @@ mod tests {
                         count: None,
                         deferred: false,
                         blocks,
+                    },
+                ])));
+            }
+            // The form on *Settings* (#2872): its second field's id, its
+            // choice's value and the action it saves by.
+            let form = match self.behavior {
+                Behavior::DrawsAFormOnATab => Some(("mode", "day", "save_thing")),
+                Behavior::DrawsAFormWithFieldsNamedAlike => Some(("name", "day", "save_thing")),
+                Behavior::DrawsAFormWithAChoiceOffItsOptions => Some(("mode", "dusk", "save_thing")),
+                Behavior::DrawsAFormSavingAnUndeclaredAction => {
+                    Some(("mode", "day", "store_thing"))
+                }
+                _ => None,
+            };
+            if let Some((second, value, save)) = form
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let on_settings = address
+                    .state
+                    .get("tab")
+                    .is_some_and(|tab| tab == &["settings"]);
+                let block = if on_settings {
+                    serde_json::json!({ "type": "form", "item": "test:1", "title": "A thing",
+                        "fields": [
+                            { "id": "name", "label": "Name", "kind": { "type": "text", "value": "One" } },
+                            { "id": second, "label": "Mode", "kind": { "type": "choice", "value": value,
+                              "options": [{ "value": "day", "label": "Day" }, { "value": "night", "label": "Night" }] } },
+                        ],
+                        "save": { "id": save } })
+                } else {
+                    serde_json::json!({
+                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
+                        "sub": null, "facts": [], "actions": [],
+                        "tabs": [
+                            { "name": "Overview", "key": "tab", "value": null },
+                            { "name": "Settings", "key": "tab", "value": "settings" },
+                        ],
+                    })
+                };
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
                     },
                 ])));
             }
@@ -6435,6 +6538,45 @@ mod tests {
         rejects(
             Behavior::DrawsAPictureNamingAnItemOfNoKind,
             "clause 43: loose file \"model-1\" names an item of kind \"parcel\"",
+        )
+        .await;
+    }
+
+    // -- clause 46: a form keeps its shape, on a tab too (#2872) ------------
+
+    #[tokio::test]
+    async fn accepts_a_settings_tab_whose_form_saves_by_a_declared_action() {
+        run(Behavior::DrawsAFormOnATab)
+            .await
+            .expect("two fields named apart, a choice among its options, saved by a declared action");
+    }
+
+    /// A save hands each value on by its field's id, so two alike would
+    /// carry one value for two fields.
+    #[tokio::test]
+    async fn rejects_a_form_whose_fields_share_an_id() {
+        rejects(
+            Behavior::DrawsAFormWithFieldsNamedAlike,
+            "clause 46: two fields of form \"A thing\" share the id \"name\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_choice_holding_none_of_its_options() {
+        rejects(
+            Behavior::DrawsAFormWithAChoiceOffItsOptions,
+            "clause 46: choice \"mode\" of form \"A thing\" holds \"dusk\", which is none of its options' values",
+        )
+        .await;
+    }
+
+    /// The shell queues only a source action the descriptor declares.
+    #[tokio::test]
+    async fn rejects_a_form_saved_by_an_undeclared_action() {
+        rejects(
+            Behavior::DrawsAFormSavingAnUndeclaredAction,
+            "clause 46: the save of form \"A thing\" is source action \"store_thing\", which the descriptor does not declare",
         )
         .await;
     }
