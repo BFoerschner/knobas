@@ -224,7 +224,9 @@ impl SourceView {
                 | Block::Stack { .. }
                 | Block::SidePanel { .. }
                 // A loose file is read on a press; it writes nothing.
-                | Block::FileList { .. } => {}
+                | Block::FileList { .. }
+                // A value says what was written, and a chip opens an address.
+                | Block::ValuesByStep { .. } => {}
             }
         });
     }
@@ -408,18 +410,23 @@ impl SourceView {
     /// The first loose file whose item is of no such kind, in words.
     pub fn check_loose_items(&self, kinds: &[&str]) -> Result<(), String> {
         for block in self.every_block() {
-            let Block::FileList { files, .. } = block else {
-                continue;
+            let files: Vec<&LooseFile> = match block {
+                Block::FileList { files, .. } => files.iter().map(|entry| &entry.file).collect(),
+                // A value that is a loose file (#2862).
+                Block::ValuesByStep { writes, before, .. } => held_values(writes, before.as_ref())
+                    .filter_map(|(_, value)| value.file())
+                    .collect(),
+                _ => continue,
             };
-            for entry in files {
-                if let Some(item) = &entry.file.item
+            for file in files {
+                if let Some(item) = &file.item
                     && !kinds.contains(&item.kind.as_str())
                 {
                     return Err(format!(
                         "loose file {:?} names an item of kind {:?}, which is not one of the source's \
                          entity_kinds ({kinds:?}): name a kind your descriptor declares, or leave out \
                          `item`; knobas looks the item up in the mirror by its kind",
-                        entry.file.key, item.kind
+                        file.key, item.kind
                     ));
                 }
             }
@@ -568,6 +575,95 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether every [`Block::ValuesByStep`] of the view, those an arrangement
+    /// holds too, keeps its shape (spec #2857, #2862): its columns in order,
+    /// apart and inside its window; every name, and the line of a local one,
+    /// not blank; its writes in order, each instant RFC 3339, and each entry
+    /// in a column's range or before the first one; its `focus` in a column,
+    /// and absent only where it has none; each value's text at most
+    /// [`VALUE_TEXT`] bytes and each loose file keyed, with a path and a
+    /// worded chip; and every key a column or a chip opens one of `keys`,
+    /// the view state its page names. Battery clause 44.
+    ///
+    /// # Errors
+    ///
+    /// The first column, write or value that breaks it, in words.
+    pub fn check_values_by_step(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::ValuesByStep {
+                columns,
+                writes,
+                before,
+                focus,
+                window,
+            } = block
+            else {
+                continue;
+            };
+            if let Some(window) = window {
+                window.check("a values by step block")?;
+            }
+            check_columns(columns, window.as_ref(), keys)?;
+            let named = |name: &str, local: Option<&str>, what: &str| {
+                if name.trim().is_empty() || local.is_some_and(|line| line.trim().is_empty()) {
+                    return Err(format!(
+                        "{what} has a blank name or line (name {name:?}, local {local:?})"
+                    ));
+                }
+                Ok(())
+            };
+            for one in before.iter().flat_map(|before| &before.values) {
+                named(&one.name, one.local.as_deref(), "a value before the first column")?;
+            }
+            let held_in = |entry: u64| columns.iter().any(|c| (c.first..=c.last).contains(&entry));
+            let mut last = 0;
+            for (n, write) in writes.iter().enumerate() {
+                let (name, entry) = (&write.name, write.entry);
+                named(name, write.local.as_deref(), &format!("write {n}"))?;
+                if let Err(error) = chrono::DateTime::parse_from_rfc3339(&write.at) {
+                    return Err(format!(
+                        "write {n} (of {name:?}) is at {:?}, not RFC 3339: {error}",
+                        write.at
+                    ));
+                }
+                if entry < last {
+                    return Err(format!(
+                        "write {n} (of {name:?}) at entry {entry} comes after one at entry {last}: writes \
+                         are in the order they happened"
+                    ));
+                }
+                last = entry;
+                let early = columns.first().is_some_and(|first| entry < first.first)
+                    && window.is_none_or(|window| entry >= window.first);
+                if !early && !held_in(entry) {
+                    return Err(format!(
+                        "write {n} (of {name:?}) is at entry {entry}, which is in no column's range and not \
+                         before the first one"
+                    ));
+                }
+            }
+            match focus {
+                Some(focus) if !held_in(*focus) => {
+                    return Err(format!(
+                        "a values by step block's `focus` is entry {focus}, which is in no column's range"
+                    ));
+                }
+                None if !columns.is_empty() => {
+                    return Err(
+                        "a values by step block has columns and no `focus`: name the entry it opens on, \
+                         the one the item stands or stopped at"
+                            .to_owned(),
+                    );
+                }
+                _ => {}
+            }
+            for (name, value) in held_values(writes, before.as_ref()) {
+                value.check(name, keys)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether only the view's table rows carry a bulk-able action (spec
     /// #2784, #2799): [`ViewAction::bulk`] picks rows to act on together, so
     /// on the toolbar, an actions block, a page head, a note or a problem
@@ -611,7 +707,8 @@ impl SourceView {
                 | Block::SidePanel { .. }
                 | Block::Steps { .. }
                 | Block::Timeline { .. }
-                | Block::FileList { .. } => None,
+                | Block::FileList { .. }
+                | Block::ValuesByStep { .. } => None,
             };
             if let Some(error) = found {
                 return Err(error);
@@ -692,7 +789,8 @@ impl SourceView {
                 | Block::SidePanel { .. }
                 | Block::Steps { .. }
                 | Block::Timeline { .. }
-                | Block::FileList { .. } => {}
+                | Block::FileList { .. }
+                | Block::ValuesByStep { .. } => {}
             }
         }
         Ok(())
@@ -1016,6 +1114,17 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   the viewer saying so. A list cut at a limit sends the first and says
 ///   how many there are in `total` (#2869). Battery clause 43.
 ///   `knobas:adapter@1.13.0` and later.
+/// - `values_by_step`: What an item held as it went (spec #2857, #2862;
+///   CONTEXT.md *values by step*): `writes` in the order they happened, each
+///   a [`ValueWrite`] of one name, and the `columns` they fall in, each a
+///   [`ValueColumn`] over a range of entries (a step, or one pass of a
+///   loop). The shell builds its grid from them, a row a name and a column a
+///   column, and asks nobody. `before` holds the values that stood before
+///   the first column, under a label of their own; `focus` is the entry the
+///   block opens on. Entries are counted from 0 in the item's whole record,
+///   also where `window` says that the block covers part of it. The block
+///   carries no entries itself. Battery clause 44. `knobas:adapter@1.14.0`
+///   and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -1302,6 +1411,34 @@ pub enum Block {
         #[ts(optional)]
         total: Option<u64>,
     },
+    ValuesByStep {
+        /// In order and apart: each begins after the one before it ends
+        /// (battery clause 44).
+        columns: Vec<ValueColumn>,
+        /// In the order they happened, each in a column's range or before
+        /// the first one (battery clause 44).
+        writes: Vec<ValueWrite>,
+        /// The values that stood before the first column, such as those the
+        /// item started with. `None`, the default, draws no such column. Left
+        /// out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        before: Option<ValuesBefore>,
+        /// The entry the block opens on: where a stopped item stopped, the
+        /// newest one of a running item. It falls in a column, and is absent
+        /// only where the block has none (battery clause 44). Left out when
+        /// `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        focus: Option<u64>,
+        /// Which of the item's entries the block covers, where it is not all
+        /// of them: the shell says so. Every column and write lies in it
+        /// (battery clause 44). `None`, the default, is a block that covers
+        /// them all. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        window: Option<ViewWindow>,
+    },
 }
 
 impl Block {
@@ -1332,7 +1469,8 @@ impl Block {
             | Block::Timeline { .. }
             | Block::Steps { .. }
             | Block::Problem { .. }
-            | Block::FileList { .. } => Vec::new(),
+            | Block::FileList { .. }
+            | Block::ValuesByStep { .. } => Vec::new(),
         }
     }
 
@@ -1360,7 +1498,8 @@ impl Block {
             | Block::Timeline { .. }
             | Block::Steps { .. }
             | Block::Problem { .. }
-            | Block::FileList { .. } => Vec::new(),
+            | Block::FileList { .. }
+            | Block::ValuesByStep { .. } => Vec::new(),
         }
     }
 
@@ -1482,6 +1621,239 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "Record<string, string[]>")]
     pub state: Option<crate::page::ViewState>,
+}
+
+/// The most bytes the text of one [`HeldValue::Text`] has (spec #2857,
+/// #2862): 64 KiB. An adapter cuts a longer one and says so in its `cut`.
+pub const VALUE_TEXT: usize = 64 * 1024;
+
+/// Which part of a longer whole a block covers (spec #2857), both ends from 0
+/// and inclusive: `{ first: 27, last: 526, total: 527 }` is the newest 500
+/// entries of 527.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ViewWindow {
+    pub first: u64,
+    pub last: u64,
+    pub total: u64,
+}
+
+impl ViewWindow {
+    /// Whether it is a part of a whole: in order, inside it, and not all of
+    /// it.
+    fn check(&self, of: &str) -> Result<(), String> {
+        let Self { first, last, total } = *self;
+        if first > last || last >= total {
+            return Err(format!(
+                "{of}'s window is {first} to {last} of {total}: `first` and `last` are places in the whole, \
+                 from 0 and in order"
+            ));
+        }
+        if first == 0 && last + 1 == total {
+            return Err(format!(
+                "{of}'s window is {first} to {last} of {total}, which is the whole: it is set only where \
+                 the block covers a part"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// What a name held at one moment (spec #2857): text, or a loose file.
+#[allow(clippy::large_enum_variant)] // The wire's shape; a view holds few of them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export_to = "entity.ts")]
+pub enum HeldValue {
+    Text {
+        /// Source text, at most [`VALUE_TEXT`] bytes.
+        text: String,
+        /// The adapter cut it. Left out when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        cut: bool,
+    },
+    File {
+        /// The same file may stand in several values of a view.
+        file: LooseFile,
+        /// Gives the chip's words and the address a press opens.
+        opens: PageLink,
+    },
+}
+
+impl HeldValue {
+    /// The loose file it is, where it is one.
+    fn file(&self) -> Option<&LooseFile> {
+        match self {
+            Self::File { file, .. } => Some(file),
+            Self::Text { .. } => None,
+        }
+    }
+
+    /// Whether it keeps its shape, as a value of the name `of`: a text of at
+    /// most [`VALUE_TEXT`] bytes, or a loose file whose key and path are not
+    /// blank and whose chip is worded and names only keys of `keys`.
+    fn check(&self, of: &str, keys: &[String]) -> Result<(), String> {
+        match self {
+            Self::Text { text, .. } if text.len() > VALUE_TEXT => Err(format!(
+                "a value of {of:?} is a text of {} bytes, past the {VALUE_TEXT} it holds: cut it and set `cut`",
+                text.len()
+            )),
+            Self::Text { .. } => Ok(()),
+            Self::File { file, opens } => {
+                if file.key.trim().is_empty() || file.path.trim().is_empty() {
+                    return Err(format!(
+                        "a value of {of:?} is a loose file with a blank key or path (key {:?}, path {:?})",
+                        file.key, file.path
+                    ));
+                }
+                if opens.label.trim().is_empty() {
+                    return Err(format!(
+                        "a value of {of:?}, loose file {:?}, has no words: its chip draws `opens.label`",
+                        file.key
+                    ));
+                }
+                if let Some(key) = opens.state.keys().find(|key| !keys.contains(key)) {
+                    return Err(format!(
+                        "a value of {of:?}, loose file {:?}, opens key {key:?}, which its page does not name \
+                         in `state_keys` ({keys:?})",
+                        file.key
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// One column of a [`Block::ValuesByStep`] (spec #2857, #2862): a step, or
+/// one pass of a loop.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ValueColumn {
+    pub label: String,
+    /// How it ended, or stands: drawn on its header, and on the whole column
+    /// where it holds the block's focus.
+    pub tone: Tone,
+    /// The first and the last entry it covers, both inclusive, from 0 in the
+    /// item's whole record.
+    pub first: u64,
+    pub last: u64,
+    /// The view state a press on its header goes to, on the same page, source
+    /// and path, in place of the address's own, as a [`Step`]'s. Every key it
+    /// names is one the page names (battery clause 44). `None` draws a header
+    /// no press reaches. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, string[]>")]
+    pub state: Option<crate::page::ViewState>,
+}
+
+/// One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
+/// changed or let go at one entry.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ValueWrite {
+    /// Not blank (battery clause 44).
+    pub name: String,
+    /// The line of a name that is local to one path of the item, such as
+    /// `local to Map order`; `None` for the item's own. Two paths may each
+    /// hold a local one of the same name, so a name together with its line is
+    /// what a row of the grid is. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local: Option<String>,
+    /// The entry it happened at, from 0 in the item's whole record.
+    pub entry: u64,
+    /// The entry's instant, in RFC 3339.
+    pub at: String,
+    /// What it held before; `None` where it had no value. Left out when
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before: Option<HeldValue>,
+    /// What it holds from here on; `None` where it is gone, as a local one is
+    /// with its path. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after: Option<HeldValue>,
+}
+
+/// The values that stood before a [`Block::ValuesByStep`]'s first column (spec
+/// #2857, #2862), under a label of their own: `Start` where the adapter knows
+/// what the item started with, `Before entry 27` at a window's edge.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ValuesBefore {
+    pub label: String,
+    pub values: Vec<NamedValue>,
+}
+
+/// One name and what it held, in a [`ValuesBefore`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct NamedValue {
+    /// Not blank (battery clause 44).
+    pub name: String,
+    /// As a [`ValueWrite`]'s. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local: Option<String>,
+    pub value: HeldValue,
+}
+
+/// Whether `columns`, a [`Block::ValuesByStep`]'s, stand in order, apart and
+/// inside `window`, each opening only keys of `keys`.
+fn check_columns(
+    columns: &[ValueColumn],
+    window: Option<&ViewWindow>,
+    keys: &[String],
+) -> Result<(), String> {
+    let mut ended: Option<u64> = None;
+    for column in columns {
+        let ValueColumn {
+            label, first, last, ..
+        } = column;
+        if first > last {
+            return Err(format!(
+                "column {label:?} covers entries {first} to {last}: its first is not after its last"
+            ));
+        }
+        if let Some(ended) = ended.filter(|ended| first <= ended) {
+            return Err(format!(
+                "column {label:?} begins at entry {first}, and the one before it ends at {ended}: columns \
+                 stand in order and apart"
+            ));
+        }
+        ended = Some(*last);
+        if let Some(window) = window.filter(|w| *first < w.first || *last > w.last) {
+            return Err(format!(
+                "column {label:?} covers entries {first} to {last}, outside its block's window ({} to {}): \
+                 entries are counted in the whole, not in the window",
+                window.first, window.last
+            ));
+        }
+        let named = column.state.iter().flat_map(|state| state.keys());
+        if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
+            return Err(format!(
+                "column {label:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every value a [`Block::ValuesByStep`] holds, each with its name.
+fn held_values<'a>(
+    writes: &'a [ValueWrite],
+    before: Option<&'a ValuesBefore>,
+) -> impl Iterator<Item = (&'a str, &'a HeldValue)> {
+    let started = before.into_iter().flat_map(|before| &before.values);
+    started.map(|one| (one.name.as_str(), &one.value)).chain(
+        writes
+            .iter()
+            .flat_map(|write| [&write.before, &write.after].map(|value| (write, value)))
+            .filter_map(|(write, value)| Some((write.name.as_str(), value.as_ref()?))),
+    )
 }
 
 /// One crumb of a [`Block::PageHead`] (spec #2719): a place on the page,
@@ -2685,6 +3057,58 @@ mod tests {
                 opens: Some([("tab".to_owned(), vec!["messages".to_owned()])].into()),
                 total: Some(7),
             },
+            Block::ValuesByStep {
+                columns: vec![ValueColumn {
+                    label: "B03".into(),
+                    tone: Tone::Err,
+                    first: 27,
+                    last: 29,
+                    state: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
+                }],
+                writes: vec![ValueWrite {
+                    name: "statusIn".into(),
+                    local: Some("local to Scan".into()),
+                    entry: 28,
+                    at: "2026-12-01T11:59:40.250Z".into(),
+                    before: Some(HeldValue::Text {
+                        text: "a list".into(),
+                        cut: true,
+                    }),
+                    after: Some(HeldValue::File {
+                        file: LooseFile {
+                            key: "m-1".into(),
+                            path: "Shipping/statusIn".into(),
+                            content_type: None,
+                            size: Some(213),
+                            unchanging: true,
+                            item: None,
+                            follows: None,
+                        },
+                        opens: PageLink {
+                            label: "statusIn".into(),
+                            path: "order/7".into(),
+                            state: [("message".to_owned(), vec!["m-1".to_owned()])].into(),
+                        },
+                    }),
+                }],
+                before: Some(ValuesBefore {
+                    label: "Before entry 27".into(),
+                    values: vec![NamedValue {
+                        name: "status".into(),
+                        local: None,
+                        value: HeldValue::Text {
+                            text: "valid".into(),
+                            cut: false,
+                        },
+                    }],
+                }),
+                focus: Some(29),
+                window: Some(ViewWindow {
+                    first: 27,
+                    last: 526,
+                    total: 527,
+                }),
+            },
         ];
         for block in &probes {
             match block {
@@ -2707,7 +3131,8 @@ mod tests {
                 | Block::Actions { .. }
                 | Block::Tree { .. }
                 | Block::File { .. }
-                | Block::FileList { .. } => {}
+                | Block::FileList { .. }
+                | Block::ValuesByStep { .. } => {}
             }
         }
         probes
@@ -2849,6 +3274,110 @@ mod tests {
         assert_eq!(wire["total"], 3, "{wire}");
     }
 
+    /// #2862, battery clause 44: a values by step block's columns stand in
+    /// order and inside its window, its writes in a column or before the
+    /// first, its focus in one, and its names and values keep their limits.
+    /// Each case is the one block with one thing put wrong.
+    #[test]
+    fn a_values_by_step_block_keeps_its_shape() {
+        use serde_json::{Value, json};
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [
+                { "label": "6", "tone": "ok", "first": 28, "last": 30, "state": { "tab": ["trace"] } },
+                { "label": "7", "tone": "err", "first": 31, "last": 33 },
+            ],
+            "writes": [
+                { "name": "status", "entry": 27, "at": "2026-12-01T11:59:40.250Z", "after": text("open") },
+                { "name": "gross", "local": "local to Weigh", "entry": 31, "at": "2026-12-01T11:59:41Z", "after": text("512 kg") },
+                { "name": "statusIn", "entry": 33, "at": "2026-12-01T11:59:42Z", "after": {
+                    "type": "file", "file": { "key": "m-1", "path": "Tally/statusIn" },
+                    "opens": { "label": "statusIn", "path": "transfer/1", "state": { "tab": ["messages"] } },
+                } },
+            ],
+            "before": { "label": "Before entry 27", "values": [{ "name": "box", "value": text("5") }] },
+            "focus": 33,
+            "window": { "first": 27, "last": 33, "total": 34 },
+        });
+        let check = |block: &Value| {
+            let block = serde_json::from_value(block.clone()).unwrap();
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![block],
+                }],
+            }])
+            .check_values_by_step(&["tab".to_owned()])
+        };
+        assert_eq!(check(&sound), Ok(()));
+        assert_eq!(
+            check(&json!({ "type": "values_by_step", "columns": [], "writes": [] })),
+            Ok(()),
+            "an item nothing happened to yet"
+        );
+        // 64 KiB stands.
+        let mut full = sound.clone();
+        full["writes"][0]["after"]["text"] = json!("x".repeat(VALUE_TEXT));
+        assert_eq!(check(&full), Ok(()));
+
+        let cases = [
+            ("/columns/1/first", json!(30), "column \"7\" begins at entry 30, and the one before it ends at 30"),
+            ("/columns/0/last", json!(27), "column \"6\" covers entries 28 to 27"),
+            ("/columns/1/last", json!(34), "column \"7\" covers entries 31 to 34, outside its block's window (27 to 33)"),
+            ("/columns/0/state", json!({ "entry": ["28"] }), "column \"6\" sets key \"entry\""),
+            ("/window/first", json!(34), "window is 34 to 33 of 34"),
+            ("/window", json!({ "first": 0, "last": 33, "total": 34 }), "which is the whole"),
+            ("/writes/0/entry", json!(26), "write 0 (of \"status\") is at entry 26, which is in no column's range"),
+            ("/writes/2/entry", json!(34), "write 2 (of \"statusIn\") is at entry 34, which is in no column's range"),
+            ("/writes/1/entry", json!(26), "write 1 (of \"gross\") at entry 26 comes after one at entry 27"),
+            ("/writes/0/at", json!("11:59:40"), "write 0 (of \"status\") is at \"11:59:40\", not RFC 3339"),
+            ("/writes/0/name", json!(" "), "write 0 has a blank name"),
+            ("/writes/1/local", json!(""), "write 1 has a blank name or line"),
+            ("/before/values/0/name", json!(""), "a value before the first column has a blank name"),
+            ("/focus", json!(27), "`focus` is entry 27, which is in no column's range"),
+            ("/focus", Value::Null, "has columns and no `focus`"),
+            ("/writes/0/after/text", json!("x".repeat(VALUE_TEXT + 1)), "a value of \"status\" is a text of 65537 bytes, past the 65536"),
+            ("/before/values/0/value/text", json!("x".repeat(VALUE_TEXT + 1)), "a value of \"box\" is a text of 65537 bytes"),
+            ("/writes/2/after/file/key", json!(" "), "a value of \"statusIn\" is a loose file with a blank key"),
+            ("/writes/2/after/opens/label", json!(" "), "loose file \"m-1\", has no words"),
+            ("/writes/2/after/opens/state", json!({ "message": ["m-1"] }), "opens key \"message\", which its page does not name"),
+        ];
+        for (at, wrong, says) in cases {
+            let mut block = sound.clone();
+            *block.pointer_mut(at).expect(at) = wrong;
+            let error = check(&block).expect_err(at);
+            assert!(error.contains(says), "{at}: {error}");
+        }
+    }
+
+    /// An item a value names is one of the source's kinds (clause 43), as a
+    /// file list's is (#2862).
+    #[test]
+    fn a_held_loose_file_names_an_item_of_a_declared_kind() {
+        let block: Block = serde_json::from_value(serde_json::json!({
+            "type": "values_by_step", "columns": [], "writes": [],
+            "before": { "label": "Start", "values": [{ "name": "orderIn", "value": {
+                "type": "file", "file": { "key": "m-1", "path": "Load/orderIn", "item": { "kind": "message", "key": "1" } },
+                "opens": { "label": "orderIn", "path": "" },
+            } }] },
+        }))
+        .unwrap();
+        let view = SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Transfer".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![block],
+        }]);
+        assert_eq!(view.check_loose_items(&["message"]), Ok(()));
+        let error = view.check_loose_items(&["transfer"]).unwrap_err();
+        assert!(error.contains("names an item of kind \"message\""), "{error}");
+    }
+
     /// A page head written before tabs (#2726) reads with none and writes
     /// back without the key, so an older adapter's answer is unchanged
     /// (#2729).
@@ -2958,7 +3487,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 20, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 21, "a block lost its probe");
     }
 
     /// #2794: a timeline entry's `heading` and `chips`, a chip's `state` and
