@@ -102,6 +102,7 @@ impl Source for Monitors {
             tree_shape: None,
             tree_sections: None,
             held_shape: None,
+            direct_actions: Vec::new(),
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,

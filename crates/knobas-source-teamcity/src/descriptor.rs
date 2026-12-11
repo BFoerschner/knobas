@@ -63,6 +63,7 @@ pub fn descriptor_template() -> SourceDescriptor {
         tree_shape: None,
         tree_sections: None,
         held_shape: None,
+        direct_actions: Vec::new(),
         mirror_listings: Vec::new(),
         credential_spelling: None,
         undeclared_reasons: Default::default(),

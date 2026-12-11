@@ -1026,12 +1026,19 @@ impl SourceView {
     /// [`source_actions`](crate::SourceDescriptor::source_actions), since the
     /// shell queues no other. A field's id is not `id`, nor one that starts
     /// with `knobas:`: the shell hands a source action's own id and a page's
-    /// address under those. Battery clause 46.
+    /// address under those. *Test* is also one that `direct`, the
+    /// descriptor's [`direct_actions`](crate::SourceDescriptor::direct_actions),
+    /// declares as a check (#2874): the shell sends it directly and reads
+    /// nothing after it. Battery clause 46.
     ///
     /// # Errors
     ///
     /// The first form or field that breaks it, in words.
-    pub fn check_forms(&self, declared: &[String]) -> Result<(), String> {
+    pub fn check_forms(
+        &self,
+        declared: &[String],
+        direct: &[crate::direct::DirectDecl],
+    ) -> Result<(), String> {
         let mut n = 0;
         for block in self.every_block() {
             let Block::Form {
@@ -1106,6 +1113,17 @@ impl SourceView {
                         action.id
                     ));
                 }
+            }
+            if let Some(test) = test
+                && !direct
+                    .iter()
+                    .any(|decl| decl.id == test.id && decl.check)
+            {
+                return Err(format!(
+                    "the test of form {form} is source action {:?}, which the descriptor does not declare \
+                     as a direct check: add {{\"id\": {:?}, \"check\": true}} to `direct_actions`",
+                    test.id, test.id
+                ));
             }
         }
         Ok(())
@@ -4155,14 +4173,22 @@ mod tests {
     /// and *Test* name source actions the descriptor declares (clause 46).
     #[test]
     fn a_form_keeps_its_shape() {
-        let declared = ["save_lane".to_owned(), "test_lane".to_owned()];
+        let declared = [
+            "save_lane".to_owned(),
+            "test_lane".to_owned(),
+            "store_lane".to_owned(),
+        ];
+        let direct = [
+            crate::direct::DirectDecl::new("test_lane").checking(),
+            crate::direct::DirectDecl::new("store_lane"),
+        ];
         let view = |form: Block| SourceView::new(vec![section(vec![form])]);
         let with = |change: &dyn Fn(&mut serde_json::Value)| {
             let mut json = serde_json::to_value(a_form()).unwrap();
             change(&mut json);
             view(serde_json::from_value(json).unwrap())
         };
-        assert_eq!(view(a_form()).check_forms(&declared), Ok(()));
+        assert_eq!(view(a_form()).check_forms(&declared, &direct), Ok(()));
         // Inside an arrangement too.
         let side = Block::SidePanel {
             width: None,
@@ -4172,10 +4198,20 @@ mod tests {
             }),
             main: Box::new(a_form()),
         };
-        assert_eq!(view(side).check_forms(&declared), Ok(()));
+        assert_eq!(view(side).check_forms(&declared, &direct), Ok(()));
         // What breaks the form, and the words of the clause it breaks.
         type Break = fn(&mut serde_json::Value);
-        let cases: [(Break, &str); 10] = [
+        let cases: [(Break, &str); 12] = [
+            (
+                |f| f["test"] = serde_json::json!({ "id": "save_lane" }),
+                "the test of form \"Reefer lane\" is source action \"save_lane\", which the descriptor does not \
+                 declare as a direct check",
+            ),
+            (
+                |f| f["test"] = serde_json::json!({ "id": "store_lane" }),
+                "the test of form \"Reefer lane\" is source action \"store_lane\", which the descriptor does not \
+                 declare as a direct check",
+            ),
             (
                 |f| f["fields"][1]["id"] = " ".into(),
                 "field 2 (\"Note\") of form \"Reefer lane\" has a blank id",
@@ -4222,17 +4258,17 @@ mod tests {
         ];
         for (change, words) in cases {
             let broken = with(&change);
-            let error = broken.check_forms(&declared).expect_err(words);
+            let error = broken.check_forms(&declared, &direct).expect_err(words);
             assert!(error.starts_with(words), "{error}");
         }
         // A number left empty holds none, and that is no error.
         assert_eq!(
-            with(&|f| f["fields"][2]["kind"]["value"] = "".into()).check_forms(&declared),
+            with(&|f| f["fields"][2]["kind"]["value"] = "".into()).check_forms(&declared, &direct),
             Ok(())
         );
         assert_eq!(
             with(&|f| f["test"] = serde_json::json!({ "id": "test_lane", "label": "Try" }))
-                .check_forms(&declared),
+                .check_forms(&declared, &direct),
             Ok(())
         );
     }

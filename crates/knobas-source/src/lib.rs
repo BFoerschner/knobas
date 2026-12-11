@@ -30,6 +30,7 @@ pub mod code_pages;
 pub mod contract;
 pub mod credential;
 pub mod diff;
+pub mod direct;
 pub mod docs;
 pub mod expiry;
 pub mod file_text;
@@ -216,6 +217,21 @@ pub struct SourceDescriptor {
     /// decodes as an adapter with none.
     #[serde(default)]
     pub source_actions: Vec<String>,
+    /// The [source actions](Self::source_actions) that may be sent
+    /// **directly** (spec #2870, #2874, [`direct`]): at once, never queued,
+    /// through [`Source::direct_action`], and which of them are **checks**,
+    /// which change nothing at the source (a form's *Test*). The method is
+    /// called only for one declared here ([`Self::declares_direct`]); any
+    /// other is refused by name with nothing sent. [`direct::check`] holds
+    /// it to its rules (contract battery clause 47): each a declared source
+    /// action, named once. Read on the Rust side; the shell never does.
+    ///
+    /// `#[serde(default)]`, and off the wire when empty, so a descriptor
+    /// from a peer that predates it -- an external adapter built against
+    /// 1.14.0 or earlier among them -- decodes as one with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(skip)]
+    pub direct_actions: Vec<direct::DirectDecl>,
     /// Which of an instance's typed addresses a repository is cloned from,
     /// in order of preference: the code-host read `clone_urls` (#1197,
     /// [`clone_urls::CloneFrom`]). *Clone* appends the checked
@@ -463,6 +479,22 @@ impl SourceDescriptor {
             )));
         }
         Ok(())
+    }
+
+    /// The declaration of `id` as a source action sent directly (spec #2870,
+    /// #2874): what [`Source::direct_action`]'s callers ask before it is
+    /// called, the WASM host and the app's command both. Whether it is a
+    /// check is [`direct::DirectDecl::check`].
+    ///
+    /// # Errors
+    ///
+    /// [`SourceError::Protocol`] with no status ([`direct::undeclared`]) when
+    /// [`Self::direct_actions`] does not name `id`: nothing was sent.
+    pub fn declares_direct(&self, id: &str) -> Result<&direct::DirectDecl, SourceError> {
+        self.direct_actions
+            .iter()
+            .find(|decl| decl.id == id)
+            .ok_or_else(|| direct::undeclared(&self.id, id))
     }
 }
 
@@ -2679,6 +2711,31 @@ pub trait Source: Send + Sync {
     ) -> Result<passwords::Written, SourceError> {
         Err(passwords::undeclared(&self.descriptor().id, write.kind()))
     }
+    /// Send a source action **directly** (spec #2870, #2874, [`direct`]): at
+    /// once, never queued, answered when the source has. `action` names the
+    /// source action, its target (an item, or the page address the form was
+    /// drawn on) and every field of the form, a secret's value wrapped in a
+    /// [`passwords::SecretText`].
+    ///
+    /// Called only for an action [`SourceDescriptor::direct_actions`]
+    /// declares ([`SourceDescriptor::declares_direct`]), and an adapter
+    /// refuses any other with [`direct::undeclared`], nothing sent (battery
+    /// clause 47). A **check** changes nothing at the source, and knobas
+    /// reads nothing after it. The answer is [`direct::DirectAnswer::Done`],
+    /// with an optional line, or [`direct::DirectAnswer::Refused`], with the
+    /// source's reason; a failure is an error like any write's, and one that
+    /// went out and got no answer is [`SourceError::Unconfirmed`], which
+    /// knobas never sends again. Send none of its requests twice, and check
+    /// inside the action that its target has not moved: knobas compares
+    /// nothing for it.
+    ///
+    /// The default refuses every action by name.
+    async fn direct_action(
+        &self,
+        action: direct::DirectAction,
+    ) -> Result<direct::DirectAnswer, SourceError> {
+        Err(direct::undeclared(&self.descriptor().id, &action.id))
+    }
 
     /// What a person may change on `entity` besides its status, as the
     /// source says **now** (ADR-0054): each field with its kind, the value
@@ -3575,6 +3632,7 @@ pub(crate) mod tests {
             tree_shape: None,
             tree_sections: None,
             held_shape: None,
+            direct_actions: Vec::new(),
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
@@ -3644,6 +3702,7 @@ pub(crate) mod tests {
             tree_shape: None,
             tree_sections: None,
             held_shape: None,
+            direct_actions: Vec::new(),
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             code_pages: None,
