@@ -8,14 +8,18 @@
 //! (#2726) first, then the rail of a source's page (#2735), and the rows a
 //! filter left out, read by their keys (#2766). The rail drawn handed the
 //! mirror's counts beside its records (`rail-counts`, 1.12.0, #2826) is
-//! asked in place of `rail-draw` where the component exports it.
+//! asked in place of `rail-draw` where the component exports it. A source
+//! action sent directly (`direct-actions`, 1.15.0, #2874) is called as a
+//! password write is ([`direct_action`]).
 
+use knobas_source::direct::{DirectAction, DirectAnswer};
 use knobas_source::page::{PageAddress, PageRail, PageRecord, RecordCount};
 use knobas_source::table::TableRow;
 use knobas_source::view::SourceView;
 use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
 
+use crate::redact::Needles;
 use crate::source::WasmSource;
 use crate::{LoadError, Version, convert, wit};
 
@@ -28,6 +32,10 @@ const PAGE_DRAWS_EXPORT: &str = "knobas:adapter/page-draws";
 /// The interface the rail drawn handed the mirror's counts is exported in
 /// (1.12.0, #2826).
 const RAIL_COUNTS_EXPORT: &str = "knobas:adapter/rail-counts";
+
+/// The interface a source action sent directly is exported in (1.15.0,
+/// #2874).
+const DIRECT_ACTIONS_EXPORT: &str = "knobas:adapter/direct-actions";
 
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
@@ -55,6 +63,8 @@ pub(crate) struct Exports {
     rail_draw: Option<ComponentExportIndex>,
     /// `rail-counts.rail-draw-with-counts` (1.12.0, #2826).
     rail_draw_with_counts: Option<ComponentExportIndex>,
+    /// `direct-actions.direct-action` (1.15.0, #2874).
+    direct_action: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -72,6 +82,11 @@ impl Exports {
                 RAIL_COUNTS_EXPORT,
                 "rail-draw-with-counts",
             )?,
+            direct_action: crate::optional_export(
+                component,
+                DIRECT_ACTIONS_EXPORT,
+                "direct-action",
+            )?,
         })
     }
 
@@ -80,6 +95,45 @@ impl Exports {
     pub(crate) fn draws_rail_with_counts(&self) -> bool {
         self.rail_draw_with_counts.is_some()
     }
+}
+
+/// Drop the direct actions from the descriptor of a component that exports
+/// no `direct-action` (any built against 1.14.0 or earlier, #2874): the host
+/// would refuse every one, so it declares none, and a form's *Test* on it is
+/// refused by clause 46's rule before anything is pressed.
+pub(crate) fn trim_direct(source: &Exports, descriptor: &mut SourceDescriptor) {
+    if source.direct_action.is_none() {
+        descriptor.direct_actions.clear();
+    }
+}
+
+/// `direct-actions.direct-action` (1.15.0, #2874, ADR-0065): one source
+/// action sent directly, once and never queued, on a fresh instance as a
+/// password write is (`passwords::secret_call`): every log line the component
+/// writes during the call dropped, none of its requests sent twice, and
+/// every secret value the action carries redacted from its error and from
+/// the decoder's words. Refused by name with nothing sent
+/// ([`knobas_source::direct::undeclared`], battery clause 47) for an action
+/// the descriptor does not declare direct and for a component that exports
+/// no `direct-action`. It needs no permission: a source action needs none.
+pub(crate) async fn direct_action(
+    source: &WasmSource,
+    action: DirectAction,
+) -> Result<DirectAnswer, SourceError> {
+    let descriptor = source.descriptor_ref();
+    let Some(index) = source.adapter().inner.families.pages.direct_action else {
+        return Err(knobas_source::direct::undeclared(&descriptor.id, &action.id));
+    };
+    descriptor.declares_direct(&action.id)?;
+    let protected = Needles::new(action.secrets().map(|secret| secret.expose().to_owned()));
+    crate::family::passwords::secret_call(
+        source,
+        index,
+        convert::to_json(&action),
+        protected,
+        "its direct action answered no direct answer",
+    )
+    .await
 }
 
 /// `page-views.page-view` where the component exports it (#2726), on a

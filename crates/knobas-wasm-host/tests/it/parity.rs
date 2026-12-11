@@ -43,6 +43,7 @@ const SOURCE: Lists<'static> = Lists {
         "undeclared_reason",
         "read_secret",
         "passwords_write",
+        "direct_action",
         "view_standing",
         "view_with_standing",
         "view_with_payload",

@@ -113,12 +113,39 @@ interface rail-counts {
     rail-draw-with-counts: func(instance: instance, page: string, records: list<json>, counts: list<json>) -> option<json>;
 }
 
+/// A source action sent directly (1.15.0, spec #2870, #2874, ADR-0065):
+/// `knobas_source::Source::direct_action`. A component that does not export
+/// it, any built against 1.14.0 or earlier, declares no direct action, and
+/// the host refuses every one by name without a call.
+interface direct-actions {
+    use types.{json, instance, source-error};
+
+    /// Send `action` at once, never queued: a `DirectAction`'s JSON,
+    /// `{"id": source action, "entity": target, "address": PageAddress?,
+    /// "fields": [...]}`, each field `{"kind": "plain", "id", "read",
+    /// "edited"}` or `{"kind": "secret", "id", "set", "edited"?}`, a
+    /// secret's value the reader's, in the clear. The answer is a
+    /// `DirectAnswer`'s JSON: `{"answer": "done", "line"?: {"tone", "text"}}`
+    /// or `{"answer": "refused", "reason": ...}`.
+    ///
+    /// The host calls it only for an action the descriptor's `direct_actions`
+    /// declares, and refuses any other by name without a call. A check
+    /// changes nothing at the source. As for `passwords.passwords-write`, the
+    /// host drops the call's log lines, sends none of its requests twice and
+    /// redacts every secret value from its error. One that went out and got
+    /// no answer is `source-error.unconfirmed`, and is never sent again. It
+    /// has the adapter's HTTP allowance and needs no permission.
+    direct-action: func(instance: instance, action: json) -> result<json, source-error>;
+}
+
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
 /// 1.0 to 1.8 still loads (and one built against 1.11.0 or earlier without
-/// `rail-counts`).
+/// `rail-counts`, one built against 1.14.0 or earlier without
+/// `direct-actions`).
 world pages-exports {
     export page-views;
     export page-draws;
     export rail-counts;
+    export direct-actions;
 }

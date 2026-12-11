@@ -1386,6 +1386,32 @@ pub trait Adapter: Sized + 'static {
         let _ = counts;
         self.rail_draw(page, records)
     }
+
+    /// A source action sent **directly** (1.15.0, spec #2870, #2874):
+    /// `knobas_source::Source::direct_action`, at once and never queued, a
+    /// form's *Test* (a check) or a *Save* that changes a secret. `action`
+    /// carries the action's id, its target (an item, or the page address the
+    /// form was drawn on) and every field of the form, a secret's value a
+    /// `SecretText`. The host calls it only for an action the descriptor's
+    /// `direct_actions` declares. A check changes nothing. Send none of its
+    /// requests twice; one that went out and got no answer is
+    /// [`SourceError::Unconfirmed`]. Check inside the action that its target
+    /// has not moved: knobas compares nothing for it. Answer *done*, with an
+    /// optional line, or *refused*, with your reason. While it runs the host
+    /// drops your log lines and redacts every secret value from your error.
+    ///
+    /// The default refuses every action by name, which is what knobas does
+    /// for a component built against 1.14.0 or earlier, without a call.
+    #[cfg(since_1_15)]
+    fn direct_action(
+        &self,
+        action: knobas_source::direct::DirectAction,
+    ) -> Result<knobas_source::direct::DirectAnswer, SourceError> {
+        Err(knobas_source::direct::undeclared(
+            &self.descriptor().id,
+            &action.id,
+        ))
+    }
 }
 
 /// Holds [`Adapter::sync_anew`] to 1.12.0 and later (#2830). Built against

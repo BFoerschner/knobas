@@ -673,6 +673,16 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     descriptor
         .source_actions
         .push(crate::lane_settings::SAVE.to_owned());
+    // A lane's *Test*, a direct check (#2874).
+    #[cfg(since_1_15)]
+    {
+        descriptor
+            .source_actions
+            .push(crate::lane_settings::TEST.to_owned());
+        descriptor.direct_actions.push(
+            knobas_adapter_sdk::spi::direct::DirectDecl::new(crate::lane_settings::TEST).checking(),
+        );
+    }
 }
 
 /// Perform source action `id` on `entity` (#2748): `None` for an action

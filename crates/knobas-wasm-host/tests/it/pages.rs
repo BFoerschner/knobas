@@ -1079,7 +1079,11 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
         ("rail", "Rail lane", "15", "quiet", true),
     ] {
         let view = source.page_view(&settings_of(lane)).await.unwrap().unwrap();
-        assert_eq!(view.check_forms(&declared), Ok(()), "{lane}");
+        assert_eq!(
+            view.check_forms(&declared, &source.descriptor().direct_actions),
+            Ok(()),
+            "{lane}"
+        );
         let Block::PageHead { tabs, pace, .. } = head(&view) else {
             panic!("a head")
         };
@@ -1108,7 +1112,15 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
                 disabled: None
             }
         );
-        assert_eq!(test, None, "no Test yet");
+        assert_eq!(
+            test,
+            Some(FormAction {
+                id: "test_lane_settings".into(),
+                label: None,
+                disabled: None
+            }),
+            "Test, a direct check (#2874)"
+        );
         let kinds: Vec<(&str, bool, &FormKind)> = fields
             .iter()
             .map(|f| (f.id.as_str(), f.read_only, &f.kind))
@@ -1209,8 +1221,8 @@ async fn a_lane_s_save_keeps_an_empty_speed_limit_as_none() {
     address.state.insert("scope".into(), vec!["reefer".into()]);
     address.state.insert("tab".into(), vec!["settings".into()]);
     let view = source.page_view(&address).await.unwrap().unwrap();
-    let declared = source.descriptor().source_actions;
-    assert_eq!(view.check_forms(&declared), Ok(()));
+    let d = source.descriptor();
+    assert_eq!(view.check_forms(&d.source_actions, &d.direct_actions), Ok(()));
     let Some(Block::Form { fields, .. }) = view.every_block().last().copied() else {
         panic!("the tab ends in its form: {view:?}");
     };

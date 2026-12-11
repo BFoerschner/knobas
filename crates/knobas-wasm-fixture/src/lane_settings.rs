@@ -14,8 +14,18 @@
 //! it is held as one whose target changed. *Save* refuses a speed limit that
 //! is no number (an empty one is none), a mode it has no option for, a blank
 //! name and a field the form doesn't draw, with the fixture's reason.
+//!
+//! *Test* (#2874) is the source action [`TEST`], declared as a direct check:
+//! sent at once with every field of the form, it refuses a speed limit over
+//! [`FASTEST`] km/h with a reason, accepts anything else with a line, and
+//! changes nothing. Where its config's `test_asks` names a yard it asks
+//! there first (`PUT <test_asks>/yard/<lane>/test`), so a host test can see
+//! its request sent once and its refusal's words redacted.
 
 use crate::lanes;
+use knobas_adapter_sdk::log::{Level, log};
+use knobas_adapter_sdk::spi::Tone;
+use knobas_adapter_sdk::spi::direct::{DirectAction, DirectAnswer, DirectLine};
 use knobas_adapter_sdk::{SourceError, WriteReceipt, memory};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -25,6 +35,14 @@ pub(crate) const TAB: &str = "settings";
 
 /// The source action a lane's *Save* queues, declared in the descriptor.
 pub(crate) const SAVE: &str = "save_lane_settings";
+
+/// The source action a lane's *Test* sends directly, declared a check
+/// (#2874).
+pub(crate) const TEST: &str = "test_lane_settings";
+
+/// The fastest a lane may be set to, in km/h: *Test* refuses a speed limit
+/// over it.
+const FASTEST: f64 = 40.0;
 
 /// What the kept memory holds a lane's settings under, before its key.
 const KEPT: &str = "lane-settings-";
@@ -157,6 +175,7 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
               "kind": { "type": "on_off", "value": settings.night } },
         ],
         "save": { "id": SAVE },
+        "test": { "id": TEST },
     })
 }
 
@@ -177,4 +196,72 @@ pub(crate) fn save(
     memory::set_text(&format!("{KEPT}{lane}"), &saved.to_json().to_string())
         .map_err(SourceError::protocol)?;
     Ok(WriteReceipt { remote_id: None })
+}
+
+/// Send [`TEST`] for `action`, a direct check of a lane's settings (#2874):
+/// a speed limit over [`FASTEST`] (or no number) is refused with a reason,
+/// anything else accepted with a line; nothing is kept. It logs the values it
+/// was handed, which the host drops while it runs. Where `asks` names a
+/// yard, it asks there first, once, with every edited value: a status the
+/// yard refuses with fails it with the yard's words.
+pub(crate) fn test(asks: &str, action: &DirectAction) -> Result<DirectAnswer, SourceError> {
+    let key = action
+        .entity
+        .split_once(':')
+        .map_or(action.entity.as_str(), |(_, key)| key);
+    let lane = key.strip_prefix("lane-").unwrap_or(key);
+    let Some(settings) = Settings::of(lane) else {
+        return Err(SourceError::protocol(format!(
+            "the yard has no lane {key:?}"
+        )));
+    };
+    let edited: BTreeMap<&str, &str> = action
+        .fields
+        .iter()
+        .map(|field| {
+            let value = field
+                .edited()
+                .or_else(|| field.secret().map(|s| s.expose()))
+                .unwrap_or_default();
+            (field.id(), value)
+        })
+        .collect();
+    log(
+        Level::Info,
+        &format!("testing the settings of lane {lane}: {edited:?}"),
+    );
+    if !asks.is_empty() {
+        let url = format!("{asks}/yard/{lane}/test");
+        let body = serde_json::to_vec(&edited).expect("the values serialize");
+        let hop = crate::fetch::send(knobas_adapter_sdk::http::Method::Put, &url, &body)?;
+        if !(200..300).contains(&hop.status) {
+            return Err(SourceError::Protocol {
+                status: Some(hop.status),
+                message: hop.body,
+            });
+        }
+    }
+    let speed = edited
+        .get("speed")
+        .copied()
+        .unwrap_or(settings.speed.as_str())
+        .trim();
+    let refused = |reason: String| Ok(DirectAnswer::Refused { reason });
+    match speed.parse::<f64>() {
+        _ if speed.is_empty() => {}
+        Ok(limit) if limit.is_finite() && limit > FASTEST => {
+            return refused(format!(
+                "{} can't be set faster than {FASTEST} km/h: {speed} km/h is over it",
+                settings.name
+            ));
+        }
+        Ok(limit) if limit.is_finite() => {}
+        _ => return refused(format!("the speed limit {speed:?} is no number")),
+    }
+    Ok(DirectAnswer::Done {
+        line: Some(DirectLine {
+            tone: Tone::Ok,
+            text: "The yard would take these settings.".to_owned(),
+        }),
+    })
 }

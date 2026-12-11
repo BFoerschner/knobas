@@ -6,6 +6,7 @@ mod byte_reads;
 mod channels;
 mod code_host;
 mod credentials;
+mod direct;
 mod docs;
 mod docs_contract;
 mod docs_writes;
