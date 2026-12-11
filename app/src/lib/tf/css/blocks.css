@@ -93,6 +93,15 @@
 /* The rail's column is the reader's width (`--side-page-rail`, `side-width.svelte.ts`), as Builds' is; under 900 px it
    stacks and folds behind its bar (`.tf-railbar`, chrome.css), and its rows are `.tf-pl`'s (builds.css). */
 .tf-pv { position: relative; display: grid; grid-template-columns: var(--side-page-rail, 280px) minmax(0, 1fr); height: 100%; }
+/* What stands under a page's head is inset as the head is (`.tf-fhead`, 16 px on a narrow window), on both sides: every
+   block at the top of a section, the held line, and a line in the view's place (#2866). The head's own bands, the crumbs,
+   the header and the tabs, bring theirs. Zen keeps a file at the page's width. */
+.tf-pv { --page-inset: 22px; }
+.tf-pv section > .tf-blk > :not(.tf-crumbs, .tf-fhead, .tf-tabs), .tf-pv section > .tf-heldnote, .tf-pv .tf-full > :is(.tf-heldnote, .tf-cfail) { margin-inline: var(--page-inset); }
+.tf-pv section > .tf-blk > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt) { margin-block: 12px; }
+.tf-pv section > .tf-blk > .tf-fhead + .tf-item-facts { margin-block: 0 4px; }
+@media (max-width: 900px) { .tf-pv { --page-inset: 16px; } }
+.tf-main.tf-zen .tf-pv:has(.tf-filelist-view) { --page-inset: 0px; }
 .tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
 @media (max-width: 1240px) { .tf-pv { grid-template-columns: var(--side-page-rail, 240px) minmax(0, 1fr); } }
 @media (max-width: 900px) { .tf-pv { grid-template-columns: 1fr; height: auto; } }
@@ -122,7 +131,7 @@
 .tf-live-bad .tf-live-left { stroke: var(--warn); }
 .tf-live-bad .tf-live-w { color: var(--warn); font-weight: 600; }
 /* An answer with no head of its own draws the control above its sections, at the right. */
-.tf-live-bar { justify-content: flex-end; margin: 0 22px; }
+.tf-live-bar { justify-content: flex-end; margin: 0 var(--page-inset); }
 /* A page block's box (TfAdapterPage): it draws nothing, so a read can keep the one block that holds unsaved input. */
 .tf-blk { display: contents; }
 
