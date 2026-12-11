@@ -376,11 +376,11 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-bform-f > :is(input, select, textarea) { flex: 1; min-width: 0; }
 .tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > select:disabled { background: transparent; color: var(--ink-2); }
 .tf-bform-hint { flex: none; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
-.tf-bform-grid.tf-formgrid > span:is(.tf-bform-desc, .tf-bform-bad, .tf-bform-mark, .tf-bform-now) { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-bform-grid.tf-formgrid > span:is(.tf-bform-desc, .tf-bform-bad, .tf-bform-mark) { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
 .tf-bform-grid.tf-formgrid > span.tf-bform-bad { color: var(--err); }
 /* What changed on the source under the reader's edit (#2873): their save would write over it. */
-.tf-bform-grid.tf-formgrid > span.tf-bform-now { color: var(--warn); font-weight: 600; }
+.tf-bform-grid.tf-formgrid > span.tf-bform-mark > .tf-bform-now { color: var(--warn); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-mark { color: var(--info); font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tf-bform-grid.tf-formgrid > .tf-ck > .tf-bform-hint { align-self: center; }
 .tf-bform-acts { display: flex; gap: var(--control-gap); align-items: center; justify-content: flex-end; margin-top: 12px; }

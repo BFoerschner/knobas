@@ -31,8 +31,8 @@ function field<T extends HTMLElement = HTMLInputElement>(label: string): T {
 /** What stands beside field `label`: its control's box, with its hint. */
 const beside = (label: string): string => text(field(label).parentElement);
 
-/** The marks drawn, each *was → is*, in the form's order. */
-const marks = (): string[] => [...(form()?.querySelectorAll(".tf-bform-mark") ?? [])].map(text);
+/** The marks drawn, each *was → is*, in the form's order, without what changed on the source that heads one. */
+const marks = (): string[] => [...(form()?.querySelectorAll(".tf-bform-mark") ?? [])].map((mark) => text(mark).replace(/^Now .* on the source · /, ""));
 
 /** What the form says is wrong with a field, under it. */
 const problems = (): string[] => [...(form()?.querySelectorAll(".tf-bform-bad") ?? [])].map(text);
@@ -165,6 +165,8 @@ test("over a draw from the mirror the fields are read-only and Save is off until
 
 /** What the form says changed on the source under the reader's edits, beside their fields, in the form's order. */
 const sourceChanges = (): string[] => [...(form()?.querySelectorAll(".tf-bform-now") ?? [])].map(text);
+/** How many lines the form's grid draws: naming a change on the source adds none. */
+const lines = (): number => form()?.querySelector(".tf-bform-grid")?.children.length ?? 0;
 
 /** Noon and 39½ minutes: half a minute before the lanes' inspection (`lane-settings.ts`, `INSPECTION`) changes their settings. */
 const BEFORE_INSPECTION = NOON + 39.5 * 60_000;
@@ -176,12 +178,14 @@ test("under the watch an edited field keeps its input and names the source's cha
   expect(document.activeElement, "the reader is still in the field").toBe(field("Note"));
   expect(field("Night shifts").checked).toBe(false);
   expect(sourceChanges()).toEqual([]);
+  const drawn = lines();
 
   // The next read, a minute on, lands inside the inspection: the source's note and night shifts changed.
   await advanceWatch(60_000);
   expect(field("Note").value, "the edit stays as typed").toBe("Mind the reefer plugs.");
   expect(document.activeElement, "and the reader stays in it").toBe(field("Note"));
   expect(sourceChanges()).toEqual(["Now Under inspection on the source"]);
+  expect(lines(), "it stands in the mark's own line: nothing moves").toBe(drawn);
   expect(marks(), "its was is the source's new value").toEqual(["was Under inspection → is Mind the reefer plugs."]);
   expect(field("Night shifts").checked, "the untouched field takes the new value").toBe(true);
 

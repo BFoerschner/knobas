@@ -13,7 +13,7 @@
   **Under the watch** (#2873, ADR-0067) a read lands field by field, while the reader types too: its fields hold their own
   words (`data-own-words`), so the page keeps no part of the form as drawn for them. A field the reader hasn't touched
   takes the value read; one holding an edit keeps it, and where the source's value under it changed since the edit
-  began, says *Now <value> on the source*, its mark's *was* the new value. Drawn from the mirror, the fields are read-only and *Save* is off with the
+  began, says *Now <value> on the source* at the head of its mark's line, its mark's *was* the new value. Drawn from the mirror, the fields are read-only and *Save* is off with the
   reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
   another lane.
 -->
@@ -129,8 +129,10 @@
       </div>
       {/if}
       {#if problem !== null}<span class="tf-bform-bad" class:tf-bform-wide={wide} role="status">{problem}</span>{/if}
-      {#if mark !== null}<span class="tf-chg tf-bform-mark" class:tf-bform-wide={wide} title={mark}>{mark}</span>{/if}
-      {#if moved !== null}<span class="tf-bform-now" class:tf-bform-wide={wide} role="status">{moved}</span>{/if}
+      <!-- What changed on the source under the edit stands first in the mark's own line, so naming it moves nothing. -->
+      {#if mark !== null}<span class="tf-chg tf-bform-mark" class:tf-bform-wide={wide} title={moved === null ? mark : `${moved} · ${mark}`}
+          >{#if moved !== null}<span class="tf-bform-now" role="status">{moved}</span>{" · "}{/if}{mark}</span
+        >{/if}
       {#if field.description !== undefined}<span class="tf-bform-desc" class:tf-bform-wide={wide}>{field.description}</span>{/if}
     {/each}
   </div>
