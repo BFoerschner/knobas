@@ -12,7 +12,8 @@
 -->
 <script lang="ts">
   import { untrack } from "svelte";
-  import type { HeldValue, PageLink, ValueColumn } from "../../ipc/entity";
+  import type { PageLink, ValueColumn } from "../../ipc/entity";
+  import { held } from "./TfHeldValue.svelte";
   import { cellTip, columnEdges, columnWidth, gridCells, NAMES, scrolledOver, scrolledTo, type GridTracks } from "./values-grid";
   import { valueWords, type ValueRow } from "./values-by-step";
 
@@ -84,15 +85,6 @@
   const DRAWN = 60;
 </script>
 
-{#snippet held(value: HeldValue)}
-  {#if value.type === "file"}
-    {@const href = hrefOf(value.opens)}
-    {#if href !== null}<a class="tf-chip tf-info tf-vbs-v" {href}>{value.opens.label}</a>{:else}<span class="tf-chip tf-info tf-vbs-v">{value.opens.label}</span>{/if}
-  {:else}
-    <span class={["tf-vbs-v", value.text === "" ? "tf-dim" : "tf-mono"]}>{valueWords(value, DRAWN)}</span>{#if value.cut === true}{" "}<span class="tf-vbs-x">cut</span>{/if}
-  {/if}
-{/snippet}
-
 <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller takes focus so the arrows scroll it (arrival focus, design system Dialogs) -->
 <div class="tf-vbs-wrap" tabindex="0" role="region" aria-label="Values by step" bind:this={scroller}>
   {#if band !== undefined}<div class={["tf-vbs-band", `tf-vbs-${columns[focus]!.tone}`]} {@attach band}></div>{/if}
@@ -124,11 +116,11 @@
               <th scope="row" class="tf-vbs-n" title={row.local === undefined ? row.name : `${row.name}, ${row.local}`}
                 ><b class="tf-mono">{row.name}</b>{#if row.local !== undefined}{" "}<span class="tf-dim">{row.local}</span>{/if}</th
               >
-              {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : valueWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start)}</div>{/if}</td>{/if}
+              {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : valueWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start, hrefOf, DRAWN)}</div>{/if}</td>{/if}
               {#each gridCells(row, columns.length) as cell (cell.at)}
                 {#if cell.kind === "set"}
                   <td class={["tf-vbs-c", { "tf-vbs-chg": cell.was !== undefined && !cell.ended }]} title={cellTip(cell)}
-                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{cell.sets}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
+                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{cell.sets}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
                   >
                 {:else if cell.kind === "holds"}
                   <td class={["tf-vbs-line", { "tf-vbs-ends": cell.ends }]} colspan={cell.span} title={cellTip(cell)}><i></i><span class="tf-sr">holds</span></td>

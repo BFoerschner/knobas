@@ -1,0 +1,182 @@
+<!--
+  *At a step* of a *values by step* block (spec #2857, #2863), as the mockup draws it (`mockups/orchestra/`, its README's
+  idea 5): the columns down the side, one picked, and beside them every name as that column left it. Its own writes stand
+  first, each with what the name held before, then each name it left alone with the column that last wrote it.
+
+  - **The pick is the block's own** (`TfValuesByStep.svelte`), so a press and `↑` `↓` ask nobody. The two keys work
+    wherever the focus is on the page but in a field, a dialog, a menu or the page's rail, and stop at the ends.
+  - **The side scrolls on its own**, just far enough for a column the reader picks. A read that moves the pick on to the
+    newest column takes the side along only where the one before it was in view, and one whose window slid on leaves the
+    columns in view where they are.
+-->
+<script lang="ts">
+  import { onMount, tick, untrack } from "svelte";
+  import type { PageLink, Tone, ValueColumn } from "../../ipc/entity";
+  import { inTextField } from "../../shell/keys";
+  import type { GlyphTone } from "../builds/builds";
+  import TfRunGlyph from "../builds/TfRunGlyph.svelte";
+  import { pageVisible } from "../kept-pages.svelte";
+  import { layers } from "../layers.svelte";
+  import { held, wasHeld } from "./TfHeldValue.svelte";
+  import { columnWords, DRAWN, type ValueRow } from "./values-by-step";
+  import { atColumn, slidBy, type Change, type KeptValue } from "./values-views";
+
+  let {
+    columns,
+    before,
+    rows,
+    changes,
+    at,
+    onpick,
+    hrefOf,
+    hrefAt,
+  }: {
+    columns: ValueColumn[];
+    /** The label of the column before the first one; `undefined` draws none. */
+    before: string | undefined;
+    rows: ValueRow[];
+    changes: readonly Change[];
+    /** The place of the picked column, `-1` for the one before the first. */
+    at: number;
+    onpick: (at: number) => void;
+    hrefOf: (opens: PageLink) => string | null;
+    hrefAt: ((state: Record<string, string[]>) => string) | null;
+  } = $props();
+
+  const first = $derived(before === undefined ? 0 : -1);
+  const left = $derived(atColumn(rows, changes, at));
+  const column = $derived(columns[at]);
+  const words = $derived(columnWords({ columns, before }, at));
+  /** How many writes each column holds. */
+  const counts = $derived.by(() => {
+    const out = new Map<number, number>();
+    for (const change of changes) if (change.column >= 0) out.set(change.column, (out.get(change.column) ?? 0) + 1);
+    return out;
+  });
+  const places = $derived(Array.from({ length: columns.length - first }, (_, n) => n + first));
+
+  const GLYPH: Record<Tone, GlyphTone> = { ok: "ok", err: "err", warn: "warn", info: "run", muted: "none" };
+
+  /** The side's room above its first row and under its last, as its padding in `blocks.css`. */
+  const ROOM = 4;
+  let side = $state<HTMLElement>();
+  /** The side as last drawn: its columns, the picked one, and where its scroll stood. Not reactive. */
+  let drawn: { columns: ValueColumn[]; first: number; at: number } | undefined;
+  let stood = 0;
+  /** A pick of the reader's that the side has yet to bring into view. */
+  let pressed = false;
+  // Read before the columns change: a side that got shorter has its scroll cut to its new end by the browser.
+  $effect.pre(() => {
+    const [now, from] = [columns, first];
+    const box = untrack(() => side);
+    if (box !== undefined && drawn !== undefined && (drawn.first !== from || slidBy(drawn.columns, now) !== 0)) stood = box.scrollTop;
+  });
+  $effect(() => {
+    const now = { columns, first, at };
+    const was = drawn;
+    drawn = now;
+    const box = side;
+    if (box === undefined) return;
+    // Every row is as tall as the next one.
+    const row = (box.firstElementChild as HTMLElement | null)?.offsetHeight ?? 0;
+    /** Scrolls the side just far enough for column `n`. */
+    const reveal = (n: number) => {
+      const top = (n - now.first) * row;
+      const end = top + row + 2 * ROOM - box.clientHeight;
+      if (top < box.scrollTop) box.scrollTop = top;
+      else if (end > box.scrollTop) box.scrollTop = end;
+    };
+    if (was === undefined) return reveal(now.at);
+    const gone = slidBy(was.columns, now.columns);
+    const slid = gone + now.first - was.first;
+    if (slid !== 0) box.scrollTop = Math.max(0, stood - slid * row);
+    const stands = was.at - gone;
+    if (stands === now.at) return;
+    const top = (stands - now.first) * row + ROOM;
+    if (pressed || (top >= box.scrollTop && top + row <= box.scrollTop + box.clientHeight)) reveal(now.at);
+    pressed = false;
+  });
+
+  /** The reader's pick, of the one already shown too: from then on it stays, whatever a read brings. */
+  function pick(n: number) {
+    if (n < first || n >= columns.length) return;
+    pressed = n !== at;
+    onpick(n);
+  }
+
+  const shown = pageVisible();
+  onMount(() => {
+    const onkey = (event: KeyboardEvent) => {
+      if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented || !shown()) return;
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && (inTextField(focused) || focused.closest(".tf-dialog, select, [role='menu'], .tf-pl-list") !== null)) return;
+      if (layers.open.some((layer) => layer.kind !== "panel")) return;
+      event.preventDefault();
+      pick(at + (event.key === "ArrowDown" ? 1 : -1));
+      // The side is one stop of `Tab`: the focus goes with the pick.
+      if (side?.contains(focused) === true) void tick().then(() => side?.querySelector<HTMLElement>('[aria-current="true"]')?.focus({ preventScroll: true }));
+    };
+    window.addEventListener("keydown", onkey);
+    return () => window.removeEventListener("keydown", onkey);
+  });
+</script>
+
+<div class="tf-vbs-at">
+  <div class="tf-vbs-side" role="group" aria-label="Pick a step" bind:this={side}>
+    {#each places as n (n)}
+      {@const count = counts.get(n)}
+      <button type="button" class="tf-vbs-step" aria-current={n === at ? "true" : undefined} tabindex={n === at ? 0 : -1} onclick={() => pick(n)}
+        ><span aria-hidden="true"><TfRunGlyph tone={n < 0 ? "none" : GLYPH[columns[n]!.tone]} word="" /></span><span class="tf-cut" title={columnWords({ columns, before }, n)}>{columnWords({ columns, before }, n)}</span
+        >{#if count !== undefined}<span class="tf-vbs-count" title={count === 1 ? "1 write" : `${count} writes`}>{count}</span>{/if}</button
+      >
+    {/each}
+  </div>
+  <div class="tf-vbs-pane">
+    <div class="tf-vbs-head">
+      <span class="tf-vbs-walk">
+        <button type="button" class="tf-iconbtn tf-sm" disabled={at <= first} onclick={() => pick(at - 1)} aria-label="The step before" title="The step before (↑)"
+          ><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 10l4-4 4 4" /></svg></button
+        ><button type="button" class="tf-iconbtn tf-sm" disabled={at >= columns.length - 1} onclick={() => pick(at + 1)} aria-label="The step after" title="The step after (↓)"
+          ><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg></button
+        >
+      </span>
+      <h3>{#if column?.state !== undefined && hrefAt !== null}<a href={hrefAt(column.state)}>{words}</a>{:else}{words}{/if}</h3>
+      <span class="tf-vbs-said">{at < 0 ? "" : `${at + 1} of ${columns.length} · `}{left.held} of {rows.length} names hold a value here</span>
+    </div>
+    <table class="tf-tbl tf-vbs-tbl">
+      <colgroup><col class="tf-vbs-c-name" /><col /><col class="tf-vbs-c-was" /></colgroup>
+      <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col">Before</th></tr></thead>
+      <tbody>
+        {#if left.wrote.length > 0}
+          <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">Changed here</th></tr>
+          {#each left.wrote as { key, write } (key)}
+            <tr class={{ "tf-vbs-local": write.local !== undefined }}>
+              <td class="tf-vbs-chg">{@render name(write.name, write.local)}</td>
+              <td>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
+              <td class="tf-dim">{#if write.before !== undefined}was {@render wasHeld(write.before, hrefOf, DRAWN)}{:else}new{/if}</td>
+            </tr>
+          {/each}
+        {/if}
+        {@render kept("Its own", left.own)}
+        {@render kept("Local", left.local)}
+        {#if left.wrote.length === 0 && left.held === 0}<tr><td colspan="3" class="tf-dim">No name holds a value here.</td></tr>{/if}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{#snippet name(own: string, local: string | undefined)}<b class="tf-mono">{own}</b>{#if local !== undefined}{" "}<span class="tf-dim">{local}</span>{/if}{/snippet}
+
+{#snippet kept(title: string, values: KeptValue[])}
+  {#if values.length > 0}
+    <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">{at < 0 ? title : `${title}, left alone`}</th></tr>
+    {#each values as { row, value, by } (row.key)}
+      <tr class={{ "tf-vbs-local": row.local !== undefined }}>
+        <td>{@render name(row.name, row.local)}</td>
+        <td>{@render held(value, hrefOf, DRAWN)}</td>
+        <!-- What stood before the first column says so in the block's own words: *Start*, *Before entry 27*. -->
+        <td class="tf-dim">{#if by !== undefined && by.column >= 0}since {columns[by.column]!.label}{:else if at >= 0}{columnWords({ columns, before }, -1)}{/if}</td>
+      </tr>
+    {/each}
+  {/if}
+{/snippet}

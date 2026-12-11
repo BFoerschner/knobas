@@ -25,6 +25,7 @@
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
+  import type { ValuesView } from "../../ipc/sources";
 
   /**
    * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
@@ -153,6 +154,15 @@
      * its picked path to the next address. Absent on a detail, which has neither.
      */
     files?: FilesHost | undefined;
+    /** The view a *values by step* block opens in (#2863). Absent on a detail, which keeps none. */
+    valuesView?: ValuesViewHost | undefined;
+  }
+
+  /** The view of a *values by step* block that the reader picked on the page (#2863), for every item of it. */
+  export interface ValuesViewHost {
+    /** The picked view, `null` for none, `undefined` until the backend has said. */
+    picked: () => ValuesView | null | undefined;
+    pick: (view: ValuesView) => void;
   }
 
   /** A file list's viewer as the page's keys reach it (#2846). */
@@ -358,8 +368,8 @@
     <!-- Loose files and the viewer beside the picked one (#2842): the pick is a key of the address's view state. -->
     <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} />
   {:else if block.type === "values_by_step"}
-    <!-- What an item held by step (#2862): its grid is built from the block alone; a chip and a header open an address. -->
-    <TfValuesByStep {block} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+    <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
+    <TfValuesByStep {block} kept={host.valuesView ?? null} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

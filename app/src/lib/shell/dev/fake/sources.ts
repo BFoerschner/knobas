@@ -3,7 +3,7 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow, ValuesView } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { contentEnding, typeAfter } from "../../../render/defaults";
@@ -940,6 +940,8 @@ export function handlers(): Handlers {
   const keeps = new Map<string, Map<string, Keep>>();
   // *Ask before every write* per source (#2750), per window: the sources it is on for.
   const asksFirst = new Set<string>();
+  // The view of a *values by step* block picked on a page (#2863), by role, per window; an uninstall drops its adapter's.
+  const valuesViews = new Map<string, ValuesView>();
   // The pages whose nav entry the reader hid (#2727), by role, per window; an uninstall drops its adapter's.
   const hiddenPages = new Set<string>();
   // The sources whose *Count on the navigation* is off (#2741), per window.
@@ -1101,12 +1103,20 @@ export function handlers(): Handlers {
       else asksFirst.delete(id);
       return asksFirst.has(id);
     },
+    // The view of a *values by step* block picked on a page (#2863): a setting row per page, none until picked.
+    page_values_view: (args) => valuesViews.get(String(args["page"] ?? "")) ?? null,
+    set_page_values_view: (args) => {
+      const view = args["view"] as ValuesView;
+      valuesViews.set(String(args["page"] ?? ""), view);
+      return view;
+    },
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),
     switch_adapter_permission: (args) => switchPermission(args),
     uninstall_adapter: (args) => {
       for (const role of [...hiddenPages]) if (role.startsWith(`${String(args["kind"] ?? "")}:`)) hiddenPages.delete(role);
+      for (const role of [...valuesViews.keys()]) if (role.startsWith(`${String(args["kind"] ?? "")}:`)) valuesViews.delete(role);
       return uninstallOne(args);
     },
     credential_health: () => answeredSources().map((source) => source.health),

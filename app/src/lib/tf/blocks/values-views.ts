@@ -1,0 +1,110 @@
+/**
+ * What the *At a step* and *Changes* views of a *values by step* block draw (#2863), and which view comes first. All of
+ * it is the block's own data, as the grid's is (`values-by-step.ts`, `values-grid.ts`).
+ */
+import type { HeldValue, ValueColumn } from "../../ipc/entity";
+import type { ValuesView } from "../../ipc/sources";
+import { columnAt, heldAt, placedWrites, rowKey, type PlacedWrite, type ValueRow, type ValuesBlock } from "./values-by-step";
+
+/** The views in the order their switch draws them, each with its words. */
+export const VIEWS: readonly (readonly [ValuesView, string])[] = [
+  ["grid", "Grid"],
+  ["at_step", "At a step"],
+  ["changes", "Changes"],
+];
+
+/** The most columns the grid is drawn first for: past them it scrolls sideways. */
+const FITS = 9;
+
+/** The view drawn first where the reader has picked none for the page: the grid where it fits, else *At a step*. A pass is one column. */
+export const firstView = ({ columns }: Pick<ValuesBlock, "columns">): ValuesView => (columns.length <= FITS ? "grid" : "at_step");
+
+/** A write as the views list it. */
+export interface Change extends PlacedWrite {
+  /**
+   * Apart from every other write's, and the same from read to read: its name, its entry and which write of that name at
+   * that entry it is. Its place in the block is not: a window that slides on moves every one.
+   */
+  key: string;
+  /** The key of its name's row ({@link ValueRow.key}). */
+  row: string;
+}
+
+/** Every write of the block, in the order they happened. */
+export function changesOf(block: Pick<ValuesBlock, "columns" | "writes">): Change[] {
+  const seen = new Map<string, number>();
+  return placedWrites(block).map(({ write, column }) => {
+    const row = rowKey(write);
+    const at = `${row}\n${write.entry}`;
+    const nth = seen.get(at) ?? 0;
+    seen.set(at, nth + 1);
+    return { write, column, row, key: `${at}\n${nth}` };
+  });
+}
+
+/** A name that a column left alone: what it holds once the column is over, and the write that left it so (`heldAt`). */
+export interface KeptValue {
+  row: ValueRow;
+  value: HeldValue;
+  by: PlacedWrite | undefined;
+}
+
+/** Everything as column `at` left it. */
+export interface AtColumn {
+  /** The column's own writes, in order: a name it wrote twice stands twice, each with what it was before. */
+  wrote: Change[];
+  /** The names it left alone that hold a value, the item's own and the local ones, in the rows' order. */
+  own: KeptValue[];
+  local: KeptValue[];
+  /** How many names hold a value once the column is over. */
+  held: number;
+}
+
+/**
+ * What *At a step* lists for column `at`. Before the first one (`-1`) nothing was written: what stood there is all of it,
+ * a write before the first column included, as the grid's column before it has it.
+ */
+export function atColumn(rows: readonly ValueRow[], changes: readonly Change[], at: number): AtColumn {
+  const wrote = at < 0 ? [] : changes.filter(({ column }) => column === at);
+  const written = new Set(wrote.map(({ row }) => row));
+  const [own, local]: [KeptValue[], KeptValue[]] = [[], []];
+  let held = 0;
+  for (const row of rows) {
+    const { value, by } = heldAt(row, at);
+    if (value === undefined) continue;
+    held += 1;
+    if (!written.has(row.key)) (row.local === undefined ? own : local).push({ row, value, by });
+  }
+  return { wrote, own, local, held };
+}
+
+/**
+ * The changes whose name holds `words`, in any case. A name typed whole keeps that one alone, though another begins with
+ * it: `status` is not `statusIn`. Two paths' local ones of one name are both kept.
+ */
+export function narrowed(changes: readonly Change[], words: string): readonly Change[] {
+  const wanted = words.trim().toLowerCase();
+  if (wanted === "") return changes;
+  const whole = changes.filter(({ write }) => write.name.toLowerCase() === wanted);
+  return whole.length > 0 ? whole : changes.filter(({ write }) => write.name.toLowerCase().includes(wanted));
+}
+
+/**
+ * The column a pick stands on, by the last entry it covered when it was picked (`-1` for the one before the first): a
+ * window that slides on moves its place and may cut its start, and the newest one gains entries. One that slid out is
+ * part of what stood before the first column, which is drawn where the block has it, else the first.
+ */
+export function pickedColumn({ columns, before }: Pick<ValuesBlock, "columns" | "before">, last: number): number {
+  const at = columnAt(columns, last);
+  return at < 0 && before === undefined && columns.length > 0 ? 0 : at;
+}
+
+/**
+ * How many columns `now` has lost at its start since `was`: a window that slid on. Negative where it begins earlier, and 0
+ * where none of `was` is left in it.
+ */
+export function slidBy(was: readonly ValueColumn[], now: readonly ValueColumn[]): number {
+  const begins = now[0]?.first ?? Infinity;
+  const at = was.findIndex(({ last }) => last >= begins);
+  return at < 0 || was[at]!.first > now.at(-1)!.last ? 0 : at - columnAt(now, was[at]!.last);
+}

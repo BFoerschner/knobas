@@ -193,7 +193,10 @@
    name, a column a step, a line while a value holds. Each column's width is its `col`'s (`values-grid.ts`), the last one
    takes the room left, and the names stay while the rest scrolls sideways. */
 .tf-vbs { margin: 12px 0; }
-.tf-vbs-bar { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 10px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs-bar .tf-fsearch { flex: none; width: 220px; }
+/* What the view draws, in the room the switch leaves: it wraps in its place, so the switch stays where it is from view to view. */
+.tf-vbs-says { flex: 1 1 320px; min-width: 0; }
 .tf-vbs-part { margin-left: auto; color: var(--ink); }
 .tf-vbs-wrap { position: relative; overflow-x: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
 .tf-vbs-grid { position: relative; table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 0; font-size: calc(var(--t-sm) * var(--fs)); }
@@ -234,3 +237,36 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-local .tf-vbs-line > i { border-top-style: dashed; }
 .tf-vbs-local .tf-vbs-gone { background: repeating-linear-gradient(90deg, var(--rule) 0 3px, transparent 3px 6px) 0 50% / 100% 1px no-repeat; }
 .tf-vbs-local .tf-vbs-v:not(.tf-chip) { padding: 1px 5px; border: 1px dashed var(--muted); border-radius: 3px; }
+/* *At a step* (#2863), as the mockup's (`.tf-or-vsplit`): the columns down the side, scrolling on their own, and every name
+   as the picked one left it. */
+.tf-vbs-at { display: grid; grid-template-columns: minmax(150px, 250px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.tf-vbs-side { position: sticky; top: 16px; max-height: min(64vh, 720px); overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+.tf-vbs-step { display: flex; align-items: center; gap: 8px; width: 100%; height: 27px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--ink); text-align: left; font-size: calc(var(--t-sm) * var(--fs)); cursor: pointer; }
+.tf-vbs-step > :first-child { flex: none; display: flex; }
+.tf-vbs-step > .tf-cut { flex: 1; }
+.tf-vbs-step:hover { background: var(--sheet-2); }
+.tf-vbs-step[aria-current="true"] { background: var(--sel-row); color: var(--on-sel-row); --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); }
+.tf-vbs-step[aria-current="true"] .tf-rg { --rg-x: var(--sel-row); }
+.tf-vbs-step[aria-current="true"] .tf-rg-none { color: inherit; opacity: .7; }
+.tf-vbs-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--rule); color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.tf-vbs-step[aria-current="true"] .tf-vbs-count { background: color-mix(in srgb, currentColor 22%, transparent); color: inherit; }
+.tf-vbs-pane { min-width: 0; }
+.tf-vbs-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: var(--control-h-sm); margin: 0 0 8px; }
+.tf-vbs-walk { display: inline-flex; gap: var(--control-gap); }
+.tf-vbs-head h3 { margin: 0; font-size: calc(var(--t-md) * var(--fs)); font-weight: 600; }
+.tf-vbs-head h3 a { color: inherit; text-decoration: none; }
+.tf-vbs-head h3 a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tf-vbs-said { color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+/* The table of *At a step* and of *Changes*: columns that no row's words move, and a value over as many lines as it takes. */
+.tf-vbs-tbl { table-layout: fixed; }
+.tf-vbs-tbl td { overflow-wrap: anywhere; }
+.tf-vbs-tbl b { font-weight: 600; }
+.tf-vbs-tbl .tf-vbs-g > th { color: var(--ink); }
+.tf-vbs-tbl .tf-vbs-v:not(.tf-chip) { display: inline; overflow-wrap: anywhere; white-space: normal; }
+.tf-vbs-tbl .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
+.tf-vbs-was { white-space: normal; overflow-wrap: anywhere; }
+.tf-vbs-c-name { width: 34%; } .tf-vbs-c-was { width: 30%; }
+.tf-vbs-c-when { width: 120px; } .tf-vbs-c-step { width: 18%; }
+.tf-vbs-c-step + .tf-vbs-c-name { width: 26%; }
+.tf-vbs-ms { color: var(--muted); }
+@media (max-width: 900px) { .tf-vbs-at { grid-template-columns: minmax(0, 1fr); } .tf-vbs-side { position: static; max-height: 220px; } }
