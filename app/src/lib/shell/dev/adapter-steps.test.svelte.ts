@@ -3,6 +3,7 @@
  * stands and each with its tip, above the head's tabs; a step that names a view state goes there and reads, and one that
  * names none is not pressable. A loop is one segment with a tick for each of its passes (#2865).
  */
+import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import type { SourceView } from "../../ipc/entity";
@@ -131,4 +132,26 @@ test("a pass that names no view state draws a tick no press reaches, and says it
   expect(steps.names()).toEqual(["Weigh · 1 pass"]);
   expect(steps()).toEqual([{ tip: "Weigh, done", pressable: true }]);
   expect(steps.passes(0)).toEqual([{ says: "B01", drawn: "ok", opens: null }]);
+});
+
+test("a loop's ticks are one stop of Tab, its last pass', and the arrow keys walk them", async () => {
+  await openPage(`${YARD}/transfer/${LONG}`);
+  await until(() => steps().length > 0, "the steps never drew");
+  const stops = () => [...steps.pass(0, 0).parentElement!.querySelectorAll("a")].flatMap((tick, p) => (tick.getAttribute("tabindex") === "0" ? [p] : []));
+  expect(stops()).toEqual([124]);
+  (steps.pass(0, 124) as unknown as SVGAElement).focus();
+  const key = (name: string, more: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...more });
+    document.activeElement!.dispatchEvent(event);
+    flushSync();
+    return event.defaultPrevented;
+  };
+  const at = () => document.activeElement?.getAttribute("aria-label");
+  expect([key("ArrowLeft"), at(), stops()]).toEqual([true, "129: pass 129", [123]]);
+  expect([key("Home"), at(), stops()]).toEqual([true, "6: pass 6", [0]]);
+  expect([key("ArrowLeft"), at()], "it stops at the first").toEqual([true, "6: pass 6"]);
+  expect([key("ArrowRight"), at()]).toEqual([true, "7: pass 7"]);
+  // *At a step* takes these, and knobas' own back takes an arrow with a modifier.
+  expect([key("ArrowDown"), key("ArrowUp"), key("ArrowLeft", { altKey: true }), at()]).toEqual([false, false, false, "7: pass 7"]);
+  expect([key("End"), stops()]).toEqual([true, [124]]);
 });

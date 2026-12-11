@@ -5,9 +5,10 @@
 
   The Builds run page draws it under its header; the *Steps* block draws it too. What a press on a segment does is the
   caller's (`link`): a segment it gives no link draws no press. A loop's passes (#2865) are ticks in a strip along the
-  foot of its one segment, each pressed over its whole height (`passHref`); Builds draws none. With no segments, the bar
-  keeps its room as a quiet outline, saying `empty` once there is something to say. A bar drawn from a part of a longer whole says which (`part`,
-  #2861) in a quiet line at its start, beside its segments, so it takes no height.
+  foot of its one segment, each pressed over its whole height (`passHref`); Builds draws none. A loop's ticks are one stop
+  of `Tab`, the last pass' until the reader walks them with `←` `→` `Home` `End`. With no segments, the bar keeps its room
+  as a quiet outline, saying `empty` once there is something to say. A bar drawn from a part of a longer whole says which
+  (`part`, #2861) in a quiet line at its start, beside its segments, so it takes no height.
 -->
 <script lang="ts" generics="T extends BarSegment">
   import { fitLabel } from "./time/day-view";
@@ -77,6 +78,23 @@
     if (barPx === 0) return name;
     return fitLabel(name, (widthPct / 100) * barPx - STEP_INSET, (text) => nameWidth(name, text));
   }
+  /** The pass each loop's `Tab` stops at, by the loop's place in the bar: the one that had the focus last. */
+  let stops = $state<Record<number, number>>({});
+  /** Which of a loop's ticks takes `Tab`: the one walked to while it is there, else the last. `hrefs` is each pass' link. */
+  function stopOf(loop: number, hrefs: readonly (string | null)[]): number {
+    const at = stops[loop];
+    return at !== undefined && typeof hrefs[at] === "string" ? at : hrefs.map((href) => href !== null).lastIndexOf(true);
+  }
+  /** Walks a loop's pressable ticks. A key with a modifier is another's: `⌘←` and `⌥←` go back. */
+  function walk(event: KeyboardEvent & { currentTarget: Element }) {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const ticks = [...(event.currentTarget.parentNode?.querySelectorAll<SVGAElement>(":scope > a") ?? [])];
+    const at = ticks.findIndex((tick) => tick === event.currentTarget);
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: ticks.length - 1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    ticks[Math.min(ticks.length - 1, Math.max(0, to))]?.focus({ preventScroll: true });
+  }
 </script>
 
 {#snippet face(segment: T, i: number)}
@@ -90,20 +108,22 @@
 
 <!-- A loop's ticks, over its segment: what each draws is in the strip, what it takes a press on is its whole column,
      so the segment itself is pressed where a pass names no view state. Such a tick says its tip over its strip alone. -->
-{#snippet ticks(segment: T, passes: readonly BarPass[])}
+{#snippet ticks(segment: T, passes: readonly BarPass[], loop: number)}
   {@const each = 100 / passes.length}
   {@const gaps = apart(segment, passes.length)}
+  {@const hrefs = passes.map((_, p) => passHref(segment, p))}
+  {@const stop = stopOf(loop, hrefs)}
   <svg role="group" aria-label={segment.name} x={`${segment.x}%`} width={`${segment.width}%`} height="100%">
     <rect class="tf-sbstrip" y="23" width="100%" height="7" />
     {#each passes as pass, p (p)}
-      {@const href = passHref(segment, p)}
+      {@const href = hrefs[p] ?? null}
       {#snippet tick()}
         <title>{pass.tip}</title>
         <rect class="tf-sbhit" x={`${p * each}%`} width={`${each}%`} height="100%" />
         <rect class={`tf-sbtick tf-${pass.state}`} x={`${p * each}%`} y={pass.state === "ok" ? 27 : 24} width={`${each}%`} height={pass.state === "ok" ? 3 : 6} />
         {#if gaps && p > 0}<rect class="tf-sbstrip" x={`${p * each}%`} y="23" width="1" height="7" />{/if}
       {/snippet}
-      {#if href !== null}<a {href} aria-label={pass.tip}>{@render tick()}</a>{:else}<g role="img" aria-label={pass.tip}>{@render tick()}</g>{/if}
+      {#if href !== null}<a {href} aria-label={pass.tip} tabindex={p === stop ? 0 : -1} onkeydown={walk} onfocus={() => (stops[loop] = p)}>{@render tick()}</a>{:else}<g role="img" aria-label={pass.tip}>{@render tick()}</g>{/if}
     {/each}
   </svg>
 {/snippet}
@@ -125,7 +145,7 @@
           {:else}
             <g role="img" aria-label={segment.tip}>{@render face(segment, i)}</g>
           {/if}
-          {#if segment.passes !== undefined}{@render ticks(segment, segment.passes)}{/if}
+          {#if segment.passes !== undefined}{@render ticks(segment, segment.passes, i)}{/if}
         {/each}
       </svg>
     </div>
