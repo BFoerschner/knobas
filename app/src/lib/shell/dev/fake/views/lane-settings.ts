@@ -6,8 +6,12 @@
  * {@link SAVE_LANE}. A save the fake's queue sends ({@link fakeLaneSave}) keeps the new settings, so the next read
  * shows them, and refuses a speed limit that is no number (an empty one is none), a mode with no option, a blank name
  * and a field the form doesn't draw, as the fixture does.
+ *
+ * Beside the form, the lane's history (#2876, {@link laneSettings}): a table of its versions in a side panel, newest
+ * first, the newest marked current, and *Revert…* ({@link REVERT_LANE}) on each earlier one, asking in the fixture's
+ * sentence. A landed save or revert keeps its settings as a new version.
  */
-import type { ViewBlock } from "../../../../ipc/entity";
+import type { TableRow, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import { keyOf } from "../../../../time/format";
 import { keepSeed } from "../../fake-seed";
 
@@ -16,6 +20,9 @@ export const SETTINGS_TAB = "settings";
 
 /** The source action a lane's *Save* queues. */
 export const SAVE_LANE = "save_lane_settings";
+
+/** The source action a version's *Revert…* queues (#2876). */
+export const REVERT_LANE = "revert_lane_settings";
 
 /** The *Settings* tab, on a lane's own address only. */
 export const SETTINGS_TAB_OF = { name: "Settings", key: "tab", value: SETTINGS_TAB };
@@ -46,6 +53,122 @@ const KEPT = new Map<string, Settings>();
 keepSeed(KEPT);
 
 const settingsOf = (lane: string): Settings | undefined => KEPT.get(lane) ?? FIRST[lane];
+
+/** One version of a lane's settings (#2876): its number, when it was kept, the version it reverts to, its settings. */
+interface Version {
+  number: number;
+  at: string | null;
+  from: number | null;
+  settings: Settings;
+}
+
+/** The versions the fixture keeps of each lane, oldest first, once a save or a revert landed: at most {@link KEEP}. */
+const VERSIONS = new Map<string, Version[]>();
+keepSeed(VERSIONS);
+const KEEP = 10;
+
+const same = (one: Settings, other: Settings): boolean => JSON.stringify(one) === JSON.stringify(other);
+
+/**
+ * Lane `lane`'s versions, oldest first: those kept, else its first settings as version 1; and where its settings
+ * changed on the source past them, those as the newest version, as the fixture's `History::of`.
+ */
+function historyOf(lane: string): Version[] | undefined {
+  const settings = settingsOf(lane);
+  const first = FIRST[lane];
+  if (settings === undefined || first === undefined) return undefined;
+  const kept = VERSIONS.get(lane) ?? [{ number: 1, at: null, from: null, settings: first }];
+  const newest = kept.at(-1)!;
+  return same(newest.settings, settings) ? kept : [...kept, { number: newest.number + 1, at: null, from: null, settings }];
+}
+
+/** Keeps `settings` as lane `lane`'s settings and its newest version, reverting to version `from` where one is named. */
+function keep(lane: string, settings: Settings, from: number | null): void {
+  const versions = historyOf(lane) ?? [];
+  const number = (versions.at(-1)?.number ?? 0) + 1;
+  KEPT.set(lane, settings);
+  VERSIONS.set(lane, [...versions, { number, at: new Date().toISOString(), from, settings }].slice(-KEEP));
+}
+
+/** Field by field, the label of each and its value in words, as the form says them. */
+const SAID: [keyof Settings, string, (settings: Settings) => string][] = [
+  ["name", "Name", (one) => one.name],
+  ["note", "Note", (one) => one.note],
+  ["speed", "Speed limit", (one) => one.speed],
+  ["mode", "Mode", (one) => MODES.find(([mode]) => mode === one.mode)?.[1] ?? one.mode],
+  ["night", "Night shifts", (one) => (one.night ? "on" : "off")],
+];
+
+/** What changed from `before` to `after`, each field as *Label was → is*. */
+function changes(before: Settings | undefined, after: Settings): string {
+  if (before === undefined) return "First settings";
+  const said = SAID.filter(([id]) => before[id] !== after[id]).map(([, label, say]) => `${label} ${say(before) || "nothing"} → ${say(after) || "nothing"}`);
+  return said.length === 0 ? "Nothing changed" : said.join("; ");
+}
+
+/** What stands under a version's name: `current` on the newest, and the version a revert went back to. */
+function secondOf(current: boolean, from: number | null): string | null {
+  const back = from === null ? null : `back to version ${from}`;
+  return current ? (back === null ? "current" : `current, ${back}`) : back;
+}
+
+/** The table of lane `lane`'s versions on `sourceId`, newest first, as the fixture's `history`. */
+function historyTable(sourceId: string, lane: string, versions: Version[]): ViewBlock {
+  const px = (px: number) => ({ type: "pixels" as const, px });
+  const newest = versions.at(-1)!;
+  const rows: TableRow[] = versions
+    .map((version, n): TableRow => {
+      const current = version === newest;
+      const revert: ViewAction = {
+        write_op: "source_action",
+        label: "Revert…",
+        fields: [],
+        confirm: `Revert ${newest.settings.name} to version ${version.number}? Its settings are set as they were then and kept as version ${newest.number + 1}. Version ${newest.number} stays in the history.`,
+        primary: false,
+        danger: false,
+        entity: null,
+        values: { id: REVERT_LANE, version: String(version.number) },
+        disabled: null,
+        with_settings: false,
+        line_comments: "none",
+      };
+      return {
+        key: `Version ${version.number}`,
+        // A version opens nothing: it is read beside the form.
+        path: null,
+        entity: `${sourceId}:lane-${lane}`,
+        actions: current ? [] : [revert],
+        cells: [
+          { type: "key", key: `Version ${version.number}`, second: secondOf(current, version.from) },
+          version.at === null ? null : { type: "instant", at: version.at },
+          { type: "text", text: changes(versions[n - 1]?.settings, version.settings) },
+        ],
+      };
+    })
+    .reverse();
+  return {
+    type: "table",
+    columns: [
+      { label: "Version", kind: "key", width: { type: "between", least: 96, most: 132 } },
+      { label: "Saved", kind: "instant", width: px(84) },
+      { label: "Changed", kind: "text", width: { type: "wrap", px: 140 } },
+    ],
+    rows,
+    empty: "No version kept.",
+    no_match: null,
+  } as ViewBlock;
+}
+
+/**
+ * What lane `lane`'s *Settings* tab draws on `sourceId` after its head (#2876): its history in a side panel beside its
+ * form, as the fixture's `lane_settings::tab`; `null` for no lane of the yard.
+ */
+export function laneSettings(sourceId: string, lane: string): ViewBlock | null {
+  const form = laneForm(sourceId, lane);
+  const versions = historyOf(lane);
+  if (form === null || versions === undefined) return null;
+  return { type: "side_panel", width: { type: "between", least: 380, most: 460 }, panel: historyTable(sourceId, lane, versions), main: form } as ViewBlock;
+}
 
 /** The *form* of lane `lane`'s settings on source `sourceId`; `null` for no lane of the yard. */
 export function laneForm(sourceId: string, lane: string): ViewBlock | null {
@@ -92,10 +215,20 @@ function saved(settings: Settings, fields: Record<string, string>): Settings | s
 
 /** A lane's *Save* (#2872): what landing it keeps, or the fixture's reason; `null` for a write that is no lane's save. */
 export function fakeLaneSave(op: { entity?: string; id?: string; fields?: Record<string, string> } | undefined): { apply: () => void } | { refused: string } | null {
-  if (op?.id !== SAVE_LANE || op.entity === undefined) return null;
+  if ((op?.id !== SAVE_LANE && op?.id !== REVERT_LANE) || op.entity === undefined) return null;
   const lane = keyOf(op.entity).replace(/^lane-/, "");
   const settings = settingsOf(lane);
   if (settings === undefined) return { refused: `the yard has no lane "${op.entity}"` };
+  if (op.id === REVERT_LANE) return fakeRevert(lane, op.fields?.["version"] ?? "");
   const next = saved(settings, op.fields ?? {});
-  return typeof next === "string" ? { refused: next } : { apply: () => KEPT.set(lane, next) };
+  return typeof next === "string" ? { refused: next } : { apply: () => keep(lane, next, null) };
+}
+
+/** A version's *Revert…* (#2876): its settings kept as the newest version, or the fixture's reason. */
+function fakeRevert(lane: string, number: string): { apply: () => void } | { refused: string } {
+  const versions = historyOf(lane) ?? [];
+  const version = versions.find((one) => String(one.number) === number);
+  if (version === undefined) return { refused: `lane ${lane} keeps no version "${number}"` };
+  if (version === versions.at(-1)) return { refused: `version ${number} is lane ${lane}'s settings already` };
+  return { apply: () => keep(lane, version.settings, version.number) };
 }
