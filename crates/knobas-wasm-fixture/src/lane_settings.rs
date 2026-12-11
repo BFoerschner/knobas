@@ -98,7 +98,11 @@ impl Settings {
                     self.night = match value.as_str() {
                         "true" => true,
                         "false" => false,
-                        _ => return Err(format!("night shifts are \"true\" or \"false\", not {value:?}")),
+                        _ => {
+                            return Err(format!(
+                                "night shifts are \"true\" or \"false\", not {value:?}"
+                            ));
+                        }
                     };
                 }
                 other => return Err(format!("a lane's settings have no field {other:?}")),
@@ -155,10 +159,15 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
 /// Perform [`SAVE`] on `key`, the lane's key in the source (`lane-reefer`),
 /// with `fields`: the new settings kept in the kept memory, or the
 /// fixture's reason for refusing them.
-pub(crate) fn save(key: &str, fields: &BTreeMap<String, String>) -> Result<WriteReceipt, SourceError> {
+pub(crate) fn save(
+    key: &str,
+    fields: &BTreeMap<String, String>,
+) -> Result<WriteReceipt, SourceError> {
     let lane = key.strip_prefix("lane-").unwrap_or(key);
     let Some(settings) = Settings::of(lane) else {
-        return Err(SourceError::protocol(format!("the yard has no lane {key:?}")));
+        return Err(SourceError::protocol(format!(
+            "the yard has no lane {key:?}"
+        )));
     };
     let saved = settings.with(fields).map_err(SourceError::protocol)?;
     memory::set_text(&format!("{KEPT}{lane}"), &saved.to_json().to_string())

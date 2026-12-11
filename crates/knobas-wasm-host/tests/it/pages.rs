@@ -1051,16 +1051,28 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
 
     let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
     let declared = source.descriptor().source_actions;
-    assert!(declared.contains(&"save_lane_settings".to_owned()), "{declared:?}");
+    assert!(
+        declared.contains(&"save_lane_settings".to_owned()),
+        "{declared:?}"
+    );
     let settings_of = |lane: &str| {
         let mut address = PageAddress::new(PAGE, "");
         address.state.insert("scope".into(), vec![lane.into()]);
         address.state.insert("tab".into(), vec!["settings".into()]);
         address
     };
-    let first = source.page_view(&PageAddress::new(PAGE, "")).await.unwrap().unwrap();
-    let Block::PageHead { tabs, .. } = head(&first) else { panic!("a head") };
-    assert!(tabs.iter().all(|tab| tab.name != "Settings"), "the yard's own head: {tabs:?}");
+    let first = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .unwrap()
+        .unwrap();
+    let Block::PageHead { tabs, .. } = head(&first) else {
+        panic!("a head")
+    };
+    assert!(
+        tabs.iter().all(|tab| tab.name != "Settings"),
+        "the yard's own head: {tabs:?}"
+    );
     for (lane, name, speed, mode, night) in [
         ("reefer", "Reefer lane", "25", "steady", false),
         ("feeder", "Feeder lane", "40", "rush", false),
@@ -1068,18 +1080,39 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
     ] {
         let view = source.page_view(&settings_of(lane)).await.unwrap().unwrap();
         assert_eq!(view.check_forms(&declared), Ok(()), "{lane}");
-        let Block::PageHead { tabs, pace, .. } = head(&view) else { panic!("a head") };
+        let Block::PageHead { tabs, pace, .. } = head(&view) else {
+            panic!("a head")
+        };
         assert_eq!(*pace, Some(knobas_source::page::Pace::Minute), "{lane}");
-        assert_eq!(tabs.last().map(|t| (t.name.as_str(), t.value.as_deref())), Some(("Settings", Some("settings"))));
-        let Some(Block::Form { item, title, fields, save, test }) = view.every_block().last().copied().cloned() else {
+        assert_eq!(
+            tabs.last().map(|t| (t.name.as_str(), t.value.as_deref())),
+            Some(("Settings", Some("settings")))
+        );
+        let Some(Block::Form {
+            item,
+            title,
+            fields,
+            save,
+            test,
+        }) = view.every_block().last().copied().cloned()
+        else {
             panic!("{lane}'s tab ends in its form: {view:?}");
         };
         assert_eq!(item.as_deref(), Some(format!("yard:lane-{lane}").as_str()));
         assert_eq!(title.as_deref(), Some("Lane settings"));
-        assert_eq!(save, FormAction { id: "save_lane_settings".into(), label: None, disabled: None });
+        assert_eq!(
+            save,
+            FormAction {
+                id: "save_lane_settings".into(),
+                label: None,
+                disabled: None
+            }
+        );
         assert_eq!(test, None, "no Test yet");
-        let kinds: Vec<(&str, bool, &FormKind)> =
-            fields.iter().map(|f| (f.id.as_str(), f.read_only, &f.kind)).collect();
+        let kinds: Vec<(&str, bool, &FormKind)> = fields
+            .iter()
+            .map(|f| (f.id.as_str(), f.read_only, &f.kind))
+            .collect();
         let modes = vec![
             ChoiceOption::new("steady", "Steady"),
             ChoiceOption::new("rush", "Rush hours"),
@@ -1088,11 +1121,36 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
         assert_eq!(
             kinds,
             [
-                ("key", true, &FormKind::Text { value: format!("lane-{lane}") }),
+                (
+                    "key",
+                    true,
+                    &FormKind::Text {
+                        value: format!("lane-{lane}")
+                    }
+                ),
                 ("name", false, &FormKind::Text { value: name.into() }),
-                ("note", false, &FormKind::LongText { value: String::new() }),
-                ("speed", false, &FormKind::Number { value: speed.into() }),
-                ("mode", false, &FormKind::Choice { value: mode.into(), options: modes }),
+                (
+                    "note",
+                    false,
+                    &FormKind::LongText {
+                        value: String::new()
+                    }
+                ),
+                (
+                    "speed",
+                    false,
+                    &FormKind::Number {
+                        value: speed.into()
+                    }
+                ),
+                (
+                    "mode",
+                    false,
+                    &FormKind::Choice {
+                        value: mode.into(),
+                        options: modes
+                    }
+                ),
                 ("night", false, &FormKind::OnOff { value: night }),
             ]
         );
@@ -1105,10 +1163,17 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
     );
     for lane in ["reefer", "feeder", "rail"] {
         let view = older.page_view(&settings_of(lane)).await.unwrap().unwrap();
-        let Block::PageHead { tabs, .. } = head(&view) else { panic!("a head") };
-        assert!(tabs.iter().all(|tab| tab.name != "Settings"), "1.14.0, {lane}: {tabs:?}");
+        let Block::PageHead { tabs, .. } = head(&view) else {
+            panic!("a head")
+        };
         assert!(
-            view.every_block().iter().all(|b| !matches!(b, Block::Form { .. })),
+            tabs.iter().all(|tab| tab.name != "Settings"),
+            "1.14.0, {lane}: {tabs:?}"
+        );
+        assert!(
+            view.every_block()
+                .iter()
+                .all(|b| !matches!(b, Block::Form { .. })),
             "1.14.0 draws no form on {lane}: {view:?}"
         );
     }

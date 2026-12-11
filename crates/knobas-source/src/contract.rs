@@ -5122,7 +5122,9 @@ mod tests {
             let form = match self.behavior {
                 Behavior::DrawsAFormOnATab => Some(("mode", "day", "save_thing")),
                 Behavior::DrawsAFormWithFieldsNamedAlike => Some(("name", "day", "save_thing")),
-                Behavior::DrawsAFormWithAChoiceOffItsOptions => Some(("mode", "dusk", "save_thing")),
+                Behavior::DrawsAFormWithAChoiceOffItsOptions => {
+                    Some(("mode", "dusk", "save_thing"))
+                }
                 Behavior::DrawsAFormSavingAnUndeclaredAction => {
                     Some(("mode", "day", "store_thing"))
                 }
@@ -6546,9 +6548,9 @@ mod tests {
 
     #[tokio::test]
     async fn accepts_a_settings_tab_whose_form_saves_by_a_declared_action() {
-        run(Behavior::DrawsAFormOnATab)
-            .await
-            .expect("two fields named apart, a choice among its options, saved by a declared action");
+        run(Behavior::DrawsAFormOnATab).await.expect(
+            "two fields named apart, a choice among its options, saved by a declared action",
+        );
     }
 
     /// A save hands each value on by its field's id, so two alike would

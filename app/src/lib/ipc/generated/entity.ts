@@ -2412,8 +2412,8 @@ disabled?: string, };
 export type FormField = { 
 /**
  * The name *Save* hands the field's value on under, in the source's own
- * words. Not blank, and apart from the form's other fields' (battery
- * clause 46).
+ * words. Not blank, apart from the form's other fields', and neither `id`
+ * nor one that starts with `knobas:` (battery clause 46).
  */
 id: string, 
 /**

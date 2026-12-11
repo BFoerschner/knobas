@@ -1045,7 +1045,9 @@ impl SourceView {
                 continue;
             };
             n += 1;
-            let form = title.as_ref().map_or_else(|| n.to_string(), |t| format!("{t:?}"));
+            let form = title
+                .as_ref()
+                .map_or_else(|| n.to_string(), |t| format!("{t:?}"));
             let mut seen: Vec<&str> = Vec::new();
             for (at, field) in fields.iter().enumerate() {
                 let id = field.id.as_str();
@@ -4164,35 +4166,75 @@ mod tests {
         // Inside an arrangement too.
         let side = Block::SidePanel {
             width: None,
-            panel: Box::new(Block::Text { text: "v1".into(), markdown: false }),
+            panel: Box::new(Block::Text {
+                text: "v1".into(),
+                markdown: false,
+            }),
             main: Box::new(a_form()),
         };
         assert_eq!(view(side).check_forms(&declared), Ok(()));
-        let cases: [(&dyn Fn(&mut serde_json::Value), &str); 10] = [
-            (&|f| f["fields"][1]["id"] = " ".into(), "field 2 (\"Note\") of form \"Reefer lane\" has a blank id"),
-            (&|f| f["fields"][1]["id"] = "name".into(), "two fields of form \"Reefer lane\" share the id \"name\""),
-            (&|f| f["fields"][0]["label"] = "".into(), "field \"name\" of form \"Reefer lane\" has a blank label"),
-            (&|f| f["fields"][3]["kind"]["value"] = "dusk".into(), "choice \"mode\" of form \"Reefer lane\" holds \"dusk\", which is none of its options' values"),
-            (&|f| f["fields"][2]["kind"]["value"] = "fast".into(), "number \"speed\" of form \"Reefer lane\" holds \"fast\", which is no number"),
-            (&|f| f["save"]["id"] = "store".into(), "the save of form \"Reefer lane\" is source action \"store\", which the descriptor does not declare"),
-            (&|f| f["test"] = serde_json::json!({ "id": "check" }), "the test of form \"Reefer lane\" is source action \"check\", which the descriptor does not declare"),
-            (&|f| f["title"] = serde_json::Value::Null, "two fields of form 1 share the id \"name\""),
-            (&|f| f["fields"][1]["id"] = "id".into(), "field \"id\" of form \"Reefer lane\" has an id knobas keeps for itself"),
-            (&|f| f["fields"][1]["id"] = "knobas:address".into(), "field \"knobas:address\" of form \"Reefer lane\" has an id knobas keeps for itself"),
-        ];
-        for (n, (change, words)) in cases.iter().enumerate() {
-            let broken = with(&|f| {
-                change(f);
-                if n == 7 {
+        // What breaks the form, and the words of the clause it breaks.
+        type Break = fn(&mut serde_json::Value);
+        let cases: [(Break, &str); 10] = [
+            (
+                |f| f["fields"][1]["id"] = " ".into(),
+                "field 2 (\"Note\") of form \"Reefer lane\" has a blank id",
+            ),
+            (
+                |f| f["fields"][1]["id"] = "name".into(),
+                "two fields of form \"Reefer lane\" share the id \"name\"",
+            ),
+            (
+                |f| f["fields"][0]["label"] = "".into(),
+                "field \"name\" of form \"Reefer lane\" has a blank label",
+            ),
+            (
+                |f| f["fields"][3]["kind"]["value"] = "dusk".into(),
+                "choice \"mode\" of form \"Reefer lane\" holds \"dusk\", which is none of its options' values",
+            ),
+            (
+                |f| f["fields"][2]["kind"]["value"] = "fast".into(),
+                "number \"speed\" of form \"Reefer lane\" holds \"fast\", which is no number",
+            ),
+            (
+                |f| f["save"]["id"] = "store".into(),
+                "the save of form \"Reefer lane\" is source action \"store\", which the descriptor does not declare",
+            ),
+            (
+                |f| f["test"] = serde_json::json!({ "id": "check" }),
+                "the test of form \"Reefer lane\" is source action \"check\", which the descriptor does not declare",
+            ),
+            (
+                |f| {
+                    f["title"] = serde_json::Value::Null;
                     f["fields"][1]["id"] = "name".into();
-                }
-            });
+                },
+                "two fields of form 1 share the id \"name\"",
+            ),
+            (
+                |f| f["fields"][1]["id"] = "id".into(),
+                "field \"id\" of form \"Reefer lane\" has an id knobas keeps for itself",
+            ),
+            (
+                |f| f["fields"][1]["id"] = "knobas:address".into(),
+                "field \"knobas:address\" of form \"Reefer lane\" has an id knobas keeps for itself",
+            ),
+        ];
+        for (change, words) in cases {
+            let broken = with(&change);
             let error = broken.check_forms(&declared).expect_err(words);
             assert!(error.starts_with(words), "{error}");
         }
         // A number left empty holds none, and that is no error.
-        assert_eq!(with(&|f| f["fields"][2]["kind"]["value"] = "".into()).check_forms(&declared), Ok(()));
-        assert_eq!(with(&|f| f["test"] = serde_json::json!({ "id": "test_lane", "label": "Try" })).check_forms(&declared), Ok(()));
+        assert_eq!(
+            with(&|f| f["fields"][2]["kind"]["value"] = "".into()).check_forms(&declared),
+            Ok(())
+        );
+        assert_eq!(
+            with(&|f| f["test"] = serde_json::json!({ "id": "test_lane", "label": "Try" }))
+                .check_forms(&declared),
+            Ok(())
+        );
     }
 
     /// #2872: a form's optional parts are left out on the wire when unset,
@@ -4200,7 +4242,10 @@ mod tests {
     #[test]
     fn a_form_leaves_out_what_is_unset() {
         let json = serde_json::to_value(a_form()).unwrap();
-        assert_eq!(json["fields"][0], serde_json::json!({ "id": "name", "label": "Name", "kind": { "type": "text", "value": "Reefer lane" } }));
+        assert_eq!(
+            json["fields"][0],
+            serde_json::json!({ "id": "name", "label": "Name", "kind": { "type": "text", "value": "Reefer lane" } })
+        );
         assert_eq!(json["save"], serde_json::json!({ "id": "save_lane" }));
         assert!(json.get("test").is_none(), "{json}");
         let bare: Block = serde_json::from_value(serde_json::json!({
@@ -4209,7 +4254,17 @@ mod tests {
         .unwrap();
         assert_eq!(
             bare,
-            Block::Form { item: None, title: None, fields: vec![], save: FormAction { id: "save_lane".into(), label: None, disabled: None }, test: None }
+            Block::Form {
+                item: None,
+                title: None,
+                fields: vec![],
+                save: FormAction {
+                    id: "save_lane".into(),
+                    label: None,
+                    disabled: None
+                },
+                test: None
+            }
         );
     }
 
@@ -4219,7 +4274,9 @@ mod tests {
     fn a_refused_save_is_drawn_disabled_with_its_reason() {
         let mut view = SourceView::new(vec![section(vec![a_form()])]);
         view.refuse_writes(|op| (op == crate::SOURCE_ACTION).then(|| "No write scope".to_owned()));
-        let Block::Form { save, .. } = &view.sections[0].blocks[0] else { panic!("a form") };
+        let Block::Form { save, .. } = &view.sections[0].blocks[0] else {
+            panic!("a form")
+        };
         assert_eq!(save.disabled.as_deref(), Some("No write scope"));
     }
 

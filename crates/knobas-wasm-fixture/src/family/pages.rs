@@ -842,7 +842,9 @@ fn lane_settings(
             .find(|record| {
                 record.kind == lanes::LANE && record.payload["key"] == format!("lane-{lane}")
             })
-            .and_then(|record| crate::lane_settings::Settings::from_json(&record.payload["settings"])),
+            .and_then(|record| {
+                crate::lane_settings::Settings::from_json(&record.payload["settings"])
+            }),
     }
 }
 

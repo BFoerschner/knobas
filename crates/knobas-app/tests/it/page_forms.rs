@@ -150,7 +150,11 @@ async fn a_save_whose_lane_changed_since_it_was_read_is_held() {
     )
     .await
     .expect("the refresh answers");
-    assert_eq!(mirrored(&state, &item).await["speed"], "20", "the refresh saw it");
+    assert_eq!(
+        mirrored(&state, &item).await["speed"],
+        "20",
+        "the refresh saw it"
+    );
 
     write_queue::flush_now(&state, Some("yard".to_owned()))
         .await
