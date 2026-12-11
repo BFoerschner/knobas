@@ -84,6 +84,38 @@ test("a file with no repository asks jq through where it came from, and opens no
   expect(inAppLinks()).toEqual([]);
 });
 
+test.each([
+  ["a loose file", "Shipping/invoiceOut", "loose:fixture/m-3", null],
+  ["a repository's file", "messages/invoice.xml", "live-gitea:tidewater/ledger-api", "4f1c2e0"],
+] as const)("Use as this file's pipeline in the XML view adds the query as an XPath step, on %s (#2901)", async (_on, path, id, sha) => {
+  const drawn = { path, text: '<invoice><attachment type="application/pdf">SGVsbG8=</attachment></invoice>', binary: false };
+  const added: [string, PipeStep][] = [];
+  const from: FileDrawFrom = {
+    id,
+    sha,
+    asRead: (d) => d === drawn,
+    query: async () => 0,
+    pipeline: (path, step) => added.push([path, step]),
+    values: null,
+  };
+  view = mount(TfFileDraw, { target, props: { drawn, renderer: renderer("xml"), render, commands, frame: async () => "", room: "body", from } });
+  await settle();
+
+  const field = () => target.querySelector<HTMLInputElement>("input[aria-label='XPath query']");
+  await until(() => field() !== null, "the XML view never drew its query", { timeout: 10_000 });
+  field()!.value = "//attachment/text()";
+  field()!.dispatchEvent(new Event("input", { bubbles: true }));
+  const copy = () => [...target.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Copy ▾");
+  await until(() => copy() !== undefined, "the query found nothing to copy", { timeout: 10_000 });
+  copy()!.click();
+  await settle();
+  const use = [...document.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find((b) => b.textContent === "Use as this file's pipeline");
+  expect(use, "the XML view offers the query as the file's pipeline").toBeDefined();
+  use!.click();
+  await settle();
+  expect(added).toEqual([[path, { step: "xpath", expression: "//attachment/text()" }]]);
+});
+
 test("a Markdown file with no repository draws its relative links as text", async () => {
   const drawn = { path: "docs/runbook.md", text: "# Runbook\n\n[Back](../README.md), [the retry](../src/retry.rs#L3).\n", binary: false };
   view = mount(TfFileDraw, { target, props: { drawn, renderer: renderer("markdown"), render, commands, frame: async () => "", room: "body" } });

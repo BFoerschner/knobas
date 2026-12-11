@@ -25,6 +25,7 @@ import { CODE_FACTS, CORPUS, FAKE_IDENTITY, SYNCED_AT } from "../corpus";
 import { fakePdf, HOSTILE_PDF, SCAN_PDF, SPEC_PDF, type FakePage } from "../../../../render/pdf-fixture";
 import { DEEP_30_JSON, ITEMS_YAML, MODEL_31_JSON, ORDER_YAML, PETS_30_YAML, PETS_XML_YAML, SPLIT_31_YAML, bigSpec } from "../../../../render/openapi-fixture";
 import { fakePage } from "../folder-render";
+import { fakeXpath, nameAfterXpath } from "./xpath";
 
 const RETRY_MAIN = `use std::time::Duration;
 
@@ -1146,6 +1147,14 @@ export function repoFilePiped(entityId: string, path: string, steps: PipeStep[])
         text = LATIN1[path];
       } else if (gz !== undefined) {
         return fail("the input is not JSON: expected value at 1:1");
+      } else if (step.step === "xpath") {
+        const got = fakeXpath(text, step.expression);
+        if ("error" in got) return fail(got.error);
+        text = got.text;
+        name = nameAfterXpath(name, text);
+      } else if (step.step === "base64_decode" && index > 0 && steps[index - 1]?.step === "xpath") {
+        // What an XPath step took out, decoded: the fake's bytes are text, so only an ASCII payload stays whole.
+        text = atob(text.replace(/\s+/g, ""));
       } else if (step.step === "jq") {
         text = fakeJq(step.filter, JSON.parse(text)).map((value) => `${JSON.stringify(value, null, 2)}\n`).join("");
         name = name.replace(/(\.[^./]+)?$/, ".json");

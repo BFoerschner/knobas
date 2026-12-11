@@ -119,7 +119,7 @@
   import { filesDeclaring, jsonQueryOpen, xmlCheck, xsdLocations } from "../../ipc/api";
   import type { Elsewhere } from "../../render/xsd-locate";
   import { elsewhereOf } from "../render/xsd/xsd-point";
-  import { isBinary, pipedFile, pipelinePattern, savedAs, suggestion } from "../../render/pipeline";
+  import { isBinary, pipedBytes, pipedFile, pipelinePattern, savedAs, suggestion } from "../../render/pipeline";
   import {
     commandSteps as appCommandSteps,
     namedPipelines as appPipelines,
@@ -2132,10 +2132,17 @@
     open: (file, at) => goAcross(at === null ? hrefOf(file) : placeHrefOf(file, at), file.slice(file.lastIndexOf("/") + 1)),
   });
   /**
-   * The bytes of the file as read, for the leaf that reads bytes (a PDF, an image): never under a pipeline's output.
+   * The bytes drawn, for the leaf that reads bytes (a PDF, an image): the file's as read, or what its pipeline gave
+   * (#2901: a PDF an XPath step and base64 decode took out of a message opens as one).
    * A rendered file's words (a README, a diagram, a command's output) are ⌘F's (Round 17): `TfFileDraw` mounts the bar.
    */
-  const drawnBytes = $derived(file !== null && drawn === shownFile && bytesRead !== null ? { read: bytesRead, size: file.size } : null);
+  const drawnBytes = $derived.by(() => {
+    if (drawn !== null && drawn !== shownFile && ran !== null && ran.outcome === "done") {
+      const done = ran;
+      return { read: () => Promise.resolve(pipedBytes(done)), size: drawn.size };
+    }
+    return file !== null && drawn === shownFile && bytesRead !== null ? { read: bytesRead, size: file.size } : null;
+  });
   /** What the file's bytes can do (#2840): the half of `TfFileDraw` that a loose file fills too. */
   const fileFrom: FileDrawFrom = {
     get id() {
@@ -2148,7 +2155,7 @@
     // The file as the backend reads it where the view draws the file; else what the view draws (a pipeline's answer).
     query: (doc) =>
       doc === shownFile ? jsonQueryOpen({ entityId: at, path: doc.path, commit: fileReadAt(disk, doc.path, file?.commit ?? null) }) : jsonQueryOpen({ text: doc.text }),
-    pipeline: (inFile, filter) => pipes.set(inFile, [...(steps ?? []), { step: "jq", filter }]),
+    pipeline: (inFile, step) => pipes.set(inFile, [...(steps ?? []), step]),
     get values() {
       const piped = ports.piped;
       if (piped === undefined) return null;

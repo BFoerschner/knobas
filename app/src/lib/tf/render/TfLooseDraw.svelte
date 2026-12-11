@@ -77,7 +77,7 @@
   import { ipcCommands, type CommandPort } from "../../render/command";
   import { defaultPipeline, looseSaves, makeDefaultPattern, openLoose, typeAfter, withPipeline } from "../../render/defaults";
   import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
-  import { isBinary, pipedFile, savedAs, sized, suggestion } from "../../render/pipeline";
+  import { isBinary, pipedBytes, pipedFile, savedAs, sized, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { unreadWhy } from "./loose-unread";
@@ -268,8 +268,12 @@
     if (opened === null) return null;
     return opened.offered.find((r) => r.id === switched) ?? opened.renderer;
   });
-  /** The bytes as read, for the leaves that read bytes (a PDF, an image): never under a pipeline's output. */
+  /** The bytes drawn, for the leaves that read bytes (a PDF, an image): as read, or what the chain gave (#2901). */
   const drawnBytes = $derived.by(() => {
+    if (drawn !== null && drawn !== asRead && ran !== null && ran.outcome === "done") {
+      const done = ran;
+      return { read: () => Promise.resolve(pipedBytes(done)), size: drawn.size };
+    }
     if (drawn === null || drawn !== asRead || read.kind !== "read") return null;
     const bytes = read.bytes;
     return { read: () => Promise.resolve(bytes), size: bytes.length };
@@ -338,7 +342,7 @@
     sha: null,
     asRead: (now) => now === asRead,
     query: (doc) => jsonQueryOpen({ text: doc.text }),
-    pipeline: (_path, filter) => (edited = [...(steps ?? []), { step: "jq", filter }]),
+    pipeline: (_path, step) => (edited = [...(steps ?? []), step]),
     // The value viewer (#2845, ADR-0059): `Take` first, run where the message's chain runs, on the bytes the backend
     // reads itself. Its *Download* (#2849) is the loose file's own save, under the name the value viewer gives it.
     get values() {

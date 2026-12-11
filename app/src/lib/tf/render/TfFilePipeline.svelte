@@ -4,8 +4,8 @@
 
   `bytes → step → step → renderer`. Each step has a grip (drag it by pointer, `pointer-drag.ts`, since HTML5 drag never
   drops on Windows; or focus it and press ← or →), its name, its
-  arguments inline (a jq filter, a decompressor, a format) and a remove button. *Add step* lists the built-in
-  steps (`render/pipeline.ts`). A changed jq filter is sent a moment after typing stops, or at once on `Enter`;
+  arguments inline (a jq filter, an XPath expression, a decompressor, a format) and a remove button. *Add step* lists the built-in
+  steps (`render/pipeline.ts`). A changed jq filter or XPath expression (#2901) is sent a moment after typing stops, or at once on `Enter`;
   every other change at once. *Reset* takes the steps away and leaves the bar open for new ones. *Close* puts the bar
   away, as `Esc` does: both give focus back to what opened it, and the steps come back if it is opened again.
 
@@ -106,7 +106,7 @@
   /** The steps are a default's as it stands, and the bar says whose: that sentence is cut to what the chain leaves it (#2892). */
   const whose = $derived(status === null && saved !== null ? `${saved.name}, the default for ${saved.pattern}` : null);
 
-  /** How long typing in a jq filter rests before it runs. */
+  /** How long typing in a jq filter or an XPath expression rests before it runs. */
   const SETTLE_MS = 350;
 
   let adding = $state(false);
@@ -147,8 +147,8 @@
     adding = false;
     const step = make(nameAfter(path, steps));
     onchange([...steps, step]);
-    // A jq filter is what the step is for, so the caret goes there; the menu's own close lands first.
-    if (step.step === "jq") setTimeout(() => [...(bar?.querySelectorAll<HTMLElement>(".tf-pfilter") ?? [])].at(-1)?.focus());
+    // A jq filter or an XPath expression is what the step is for, so the caret goes there; the menu's own close lands first.
+    if (step.step === "jq" || step.step === "xpath") setTimeout(() => [...(bar?.querySelectorAll<HTMLElement>(".tf-pfilter") ?? [])].at(-1)?.focus());
   }
 
   function reset() {
@@ -180,7 +180,7 @@
   function filterTyped(index: number, filter: string, now: boolean) {
     if (typing !== null) clearTimeout(typing);
     typing = null;
-    const send = () => onchange(withStep(steps, index, { step: "jq", filter }));
+    const send = () => onchange(withStep(steps, index, steps[index]?.step === "xpath" ? { step: "xpath", expression: filter } : { step: "jq", filter }));
     if (now) send();
     else typing = setTimeout(send, SETTLE_MS);
   }
@@ -242,6 +242,16 @@
             aria-label="jq filter"
             spellcheck="false"
             value={step.filter}
+            oninput={(event) => filterTyped(i, (event.currentTarget as HTMLInputElement).value, false)}
+            onkeydown={(event) => filterKeys(event, i)}
+          />
+        {:else if step.step === "xpath"}
+          <span class="tf-pname">XPath</span>
+          <input
+            class="tf-parg tf-pfilter"
+            aria-label="XPath expression"
+            spellcheck="false"
+            value={step.expression}
             oninput={(event) => filterTyped(i, (event.currentTarget as HTMLInputElement).value, false)}
             onkeydown={(event) => filterKeys(event, i)}
           />
