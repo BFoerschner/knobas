@@ -7,7 +7,9 @@
 import { expect, test } from "vitest";
 
 import type { LooseFile, SourceView, ViewBlock } from "../../ipc/entity";
-import { frameLoose } from "../../ipc/sources";
+import { frameLoose, unframeLoose } from "../../ipc/sources";
+import { sized } from "../../render/pipeline";
+import { lengthenInvoices } from "./fake/views/messages";
 import { advanceWatch, fakeClock, key, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
@@ -560,4 +562,35 @@ test("a chain the backend refuses says why in the bar's place, and nothing is dr
   await until(() => viewer()?.querySelector(".tf-banner.tf-err") != null, "the refusal was never said");
   expect(text(viewer()!.querySelector(".tf-banner.tf-err"))).toBe("The pipeline could not read the file: the yard did not answer within 30 s");
   expect(viewer()!.querySelector("[role=status]")?.textContent ?? "").not.toMatch(/^Running/);
+});
+
+test("at the frame budget's scale (`?fake-page-message=2000`) the invoice holds 2,000 lines of goods, its attachment kept, and opens in the XML view", async () => {
+  lengthenInvoices(2000);
+  let read: Uint8Array | null = null;
+  await openPage(picking(3), (handlers) => ({
+    ...handlers,
+    loose_bytes: (args) => {
+      const answer = handlers["loose_bytes"]!(args);
+      if ((args["file"] as { key: string }).key === `${TRANSFER}-m3`) read = unframeLoose(answer as Uint8Array).bytes;
+      return answer;
+    },
+  }));
+  await until(() => drawnAs() === "xml", "the long invoice never opened in the XML view");
+  const xml = new DOMParser().parseFromString(new TextDecoder().decode(read!), "application/xml");
+  expect(xml.querySelector("parsererror")).toBeNull();
+  expect(xml.querySelectorAll("invoice > lines > line")).toHaveLength(2000);
+  expect(xml.querySelector("invoice > lines > line:last-child")?.getAttribute("no")).toBe("2000");
+  // The value viewer's attachment stays where it was: the lines go after it.
+  expect(xml.querySelector("invoice > attachment")?.getAttribute("name")).toBe("invoice-0042.pdf");
+  // The list says the size the read gave, past the fixture's own 710 B.
+  expect(files().filter((row) => row.endsWith("*"))).toEqual([`invoiceOut Written by Lash ${sized(read!.length)} *`]);
+  expect(read!.length).toBeGreaterThan(100_000);
+  // The invoice alone: the messages beside it stay the fixture's.
+  expect(files().slice(0, 2)).toEqual(["statusIn.json.gz Written by Unlash 213 B", "ordersOut.edi Written by Lift 185 B"]);
+});
+
+test("the long invoice is one window's: the next one holds the fixture's own", async () => {
+  await openPage(picking(3));
+  await until(() => drawnAs() === "xml", "the invoice never opened in the XML view");
+  expect(files().filter((row) => row.endsWith("*"))).toEqual(["invoiceOut Written by Lash 710 B *"]);
 });
