@@ -4,9 +4,8 @@
  */
 import { afterEach, expect, test, vi } from "vitest";
 
-import type { SourceView, ValueWrite } from "../../ipc/entity";
 import { LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, atStep, button, changes, fakeClock, key, NOON, openPage, press, reads, shown, text, until, usePageHarness, valueHistory, valuesGrid, valuesViews, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, atStep, button, changes, fakeClock, key, openSliding, openVariables, press, reads, said, shown, slidingValues, text, until, usePageHarness, valueHistory, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => {
@@ -17,10 +16,6 @@ afterEach(() => {
 /** A done *Load*, which keeps a start state, and a running *Discharge*, which keeps none. */
 const [LOAD, RUNNING] = ["feeder-89806315", "reefer-89806319"] as const;
 
-async function openVariables(id: string, view: string): Promise<void> {
-  await openPage(`${YARD}/transfer/${id}?tab=variables`, (handlers) => ({ ...handlers, page_values_view: () => view }));
-  await until(() => valuesViews().length === 3, "the values never drew");
-}
 /** The name's button in `box`, which opens its history. */
 const nameIn = (box: Element | null | undefined, name: string): HTMLButtonElement => {
   const found = [...(box?.querySelectorAll("button") ?? [])].find((b) => text(b) === name);
@@ -31,7 +26,7 @@ const nameIn = (box: Element | null | undefined, name: string): HTMLButtonElemen
 const steps = () => valueHistory()?.writes.map(([step]) => step) ?? null;
 
 test("a cell of the grid opens its name's history beside it, at the write that stands there, and nothing is read", async () => {
-  await openVariables(LOAD, "grid");
+  await openVariables(LOAD, viewPicked("grid"));
   valuesGrid.scroller().scrollLeft = 40;
   reads.length = 0;
   press(valuesGrid.cell("status", "Lift"));
@@ -60,7 +55,7 @@ test("a cell of the grid opens its name's history beside it, at the write that s
 });
 
 test("a name opens its history in every view, whose own place stays", async () => {
-  await openVariables(LOAD, "at_step");
+  await openVariables(LOAD, viewPicked("at_step"));
   press(atStep.step("Lash"));
   reads.length = 0;
   press(nameIn(atStep.element(), "bay"));
@@ -93,7 +88,7 @@ test("a name opens its history in every view, whose own place stays", async () =
 });
 
 test("a second press closes it, and so does Esc, before it leaves the page", async () => {
-  await openVariables(LOAD, "grid");
+  await openVariables(LOAD, viewPicked("grid"));
   press(valuesGrid.cell("status", "Lift"));
   press(valuesGrid.cell("status", "Lash"));
   expect(steps()![3], "another cell of the name moves the mark").toBe("Lash*");
@@ -117,7 +112,7 @@ test("a second press closes it, and so does Esc, before it leaves the page", asy
 });
 
 test("a press that selects a value's words, or follows its chip, opens nothing", async () => {
-  await openVariables(LOAD, "grid");
+  await openVariables(LOAD, viewPicked("grid"));
   const cell = valuesGrid.cell("status", "Lift");
   getSelection()!.selectAllChildren(cell);
   press(cell);
@@ -128,7 +123,7 @@ test("a press that selects a value's words, or follows its chip, opens nothing",
 });
 
 test("a message in the history opens Messages at that version, where one written again offers the comparison", async () => {
-  await openVariables(LOAD, "grid");
+  await openVariables(LOAD, viewPicked("grid"));
   press(nameIn(valuesGrid.element(), "statusIn"));
   expect(valueHistory()!.writes.map((row) => row.at(-1))).toEqual(["statusIn", "statusIn → statusIn · written again"]);
   const again = [...valueHistory.element()!.querySelectorAll("a")].find((a) => text(a) === "statusIn · written again")!;
@@ -139,7 +134,7 @@ test("a message in the history opens Messages at that version, where one written
 });
 
 test("back from a message the picked step, the filter and the open history are as they were, for that transfer alone", async () => {
-  await openVariables(LONG, "at_step");
+  await openVariables(LONG, viewPicked("at_step"));
   press(atStep.step("47"));
   press(nameIn(atStep.element(), "box"));
   valuesViews.show("Changes");
@@ -166,7 +161,7 @@ test("back from a message the picked step, the filter and the open history are a
 
 test("a watch read keeps it open and adds what was written since", async () => {
   fakeClock();
-  await openVariables(RUNNING, "grid");
+  await openVariables(RUNNING, viewPicked("grid"));
   press(valuesGrid.cell("status", "Berth"));
   const before = steps()!;
   const first = valueHistory.element()!.querySelector("li");
@@ -178,7 +173,7 @@ test("a watch read keeps it open and adds what was written since", async () => {
 });
 
 test("a name set and gone in every pass says each, and a value longer than its room is drawn whole on a press", async () => {
-  await openVariables(STOPPED_COUNT, "grid");
+  await openVariables(STOPPED_COUNT, viewPicked("grid"));
   press(nameIn(valuesGrid.element(), "reader"));
   expect(valueHistory()!.writes.map(([step, , words]) => [step, words!.replace(/RDR-\d/g, "RDR")])).toEqual(
     ["B01", "B02", "B03"].flatMap((pass) => [[pass, "RDR"], [pass, "RDR → gone"]]),
@@ -195,14 +190,7 @@ test("a name set and gone in every pass says each, and a value longer than its r
 
 test("a value the adapter cut says so where it is the one before too, in every view", async () => {
   const cut = { type: "text" as const, text: "00001;", cut: true };
-  const view = sliding(500, 2);
-  const block = view.sections[0]!.blocks[1]!;
-  if (block.type === "values_by_step") block.writes = [{ name: "list", entry: 1000, at: new Date(NOON).toISOString(), before: cut, after: { type: "text", text: "short" } }];
-  await openPage(`${YARD}/sliding`, (handlers: Handlers) => ({
-    ...handlers,
-    page_values_view: () => "at_step",
-    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view : handlers["page_view"]!(args)),
-  }));
+  await openSliding(() => withValues(sliding(500, 2), { writes: [wrote("list", 1_000, { before: cut, after: said("short") })] }), viewPicked("at_step"));
   await until(() => valuesViews().length === 3, "the values never drew");
   expect(atStep().rows).toContainEqual(["list", "short", "was 00001; cut"]);
   press(nameIn(atStep.element(), "list"));
@@ -212,55 +200,31 @@ test("a value the adapter cut says so where it is the one before too, in every v
 });
 
 test("in a windowed block it begins with what stood before the window", async () => {
-  await openVariables(LONG, "at_step");
+  await openVariables(LONG, viewPicked("at_step"));
   press(nameIn(atStep.element(), "box"));
   expect(valueHistory()!.writes[0]).toEqual(["Before entry 27", "6"]);
   expect(steps()!.at(-1)).toBe("130*");
 });
 
-/** A running item over a window of `many` passes of two entries, the newest `last`: each lets go of `box` and sets it anew, and `once` was set in pass 495. */
-function sliding(last: number, many: number): SourceView {
-  const passes = Array.from({ length: many }, (_, n) => last - many + 1 + n);
-  const [first, end] = [passes[0]! * 2, last * 2 + 1];
-  const value = (n: number) => ({ type: "text" as const, text: `box ${n}` });
-  const write = (name: string, entry: number, rest: Partial<ValueWrite>): ValueWrite => ({ name, entry, at: new Date(NOON + entry * 1_000).toISOString(), ...rest });
-  return {
-    actions: [],
-    sections: [
-      {
-        id: "page",
-        title: "Yard",
-        count: null,
-        deferred: false,
-        blocks: [
-          { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
-          {
-            type: "values_by_step",
-            columns: passes.map((n) => ({ label: String(n), tone: n === last ? "info" : "ok", first: n * 2, last: n * 2 + 1 })),
-            writes: passes.flatMap((n) => [
-              write("box", n * 2, { before: value(n - 1) }),
-              write("box", n * 2 + 1, { after: value(n) }),
-              // Set and let go in one pass, so no later window holds it.
-              ...(n === 495 ? [write("once", n * 2 + 1, { after: value(1) }), write("once", n * 2 + 1, { before: value(1) })] : []),
-            ]),
-            before: { label: `Before entry ${first}`, values: [{ name: "box", value: value(passes[0]! - 1) }] },
-            focus: end,
-            window: { first, last: end, total: end + 1 },
-          },
-        ],
-      },
+/** A running item over a window of `many` passes, the newest `last`: each lets go of `box` and sets it anew, and `once` was set in pass 495. */
+const sliding = (last: number, many: number) =>
+  slidingValues(
+    last,
+    many,
+    2,
+    (n, first) => [
+      wrote("box", first, { before: said(`box ${n - 1}`) }),
+      wrote("box", first + 1, { after: said(`box ${n}`) }),
+      // Set and let go in one pass, so no later window holds it.
+      ...(n === 495 ? [wrote("once", first + 1, { after: said("box 1") }), wrote("once", first + 1, { before: said("box 1") })] : []),
     ],
-  };
-}
+    [{ name: "box", value: said(`box ${last - many}`) }],
+  );
 
 test("as its window slides on, the history stays open at its write, and a name that left the window says so", async () => {
   fakeClock();
   let last = 500;
-  await openPage(`${YARD}/sliding`, (handlers: Handlers) => ({
-    ...handlers,
-    page_values_view: () => "grid",
-    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? sliding(last, 6) : handlers["page_view"]!(args)),
-  }));
+  await openSliding(() => sliding(last, 6), viewPicked("grid"));
   await until(() => valuesViews().length === 3, "the values never drew");
   press(valuesGrid.cell("box", "498"));
   expect(steps()).toEqual(["Before entry 990", "495", "495", "496", "496", "497", "497", "498", "498*", "499", "499", "500", "500"]);
@@ -305,7 +269,7 @@ test("as its window slides on, the history stays open at its write, and a name t
 test("a history that takes room from the grid leaves the pressed cell in view", async () => {
   // The box is 900 px wide, and 540 with the history beside it.
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => (valueHistory.element() === null ? 900 : 540));
-  await openVariables(LONG, "grid");
+  await openVariables(LONG, viewPicked("grid"));
   const scroller = valuesGrid.scroller();
   // The names' 230 px, the column before's 148 and 125 passes of 104: scrolled to the end.
   const end = 230 + 148 + 125 * 104 - 900;

@@ -5,22 +5,14 @@
  */
 import { expect, test, vi } from "vitest";
 
-import type { SourceView } from "../../ipc/entity";
 import { COUNTED, LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, atStep, fakeClock, NOON, openPage, press, reads, shown, text, timeline, until, usePageHarness, valuesGrid, valuesViews, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, atStep, fakeClock, openPage, openSliding, openVariables, press, reads, said, shown, slidingValues, text, timeline, until, usePageHarness, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
 
 /** A done *Load*, which keeps a start state, a done and a running *Discharge*, which keep none. */
 const [LOAD, DISCHARGE, RUNNING] = ["feeder-89806315", "reefer-89806316", "reefer-89806319"] as const;
 
-/** The fake with the grid picked on the page: a block of more than nine columns opens in *At a step* else (#2863). */
-const inGrid = (handlers: Handlers): Handlers => ({ ...handlers, page_values_view: () => "grid" });
-
-async function openVariables(key: string): Promise<void> {
-  await openPage(`${YARD}/transfer/${key}?tab=variables`, inGrid);
-  await until(() => valuesGrid().columns.length > 0, "the grid never drew");
-}
 /** The same of another transfer, from the one shown. */
 async function nextVariables(key: string): Promise<void> {
   const left = valuesGrid.element();
@@ -29,7 +21,7 @@ async function nextVariables(key: string): Promise<void> {
 }
 
 test("a transfer's variables are a row a name, its own first, and a column a step, a value where a step set it and a line while it holds", async () => {
-  await openVariables(LOAD);
+  await openVariables(LOAD, viewPicked("grid"));
   const { columns, rows } = valuesGrid();
   expect(columns).toEqual(["Name", "Start", "Pick", "Lift", "Lash", "Seal", "Sail*"]);
   expect(rows.map(({ name, line }) => [name, line])).toEqual([
@@ -43,7 +35,7 @@ test("a transfer's variables are a row a name, its own first, and a column a ste
 });
 
 test("a local name is gone with its step: its line ends in a mark, and a flow with no start state has no Start column", async () => {
-  await openVariables(DISCHARGE);
+  await openVariables(DISCHARGE, viewPicked("grid"));
   expect(valuesGrid().columns).toEqual(["Name", "Berth", "Unlash", "Lift", "Stack*"]);
   expect(valuesGrid.row("crane")).toEqual(["", "", "STS-04", "gone"]);
   expect(valuesGrid.cell("crane", "Stack").title).toBe("Gone here. It was STS-04.");
@@ -52,7 +44,7 @@ test("a local name is gone with its step: its line ends in a mark, and a flow wi
 });
 
 test("a loop has a column a pass, and the pass it stopped in is marked in its tone", async () => {
-  await openVariables(STOPPED_COUNT);
+  await openVariables(STOPPED_COUNT, viewPicked("grid"));
   expect(valuesGrid().columns).toEqual(["Name", "Open", "B01", "B02", "B03*"]);
   const drawn = [...valuesGrid.element()!.querySelectorAll("thead th")].slice(1).map((th) => [...th.classList].find((name) => /-(ok|err|warn|info|muted)$/.test(name))?.replace(/^.*-/, ""));
   expect(drawn).toEqual(["ok", "ok", "ok", "err"]);
@@ -81,7 +73,7 @@ test("opened from another step the block opens there, and the column it stopped 
 });
 
 test("a value the adapter cut says so, and one longer than a line stands on one, whole on hover", async () => {
-  await openVariables(STOPPED_COUNT);
+  await openVariables(STOPPED_COUNT, viewPicked("grid"));
   const list = valuesGrid.cell("packingList", "Open");
   expect(text(list)).toMatch(/^00001;.* cut$/);
   expect(text(list).length, "a cell draws a line of it").toBeLessThan(300);
@@ -91,7 +83,7 @@ test("a value the adapter cut says so, and one longer than a line stands on one,
 });
 
 test("a windowed block says which entries it covers, and begins with what was held before them", async () => {
-  await openVariables(LONG);
+  await openVariables(LONG, viewPicked("grid"));
   const { columns } = valuesGrid();
   expect(columns).toHaveLength(127);
   expect(columns.slice(0, 3)).toEqual(["Name", "Before entry 27", "6"]);
@@ -107,7 +99,7 @@ test("a windowed block says which entries it covers, and begins with what was he
 });
 
 test("a message opens its address, and a step's header the trace at its entry", async () => {
-  await openVariables(LOAD);
+  await openVariables(LOAD, viewPicked("grid"));
   const messages = `${YARD}/transfer/${LOAD}?message=${LOAD}-m1&tab=messages`;
   expect(valuesGrid.cell("statusIn", "Pick").querySelector("a")?.getAttribute("href")).toBe(messages);
   press([...valuesGrid.element()!.querySelectorAll("thead a")].find((a) => text(a) === "Lift")!);
@@ -116,7 +108,7 @@ test("a message opens its address, and a step's header the trace at its entry", 
 
 test("under the watch a running transfer's grid gains columns and writes, and what is drawn stays where it is", async () => {
   fakeClock();
-  await openVariables(RUNNING);
+  await openVariables(RUNNING, viewPicked("grid"));
   const before = valuesGrid().columns.map((name) => name.replace("*", ""));
   const status = valuesGrid.cell("status", "Berth");
   valuesGrid.scroller().scrollLeft = 40;
@@ -134,31 +126,7 @@ test("under the watch a running transfer's grid gains columns and writes, and wh
 });
 
 /** A running item's values over a window of `many` passes of one entry each, the newest `last`. */
-function sliding(last: number, many = 40): SourceView {
-  const passes = Array.from({ length: many }, (_, n) => last - many + 1 + n);
-  return {
-    actions: [],
-    sections: [
-      {
-        id: "page",
-        title: "Yard",
-        count: null,
-        deferred: false,
-        blocks: [
-          { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
-          {
-            type: "values_by_step",
-            columns: passes.map((n) => ({ label: String(n), tone: n === last ? "info" : "ok", first: n, last: n })),
-            writes: passes.map((n) => ({ name: "box", entry: n, at: new Date(NOON + n).toISOString(), after: { type: "text", text: `box ${n}` } })),
-            before: { label: `Before entry ${passes[0]}`, values: [] },
-            focus: last,
-            window: { first: passes[0]!, last, total: last + 1 },
-          },
-        ],
-      },
-    ],
-  };
-}
+const sliding = (last: number, many = 40) => slidingValues(last, many, 1, (n) => [wrote("box", n, { after: said(`box ${n}`) })]);
 
 test("a wide grid opens with its focus in view, and as its window slides on the columns in view stay where they are", async () => {
   // jsdom lays nothing out: the box is as wide as the page gives it on a small window.
@@ -166,11 +134,8 @@ test("a wide grid opens with its focus in view, and as its window slides on the 
   try {
     fakeClock();
     let n = 0;
-    await openPage(`${YARD}/sliding`, (handlers) => ({
-      ...inGrid(handlers),
-      // Each read finds the window three passes on.
-      page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? sliding(500 + 3 * n++) : handlers["page_view"]!(args)),
-    }));
+    // Each read finds the window three passes on.
+    await openSliding(() => sliding(500 + 3 * n++), viewPicked("grid"));
     await until(() => valuesGrid().columns.at(-1) === "500*", "the grid never drew");
     const opened = valuesGrid.scroller().scrollLeft;
     // The names' 230 px, the column before's 148 and 40 of 104, less the 900 the box shows.
@@ -193,10 +158,7 @@ test("a grid at its end that loses a column keeps the others where they are", as
   try {
     fakeClock();
     let many = 40;
-    await openPage(`${YARD}/sliding`, (handlers) => ({
-      ...inGrid(handlers),
-      page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? sliding(500, many--) : handlers["page_view"]!(args)),
-    }));
+    await openSliding(() => sliding(500, many--), viewPicked("grid"));
     await until(() => valuesGrid().columns.length === 42, "the grid never drew");
     const opened = left;
     expect(opened).toBe(end());
@@ -210,31 +172,16 @@ test("a grid at its end that loses a column keeps the others where they are", as
 });
 
 test("a window in which no name held a value says it is a window", async () => {
-  const view = sliding(526, 500);
-  const block = view.sections[0]!.blocks[1]!;
-  if (block.type === "values_by_step") Object.assign(block, { writes: [], before: undefined });
-  await openPage(`${YARD}/sliding`, (handlers) => ({
-    ...handlers,
-    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view : handlers["page_view"]!(args)),
-  }));
+  await openSliding(() => withValues(sliding(526, 500), { writes: [], before: undefined }));
   await until(() => text(shown()).includes("No values are recorded."), "it never said so");
   expect(text(shown())).toContain("Showing entries 27 to 526 of 527.");
 });
 
 test("values that stood before anything happened are drawn, and a block that holds none says so", async () => {
-  const bare = (values: string[]): SourceView => {
-    const view = sliding(0, 1);
-    const block = view.sections[0]!.blocks[1]!;
-    if (block.type !== "values_by_step") throw new Error("not the values");
-    view.sections[0]!.blocks[1] = { type: "values_by_step", columns: [], writes: [], before: { label: "Start", values: values.map((name) => ({ name, value: { type: "text", text: "set" } })) } };
-    return view;
-  };
+  const started = (names: string[]) => ({ label: "Start", values: names.map((name) => ({ name, value: said("set") })) });
   fakeClock();
   let read = 0;
-  await openPage(`${YARD}/bare`, (handlers) => ({
-    ...handlers,
-    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "bare" ? bare(read++ === 0 ? [] : ["carrier"]) : handlers["page_view"]!(args)),
-  }));
+  await openSliding(() => withValues(sliding(0, 1), { columns: [], writes: [], focus: undefined, window: undefined, before: started(read++ === 0 ? [] : ["carrier"]) }));
   await until(() => text(shown()).includes("No values are recorded."), "it never said so");
   expect(valuesGrid.element()).toBeNull();
   await advanceWatch(2_000);

@@ -13,7 +13,8 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, vi } from "vitest";
 
 import App from "../../../App.svelte";
-import type { PageAddress } from "../../ipc/entity";
+import type { NamedValue, PageAddress, SourceView, ValueWrite } from "../../ipc/entity";
+import type { ValuesView } from "../../ipc/sources";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
@@ -386,6 +387,63 @@ export const valueHistory = Object.assign(
   },
   { element: (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=region][aria-label^="History of"]') ?? null },
 );
+
+/** The fake with `view` picked on the fixture's page before, and none on another. */
+export const viewPicked = (view: ValuesView) => (handlers: Handlers): Handlers => ({
+  ...handlers,
+  page_values_view: (args: Record<string, unknown>) => (args["page"] === "wasm-fixture:survey-desk" ? view : null),
+});
+/** Opens transfer `id`'s *Variables* tab (#2862) once its values are drawn. */
+export async function openVariables(id: string, change?: (handlers: Handlers) => Handlers): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?tab=variables`, change);
+  await waitUntil(() => valuesViews().length === 3, "the values never drew");
+}
+/** Opens the yard's address `sliding`, each read of it answered by `view`. */
+export async function openSliding(view: () => SourceView, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
+  await openPage(`${YARD}/sliding`, (fake) => {
+    const handlers = change(fake);
+    return { ...handlers, page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view() : handlers["page_view"]!(args)) };
+  });
+}
+/** A write of `name` at `entry`, a second an entry. */
+export const wrote = (name: string, entry: number, rest: Partial<ValueWrite>): ValueWrite => ({ name, entry, at: new Date(NOON + entry * 1_000).toISOString(), ...rest });
+/** The text a value holds. */
+export const said = (words: string) => ({ type: "text" as const, text: words });
+/**
+ * A running item's values over a window of `many` passes of `entries` entries each, the newest `last`: pass `n`, whose
+ * first entry is `first`, wrote `writes(n, first)`, and `before` stood before them.
+ */
+export function slidingValues(last: number, many: number, entries: number, writes: (n: number, first: number) => ValueWrite[], before: NamedValue[] = []): SourceView {
+  const passes = Array.from({ length: many }, (_, n) => last - many + 1 + n);
+  const [first, end] = [passes[0]! * entries, (last + 1) * entries - 1];
+  return {
+    actions: [],
+    sections: [
+      {
+        id: "page",
+        title: "Yard",
+        count: null,
+        deferred: false,
+        blocks: [
+          { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
+          {
+            type: "values_by_step",
+            columns: passes.map((n) => ({ label: String(n), tone: n === last ? "info" : "ok", first: n * entries, last: (n + 1) * entries - 1 })),
+            writes: passes.flatMap((n) => writes(n, n * entries)),
+            before: { label: `Before entry ${first}`, values: before },
+            focus: end,
+            window: { first, last: end, total: end + 1 },
+          },
+        ],
+      },
+    ],
+  };
+}
+/** The values by step block of `view`, a {@link slidingValues}, with `change` in place of what it has. */
+export function withValues(view: SourceView, change: Record<string, unknown>): SourceView {
+  Object.assign(view.sections[0]!.blocks[1]!, change);
+  return view;
+}
 
 /** The segments of the shown page's steps bar (#2792), each its tip and whether a press reaches it (a link, or a step drawn with none). */
 export const steps = Object.assign(
