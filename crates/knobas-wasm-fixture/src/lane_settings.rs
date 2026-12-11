@@ -12,8 +12,8 @@
 //! settings ([`first`]). The lane's item carries its settings in its payload,
 //! so a landed save changes the lane in the mirror, and a save queued before
 //! it is held as one whose target changed. *Save* refuses a speed limit that
-//! is no number, a mode it has no option for, a blank name and a field the
-//! form doesn't draw, with the fixture's reason.
+//! is no number (an empty one is none), a mode it has no option for, a blank
+//! name and a field the form doesn't draw, with the fixture's reason.
 
 use crate::lanes;
 use knobas_adapter_sdk::{SourceError, WriteReceipt, memory};
@@ -86,7 +86,11 @@ impl Settings {
                 }
                 "name" => self.name.clone_from(value),
                 "note" => self.note.clone_from(value),
-                "speed" if !value.trim().parse::<f64>().is_ok_and(f64::is_finite) => {
+                // Empty is no limit, as a form's number holds none (clause 46).
+                "speed"
+                    if !value.trim().is_empty()
+                        && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) =>
+                {
                     return Err(format!("the speed limit {value:?} is no number"));
                 }
                 "speed" => self.speed = value.trim().to_owned(),

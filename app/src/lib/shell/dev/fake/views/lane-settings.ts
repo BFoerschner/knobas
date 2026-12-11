@@ -4,8 +4,8 @@
  * read at a minute's pace, a *form* block targeting the lane's item with its key (read-only), its name, a note, a speed
  * limit (a number, `km/h` beside it), a mode (a choice) and night shifts (on/off), saved by the source action
  * {@link SAVE_LANE}. A save the fake's queue sends ({@link fakeLaneSave}) keeps the new settings, so the next read
- * shows them, and refuses a speed limit that is no number, a mode with no option, a blank name and a field the form
- * doesn't draw, as the fixture does.
+ * shows them, and refuses a speed limit that is no number (an empty one is none), a mode with no option, a blank name
+ * and a field the form doesn't draw, as the fixture does.
  */
 import type { ViewBlock } from "../../../../ipc/entity";
 import { keyOf } from "../../../../time/format";
@@ -76,7 +76,8 @@ function saved(settings: Settings, fields: Record<string, string>): Settings | s
       next.name = value;
     } else if (id === "note") next.note = value;
     else if (id === "speed") {
-      if (!Number.isFinite(Number.parseFloat(value)) || value.trim() === "") return `the speed limit "${value}" is no number`;
+      // Empty is no limit, as a form's number holds none (clause 46).
+      if (value.trim() !== "" && !Number.isFinite(Number(value.trim()))) return `the speed limit "${value}" is no number`;
       next.speed = value.trim();
     } else if (id === "mode") {
       if (!MODES.some(([mode]) => mode === value)) return `a lane has no mode "${value}"`;

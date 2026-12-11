@@ -1179,6 +1179,50 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
     }
 }
 
+/// A lane's *Save* (#2872) keeps what it is handed, and the next read of its
+/// *Settings* draws it. A speed limit left empty is none, as a form's number
+/// may hold (clause 46), so the shell's *Save* of a cleared field is kept,
+/// not refused; one that is no number is refused with the fixture's reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lane_s_save_keeps_an_empty_speed_limit_as_none() {
+    use knobas_source::WriteOp;
+    use knobas_source::view::FormKind;
+
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let save = |speed: &str| WriteOp::SourceAction {
+        entity: "yard:lane-reefer".to_owned(),
+        id: "save_lane_settings".to_owned(),
+        fields: [("speed".to_owned(), speed.to_owned())].into(),
+    };
+    let refused = source.write(save("fast")).await.map_err(|e| e.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("the speed limit \"fast\" is no number")),
+        "{refused:?}"
+    );
+    source
+        .write(save(""))
+        .await
+        .expect("an empty speed limit is kept");
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("scope".into(), vec!["reefer".into()]);
+    address.state.insert("tab".into(), vec!["settings".into()]);
+    let view = source.page_view(&address).await.unwrap().unwrap();
+    let declared = source.descriptor().source_actions;
+    assert_eq!(view.check_forms(&declared), Ok(()));
+    let Some(Block::Form { fields, .. }) = view.every_block().last().copied() else {
+        panic!("the tab ends in its form: {view:?}");
+    };
+    let speed = fields.iter().find(|f| f.id == "speed").map(|f| &f.kind);
+    assert_eq!(
+        speed,
+        Some(&FormKind::Number {
+            value: String::new()
+        })
+    );
+}
+
 /// Whether `example` is `answer`, shortened: an object may leave fields out,
 /// a list entries, in their order, and a text its end, where it ends in `…`.
 fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {
