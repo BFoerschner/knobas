@@ -197,3 +197,24 @@
 .tf-filelist-keys span { display: inline-flex; align-items: center; gap: 3px; }
 .tf-filelist-view { min-width: 0; }
 @media (max-width: 1180px) { .tf-filelist { grid-template-columns: minmax(0, 1fr); } .tf-filelist-files { position: static; } }
+
+/* A picture (spec #2857, #2866, `TfPicture.svelte`): an image on a light plate in either theme, since it is drawn for
+   white paper. So the plate is white and takes the light side's tones, whichever theme is on. It is as wide as the block,
+   and never wider than the picture's own size and the plate's edge (`--tf-picture-w`, set by the block once the size is known). */
+.tf-picture {
+  --ok: var(--ok-light, #1F7444); --warn: var(--warn-light, #8A5600); --err: var(--err-light, #B0262A); --info: var(--info-light, #2F55D4); --muted: var(--muted-light, #5F6975);
+  --focus: var(--focus-light, #2F55D4);
+  --tf-plate: #FFFFFF; color-scheme: light;
+  box-sizing: border-box; max-width: calc(var(--tf-picture-w) + 34px); margin: 12px 0; padding: 16px; background: var(--tf-plate); border: 1px solid var(--rule); border-radius: 6px;
+}
+/* The picture's room, kept from before its bytes are there where its size is known. */
+.tf-picture-room { position: relative; aspect-ratio: var(--tf-picture-ratio, auto); }
+.tf-picture-room > img { display: block; width: 100%; height: 100%; }
+.tf-picture-reading { margin: 0; color: var(--muted); font-size: calc(var(--t-sm) * var(--fs)); }
+/* A mark: the outline of its box in its tone, and the badge on the box's top-left corner, which keeps its size as the
+   picture is scaled. */
+.tf-picture-mark { --tone: var(--muted); position: absolute; box-sizing: border-box; border: 2px solid var(--tone); border-radius: 5px; text-decoration: none; }
+.tf-picture-mark.tf-ok { --tone: var(--ok); } .tf-picture-mark.tf-warn { --tone: var(--warn); } .tf-picture-mark.tf-err { --tone: var(--err); } .tf-picture-mark.tf-info { --tone: var(--info); }
+.tf-picture-badge { position: absolute; top: -10px; left: -10px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 5px; border-radius: 10px; background: var(--tone); color: var(--tf-plate); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tf-picture-count { font-weight: 400; }
+a.tf-picture-mark:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }

@@ -37,6 +37,7 @@ import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageLinks, messagesOf, shortMessagesOf } from "./messages";
+import { DIAGRAM_TAB, diagramOf } from "./pictures";
 import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, type About, type Entry } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
@@ -805,6 +806,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Trace", key: "tab", value: "trace" },
         // Its messages (#2842), as the fixture's 1.13.0 build names them.
         { name: "Messages", key: "tab", value: MESSAGES_TAB },
+        // Its flow's picture (#2866), as the fixture's 1.14.0 build names it.
+        { name: "Diagram", key: "tab", value: DIAGRAM_TAB },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace)]),
     ...(tab === "trace"
@@ -813,7 +816,11 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         : [timelineOf(trace, found, entry)]
       : tab === MESSAGES_TAB
         ? [messagesOf(key, flowOf(found), found.steps, chip === "failed")]
-        : [...overview, shortMessagesOf(key, flowOf(found), found.steps, chip === "failed")]),
+        : tab === DIAGRAM_TAB
+          ? trace === null
+            ? []
+            : diagramOf(found.about.flow, trace)
+          : [...overview, shortMessagesOf(key, flowOf(found), found.steps, chip === "failed")]),
   ]);
 }
 

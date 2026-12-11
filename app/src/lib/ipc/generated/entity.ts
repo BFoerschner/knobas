@@ -3993,6 +3993,39 @@ label: string | null,
 hint: string | null, kind: ParameterKind, };
 
 /**
+ * One mark on a [`Block::Picture`] (spec #2857, #2866): a box in the
+ * image's own pixels, drawn as its outline in its tone, with its label on a
+ * badge at the box's top-left corner. Within the picture's width and height
+ * where those are given (battery clause 45).
+ */
+export type PictureMark = { 
+/**
+ * The box's left edge, from the image's.
+ */
+x: number, 
+/**
+ * The box's top edge, from the image's.
+ */
+y: number, width: number, height: number, 
+/**
+ * What the badge says: for a step, its number. Not blank (battery
+ * clause 45).
+ */
+label: string, tone: Tone, 
+/**
+ * How often what it marks happened, drawn beside the label (*×6*): for
+ * a step of a loop, how many passes ran it. Left out when `None`.
+ */
+count?: number, 
+/**
+ * The view state a press goes to, on the same page, source and path, in
+ * place of the address's own, as a [`Step`]'s: every key it names is one
+ * the page names (battery clause 45). `None` draws a mark no press
+ * reaches. Left out when `None`.
+ */
+state?: Record<string, string[]>, };
+
+/**
  * A step that gave no output.
  */
 export type PipeFailure = { 
@@ -6240,6 +6273,18 @@ items?: Array<string>, };
  *   the viewer saying so. A list cut at a limit sends the first and says
  *   how many there are in `total` (#2869). Battery clause 43.
  *   `knobas:adapter@1.13.0` and later.
+ * - `picture`: An image with marks on it (spec #2857, #2866; CONTEXT.md
+ *   *picture*), for an integration server the picture of a process model
+ *   with the steps a process took. `file` names the image as a
+ *   [`LooseFile`] that never changes, of one of [`PICTURE_TYPES`], so its
+ *   bytes are never in the view: the shell reads them
+ *   ([`Source::loose_bytes`](crate::Source::loose_bytes)) when the reader
+ *   opens the place that draws the block, and keeps them for the session.
+ *   It is drawn at the block's width, never above its own size, on a light
+ *   plate in either theme, each [`PictureMark`] on its box at every width.
+ *   An image that can't be read is a line in its place saying why. A source
+ *   that can't place its marks hands none, and says so in a `note` of its
+ *   own. Battery clause 45. `knobas:adapter@1.14.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6490,7 +6535,29 @@ opens?: Record<string, string[]>,
  * clause 43). `None`, the default, is a list that is all of them.
  * Left out when `None`.
  */
-total?: number, };
+total?: number, } | { "type": "picture", 
+/**
+ * The image, of one of [`PICTURE_TYPES`] and never changing. Its
+ * key names this one image wherever the source names it: knobas
+ * keeps the bytes by the key for the session, whatever address
+ * asked for them (battery clause 45).
+ */
+file: LooseFile, 
+/**
+ * The image's own width in pixels where known, which the marks'
+ * boxes lie within; the shell keeps its room before the bytes are
+ * there. Left out when `None`.
+ */
+width?: number, 
+/**
+ * Its height, as `width`.
+ */
+height?: number, 
+/**
+ * Drawn in order, a later one over an earlier. Absent on the wire
+ * reads as empty; left out when empty: the picture alone.
+ */
+marks?: Array<PictureMark>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

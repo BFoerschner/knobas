@@ -1,0 +1,201 @@
+//! The picture of each flow (spec #2857, #2866, interface 1.14.0): what a
+//! transfer's *Diagram* tab draws, and its bytes, which the byte read
+//! answers when the tab is opened.
+//!
+//! A flow has one picture, the same for every transfer that runs it, as an
+//! integration server has one of each process model: a PNG of a few KiB,
+//! black ink on nothing, with a box for each step. So it is drawn for white
+//! paper, and its key, `model-<flow>`, names one picture wherever it is
+//! asked.
+//!
+//! The marks are the steps the transfer took, each on its step's box with
+//! the step's number: passed, or the one it stands or stopped at in the tone
+//! its trace ends in. A loop's step is marked once, with how many passes ran
+//! it. A mark opens *Trace* at the entry that began its step last.
+//!
+//! `Restow`'s picture is drawn at less than half the size its boxes were
+//! measured at, so they don't fit it: the tab draws the picture alone under
+//! a note saying so, as an adapter does that can't place its marks.
+
+use crate::lanes;
+use knobas_adapter_sdk::{ByteSink, LooseAnswer, SourceError};
+use serde_json::{Value, json};
+
+/// The value of `tab` that opens a transfer's *Diagram* tab.
+pub(crate) const TAB: &str = "diagram";
+
+/// What a picture's key starts with, before its flow's name.
+const KEY: &str = "model-";
+
+/// A step's box, in pixels: every one is this wide and this high, and they
+/// stand in a row, [`STRIDE`] apart from [`LEFT`] on.
+const BOX: (u32, u32) = (148, 48);
+const LEFT: u32 = 60;
+const STRIDE: u32 = 188;
+
+/// One flow's picture: its bytes, its width and its height in pixels, and
+/// the top edge of its steps' boxes.
+struct Picture {
+    flow: &'static str,
+    bytes: &'static [u8],
+    width: u32,
+    height: u32,
+    top: u32,
+}
+
+const PICTURES: [Picture; 5] = [
+    Picture {
+        flow: "Discharge",
+        bytes: include_bytes!("pictures/discharge.png"),
+        width: 832,
+        height: 116,
+        top: 34,
+    },
+    Picture {
+        flow: "Load",
+        bytes: include_bytes!("pictures/load.png"),
+        width: 1020,
+        height: 116,
+        top: 34,
+    },
+    // Smaller than its boxes, which reach 584 across and 82 down.
+    Picture {
+        flow: "Restow",
+        bytes: include_bytes!("pictures/restow.png"),
+        width: 290,
+        height: 52,
+        top: 34,
+    },
+    Picture {
+        flow: lanes::COUNT,
+        bytes: include_bytes!("pictures/count.png"),
+        width: 1020,
+        height: 148,
+        top: 66,
+    },
+    Picture {
+        flow: lanes::TALLY,
+        bytes: include_bytes!("pictures/tally.png"),
+        width: 832,
+        height: 148,
+        top: 66,
+    },
+];
+
+/// The *Diagram* tab of a transfer of flow `flow` whose trace is `trace`:
+/// its flow's picture with the steps it took marked, or, where the steps'
+/// boxes don't fit the picture, a note and the picture alone. Nothing for a
+/// flow with no picture.
+pub(crate) fn diagram(flow: &str, trace: &[lanes::Entry]) -> Vec<Value> {
+    let Some(picture) = PICTURES.iter().find(|picture| picture.flow == flow) else {
+        return Vec::new();
+    };
+    let mut block = json!({
+        "type": "picture", "width": picture.width, "height": picture.height,
+        "file": {
+            "key": format!("{KEY}{}", flow.to_lowercase()), "path": format!("{flow}/model"),
+            "content_type": "image/png", "size": picture.bytes.len(), "unchanging": true,
+        },
+    });
+    let marks = marks(picture.top, trace);
+    let steps = lanes::Course::of(flow).map_or(0, |course| course.steps.len());
+    if fits(picture, steps) {
+        block["marks"] = json!(marks);
+        return vec![block];
+    }
+    vec![
+        json!({
+            "type": "note", "tone": "info", "actions": [],
+            "text": format!(
+                "The yard draws {flow}'s picture smaller than it measures its steps, so no step is marked on it."
+            ),
+        }),
+        block,
+    ]
+}
+
+/// Whether the boxes of all `steps` steps lie within `picture`.
+fn fits(picture: &Picture, steps: usize) -> bool {
+    let last = u32::try_from(steps.saturating_sub(1)).unwrap_or(u32::MAX);
+    LEFT + last * STRIDE + BOX.0 <= picture.width && picture.top + BOX.1 <= picture.height
+}
+
+/// A mark for each step `trace` reached, in the order it reached each last,
+/// so the one it stands at is drawn over the others.
+fn marks(top: u32, trace: &[lanes::Entry]) -> Vec<Value> {
+    let headings: Vec<(usize, &lanes::Entry)> = trace
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.heading)
+        .collect();
+    let last = headings.last().map(|(at, _)| *at);
+    headings
+        .iter()
+        .enumerate()
+        .filter(|(n, (_, entry))| !headings[n + 1..].iter().any(|(_, e)| e.step == entry.step))
+        .map(|(_, (at, entry))| {
+            let tone = match lanes::ends(trace) {
+                _ if Some(*at) != last => "ok",
+                Some(end) => end.tone,
+                None => "info",
+            };
+            let nth = u32::try_from(entry.step - 1).unwrap_or(0);
+            let mut mark = json!({
+                "x": LEFT + nth * STRIDE, "y": top, "width": BOX.0, "height": BOX.1,
+                "label": entry.step.to_string(), "tone": tone,
+                "state": { "tab": [crate::family::pages::TRACE_TAB], "entry": [at.to_string()] },
+            });
+            let passes: std::collections::BTreeSet<usize> = headings
+                .iter()
+                .filter(|(_, e)| e.step == entry.step)
+                .filter_map(|(_, e)| e.pass)
+                .collect();
+            if passes.len() > 1 {
+                mark["count"] = json!(passes.len());
+            }
+            mark
+        })
+        .collect()
+}
+
+/// The byte read of a picture (#2866): the bytes of the picture keyed `key`,
+/// written into `sink`. `None` for a key that is no picture's, a message's.
+pub(crate) fn loose_bytes(
+    key: &str,
+    sink: &mut ByteSink,
+) -> Result<Option<LooseAnswer>, SourceError> {
+    let Some(flow) = key.strip_prefix(KEY) else {
+        return Ok(None);
+    };
+    let picture = PICTURES
+        .iter()
+        .find(|picture| picture.flow.to_lowercase() == flow)
+        .ok_or_else(|| SourceError::protocol(format!("no flow has the picture {key:?}")))?;
+    sink.write(picture.bytes)?;
+    Ok(Some(LooseAnswer::Read))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every flow has a picture, a PNG as wide and as high as its block says,
+    /// and only `Restow`'s is too small for its steps' boxes.
+    #[test]
+    fn every_flow_has_a_picture_of_the_size_it_says() {
+        for (flow, steps) in lanes::FLOWS {
+            let picture = PICTURES
+                .iter()
+                .find(|picture| picture.flow == flow)
+                .unwrap_or_else(|| panic!("{flow} has no picture"));
+            assert_eq!(&picture.bytes[..8], b"\x89PNG\r\n\x1a\n", "{flow}");
+            let at = |n: usize| u32::from_be_bytes(picture.bytes[n..n + 4].try_into().unwrap());
+            assert_eq!(
+                (at(16), at(20)),
+                (picture.width, picture.height),
+                "{flow}'s header"
+            );
+            assert_eq!(fits(picture, steps.len()), flow != "Restow", "{flow}");
+        }
+    }
+}

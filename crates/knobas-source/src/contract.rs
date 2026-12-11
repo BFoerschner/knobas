@@ -1046,6 +1046,14 @@ where
     //     `SourceView::check_loose_items`. Held in this loop, the tabs it
     //     reads included (a transfer's messages stand on its *Messages*
     //     tab).
+    // 45. A picture can be drawn with its marks on it (spec #2857, #2866,
+    //     interface 1.14.0): its loose file's key and path not empty, one
+    //     that never changes, of a type knobas draws; a width and a height,
+    //     where given, not 0; and each mark labelled, its box not empty and
+    //     within the width and the height given, opening only keys the page
+    //     names -- see `SourceView::check_pictures`. An item its loose file
+    //     names is held by 43. Held in this loop, the tabs it reads
+    //     included.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1102,6 +1110,9 @@ where
                 }
                 if let Err(error) = view.check_file_lists(keys) {
                     panic!("page_view of {address:?}: clause 43: {error}");
+                }
+                if let Err(error) = view.check_pictures(keys) {
+                    panic!("page_view of {address:?}: clause 45: {error}");
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
@@ -3878,6 +3889,22 @@ mod tests {
         /// The same, its second loose file naming an item of kind `parcel`,
         /// which the descriptor does not declare (clause 43, #2843).
         DrawsAFileListNamingAnItemOfNoKind,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a head with the tabs *Overview* and *Diagram*
+        /// (`tab=diagram`), and whose *Diagram* draws a picture of 720 by
+        /// 120 with two marks, the second opening `tab`: conforming (clause
+        /// 45, #2866).
+        DrawsAPictureOnATab,
+        /// The same, its second mark's box ending at 721 (clause 45).
+        DrawsAPictureWithAMarkPastItsWidth,
+        /// The same, its second mark's label blank (clause 45).
+        DrawsAPictureWithABlankLabel,
+        /// The same, its second mark opening `view`, a key the page does not
+        /// name (clause 45).
+        DrawsAPictureMarkedOnAKeyThePageLacks,
+        /// The same, its loose file naming an item of kind `parcel`, which
+        /// the descriptor does not declare (clause 43, #2843).
+        DrawsAPictureNamingAnItemOfNoKind,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4102,7 +4129,12 @@ mod tests {
                         | Behavior::DrawsAStepOnAKeyItsPageLacks
                         | Behavior::DrawsATimelineOnATab
                         | Behavior::DrawsATimelineGoingBackOnATab
-                        | Behavior::DrawsATimelineFocusedPastItsEntries => {
+                        | Behavior::DrawsATimelineFocusedPastItsEntries
+                        | Behavior::DrawsAPictureOnATab
+                        | Behavior::DrawsAPictureWithAMarkPastItsWidth
+                        | Behavior::DrawsAPictureWithABlankLabel
+                        | Behavior::DrawsAPictureMarkedOnAKeyThePageLacks
+                        | Behavior::DrawsAPictureNamingAnItemOfNoKind => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4903,6 +4935,56 @@ mod tests {
                         count: None,
                         deferred: false,
                         blocks,
+                    },
+                ])));
+            }
+            // The picture's second mark (#2866): its left edge, its label
+            // and the key it opens; and the item its loose file names.
+            let picture = match self.behavior {
+                Behavior::DrawsAPictureOnATab => Some((624, "2", "tab", "ticket")),
+                Behavior::DrawsAPictureWithAMarkPastItsWidth => Some((625, "2", "tab", "ticket")),
+                Behavior::DrawsAPictureWithABlankLabel => Some((624, " ", "tab", "ticket")),
+                Behavior::DrawsAPictureMarkedOnAKeyThePageLacks => {
+                    Some((624, "2", "view", "ticket"))
+                }
+                Behavior::DrawsAPictureNamingAnItemOfNoKind => Some((624, "2", "tab", "parcel")),
+                _ => None,
+            };
+            if let Some((x, label, key, kind)) = picture
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let on_diagram = address
+                    .state
+                    .get("tab")
+                    .is_some_and(|tab| tab == &["diagram"]);
+                let block = if on_diagram {
+                    serde_json::json!({ "type": "picture", "width": 720, "height": 120,
+                        "file": { "key": "model-1", "path": "Shipping/model", "content_type": "image/png",
+                                  "unchanging": true, "item": { "kind": kind, "key": "1" } },
+                        "marks": [
+                            { "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok" },
+                            { "x": x, "y": 72, "width": 96, "height": 48, "label": label, "tone": "err",
+                              "count": 6, "state": { key: ["trace"] } },
+                        ] })
+                } else {
+                    serde_json::json!({
+                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
+                        "sub": null, "facts": [], "actions": [],
+                        "tabs": [
+                            { "name": "Overview", "key": "tab", "value": null },
+                            { "name": "Diagram", "key": "tab", "value": "diagram" },
+                        ],
+                    })
+                };
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
                     },
                 ])));
             }
@@ -6088,6 +6170,54 @@ mod tests {
         rejects(
             Behavior::DrawsAFileListNamingAnItemOfNoKind,
             "clause 43: loose file \"m-2\" names an item of kind \"parcel\", which is not one of the source's entity_kinds ([\"ticket\"]): name a kind your descriptor declares, or leave out `item`",
+        )
+        .await;
+    }
+
+    // -- clause 45: a picture's marks lie within it, on a tab too (#2866) ---
+
+    #[tokio::test]
+    async fn accepts_a_diagram_tab_whose_marks_lie_within_its_picture() {
+        run(Behavior::DrawsAPictureOnATab)
+            .await
+            .expect("two labelled marks within the picture, one opening a key the page names");
+    }
+
+    /// A mark past the picture marks nothing on it, so it is refused, on the
+    /// tab the first address's head names.
+    #[tokio::test]
+    async fn rejects_a_mark_whose_box_ends_past_its_picture() {
+        rejects(
+            Behavior::DrawsAPictureWithAMarkPastItsWidth,
+            "clause 45: mark \"2\" of picture \"model-1\" spans 625 to 721 across, past the picture's width of 720: where the boxes don't fit the picture, hand no marks and say why in a note",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_mark_with_a_blank_label() {
+        rejects(
+            Behavior::DrawsAPictureWithABlankLabel,
+            "clause 45: mark 1 of picture \"model-1\" has a blank label",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_mark_opening_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAPictureMarkedOnAKeyThePageLacks,
+            "clause 45: mark \"2\" of picture \"model-1\" sets key \"view\", which its page does not name",
+        )
+        .await;
+    }
+
+    /// A picture's loose file names its item as a file list's does.
+    #[tokio::test]
+    async fn rejects_a_picture_naming_an_item_of_no_declared_kind() {
+        rejects(
+            Behavior::DrawsAPictureNamingAnItemOfNoKind,
+            "clause 43: loose file \"model-1\" names an item of kind \"parcel\"",
         )
         .await;
     }

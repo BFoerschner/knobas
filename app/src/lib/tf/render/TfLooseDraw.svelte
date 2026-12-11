@@ -80,6 +80,7 @@
   import { isBinary, pipedFile, savedAs, sized, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
+  import { unreadWhy } from "./loose-unread";
   import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
   import TfLooseCompare from "./TfLooseCompare.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
@@ -215,7 +216,7 @@
   function sideOfRead(got: Read, named: string, type: string | null): CompareSide {
     if (got.kind === "reading") return { kind: "reading" };
     if (got.kind === "refused") return unread(got.why);
-    return got.kind === "read" ? sideOfBytes(got.bytes, named, type) : unread(unreadWhy(got, named));
+    return got.kind === "read" ? sideOfBytes(got.bytes, named, type) : unread(unreadWhy(got, named.slice(named.lastIndexOf("/") + 1)));
   }
   $effect(() => {
     if (!compared || beforeKey === null || beforePath === null) return;
@@ -356,13 +357,6 @@
   const cut = $derived(path.lastIndexOf("/") + 1);
   const name = $derived(path.slice(cut));
 
-  /** What a read that gave no bytes says in the file's place (#2843): too large, with its size and whose limit, or gone. */
-  function unreadWhy(got: { kind: "large"; size: number | null; cap: number | null } | { kind: "gone" }, of: string = path): string {
-    const named = of.slice(of.lastIndexOf("/") + 1);
-    if (got.kind === "gone") return `${named} is no longer on the server, and nothing kept it.`;
-    const over = got.cap !== null ? `more than knobas reads of a loose file (${sized(got.cap)})` : "more than the source hands over (its own limit or its server's)";
-    return `Not read: ${named} is ${got.size !== null ? `${sized(got.size)}, ` : ""}${over}.`;
-  }
   /** The size the header says: the bytes read, else what the read or the view knows. */
   const size = $derived(read.kind === "read" ? read.bytes.length : read.kind === "large" && read.size !== null ? read.size : (file.size ?? null));
 
@@ -455,7 +449,7 @@
       <button type="button" class="tf-btn tf-sm" onclick={() => (again += 1)}>Read again</button>
     </div>
   {:else if read.kind === "large" || read.kind === "gone"}
-    <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read)}</p>
+    <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read, name)}</p>
   {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
     <TfPipeState what="the file" running={chain} commands={stepCommands.list} pad />
   {:else if drawn !== null}
