@@ -1,6 +1,6 @@
 /**
- * Ways into a message over the fake (spec #2838, #2847): a trace entry that heads a step carries a chip for each
- * message the step wrote, a stopped transfer's *Problem* block links the message its step read and the answer it got,
+ * Ways into a message over the fake (spec #2838, #2847): a trace entry that heads a step names each message the step
+ * wrote among its changes (#2860), as a chip, a stopped transfer's *Problem* block links the message its step read and the answer it got,
  * and *Overview* lists the messages short, without the viewer. Each opens the *Messages* tab with that message picked,
  * in one press. A row of the yard opens the transfer's *Messages* tab in one press too (story 57, #2869). A link writes nothing, so over a draw from the mirror it stays a link while the block's actions are
  * disabled.
@@ -36,10 +36,10 @@ async function opened(n: number, name: string): Promise<void> {
 
 test("a trace chip on the step that wrote a message opens Messages with it picked", async () => {
   await openPage(`${AT}?tab=trace`);
-  const chip = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a.tf-tl-chip") ?? [])].find((a) => text(a) === "ordersOut") ?? null;
+  const chip = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a.tf-tl-chip") ?? [])].find((a) => text(a.closest("li")).startsWith("ordersOut")) ?? null;
   await until(() => chip() !== null, "the trace never drew the chip");
-  // *Lift*, the second step, wrote the second message: its heading carries the chip.
-  expect(text(chip()!.closest("li")?.querySelector(".tf-tl-label") ?? chip()!.closest("li"))).toContain("Lift");
+  // *Lift*, the second step, wrote the second message: its heading's change carries the chip.
+  expect(text(chip()!.closest("li.tf-tl-e")?.querySelector(".tf-tl-label"))).toContain("Lift");
   press(chip()!);
   await opened(2, "ordersOut");
 });

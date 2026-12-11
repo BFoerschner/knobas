@@ -7,7 +7,7 @@
 use knobas_source::Tone;
 use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
-use knobas_source::view::{Block, SourceView};
+use knobas_source::view::{Block, HELD_TEXT_BYTES, HeldValue, SourceView};
 use knobas_source::{Source, SourceError};
 use knobas_wasm_host::WasmAdapter;
 use serde_json::json;
@@ -761,7 +761,13 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
             Some(8),
         )
     );
-    let (entries, _) = timeline_of(source.as_ref(), &key).await;
+    // In the 1.13.0 build: from 1.14.0 on the entry's change names the
+    // message, and the chip is not drawn twice (#2860).
+    let chips = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config.clone(),
+    );
+    let (entries, _) = timeline_of(chips.as_ref(), &key).await;
     let chipped: Vec<(String, knobas_source::page::ViewState)> = entries
         .iter()
         .flat_map(|e| e.chips.iter())
@@ -809,6 +815,88 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
             .all(|e| e.chips.iter().all(|c| !c.state.contains_key("message"))),
         "no chip names a message on 1.12.0"
     );
+}
+
+/// What a trace entry changed crosses typed (#2860, 1.14.0): a name with its
+/// value before and after, local or the transfer's own, a message as a loose
+/// file that opens its *Messages* tab, named there and by no chip besides, and
+/// a text past what a value holds cut and said to be. Clause 38 holds every
+/// transfer's trace the yard lists. A component built against 1.13.0 hands no
+/// change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    for row in &rows {
+        let view = source.page_view(&trace_tab(&row.key)).await;
+        let view = view.unwrap().unwrap();
+        assert_eq!(view.check_timelines(&keys), Ok(()), "{}", row.key);
+    }
+    let text = |value: &Option<HeldValue>| match value {
+        Some(HeldValue::Text { text, cut }) => Some((text.clone(), *cut)),
+        _ => None,
+    };
+    let load = rows
+        .iter()
+        .find(|row| word(row, 3) == "Load" && word(row, 0) == "done")
+        .expect("a Load that is done");
+    let (entries, _) = timeline_of(source.as_ref(), &load.key).await;
+    let lift = entries.iter().find(|e| e.label == "Lift").expect("Lift");
+    let changed: Vec<_> = lift
+        .changes
+        .iter()
+        .map(|c| (c.name.as_str(), c.local))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            ("status", false),
+            ("bay", false),
+            ("ordersOut", false),
+            ("crane", true)
+        ]
+    );
+    let status = &lift.changes[0];
+    assert_eq!(text(&status.before), Some(("picking".to_owned(), false)));
+    assert_eq!(text(&status.after), Some(("lifting".to_owned(), false)));
+    assert_eq!(lift.changes[1].before, None, "it had no bay");
+    let Some(HeldValue::File { file, opens }) = &lift.changes[2].after else {
+        panic!("a message: {:?}", lift.changes[2]);
+    };
+    let message = format!("{}-m2", load.key);
+    assert_eq!(
+        (&file.key, file.path.as_str()),
+        (&message, "Load/ordersOut")
+    );
+    assert_eq!(opens.label, "edifact · 185 B");
+    assert_eq!(opens.path, format!("transfer/{}", load.key));
+    assert_eq!(opens.state["message"], [message]);
+    assert!(lift.chips.is_empty(), "its change names it: {lift:?}");
+    let lash = entries.iter().find(|e| e.label == "Lash").expect("Lash");
+    let gone = lash.changes.iter().find(|c| c.name == "crane").unwrap();
+    assert!(gone.local && gone.before.is_some() && gone.after.is_none());
+
+    let stopped = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a Count that stopped");
+    let (entries, _) = timeline_of(source.as_ref(), &stopped.key).await;
+    let mut lists = entries
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| c.name == "packingList");
+    let (list, cut) = text(&lists.next().expect("its packing list").after).unwrap();
+    assert!(cut && list.len() <= HELD_TEXT_BYTES && list.len() > 65_000);
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let (entries, _) = timeline_of(older.as_ref(), &load.key).await;
+    assert!(!entries.is_empty() && entries.iter().all(|e| e.changes.is_empty()));
 }
 
 /// The steps a transfer's address draws after its head (#2792), as

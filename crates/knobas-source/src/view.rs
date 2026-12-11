@@ -272,7 +272,9 @@ impl SourceView {
     /// (#2810), each instant RFC 3339 and never before the one before it,
     /// and each chip worded and naming only keys of `keys`, the view state
     /// its page names (a key the page does not name is dropped from the
-    /// address, so such a chip leads nowhere new).
+    /// address, so such a chip leads nowhere new), and each change of an
+    /// entry (#2860) named, with a value before or after that keeps its
+    /// shape ([`HeldValue::check`]).
     /// Battery clause 38.
     ///
     /// # Errors
@@ -341,6 +343,24 @@ impl SourceView {
                              in `state_keys` ({keys:?})",
                             chip.label
                         ));
+                    }
+                }
+                for change in &entry.changes {
+                    let of = || format!("timeline entry {n} ({:?})", entry.text);
+                    if change.name.trim().is_empty() {
+                        return Err(format!("a change of {} has a blank name", of()));
+                    }
+                    if change.before.is_none() && change.after.is_none() {
+                        return Err(format!(
+                            "{} changes {:?} from no value to none: leave such a change out",
+                            of(),
+                            change.name
+                        ));
+                    }
+                    for value in change.before.iter().chain(&change.after) {
+                        value.check(keys).map_err(|error| {
+                            format!("a value of {:?}, changed by {}, {error}", change.name, of())
+                        })?;
                     }
                 }
             }
@@ -987,7 +1007,9 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   tones, each under the heading it falls under). Read again by the
 ///   watch, the entries drawn keep their place and new ones join at the end.
 ///   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
-///   says how many it holds in `total`. `focus` names the entry the address
+///   says how many it holds in `total`. An entry may name what it changed
+///   ([`EntryChange`], #2860, `knobas:adapter@1.14.0` and later), a line each
+///   under it. `focus` names the entry the address
 ///   leads to (#2810), which the shell marks and brings into view when the
 ///   timeline lands or `focus` changes, and shows again where its filter
 ///   hid it. `knobas:adapter@1.11.0` and later.
@@ -1432,6 +1454,39 @@ pub struct TimelineEntry {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<TimelineChip>>", optional)]
     pub chips: Vec<TimelineChip>,
+    /// What the entry changed, in order, each drawn as a line under it (spec
+    /// #2857, #2860, `knobas:adapter@1.14.0` and later): a filter that keeps
+    /// the entry keeps them. One name may stand twice, where the entry wrote
+    /// it twice. Left out when empty, so an entry without changes is as it
+    /// was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<EntryChange>>", optional)]
+    pub changes: Vec<EntryChange>,
+}
+
+/// One thing a [`TimelineEntry`] changed (spec #2857, #2860): a name and what
+/// it held before and after, such as a process's variable. Drawn as *name
+/// before → after*. At least one of the two values is there (battery clause
+/// 38).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct EntryChange {
+    /// Source text, interpolated. Not blank (battery clause 38).
+    pub name: String,
+    /// `None` where it had no value. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before: Option<HeldValue>,
+    /// `None` where it is gone, as a step's own value is once the step is
+    /// over. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub after: Option<HeldValue>,
+    /// Whether it is local to one path through the item rather than the
+    /// item's own: drawn dashed. Left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub local: bool,
 }
 
 /// A chip of a [`TimelineEntry`] (spec #2784, #2794): words that open an
@@ -1572,6 +1627,78 @@ pub struct LooseFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub item: Option<LooseItem>,
+}
+
+/// The most bytes a [`HeldValue::Text`] holds (spec #2857): 64 KiB. An
+/// adapter cuts a longer one and says so in `cut`.
+pub const HELD_TEXT_BYTES: usize = 64 * 1024;
+
+/// What a name held at one moment (spec #2857, `knobas:adapter@1.14.0` and
+/// later): text, or a loose file, such as a message a process's variable
+/// names. In an [`EntryChange`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export_to = "entity.ts")]
+pub enum HeldValue {
+    Text {
+        /// Source text, interpolated, at most [`HELD_TEXT_BYTES`].
+        text: String,
+        /// Whether the adapter cut it, which the shell says. Left out when
+        /// `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        cut: bool,
+    },
+    File {
+        /// The file, named and never read for the value's sake. One file may
+        /// stand in several values of a view: the value after one write is
+        /// the value before the next.
+        file: LooseFile,
+        /// The words the value is drawn with, as a chip, and the address a
+        /// press opens.
+        opens: PageLink,
+    },
+}
+
+impl HeldValue {
+    /// Whether the value keeps its shape: a text within [`HELD_TEXT_BYTES`];
+    /// a file whose key and path are not blank, opened by a link that is
+    /// worded and names only keys of `keys`, the view state its page names.
+    ///
+    /// # Errors
+    ///
+    /// The first rule it breaks, in words that follow the value's own.
+    pub fn check(&self, keys: &[String]) -> Result<(), String> {
+        match self {
+            Self::Text { text, .. } if text.len() > HELD_TEXT_BYTES => Err(format!(
+                "has {} bytes of text, past the {HELD_TEXT_BYTES} a value holds: cut it and set `cut`",
+                text.len()
+            )),
+            Self::Text { .. } => Ok(()),
+            Self::File { file, .. } if file.key.trim().is_empty() => Err(format!(
+                "is a loose file at {:?} with a blank key: name it as your file list does",
+                file.path
+            )),
+            Self::File { file, .. } if file.path.trim().is_empty() => Err(format!(
+                "is loose file {:?} with a blank path: name it as your file list does",
+                file.key
+            )),
+            Self::File { file, opens } if opens.label.trim().is_empty() => Err(format!(
+                "is loose file {:?}, whose link has no words",
+                file.key
+            )),
+            Self::File { file, opens } => {
+                match opens.state.keys().find(|key| !keys.contains(key)) {
+                    Some(key) => Err(format!(
+                        "is loose file {:?}, whose link sets key {key:?}, which its page does not name in \
+                         `state_keys` ({keys:?})",
+                        file.key
+                    )),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
 }
 
 /// The item a [`LooseFile`] is (#2843): its kind, one of the source's, and
@@ -2594,6 +2721,42 @@ mod tests {
                         label: "Lift".into(),
                         text: "Step 1 of 3".into(),
                         chips: vec![],
+                        changes: vec![
+                            EntryChange {
+                                name: "status".into(),
+                                before: Some(HeldValue::Text {
+                                    text: "unlashing".into(),
+                                    cut: false,
+                                }),
+                                after: Some(HeldValue::Text {
+                                    text: "lifting".into(),
+                                    cut: true,
+                                }),
+                                local: false,
+                            },
+                            EntryChange {
+                                name: "statusIn".into(),
+                                before: None,
+                                after: Some(HeldValue::File {
+                                    file: LooseFile {
+                                        key: "m-1".into(),
+                                        path: "Restow/statusIn".into(),
+                                        content_type: Some("application/gzip".into()),
+                                        size: Some(213),
+                                        unchanging: true,
+                                        follows: None,
+                                        item: None,
+                                    },
+                                    opens: PageLink {
+                                        label: "gzip · 213 B".into(),
+                                        path: "transfer/rail-1".into(),
+                                        state: [("tab".to_owned(), vec!["messages".to_owned()])]
+                                            .into(),
+                                    },
+                                }),
+                                local: true,
+                            },
+                        ],
                     },
                     TimelineEntry {
                         at: "2026-12-01T11:59:41.007Z".into(),
@@ -2606,6 +2769,7 @@ mod tests {
                             path: "crane/crane-4".into(),
                             state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
                         }],
+                        changes: vec![],
                     },
                 ],
                 total: Some(1204),
@@ -2981,6 +3145,7 @@ mod tests {
                     label: "Load".into(),
                     text: "Done".into(),
                     chips: vec![],
+                    changes: vec![],
                 }],
                 total: None,
                 focus: None,
@@ -3011,6 +3176,7 @@ mod tests {
             label: "Lift".into(),
             text: format!("at {at}"),
             chips,
+            changes: vec![],
         };
         let focused = |entries: Vec<TimelineEntry>, total: Option<u64>, focus: Option<u64>| {
             SourceView::new(vec![ViewSection {
@@ -3090,6 +3256,102 @@ mod tests {
             past.contains("`focus` is 2") && past.contains("2 entries"),
             "{past}"
         );
+    }
+
+    /// #2860, battery clause 38: an entry's changes are named, each with a
+    /// value before or after; a value's text is within [`HELD_TEXT_BYTES`],
+    /// and its file is keyed, has a path and opens by a worded link on the
+    /// page's keys. One file may stand in several values: what one write
+    /// left is what the next one found.
+    #[test]
+    fn a_timeline_entry_s_changes_keep_their_shape() {
+        let keys = ["tab".to_owned()];
+        let checked = |changes: serde_json::Value| {
+            let view: SourceView = serde_json::from_value(serde_json::json!({
+                "sections": [{ "id": "page", "title": "Transfer", "count": null, "deferred": false,
+                    "blocks": [{ "type": "timeline", "entries": [{
+                        "at": "2026-12-01T11:59:40.250Z", "tone": "info", "label": "Lift",
+                        "text": "Step 2 of 3", "changes": changes,
+                    }] }] }],
+                "actions": [],
+            }))
+            .unwrap();
+            view.check_timelines(&keys)
+        };
+        let text = |text: &str| serde_json::json!({ "type": "text", "text": text });
+        let file = |key: &str, path: &str, label: &str, state: &str| {
+            serde_json::json!({
+                "type": "file", "file": { "key": key, "path": path },
+                "opens": { "label": label, "path": "transfer/rail-1", "state": { state: ["messages"] } },
+            })
+        };
+        let first = file("m-1", "Restow/statusIn", "gzip", "tab");
+        let held = "x".repeat(HELD_TEXT_BYTES);
+        assert_eq!(
+            checked(serde_json::json!([
+                { "name": "status", "before": text(""), "after": text("lifting") },
+                { "name": "gang", "before": text(&held), "local": true },
+                { "name": "statusIn", "after": first },
+                { "name": "statusIn", "before": first, "after": file("m-5", "Restow/statusIn", "gzip", "tab") },
+            ])),
+            Ok(())
+        );
+        let on = "timeline entry 0 (\"Step 2 of 3\")";
+        for (change, said) in [
+            (
+                serde_json::json!({ "name": " ", "after": text("a") }),
+                format!("a change of {on} has a blank name"),
+            ),
+            (
+                serde_json::json!({ "name": "gang" }),
+                format!("{on} changes \"gang\" from no value to none: leave such a change out"),
+            ),
+            (
+                serde_json::json!({ "name": "list", "after": text(&format!("{held}x")) }),
+                format!(
+                    "a value of \"list\", changed by {on}, has 65537 bytes of text, past the 65536 a value holds: cut it and set `cut`"
+                ),
+            ),
+            (
+                serde_json::json!({ "name": "in", "before": file(" ", "Restow/in", "gzip", "tab") }),
+                format!(
+                    "a value of \"in\", changed by {on}, is a loose file at \"Restow/in\" with a blank key: name it as your file list does"
+                ),
+            ),
+            (
+                serde_json::json!({ "name": "in", "after": file("m-1", "", "gzip", "tab") }),
+                format!(
+                    "a value of \"in\", changed by {on}, is loose file \"m-1\" with a blank path: name it as your file list does"
+                ),
+            ),
+            (
+                serde_json::json!({ "name": "in", "after": file("m-1", "Restow/in", " ", "tab") }),
+                format!(
+                    "a value of \"in\", changed by {on}, is loose file \"m-1\", whose link has no words"
+                ),
+            ),
+            (
+                serde_json::json!({ "name": "in", "after": file("m-1", "Restow/in", "gzip", "at") }),
+                format!(
+                    "a value of \"in\", changed by {on}, is loose file \"m-1\", whose link sets key \"at\", which its page does not name in `state_keys` ([\"tab\"])"
+                ),
+            ),
+        ] {
+            assert_eq!(checked(serde_json::json!([change])), Err(said));
+        }
+    }
+
+    /// #2860: an entry's changes, a change's values and whether it is local,
+    /// and a value's `cut` are left out on the wire when unset.
+    #[test]
+    fn an_entry_s_changes_leave_out_what_is_unset() {
+        let wire = serde_json::json!([
+            { "name": "status", "before": { "type": "text", "text": "valid" }, "after": { "type": "text", "text": "mapped" } },
+            { "name": "gang", "before": { "type": "text", "text": "Gang 3", "cut": true }, "local": true },
+        ]);
+        let changes: Vec<EntryChange> = serde_json::from_value(wire.clone()).unwrap();
+        assert!(changes[1].after.is_none() && changes[1].local && !changes[0].local);
+        assert_eq!(serde_json::to_value(&changes).unwrap(), wire);
     }
 
     /// Spec #2784, #2799: a bulk-able action stands on a table's row; on

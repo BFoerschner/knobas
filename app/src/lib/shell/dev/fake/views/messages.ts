@@ -18,7 +18,7 @@
  * attachment, a message to scroll.
  */
 import { onFakeReset } from "../../fake-seed";
-import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock } from "../../../../ipc/entity";
+import type { FileListEntry, HeldValue, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock } from "../../../../ipc/entity";
 import { frameLoose } from "../../../../ipc/sources";
 import { nameAfter } from "../../../../render/pipeline";
 
@@ -169,12 +169,28 @@ function opening(transfer: string, place: number): { path: string; state: Record
   return { path: `transfer/${transfer}`, state: { [MESSAGE_PICK]: [`${transfer}-m${place}`], tab: [MESSAGES_TAB] } };
 }
 
+/** The most a value's text holds, as `view::HELD_TEXT_BYTES`: the fake's texts are ASCII, so a letter is a byte. */
+const HELD_TEXT_BYTES = 64 * 1024;
+
 /**
- * The chips of the trace entry heading step `step` (from 1) of transfer `transfer` of flow `flow` in pass `pass`
- * (#2847), as the fixture's `messages::chips`: one for each message the step wrote, one written again saying so.
+ * What a variable of transfer `transfer` of flow `flow` held, as the fixture's `messages::held` hands it (#2860): its
+ * text, cut past what a value holds, or the message as a chip of its type and size, *message* until those are known.
  */
-export function messageChips(transfer: string, flow: string, step: number, pass: number | null): TimelineChip[] {
-  return messagesWrittenAt(flow, step, pass).map((place) => {
+export function heldOf(transfer: string, flow: string, value: { text: string } | { message: number }): HeldValue {
+  if ("text" in value) {
+    return value.text.length <= HELD_TEXT_BYTES ? { type: "text", text: value.text } : { type: "text", text: value.text.slice(0, HELD_TEXT_BYTES), cut: true };
+  }
+  const file = messageFile(transfer, flow, value.message);
+  const label = file.content_type === undefined || file.size === undefined ? "message" : `${file.content_type.replace(/^application\/|\/plain$/, "")} · ${file.size} B`;
+  return { type: "file", file, opens: { label, ...opening(transfer, value.message) } };
+}
+
+/**
+ * The chips of a trace entry of transfer `transfer` that heads a step which wrote the messages at `places` (#2847), as
+ * the fixture's `messages::chips`: one for each, one written again saying so.
+ */
+export function messageChips(transfer: string, places: readonly number[]): TimelineChip[] {
+  return places.map((place) => {
     const { name, follows } = MESSAGES[place - 1]!;
     return { label: follows === undefined ? name : `${name} · written again`, ...opening(transfer, place) };
   });

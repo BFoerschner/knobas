@@ -279,16 +279,18 @@ const segments = (): Element[] => [...(shown()?.querySelectorAll('[aria-label="S
 
 /**
  * The shown page's timeline (#2794): its entries as drawn, each its time as said, whether it is a heading, its words
- * (label, text, then each chip's), its chips' addresses and whether it is marked as the one the address leads to
- * (`aria-current`, #2810); and its filter (`Show`) with the line beside it.
+ * (label, text, then each chip's), its chips' addresses, what it changed (#2860: a line each, a local one marked `~`
+ * before its name) and whether it is marked as the one the address leads to (`aria-current`, #2810); and its filter
+ * (`Show`) with the line beside it.
  */
 export const timeline = Object.assign(
-  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[]; marked: boolean }[] =>
+  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[]; changes: string[]; marked: boolean }[] =>
     timelineEntries().map((entry) => ({
       at: text(entry.querySelector("time")),
       heading: entry.querySelector("h1, h2, h3, h4, [role=heading]") !== null,
       words: entryWords(entry),
       opens: [...(entry.children[3]?.children ?? [])].map((chip) => chip.getAttribute("href")),
+      changes: changesOf(entry).map((change) => `${change.classList.contains("tf-tl-local") ? "~" : ""}${text(change)}`),
       marked: entry.hasAttribute("aria-current") && entry.getAttribute("aria-current") !== "false",
     })),
   {
@@ -314,6 +316,8 @@ function entryWords(entry: Element): string[] {
   const own = [...(words?.childNodes ?? [])].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent ?? "");
   return [text(label), own.join("").replace(/\s+/g, " ").trim(), ...[...(words?.children ?? [])].map(text)];
 }
+/** The lines of what `entry` changed (#2860), as drawn under it. */
+export const changesOf = (entry: Element | undefined): HTMLElement[] => [...(entry?.querySelectorAll<HTMLElement>(":scope > ul > li") ?? [])];
 const showGroup = (): Element | null => shown()?.querySelector('[role=group][aria-label="Show"]') ?? null;
 const showButtons = (): HTMLButtonElement[] => [...(showGroup()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
 const timelineEntries = (): Element[] => [...(showGroup()?.parentElement?.parentElement?.querySelectorAll(":scope > ol > li") ?? [])];

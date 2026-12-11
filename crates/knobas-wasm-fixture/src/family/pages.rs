@@ -1538,17 +1538,47 @@ fn linked(problem: &mut Value, t: &lanes::Held) {
 fn linked(_: &mut Value, _: &lanes::Held) {}
 
 /// The chips of a trace entry `entry` of `t` (#2847), from the 1.13.0 build
-/// on: a heading names the messages its step wrote.
+/// on: a heading names the messages its step wrote. From the 1.14.0 build on
+/// an entry's changes name them ([`changes`]), so a chip is left for one that
+/// changed nothing: a step walked again after a *Restart…* (#2860).
 #[cfg(since_1_13)]
 fn message_chips(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
-    if entry.heading {
-        crate::messages::chips(&t.key, t.flow, entry.step, entry.pass)
-    } else {
-        Vec::new()
+    if !entry.heading {
+        return Vec::new();
     }
+    #[cfg_attr(not(since_1_14), allow(unused_mut))]
+    let mut places = crate::messages::written_at(t.flow, entry.step, entry.pass);
+    #[cfg(since_1_14)]
+    places.retain(|place| {
+        let message = Some(crate::variables::Value::Message(*place));
+        entry.changes.iter().all(|change| change.after != message)
+    });
+    crate::messages::chips(&t.key, places)
 }
 #[cfg(not(since_1_13))]
 fn message_chips(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
+    Vec::new()
+}
+
+/// What trace entry `entry` of `t` changed (#2860), from the 1.14.0 build
+/// on, as a *Timeline* entry's `changes`.
+#[cfg(since_1_14)]
+fn changes(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
+    let held = |value: &crate::variables::Value| crate::messages::held(&t.key, t.flow, value);
+    let each = entry.changes.iter().map(|change| {
+        let mut one = json!({ "name": change.name, "local": change.local.is_some() });
+        if let Some(before) = &change.before {
+            one["before"] = held(before);
+        }
+        if let Some(after) = &change.after {
+            one["after"] = held(after);
+        }
+        one
+    });
+    each.collect()
+}
+#[cfg(not(since_1_14))]
+fn changes(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
     Vec::new()
 }
 
@@ -1590,7 +1620,8 @@ fn steps(trace: &[lanes::Entry]) -> Value {
 /// entry carries a chip of its lane, which opens the yard's table scoped to
 /// the lane, the other transfers that stopped beside it. From the 1.13.0
 /// build on, a step's heading carries a chip for each message the step
-/// wrote, which opens it (#2847). The first
+/// wrote, which opens it (#2847), and from the 1.14.0 build on each entry
+/// names what it changed (#2860). The first
 /// [`TIMELINE_ENTRIES`] of a longer trace, with how many there are. It
 /// leads to `entry` (#2810), where that is an entry it sends.
 fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Value {
@@ -1613,6 +1644,10 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Va
             }
             if !chips.is_empty() {
                 one["chips"] = json!(chips);
+            }
+            let changes = changes(entry, t);
+            if !changes.is_empty() {
+                one["changes"] = json!(changes);
             }
             one
         })

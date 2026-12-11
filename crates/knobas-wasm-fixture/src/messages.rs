@@ -338,13 +338,49 @@ pub(crate) fn name(place: usize) -> &'static str {
     MESSAGES[place - 1].name
 }
 
-/// The chips of a trace entry of transfer `transfer` that heads step `step`
-/// (from 1) of flow `flow` in pass `pass` (#2847): one for each message that
-/// step wrote, named as the message, opening the *Messages* tab with it
-/// picked, and saying so where it is one written again, so two chips of one
-/// entry read apart. None for a step that wrote none.
-pub(crate) fn chips(transfer: &str, flow: &str, step: usize, pass: Option<usize>) -> Vec<Value> {
-    written_at(flow, step, pass)
+/// What a variable of transfer `transfer` of flow `flow` held, as a
+/// `view::HeldValue` (#2860, interface 1.14.0): its text, cut where it is
+/// longer than a value holds, or the message as a loose file whose words are
+/// its type and its size (`gzip · 213 B`), since the variable's name stands
+/// beside it, and *message* until its first read says them.
+#[cfg(since_1_14)]
+pub(crate) fn held(transfer: &str, flow: &str, value: &crate::variables::Value) -> Value {
+    use knobas_adapter_sdk::spi::view::HELD_TEXT_BYTES;
+    match value {
+        crate::variables::Value::Text(text) if text.len() <= HELD_TEXT_BYTES => {
+            json!({ "type": "text", "text": text })
+        }
+        crate::variables::Value::Text(text) => {
+            let end = (0..=HELD_TEXT_BYTES)
+                .rev()
+                .find(|at| text.is_char_boundary(*at));
+            json!({ "type": "text", "text": text[..end.unwrap_or(0)], "cut": true })
+        }
+        crate::variables::Value::Message(place) => {
+            let file = file(transfer, flow, *place);
+            let (path, state) = opening(transfer, *place);
+            let label = match (file["content_type"].as_str(), &file["size"]) {
+                (Some(kind), Value::Number(size)) => {
+                    let kind = kind.trim_start_matches("application/");
+                    let kind = kind.trim_end_matches("/plain");
+                    format!("{kind} · {size} B")
+                }
+                _ => "message".to_owned(),
+            };
+            json!({
+                "type": "file", "file": file,
+                "opens": { "label": label, "path": path, "state": state },
+            })
+        }
+    }
+}
+
+/// The chips of a trace entry of transfer `transfer` that heads a step
+/// which wrote the messages at `places` (#2847): one for each, named as the
+/// message, opening the *Messages* tab with it picked, and saying so where it
+/// is one written again, so two chips of one entry read apart.
+pub(crate) fn chips(transfer: &str, places: Vec<usize>) -> Vec<Value> {
+    places
         .into_iter()
         .map(|place| {
             let (path, state) = opening(transfer, place);

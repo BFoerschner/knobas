@@ -7,6 +7,10 @@
   their place, so a read of the watch that adds entries draws them at the end and the drawn ones keep theirs. A timeline
   past the source's limit says it shows the first and how many there are.
 
+  What an entry changed (#2860) stands under it, a line each, in every filter that keeps the entry: the name, what it was
+  and what it became, or *gone*. A local one's edge is dashed. A text is drawn on one line and said whole on hover; a loose
+  file is a chip that opens its address, as an entry's chips are.
+
   `focus` (#2810) is the entry the address leads to, as a press on a step names it: drawn marked (`aria-current`, an ink
   outline, as a selection is) and brought to the top of the page where it is not wholly in view, before the frame paints.
   Only when the timeline lands or `focus` changes: a read of the watch that leaves it the same scrolls nothing (ADR-0067,
@@ -15,8 +19,8 @@
 -->
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
-  import type { TimelineChip, TimelineEntry } from "../../ipc/entity";
-  import { entryClock, shownEntries, shownLine, SHOWS, wholeInView, type TimelineShow } from "./timeline";
+  import type { HeldValue, TimelineChip, TimelineEntry } from "../../ipc/entity";
+  import { entryClock, shownEntries, shownLine, SHOWS, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
 
   let {
     entries,
@@ -57,6 +61,17 @@
   });
 </script>
 
+{#snippet opened(chip: TimelineChip)}
+  {@const href = hrefOf(chip)}
+  {#if href !== null}<a class="tf-chip tf-info tf-tl-chip" {href}>{chip.label}</a>{:else}<span class="tf-chip tf-info tf-tl-chip">{chip.label}</span>{/if}
+{/snippet}
+
+{#snippet held(value: HeldValue, was: boolean)}
+  {#if value.type === "file"}{@render opened(value.opens)}
+  {:else if value.text === ""}<span class="tf-tl-none">empty</span>
+  {:else}<span class={["tf-mono tf-tl-value", { "tf-tl-was": was }]} title={wholeValue(value)}>{valueLine(value.text)}</span>{/if}
+{/snippet}
+
 <div class="tf-tl">
   <div class="tf-tl-bar">
     <div class="tf-seg" role="group" aria-label="Show">
@@ -82,11 +97,19 @@
           <span class="tf-tl-label">{entry.label}</span>
           <!-- A heading is one to a screen reader too, so the trace reads as steps with their detail under them. -->
           <svelte:element this={entry.heading === true ? "h3" : "span"} class="tf-tl-text"
-            >{entry.text}{#each entry.chips ?? [] as chip, c (c)}
-              {@const href = hrefOf(chip)}
-              {" "}{#if href !== null}<a class="tf-chip tf-info tf-tl-chip" {href}>{chip.label}</a>{:else}<span class="tf-chip tf-info tf-tl-chip">{chip.label}</span>{/if}
-            {/each}</svelte:element
+            >{entry.text}{#each entry.chips ?? [] as chip, c (c)}{" "}{@render opened(chip)}{/each}</svelte:element
           >
+          {#if entry.changes !== undefined && entry.changes.length > 0}
+            <ul class="tf-tl-changes" aria-label="Changes">
+              {#each entry.changes as change, c (c)}
+                <li class={["tf-tl-change", { "tf-tl-local": change.local === true }]}>
+                  <span class="tf-mono tf-tl-name" title={change.local === true ? "Local to one path" : undefined}>{change.name}</span>
+                  {#if change.before !== undefined}{@render held(change.before, true)}{" "}<span class="tf-tl-to">→</span>{:else}<span class="tf-tl-to">=</span>{/if}
+                  {#if change.after !== undefined}{@render held(change.after, false)}{:else}<span class="tf-tl-none">gone</span>{/if}
+                </li>
+              {/each}
+            </ul>
+          {/if}
         </li>
       {/each}
     </ol>

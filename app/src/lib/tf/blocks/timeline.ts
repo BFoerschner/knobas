@@ -2,7 +2,7 @@
  * The *Timeline* block's own reading (spec #2784, #2794): which of its entries a filter keeps, and how an entry's instant
  * is said. The filter is the block's and calls nobody: a press answers in the frame after it, with no read.
  */
-import type { TimelineEntry } from "../../ipc/entity";
+import type { HeldValue, TimelineEntry } from "../../ipc/entity";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
 export type TimelineShow = "all" | "steps" | "problems";
@@ -57,6 +57,20 @@ export function wholeInView(el: Element): boolean {
     if (box.top < port.top || box.bottom > port.bottom) return false;
   }
   return true;
+}
+
+/** The most of a text value its line draws: more than the widest line holds, so the line's own end cuts it first. */
+const LINE_LENGTH = 240;
+
+/** A text value on its one line (#2860): its spaces and line breaks run together, a long one's end left off. */
+export function valueLine(text: string): string {
+  const line = text.slice(0, LINE_LENGTH).replace(/\s+/g, " ").trim();
+  return text.length > LINE_LENGTH ? `${line}…` : line;
+}
+
+/** A text value whole, as it is said on hover, with a word where the source cut it. */
+export function wholeValue(value: Extract<HeldValue, { type: "text" }>): string {
+  return value.cut === true ? `${value.text}\n(cut by the source)` : value.text;
 }
 
 const pad = (n: number, width = 2) => String(n).padStart(width, "0");

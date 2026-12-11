@@ -30,14 +30,14 @@
  * steps, {@link STOPPED_COUNT} stopped in its third, and {@link LONG}'s trace holds 527 entries over 130 passes. Every
  * transfer's trace carries what each entry changed (`variables.ts`); {@link transferTrace} answers it.
  */
-import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
-import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageLinks, messagesOf, shortMessagesOf } from "./messages";
-import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, type About, type Entry } from "./variables";
+import { heldOf, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf } from "./messages";
+import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, type About, type Entry, type HeldValue } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -649,6 +649,7 @@ function timelineOf(trace: Entry[], one: Transfer, focus: number | undefined): V
       label: entry.stepName,
       text: entry.text,
       ...chipsOf(entry, one, lane),
+      ...changesOf(entry, one),
     })),
     // A longer trace is cut at its first entries and says how many there are, as the fixture's.
     ...(trace.length > TIMELINE_ENTRIES ? { total: trace.length } : {}),
@@ -660,12 +661,28 @@ function timelineOf(trace: Entry[], one: Transfer, focus: number | undefined): V
 /** The flow transfer `one` runs, as its *Flow* fact names it. */
 const flowOf = (one: Transfer) => one.head.facts.find(([label]) => label === "Flow")?.[1] ?? "";
 
+/** What an entry changed (#2860), as the fixture's `changes`: each variable's value before and after, local or its own. */
+function changesOf(entry: Entry, one: Transfer): { changes?: EntryChange[] } {
+  const held = (value: HeldValue) => heldOf(one.row.key, one.about.flow, value);
+  const changes = entry.changes.map(
+    ({ name, local, before, after }): EntryChange => ({
+      name,
+      ...(before === null ? {} : { before: held(before) }),
+      ...(after === null ? {} : { after: held(after) }),
+      ...(local === null ? {} : { local: true }),
+    }),
+  );
+  return changes.length === 0 ? {} : { changes };
+}
+
 /**
- * An entry's chips: a step's heading names the messages the step wrote (#2847), and where it failed or waits, a chip of
- * its lane opens the yard's table scoped to it.
+ * An entry's chips: a step's heading names the messages the step wrote (#2847) that its changes do not name (#2860), and
+ * where it failed or waits, a chip of its lane opens the yard's table scoped to it.
  */
 function chipsOf(entry: Entry, one: Transfer, lane: string): { chips?: TimelineChip[] } {
-  const chips = entry.heading ? messageChips(one.row.key, one.about.flow, entry.step, entry.pass) : [];
+  const named = entry.changes.flatMap(({ after }) => (after !== null && "message" in after ? [after.message] : []));
+  const wrote = entry.heading ? messagesWrittenAt(one.about.flow, entry.step, entry.pass) : [];
+  const chips = messageChips(one.row.key, wrote.filter((place) => !named.includes(place)));
   if (entry.told === "rested" && (entry.tone === "err" || entry.tone === "warn")) chips.push({ label: lane, path: "", state: { scope: [one.lane] } });
   return chips.length === 0 ? {} : { chips };
 }

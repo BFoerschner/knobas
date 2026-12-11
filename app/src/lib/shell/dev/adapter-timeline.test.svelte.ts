@@ -7,8 +7,8 @@
 import { expect, test } from "vitest";
 
 import type { SourceView, TimelineEntry } from "../../ipc/entity";
-import { lengthenTraces } from "./fake/views/adapter-page";
-import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, watchScrolls, YARD, type Handlers } from "./page-harness";
+import { lengthenTraces, STOPPED_COUNT } from "./fake/views/adapter-page";
+import { advanceWatch, changesOf, fakeClock, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, watchScrolls, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -39,9 +39,9 @@ test("Trace lists a transfer's entries oldest first to the millisecond, a step's
   await until(() => timeline().length > 0, "the trace never drew");
   const entries = timeline();
   expect(entries.map(({ heading, words }) => [heading, ...words])).toEqual([
-    // A step's heading names the messages the step wrote (#2847).
-    [true, "Unlash", "Step 1 of 3", "statusIn", "desadvOut"],
-    [true, "Lift", "Step 2 of 3", "ordersOut", "statusIn · written again"],
+    // The messages a step wrote are named by its heading's changes (#2860).
+    [true, "Unlash", "Step 1 of 3"],
+    [true, "Lift", "Step 2 of 3"],
     [false, "Lift", FAILURE, "Rail lane"],
   ]);
   // The fake's clock stands at noon: each step's heading 120 ms into its second, the failure 600 ms into its own.
@@ -174,13 +174,69 @@ test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace ho
   expect(timeline()).toHaveLength(2);
 });
 
+// -- What an entry changed (#2860).
+
+/** What each entry of the failed *Restow* changed, as its lines say it; a local one is marked `~`. */
+const CHANGED = [
+  ["status = unlashing", "container = QWRU 1297919", "statusIn = gzip · 213 B", "desadvOut = text · 121 B", "~gang = Gang 3"],
+  ["~gang Gang 3 → gone", "status unlashing → lifting", "bay = B17", "ordersOut = edifact · 185 B", "statusIn gzip · 213 B → gzip · 210 B", "~crane = STS-01"],
+  ["status lifting → stopped"],
+];
+
+test("Trace names under each entry what it changed, a line each: before and after, a local one dashed, one gone said so", async () => {
+  await openPage(TRACE);
+  await until(() => timeline().length === 3, "the trace never drew");
+  expect(timeline().map((entry) => entry.changes)).toEqual(CHANGED);
+});
+
+test("a message an entry wrote is a chip in its change that opens it on Messages, and no chip beside the entry names it twice", async () => {
+  await openPage(TRACE);
+  await until(() => timeline().length === 3, "the trace never drew");
+  const again = changesOf(timeline.elements()[1]).find((change) => text(change).startsWith("statusIn"))!;
+  expect([...again.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([1, 5].map((n) => `${AT}?message=${FAILED}-m${n}&tab=messages`));
+  press(again.querySelectorAll("a")[1]!);
+  await until(() => location.hash === `${AT}?message=${FAILED}-m5&tab=messages`, "the message never opened");
+  await until(() => shown()?.querySelector(".tf-loose") != null, "the viewer never drew");
+});
+
+test("a value longer than its line is drawn cut, with its whole on hover", async () => {
+  await openPage(`${YARD}/transfer/${STOPPED_COUNT}?tab=trace`);
+  await until(() => timeline().length > 3, "the trace never drew");
+  const list = changesOf(timeline.elements()[0]).find((change) => text(change).startsWith("packingList"))!;
+  const value = list.querySelector<HTMLElement>("[title]")!;
+  expect(text(value)).toMatch(/^00001;.*…$/);
+  expect(text(value).length).toBeLessThan(250);
+  // The fake's list is 70,000 bytes, which the adapter cuts at what a value holds (64 KiB) and says so.
+  expect(value.title.startsWith("00001;")).toBe(true);
+  expect(value.title.length).toBeGreaterThan(65_000);
+  expect(value.title).toMatch(/\(cut by the source\)$/);
+  // A short value says itself on hover too.
+  const status = changesOf(timeline.elements()[0]).find((change) => text(change).startsWith("status "))!;
+  expect(status.querySelector<HTMLElement>("[title]")!.title).toBe("opening");
+});
+
+test("Steps and Problems keep the changes of the entries they keep", async () => {
+  await openPage(TRACE);
+  await until(() => timeline().length === 3, "the trace never drew");
+  press(timeline.show("Steps"));
+  expect(timeline().map((entry) => entry.changes)).toEqual(CHANGED.slice(0, 2));
+  press(timeline.show("Problems"));
+  expect(timeline().map((entry) => entry.changes)).toEqual(CHANGED.slice(1));
+});
+
+test("an entry that names no changes draws no list of them", async () => {
+  await openPage(`${YARD}/long`, answering("long", () => traced([entry(0), { ...entry(1), changes: [] }])));
+  await until(() => timeline().length === 2, "the trace never drew");
+  expect(timeline.elements().map((one) => one.childElementCount)).toEqual([4, 4]);
+});
+
 // -- A step's press brings its entry into view (#2810).
 
 /** The failed transfer's steps bar: *Unlash* (entry 0) passed, *Lift* (entry 1) failed. */
-const UNLASH = ["Unlash", "Step 1 of 3", "statusIn", "desadvOut"];
+const UNLASH = ["Unlash", "Step 1 of 3"];
 /** The failed transfer's *Trace* at entry `n`, as a step's press writes it. */
 const AT_ENTRY = (n: number) => `${AT}?entry=${n}&tab=trace`;
-const LIFT = ["Lift", "Step 2 of 3", "ordersOut", "statusIn · written again"];
+const LIFT = ["Lift", "Step 2 of 3"];
 
 test("a press on a step opens Trace with that step's heading in view and marked", async () => {
   const scrolled = watchScrolls();

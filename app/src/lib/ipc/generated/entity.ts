@@ -2164,6 +2164,32 @@ state: StateChip | null,
 cell?: string, };
 
 /**
+ * One thing a [`TimelineEntry`] changed (spec #2857, #2860): a name and what
+ * it held before and after, such as a process's variable. Drawn as *name
+ * before → after*. At least one of the two values is there (battery clause
+ * 38).
+ */
+export type EntryChange = { 
+/**
+ * Source text, interpolated. Not blank (battery clause 38).
+ */
+name: string, 
+/**
+ * `None` where it had no value. Left out when `None`.
+ */
+before?: HeldValue, 
+/**
+ * `None` where it is gone, as a step's own value is once the step is
+ * over. Left out when `None`.
+ */
+after?: HeldValue, 
+/**
+ * Whether it is local to one path through the item rather than the
+ * item's own: drawn dashed. Left out when `false`.
+ */
+local?: boolean, };
+
+/**
  * What a [`TreeEntry`] is, as git records it.
  */
 export type EntryKind = "dir" | "file" | "symlink" | "submodule";
@@ -2355,6 +2381,33 @@ export type GitFound = { "status": "found", path: string, } | { "status": "no_gi
  * How many rows of the set one [`AttentionGroup`] holds.
  */
 export type GroupTally = { group: AttentionGroup, count: number, };
+
+/**
+ * What a name held at one moment (spec #2857, `knobas:adapter@1.14.0` and
+ * later): text, or a loose file, such as a message a process's variable
+ * names. In an [`EntryChange`].
+ */
+export type HeldValue = { "type": "text", 
+/**
+ * Source text, interpolated, at most [`HELD_TEXT_BYTES`].
+ */
+text: string, 
+/**
+ * Whether the adapter cut it, which the shell says. Left out when
+ * `false`.
+ */
+cut?: boolean, } | { "type": "file", 
+/**
+ * The file, named and never read for the value's sake. One file may
+ * stand in several values of a view: the value after one write is
+ * the value before the next.
+ */
+file: LooseFile, 
+/**
+ * The words the value is drawn with, as a chip, and the address a
+ * press opens.
+ */
+opens: PageLink, };
 
 /**
  * One `@@` hunk.
@@ -5850,7 +5903,15 @@ label: string, text: string,
  * Addresses the entry names, each drawn as a chip after its text. Left
  * out when empty.
  */
-chips?: Array<TimelineChip>, };
+chips?: Array<TimelineChip>, 
+/**
+ * What the entry changed, in order, each drawn as a line under it (spec
+ * #2857, #2860, `knobas:adapter@1.14.0` and later): a filter that keeps
+ * the entry keeps them. One name may stand twice, where the entry wrote
+ * it twice. Left out when empty, so an entry without changes is as it
+ * was.
+ */
+changes?: Array<EntryChange>, };
 
 /**
  * What a value means to a reader, in the shell's five words.
@@ -6211,7 +6272,9 @@ items?: Array<string>, };
  *   tones, each under the heading it falls under). Read again by the
  *   watch, the entries drawn keep their place and new ones join at the end.
  *   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
- *   says how many it holds in `total`. `focus` names the entry the address
+ *   says how many it holds in `total`. An entry may name what it changed
+ *   ([`EntryChange`], #2860, `knobas:adapter@1.14.0` and later), a line each
+ *   under it. `focus` names the entry the address
  *   leads to (#2810), which the shell marks and brings into view when the
  *   timeline lands or `focus` changes, and shows again where its filter
  *   hid it. `knobas:adapter@1.11.0` and later.

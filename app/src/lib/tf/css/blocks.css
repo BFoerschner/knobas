@@ -148,7 +148,7 @@
 .tf-tl-bar { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
 .tf-tl-count { min-height: 1lh; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-tl-list { list-style: none; margin: 0; padding: 4px 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
-.tf-tl-e { display: grid; grid-template-columns: 104px 8px 150px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 4px 14px; }
+.tf-tl-e { display: grid; grid-template-columns: 104px 8px 150px minmax(0, 1fr); gap: 4px 10px; align-items: baseline; padding: 4px 14px; }
 .tf-tl-e:hover { background: var(--sheet-2); }
 .tf-tl-at { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
 .tf-tl-ms { color: var(--muted); }
@@ -158,6 +158,15 @@
 .tf-tl-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .tf-tl-text { min-width: 0; margin: 0; font: inherit; overflow-wrap: anywhere; }
 .tf-tl-chip { text-decoration: none; }
+/* What an entry changed (#2860), a line each under its text, as the mockup's (`mockups/orchestra`, `.tf-or-chg`): a local
+   one's edge is dashed. A value keeps to its line; its whole is its title. */
+.tf-tl-changes { grid-column: 4; list-style: none; margin: 0; padding: 0 0 2px; display: grid; justify-items: start; gap: 3px; min-width: 0; }
+.tf-tl-change { display: flex; align-items: baseline; gap: 6px; max-width: 100%; min-width: 0; box-sizing: border-box; padding: 0 6px; border: 1px solid var(--rule-2); border-radius: 3px; background: var(--sheet-2); font-size: calc(var(--t-xs) * var(--fs)); white-space: nowrap; }
+.tf-tl-change.tf-tl-local { border-style: dashed; border-color: var(--rule); }
+.tf-tl-name { flex: none; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; }
+.tf-tl-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.tf-tl-value.tf-tl-was { font-weight: inherit; color: var(--ink-2); }
+.tf-tl-to, .tf-tl-none { flex: none; color: var(--ink-2); }
 .tf-tl-head { margin-top: 6px; border-top: 1px solid var(--rule-2); padding-top: 8px; }
 .tf-tl-head:first-child { margin-top: 0; border-top: 0; }
 .tf-tl-head .tf-tl-text { font-weight: 600; }
@@ -167,7 +176,7 @@
    to the page's top with room above it. */
 .tf-tl-e { scroll-margin-top: 16px; }
 .tf-tl-e[aria-current="true"] { outline: 2px solid var(--ink); outline-offset: -2px; }
-@media (max-width: 700px) { .tf-tl-e { grid-template-columns: 92px 8px minmax(0, 1fr); } .tf-tl-label { display: none; } }
+@media (max-width: 700px) { .tf-tl-e { grid-template-columns: 92px 8px minmax(0, 1fr); } .tf-tl-label { display: none; } .tf-tl-changes { grid-column: 3; } }
 
 /* A file list (spec #2838, #2842): the loose files a view names, each its name, its line and its size, beside the Code
    page's viewer on the picked one; as the mockup's messages (`mockups/orchestra`, `.tf-or-mgrid`). The list stays in

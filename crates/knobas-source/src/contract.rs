@@ -1029,8 +1029,10 @@ where
     //     every item's detail, which names no keys.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
     //     entries, a `total` only past what it sent, a `focus` only on an
-    //     entry it sent (#2810), instants RFC 3339 and oldest first, and
-    //     chips worded and naming only keys its page names -- see
+    //     entry it sent (#2810), instants RFC 3339 and oldest first, chips
+    //     worded and naming only keys its page names, and an entry's changes
+    //     (spec #2857, #2860, interface 1.14.0) named, each with a value
+    //     before or after that keeps its shape -- see
     //     `SourceView::check_timelines`. On the same addresses and on every
     //     item's detail, which names no keys. 33 and 35 to 39 hold on every
     //     tab a page head of those addresses names too (a trace stands on its
@@ -3849,6 +3851,10 @@ mod tests {
         /// The same timeline, oldest first, its `focus` on a third entry it
         /// did not send (clause 38, #2810).
         DrawsATimelineFocusedPastItsEntries,
+        /// The same timeline, oldest first, a change of its failure without
+        /// a name, where the conforming one names `status` (clause 38,
+        /// #2860).
+        DrawsATimelineWithAnUnnamedChange,
         /// Claims `test:thing` with a page that names the keys `tab` and
         /// `file`, whose first address draws a head with the tabs
         /// *Overview* and *Files* (`tab=files`), and whose *Files* draws a
@@ -4102,7 +4108,8 @@ mod tests {
                         | Behavior::DrawsAStepOnAKeyItsPageLacks
                         | Behavior::DrawsATimelineOnATab
                         | Behavior::DrawsATimelineGoingBackOnATab
-                        | Behavior::DrawsATimelineFocusedPastItsEntries => {
+                        | Behavior::DrawsATimelineFocusedPastItsEntries
+                        | Behavior::DrawsATimelineWithAnUnnamedChange => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4944,9 +4951,9 @@ mod tests {
                 ])));
             }
             let second = match self.behavior {
-                Behavior::DrawsATimelineOnATab | Behavior::DrawsATimelineFocusedPastItsEntries => {
-                    Some("2026-12-01T11:59:41.007Z")
-                }
+                Behavior::DrawsATimelineOnATab
+                | Behavior::DrawsATimelineFocusedPastItsEntries
+                | Behavior::DrawsATimelineWithAnUnnamedChange => Some("2026-12-01T11:59:41.007Z"),
                 Behavior::DrawsATimelineGoingBackOnATab => Some("2026-12-01T11:59:40.249Z"),
                 _ => None,
             };
@@ -4955,6 +4962,11 @@ mod tests {
             let focus = match self.behavior {
                 Behavior::DrawsATimelineFocusedPastItsEntries => 2,
                 _ => 1,
+            };
+            // What the failure changed (#2860).
+            let changed = match self.behavior {
+                Behavior::DrawsATimelineWithAnUnnamedChange => " ",
+                _ => "status",
             };
             if let Some(second) = second
                 && address.page == "test:thing"
@@ -4968,7 +4980,8 @@ mod tests {
                     serde_json::json!({ "type": "timeline", "entries": [
                         { "at": "2026-12-01T11:59:40.250Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 1 of 1" },
                         { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed.",
-                          "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }] },
+                          "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }],
+                          "changes": [{ "name": changed, "after": { "type": "text", "text": "stopped" } }] },
                     ], "focus": focus })
                 } else {
                     serde_json::json!({
@@ -6118,6 +6131,16 @@ mod tests {
         rejects(
             Behavior::DrawsATimelineFocusedPastItsEntries,
             "clause 38: a timeline's `focus` is 2 beside 2 entries",
+        )
+        .await;
+    }
+
+    /// #2860: an entry's change says what it changed.
+    #[tokio::test]
+    async fn rejects_a_timeline_entry_s_change_without_a_name() {
+        rejects(
+            Behavior::DrawsATimelineWithAnUnnamedChange,
+            "clause 38: a change of timeline entry 1 (\"Lift failed.\") has a blank name",
         )
         .await;
     }

@@ -203,6 +203,19 @@ Builds' problem block (1.11.0), the one loud thing on a page: `heading` names wh
 
 What your source records of one item, entry by entry (1.11.0), such as a trace. The example's address leads to its first entry (`"focus": 0`, see below). Send the entries oldest first. `at` is RFC 3339 to the millisecond, and knobas says it as a clock time with its milliseconds. `tone` marks the entry, and `err` and `warn` are what the *Problems* filter keeps, each under its heading. An entry with `heading` starts a step: it is drawn as a heading, and the *Steps* filter keeps it. `label` stands in a column of its own, the step or the part that wrote it, and `text` says what happened. A chip opens an address on the same page and source, its `path` and its `state`, and every key that state sets must be one of your `state_keys`. `heading`, `chips` and a chip's `state` may be left out. The filter is knobas' own and reads nothing from you. When the watch reads the address again, the entries already drawn keep their place and new ones join at the end, so keep an entry's place in the list the same from read to read. Send at most 500 entries (`view::TIMELINE_ENTRIES`). Where you hold more, send the first 500 and the count in `total`, and knobas says it shows the first 500 of that many. `focus` is the place in `entries`, from 0, of the entry the address leads to: name it in a step's `state` (a key such as `entry` among your `state_keys`) and answer it here, and a press on that step opens the timeline with that entry marked and brought to the top of the page, unless it is already in view. knobas scrolls only when the timeline lands or `focus` changes, never when the watch reads the same `focus` again, and shows every entry again if its filter hid that one. So answer it from the address alone: a `focus` that moves while the address stays would move the page under the reader. Leave it out where the address leads to no entry. The battery's clause 38 holds all of this, on tabs too, and refuses a `focus` past the entries you sent.
 
+`changes` (1.14.0, #2860) names what an entry changed, such as the variables a process's step set, and knobas draws a line for each under the entry:
+
+```json
+{"at": "2026-12-01T11:59:40.120Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 2 of 3", "changes": [
+  {"name": "status", "before": {"type": "text", "text": "unlashing"}, "after": {"type": "text", "text": "lifting"}},
+  {"name": "gang", "before": {"type": "text", "text": "Gang 3"}, "local": true},
+  {"name": "ordersOut", "after": {"type": "file",
+    "file": {"key": "rail-89806311-m2", "path": "Restow/ordersOut", "content_type": "application/edifact", "size": 185, "unchanging": true},
+    "opens": {"label": "edifact · 185 B", "path": "transfer/rail-89806311", "state": {"tab": ["messages"], "message": ["rail-89806311-m2"]}}}}]}
+```
+
+Leave out `before` where the name had no value and `after` where it is gone, but not both. `local` says the value belongs to one path through the item and not to the item as a whole, and its line is dashed. A value is a text or a loose file. knobas keeps a text to one line and shows its whole on hover. A text holds at most 64 KiB (`view::HELD_TEXT_BYTES`): cut a longer one and set `"cut": true` beside it. A loose file is named as your file list names it ([Loose files](#loose-files)), and is drawn as a chip with the words of `opens`, whose address a press opens. The same file may stand in several values: what one write left is what the next one finds. knobas reads none of its bytes for the trace. Where a change names a message, leave out the entry's own chip for it, or the reader sees it twice. The filter keeps an entry's changes with the entry. Clause 38 fails a change with a blank name or with no value at all, a text past the limit, and a file without a key, a path or a worded link on your `state_keys`.
+
 ### File list
 
 ```json
