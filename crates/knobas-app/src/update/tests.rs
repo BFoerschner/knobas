@@ -110,6 +110,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        ask_every_subscriber();
         let fetch = Arc::new(Table::default());
         fetch
             .answers
@@ -178,14 +179,17 @@ fn nsis() -> Standing {
     }
 }
 
+/// Wait for `done`. The minute only ends a hang: an install flushes the drive several times, and
+/// on a busy machine it has taken longer than the 2 s this once allowed (#2697).
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    for _ in 0..200 {
-        if done() {
-            return;
-        }
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what} never happened"
+        );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("{what} never happened");
 }
 
 #[tokio::test]
@@ -510,6 +514,19 @@ async fn at_exit_starts_the_handed_installer_once() {
     );
 }
 
+/// Keep a line one test captures from being switched off by another test (#2697).
+///
+/// `tracing` decides once per log line, for the whole process, whether anyone listens. While at
+/// most one subscriber is registered it asks only the thread that reaches the line first. If
+/// that thread belongs to a test with no subscriber, the line is off for the capturing test
+/// too. With two more registered for good, it always asks every subscriber. [`Rig::new`] calls
+/// this, so it holds before any updater test reaches a line.
+fn ask_every_subscriber() {
+    use tracing::{Dispatch, subscriber::NoSubscriber};
+    static KEPT: std::sync::OnceLock<[Dispatch; 2]> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| [(); 2].map(|()| Dispatch::new(NoSubscriber::default())));
+}
+
 /// What the log file would hold: the lines a test's own subscriber wrote.
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -534,6 +551,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
 impl Captured {
     /// Capture this thread's info lines, and those of the tasks it spawns, until the guard drops.
     fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+        ask_every_subscriber();
         let captured = Self::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(captured.clone())
@@ -613,6 +631,19 @@ async fn the_download_its_signature_and_the_hand_off_are_logged_without_the_addr
     assert!(hand_off.contains("how=Exit"), "{hand_off}");
     assert!(!log.contains("the-secret-in-the-address"), "{log}");
     assert!(!log.contains("http"), "no address in the log:\n{log}");
+}
+
+/// Another test, with no subscriber of its own, reaches a line first while this one captures
+/// (#2697): the line is captured all the same.
+#[test]
+fn a_line_another_thread_reached_first_is_captured() {
+    fn line() {
+        tracing::info!("a line two tests write");
+    }
+    let (captured, _guard) = Captured::start();
+    std::thread::spawn(line).join().unwrap();
+    line();
+    assert_eq!(captured.text().lines().count(), 1, "{}", captured.text());
 }
 
 /// A download whose bytes the signature does not cover says so in the log.
