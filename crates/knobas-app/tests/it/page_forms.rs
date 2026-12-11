@@ -230,7 +230,10 @@ async fn a_landed_revert_puts_that_version_s_values_back() {
         .collect();
     assert_eq!(
         keys,
-        [("Version 2", Some("current"), false), ("Version 1", None, true)],
+        [
+            ("Version 2", Some("current"), false),
+            ("Version 1", None, true)
+        ],
         "newest first, the newest current and offering no Revert…"
     );
     let revert = history[1].2.clone().expect("Revert… on version 1");
@@ -248,7 +251,11 @@ async fn a_landed_revert_puts_that_version_s_values_back() {
     })
     .await;
     let (_, fields, _) = form_of(&state, "reefer").await;
-    assert_eq!(value(&fields, "speed"), "25", "the form shows version 1's values");
+    assert_eq!(
+        value(&fields, "speed"),
+        "25",
+        "the form shows version 1's values"
+    );
     let keys: Vec<(String, Option<String>)> = history_of(&state, "reefer")
         .await
         .into_iter()
@@ -256,7 +263,10 @@ async fn a_landed_revert_puts_that_version_s_values_back() {
         .collect();
     assert_eq!(
         keys.first(),
-        Some(&("Version 3".to_owned(), Some("current, back to version 1".to_owned())))
+        Some(&(
+            "Version 3".to_owned(),
+            Some("current, back to version 1".to_owned())
+        ))
     );
     state.scheduler.shutdown().await;
 }

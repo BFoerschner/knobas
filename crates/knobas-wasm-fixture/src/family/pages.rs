@@ -670,9 +670,9 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
         .extend([CLOSE_GATE, OPEN_GATE].map(str::to_owned));
     // A lane's *Save* (#2872), and a version's *Revert…* (#2876).
     #[cfg(since_1_15)]
-    descriptor.source_actions.extend(
-        [crate::lane_settings::SAVE, crate::lane_settings::REVERT].map(str::to_owned),
-    );
+    descriptor
+        .source_actions
+        .extend([crate::lane_settings::SAVE, crate::lane_settings::REVERT].map(str::to_owned));
 }
 
 /// Perform source action `id` on `entity` (#2748): `None` for an action
@@ -834,7 +834,10 @@ fn tabs(scoped: bool) -> Value {
 fn lane_settings(
     lane: &str,
     records: Option<&[PageRecord]>,
-) -> Option<(crate::lane_settings::Settings, crate::lane_settings::History)> {
+) -> Option<(
+    crate::lane_settings::Settings,
+    crate::lane_settings::History,
+)> {
     use crate::lane_settings::{History, Settings};
     match records {
         None => Some((Settings::of(lane)?, History::of(lane)?)),

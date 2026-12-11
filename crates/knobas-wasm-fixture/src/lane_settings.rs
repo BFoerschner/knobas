@@ -135,19 +135,21 @@ impl Settings {
     }
 }
 
-/// Field by field: its id, its label, and its value in `settings` in words,
-/// as the form says them.
-const SAID: [(&str, &str, fn(&Settings) -> String); 5] = [
-    ("name", "Name", |s| s.name.clone()),
-    ("note", "Note", |s| s.note.clone()),
-    ("speed", "Speed limit", |s| s.speed.clone()),
-    ("mode", "Mode", |s| {
+/// A field's value in a lane's settings, in words, as the form says it.
+type Say = fn(&Settings) -> String;
+
+/// Field by field, in the form's order: its label, and its value in words.
+const SAID: [(&str, Say); 5] = [
+    ("Name", |s| s.name.clone()),
+    ("Note", |s| s.note.clone()),
+    ("Speed limit", |s| s.speed.clone()),
+    ("Mode", |s| {
         MODES
             .iter()
             .find(|(mode, _)| *mode == s.mode)
             .map_or_else(|| s.mode.clone(), |(_, label)| (*label).to_owned())
     }),
-    ("night", "Night shifts", |s| {
+    ("Night shifts", |s| {
         if s.night { "on" } else { "off" }.to_owned()
     }),
 ];
@@ -160,9 +162,15 @@ fn changes(before: Option<&Settings>, after: &Settings) -> String {
     };
     let said: Vec<String> = SAID
         .iter()
-        .filter_map(|(_, label, say)| {
+        .filter_map(|(label, say)| {
             let (was, is) = (say(before), say(after));
-            let word = |value: String| if value.is_empty() { "nothing".to_owned() } else { value };
+            let word = |value: String| {
+                if value.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    value
+                }
+            };
             (was != is).then(|| format!("{label} {} → {}", word(was), word(is)))
         })
         .collect();
