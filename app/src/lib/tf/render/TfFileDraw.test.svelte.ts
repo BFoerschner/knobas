@@ -84,12 +84,15 @@ test("a file with no repository asks jq through where it came from, and opens no
   expect(inAppLinks()).toEqual([]);
 });
 
-test("Use as this file's pipeline in the XML view adds the query as an XPath step (#2901)", async () => {
-  const drawn = { path: "Shipping/invoiceOut", text: '<invoice><attachment type="application/pdf">SGVsbG8=</attachment></invoice>', binary: false };
+test.each([
+  ["a loose file", "Shipping/invoiceOut", "loose:fixture/m-3", null],
+  ["a repository's file", "messages/invoice.xml", "live-gitea:tidewater/ledger-api", "4f1c2e0"],
+] as const)("Use as this file's pipeline in the XML view adds the query as an XPath step, on %s (#2901)", async (_on, path, id, sha) => {
+  const drawn = { path, text: '<invoice><attachment type="application/pdf">SGVsbG8=</attachment></invoice>', binary: false };
   const added: [string, PipeStep][] = [];
   const from: FileDrawFrom = {
-    id: "loose:fixture/m-3",
-    sha: null,
+    id,
+    sha,
     asRead: (d) => d === drawn,
     query: async () => 0,
     pipeline: (path, step) => added.push([path, step]),
@@ -110,7 +113,7 @@ test("Use as this file's pipeline in the XML view adds the query as an XPath ste
   expect(use, "the XML view offers the query as the file's pipeline").toBeDefined();
   use!.click();
   await settle();
-  expect(added).toEqual([["Shipping/invoiceOut", { step: "xpath", expression: "//attachment/text()" }]]);
+  expect(added).toEqual([[path, { step: "xpath", expression: "//attachment/text()" }]]);
 });
 
 test("a Markdown file with no repository draws its relative links as text", async () => {

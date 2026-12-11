@@ -164,13 +164,23 @@ type Done = Extract<PipeRun, { outcome: "done" }>;
 /** What a run's bytes are known as by how they start, where a renderer reads them so (#2901). */
 const NAMED_BY_HEAD = new Set<Sniffed["kind"]>(["pdf", "image", "zip", "gzip", "zstd"]);
 
-/** The bytes a finished run gave: its text's, or its base64's. */
-export function pipedBytes(run: Done): Uint8Array {
-  if (run.output.kind === "text") return new TextEncoder().encode(run.output.text);
-  const raw = atob(run.output.base64);
+/** Base64's bytes. */
+function decoded(base64: string): Uint8Array {
+  const raw = atob(base64);
   const bytes = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
   return bytes;
+}
+
+/** The bytes a finished run gave: its text's, or its base64's. */
+export function pipedBytes(run: Done): Uint8Array {
+  return run.output.kind === "text" ? new TextEncoder().encode(run.output.text) : decoded(run.output.base64);
+}
+
+/** A finished run's first 16 bytes, without decoding the rest. */
+function headOf(run: Done): Uint8Array {
+  const head = run.output.kind === "text" ? new TextEncoder().encode(run.output.text.slice(0, 16)) : decoded(run.output.base64.slice(0, 24));
+  return head.subarray(0, 16);
 }
 
 /**
@@ -179,8 +189,7 @@ export function pipedBytes(run: Done): Uint8Array {
  */
 function pipedName(run: Done): string {
   if (extension(run.name) !== "") return run.name;
-  const head = run.output.kind === "text" ? new TextEncoder().encode(run.output.text.slice(0, 16)) : pipedBytes({ ...run, output: { ...run.output, base64: run.output.base64.slice(0, 24) } });
-  const sniffed = sniffBytes(head.subarray(0, 16));
+  const sniffed = sniffBytes(headOf(run));
   return sniffed !== null && NAMED_BY_HEAD.has(sniffed.kind) && sniffed.mime !== "image/svg+xml" ? `${run.name}.${sniffed.ext}` : run.name;
 }
 

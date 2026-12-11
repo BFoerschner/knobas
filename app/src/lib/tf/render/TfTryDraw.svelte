@@ -159,7 +159,7 @@
   /** *Drawn by* named a renderer that does not take this example. */
   const notTaken = $derived(opened !== null && wanted !== "auto" && switched === null && !opened.offered.some((r) => r.id === wanted) ? (allRenderers().find((r) => r.id === wanted)?.name ?? wanted) : null);
   const drawAs = $derived(shown?.id ?? null);
-  /** The example's bytes as read, for the leaf that reads bytes (a PDF, an image): never under a pipeline's output. */
+  /** The bytes drawn, for the leaf that reads bytes (a PDF, an image): the example's as read, or what its chain gave (#2901). */
   const drawnBytes = $derived.by(() => {
     if (drawn === null) return null;
     // What the chain gave is read only when a leaf that reads bytes asks (#2901).
