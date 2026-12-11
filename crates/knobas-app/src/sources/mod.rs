@@ -29,6 +29,7 @@ pub mod registry;
 pub mod remote;
 pub mod state_colours;
 pub(crate) mod stored_tree;
+pub mod values_view;
 pub mod write_queue;
 
 // `pub(crate)`: the demo load command builds a `TauriEvents` of its own to

@@ -9,18 +9,24 @@
   - **It opens with its focus in view**, set before the first frame paints. After that the scroll is the reader's: a read
     lands new columns and writes under it, and one whose window slid on leaves the columns in view where they are.
   - A value stands on one line, its first characters alone, whole on hover as far as a tip goes. A file is the chip that opens it.
+  - **A press on a cell or a name** opens the name's history beside the grid (#2864), at the write whose value stands in
+    the cell. The scroll stays, but where the room the history takes would hide the pressed column.
 -->
 <script lang="ts">
-  import { untrack } from "svelte";
-  import type { HeldValue, PageLink, ValueColumn } from "../../ipc/entity";
+  import { tick, untrack } from "svelte";
+  import type { PageLink, ValueColumn } from "../../ipc/entity";
+  import { held } from "./TfHeldValue.svelte";
   import { cellTip, columnEdges, columnWidth, gridCells, NAMES, scrolledOver, scrolledTo, type GridTracks } from "./values-grid";
   import { valueWords, type ValueRow } from "./values-by-step";
+  import { rowPressed, writeAt, type OpenHistory } from "./values-views";
 
   let {
     columns,
     before,
     rows,
     focus,
+    open,
+    onopen,
     hrefOf,
     hrefAt,
   }: {
@@ -30,6 +36,9 @@
     rows: ValueRow[];
     /** The place of the column the block opens on. */
     focus: number;
+    /** The key of the name whose history stands beside the view. */
+    open: string | null;
+    onopen: OpenHistory;
     hrefOf: (opens: PageLink) => string | null;
     hrefAt: ((state: Record<string, string[]>) => string) | null;
   } = $props();
@@ -80,18 +89,34 @@
     };
   });
 
+  /** A press in `row`: on its name, or on the cell of a column, `-1` for the one before the first. */
+  function pressed(event: MouseEvent, row: ValueRow) {
+    const on = rowPressed(event);
+    if (on === null) return;
+    const cell = (event.target as Element).closest<HTMLTableCellElement>("td");
+    if (cell === null) return onopen(row, undefined, "name");
+    let at = before === undefined ? 0 : -1;
+    for (let left = cell.previousElementSibling; left instanceof HTMLTableCellElement && left.tagName === "TD"; left = left.previousElementSibling) at += left.colSpan;
+    if (at >= columns.length) return;
+    onopen(row, writeAt(row, at), on);
+    void keepInView(event.clientX);
+  }
+
+  /** The column under `x`, which a stretch over several columns doesn't say, kept in view once the history has its room. */
+  async function keepInView(x: number) {
+    const box = scroller;
+    if (box === undefined) return;
+    const over = x - box.getBoundingClientRect().left + box.scrollLeft - NAMES;
+    const column = columnEdges(tracks).find(({ left, width }) => over >= left && over < left + width);
+    await tick();
+    if (column === undefined || box.clientWidth === 0) return;
+    const end = NAMES + column.left + column.width - box.clientWidth;
+    if (end > box.scrollLeft) box.scrollLeft = end;
+  }
+
   /** The most characters of a value a cell draws: more than its column shows. */
   const DRAWN = 60;
 </script>
-
-{#snippet held(value: HeldValue)}
-  {#if value.type === "file"}
-    {@const href = hrefOf(value.opens)}
-    {#if href !== null}<a class="tf-chip tf-info tf-vbs-v" {href}>{value.opens.label}</a>{:else}<span class="tf-chip tf-info tf-vbs-v">{value.opens.label}</span>{/if}
-  {:else}
-    <span class={["tf-vbs-v", value.text === "" ? "tf-dim" : "tf-mono"]}>{valueWords(value, DRAWN)}</span>{#if value.cut === true}{" "}<span class="tf-vbs-x">cut</span>{/if}
-  {/if}
-{/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller takes focus so the arrows scroll it (arrival focus, design system Dialogs) -->
 <div class="tf-vbs-wrap" tabindex="0" role="region" aria-label="Values by step" bind:this={scroller}>
@@ -120,15 +145,16 @@
         <tbody class={`tf-vbs-${group.id}`}>
           <tr class="tf-vbs-g"><th colspan={across} scope="rowgroup"><span>{group.title} <span class="tf-dim">{group.says}</span></span></th></tr>
           {#each group.rows as row (row.key)}
-            <tr>
+            <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
+            <tr class={{ "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row)}>
               <th scope="row" class="tf-vbs-n" title={row.local === undefined ? row.name : `${row.name}, ${row.local}`}
-                ><b class="tf-mono">{row.name}</b>{#if row.local !== undefined}{" "}<span class="tf-dim">{row.local}</span>{/if}</th
+                ><button type="button" class="tf-vbs-name tf-mono" aria-expanded={row.key === open}>{row.name}</button>{#if row.local !== undefined}{" "}<span class="tf-dim">{row.local}</span>{/if}</th
               >
-              {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : valueWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start)}</div>{/if}</td>{/if}
+              {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : valueWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start, hrefOf, DRAWN)}</div>{/if}</td>{/if}
               {#each gridCells(row, columns.length) as cell (cell.at)}
                 {#if cell.kind === "set"}
                   <td class={["tf-vbs-c", { "tf-vbs-chg": cell.was !== undefined && !cell.ended }]} title={cellTip(cell)}
-                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{cell.sets}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
+                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{cell.sets}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
                   >
                 {:else if cell.kind === "holds"}
                   <td class={["tf-vbs-line", { "tf-vbs-ends": cell.ends }]} colspan={cell.span} title={cellTip(cell)}><i></i><span class="tf-sr">holds</span></td>

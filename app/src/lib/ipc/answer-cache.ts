@@ -203,6 +203,9 @@ export const QUIET: ReadonlySet<string> = new Set([
   // *Ask before every write* per source (#2750): a setting row, as the pace's.
   "page_asks_first",
   "set_page_asks_first",
+  // The view of a *values by step* block picked on a page (#2863): a setting row, as the pace's.
+  "page_values_view",
+  "set_page_values_view",
   "standup_publish_target",
   "list_contexts",
   "entity_view",
