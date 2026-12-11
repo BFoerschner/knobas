@@ -8,7 +8,7 @@ use super::super::{PipeStep, steps};
 use super::compile::compile;
 use super::eval::{Halt, Value, answer};
 use super::outline::{CDATA, COMMENT, DOC, EL, Outline, PI, TEXT};
-use super::read::read;
+use super::read::{Unread, read};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/doc");
 
@@ -29,8 +29,8 @@ fn written(o: &Outline<'_>, id: u32) -> String {
 
 /// What the step's engine answers for a table's case, as the table writes it.
 fn answered(text: &str, xpath: &str) -> serde_json::Value {
-    let o = read(text).expect("the table's document reads");
     let stop = AtomicBool::new(false);
+    let o = read(text, &stop).expect("the table's document reads");
     let got = compile(xpath)
         .map_err(Halt::Said)
         .and_then(|e| answer(&o, &e, 2_000_000, &stop));
@@ -193,8 +193,8 @@ fn an_element_comes_out_as_written_with_the_declarations_from_above_that_it_need
          <Attachment kind=\"txt\"><Content>V29ybGQ=</Content></Attachment>\n    </Message>"
     );
     // It parses on its own, and its names stand in the namespaces they stood in.
-    let alone = read(&message).expect("the element reads on its own");
     let stop = AtomicBool::new(false);
+    let alone = read(&message, &stop).expect("the element reads on its own");
     let ask = |xpath: &str| match answer(&alone, &compile(xpath).expect("reads"), 1_000_000, &stop)
     {
         Ok(Value::Str(s)) => s,
@@ -330,6 +330,45 @@ fn the_worker_s_stop_flag_ends_a_query_that_runs_on() {
     };
     let ran = steps::run(&step, big.as_bytes(), 1024 * 1024, &stop);
     assert!(matches!(ran, Err(steps::Failure::Stopped)), "{ran:?}");
+}
+
+#[test]
+fn every_element_of_a_deep_document_meets_the_cap_as_it_is_written() {
+    // `//*` writes each element whole, so 20,000 nested elements of 140 KB
+    // in all would come to 1.4 GB: the cap must refuse it as it grows.
+    let deep = format!("{}{}", "<a>".repeat(20_000), "</a>".repeat(20_000));
+    let stop = AtomicBool::new(false);
+    let step = PipeStep::Xpath {
+        expression: "//*".to_owned(),
+    };
+    let started = Instant::now();
+    let ran = steps::run(&step, deep.as_bytes(), 1024 * 1024, &stop);
+    assert!(matches!(ran, Err(steps::Failure::TooLarge)), "{ran:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn the_worker_s_stop_flag_ends_the_reading_of_a_deep_document() {
+    // Each of 40,000 levels declares a prefix, so each name's namespace is
+    // looked up through every level above it: reading takes time that grows
+    // with the depth, and the stop flag must end it as it reads.
+    let deep = format!(
+        "<p:r xmlns:p=\"urn:p\">{}{}</p:r>",
+        "<p:a xmlns:x=\"urn:x\">".repeat(40_000),
+        "</p:a>".repeat(40_000)
+    );
+    let stop = AtomicBool::new(true);
+    let started = Instant::now();
+    assert!(matches!(read(&deep, &stop), Err(Unread::Stopped)));
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

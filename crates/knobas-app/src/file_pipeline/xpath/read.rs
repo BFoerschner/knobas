@@ -3,13 +3,27 @@
 //! the query field finds. Where the outline reads a broken file as far as
 //! it holds, this one stops: the step hands nothing on from it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::outline::{
     Attr, CDATA, COMMENT, DOC, EL, Interner, NONE, NotXml, Outline, PI, Row, Scope, TEXT, XML_NS,
     decode,
 };
 
+/// Why a file was not read: it is not XML, or the worker's stop flag was
+/// set while it was read.
+#[derive(Debug)]
+pub(super) enum Unread {
+    NotXml(NotXml),
+    Stopped,
+}
+
 struct Reader<'t> {
     text: &'t str,
+    /// The worker's stop flag: a name's namespace is looked up through every
+    /// scope above it, so a file that declares one at each of many levels
+    /// costs time that grows with its depth, and the deadline must end it.
+    stop: &'t AtomicBool,
     rows: Vec<Row>,
     attrs: Vec<Attr>,
     names: Interner,
@@ -22,16 +36,16 @@ fn at(pos: usize) -> u32 {
     u32::try_from(pos).unwrap_or(NONE)
 }
 
-fn not_xml(text: &str, message: impl Into<String>, pos: usize) -> NotXml {
+fn not_xml(text: &str, message: impl Into<String>, pos: usize) -> Unread {
     let pos = pos.min(text.len());
-    NotXml {
+    Unread::NotXml(NotXml {
         message: message.into(),
         line: text.as_bytes()[..pos]
             .iter()
             .filter(|b| **b == b'\n')
             .count()
             + 1,
-    }
+    })
 }
 
 fn find(text: &str, what: &str, from: usize) -> Option<usize> {
@@ -112,7 +126,7 @@ impl<'t> Reader<'t> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn body(&mut self, cur: &mut u32) -> Result<(), NotXml> {
+    fn body(&mut self, cur: &mut u32) -> Result<(), Unread> {
         let text = self.text;
         let bytes = text.as_bytes();
         let len = text.len();
@@ -120,6 +134,10 @@ impl<'t> Reader<'t> {
         let first_thing = text.find(|c: char| !c.is_whitespace()).unwrap_or(len);
         let mut i = 0;
         while i < len {
+            // Looked at once a node: between two looks it reads one tag, one name's lookup at most.
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(Unread::Stopped);
+            }
             let lt = find(text, "<", i);
             let stop = lt.unwrap_or(len);
             if stop > i && *cur != doc {
@@ -259,7 +277,7 @@ impl<'t> Reader<'t> {
 impl Reader<'_> {
     /// The start tag at `lt`: the element, its attributes and its scope.
     /// Where the next read starts.
-    fn start_tag(&mut self, lt: usize, cur: &mut u32) -> Result<usize, NotXml> {
+    fn start_tag(&mut self, lt: usize, cur: &mut u32) -> Result<usize, Unread> {
         let text = self.text;
         let bytes = text.as_bytes();
         let len = text.len();
@@ -407,10 +425,12 @@ impl Reader<'_> {
     }
 }
 
-/// Reads `text` into an outline, or says where and why it is not XML.
-pub(super) fn read(text: &str) -> Result<Outline<'_>, NotXml> {
+/// Reads `text` into an outline, or says where and why it is not XML;
+/// ends early when `stop` is set.
+pub(super) fn read<'t>(text: &'t str, stop: &'t AtomicBool) -> Result<Outline<'t>, Unread> {
     let mut reader = Reader {
         text,
+        stop,
         rows: Vec::new(),
         attrs: Vec::new(),
         names: Interner::default(),
@@ -432,6 +452,9 @@ pub(super) fn read(text: &str) -> Result<Outline<'_>, NotXml> {
     doc.sub = last;
     // Attribute local names and namespaces, now every scope is known.
     for a in 0..reader.attrs.len() {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Unread::Stopped);
+        }
         let attr = reader.attrs[a];
         let aq = reader.names.list[attr.name as usize].clone();
         if let Some((prefix, local)) = aq.split_once(':') {

@@ -24,8 +24,9 @@
 //! reads them: the five predefined ones and character references, so a
 //! declared entity stays as written, never expands, and nothing outside the
 //! file is read. The query looks at no more nodes than the field lets one
-//! query look at ([`budget`]), and it checks the worker's stop flag as it
-//! looks, so the step's deadline ends it.
+//! query look at ([`budget`]), it checks the worker's stop flag as it
+//! reads and as it looks, so the step's deadline ends it, and what it hands
+//! on is written a node at a time, so the size cap sees it grow.
 
 mod compile;
 mod eval;
@@ -69,11 +70,12 @@ pub(super) fn run(
                 .to_owned(),
         )
     })?;
-    let o = read::read(text).map_err(|not| {
-        Failure::Error(format!(
+    let o = read::read(text, stop).map_err(|unread| match unread {
+        read::Unread::Stopped => Failure::Stopped,
+        read::Unread::NotXml(not) => Failure::Error(format!(
             "the input is not XML: {} (line {})",
             not.message, not.line
-        ))
+        )),
     })?;
     let found = eval::answer(&o, &expr, budget(&o), stop).map_err(|halt| match halt {
         Halt::Stopped => Failure::Stopped,
@@ -83,24 +85,50 @@ pub(super) fn run(
             error.message
         )),
     })?;
-    let parts: Vec<String> = match found {
+    let text = match found {
         Value::Nodes(ids) if ids.is_empty() => {
             return Err(Failure::Error(format!(
                 "nothing in the document answers {expression}, so there is nothing to hand on"
             )));
         }
-        Value::Nodes(ids) => ids.iter().map(|id| written(&o, *id)).collect(),
-        Value::Str(s) => vec![s],
-        Value::Num(x) => vec![eval::num_str(x)],
-        Value::Bool(b) => vec![b.to_string()],
+        Value::Nodes(ids) => return nodes(&o, &ids, expression, out),
+        Value::Str(s) => s,
+        Value::Num(x) => eval::num_str(x),
+        Value::Bool(b) => b.to_string(),
     };
-    let whole = parts.join("\n");
-    if whole.is_empty() {
-        return Err(Failure::Error(format!(
-            "what {expression} answers is empty, so there is nothing to hand on"
-        )));
+    if text.is_empty() {
+        return Err(empty(expression));
     }
-    out.write_all(whole.as_bytes()).map_err(|e| io_failure(&e))
+    out.write_all(text.as_bytes()).map_err(|e| io_failure(&e))
+}
+
+fn empty(expression: &str) -> Failure {
+    Failure::Error(format!(
+        "what {expression} answers is empty, so there is nothing to hand on"
+    ))
+}
+
+/// The found nodes, a line each, each written to `out` as it is made, so
+/// the cap and the stop flag see the output grow: every element of `//*` is
+/// its whole subtree, which on a deep document adds up to far more than the
+/// document.
+fn nodes(
+    o: &Outline<'_>,
+    ids: &[u32],
+    expression: &str,
+    out: &mut Capped<'_>,
+) -> Result<(), Failure> {
+    for (k, id) in ids.iter().enumerate() {
+        let part = written(o, *id);
+        if ids.len() == 1 && part.is_empty() {
+            return Err(empty(expression));
+        }
+        if k > 0 {
+            out.write_all(b"\n").map_err(|e| io_failure(&e))?;
+        }
+        out.write_all(part.as_bytes()).map_err(|e| io_failure(&e))?;
+    }
+    Ok(())
 }
 
 /// A found node as the step hands it on: an element as its XML, the
