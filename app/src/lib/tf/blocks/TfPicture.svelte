@@ -5,10 +5,11 @@
     watch read lands over it and reads no byte, its marks moving on over the same image. The backend keeps the bytes for
     the session, so opening it again asks the source nothing.
   - **On a light plate in either theme**, since it is drawn for white paper; the marks take the light side's tones.
-  - **Scaled to the block's width, never above its own size.** A mark is its box's outline in its tone, placed by its
-    share of the picture, so it stays on its box at every width; its label and count stand on a badge at the box's
-    top-left corner, which keeps its size. Its tip, where the source gives one, is said on hover and is its name, as a
-    step's is. One that names a view state is a link to it.
+  - **Scaled to the block's width, never above its own size.** A mark is placed by its box's share of the picture, so it
+    stays on its item at every width. One that names its item's shape (#2902) is drawn as it, in its tone: the corners of
+    a box scale with the picture, the line keeps its width. One that names none is its box's outline. Its label and count
+    stand on a badge where the shape begins, which keeps its size. Its tip, where the source gives one, is said on hover
+    and is its name, as a step's is. One that names a view state is a link to it, pressed anywhere in its box.
   - **Its size** is the view's where it names one, and its room is kept before the bytes come; else the image's own, and
     it is marked once that is known.
   - **No image**: too large, gone, refused or no image at all is a line in its place saying why, as the viewer's.
@@ -113,11 +114,21 @@
     const box = { left: share(mark.x, of.width), top: share(mark.y, of.height), width: share(mark.width, of.width), height: share(mark.height, of.height) };
     return (node) => void Object.assign(node.style, box);
   }
+  /** A mark's class by its shape, which places its badge; with none, its box's frame is drawn too. */
+  const SHAPED = { none: "tf-picture-frame", box: "tf-picture-box", ellipse: "tf-picture-ellipse", diamond: "tf-picture-diamond" };
   /** What a mark is called: its tip, else its label, and how often where it says. */
   const called = (mark: PictureMark) => mark.tip ?? (mark.count === undefined ? mark.label : `${mark.label}, ${mark.count} ${mark.count === 1 ? "time" : "times"}`);
 </script>
 
-{#snippet badge(mark: PictureMark)}
+{#snippet drawing(mark: PictureMark)}
+  {@const { width: w, height: h } = mark}
+  {#if mark.shape !== undefined}
+    <svg class="tf-picture-shape" viewBox="0 0 {w} {h}" preserveAspectRatio="none" aria-hidden="true">
+      {#if mark.shape === "box"}<rect width={w} height={h} rx={mark.radius ?? 0} />
+      {:else if mark.shape === "ellipse"}<ellipse cx={w / 2} cy={h / 2} rx={w / 2} ry={h / 2} />
+      {:else}<polygon points="{w / 2},0 {w},{h / 2} {w / 2},{h} 0,{h / 2}" />{/if}
+    </svg>
+  {/if}
   <span class="tf-picture-badge">{mark.label}{#if mark.count !== undefined}<span class="tf-picture-count">×{mark.count}</span>{/if}</span>
 {/snippet}
 
@@ -144,9 +155,9 @@
         {#if size !== null}
           {#each marks as mark, n (n)}
             {#if mark.state !== undefined}
-              <a class={["tf-picture-mark", toneClass(mark)]} href={hrefAt(mark.state)} title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render badge(mark)}</a>
+              <a class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"]]} href={hrefAt(mark.state)} title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render drawing(mark)}</a>
             {:else}
-              <span class={["tf-picture-mark", toneClass(mark)]} role="img" title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render badge(mark)}</span>
+              <span class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"]]} role="img" title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render drawing(mark)}</span>
             {/if}
           {/each}
         {/if}

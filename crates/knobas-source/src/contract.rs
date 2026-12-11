@@ -1071,9 +1071,11 @@ where
     // 45. A picture can be drawn with its marks on it (spec #2857, #2866,
     //     interface 1.14.0): its loose file's key and path not empty, one
     //     that never changes, of a type knobas draws; a width and a height,
-    //     where given, not 0; and each mark labelled, its tip, where given,
-    //     not blank, its box not empty and within the width and the height
-    //     given, opening only keys the page names -- see
+    //     both or neither, not 0; and each mark labelled, its tip, where
+    //     given, not blank, its count, where given, not 0, its box not
+    //     empty and within the width and the height given, its radius, where
+    //     given, on a box only and from 0 to half its smaller side (#2902),
+    //     opening only keys the page names -- see
     //     `SourceView::check_pictures`. An item its loose file names is held
     //     by 43. Held in this loop, the tabs it reads included.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
@@ -3960,6 +3962,9 @@ mod tests {
         /// The same, its second mark opening `view`, a key the page does not
         /// name (clause 45).
         DrawsAPictureMarkedOnAKeyThePageLacks,
+        /// The same, its second mark an ellipse with a corner radius (clause
+        /// 45, #2902).
+        DrawsAPictureWithARadiusOnAnEllipse,
         /// The same, its loose file naming an item of kind `parcel`, which
         /// the descriptor does not declare (clause 43, #2843).
         DrawsAPictureNamingAnItemOfNoKind,
@@ -4198,6 +4203,7 @@ mod tests {
                         | Behavior::DrawsAPictureWithAMarkPastItsWidth
                         | Behavior::DrawsAPictureWithABlankLabel
                         | Behavior::DrawsAPictureMarkedOnAKeyThePageLacks
+                        | Behavior::DrawsAPictureWithARadiusOnAnEllipse
                         | Behavior::DrawsAPictureNamingAnItemOfNoKind => {
                             vec![
                                 RoleClaim::new("test:thing", [])
@@ -5055,9 +5061,16 @@ mod tests {
                 ])));
             }
             // The picture's second mark (#2866): its left edge, its label
-            // and the key it opens; and the item its loose file names.
+            // and the key it opens; and the item its loose file names. It is
+            // a box with round corners, or an ellipse with the same radius.
+            let shape = match self.behavior {
+                Behavior::DrawsAPictureWithARadiusOnAnEllipse => "ellipse",
+                _ => "box",
+            };
             let picture = match self.behavior {
-                Behavior::DrawsAPictureOnATab => Some((624, "2", "tab", "ticket")),
+                Behavior::DrawsAPictureOnATab | Behavior::DrawsAPictureWithARadiusOnAnEllipse => {
+                    Some((624, "2", "tab", "ticket"))
+                }
                 Behavior::DrawsAPictureWithAMarkPastItsWidth => Some((625, "2", "tab", "ticket")),
                 Behavior::DrawsAPictureWithABlankLabel => Some((624, " ", "tab", "ticket")),
                 Behavior::DrawsAPictureMarkedOnAKeyThePageLacks => {
@@ -5081,7 +5094,7 @@ mod tests {
                         "marks": [
                             { "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok" },
                             { "x": x, "y": 72, "width": 96, "height": 48, "label": label, "tone": "err",
-                              "count": 6, "state": { key: ["trace"] } },
+                              "shape": shape, "radius": 5, "count": 6, "state": { key: ["trace"] } },
                         ] })
                 } else {
                     serde_json::json!({
@@ -6400,6 +6413,16 @@ mod tests {
         rejects(
             Behavior::DrawsAPictureMarkedOnAKeyThePageLacks,
             "clause 45: mark \"2\" of picture \"model-1\" sets key \"view\", which its page does not name",
+        )
+        .await;
+    }
+
+    /// Only a box has corners to round (#2902).
+    #[tokio::test]
+    async fn rejects_a_radius_on_a_mark_that_is_no_box() {
+        rejects(
+            Behavior::DrawsAPictureWithARadiusOnAnEllipse,
+            "clause 45: mark \"2\" of picture \"model-1\" has a radius and is no box",
         )
         .await;
     }

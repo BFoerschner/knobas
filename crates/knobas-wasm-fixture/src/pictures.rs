@@ -9,7 +9,8 @@
 //! asked.
 //!
 //! The marks are the steps the transfer took, each on its step's box with
-//! the step's number: passed, or the one it stands or stopped at in the tone
+//! the step's number, and as that box, its corners as round as the picture
+//! draws them (#2902): passed, or the one it stands or stopped at in the tone
 //! its trace ends in, its name and state in its tip. A loop's step is marked
 //! once, with how many passes ran it. A mark opens *Trace* at the entry that
 //! began its step last.
@@ -33,6 +34,8 @@ const KEY: &str = "model-";
 const BOX: (u32, u32) = (148, 48);
 const LEFT: u32 = 60;
 const STRIDE: u32 = 188;
+/// How round the pictures draw a box's corners, in pixels.
+const RADIUS: u32 = 5;
 
 /// One flow's picture: its bytes, its width and its height in pixels, and
 /// the top edge of its steps' boxes.
@@ -146,6 +149,7 @@ fn marks(top: u32, trace: &[lanes::Entry]) -> Vec<Value> {
             let nth = u32::try_from(entry.step - 1).unwrap_or(0);
             let mut mark = json!({
                 "x": LEFT + nth * STRIDE, "y": top, "width": BOX.0, "height": BOX.1,
+                "shape": "box", "radius": RADIUS,
                 "label": entry.step.to_string(), "tone": tone, "tip": tip,
                 "state": { "tab": [crate::family::pages::TRACE_TAB], "entry": [at.to_string()] },
             });

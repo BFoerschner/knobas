@@ -818,9 +818,11 @@ impl SourceView {
     /// holds too, can be drawn with its marks on it (spec #2857, #2866):
     /// its loose file's key and path not empty, one that never changes (the
     /// shell reads it once a session), of one of [`PICTURE_TYPES`]; a width
-    /// and a height, where given, of at least a pixel; and each mark
-    /// labelled, its tip, where given, not blank, its box not empty and
-    /// within the width and the height that are given, opening only keys of
+    /// and a height of at least a pixel, both given or neither; and each mark
+    /// labelled, its tip, where given, not blank, its count, where given,
+    /// not 0, its box not empty and within the width and the height that are
+    /// given, its radius, where given, on a [`MarkShape::Box`] only and from
+    /// 0 to half the box's smaller side (#2902), opening only keys of
     /// `keys`, the view state its page names. A source that can't place its
     /// marks hands none and says why in a [`Block::Note`]. Battery clause 45.
     ///
@@ -876,6 +878,16 @@ impl SourceView {
                     ));
                 }
             }
+            if let Some((has, lacks)) = match (width, height) {
+                (Some(_), None) => Some(("width", "height")),
+                (None, Some(_)) => Some(("height", "width")),
+                _ => None,
+            } {
+                return Err(format!(
+                    "picture {key:?} has a {has} and no {lacks}: give both, so knobas keeps the picture's \
+                     room before its bytes are there, or neither where they are not known"
+                ));
+            }
             for (at, mark) in marks.iter().enumerate() {
                 let PictureMark { label, .. } = mark;
                 if label.trim().is_empty() {
@@ -888,6 +900,12 @@ impl SourceView {
                     return Err(format!(
                         "mark {label:?} of picture {key:?} has a blank tip: it names the mark on hover and to a \
                          screen reader; leave it out where you have none"
+                    ));
+                }
+                if mark.count == Some(0) {
+                    return Err(format!(
+                        "mark {label:?} of picture {key:?} has a count of 0: say how often what it marks \
+                         happened, or leave it out"
                     ));
                 }
                 if mark.width == 0 || mark.height == 0 {
@@ -909,6 +927,27 @@ impl SourceView {
                             "mark {label:?} of picture {key:?} spans {from} to {to} {way}, past the picture's \
                              {side} of {size}: where the boxes don't fit the picture, hand no marks and say \
                              why in a note"
+                        ));
+                    }
+                }
+                if let Some(radius) = mark.radius {
+                    if mark.shape != Some(MarkShape::Box) {
+                        return Err(format!(
+                            "mark {label:?} of picture {key:?} has a radius and is no box: a radius rounds \
+                             the corners of a mark whose `shape` is `box`; leave it out of any other"
+                        ));
+                    }
+                    if radius < 0 {
+                        return Err(format!(
+                            "mark {label:?} of picture {key:?} has a radius of {radius}: give its box's \
+                             corner radius in the picture's pixels, or leave it out for square corners"
+                        ));
+                    }
+                    let side = mark.width.min(mark.height);
+                    if 2 * i64::from(radius) > i64::from(side) {
+                        return Err(format!(
+                            "mark {label:?} of picture {key:?} has a radius of {radius}, over half its \
+                             box's smaller side of {side}: no corner is rounder than that"
                         ));
                     }
                 }
@@ -1780,13 +1819,14 @@ pub enum Block {
         /// keeps the bytes by the key for the session, whatever address
         /// asked for them (battery clause 45).
         file: LooseFile,
-        /// The image's own width in pixels where known, which the marks'
-        /// boxes lie within; the shell keeps its room before the bytes are
-        /// there. Left out when `None`.
+        /// The image's own width in pixels where known, with `height`,
+        /// which the marks' boxes lie within; by the two the shell keeps the
+        /// picture's room before the bytes are there. One without the other
+        /// is refused (battery clause 45). Left out when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         width: Option<u32>,
-        /// Its height, as `width`.
+        /// Its height, with `width`. Left out when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         height: Option<u32>,
@@ -2424,10 +2464,30 @@ pub struct FileListEntry {
 /// runs no script.
 pub const PICTURE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/svg+xml"];
 
+/// The shape of what a [`PictureMark`] marks (#2902), within the mark's box.
+/// The shell draws its outline in the mark's tone, the line 2 px wide at
+/// every scale, fills it with a light tint of the tone, and puts the badge
+/// where the shape begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "entity.ts")]
+pub enum MarkShape {
+    /// The mark's box, its corners rounded by [`PictureMark::radius`]; the
+    /// badge is on its top-left corner.
+    Box,
+    /// The ellipse that fills the box, a circle where the box is a square;
+    /// the badge is on its outline, at the upper left.
+    Ellipse,
+    /// The diamond through the middles of the box's four sides; the badge is
+    /// on the middle of its upper-left side.
+    Diamond,
+}
+
 /// One mark on a [`Block::Picture`] (spec #2857, #2866): a box in the
-/// image's own pixels, drawn as its outline in its tone, with its label on a
-/// badge at the box's top-left corner. Within the picture's width and height
-/// where those are given (battery clause 45).
+/// image's own pixels, drawn as the shape it names in its tone, or as the
+/// box's outline where it names none, with its label on a badge where the
+/// shape begins. Within the picture's width and height where those are given
+/// (battery clause 45).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct PictureMark {
@@ -2437,12 +2497,26 @@ pub struct PictureMark {
     pub y: u32,
     pub width: u32,
     pub height: u32,
+    /// The shape of what it marks (#2902). `None` draws the box's outline,
+    /// with no tint. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shape: Option<MarkShape>,
+    /// How round the corners of a [`MarkShape::Box`] are, in the image's
+    /// pixels; `None` is square. From 0 to half the box's smaller side, and
+    /// with no other shape (battery clause 45). Signed, so that a view with
+    /// a negative one is read and the battery says what is wrong with it.
+    /// Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub radius: Option<i32>,
     /// What the badge says: for a step, its number. Not blank (battery
     /// clause 45).
     pub label: String,
     pub tone: Tone,
     /// How often what it marks happened, drawn beside the label (*×6*): for
-    /// a step of a loop, how many passes ran it. Left out when `None`.
+    /// a step of a loop, how many passes ran it. Not 0 (battery clause 45).
+    /// Left out when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub count: Option<u64>,
@@ -3688,6 +3762,8 @@ mod tests {
                     y: 30,
                     width: 96,
                     height: 48,
+                    shape: Some(MarkShape::Box),
+                    radius: Some(5),
                     label: "1".into(),
                     tone: Tone::Err,
                     count: Some(6),
@@ -3765,7 +3841,21 @@ mod tests {
         stands(&|block| {
             block["marks"][1]["x"] = 9000.into();
             block.as_object_mut().unwrap().remove("width");
+            block.as_object_mut().unwrap().remove("height");
         });
+        // The shell keeps the picture's room by both, so one alone is none.
+        refused(
+            &|block| drop(block.as_object_mut().unwrap().remove("height")),
+            r#"picture "model-load" has a width and no height"#,
+        );
+        refused(
+            &|block| drop(block.as_object_mut().unwrap().remove("width")),
+            r#"picture "model-load" has a height and no width"#,
+        );
+        refused(
+            &|block| block["marks"][1]["count"] = 0.into(),
+            r#"mark "2" of picture "model-load" has a count of 0"#,
+        );
         for kind in ["image/jpeg", "image/gif", "image/svg+xml"] {
             stands(&|block| block["file"]["content_type"] = kind.into());
         }
@@ -3788,6 +3878,41 @@ mod tests {
         refused(
             &|block| block["marks"][1]["tip"] = " ".into(),
             r#"mark "2" of picture "model-load" has a blank tip"#,
+        );
+        // A shape (#2902), a box's corner radius up to half its smaller side.
+        for shape in ["box", "ellipse", "diamond"] {
+            stands(&|block| block["marks"][1]["shape"] = shape.into());
+        }
+        for radius in [0, 24] {
+            stands(&|block| {
+                block["marks"][1]["shape"] = "box".into();
+                block["marks"][1]["radius"] = radius.into();
+            });
+        }
+        refused(
+            &|block| {
+                block["marks"][1]["shape"] = "box".into();
+                block["marks"][1]["radius"] = 25.into();
+            },
+            r#"mark "2" of picture "model-load" has a radius of 25, over half its box's smaller side of 48"#,
+        );
+        refused(
+            &|block| {
+                block["marks"][1]["shape"] = "box".into();
+                block["marks"][1]["radius"] = (-1).into();
+            },
+            r#"mark "2" of picture "model-load" has a radius of -1"#,
+        );
+        refused(
+            &|block| {
+                block["marks"][1]["shape"] = "ellipse".into();
+                block["marks"][1]["radius"] = 5.into();
+            },
+            r#"mark "2" of picture "model-load" has a radius and is no box"#,
+        );
+        refused(
+            &|block| block["marks"][1]["radius"] = 0.into(),
+            r#"mark "2" of picture "model-load" has a radius and is no box"#,
         );
         refused(
             &|block| block["marks"][1]["state"] = serde_json::json!({ "view": ["x"] }),
@@ -3821,8 +3946,8 @@ mod tests {
     }
 
     /// A picture with no size and no marks reads as one, and writes neither
-    /// back; a mark's count, tip and view state are left out where it has
-    /// none.
+    /// back; a mark's shape, radius, count, tip and view state are left out
+    /// where it has none.
     #[test]
     fn a_picture_s_optional_fields_are_left_out_where_there_are_none() {
         let wire = serde_json::json!({ "type": "picture",

@@ -1082,16 +1082,17 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
 /// The *picture* block (spec #2857, #2866, 1.14.0) crosses typed, and holds
 /// clause 45 for a transfer of every flow, the ones the battery never opens
 /// among them: a *Count* that stopped in its third pass has each step it
-/// took marked once on its box, the loop's three with their count, the one
-/// it stopped at in its tone, its tip naming each step and its state, and
-/// each opening *Trace* at the entry that began the step last. `Restow`'s
-/// picture is smaller than its boxes, so it comes with no mark, under the
-/// fixture's note. The bytes come from the byte read alone, a PNG. A
+/// took marked once on its box, as a box with its picture's round corners
+/// (#2902), the loop's three with their count, the one it stopped at in its
+/// tone, its tip naming each step and its state, and each opening *Trace* at
+/// the entry that began the step last. `Restow`'s picture is smaller than
+/// its boxes, so it comes with no mark, under the fixture's note. The bytes
+/// come from the byte read alone, a PNG. A
 /// component built against 1.13.0 has no *Diagram* tab and draws no picture
 /// on the same address.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
-    use knobas_source::view::{BYTES_CAP, LooseAt, LooseBytes, PictureMark};
+    use knobas_source::view::{BYTES_CAP, LooseAt, LooseBytes, MarkShape, PictureMark};
 
     let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
     let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
@@ -1144,6 +1145,8 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
         y: 66,
         width: 148,
         height: 48,
+        shape: Some(MarkShape::Box),
+        radius: Some(5),
         label: label.into(),
         tone,
         count,
