@@ -949,6 +949,26 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
     );
 }
 
+/// The fixture built against the frozen 1.14.0 world draws every tab of
+/// every transfer as the current build does, for 1.15.0 adds nothing yet
+/// (#2871). Spec #2870's blocks add to the current build alone, and each
+/// names here what the 1.14.0 build leaves out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_1_14_build_draws_every_tab_of_every_transfer_as_the_current_one_does() {
+    let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14()),
+        at_noon(),
+    );
+    let now = every_transfer_s_tabs(current.as_ref()).await;
+    let then = every_transfer_s_tabs(older.as_ref()).await;
+    assert!(now.len() > 20, "the yard's tabs: {}", now.len());
+    assert_eq!(then.len(), now.len());
+    for ((address, view), (_, before)) in now.iter().zip(&then) {
+        assert_eq!(before, view, "{address:?}");
+    }
+}
+
 /// Whether `example` is `answer`, shortened: an object may leave fields out,
 /// a list entries, in their order, and a text its end, where it ends in `…`.
 fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {
