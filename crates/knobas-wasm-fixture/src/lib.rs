@@ -1455,13 +1455,19 @@ impl Adapter for Fixture {
         {
             return written;
         }
-        // A lane's *Save* on its *Settings* tab (#2872).
+        // A lane's *Save* on its *Settings* tab (#2872), and a version's
+        // *Revert…* beside it (#2876).
         #[cfg(since_1_15)]
         if let WriteOp::SourceAction { entity, id, fields } = &op
-            && id == lane_settings::SAVE
+            && (id == lane_settings::SAVE || id == lane_settings::REVERT)
         {
             self.healthy()?;
-            return lane_settings::save(self.key(entity).unwrap_or_default(), fields);
+            return lane_settings::write(
+                id,
+                self.key(entity).unwrap_or_default(),
+                fields,
+                self.lanes,
+            );
         }
         // A transfer's row actions and the yard's gate on the page (#2748, #2749).
         #[cfg(since_1_9)]
