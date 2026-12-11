@@ -70,7 +70,7 @@ The SDK's version is the interface version it binds, and you choose it by the kn
 | 1.11.0 | what spec #2784 adds to a page, inside a view's JSON: [the interface's version history](reference/interface.md#version-history) |
 | 1.12.0 | a backfill handed the cursor it discards, a search's choice of field in the filters block, and a rail drawn from the mirror's counts: [the interface's version history](reference/interface.md#version-history) |
 | 1.13.0 | a loose file: the `file_list` block and the byte read `loose-files.loose-bytes` (#2842), a `problem` block's links and a short file list (#2847), a loose file's `follows` (#2848), and the rest of spec #2838's page fields: [the interface's version history](reference/interface.md#version-history) |
-| 1.14.0 | nothing yet; it opens for spec #2857's blocks: [the interface's version history](reference/interface.md#version-history) |
+| 1.14.0 | the `picture` block (#2866), the first of spec #2857's blocks: [the interface's version history](reference/interface.md#version-history) |
 
 ## Where a release lives
 
