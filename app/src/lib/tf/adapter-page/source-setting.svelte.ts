@@ -46,7 +46,9 @@ export class SourceSetting<T> {
   async choose(sourceId: string, value: T, write: (sourceId: string, value: T) => Promise<T>): Promise<T> {
     this.#held.set(sourceId, value);
     const before = this.#last.get(sourceId);
-    const writing = before === undefined ? write(sourceId, value) : before.then(() => write(sourceId, value));
+    // `async`, so a write that throws before it answers is one that failed.
+    const asked = async () => write(sourceId, value);
+    const writing = before === undefined ? asked() : before.then(asked);
     const done = writing.catch(() => {});
     this.#last.set(sourceId, done);
     const last = () => this.#last.get(sourceId) === done;

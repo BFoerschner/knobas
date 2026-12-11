@@ -77,7 +77,7 @@
   let history = $state.raw<(Pick<ValueRow, "key" | "name" | "local"> & { at: string | null }) | null>(null);
   const historyOf: OpenHistory = ({ key, name, local }, write) => {
     const at = write === undefined ? null : write === BEFORE ? BEFORE : (changes.find((change) => change.write === write)?.key ?? null);
-    history = history?.key === key && (at === null || history.at === null || history.at === at) ? null : { key, name, local, at };
+    history = history?.key === key && (at === null || history.at === at) ? null : { key, name, local, at };
   };
   const past = $derived(history === null ? [] : changes.filter((change) => change.row === history!.key));
   /** What stood before the first column, but where a write of the block's before it says so itself. */

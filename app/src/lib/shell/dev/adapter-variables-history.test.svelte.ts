@@ -100,6 +100,8 @@ test("a second press closes it, and so does Esc, before it leaves the page", asy
   expect(valueHistory()).toBeNull();
 
   press(nameIn(valuesGrid.element(), "bay"));
+  press(valuesGrid.cell("bay", "Seal"));
+  expect(steps(), "opened by its name, a value of it marks its write").toEqual(["Lift*"]);
   const at = location.hash;
   key("Escape");
   expect(valueHistory()).toBeNull();
@@ -219,8 +221,20 @@ test("as its window slides on, the history stays open at its write, and a name t
     await advanceWatch(2_000);
     await until(() => valuesGrid().columns.at(-1) === `${to}*`, "the next read never landed");
   };
+  // Rows of 50 px in a list of 150, scrolled to the fourth: both writes of 496 and the first of 497 are in view.
+  const list = valueHistory.element()!.querySelector("ol")!;
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(50);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(150);
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    return [...(this.parentElement?.children ?? [])].indexOf(this) * 50;
+  });
+  list.scrollTop = 150;
+  await slide(501);
+  expect(steps()!.slice(0, 4)).toEqual(["Before entry 992", "496", "496", "497"]);
+  expect(list.scrollTop, "two writes went above the ones in view").toBe(50);
   await slide(502);
   expect(steps()!.slice(0, 5)).toEqual(["Before entry 994", "497", "497", "498", "498*"]);
+  expect(list.scrollTop, "496's went from its top, so 497's first is as near to its place as it gets").toBe(0);
   expect(valueHistory.element()!.querySelector('li[aria-current="true"]') === stood).toBe(true);
   await slide(505);
   expect(steps()!.some((step) => step!.endsWith("*")), "the write it was opened at is gone").toBe(false);

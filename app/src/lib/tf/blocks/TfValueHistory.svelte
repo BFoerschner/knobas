@@ -59,20 +59,22 @@
     const end = marked.offsetTop + marked.offsetHeight - list.clientHeight;
     if (end > list.scrollTop) list.scrollTop = end;
   });
-  // Writes that went at the start took their height with them: the one at the list's top is put back where it stood.
-  let top: { row: HTMLElement; under: number } | undefined;
+  // Writes that went at the start took their height with them: the first one in view that is left is put back where it stood.
+  let inView: { row: HTMLElement; under: number }[] = [];
   $effect.pre(() => {
     void writes;
     const box = untrack(() => list);
     if (!box || box.scrollTop === 0) return;
-    const row = [...box.children].find((one): one is HTMLElement => one instanceof HTMLElement && one.offsetTop + one.offsetHeight > box.scrollTop);
-    if (row !== undefined) top = { row, under: row.offsetTop - box.scrollTop };
+    const [from, to] = [box.scrollTop, box.scrollTop + box.clientHeight];
+    inView = ([...box.children] as HTMLElement[])
+      .filter((row) => row.offsetTop + row.offsetHeight > from && row.offsetTop < to)
+      .map((row) => ({ row, under: row.offsetTop - from }));
   });
   $effect(() => {
     void writes;
-    const [box, was] = [untrack(() => list), top];
-    top = undefined;
-    if (box && was?.row.isConnected === true && was.row.offsetTop - box.scrollTop !== was.under) box.scrollTop = was.row.offsetTop - was.under;
+    const [box, was] = [untrack(() => list), inView.find(({ row }) => row.isConnected)];
+    inView = [];
+    if (box && was !== undefined && was.row.offsetTop - box.scrollTop !== was.under) box.scrollTop = Math.max(0, was.row.offsetTop - was.under);
   });
 </script>
 

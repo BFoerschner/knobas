@@ -243,9 +243,10 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-local .tf-vbs-gone { background: repeating-linear-gradient(90deg, var(--rule) 0 3px, transparent 3px 6px) 0 50% / 100% 1px no-repeat; }
 .tf-vbs-local .tf-vbs-v:not(.tf-chip) { padding: 1px 5px; border: 1px dashed var(--muted); border-radius: 3px; }
 /* *At a step* (#2863), as the mockup's (`.tf-or-vsplit`): the columns down the side, scrolling on their own, and every name
-   as the picked one left it. */
+   as the picked one left it. The side and a name's history end above the window's foot as the page opens, so the newest
+   column and the marked write are in view. */
 .tf-vbs-at { display: grid; grid-template-columns: minmax(150px, 250px) minmax(0, 1fr); gap: 18px; align-items: start; }
-.tf-vbs-side { position: sticky; top: 16px; max-height: min(62vh, 720px); overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+.tf-vbs-side { position: sticky; top: 16px; max-height: clamp(200px, 100vh - 360px, 720px); overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
 .tf-vbs-step { display: flex; align-items: center; gap: 8px; width: 100%; height: 27px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--ink); text-align: left; font-size: calc(var(--t-sm) * var(--fs)); cursor: pointer; }
 .tf-vbs-step > :first-child { flex: none; display: flex; }
 .tf-vbs-step > .tf-cut { flex: 1; }
@@ -279,7 +280,7 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
 .tf-vbs-beside { grid-template-columns: minmax(0, 1fr) clamp(260px, 30%, 340px); }
 .tf-vbs-view { min-width: 0; }
-.tf-vbs-hist { position: sticky; top: 16px; display: flex; flex-direction: column; min-width: 0; max-height: min(62vh, 720px); background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs-hist { position: sticky; top: 16px; display: flex; flex-direction: column; min-width: 0; max-height: clamp(200px, 100vh - 360px, 720px); background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vbs-hhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--rule-2); }
 .tf-vbs-hhead > div { min-width: 0; }
 .tf-vbs-hhead h3 { margin: 0; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }

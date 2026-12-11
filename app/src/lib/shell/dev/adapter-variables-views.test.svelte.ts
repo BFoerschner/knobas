@@ -6,10 +6,13 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import type { SourceView, ValueWrite } from "../../ipc/entity";
 import { COUNTED, LONG, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, atStep, changes, fakeClock, key, keyOn, NOON, openPage, press, reads, shown, text, until, usePageHarness, valuesGrid, valuesViews, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, atStep, changes, fakeClock, key, keyOn, NOON, openPage, press, reads, shown, text, until, usePageHarness, valueHistory, valuesGrid, valuesViews, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+});
 
 /** A done *Load*, which keeps a start state, a done and a running *Discharge*, which keep none. */
 const [LOAD, DISCHARGE, RUNNING] = ["feeder-89806315", "reefer-89806316", "reefer-89806319"] as const;
@@ -120,6 +123,10 @@ test("the up and down keys move the picked step, stop at the ends and leave a fi
   // From the list itself, the focus goes with the pick.
   keyOn(atStep.step("Sail"), "ArrowUp");
   await until(() => text(document.activeElement).startsWith("Seal"), "the focus stayed behind");
+  // `↑` `↓` stay the list's, and the page keys go to the page, whose values they read on.
+  keyOn(atStep.step("Seal"), "PageDown");
+  expect(document.activeElement?.matches(".tf-scroller"), "PageDown scrolled the steps").toBe(true);
+  expect(atStep.picked()).toBe("Seal");
   valuesViews.show("Changes");
   keyOn(changes.field(), "ArrowUp");
   valuesViews.show("At a step");
@@ -180,6 +187,7 @@ test("a watch read lands under the name filter, and leaves its words and the vie
   await openVariables(RUNNING, picked("changes"));
   // Typed and not left: a block that held it back would draw none of the next writes.
   changes.filter("status");
+  changes.field().setSelectionRange(2, 4);
   const before = changes().length;
   const first = changes.element()!.querySelector("tbody tr");
   walkOn(1);
@@ -187,6 +195,7 @@ test("a watch read lands under the name filter, and leaves its words and the vie
   await until(() => changes().filter(([, , name]) => name === "status").length > before, "the read never landed");
   expect(changes.field().value).toBe("status");
   expect(document.activeElement).toBe(changes.field());
+  expect([changes.field().selectionStart, changes.field().selectionEnd], "the caret stays").toEqual([2, 4]);
   expect(new Set(changes().map(([, , name]) => name))).toEqual(new Set(["status"]));
   expect(changes.element()!.querySelector("tbody tr") === first, "the drawn rows stay").toBe(true);
 });
@@ -234,6 +243,14 @@ test("a name gone and set anew in one step says both, and a picked step stays pi
   // Rows of 26 px in a side of 260, as a browser lays them out.
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(26);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(260);
+  // jsdom has no `scrollIntoView`: the steps the page is asked to bring into view.
+  const brought: string[] = [];
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      if (this.closest('[aria-label="Pick a step"]') !== null) brought.push(text(this.children[1]));
+    },
+  });
   let last = 500;
   await openSliding(() => sliding(last, 40));
   expect(atStep.picked()).toBe("500");
@@ -243,6 +260,7 @@ test("a name gone and set anew in one step says both, and a picked step stays pi
   press(atStep.step("470"));
   // The row of 470 is the eleventh: the side scrolls just as far as it takes.
   expect(atStep.side().scrollTop).toBe(10 * 26);
+  expect(brought).toEqual(["470"]);
   last = 503;
   await advanceWatch(2_000);
   await until(() => atStep().steps.at(-1)!.startsWith("503"), "the next read never landed");
@@ -254,6 +272,30 @@ test("a name gone and set anew in one step says both, and a picked step stays pi
   await until(() => atStep().steps.at(-1)!.startsWith("520"), "the read after never landed");
   expect(atStep.picked()).toBe("Before entry 962");
   expect(atStep().rows).toEqual([["Local"], ["box local to Scan", "box 480", ""]]);
+  expect(brought, "no read moves the page").toEqual(["470"]);
+});
+
+test("a block with a start state alone draws it in each view, and one with nothing draws no view", async () => {
+  let held = ["carrier"];
+  await openSliding(() => {
+    const view = sliding(0, 1);
+    const values = held.map((name) => ({ name, value: { type: "text" as const, text: "set" } }));
+    view.sections[0]!.blocks[1] = { type: "values_by_step", columns: [], writes: [], before: { label: "Start", values } };
+    return view;
+  });
+  expect(valuesViews()[0]).toBe("Grid*");
+  valuesViews.show("At a step");
+  expect(atStep()).toEqual({ steps: ["Start*"], title: "Start", rows: [["Its own"], ["carrier", "set", ""]] });
+  key("ArrowDown");
+  expect(atStep.picked(), "there is no other").toBe("Start");
+  press([...atStep.element()!.querySelectorAll("button")].find((b) => text(b) === "carrier")!);
+  expect(valueHistory()).toEqual({ name: "carrier", writes: [["Start*", "set"]] });
+  valuesViews.show("Changes");
+  expect(text(shown())).toContain("Nothing was written yet.");
+  held = [];
+  await advanceWatch(2_000);
+  await until(() => text(shown()).includes("No values are recorded."), "the empty read never landed");
+  expect([valuesViews(), valueHistory()]).toEqual([[], null]);
 });
 
 test("changes keep their drawn rows as a window slides on", async () => {

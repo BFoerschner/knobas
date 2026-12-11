@@ -6,9 +6,10 @@
   - **The pick is the block's own** (`TfValuesByStep.svelte`), so a press and `↑` `↓` ask nobody. The two keys work
     wherever the focus is on the page but in a field, a dialog, a menu, the page's rail or a name's history, and stop at
     the ends.
-  - **The side scrolls on its own**, just far enough for a column the reader picks. A read that moves the pick on to the
-    newest column takes the side along only where the one before it was in view, and one whose window slid on leaves the
-    columns in view where they are.
+  - **The side scrolls on its own**, just far enough for a column the reader picks, and the page with it where the column
+    would stand past its edge. A read that moves the pick on to the newest column takes the side along only where the one
+    before it was in view, and one whose window slid on leaves the columns in view where they are.
+  - **The page keys read the values**, also with the focus on the picked column (`data-reading-rail`, `focus-keep.ts`).
 -->
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
@@ -100,6 +101,8 @@
     if (stands === now.at) return;
     const top = (stands - now.first) * row + ROOM;
     if (pressed || (top >= box.scrollTop && top + row <= box.scrollTop + box.clientHeight)) reveal(now.at);
+    // The reader's pick alone moves the page. Guarded: jsdom has no `scrollIntoView`.
+    if (pressed) box.children[now.at - now.first]?.scrollIntoView?.({ block: "nearest" });
     pressed = false;
   });
 
@@ -128,7 +131,7 @@
 </script>
 
 <div class="tf-vbs-at">
-  <div class="tf-vbs-side" role="group" aria-label="Pick a step" bind:this={side}>
+  <div class="tf-vbs-side" role="group" aria-label="Pick a step" data-reading-rail bind:this={side}>
     {#each places as n (n)}
       {@const count = counts.get(n)}
       <button type="button" class="tf-vbs-step" aria-current={n === at ? "true" : undefined} tabindex={n === at ? 0 : -1} onclick={() => pick(n)}
