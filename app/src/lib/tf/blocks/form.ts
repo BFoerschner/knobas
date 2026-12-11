@@ -65,6 +65,28 @@ export function saveBlocked(block: FormBlock, edits: Edits): string | null {
 }
 
 /**
+ * What field `field` says changed on the source under the reader's edit (#2873): *Now 30 on the source*, where the
+ * value read now is no longer `began`, the value read when the edit began. `null` while it holds no edit, and while the
+ * source still holds what the edit began from.
+ */
+export function sourceChange(field: FormField, edits: Edits, began: Edits): string | null {
+  const from = began.get(field.id);
+  const read = readValue(field.kind);
+  if (!edits.has(field.id) || from === undefined || from === read) return null;
+  return `Now ${sayValue(field.kind, read)} on the source`;
+}
+
+/**
+ * `began` kept for the edits `edits` holds, with the value `fields` read now for an edit that has none yet: what each
+ * edit began from, which {@link sourceChange} reads.
+ */
+export function keptBegan(fields: readonly FormField[], edits: Edits, began: Edits): Map<string, string> {
+  const kept = new Map<string, string>();
+  for (const field of fields) if (edits.has(field.id)) kept.set(field.id, began.get(field.id) ?? readValue(field.kind));
+  return kept;
+}
+
+/**
  * `edits` with each that holds its field's value as read dropped, and each of a field the form no longer draws: what a
  * read that lands leaves of the reader's edit, so a field a save brought to the value typed loses its mark.
  */

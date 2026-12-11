@@ -9,7 +9,7 @@ import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import { FROM_SYNC } from "../../tf/adapter-page/from-sync";
-import { advanceWatch, fakeClock, openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { advanceWatch, fakeClock, NOON, openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -159,4 +159,34 @@ test("over a draw from the mirror the fields are read-only and Save is off until
   expect(why()).toBe(FROM_SYNC);
   press(save);
   expect(writes, "a press queues nothing").toEqual([]);
+});
+
+/** What the form says changed on the source under the reader's edits, beside their fields, in the form's order. */
+const sourceChanges = (): string[] => [...(form()?.querySelectorAll(".tf-bform-now") ?? [])].map(text);
+
+/** Noon and 39½ minutes: half a minute before the lanes' inspection (`lane-settings.ts`, `INSPECTION`) changes their settings. */
+const BEFORE_INSPECTION = NOON + 39.5 * 60_000;
+
+test("under the watch an edited field keeps its input and names the source's change, and an untouched field takes the new value", async () => {
+  fakeClock(BEFORE_INSPECTION);
+  await openSettings();
+  type("Note", "Mind the reefer plugs.");
+  expect(document.activeElement, "the reader is still in the field").toBe(field("Note"));
+  expect(field("Night shifts").checked).toBe(false);
+  expect(sourceChanges()).toEqual([]);
+
+  // The next read, a minute on, lands inside the inspection: the source's note and night shifts changed.
+  await advanceWatch(60_000);
+  expect(field("Note").value, "the edit stays as typed").toBe("Mind the reefer plugs.");
+  expect(document.activeElement, "and the reader stays in it").toBe(field("Note"));
+  expect(sourceChanges()).toEqual(["Now Under inspection on the source"]);
+  expect(marks(), "its was is the source's new value").toEqual(["was Under inspection → is Mind the reefer plugs."]);
+  expect(field("Night shifts").checked, "the untouched field takes the new value").toBe(true);
+
+  // The inspection ends: the source holds again what the edit began from, and the field no longer says it changed.
+  await advanceWatch(6 * 60_000);
+  expect(field("Note").value).toBe("Mind the reefer plugs.");
+  expect(sourceChanges()).toEqual([]);
+  expect(marks()).toEqual(["was nothing → is Mind the reefer plugs."]);
+  expect(field("Night shifts").checked).toBe(false);
 });

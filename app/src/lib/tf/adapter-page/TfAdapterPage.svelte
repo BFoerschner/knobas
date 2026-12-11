@@ -147,8 +147,9 @@
     return ids;
   }
   function typed(event: Event) {
-    // Not a field that narrows what its block draws (`data-own-words`, #2863): its words are no input of the page, and a
-    // read that lands under it takes none of them away.
+    // Not a field whose block holds its words itself (`data-own-words`): a filter that narrows what its block draws
+    // (#2863), whose words are no input of the page, or a form's field (#2873), whose edit the form keeps over every read.
+    // A read lands under either and takes none of their words away.
     if (event.target instanceof HTMLElement && inTextField(event.target) && !event.target.hasAttribute("data-own-words")) typing.add(event.target);
   }
   function left(event: FocusEvent) {

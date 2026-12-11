@@ -6,6 +6,10 @@
  * {@link SAVE_LANE}. A save the fake's queue sends ({@link fakeLaneSave}) keeps the new settings, so the next read
  * shows them, and refuses a speed limit that is no number (an empty one is none), a mode with no option, a blank name
  * and a field the form doesn't draw, as the fixture does.
+ *
+ * **The settings change by the clock now and then** (#2873), so a test sees a field change under an edit: from each
+ * hour's 40th minute to its 45th a lane is under inspection ({@link INSPECTION}), its note says so and its night shifts
+ * are on, until a save lands in that time. A save keeps what the form drew with its changed fields set.
  */
 import type { ViewBlock } from "../../../../ipc/entity";
 import { keyOf } from "../../../../time/format";
@@ -43,9 +47,28 @@ const FIRST: Readonly<Record<string, Settings>> = {
 
 /** What the fixture's kept memory holds of each lane's settings, once a save landed. */
 const KEPT = new Map<string, Settings>();
-keepSeed(KEPT);
 
-const settingsOf = (lane: string): Settings | undefined => KEPT.get(lane) ?? FIRST[lane];
+/** When each lane's last save landed, by its key. */
+const SAVED = new Map<string, number>();
+keepSeed(KEPT, SAVED);
+
+/** The inspection's note, and the minutes of each hour it lasts, from and to. */
+export const INSPECTION = { note: "Under inspection", from: 40, to: 45 } as const;
+
+/** When the inspection under way at `now` began, or `null` while none is. */
+function inspectionAt(now: number): number | null {
+  const at = new Date(now);
+  if (at.getMinutes() < INSPECTION.from || at.getMinutes() >= INSPECTION.to) return null;
+  return new Date(at.getFullYear(), at.getMonth(), at.getDate(), at.getHours(), INSPECTION.from).getTime();
+}
+
+/** Lane `lane`'s settings as the source holds them at `now`: an inspection under way since no save shows. */
+function settingsOf(lane: string, now: number = Date.now()): Settings | undefined {
+  const settings = KEPT.get(lane) ?? FIRST[lane];
+  const since = inspectionAt(now);
+  if (settings === undefined || since === null || (SAVED.get(lane) ?? -Infinity) >= since) return settings;
+  return { ...settings, note: INSPECTION.note, night: true };
+}
 
 /** The *form* of lane `lane`'s settings on source `sourceId`; `null` for no lane of the yard. */
 export function laneForm(sourceId: string, lane: string): ViewBlock | null {
@@ -97,5 +120,12 @@ export function fakeLaneSave(op: { entity?: string; id?: string; fields?: Record
   const settings = settingsOf(lane);
   if (settings === undefined) return { refused: `the yard has no lane "${op.entity}"` };
   const next = saved(settings, op.fields ?? {});
-  return typeof next === "string" ? { refused: next } : { apply: () => KEPT.set(lane, next) };
+  return typeof next === "string"
+    ? { refused: next }
+    : {
+        apply: () => {
+          KEPT.set(lane, next);
+          SAVED.set(lane, Date.now());
+        },
+      };
 }
