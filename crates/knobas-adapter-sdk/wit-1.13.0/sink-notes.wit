@@ -1,0 +1,25 @@
+package knobas:adapter@1.13.0;
+
+/// Sink notes, a family of `knobas:adapter@1.8.0` (spec #2638): what a sync
+/// tells the host beside its items: a kind walked whole and what the source
+/// left out. A one-time-code key is `sink.otp-key` in `adapter.wit`: a
+/// method of the existing `sink`, which cannot move to a file of its own
+/// without a second sink.
+///
+/// Its functions are `sink`'s (`walked-whole`, `left-out`, `otp-key`, in
+/// `adapter.wit`): each is a `Sink` method, and a component hands them
+/// during `sync` beside its items, through the sink it already imports. The
+/// two worlds below stay for a function of the family that is no `sink`
+/// call.
+///
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it. Empty until a function joins.
+world sink-notes-imports {
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.7 still loads. Empty until a function joins.
+world sink-notes-exports {
+}
