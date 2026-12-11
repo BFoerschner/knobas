@@ -1222,7 +1222,10 @@ async fn a_lane_s_save_keeps_an_empty_speed_limit_as_none() {
     address.state.insert("tab".into(), vec!["settings".into()]);
     let view = source.page_view(&address).await.unwrap().unwrap();
     let d = source.descriptor();
-    assert_eq!(view.check_forms(&d.source_actions, &d.direct_actions), Ok(()));
+    assert_eq!(
+        view.check_forms(&d.source_actions, &d.direct_actions),
+        Ok(())
+    );
     let Some(Block::Form { fields, .. }) = view.every_block().last().copied() else {
         panic!("the tab ends in its form: {view:?}");
     };

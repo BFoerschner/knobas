@@ -2405,7 +2405,10 @@ async fn check_direct_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
             })
             .await;
         assert!(
-            matches!(refused, Err(crate::SourceError::Protocol { status: None, .. })),
+            matches!(
+                refused,
+                Err(crate::SourceError::Protocol { status: None, .. })
+            ),
             "clause 47: direct_action of {id:?}, which descriptor.direct_actions does not declare, \
              must be refused by name with nothing sent (SourceError::Protocol with no status), got \
              {refused:?}"

@@ -119,7 +119,9 @@ async fn stand_in(answers: Answers) -> (String, Arc<Mutex<Vec<String>>>, Arc<Ato
                 }
                 let line: Vec<&str> = head.split_whitespace().take(2).collect();
                 let body = String::from_utf8_lossy(&buf[head_end..]).into_owned();
-                log.lock().unwrap().push(format!("{} {body}", line.join(" ")));
+                log.lock()
+                    .unwrap()
+                    .push(format!("{} {body}", line.join(" ")));
                 let reply = match answers {
                     Answers::Fine => "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n".to_owned(),
                     Answers::Refuse(body) => format!(
@@ -170,7 +172,8 @@ async fn a_lane_s_test_crosses_with_its_secret_and_answers_its_line_or_its_reaso
             })
         }
     );
-    let DirectAnswer::Refused { reason } = source.direct_action(tested("yard", "45")).await.unwrap()
+    let DirectAnswer::Refused { reason } =
+        source.direct_action(tested("yard", "45")).await.unwrap()
     else {
         panic!("over 40 is refused")
     };
@@ -221,7 +224,8 @@ async fn the_log_lines_of_a_direct_action_are_dropped() {
 /// code out of the words before the error reaches the app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_that_quotes_a_secret_is_redacted() {
-    let (address, received, _) = stand_in(Answers::Refuse("the gate code Tide-Gauge-7 is taken")).await;
+    let (address, received, _) =
+        stand_in(Answers::Refuse("the gate code Tide-Gauge-7 is taken")).await;
     let source = asking(&address, "yard", json!({}));
     let answer = source.direct_action(tested("yard", "35")).await;
     let Err(SourceError::Protocol {

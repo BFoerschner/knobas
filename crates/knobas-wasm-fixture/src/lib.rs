@@ -1803,8 +1803,7 @@ impl Adapter for Fixture {
             return Ok(knobas_adapter_sdk::spi::direct::DirectAnswer::Done { line: None });
         }
         Err(knobas_adapter_sdk::spi::direct::undeclared(
-            &self.id,
-            &action.id,
+            &self.id, &action.id,
         ))
     }
 

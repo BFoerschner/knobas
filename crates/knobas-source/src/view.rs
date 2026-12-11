@@ -1115,9 +1115,7 @@ impl SourceView {
                 }
             }
             if let Some(test) = test
-                && !direct
-                    .iter()
-                    .any(|decl| decl.id == test.id && decl.check)
+                && !direct.iter().any(|decl| decl.id == test.id && decl.check)
             {
                 return Err(format!(
                     "the test of form {form} is source action {:?}, which the descriptor does not declare \

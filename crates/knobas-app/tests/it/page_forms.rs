@@ -253,7 +253,9 @@ async fn a_test_answers_at_once_and_changes_and_reads_nothing() {
         )
     };
     assert_eq!(
-        direct(tested(&item, &fields, &test_id, "35")).await.unwrap(),
+        direct(tested(&item, &fields, &test_id, "35"))
+            .await
+            .unwrap(),
         DirectReply::Done {
             line: Some(DirectLine {
                 tone: Tone::Ok,
@@ -262,7 +264,9 @@ async fn a_test_answers_at_once_and_changes_and_reads_nothing() {
         }
     );
     assert_eq!(
-        direct(tested(&item, &fields, &test_id, "45")).await.unwrap(),
+        direct(tested(&item, &fields, &test_id, "45"))
+            .await
+            .unwrap(),
         DirectReply::Refused {
             reason: "Reefer lane can't be set faster than 40 km/h: 45 km/h is over it".into()
         }

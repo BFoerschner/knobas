@@ -122,7 +122,10 @@ pub(crate) async fn direct_action(
 ) -> Result<DirectAnswer, SourceError> {
     let descriptor = source.descriptor_ref();
     let Some(index) = source.adapter().inner.families.pages.direct_action else {
-        return Err(knobas_source::direct::undeclared(&descriptor.id, &action.id));
+        return Err(knobas_source::direct::undeclared(
+            &descriptor.id,
+            &action.id,
+        ));
     };
     descriptor.declares_direct(&action.id)?;
     let protected = Needles::new(action.secrets().map(|secret| secret.expose().to_owned()));

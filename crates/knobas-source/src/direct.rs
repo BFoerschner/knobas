@@ -267,10 +267,7 @@ mod tests {
         assert_eq!(back, action);
         assert!(!format!("{action:?}").contains("Tide-Gauge"), "{action:?}");
         assert_eq!(
-            action
-                .secrets()
-                .map(SecretText::expose)
-                .collect::<Vec<_>>(),
+            action.secrets().map(SecretText::expose).collect::<Vec<_>>(),
             ["Tide-Gauge-7"]
         );
         assert_eq!(action.edited("speed"), Some("45"));
@@ -362,7 +359,10 @@ mod tests {
             "{refused:?}"
         );
         let mut wire = serde_json::to_value(&d).unwrap();
-        assert_eq!(wire["direct_actions"], json!([{ "id": "test_lane", "check": true }]));
+        assert_eq!(
+            wire["direct_actions"],
+            json!([{ "id": "test_lane", "check": true }])
+        );
         wire.as_object_mut().unwrap().remove("direct_actions");
         let older: crate::SourceDescriptor = serde_json::from_value(wire).unwrap();
         assert!(older.direct_actions.is_empty());
