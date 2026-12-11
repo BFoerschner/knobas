@@ -277,8 +277,8 @@ What an item held as it went (1.14.0, #2862), such as a process's variables. You
 - **`writes`**, in the order they happened: a `name`, the `entry` it happened at, that entry's instant `at` in RFC 3339, and what the name held `before` and `after`. Leave `before` out where it had no value, and `after` where it is gone, as a local one is when its path ends; a write has at least one of them. `local` is the line of a name that only one path of the item sees, such as `local to Scan`. It is drawn beside the name, in a dashed row under the item's own names. Two paths may each hold a local `tries`: a name together with its line is one row, so give every write of it the same line, the one that drops it too.
 - **A value** is text or a [loose file](#loose-files). A text has at most 64 KiB (`view::VALUE_TEXT`): cut a longer one and set `"cut": true`, and knobas says it is cut. A file names the loose file and what its chip `opens`: the chip's words, a path and a view state, for a message the tab that lists it with it picked. The same file may stand in several values of a view. knobas reads none of its bytes for this block.
 - **`before`** holds the values that stood before the first column, under your label: `Start` where you know what the item started with. Leave it out where you don't, and no column is drawn for it. The label may not be blank, and a name with its line stands there once. Put every name that held a value then in it, also one whose first write says so in its own `before`: without it here, no view draws the name in the columns before that write. A write at an entry before your first column counts as what stood there, so its value takes the earlier one's place under that label, and the battery fails one where you send no `before` to draw it in: give an entry that writes something a column of its own.
-- **`focus`** is the entry the block opens on: the one the address names, where you read an `entry` from it, else the one the item stands at. Its column is in view when the grid opens, and *At a step* opens on it and follows it until the reader picks another. A block that has columns names it.
-- **`stands`** is the entry the item stands at, whatever the block opens on: where a stopped item stopped, the newest of a running one. The grid draws its column in its tone and *At a step* marks it. Leave it out and knobas takes `focus` for it, which is wrong once the address opens the block on another entry, so send it always, also in a block over an earlier part that does not cover it: no column is then drawn so. `focus` and `stands` count in the item's whole record, as the columns do; a timeline's `focus` is a place among the entries it sends.
+- **`focus`** is the entry the block opens on: the one the address names, where you read an `entry` from it, else the one the item stands at, or the newest the block covers where its `window` leaves that one out. Its column is in view when the grid opens, and *At a step* opens on it and follows it until the reader picks another. A block that has columns names it.
+- **`stands`** is the entry the item stands at, whatever the block opens on: where a stopped item stopped, the newest of a running one. The grid draws its column in its tone and *At a step* marks it. Leave it out and knobas takes `focus` for it, which is wrong once the address opens the block on another entry, so send it with every block that has columns. It falls in a column, so give the entry the item stands at one though it wrote nothing, or among the entries the `window` leaves out, where no column is drawn so. `focus` and `stands` count in the item's whole record, as the columns do; a timeline's `focus` is a place among the entries it sends.
 - **`window`** says the block covers part of a longer record: `{"first": 27, "last": 526, "total": 527}` for the newest 500 entries of 527, and knobas says *Showing entries 27 to 526 of 527*. Entries stay counted in the whole, so the first column then starts at 27, cut to the window where its pass began before it, and `before` holds what stood there, labelled *Before entry 27*. Leave it out where the block covers everything.
 
 When the watch reads the address again, new columns and writes join and what is drawn stays where it is, so keep the entries a column covers the same from read to read, but for the newest column's and the one a window cuts. The battery's clause 44 holds all of this ([testing.md](testing.md#the-batterys-clauses)). The fixture draws one on a transfer's *Variables* tab.
@@ -532,14 +532,16 @@ Give a version written again the same `path` as the one it follows, so the reade
 The pick is in the address, under the `state_keys` key your file list names in `pick`, so anything that opens an address opens a loose file. The fixture opens a message with the transfer's path and its *Messages* tab:
 
 ```rust
-pub(crate) fn opening(transfer: &str, place: usize) -> (String, Value) {
+pub(crate) fn opening(transfer: &str, place: usize, stay: &Value) -> (String, Value) {
     let path = format!("{}{transfer}", crate::family::pages::TRANSFER);
-    (
-        path,
-        json!({ "message": [key(transfer, place)], "tab": [TAB] }),
-    )
+    let mut state = stay.clone();
+    state["message"] = json!([key(transfer, place)]);
+    state["tab"] = json!([TAB]);
+    (path, state)
 }
 ```
+
+`stay` is what the address keeps beside the message: its `entry`, and its `from` where it shows an earlier window. The state you hand takes the place of the address's whole one, so without them *Trace* and *Variables* would open back at the newest entries.
 
 Two ways use it: a chip on the [trace](#timeline) entry that heads the step that wrote the message, and the [links](#problem) of a stopped transfer's *Problem* block (the message its step read and the answer it got). A third needs no address of its own. *Overview*'s short list is a file list with `opens` set to the *Messages* tab ([File list](#file-list)), and knobas sets `pick` on each row. A fourth opens the tab without a pick: each transfer's row of the yard has a [link](#table) to its *Messages* tab (`row_link`, #2869), which picks the first. Each opens a message in one press, and none reads its bytes until then.
 

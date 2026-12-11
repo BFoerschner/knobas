@@ -8,15 +8,15 @@
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 
 export class SourceSetting<T> {
-  /** Each source's value as read or written. A source not read yet has no entry. */
+  /** Each key's value as read or written. A key not read yet has no entry. */
   readonly #held = new SvelteMap<string, T>();
-  /** The reads under way, by source, so a source is asked once. */
+  /** The reads under way, by key, so each is asked once. */
   readonly #asking = new Map<string, Promise<unknown>>();
-  /** The sources whose last read failed, until one answers. */
+  /** The keys whose last read failed, until one answers. */
   readonly #unanswered = new SvelteSet<string>();
-  /** What the backend last said it holds, by source: what a write that failed puts back. */
+  /** What the backend last said it holds, by key: what a write that failed puts back. */
   readonly #stored = new Map<string, T>();
-  /** The write of each source's last choice, whose answer alone is drawn: the next choice waits for it. */
+  /** The write of each key's last choice, whose answer alone is drawn: the next choice waits for it. */
   readonly #last = new Map<string, Promise<unknown>>();
 
   /**

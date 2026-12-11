@@ -6826,7 +6826,8 @@ before?: ValuesBefore,
 /**
  * The entry the block opens on: the one the address names, where
  * the adapter reads one from it, else the one the item stands or
- * stopped at. Counted from 0 in the item's whole record, unlike a
+ * stopped at, or the newest the block covers where its `window`
+ * leaves that one out. Counted from 0 in the item's whole record, unlike a
  * [`Block::Timeline`]'s `focus`, which is a place among that block's
  * own entries. It falls in a column, and is absent only where the
  * block has none (battery clause 44). Left out when `None`.
@@ -6839,8 +6840,10 @@ focus?: number,
  * Counted from 0 in the item's whole record, unlike a
  * [`Block::Timeline`]'s `focus`. It falls in a column, or among the
  * entries of the whole that `window` leaves out, and then no column
- * is drawn so (battery clause 44). `None`, the default, is an item
- * that stands at `focus`. Left out when `None`.
+ * is drawn so (battery clause 44): an entry the item stands at has a
+ * column, though it wrote nothing. `None`, the default, is an item
+ * that stands at `focus`, or a block without columns. Left out when
+ * `None`.
  */
 stands?: number, 
 /**

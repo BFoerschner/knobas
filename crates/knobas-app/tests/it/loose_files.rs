@@ -742,7 +742,18 @@ async fn after_a_decode_nothing_of_the_message_is_on_disk() {
                 let name = part.as_os_str().to_string_lossy();
                 name.starts_with("knobas-shot-") || name.starts_with("knobas-perf-")
             });
-            if component || browser {
+            // A vitest run beside them (another worktree's gate) writes each
+            // module it transforms, the fake front's too, under a random
+            // folder's `client`, named by a SHA-1.
+            let vitest = path.parent().is_some_and(|dir| dir.ends_with("client"))
+                && path.file_name().is_some_and(|name| {
+                    name.len() == 40
+                        && name
+                            .to_string_lossy()
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit())
+                });
+            if component || browser || vitest {
                 continue;
             }
             let Ok(bytes) = std::fs::read(&path) else {

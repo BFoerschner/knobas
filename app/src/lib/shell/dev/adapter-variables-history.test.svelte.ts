@@ -181,6 +181,40 @@ test("back from a message the picked step, the filter and the open history are a
   expect([atStep.picked(), valueHistory()]).toEqual(["47", null]);
 });
 
+test("another view state of the same transfer begins at its own focus, and each keeps its own place", async () => {
+  await openVariables(LONG, viewPicked("at_step"));
+  press(atStep.step("47"));
+  press(nameIn(atStep.element(), "box"));
+  // The same path, so what is drawn stays until the answer lands over it, the block in the same place.
+  location.hash = `${YARD}/transfer/${LONG}?entry=40&tab=variables`;
+  await until(() => atStep.picked() === "10", "the entry's own step never drew");
+  expect(valueHistory()).toBeNull();
+  press(atStep.step("12"));
+  history.back();
+  await until(() => atStep.picked() === "47", "the first address's step never drew again");
+  expect(valueHistory()?.name).toBe("box");
+  history.forward();
+  await until(() => atStep.picked() === "12", "the second address's step never drew again");
+  expect(valueHistory()).toBeNull();
+});
+
+test("a view with two such blocks keeps no place, since each would take the other's", async () => {
+  const two = () => {
+    const view = sliding(500, 6);
+    view.sections[0]!.blocks.push(structuredClone(view.sections[0]!.blocks[1]!));
+    return view;
+  };
+  await openSliding(two, viewPicked("at_step"));
+  await until(() => valuesViews().length >= 3, "the values never drew");
+  press(atStep.step("498"));
+  expect(atStep.picked()).toBe("498");
+  location.hash = `${YARD}/transfer/${LOAD}?tab=variables`;
+  await until(() => atStep().steps.some((step) => step.startsWith("Sail")), "the next transfer never drew");
+  history.back();
+  await until(() => atStep().steps.some((step) => step.startsWith("498")), "the two never drew again");
+  expect(atStep.picked()).toBe("500");
+});
+
 test("a watch read keeps it open and adds what was written since", async () => {
   fakeClock();
   await openVariables(RUNNING, viewPicked("grid"));

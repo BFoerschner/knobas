@@ -1063,9 +1063,10 @@ where
     //     among the values before the first column; its writes in order, by
     //     entry and instant, each with a value before or after and in a
     //     column's range or before the first one; its focus in a
-    //     column; where the item stands in one too, or outside the window;
-    //     a value's text at most `VALUE_TEXT`
-    //     bytes; and only keys its page names opened -- see `SourceView::check_values_by_step`. On the same addresses,
+    //     column; where the item stands in one too, or among the entries its
+    //     window leaves out; a value's text at most `VALUE_TEXT` bytes; and
+    //     only keys its page names opened -- see
+    //     `SourceView::check_values_by_step`. On the same addresses,
     //     the tabs among them, and on every item's detail, which names no
     //     keys. An item a held loose file names falls under 43.
     // 45. A picture can be drawn with its marks on it (spec #2857, #2866,
