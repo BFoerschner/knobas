@@ -1,10 +1,10 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # A loose file is named in a view and read on a press
 
-Stands beside [ADR-0059](0059-a-value-inside-a-file-is-read-like-a-file.md) and [ADR-0060](0060-a-command-runs-in-the-checkout-on-a-press-and-knobas-reads-what-it-prints.md), for [adapter pages](../../CONTEXT.md#adapter-page) ([ADR-0066](0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)) and any other [source view](../../CONTEXT.md#source-view). Origin #2759, slice 3 of the page in `mockups/orchestra/`, the grilling of 2026-12-10. Proposed until the slice's spec accepts it.
+Stands beside [ADR-0059](0059-a-value-inside-a-file-is-read-like-a-file.md) and [ADR-0060](0060-a-command-runs-in-the-checkout-on-a-press-and-knobas-reads-what-it-prints.md), for [adapter pages](../../CONTEXT.md#adapter-page) ([ADR-0066](0066-a-custom-role-may-have-a-page-which-its-adapter-composes-from-blocks.md)) and any other [source view](../../CONTEXT.md#source-view). Spec #2838, origin #2759, slice 3 of the page in `mockups/orchestra/`, the grilling of 2026-12-10. Accepted with #2839 (2026-12-10).
 
 ## Why
 
@@ -14,7 +14,7 @@ An integration server's message is a file in all but one way: it is in no reposi
 
 **A view names a [loose file](../../CONTEXT.md#loose-file) by a key its adapter owns, and knobas reads its bytes from the adapter only when a person presses to open it.**
 
-- **What a view carries.** The key, a path the adapter composes (for a message: its scenario, its variable, an ending from its content type), the content type, the size where known, whether it ever changes, the item it is where the mirror holds one, and the loose file it follows where there is one. Never a byte of its content. So a held read keeps the name and the size and nothing else.
+- **What a view carries.** The key, a path the adapter composes (for a message: its scenario and its variable, with no ending, so it is the same on every read and in every process), the content type and the size where known, whether it ever changes, the item it is where the mirror holds one, and the loose file it follows where there is one. Never a byte of its content. So a held read keeps the name and the size and nothing else.
 - **The read.** One new byte read of the interface, by the item or page address the view answered for and the key, into the host's byte sink, under a cap. Where the loose file names an item, knobas hands that item's payload to the read, as `view-with-payload` does (#2808). The adapter answers from its server while the server has the file and from the payload after, and says which. knobas never reads the payload's bytes itself (ADR-0007).
 - **Whole or not at all.** A loose file is read up to the pipeline's input cap and the adapter's own limit. Over either, the viewer says its size and why it was not read. Nothing is read in part.
 - **Kept for the session where it never changes.** A loose file the view marks as unchanging has its bytes and each chain's result kept in the read cache (ADR-0032), by the source and its key, for the session. Any other is read again on each press. Neither goes to `sync.held_read` or anywhere else on disk.
@@ -49,3 +49,9 @@ Rejected:
 - **Queued, as `CommitFile` is.** A queued write keeps its payload in `knobas.write_queue`, whose rows are never deleted and which every backup carries. An edited order would rest there for good.
 - **The viewer turned editable on the *Messages* tab.** The variables that go with the message would have no place.
 - **A dialog of knobas' own for a recovery.** knobas would have to know what a recovery is. A form field that holds a loose file is all it needs to know.
+
+## Corrected 2026-12-11: a path has no ending (#2891, spec #2838)
+
+This ADR first had a message's path end in what its content type names (`Shipping/desadvIn.xml`). A server names the type of some messages only once their bytes are read, so such a path would change after the first read, and `J` and `K` and a saved default would lose the variable in the next process (spec #2838, its comment of 2026-12-10, 11:26Z). The path stays the same on every read. It has an ending only where the adapter knows one for every such file before it reads a byte.
+
+The viewer makes up for the missing ending. The content type names the renderer where it is known, and where it is not, a text that is XML or JSON is opened as that, after a pipeline too. A default saved for `Shipping/desadvIn.*` takes `Shipping/desadvIn` on its page. The type the source learns from the first read redraws nothing in the file that is open.

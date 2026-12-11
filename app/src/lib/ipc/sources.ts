@@ -18,6 +18,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { invoke } from "./invoke";
 import type {
   LookingAgain,
+  LooseRead,
   AdapterPreview,
   AdapterStatus,
   ConnectionReport,
@@ -52,7 +53,7 @@ import type {
   UpdatePreview,
   WriteOpPayload,
 } from "./generated/sources";
-import type { Pace, PageAddress, PageRail, ShownView, SourceView, TableRow } from "./generated/entity";
+import type { LooseAt, LooseFile, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -99,6 +100,7 @@ export type {
   QueuedWrite,
   EntityRefresh,
   CaughtUp,
+  LooseRead,
   SeenRow,
   RefreshEnd,
   RefreshEnded,
@@ -266,6 +268,59 @@ export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean>
  */
 export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
   return invoke<SourceView | null>("page_view", { sourceId, address, behind });
+}
+
+/** What the byte read of a loose file came to (#2843), and its bytes: none but where it was read or kept. */
+export interface LooseGot {
+  read: LooseRead;
+  bytes: Uint8Array;
+}
+
+/**
+ * The bytes of loose file `file` that source `sourceId`'s view of `at` named (spec #2838, #2842, #2843, ADR-0069): read
+ * live on the press that opens it, a person's read. The answer is one of four outcomes: read now, kept (with when),
+ * too large (with its size and whose limit) or gone. Rejects with `invalid` for a source whose adapter reads no loose
+ * files, and otherwise as {@link pageView} does.
+ */
+export async function looseBytes(sourceId: string, at: LooseAt, file: LooseFile): Promise<LooseGot> {
+  const answer = await invoke<ArrayBuffer | ArrayLike<number>>("loose_bytes", { sourceId, at, file });
+  return unframeLoose(answer instanceof ArrayBuffer ? new Uint8Array(answer) : Uint8Array.from(answer));
+}
+
+/** The raw answer of `loose_bytes`: a line of {@link LooseRead}'s JSON, then the bytes. */
+export function frameLoose(read: LooseRead, bytes: Uint8Array = new Uint8Array()): Uint8Array {
+  const head = new TextEncoder().encode(`${JSON.stringify(read)}\n`);
+  const framed = new Uint8Array(head.length + bytes.length);
+  framed.set(head);
+  framed.set(bytes, head.length);
+  return framed;
+}
+
+/** {@link frameLoose} read back: JSON never holds a raw line break, so the first one ends the outcome. */
+export function unframeLoose(raw: Uint8Array): LooseGot {
+  const end = raw.indexOf(0x0a);
+  if (end < 0) throw new Error("the loose file's byte read answered no outcome");
+  return { read: JSON.parse(new TextDecoder().decode(raw.subarray(0, end))) as LooseRead, bytes: raw.slice(end + 1) };
+}
+
+/**
+ * A file pipeline over that loose file (#2842): `steps` over its bytes, read as {@link looseBytes} reads them, in the
+ * backend. The loose file's path names what the steps give. A step that fails is an answer.
+ */
+export function loosePiped(sourceId: string, at: LooseAt, file: LooseFile, steps: PipeStep[]): Promise<PipeRun> {
+  return invoke<PipeRun>("loose_piped", { sourceId, at, file, steps });
+}
+
+/**
+ * *Download* on that loose file (#2849, ADR-0059): what `steps` gave over it, saved to the Downloads folder under
+ * `name`, or where that is `null` the last part of the name the run gives its output (`statusIn.json.gz` through gunzip
+ * is `statusIn.json`), ended by its content type where it has no ending of its own (#2891), a free name beside a file
+ * there; answers the path. The value viewer gives its own name (#2845). `version` is its place among the files of its
+ * view at its path, which counts a later one's name. The backend runs the chain again where {@link loosePiped} runs it, so the decoded bytes never cross here. Rejects with
+ * the failed step and what it said, and writes nothing then.
+ */
+export function loosePipedSave(sourceId: string, at: LooseAt, file: LooseFile, steps: PipeStep[], name: string | null = null, version: number | null = null): Promise<string> {
+  return invoke<string>("loose_piped_save", { sourceId, at, file, steps, name, version });
 }
 
 /**

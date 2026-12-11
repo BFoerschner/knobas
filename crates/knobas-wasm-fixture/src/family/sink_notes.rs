@@ -13,7 +13,7 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
 }
 
 /// What the config asks a sync to tell the sink beside its items (#2653),
-/// in the current build only: an older build has no such import, so it
+/// from the 1.8.0 build on: an older build has no such import, so it
 /// reads neither key and syncs as it always did.
 #[derive(Debug, Default)]
 pub(crate) struct Asks {

@@ -45,8 +45,8 @@
 //! yard holds none.
 //!
 //! **A transfer's trace** (#2790): its address answers the trace the
-//! fixture derives from the clock (`lanes::trace`), in the current build
-//! alone. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
+//! fixture derives from the clock (`lanes::trace`), from the 1.11.0 build
+//! on. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
 //! *Steps* block after it, a segment per step the trace reached (#2792); a
 //! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
 //! draws the trace as a *Timeline* block (#2794), its first
@@ -61,7 +61,7 @@
 //!
 //! **An action that names its items** (#2801): scoped to a lane, the
 //! yard's head carries *Retry all N…*, which names every failed transfer of
-//! that lane as an entity id, in the current build alone. The shell asks
+//! that lane as an entity id, from the 1.11.0 build on. The shell asks
 //! once with the count and writes *Retry…* to each of them.
 //!
 //! **A stopped channel's banner** (#2802, 1.11.0): a transfer that reached
@@ -126,7 +126,7 @@ pub(crate) fn page_view(
                     .cloned()
                     .or_else(|| lanes::logged(key, now))
             });
-            // Its trace (#2790), in the current build alone.
+            // Its trace (#2790), from the 1.11.0 build on.
             #[cfg(since_1_11)]
             let trace = fixture.lanes.and_then(|now| lanes::trace(key, now));
             #[cfg(not(since_1_11))]
@@ -242,7 +242,9 @@ const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas
 /// record knobas kept (#2808): its head with no action and no pace, since
 /// nothing of it moves, saying so, the same two tabs and steps bar as its
 /// live address (#2794), and on `tab` *Trace* the kept `trace` as its
-/// *Timeline*, leading to `entry` (#2810), else its facts.
+/// *Timeline*, leading to `entry` (#2810), else its facts. No *Messages*
+/// tab (story 2, #2869): the record holds no message, and a tab opens on
+/// something.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn dropped(
     t: &lanes::Held,
@@ -263,7 +265,7 @@ fn dropped(
             "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
             "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
             "sub": format!("{GONE} At {}, step {} of {}.", t.step_name, t.step, t.steps),
-            "facts": [], "actions": [], "tabs": transfer_tabs(),
+            "facts": [], "actions": [], "tabs": kept_tabs(),
         }),
         steps(trace),
         if tab == Some(TRACE_TAB) {
@@ -547,7 +549,7 @@ fn counts(n: &dyn Fn(&str) -> usize, lane: Option<(&str, &str)>) -> Vec<Value> {
 }
 
 /// What a transfer's address starts with; its key follows (#2733).
-const TRANSFER: &str = "transfer/";
+pub(crate) const TRANSFER: &str = "transfer/";
 
 /// An address whose view holds two tables that name no `id` (#2773), which
 /// the host refuses: a read of one table's rows could not say which.
@@ -1118,14 +1120,17 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
 }
 
 /// One transfer's row at `now`. A transfer that has not ended counts its
-/// time on from its start.
+/// time on from its start. From the 1.13.0 build on, one the yard's log
+/// still reaches links its *Messages* tab (#2869); one it let go draws no
+/// such tab.
 fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
     let tone = tone(t.state);
     let (step, took, since) = match t.finished {
         Some(end) => (t.step, end - t.started, Value::Null),
         None => (t.step, now - t.started, json!(lanes::spelled(t.started))),
     };
-    json!({
+    #[cfg_attr(not(since_1_13), allow(unused_mut))]
+    let mut row = json!({
         "key": t.key,
         "path": format!("{TRANSFER}{}", t.key),
         "entity": format!("{source}:{}", t.key),
@@ -1142,7 +1147,12 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
             { "type": "instant", "at": lanes::spelled(t.started) },
             { "type": "duration", "seconds": took.max(0), "since": since },
         ],
-    })
+    });
+    #[cfg(since_1_13)]
+    if lanes::logged(&t.key, now).is_some() {
+        row["links"] = json!([crate::messages::row_link(&t.key)]);
+    }
+    row
 }
 
 /// One transfer's address (#2733): a head with its state and step, and
@@ -1206,13 +1216,21 @@ fn transfer(
         blocks.extend(trace.map(steps));
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(|trace| timeline(trace, t, entry)));
+        } else if tab == Some("messages")
+            && let Some(messages) = messages_tab(t)
+        {
+            blocks.push(messages);
         } else {
-            blocks.extend(problem(source, t, (yard, held), channels));
+            blocks.extend(problem(source, t, (yard, held), channels).map(|mut p| {
+                linked(&mut p, t);
+                p
+            }));
             let mut facts = facts;
             if let Some(facts) = facts.as_array_mut() {
                 facts.extend(times(t, now));
             }
             blocks.push(json!({ "type": "facts", "facts": facts }));
+            blocks.extend(short_messages(t));
         }
     }
     page(blocks)
@@ -1439,13 +1457,99 @@ fn entry_of(address: &PageAddress) -> Option<usize> {
     address.state.get("entry")?.first()?.parse().ok()
 }
 
-/// A transfer's two tabs (#2792), *Overview* and *Trace*, and no other: a
-/// tab a later slice brings is not drawn before it opens something.
+/// A transfer's tabs (#2792), *Overview* and *Trace*, and from the 1.13.0
+/// build on *Messages* (`tab=messages`, #2842), and no other: a tab a later
+/// slice brings is not drawn before it opens something.
 fn transfer_tabs() -> Value {
-    json!([
+    let mut tabs = json!([
         { "name": "Overview", "key": "tab", "value": null },
         { "name": "Trace", "key": "tab", "value": TRACE_TAB },
-    ])
+    ]);
+    #[cfg(since_1_13)]
+    if let Some(all) = tabs.as_array_mut() {
+        all.push(json!({ "name": "Messages", "key": "tab", "value": crate::messages::TAB }));
+    }
+    tabs
+}
+
+/// The tabs of a transfer drawn from the record knobas kept (#2808):
+/// [`transfer_tabs`] without *Messages* (story 2, #2869), which would open on
+/// nothing.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+fn kept_tabs() -> Value {
+    let mut tabs = transfer_tabs();
+    if let Some(all) = tabs.as_array_mut() {
+        all.retain(|tab| tab["value"] != "messages");
+    }
+    tabs
+}
+
+/// A transfer's *Messages* tab (#2842), from the 1.13.0 build on: the
+/// messages it wrote, as a file list. Nothing in an older build.
+#[cfg(since_1_13)]
+fn messages_tab(t: &lanes::Held) -> Option<Value> {
+    Some(crate::messages::file_list(
+        &t.key,
+        t.flow,
+        flow_steps(t),
+        t.state == "failed",
+    ))
+}
+#[cfg(not(since_1_13))]
+fn messages_tab(_: &lanes::Held) -> Option<Value> {
+    None
+}
+
+/// The names of the steps of `t`'s flow.
+#[cfg(since_1_13)]
+fn flow_steps(t: &lanes::Held) -> &'static [&'static str] {
+    lanes::FLOWS
+        .iter()
+        .find(|(flow, _)| *flow == t.flow)
+        .map_or(&[][..], |(_, steps)| *steps)
+}
+
+/// *Overview*'s short list of `t`'s messages (#2847), after its facts, from
+/// the 1.13.0 build on: each row opens the *Messages* tab with it picked.
+#[cfg(since_1_13)]
+fn short_messages(t: &lanes::Held) -> Option<Value> {
+    Some(crate::messages::short_list(
+        &t.key,
+        t.flow,
+        flow_steps(t),
+        t.state == "failed",
+    ))
+}
+#[cfg(not(since_1_13))]
+fn short_messages(_: &lanes::Held) -> Option<Value> {
+    None
+}
+
+/// `t`'s *Problem* block `problem` with its links (#2847), from the 1.13.0
+/// build on: the message its step read and the answer it got.
+#[cfg(since_1_13)]
+fn linked(problem: &mut Value, t: &lanes::Held) {
+    let links = crate::messages::links(&t.key, t.step);
+    if !links.is_empty() {
+        problem["links"] = json!(links);
+    }
+}
+#[cfg(not(since_1_13))]
+fn linked(_: &mut Value, _: &lanes::Held) {}
+
+/// The chips of a trace entry `entry` of `t` (#2847), from the 1.13.0 build
+/// on: a heading names the messages its step wrote.
+#[cfg(since_1_13)]
+fn message_chips(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
+    if entry.heading {
+        crate::messages::chips(&t.key, entry.step, t.steps)
+    } else {
+        Vec::new()
+    }
+}
+#[cfg(not(since_1_13))]
+fn message_chips(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
+    Vec::new()
 }
 
 /// A transfer's steps bar (#2792): a segment for each step its trace
@@ -1484,7 +1588,9 @@ fn steps(trace: &[lanes::Entry]) -> Value {
 /// to the millisecond, its tone, a step's start as a heading, the step as
 /// its label and what happened as its text. Where `t` failed or waits, that
 /// entry carries a chip of its lane, which opens the yard's table scoped to
-/// the lane, the other transfers that stopped beside it. The first
+/// the lane, the other transfers that stopped beside it. From the 1.13.0
+/// build on, a step's heading carries a chip for each message the step
+/// wrote, which opens it (#2847). The first
 /// [`TIMELINE_ENTRIES`] of a longer trace, with how many there are. It
 /// leads to `entry` (#2810), where that is an entry it sends.
 fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Value {
@@ -1499,10 +1605,14 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Va
             if entry.heading {
                 one["heading"] = json!(true);
             }
+            let mut chips = message_chips(entry, t);
             if matches!(entry.tone, "err" | "warn") {
-                one["chips"] = json!([
-                    { "label": t.lane, "path": "", "state": { "scope": [t.lane_key] } },
-                ]);
+                chips.push(
+                    json!({ "label": t.lane, "path": "", "state": { "scope": [t.lane_key] } }),
+                );
+            }
+            if !chips.is_empty() {
+                one["chips"] = json!(chips);
             }
             one
         })

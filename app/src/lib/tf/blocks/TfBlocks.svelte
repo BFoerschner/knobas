@@ -8,7 +8,7 @@
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
   its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
-  and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  a file list with the viewer beside its picked loose file (#2842), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
   stays in view. An arrangement draws what it holds with this same renderer and the same host, each
   block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
   (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
@@ -17,13 +17,14 @@
 -->
 <script module lang="ts">
   import type { Snippet } from "svelte";
-  import type { TableRow, ViewAction } from "../../ipc/entity";
+  import type { FileListEntry, TableRow, ViewAction } from "../../ipc/entity";
   import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
   import type { OlderState } from "../adapter-page/older.svelte";
   import type { LeftOutRow } from "../adapter-page/left-out.svelte";
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
+  import type { LooseReads } from "../render/TfLooseDraw.svelte";
 
   /**
    * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
@@ -106,7 +107,7 @@
      * `K` step through the rest. `null` where a row opens nothing: an item's detail, which stands on no page, draws every
      * row plain.
      */
-    openRow: ((rows: readonly WalkRow[], at: number, table: string) => void) | null;
+    openRow: ((rows: readonly WalkRow[], at: number, table: string, state?: ViewState) => void) | null;
     /**
      * The key of the row table `table` picks as it draws: the one the reader left when `Esc` brought them back from a walk
      * that table started (#2773).
@@ -142,6 +143,39 @@
      * Absent on a detail, which holds no such row.
      */
     leftOut?: LeftOutHost | undefined;
+    /**
+     * How a file list's viewer reads the loose file picked (spec #2838, #2842): its bytes and a pipeline over them, from
+     * the source, for the address the view answered for. Absent on a detail, whose file list draws no viewer.
+     */
+    loose?: LooseReads | undefined;
+    /**
+     * The page's keys on a file list with a viewer (spec #2838, #2846): `[` and `]` move its pick, and `J` and `K` carry
+     * its picked path to the next address. Absent on a detail, which has neither.
+     */
+    files?: FilesHost | undefined;
+  }
+
+  /** A file list's viewer as the page's keys reach it (#2846). */
+  export interface FileListKeys {
+    /** The path of the file the list shows, or `null` where it shows none. */
+    path: () => string | null;
+    /** Moves the pick `by` files, stopping at the ends: writes it to the address, and answers whether it moved. */
+    step: (by: 1 | -1) => boolean;
+  }
+
+  /** What a file list with a viewer asks of its page (#2846). */
+  export interface FilesHost {
+    /**
+     * The path picked on the address `J` or `K` left, where this address was reached by that step: the list that has no
+     * pick in the address shows the last file with it, else its first. `null` on any other address.
+     */
+    carried: () => string | null;
+    /** Whether `J` and `K` step here: the address was opened from a table, and the list says the two keys (#2892). */
+    walks: () => boolean;
+    /** The list joins the page's keys while it draws its viewer; answers its leave. */
+    join: (list: FileListKeys) => () => void;
+    /** Every loose file the view drawn names, over all its file lists in order (#2891): what *Download* counts among. */
+    named: () => readonly FileListEntry[];
   }
 
   /**
@@ -180,6 +214,7 @@
   import TfBlockFilters from "./TfBlockFilters.svelte";
   import TfBlockTable from "./TfBlockTable.svelte";
   import TfTimeline from "./TfTimeline.svelte";
+  import TfFileList from "./TfFileList.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
@@ -306,11 +341,21 @@
     {#if !headHoldsSteps(blocks, n - 1)}{@render stepsBar(block.steps)}{/if}
   {:else if block.type === "problem"}
     <!-- Builds' problem block (#2793), the shared one: the heading, the source's words, its actions, the quiet line. Its
-         actions press as an actions block's do, so a write to the item echoes on the page head. -->
+         actions press as an actions block's do, so a write to the item echoes on the page head. Its links (#2847) stand
+         beside them: each opens an address on the page and is no write, so a draw from the mirror leaves it a link. On a
+         detail, which stands on no page, a link leads nowhere and is not drawn. -->
+    {@const links = (block.links ?? []).flatMap((link) => {
+      const href = host.hrefOfPath(link.path, link.state ?? {});
+      return href === null ? [] : [{ label: link.label, href }];
+    })}
     {#snippet acts()}
-      <TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />
+      {#if block.actions.length > 0}<TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} />{/if}
+      {#each links as link, l (l)}<a class="tf-btn tf-sm tf-ghost" href={link.href}>{link.label}</a>{/each}
     {/snippet}
-    <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 ? acts : undefined} />
+    <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 || links.length > 0 ? acts : undefined} />
+  {:else if block.type === "file_list"}
+    <!-- Loose files and the viewer beside the picked one (#2842): the pick is a key of the address's view state. -->
+    <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

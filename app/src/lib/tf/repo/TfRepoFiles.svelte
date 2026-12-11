@@ -103,20 +103,23 @@
   import { Windowed } from "../../shell/windowed.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
   import { allRenderers, BYTES_CAP, type Renderer } from "../../render/registry";
-  import { defaultPipeline, MADE_DEFAULTS, makeDefaultPattern, openWith, withDefault, withPipeline } from "../../render/defaults";
-  import { rendererDefaults as appDefaults, type RendererDefaults } from "../../render/defaults.svelte";
+  import { defaultPipeline, MADE_DEFAULTS, makeDefaultPattern, openWith, withPipeline } from "../../render/defaults";
+  import { rendererDefaults as appDefaults, saveAsDefault, type RendererDefaults } from "../../render/defaults.svelte";
   import TfRendererSwitch from "../render/TfRendererSwitch.svelte";
   import { echoOn, settleEchoes, watchEchoes } from "../queued.svelte";
   import TfOpenIn from "../openin/TfOpenIn.svelte";
   import TfRunMenu from "../oneoff/TfRunMenu.svelte";
   import TfCommitFile from "./TfCommitFile.svelte";
   import TfFilePipeline from "../render/TfFilePipeline.svelte";
+  import TfPipeOffer from "../render/TfPipeOffer.svelte";
+  import TfStepFailure from "../render/TfStepFailure.svelte";
+  import TfPipeState from "../render/TfPipeState.svelte";
   import type { PipeRun, PipeStep } from "../../ipc/entity";
   import { entityFilePipedSave } from "../../ipc/entity";
   import { filesDeclaring, jsonQueryOpen, xmlCheck, xsdLocations } from "../../ipc/api";
   import type { Elsewhere } from "../../render/xsd-locate";
   import { elsewhereOf } from "../render/xsd/xsd-point";
-  import { inputOf, pipedFile, pipelinePattern, savedAs, sized, stepName, suggestion } from "../../render/pipeline";
+  import { isBinary, pipedFile, pipelinePattern, savedAs, suggestion } from "../../render/pipeline";
   import {
     commandSteps as appCommandSteps,
     namedPipelines as appPipelines,
@@ -127,7 +130,7 @@
   import type { RepoPorts } from "./TfRepo.svelte";
   import type { JarPorts } from "../render/TfJar.svelte";
   import TfFileDraw from "../render/TfFileDraw.svelte";
-  import type { FileDrawRepo } from "../render/file-draw";
+  import type { FileDrawFrom, FileDrawRepo } from "../render/file-draw";
   import { onRefreshed } from "./refreshed.svelte";
   import { ago } from "../../shell/time";
   import TfRepoLastCommit from "./TfRepoLastCommit.svelte";
@@ -442,7 +445,7 @@
   /** The bytes knobas reads of a working file (ADR-0049) as the file block the tab draws: text where it is UTF-8, else binary. */
   function diskBlock(full: string, bytes: Uint8Array): FileBlock {
     let text = "";
-    let binary = bytes.includes(0);
+    let binary = isBinary(bytes);
     if (!binary) {
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -1477,32 +1480,43 @@
 
   /**
    * **Suggestion chips** (#2265): with no pipeline on the file (none added, none a default), bytes that look gzip,
-   * zstd or base64 offer their unwrap step; it is never applied until clicked. *Not now* puts it away for the tab.
-   * A binary file's head is read through the byte read (kept by sha) only where no renderer reads its bytes.
+   * zstd or base64 offer their unwrap step, and text whose bytes are not UTF-8 offers Windows-1252 (#2841); it is
+   * never applied until clicked. *Not now* puts it away for the tab. A binary file's head is read through the byte
+   * read (kept by sha) only where no renderer reads its bytes; a text file's whole bytes only where its text shows
+   * U+FFFD, a byte UTF-8 did not read. Such a text file waits for that read before its first draw (`offerReading`), so
+   * the line comes with the file and never pushes it down (`just moves`' `offer-charset`); a read that fails offers
+   * nothing. The same file read again at a new commit stays drawn while its bytes are read.
    */
   const notNow = new SvelteSet<string>();
-  let sniffed = $state<{ key: string; head: Uint8Array } | null>(null);
+  let sniffed = $state.raw<{ key: string; file: string; bytes: Uint8Array | null } | null>(null);
   $effect(() => {
-    const read = bytesRead;
-    const key = bytesAt;
-    // Only a binary file nothing else draws: a PDF or an image reads its own bytes (and a PDF past its cap none).
+    const read = sniffRead;
+    const key = sniffAt;
+    // A file nothing else draws from its bytes: a PDF or an image reads its own (and a PDF past its cap none).
     if (read === null || key === null || steps !== null || renderer?.input === "bytes") return;
     if (untrack(() => sniffed?.key) === key) return;
     let live = true;
+    // A binary file's head is enough for its magic bytes; a text file's offer weighs all of them.
+    const keepAll = untrack(() => file !== null && !file.binary);
+    const which = untrack(() => sniffedFile);
     read().then(
       (bytes) => {
-        if (live) sniffed = { key, head: bytes.slice(0, 8) };
+        if (live) sniffed = { key, file: which, bytes: keepAll ? bytes : bytes.slice(0, 8) };
       },
-      () => {},
+      () => {
+        if (live) sniffed = { key, file: which, bytes: null };
+      },
     );
     return () => {
       live = false;
     };
   });
+  /** Whether the file could show an offer at all: no pipeline on it, not edited, not made, not put away. */
+  const offerable = $derived(file !== null && !editing && fileMade === null && steps === null && ports.piped !== undefined && !notNow.has(file.path));
   const suggested = $derived.by(() => {
-    if (file === null || editing || fileMade !== null || steps !== null || ports.piped === undefined || notNow.has(file.path)) return null;
-    const head = file.binary && sniffed !== null && sniffed.key === bytesAt ? sniffed.head : null;
-    return suggestion(file, head);
+    if (file === null || !offerable) return null;
+    const read = sniffed !== null && sniffed.key === sniffAt ? sniffed.bytes : null;
+    return suggestion(file, read);
   });
   let piped = $state<{ path: string; run: PipeRun } | null>(null);
   let piping = $state(false);
@@ -1542,6 +1556,18 @@
   const ran = $derived(piped !== null && file !== null && piped.path === file.path ? piped.run : null);
   const pipeFailure = $derived(ran !== null && ran.outcome === "failed" ? ran.failure : null);
   /**
+   * What a byte read of the file open now is keyed by: where it was read (the entity, the path, the commit it was read
+   * at or the checkout), or a generated file's token. Each read below (the whole text, the bytes, the offer's, the
+   * JAR's) takes it where it reads at all, so two reads of one file share a key.
+   */
+  const readKey = $derived(
+    file === null
+      ? null
+      : fileMade !== null
+        ? JSON.stringify(["made", fileMade.token, fileMade.rel])
+        : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
+  );
+  /**
    * **A text file past the source's cut** (spec #2234 story 16): Gitea's file view stops at 10,000 lines or 1 MB, so
    * such a file is read whole through the byte read (#2256, up to `BYTES_CAP`) at the commit it was read at, and the
    * windowed viewer draws all of it. Until the bytes answer, or where they cannot be read, the cut stands and says so.
@@ -1549,9 +1575,7 @@
   const wholeAt = $derived(
     file === null || file.binary || !file.truncated || file.size > BYTES_CAP || (ports.fileBytes === undefined && fileMade === null)
       ? null
-      : fileMade !== null
-        ? JSON.stringify(["made", fileMade.token, fileMade.rel])
-        : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
+      : readKey,
   );
   let whole = $state<{ key: string; text: string } | null>(null);
   $effect(() => {
@@ -1609,12 +1633,7 @@
   const switchPattern = $derived(drawn === null || opened === null ? "" : makeDefaultPattern(opened, drawn.path));
 
   async function makeDefault(path: string, chosen: Renderer) {
-    try {
-      await defaults.save(withDefault(defaults.list, switchPattern, chosen.id));
-      picks.delete(path);
-    } catch (cause) {
-      push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
-    }
+    if (await saveAsDefault((list) => defaults.save(list), defaults.list, switchPattern, chosen)) picks.delete(path);
   }
 
   /** What is typed into *Find in file*: it stays as the reader moves between files (#2299). */
@@ -1888,34 +1907,37 @@
    * no NUL in its head, so the source calls it text). Keyed by what it reads, so a re-read of the same file hands the
    * renderer the same function and it reads nothing again.
    */
-  const bytesAt = $derived(
-    file === null || !(file.binary || renderer?.input === "bytes")
-      ? null
-      : fileMade !== null
-        ? JSON.stringify(["made", fileMade.token, fileMade.rel])
-        : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
-  );
-  const bytesRead = $derived.by(() => {
+  const bytesAt = $derived(file === null || !(file.binary || renderer?.input === "bytes") ? null : readKey);
+  const bytesRead = $derived(bytesReader(bytesAt));
+  /** The byte read for a key `bytesAt` or `sniffAt` made. */
+  function bytesReader(key: string | null): (() => Promise<Uint8Array>) | null {
     const read = ports.fileBytes;
-    if (bytesAt !== null && fileMade !== null) {
-      const [, token, rel] = JSON.parse(bytesAt) as [string, string, string];
+    if (key !== null && fileMade !== null) {
+      const [, token, rel] = JSON.parse(key) as [string, string, string];
       return () => madePorts.fileBytes(token, rel);
     }
-    if (bytesAt === null || read === undefined) return null;
-    const [entityId, path, commit] = JSON.parse(bytesAt) as [string, string, string | null];
+    if (key === null || read === undefined) return null;
+    const [entityId, path, commit] = JSON.parse(key) as [string, string, string | null];
     return () => read(entityId, path, commit);
-  });
+  }
+  /**
+   * What the viewer's offer reads (#2265, #2841): a binary file's bytes where they are read anyway, else a text file's
+   * where its text shows U+FFFD, a byte UTF-8 did not read; `null` for any other file, which reads nothing more. A
+   * generated file is offered nothing, so its text is never read again for it.
+   */
+  const sniffAt = $derived(bytesAt ?? (file === null || file.binary || fileMade !== null || !file.text.includes("\uFFFD") ? null : readKey));
+  const sniffRead = $derived(sniffAt === bytesAt ? bytesRead : bytesReader(sniffAt));
+  /** Which file a read for the offer is of, whatever commit: the repository's entity and the path. */
+  const sniffedFile = $derived(file === null ? "" : JSON.stringify([at, file.path]));
+  /** A text file's own byte read for the offer (#2841) has not answered yet, on its first draw: the file waits for it. */
+  const offerReading = $derived(
+    offerable && sniffAt !== null && sniffAt !== bytesAt && sniffRead !== null && sniffed?.key !== sniffAt && sniffed?.file !== sniffedFile,
+  );
   /**
    * The JAR view's reads for the archive shown (ux19), bound to where it was read: keyed by what they read, so a
    * re-read of the same file hands the view the same reads and it reads nothing again.
    */
-  const jarAt = $derived(
-    file === null || drawAs !== "jar"
-      ? null
-      : fileMade !== null
-        ? JSON.stringify(["made", fileMade.token, fileMade.rel])
-        : bytesKey(at, file.path, fileReadAt(disk, file.path, file.commit ?? null), disk),
-  );
+  const jarAt = $derived(file === null || drawAs !== "jar" ? null : readKey);
   const jarPorts = $derived.by((): JarPorts | null => {
     const reads = ports.archive;
     if (jarAt === null || reads === undefined) return null;
@@ -2114,18 +2136,37 @@
    * A rendered file's words (a README, a diagram, a command's output) are ⌘F's (Round 17): `TfFileDraw` mounts the bar.
    */
   const drawnBytes = $derived(file !== null && drawn === shownFile && bytesRead !== null ? { read: bytesRead, size: file.size } : null);
-  /** The repository as the file's leaves read and move in it (#2581): the Code page's half of `TfFileDraw`. */
-  const fileRepo: FileDrawRepo = {
+  /** What the file's bytes can do (#2840): the half of `TfFileDraw` that a loose file fills too. */
+  const fileFrom: FileDrawFrom = {
     get id() {
       return repoId;
     },
+    get sha() {
+      return file?.sha ?? null;
+    },
+    asRead: (drawnNow) => drawnNow === shownFile,
+    // The file as the backend reads it where the view draws the file; else what the view draws (a pipeline's answer).
+    query: (doc) =>
+      doc === shownFile ? jsonQueryOpen({ entityId: at, path: doc.path, commit: fileReadAt(disk, doc.path, file?.commit ?? null) }) : jsonQueryOpen({ text: doc.text }),
+    pipeline: (inFile, filter) => pipes.set(inFile, [...(steps ?? []), { step: "jq", filter }]),
+    get values() {
+      const piped = ports.piped;
+      if (piped === undefined) return null;
+      return (inFile: string) => {
+        const entity = at;
+        const readAt = fileReadAt(disk, inFile, file?.commit ?? null);
+        return { run: (chain: PipeStep[]) => piped(entity, inFile, readAt, chain), save: (chain: PipeStep[], name: string) => entityFilePipedSave(entity, inFile, readAt, chain, name) };
+      };
+    },
+  };
+  /** The repository as the file's leaves read and move in it (#2581): what needs one, the Code page's own half. */
+  const fileRepo: FileDrawRepo = {
     get entity() {
       return at;
     },
     get file() {
-      return { path: file?.path ?? "", sha: file?.sha ?? null };
+      return { path: file?.path ?? "" };
     },
-    asRead: (drawnNow) => drawnNow === shownFile,
     get path() {
       return path;
     },
@@ -2161,19 +2202,6 @@
     },
     get schema() {
       return docSchema;
-    },
-    // The file as the backend reads it where the view draws the file; else what the view draws (a pipeline's answer).
-    query: (doc) =>
-      doc === shownFile ? jsonQueryOpen({ entityId: at, path: doc.path, commit: fileReadAt(disk, doc.path, file?.commit ?? null) }) : jsonQueryOpen({ text: doc.text }),
-    pipeline: (inFile, filter) => pipes.set(inFile, [...(steps ?? []), { step: "jq", filter }]),
-    get values() {
-      const piped = ports.piped;
-      if (piped === undefined) return null;
-      return (inFile: string) => {
-        const entity = at;
-        const readAt = fileReadAt(disk, inFile, file?.commit ?? null);
-        return { run: (chain: PipeStep[]) => piped(entity, inFile, readAt, chain), save: (chain: PipeStep[], name: string) => entityFilePipedSave(entity, inFile, readAt, chain, name) };
-      };
     },
   };
 
@@ -2760,7 +2788,7 @@
     {:else if fileSection === MISSING}
       <TfNothingHere message="{branch ?? 'This branch'} has no file at this path." href={repoHash(repoId)} action="All files" />
     {:else}
-      <TfWaiting phase={waitPhase({ drawn: file !== null || fileStranded, reading: fileReading && !fileStranded, failed: fileFailed !== null })} error={fileFailed} failClass="tf-fpad" shape="lines">
+      <TfWaiting phase={waitPhase({ drawn: (file !== null && !offerReading) || fileStranded, reading: fileReading && !fileStranded, failed: fileFailed !== null })} error={fileFailed} failClass="tf-fpad" shape="lines">
       {#if file !== null}
       {@const cut = file.path.lastIndexOf("/") + 1}
       {#if exampleHead !== null}
@@ -2835,22 +2863,16 @@
       {#if suggested !== null}
         {@const at = file.path}
         {@const chip = suggested}
-        <div class="tf-suggest" role="status">
-          <b>These bytes look {chip.kind}.</b>
-          <span>Nothing has been applied; you see the file as it is.</span>
-          <span class="tf-trail">
-            <button type="button" class="tf-btn tf-sm tf-primary" bind:this={suggestFace} onclick={() => pipes.set(at, [chip.step])}>Unwrap with {stepName(chip.step)}</button>
-            <button
-              type="button"
-              class="tf-btn tf-sm tf-ghost"
-              onclick={() => {
-                notNow.add(at);
-                // The line goes with the press, and *Pipeline* takes its place.
-                void tick().then(() => pipeFace?.focus());
-              }}>Not now</button
-            >
-          </span>
-        </div>
+        <TfPipeOffer
+          offer={chip}
+          bind:face={suggestFace}
+          onapply={() => pipes.set(at, [chip.step])}
+          onnotnow={() => {
+            notNow.add(at);
+            // The line goes with the press, and *Pipeline* takes its place.
+            void tick().then(() => pipeFace?.focus());
+          }}
+        />
       {/if}
       {#if steps !== null}
         {@const at = file.path}
@@ -2877,15 +2899,9 @@
           edited={pipes.has(at)}
         />
         {#if pipeFailure !== null}
-          <div class="tf-stepfail" role="alert">
-            <b>Step {pipeFailure.index + 1}, {pipeFailure.name}, failed.</b>
-            <div class="tf-sfcols">
-              <div><b>What it said</b><pre>{pipeFailure.error}</pre></div>
-              <div><b>Its input, {inputOf(steps, pipeFailure.index, stepCommands.list)}, {sized(pipeFailure.input.size)}</b><pre>{pipeFailure.input.head}</pre></div>
-            </div>
-          </div>
-        {:else if pipeRefused !== null}
-          <div class="tf-banner tf-err" role="alert">The pipeline could not read the file: {pipeRefused}</div>
+          <TfStepFailure failure={pipeFailure} {steps} commands={stepCommands.list} />
+        {:else}
+          <TfPipeState what="the file" refused={pipeRefused} />
         {/if}
       {/if}
       <!-- The leaf that draws the file, shared with Settings' *Try it on* (#2581). -->
@@ -2898,6 +2914,7 @@
         frame={(doc) => folderPorts.frame(doc)}
         room=".tf-fileview"
         find
+        from={fileFrom}
         repo={fileRepo}
         bind:typed
         bind:opener={specOpener}

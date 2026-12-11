@@ -23,14 +23,14 @@ const FAILURE = "Lift failed. The crane did not answer within 30 s.";
 /** The tabs the shown page's head draws, the open one marked `*`. */
 const tabs = () => [...(shown()?.querySelectorAll('nav:has(a[href$="tab=trace"]) a') ?? [])].map((a) => `${text(a)}${a.getAttribute("aria-current") === "page" ? "*" : ""}`);
 
-test("a transfer has two tabs, Overview and Trace, and its trace stands on Trace alone", async () => {
+test("a transfer has the tabs Overview, Trace and Messages, and its trace stands on Trace alone", async () => {
   await openPage(AT);
   await until(() => tabs().length > 0, "the tabs never drew");
-  expect(tabs()).toEqual(["Overview*", "Trace"]);
+  expect(tabs()).toEqual(["Overview*", "Trace", "Messages"]);
   expect(timeline()).toEqual([]);
   press(shown()!.querySelector('nav a[href$="tab=trace"]')!);
   await until(() => timeline().length > 0, "the trace never drew");
-  expect(tabs()).toEqual(["Overview", "Trace*"]);
+  expect(tabs()).toEqual(["Overview", "Trace*", "Messages"]);
 });
 
 test("Trace lists a transfer's entries oldest first to the millisecond, a step's start drawn as a heading", async () => {
@@ -39,8 +39,9 @@ test("Trace lists a transfer's entries oldest first to the millisecond, a step's
   await until(() => timeline().length > 0, "the trace never drew");
   const entries = timeline();
   expect(entries.map(({ heading, words }) => [heading, ...words])).toEqual([
-    [true, "Unlash", "Step 1 of 3"],
-    [true, "Lift", "Step 2 of 3"],
+    // A step's heading names the messages the step wrote (#2847).
+    [true, "Unlash", "Step 1 of 3", "statusIn", "desadvOut"],
+    [true, "Lift", "Step 2 of 3", "ordersOut", "statusIn · written again"],
     [false, "Lift", FAILURE, "Rail lane"],
   ]);
   // The fake's clock stands at noon: each step's heading 120 ms into its second, the failure 600 ms into its own.
@@ -176,10 +177,10 @@ test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace ho
 // -- A step's press brings its entry into view (#2810).
 
 /** The failed transfer's steps bar: *Unlash* (entry 0) passed, *Lift* (entry 1) failed. */
-const UNLASH = ["Unlash", "Step 1 of 3"];
+const UNLASH = ["Unlash", "Step 1 of 3", "statusIn", "desadvOut"];
 /** The failed transfer's *Trace* at entry `n`, as a step's press writes it. */
 const AT_ENTRY = (n: number) => `${AT}?entry=${n}&tab=trace`;
-const LIFT = ["Lift", "Step 2 of 3"];
+const LIFT = ["Lift", "Step 2 of 3", "ordersOut", "statusIn · written again"];
 
 test("a press on a step opens Trace with that step's heading in view and marked", async () => {
   const scrolled = watchScrolls();
@@ -190,7 +191,7 @@ test("a press on a step opens Trace with that step's heading in view and marked"
   press(steps.segment(1));
   await until(() => timeline().length === 3, "the trace never drew");
   expect(location.hash).toBe(AT_ENTRY(1));
-  expect(tabs()).toEqual(["Overview", "Trace*"]);
+  expect(tabs()).toEqual(["Overview", "Trace*", "Messages"]);
   expect(timeline.marked()).toEqual([LIFT]);
   await until(() => scrolled.length > 0, "the step's entry was never brought into view");
   expect(scrolled).toEqual([timeline.elements()[1]]);

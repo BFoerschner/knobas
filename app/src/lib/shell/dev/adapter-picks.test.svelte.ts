@@ -16,7 +16,7 @@ usePageHarness();
 const FIRST = ["reefer-89806319", "feeder-89806318", "rail-89806317", "reefer-89806316", "feeder-89806315", "rail-89806314"];
 
 /** The yard's columns, as `adapter-page.test.svelte.ts` reads them. */
-const COLUMNS = ["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took", "Actions"];
+const COLUMNS = ["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took", "Links", "Actions"];
 
 /** The Transfer column's first line, row by row. */
 const transfers = () => drawnRows().map((row) => lines(cells(row)[1])[0]);

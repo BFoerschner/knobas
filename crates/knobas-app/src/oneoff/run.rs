@@ -87,6 +87,20 @@ pub enum Target {
         folder: String,
         paths: Vec<String>,
     },
+    /// A loose file (ADR-0069; ADR-0060 amended 2026-12-10), named by its
+    /// source, the address or item its view answered for and the file the
+    /// view named, never by its bytes: the backend reads them and runs
+    /// `steps` over them itself, and the command gets what they gave on
+    /// stdin, in an empty folder made for the run.
+    Loose {
+        source_id: String,
+        at: knobas_source::view::LooseAt,
+        // Boxed, as the variant would otherwise outweigh the rest (#2843:
+        // a loose file names its item).
+        file: Box<knobas_source::view::LooseFile>,
+        #[serde(default)]
+        steps: Vec<crate::file_pipeline::PipeStep>,
+    },
 }
 
 impl Target {
@@ -112,6 +126,7 @@ impl Target {
             }
             Self::Made { path, .. } => path.clone(),
             Self::MadeFiles { paths, .. } => format!("{} generated files", paths.len()),
+            Self::Loose { file, .. } => file.path.clone(),
         }
     }
 }
@@ -349,6 +364,9 @@ pub struct Spawn {
     /// A run on a generated folder: its files, the only places, and the
     /// watch that says which of them the run changed.
     pub made: Option<super::made::Watch>,
+    /// Whether a place in its output may be a link: not on a loose file,
+    /// whose folder holds nothing and is gone once the run ends.
+    pub links: bool,
 }
 
 enum Chunk {
@@ -445,7 +463,12 @@ pub fn launch(runs: &Arc<Runs>, handle: &Arc<RunHandle>, spawn: Spawn) {
     let handle = Arc::clone(handle);
     std::thread::spawn(move || {
         let raw = Raw::new(spawn.wants, spawn.shows);
-        let held = spawn.made.as_ref().map(super::made::Watch::held);
+        // A loose file's run holds no file a place could name: none is a link.
+        let held = spawn
+            .made
+            .as_ref()
+            .map(super::made::Watch::held)
+            .or_else(|| (!spawn.links).then(Arc::default));
         let ended = consume(
             &handle,
             &mut child,
@@ -807,5 +830,52 @@ pub fn stdin_of(stdin: Stdin, placed: &Placed) -> Option<Vec<u8>> {
                 .collect();
             Some(picked.concat().into_bytes())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Target;
+
+    /// The IPC shape of a loose file's target (ADR-0060, amended
+    /// 2026-12-10; contract §10.8): kind `loose`, the source, the address its
+    /// view answered for and the loose file as the view named it, with the
+    /// chain; no bytes. A target sent with no chain reads as none.
+    #[test]
+    fn a_loose_file_s_target_crosses_by_its_source_and_key_with_its_chain() {
+        let wire = serde_json::json!({
+            "kind": "loose",
+            "source_id": "yard",
+            "at": {"page": {"page": "wasm-fixture:survey-desk", "path": "transfer/t-1", "state": {"message": ["t-1-m2"], "tab": ["messages"]}}},
+            "file": {"key": "t-1-m2", "path": "Restow/ordersOut", "content_type": "application/edifact", "size": 185, "unchanging": true},
+            "steps": [{"step": "gunzip"}],
+        });
+        let target: Target = serde_json::from_value(wire.clone()).unwrap();
+        let Target::Loose {
+            source_id,
+            at,
+            file,
+            steps,
+        } = &target
+        else {
+            panic!("a loose target: {target:?}");
+        };
+        assert_eq!(source_id, "yard");
+        assert!(
+            matches!(at, knobas_source::view::LooseAt::Page(page) if page.path == "transfer/t-1")
+        );
+        assert_eq!(
+            (file.key.as_str(), file.path.as_str()),
+            ("t-1-m2", "Restow/ordersOut")
+        );
+        assert_eq!(steps, &[crate::file_pipeline::PipeStep::Gunzip]);
+        assert_eq!(serde_json::to_value(&target).unwrap(), wire);
+
+        let mut bare = wire;
+        bare.as_object_mut().unwrap().remove("steps");
+        let Target::Loose { steps, .. } = serde_json::from_value(bare).unwrap() else {
+            panic!("a loose target");
+        };
+        assert!(steps.is_empty());
     }
 }

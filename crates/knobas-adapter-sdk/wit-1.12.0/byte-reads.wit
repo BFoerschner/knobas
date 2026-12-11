@@ -1,0 +1,80 @@
+package knobas:adapter@1.12.0;
+
+/// Byte reads, a family of `knobas:adapter@1.8.0` (spec #2638): bytes the
+/// source holds, written into a host-owned sink as a download is: file,
+/// artifact and attachment bytes, an attachment download, and the archive
+/// read.
+///
+/// Its interfaces are declared in this file, and its functions join the
+/// two worlds below.
+///
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it.
+world byte-reads-imports {
+    import byte-sink;
+}
+
+/// Where a byte read's bytes go (#2672), owned by the host, as
+/// `download-sink` is for a download: the component writes each chunk as it
+/// reads, so it never holds the file whole, and the host holds the cap. A
+/// byte read of this family writes here and nowhere else; bytes never cross
+/// as JSON.
+interface byte-sink {
+    use types.{source-error};
+
+    /// The next bytes of the answer, in order. A write that takes what the
+    /// read has written past the call's cap is refused with `sink`, and so
+    /// is every later one: the host keeps none of it and answers the read
+    /// as too large, with how much was offered as its size, whatever the
+    /// component then answers. Called outside a byte read, it is refused.
+    write: func(bytes: list<u8>) -> result<_, source-error>;
+}
+
+/// The byte reads a component answers (#2672). Each writes the bytes into
+/// `byte-sink` and answers JSON:
+/// `{"answer": "read" | {"too_large": {"size": N}} | null, "standing": "live" | "fixed" | "moving"}`.
+/// `"read"` is: what it wrote is the whole answer. `too_large` is a file
+/// longer than the cap, its size as the source says it, with nothing
+/// written. `null` is "this adapter reads none", as the trait's default.
+/// `standing` is optional; one that is left out is `live`
+/// (ADR-0065 *How a pure answer crosses*).
+interface bytes {
+    use types.{json, instance, source-error};
+
+    /// `knobas_source::Source::file_bytes`: the bytes of the file at `path`
+    /// in `entity`'s tree, read at `commit` (a file block's, handed back) or,
+    /// with none, at the entity's own reference, at most `cap` of them. A
+    /// read at a full commit sha may say `fixed`; one at a branch never. A
+    /// path that is no file is a `protocol` error.
+    file-bytes: func(instance: instance, entity: string, path: string, commit: option<string>, cap: u64) -> result<json, source-error>;
+
+    /// `knobas_source::Source::artifact_bytes` (#2673): the bytes of one
+    /// artifact file of run `entity`, at `path` as `run-artifacts` listed
+    /// it, at most `cap` of them: the file viewer's image or PDF. The read
+    /// is never kept (the run's artifacts are read live), so a `standing`
+    /// is ignored. A path that is no artifact file is a `protocol` error.
+    artifact-bytes: func(instance: instance, entity: string, path: string, cap: u64) -> result<json, source-error>;
+
+    /// `knobas_source::Source::attachment_bytes` (#2673): the bytes of one
+    /// attachment of `entity`, at most `cap` of them: a ticket's
+    /// screenshot, a password entry's file. `url` is the attachment's
+    /// address as the component emitted it into the mirror (a ticket's
+    /// declared `content`, a password entry's attachment id). The host
+    /// refuses, without a call, an `http(s)` address on a host the manifest
+    /// does not declare and an address of any other scheme; an address with
+    /// no scheme is an id the component resolves itself, unless it starts
+    /// with two slashes and so names a host of its own. An attachment is
+    /// kept once read, as its address names one file, so a `standing` is
+    /// ignored. For a source that fills the passwords role, the call is a
+    /// secret call: its log lines are dropped and none of its requests is
+    /// sent twice.
+    attachment-bytes: func(instance: instance, entity: string, url: string, cap: u64) -> result<json, source-error>;
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.7 still loads.
+world byte-reads-exports {
+    export bytes;
+}

@@ -6,7 +6,8 @@
     renderers; *Drawn by* on the panel picks one, else the default does, and the header's *Render as ▾* switches as on
     the Code page (and *Make default* writes the same default). A pipeline runs where the panel names one, or where a
     default names one for the file's name (*As the Code page does*); its bar is the Code page's, and a change runs at once.
-  - **The same drawing.** The Code page's own dispatch draws it (`TfFileDraw`, #2581), with no repository: Source's lines, Markdown, Mermaid, D2 and Graphviz, a page in the
+  - **The same drawing.** The Code page's own dispatch draws it (`TfFileDraw`, #2581), with no repository and nothing
+    filled for where it came from (#2840: no query, no value viewer): Source's lines, Markdown, Mermaid, D2 and Graphviz, a page in the
     frame that runs no script, a command renderer's output, an image, a PDF, the XML and JSON view, the API explorer and
     the schema explorer (a set of one file: nothing else is beside it). A JAR, which Code reads through the archive's
     backend reads, is not drawn here, and says so.
@@ -35,15 +36,18 @@
 
   import { folderRenderFrame, type CommandStep, type NamedPipeline, type RendererDefault } from "../../ipc/app";
   import { ipcErrorMessage } from "../../ipc";
-  import { defaultPipeline, makeDefaultPattern, openWith, withDefault } from "../../render/defaults";
-  import { inputOf, pipedFile, sized, stepName } from "../../render/pipeline";
+  import { defaultPipeline, makeDefaultPattern, openWith } from "../../render/defaults";
+  import { saveAsDefault } from "../../render/defaults.svelte";
+  import { pipedFile, sized } from "../../render/pipeline";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { renderPort, type RenderPort } from "../../render/port";
-  import { push } from "../../shell/toasts.svelte";
   import { isText, tryName } from "../settings/try-on";
   import TfFileDraw from "./TfFileDraw.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
   import TfRendererSwitch from "./TfRendererSwitch.svelte";
+  import TfStepFailure from "./TfStepFailure.svelte";
+  import TfPipeState from "./TfPipeState.svelte";
+  import { pipeRun } from "../../render/pipe-run.svelte";
 
   const realPorts: TryDrawPorts = { bytes: tryBytes, piped: tryPiped, commands: ipcCommands, frame: folderRenderFrame };
 
@@ -119,39 +123,14 @@
   });
   const steps = $derived(edited ?? named.steps);
 
-  let ran = $state.raw<PipeRun | null>(null);
-  let running = $state(false);
-  let pipeRefused = $state<string | null>(null);
-  $effect(() => {
-    const chain = steps;
-    const at = on;
-    ran = null;
-    pipeRefused = null;
-    if (chain.length === 0) {
-      running = false;
-      return;
-    }
-    let live = true;
-    running = true;
-    untrack(() => ports)
-      .piped(at, chain)
-      .then(
-        (answer) => {
-          if (!live) return;
-          running = false;
-          ran = answer;
-        },
-        (cause: unknown) => {
-          if (!live) return;
-          running = false;
-          pipeRefused = ipcErrorMessage(cause);
-        },
-      );
-    return () => {
-      live = false;
-    };
+  const piped = pipeRun(() => {
+    const [chain, at] = [steps, on];
+    return chain.length === 0 ? null : () => ports.piped(at, chain);
   });
-  const failure = $derived(ran !== null && ran.outcome === "failed" ? ran.failure : null);
+  const ran = $derived(piped.ran);
+  const running = $derived(piped.running);
+  const pipeRefused = $derived(piped.refused);
+  const failure = $derived(piped.failure);
 
   // -- what is drawn ---------------------------------------------------------------------------------------------------
 
@@ -185,12 +164,7 @@
 
   async function makeDefault(chosen: Renderer) {
     if (savedefaults === null || drawn === null || opened === null) return;
-    try {
-      await savedefaults(withDefault([...defaults], makeDefaultPattern(opened, drawn.path), chosen.id));
-      switched = null;
-    } catch (cause) {
-      push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
-    }
+    if (await saveAsDefault(savedefaults, defaults, makeDefaultPattern(opened, drawn.path), chosen)) switched = null;
   }
 </script>
 
@@ -223,17 +197,11 @@
     {:else if read.kind === "refused"}
       <div class="tf-banner tf-err" role="alert">Could not read {name}: {read.why}</div>
     {:else if pipeRefused !== null}
-      <div class="tf-banner tf-err" role="alert">The pipeline could not read {name}: {pipeRefused}</div>
+      <TfPipeState what={name} refused={pipeRefused} />
     {:else if failure !== null}
-      <div class="tf-stepfail" role="alert">
-        <b>Step {failure.index + 1}, {failure.name}, failed.</b>
-        <div class="tf-sfcols">
-          <div><b>What it said</b><pre>{failure.error}</pre></div>
-          <div><b>Its input, {inputOf(steps, failure.index, commandSteps)}, {sized(failure.input.size)}</b><pre>{failure.input.head}</pre></div>
-        </div>
-      </div>
+      <TfStepFailure {failure} {steps} commands={commandSteps} />
     {:else if drawn === null}
-      <p class="tf-empty tf-dim" role="status">Running {steps.map((s) => stepName(s, commandSteps)).join(" → ")}…</p>
+      <TfPipeState what={name} running={steps} commands={commandSteps} />
     {:else}
       {#if notTaken !== null}<div class="tf-banner tf-info" role="status">{notTaken} does not take {drawn.path}: it is drawn as the Code page would draw it.</div>{/if}
       <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} commands={ports.commands} frame={(doc) => ports.frame(doc)} room=".tf-try-view" />

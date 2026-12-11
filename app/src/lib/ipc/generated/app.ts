@@ -1,5 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
-import type { PipeStep } from "./entity";
+import type { LooseAt, LooseFile, PipeStep } from "./entity";
 
 /**
  * What the shell needs to decide what to draw.
@@ -832,7 +832,7 @@ export type OneOffStyle = { fg?: OneOffColour, bg?: OneOffColour, bold?: boolean
 /**
  * What a command is run on.
  */
-export type OneOffTarget = { "kind": "file", path: string, lines?: [number, number] | null, at?: string | null, } | { "kind": "folder", path: string, } | { "kind": "repository" } | { "kind": "commit", sha: string, } | { "kind": "range", base: string, head: string, path?: string | null, } | { "kind": "files", paths: Array<string>, } | { "kind": "made", renderer: string, folder: string, path: string, dir: boolean, lines?: [number, number] | null, } | { "kind": "made_files", renderer: string, folder: string, paths: Array<string>, };
+export type OneOffTarget = { "kind": "file", path: string, lines?: [number, number] | null, at?: string | null, } | { "kind": "folder", path: string, } | { "kind": "repository" } | { "kind": "commit", sha: string, } | { "kind": "range", base: string, head: string, path?: string | null, } | { "kind": "files", paths: Array<string>, } | { "kind": "made", renderer: string, folder: string, path: string, dir: boolean, lines?: [number, number] | null, } | { "kind": "made_files", renderer: string, folder: string, paths: Array<string>, } | { "kind": "loose", source_id: string, at: LooseAt, file: LooseFile, steps: Array<PipeStep>, };
 
 /**
  * A web address in a line: opened in the browser, nothing else.
@@ -885,7 +885,16 @@ renderer: string,
  * changes every pattern that names it. A row stored before the field
  * existed reads as none.
  */
-pipeline: string | null, };
+pipeline: string | null, 
+/**
+ * The adapter page the row was saved on (spec #2838, #2850,
+ * ADR-0059), by its custom role (`wasm-fixture:survey-desk`): it takes
+ * only the loose files of that page, never a repository's file. `None`
+ * takes files and loose files alike, which every row stored before the
+ * field existed reads as; left out of the row then, so it is stored as
+ * before.
+ */
+scope?: string, };
 
 /**
  * What a renderer reads on stdin: the file's text, or its bytes.

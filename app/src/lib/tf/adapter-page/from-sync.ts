@@ -61,6 +61,8 @@ function holdBlock(block: ViewBlock): ViewBlock {
     case "timeline":
     // A step's press sets a view state (#2792): it writes nothing.
     case "steps":
+    // A loose file is read on a press (#2842): it writes nothing.
+    case "file_list":
     // What it arranges is walked on its own.
     case "columns":
     case "stack":

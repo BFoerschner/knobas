@@ -1,0 +1,20 @@
+{
+  "application/xml": ".xml",
+  "text/xml": ".xml",
+  "application/json": ".json",
+  "application/x-ndjson": ".ndjson",
+  "application/pdf": ".pdf",
+  "text/markdown": ".md",
+  "text/html": ".html",
+  "text/csv": ".csv",
+  "text/plain": ".txt",
+  "application/java-archive": ".jar",
+  "application/zip": ".zip",
+  "application/gzip": ".gz",
+  "application/x-gzip": ".gz",
+  "application/edifact": ".edi",
+  "image/svg+xml": ".svg",
+  "image/jpeg": ".jpg",
+  "image/x-icon": ".ico",
+  "image/vnd.microsoft.icon": ".ico"
+}

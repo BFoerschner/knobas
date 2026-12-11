@@ -49,6 +49,22 @@ pub mod window;
 /// `list_entities` read under it.
 pub const ROW_CEILING: u32 = 500;
 
+/// The Downloads folder, where every *Download* and every saved run lands
+/// (#2869): one lookup for all of them, one refusal where it has none.
+///
+/// # Errors
+///
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) where this
+/// computer has no Downloads folder.
+pub fn downloads_dir() -> Result<std::path::PathBuf, crate::IpcError> {
+    dirs::download_dir().ok_or_else(|| {
+        crate::IpcError::new(
+            crate::IpcErrorCode::Internal,
+            "This computer has no Downloads folder.",
+        )
+    })
+}
+
 /// What the mirror tests of this directory read off `lib.rs` and the barrels.
 #[cfg(test)]
 pub(crate) mod mirror {

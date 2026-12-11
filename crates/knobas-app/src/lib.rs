@@ -1241,6 +1241,13 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // Several writes queued in one command, in order, all or none (spec #2784,
         // #2797), appended at the foot (§10.8).
         commands::entity::submit_writes,
+        // A loose file's bytes and a pipeline over them, read on a press
+        // (spec #2838, #2842), appended at the foot (§10.8).
+        commands::sources::loose_bytes,
+        commands::sources::loose_piped,
+        // *Download* on a loose file (spec #2838, #2849), appended at the foot
+        // (§10.8).
+        commands::sources::loose_piped_save,
     ]
 }
 

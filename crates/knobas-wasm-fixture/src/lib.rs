@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.11.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.13.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -227,6 +227,8 @@ mod fetch;
 mod lanes;
 #[cfg(since_1_8)]
 mod long_poll;
+#[cfg(since_1_13)]
+mod messages;
 #[cfg(since_1_8)]
 mod monitors;
 #[cfg(since_1_5)]
@@ -263,15 +265,22 @@ pub const PAGE: &str = "Survey desk";
 /// `state`, `q` and `range`, its filters (#2734); `scope`, the lane the rail
 /// picked (#2735). From 1.11.0, `entry`: the entry of a transfer's trace a
 /// step of its steps bar opens (#2792). From 1.12.0, `in`: the field the
-/// search reads (#2824).
+/// search reads (#2824). From 1.13.0, `message`: the message a transfer's
+/// *Messages* tab picks (#2842).
 #[cfg(not(since_1_11))]
 pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
 /// [`PAGE_STATE_KEYS`] of the 1.11.0 build, with `entry` (#2792).
 #[cfg(all(since_1_11, not(since_1_12)))]
 pub const PAGE_STATE_KEYS: [&str; 6] = ["tab", "state", "q", "range", "scope", "entry"];
-/// [`PAGE_STATE_KEYS`] from the 1.12.0 build on, with `in` (#2824).
-#[cfg(since_1_12)]
+/// [`PAGE_STATE_KEYS`] of the 1.12.0 build, with `in` (#2824).
+#[cfg(all(since_1_12, not(since_1_13)))]
 pub const PAGE_STATE_KEYS: [&str; 7] = ["tab", "state", "q", "range", "scope", "entry", "in"];
+/// [`PAGE_STATE_KEYS`] from the 1.13.0 build on, with `message`: the
+/// message a transfer's *Messages* tab picks (#2842).
+#[cfg(since_1_13)]
+pub const PAGE_STATE_KEYS: [&str; 8] = [
+    "tab", "state", "q", "range", "scope", "entry", "in", "message",
+];
 
 /// How often the page is read again while it is shown, by default (#2742):
 /// every 5 seconds, the mockup's pace, which is not knobas' own fallback, so
@@ -882,6 +891,13 @@ impl Fixture {
                 (None, Some(at)) => lanes::anew(&self.id, at, now),
                 _ => lanes::full(&self.id, now),
             });
+            // What it kept of each failed transfer's message it no longer
+            // has (#2843).
+            #[cfg(since_1_13)]
+            {
+                let kept = messages::kept_items(&self.id, &walk);
+                walk.extend(kept);
+            }
             // Its channels (#2796): all of them, or the ones that changed.
             #[cfg(since_1_11)]
             walk.extend(match read_at {
@@ -1172,6 +1188,9 @@ impl Adapter for Fixture {
                 .clone()
                 .with_page_draws(&[lanes::TRANSFER, channels::CHANNEL]);
         }
+        // The messages it keeps once gone from it (#2843).
+        #[cfg(since_1_13)]
+        entity_kinds.push(messages::kind());
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
@@ -1883,6 +1902,11 @@ impl Adapter for Fixture {
         {
             return Ok(RefreshAnswer::Item(found));
         }
+        // A kept message is not refreshed (#2843, `messages::kind`).
+        #[cfg(since_1_13)]
+        if messages::is_kept_item(key) {
+            return Ok(RefreshAnswer::NotOffered);
+        }
         // A lane or a transfer of the yard, as it stands now (#2724), the
         // landed row actions folded in (#2790).
         #[cfg(since_1_8)]
@@ -1999,6 +2023,28 @@ impl Adapter for Fixture {
         records: &[knobas_adapter_sdk::spi::page::PageRecord],
     ) -> Option<knobas_adapter_sdk::spi::page::PageRail> {
         family::pages::rail_draw(self, page, records)
+    }
+
+    /// A transfer's message (#2842), from the 1.13.0 build on: the bytes of
+    /// the loose file its *Messages* tab named.
+    #[cfg(since_1_13)]
+    fn loose_bytes(
+        &self,
+        at: &view::LooseAt,
+        key: &str,
+        payload: Option<&serde_json::Value>,
+        sink: &mut knobas_adapter_sdk::ByteSink,
+    ) -> Result<Option<knobas_adapter_sdk::LooseAnswer>, SourceError> {
+        self.healthy()?;
+        // Counted where a test reads it back (#2844).
+        if self.kept_script {
+            let asked: u64 = knobas_adapter_sdk::memory::get_text(messages::ASKS)
+                .and_then(|n| n.trim().parse().ok())
+                .unwrap_or(0);
+            knobas_adapter_sdk::memory::set_text(messages::ASKS, &(asked + 1).to_string())
+                .map_err(SourceError::protocol)?;
+        }
+        messages::loose_bytes(at, key, payload, sink)
     }
 
     /// The yard's rail counted from the mirror's counts (#2826), from the

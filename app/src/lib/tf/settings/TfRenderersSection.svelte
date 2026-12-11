@@ -18,6 +18,9 @@
   here or from the file viewer's *Render as ▾*, changed or removed here. A
   row naming a renderer that is gone says the built-in default applies.
 
+  #2850: a default saved on a loose file is kept for its adapter page (`scope`): its row names the page, *Only on
+  Survey desk*, and is removed as any other. The same pattern may stand once unscoped and once for each page.
+
   #2265: a default may also name a pipeline (a named pipeline's id), so a pattern's files open through it; a row
   may name only a pipeline, and its output then picks the renderer by its own name. The command steps and the named
   pipelines are `TfPipelinesSettings`.
@@ -57,7 +60,8 @@
   import type { CommandOutput, RendererDefault, RendererInput } from "../../ipc/app";
   import { COMMAND_PREFIX, installCommands } from "../../render/command";
   import { allRenderers } from "../../render/registry";
-  import { withDefault } from "../../render/defaults";
+  import { scoped, withDefault } from "../../render/defaults";
+  import { heldPages } from "../adapter-page/pages.svelte";
   import { rendererDefaults, type RendererDefaults } from "../../render/defaults.svelte";
   import { commandSteps, namedPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import TfDialog from "./TfDialog.svelte";
@@ -191,7 +195,7 @@
   async function addDefault() {
     const pattern = adding.pattern.trim();
     const pipeline = adding.pipeline === "" ? null : adding.pipeline;
-    const list = withDefault(defaults.list, pattern, adding.renderer).map((d) => (d.pattern.toLowerCase() === pattern.toLowerCase() ? { ...d, pipeline } : d));
+    const list = withDefault(defaults.list, pattern, adding.renderer).map((d) => (!scoped(d) && d.pattern.toLowerCase() === pattern.toLowerCase() ? { ...d, pipeline } : d));
     if (await storeDefaults(list)) adding = { pattern: "", renderer: "source", pipeline: "" };
   }
 
@@ -316,6 +320,13 @@
     drafts.forget(`renderer:${gone.id}`);
     refusal = null;
     rendererRemoved({ name: gone.name, at, item: draftOf(gone) });
+  }
+
+  /** The words a row kept for an adapter page adds to its pattern (#2850): the page by its name while it is installed. */
+  function onPage(d: RendererDefault): string {
+    if (!scoped(d)) return "";
+    const scope = d.scope;
+    return ` on ${[...heldPages().values()].find((page) => page.role === scope)?.name ?? scope}`;
   }
 
   async function removeDefault(at: number) {
@@ -453,13 +464,14 @@
       <table class="tf-tbl tf-rnd-tbl tf-rnd-defaults">
         <thead><tr><th>Files</th><th>Through</th><th>Open with</th><th><span class="tf-sr">Actions</span></th></tr></thead>
         <tbody>
-          {#each defaults.list as d, at (d.pattern)}
+          {#each defaults.list as d, at (`${d.scope ?? ""}\n${d.pattern}`)}
+            {@const where = onPage(d)}
             <tr>
-              <td><TfPath path={d.pattern} /></td>
+              <td><TfPath path={d.pattern} />{#if where !== ""}<div class="tf-small tf-dim">Only{where}</div>{/if}</td>
               <td>
                 <select
                   class="tf-select"
-                  aria-label="Open {d.pattern} through"
+                  aria-label="Open {d.pattern}{where} through"
                   title={d.pipeline === null ? "No pipeline" : (pipelines.list.find((p) => p.id === d.pipeline)?.name ?? d.pipeline)}
                   value={d.pipeline ?? ""}
                   onchange={(event) =>
@@ -475,7 +487,7 @@
               <td>
                 <select
                   class="tf-select"
-                  aria-label="Open {d.pattern} with"
+                  aria-label="Open {d.pattern}{where} with"
                   title={d.renderer === "" ? "The output's own" : (nameOf(d.renderer) ?? d.renderer)}
                   value={d.renderer}
                   onchange={(event) => void storeDefaults(defaults.list.map((row, i) => (i === at ? { ...row, renderer: event.currentTarget.value } : row)))}
@@ -487,7 +499,7 @@
                 {#if d.renderer !== "" && nameOf(d.renderer) === null}<span class="tf-small tf-dim tf-cut" title="Not installed: the built-in default applies.">Not installed: the built-in default applies.</span>{/if}
               </td>
               <td class="tf-right">
-                <button class="tf-btn tf-sm tf-ghost tf-danger" aria-label="Remove the default for {d.pattern}" onclick={() => void removeDefault(at)}>Remove</button>
+                <button class="tf-btn tf-sm tf-ghost tf-danger" aria-label="Remove the default for {d.pattern}{where}" onclick={() => void removeDefault(at)}>Remove</button>
               </td>
             </tr>
           {/each}

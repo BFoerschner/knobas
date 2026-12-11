@@ -11,6 +11,10 @@
   In a generated folder's bar (`made`, ADR-0060 amended 2026-11-25) every row runs on the folder knobas kept, never on
   the checkout, and nothing is greyed for a repository not cloned: the file's commands on the generated file shown, a
   rule, the folder's commands on the generated folder, a rule, the file commands that take two or more of its files.
+
+  On a loose file (`target` a loose one, ADR-0060 amended 2026-12-10) the menu lists only the commands that read the
+  whole file on stdin and hold no placeholder; every other is left out, not greyed, since it can never apply there.
+  Nothing is greyed for want of a checkout: the run is in an empty folder of its own.
 -->
 <script lang="ts">
   import "../css/oneoff.css";
@@ -19,7 +23,8 @@
   import { layers as sharedLayers, type Layers } from "../layers.svelte";
   import TfMenu from "../TfMenu.svelte";
   import TfCommand from "../TfCommand.svelte";
-  import { ago, endedShort, fill, shown, stateOf, takesCommit, takesFile, takesFolder, takesMadeFile, takesMadeFolder, takesRange, takesRepository } from "../../render/oneoff";
+  import { ago, endedShort, fill, sameTarget, shown, stateOf, takesCommit, takesFile, takesFolder, takesLoose, takesMadeFile, takesMadeFolder, takesRange, takesRepository } from "../../render/oneoff";
+  import { typeAfter } from "../../render/defaults";
   import { BATCH_MAX } from "../../render/oneoff.svelte";
   import { oneoffs as sharedStore, type OneOffs } from "../../render/oneoff.svelte";
   import { commandPageHash } from "../settings/command-page";
@@ -37,6 +42,7 @@
     made = null,
     priority = 1,
     small = true,
+    off = null,
     store = sharedStore,
     layers = sharedLayers,
   }: {
@@ -61,6 +67,8 @@
     /** Which `X` opens where several stand: the file's over the folder's over the repository's. */
     priority?: number;
     small?: boolean;
+    /** Why nothing can be run yet, which draws the button off: a loose file still being read, or one not read (#2891). */
+    off?: string | null;
     store?: OneOffs;
     layers?: Layers;
   } = $props();
@@ -94,9 +102,16 @@
   /** The generated file shown's commands, and the generated folder's. */
   const madeFile = $derived(made === null || made.shown === null ? [] : store.commands.filter((c) => takesMadeFile(c, made.shown!, facts)));
   const madeFolder = $derived(made === null ? [] : store.commands.filter((c) => takesMadeFolder(c, "", madeTop, facts)));
+  /**
+   * A loose file's content type. A command is handed what the chain gave (#2891), and past gunzip nobody knows its type,
+   * so there the type of the file as read hides no command.
+   */
+  const looseType = $derived(target.kind === "loose" ? (target.file.content_type ?? null) : null);
   const takes = $derived(
     store.commands.filter((c) =>
-      target.kind === "range"
+      target.kind === "loose"
+        ? takesLoose(c, target.file.path, looseType) || takesLoose(c, target.file.path, typeAfter(target.steps, looseType))
+        : target.kind === "range"
         ? takesRange(c, facts)
         : target.kind === "commit"
           ? takesCommit(c, facts)
@@ -119,7 +134,7 @@
   );
   const root = $derived(made !== null ? made.dir : (checkout?.path ?? null));
   /** A generated folder is run where knobas kept it: never greyed for a repository not cloned here. */
-  const notCloned = $derived(made === null && checkout !== undefined && root === null);
+  const notCloned = $derived(made === null && target.kind !== "loose" && checkout !== undefined && root === null);
   const sep = $derived(root !== null && /^[A-Za-z]:\\/.test(root) ? "\\" : "/");
 
   /** The run of `command` on this thing, as the target it runs on. */
@@ -145,11 +160,11 @@
     return "argv" in filled ? shown(filled.argv) : command.command;
   }
 
-  const key = $derived(JSON.stringify(made === null ? target : madeTarget(made.shown !== null)));
+  const thing = $derived(made === null ? target : madeTarget(made.shown !== null));
   function last(command: OneOff, t: OneOffTarget = targetFor(command)) {
-    return store.rows.find((r) => r.command === command.id && r.entity_id === entityId && JSON.stringify(r.target) === JSON.stringify(t));
+    return store.rows.find((r) => r.command === command.id && r.entity_id === entityId && sameTarget(r.target, t));
   }
-  const lastOfThing = $derived(store.rows.find((r) => r.entity_id === entityId && JSON.stringify(r.target) === key && r.kept));
+  const lastOfThing = $derived(store.rows.find((r) => r.entity_id === entityId && sameTarget(r.target, thing) && r.kept));
 
   function run(command: OneOff, t: OneOffTarget = targetFor(command)) {
     open = false;
@@ -157,14 +172,17 @@
   }
 
   // A generated folder's command page tries nothing: the path it would try is no file of the checkout (Fable).
-  const addHash = $derived(made !== null ? commandPageHash({ repo: entityId }) : commandPageHash({ repo: entityId, on: target.kind === "file" || target.kind === "folder" ? target.path : "" }));
+  const addHash = $derived(target.kind === "loose" ? commandPageHash() : made !== null ? commandPageHash({ repo: entityId }) : commandPageHash({ repo: entityId, on: target.kind === "file" || target.kind === "folder" ? target.path : "" }));
 
   // `X` opens the most specific menu standing.
   $effect(() => {
     const p = priority;
     return store.menu(p, () => {
-      if (!notCloned) open = true;
+      if (!notCloned && off === null) open = true;
     });
+  });
+  $effect(() => {
+    if (off !== null) open = false;
   });
 
   const tone = (c: OneOff, t: OneOffTarget = targetFor(c)) => {
@@ -191,8 +209,8 @@
     aria-haspopup="menu"
     aria-expanded={open}
     aria-label="Run…"
-    disabled={notCloned}
-    title={notCloned ? "Not cloned on this machine" : "Run one of your commands on this (X)"}
+    disabled={notCloned || off !== null}
+    title={off ?? (notCloned ? "Not cloned on this machine" : "Run one of your commands on this (X)")}
     onclick={(event) => {
       event.stopPropagation();
       open = !open;
@@ -225,7 +243,11 @@
         ><b>{command.name}</b><TfCommand command={willRun(command)} keepEnd />{#if row !== undefined}<span class="tf-oo-last"><span class="tf-dot {tone(command)}"></span>{endedShort(row.ended)}, {ago(row.started_at, Date.now())}</span>{/if}</button
       >
     {:else}
-      <span class="tf-oo-none">No command of yours runs on this. A command is a program of yours, such as a linter, run here on a press.</span>
+      <span class="tf-oo-none"
+        >{target.kind === "loose"
+          ? "No command of yours reads this file on stdin. Here a command gets the file on stdin, in an empty folder, so one that names a file, a folder or a line is not offered."
+          : "No command of yours runs on this. A command is a program of yours, such as a linter, run here on a press."}</span
+      >
     {/each}
     {/if}
     {#if many.length > 0}

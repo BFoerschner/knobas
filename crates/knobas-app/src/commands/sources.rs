@@ -285,6 +285,357 @@ pub async fn page_view<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// What the byte read of a loose file came to (spec #2838, #2843): the
+/// first line of [`loose_bytes`]' raw answer, its JSON, before the bytes.
+/// Every outcome but [`Read`](Self::Read) and [`Kept`](Self::Kept) comes
+/// with no bytes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case", tag = "outcome")]
+#[ts(export_to = "sources.ts")]
+pub enum LooseRead {
+    /// Read from the source's server now.
+    Read,
+    /// Answered from what the source kept of it, once its server no longer
+    /// has it: `at` is when it was kept, RFC 3339.
+    Kept { at: String },
+    /// Not read: `size` in bytes where known. `cap` is the most knobas
+    /// reads of a loose file where knobas refused it (`size` past it); `null`
+    /// where the source did, over its own limit or its server's.
+    TooLarge { size: Option<u64>, cap: Option<u64> },
+    /// The source's server no longer has it, and nothing kept it.
+    Gone,
+}
+
+/// The bytes of loose file `file` that source `source_id`'s view of `at`
+/// named (spec #2838, #2842, #2843, [`crud::loose_bytes`]), raw: a line of
+/// [`LooseRead`]'s JSON, then the bytes, none for an outcome that has none.
+/// Read on the press that opens it, in the interactive lane.
+///
+/// # Errors
+///
+/// See [`loose_bytes_inner`].
+#[tauri::command]
+pub async fn loose_bytes<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    at: knobas_source::view::LooseAt,
+    file: knobas_source::view::LooseFile,
+) -> Result<tauri::ipc::Response, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let (read, bytes) = loose_bytes_inner(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        crud::LooseRef {
+            source_id: &source_id,
+            at: &at,
+            file: &file,
+        },
+    )
+    .await?;
+    Ok(tauri::ipc::Response::new(framed(&read, &bytes)?))
+}
+
+/// [`loose_bytes`]' raw answer (#2843): `read`'s JSON on one line, then
+/// `bytes`. JSON never holds a raw line break, so the first one ends it;
+/// the shell's `unframeLoose` reads it back.
+///
+/// # Errors
+///
+/// `internal` where the outcome does not serialize.
+fn framed(read: &LooseRead, bytes: &[u8]) -> Result<Vec<u8>, IpcError> {
+    let mut answer = serde_json::to_vec(read).map_err(IpcError::internal)?;
+    answer.push(b'\n');
+    answer.extend_from_slice(bytes);
+    Ok(answer)
+}
+
+/// [`loose_bytes`]' body, reachable from a test: the outcome and the bytes
+/// as read.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps; `invalid` for a source whose adapter reads no loose files.
+pub async fn loose_bytes_inner(
+    pool: &sqlx::PgPool,
+    secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
+    registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    live: &crate::sources::live::LiveSources,
+    loose: crud::LooseRef<'_>,
+) -> Result<(LooseRead, Vec<u8>), IpcError> {
+    use knobas_source::view::{BYTES_CAP, LooseBytes};
+    let source_id = loose.source_id;
+    let read = crud::loose_bytes(pool, secrets, registry, live, loose)
+        .await
+        .map_err(|error| crate::sources::to_ipc(&error, Some(source_id)))?;
+    Ok(match read {
+        Some(LooseBytes::Read(bytes)) => (LooseRead::Read, bytes),
+        Some(LooseBytes::Kept { bytes, at }) => (LooseRead::Kept { at }, bytes),
+        Some(LooseBytes::TooLarge { size }) => (
+            LooseRead::TooLarge {
+                size,
+                cap: size
+                    .is_some_and(|size| size > BYTES_CAP)
+                    .then_some(BYTES_CAP),
+            },
+            Vec::new(),
+        ),
+        Some(LooseBytes::Gone) => (LooseRead::Gone, Vec::new()),
+        None => {
+            return Err(IpcError::invalid(format!(
+                "{source_id}'s adapter reads no loose files"
+            )));
+        }
+    })
+}
+
+/// A file pipeline over loose file `file` that source `source_id`'s view
+/// of `at` named (spec #2838, #2842): `steps` in order over its bytes, read
+/// as [`loose_bytes`] reads them, each on the last one's output, as
+/// `entity_file_piped` runs them over a repository's file. The loose file's
+/// path names its output. Every step is capped as there. Over a file its
+/// view marks as never changing, the run is kept for the session (#2844,
+/// `file_pipeline::run_on_loose`).
+///
+/// # Errors
+///
+/// As [`loose_bytes_inner`]; `invalid` for a loose file with no bytes to
+/// run over (too large, or no longer there); the saved command steps cannot
+/// be read. A step that fails is an answer.
+#[tauri::command]
+pub async fn loose_piped<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    at: knobas_source::view::LooseAt,
+    file: knobas_source::view::LooseFile,
+    steps: Vec<crate::file_pipeline::PipeStep>,
+) -> Result<crate::file_pipeline::PipeRun, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let commands = crate::commands::api::commands_for(&app, &steps).await?;
+    loose_piped_inner(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        crud::LooseRef {
+            source_id: &source_id,
+            at: &at,
+            file: &file,
+        },
+        &steps,
+        &commands,
+    )
+    .await
+}
+
+/// [`loose_piped`]'s body, reachable from a test: `commands` are the saved
+/// command steps a command step names.
+///
+/// # Errors
+///
+/// As [`loose_piped`].
+pub async fn loose_piped_inner(
+    pool: &sqlx::PgPool,
+    secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
+    registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    live: &crate::sources::live::LiveSources,
+    loose: crud::LooseRef<'_>,
+    steps: &[crate::file_pipeline::PipeStep],
+    commands: &[crate::file_pipeline::saved::CommandStep],
+) -> Result<crate::file_pipeline::PipeRun, IpcError> {
+    use crate::file_pipeline::LoosePiped;
+    let crud::LooseRef {
+        source_id, file, ..
+    } = loose;
+    let piped = crate::file_pipeline::run_on_loose(
+        pool,
+        secrets,
+        registry,
+        live,
+        loose,
+        steps,
+        commands,
+        crate::file_pipeline::Limits::default(),
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(source_id)))?;
+    let none = |why: &str| {
+        IpcError::invalid(format!(
+            "{} has no bytes to run a pipeline over: {why}",
+            file.path
+        ))
+    };
+    match piped {
+        LoosePiped::Ran(run) => Ok(run.as_ref().clone()),
+        LoosePiped::TooLarge => Err(none("it is too large to read")),
+        LoosePiped::Gone => Err(none("it is no longer there")),
+        LoosePiped::NoBytes => Err(IpcError::invalid(format!(
+            "{source_id}'s adapter reads no loose files"
+        ))),
+    }
+}
+
+/// *Download* on a loose file (spec #2838, #2849, ADR-0059): what `steps`
+/// gave over it, written to the Downloads folder under `name`, or where that
+/// is `None` the last part of the name the run gives its output
+/// (`statusIn.json.gz` through gunzip is `statusIn.json`), ended by its
+/// content type where it has no ending (#2891), a free name beside
+/// a file there; answers the path. The value viewer gives its own name
+/// (#2845), as it does to [`entity_file_piped_save`](crate::commands::entity::entity_file_piped_save).
+/// `version` (#2869) is the loose file's place among the files of its view
+/// at its path (#2891): a second one's own name takes `-2` before its ending.
+/// The run is read again where [`loose_piped`] reads it, so what it decoded
+/// never crosses to the web view and back. A run that failed writes nothing.
+/// The one press that writes a loose file's content to disk (ADR-0069).
+///
+/// # Errors
+///
+/// As [`loose_piped`]; a failed run, naming its step and what it said; no
+/// Downloads folder; the write.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn loose_piped_save<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    at: knobas_source::view::LooseAt,
+    file: knobas_source::view::LooseFile,
+    steps: Vec<crate::file_pipeline::PipeStep>,
+    name: Option<String>,
+    version: Option<u32>,
+) -> Result<String, IpcError> {
+    let state = crate::sources::state(&app)?;
+    let commands = crate::commands::api::commands_for(&app, &steps).await?;
+    let dir = crate::commands::downloads_dir()?;
+    let saved = loose_piped_save_inner(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        crud::LooseRef {
+            source_id: &source_id,
+            at: &at,
+            file: &file,
+        },
+        &steps,
+        &commands,
+        name.as_deref(),
+        version,
+        &dir,
+    )
+    .await?;
+    Ok(saved.display().to_string())
+}
+
+/// [`loose_piped_save`]'s body, reachable from a test: `dir` is the folder
+/// it saves into, `name` the name it saves under where one is given.
+/// Where none is, the run's name, with the ending its content type names
+/// where it has none of its own and `steps` change no more than the encoding
+/// ([`named_by_type`], #2891), and `version`, the loose file's place from 1
+/// among the files of its view at its path (spec #2838, its comment of
+/// 2026-12-10 10:56Z, #2891), counts a later one: the second saves as
+/// `<stem>-2<ending>`. Files that share a path share a name, so the name
+/// alone could not tell them apart.
+///
+/// # Errors
+///
+/// As [`loose_piped_save`].
+#[allow(clippy::too_many_arguments)]
+pub async fn loose_piped_save_inner(
+    pool: &sqlx::PgPool,
+    secrets: &std::sync::Arc<dyn knobas_secrets::SecretStore>,
+    registry: &std::sync::Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    live: &crate::sources::live::LiveSources,
+    loose: crud::LooseRef<'_>,
+    steps: &[crate::file_pipeline::PipeStep],
+    commands: &[crate::file_pipeline::saved::CommandStep],
+    name: Option<&str>,
+    version: Option<u32>,
+    dir: &std::path::Path,
+) -> Result<std::path::PathBuf, IpcError> {
+    let content_type = loose.file.content_type.as_deref();
+    let run = loose_piped_inner(pool, secrets, registry, live, loose, steps, commands).await?;
+    let own = match &run {
+        crate::file_pipeline::PipeRun::Done { name, .. } => {
+            counted(&named_by_type(name, steps, content_type), version)
+        }
+        // A failed run names nothing: `save_run_in` refuses it with its step.
+        crate::file_pipeline::PipeRun::Failed { .. } => String::new(),
+    };
+    crate::commands::entity::save_run_in(run, dir, name.unwrap_or(&own)).await
+}
+
+/// `name`, what `steps` gave a loose file of `content_type`, with the ending
+/// that type names where it has none (spec #2838, its comment of 2026-12-10
+/// 11:26Z, #2891): `orderXml` of `application/xml` is `orderXml.xml`. A step
+/// that gives an ending has named it already, and one that changes more than
+/// the encoding leaves a type nobody knows, so `name` stays as it is.
+fn named_by_type(
+    name: &str,
+    steps: &[crate::file_pipeline::PipeStep],
+    content_type: Option<&str>,
+) -> String {
+    use crate::file_pipeline::PipeStep;
+    let last = name.rfind('/').map_or(0, |slash| slash + 1);
+    let ended = name[last..].rfind('.').is_some_and(|dot| dot > 0);
+    let typed = steps
+        .iter()
+        .all(|step| matches!(step, PipeStep::Charset { .. }));
+    let ending = content_type
+        .filter(|_| !ended && typed)
+        .and_then(content_ending)
+        .unwrap_or_default();
+    format!("{name}{ending}")
+}
+
+/// The ending a content type names, `None` for one that names none: the
+/// viewer's `contentEnding` (`app/src/lib/render/defaults.ts`), which reads
+/// the same table.
+fn content_ending(content_type: &str) -> Option<String> {
+    static ENDINGS: std::sync::LazyLock<std::collections::HashMap<String, String>> =
+        std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!(
+                "../../../../app/src/lib/render/content-endings.json"
+            ))
+            .expect("content-endings.json is a map of strings")
+        });
+    let of = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    ENDINGS.get(&of).cloned().or_else(|| {
+        if of.ends_with("+xml") {
+            Some(".xml".to_owned())
+        } else if of.ends_with("+json") {
+            Some(".json".to_owned())
+        } else {
+            of.strip_prefix("image/").map(|kind| format!(".{kind}"))
+        }
+    })
+}
+
+/// `name` with `version`'s count before its ending (#2869): `statusIn.json`
+/// at 2 is `statusIn-2.json`, `statusIn.json.gz` `statusIn-2.json.gz`, and a
+/// name with no ending takes the count at its end. The first version, and
+/// one with no place, keeps the plain name.
+fn counted(name: &str, version: Option<u32>) -> String {
+    let Some(version) = version.filter(|version| *version > 1) else {
+        return name.to_owned();
+    };
+    let last = name.rfind('/').map_or(0, |slash| slash + 1);
+    // The ending starts at the last part's first dot, past a leading one.
+    let ending = name[last..]
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| *c == '.')
+        .map_or(name.len(), |(at, _)| last + at);
+    format!("{}-{version}{}", &name[..ending], &name[ending..])
+}
+
 /// The rail of source `source_id`'s adapter page `page`, the custom role
 /// (spec #2719, #2735, [`crud::page_rail`]): one source's rows, read live.
 /// `None` is no rail. The page stacks every source's answer into one tree.
@@ -1465,6 +1816,68 @@ mod tests {
         );
     }
 
+    /// The mirror sends a loose file's reads by their arguments' names
+    /// (#2843): the whole loose file the view named, not its key and path.
+    /// A save sends the version's place in its chain too (#2869).
+    #[test]
+    fn the_mirror_sends_a_loose_file_whole() {
+        use crate::commands::mirror::{invocation, keys};
+        for (command, args) in [
+            ("loose_bytes", &["sourceId", "at", "file"][..]),
+            ("loose_piped", &["sourceId", "at", "file", "steps"]),
+            (
+                "loose_piped_save",
+                &["sourceId", "at", "file", "steps", "name", "version"],
+            ),
+        ] {
+            assert_eq!(keys(invocation(MIRROR, command)), args, "{command}");
+        }
+    }
+
+    /// `loose_bytes`' raw answer is one line of the outcome's JSON, then the
+    /// bytes, none for an outcome that has none (#2843).
+    #[test]
+    fn a_loose_read_is_framed_as_its_outcome_s_line_then_its_bytes() {
+        use super::{LooseRead, framed};
+        for (read, bytes, wire) in [
+            (
+                LooseRead::Read,
+                &b"<a/>"[..],
+                &b"{\"outcome\":\"read\"}\n<a/>"[..],
+            ),
+            (
+                LooseRead::Kept {
+                    at: "2026-12-01T11:58:20Z".into(),
+                },
+                b"\n",
+                b"{\"outcome\":\"kept\",\"at\":\"2026-12-01T11:58:20Z\"}\n\n",
+            ),
+            (
+                LooseRead::TooLarge {
+                    size: Some(60),
+                    cap: Some(50),
+                },
+                b"",
+                b"{\"outcome\":\"too_large\",\"size\":60,\"cap\":50}\n",
+            ),
+            (
+                LooseRead::TooLarge {
+                    size: None,
+                    cap: None,
+                },
+                b"",
+                b"{\"outcome\":\"too_large\",\"size\":null,\"cap\":null}\n",
+            ),
+            (LooseRead::Gone, b"", b"{\"outcome\":\"gone\"}\n"),
+        ] {
+            assert_eq!(
+                String::from_utf8_lossy(&framed(&read, bytes).unwrap()),
+                String::from_utf8_lossy(wire),
+                "{read:?}"
+            );
+        }
+    }
+
     /// **`delete_source` tells the scheduler the source is gone** (#119).
     ///
     /// A source scan for the same reason as the one above: a
@@ -1596,6 +2009,79 @@ mod tests {
             "app/src/lib/ipc/sources.ts",
             36,
         );
+    }
+
+    /// A later file at one path saves under its count before its ending
+    /// (#2869, #2891): the first dot of the last part, past a leading
+    /// one, so a chain's endings stay whole; the first version, and one with
+    /// no place, keeps the plain name.
+    #[test]
+    fn a_counted_name_takes_the_count_before_its_ending() {
+        let cases = [
+            ("statusIn.json", None, "statusIn.json"),
+            ("statusIn.json", Some(1), "statusIn.json"),
+            ("statusIn.json", Some(2), "statusIn-2.json"),
+            ("statusIn.json.gz", Some(3), "statusIn-3.json.gz"),
+            ("invoiceOut", Some(2), "invoiceOut-2"),
+            (".env", Some(2), ".env-2"),
+            (".env.local", Some(2), ".env-2.local"),
+            (
+                "Shipping/v1.2/statusIn.json",
+                Some(2),
+                "Shipping/v1.2/statusIn-2.json",
+            ),
+        ];
+        for (name, version, want) in cases {
+            assert_eq!(super::counted(name, version), want, "{name} at {version:?}");
+        }
+    }
+
+    /// A name with no ending takes its content type's (#2891), with no steps
+    /// or with ones that change the encoding alone; a name that has one keeps
+    /// it, and after any other step the type is nobody's to know.
+    #[test]
+    fn a_name_with_no_ending_takes_its_content_type_s() {
+        use crate::file_pipeline::{Charset, PipeStep};
+        let charset = [PipeStep::Charset {
+            charset: Charset::Windows1252,
+        }];
+        let cases = [
+            (
+                "Shipping/orderXml",
+                &[][..],
+                Some("application/xml"),
+                "Shipping/orderXml.xml",
+            ),
+            (
+                "Shipping/orderXml",
+                &[],
+                Some("Text/XML; charset=utf-8"),
+                "Shipping/orderXml.xml",
+            ),
+            (
+                "a.b/orderXml",
+                &charset,
+                Some("application/soap+xml"),
+                "a.b/orderXml.xml",
+            ),
+            ("photo", &[], Some("image/png"), "photo.png"),
+            ("orderXml", &[], None, "orderXml"),
+            ("orderXml", &[], Some("application/x-own"), "orderXml"),
+            ("order.txt", &[], Some("application/xml"), "order.txt"),
+            (
+                "statusIn",
+                &[PipeStep::Gunzip],
+                Some("application/gzip"),
+                "statusIn",
+            ),
+        ];
+        for (name, steps, content_type, want) in cases {
+            assert_eq!(
+                super::named_by_type(name, steps, content_type),
+                want,
+                "{name} of {content_type:?}"
+            );
+        }
     }
 }
 

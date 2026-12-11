@@ -1261,6 +1261,14 @@ builds: boolean,
 items: Array<string>, };
 
 /**
+ * What the byte read of a loose file came to (spec #2838, #2843): the
+ * first line of [`loose_bytes`]' raw answer, its JSON, before the bytes.
+ * Every outcome but [`Read`](Self::Read) and [`Kept`](Self::Kept) comes
+ * with no bytes.
+ */
+export type LooseRead = { "outcome": "read" } | { "outcome": "kept", at: string, } | { "outcome": "too_large", size: number | null, cap: number | null, } | { "outcome": "gone" };
+
+/**
  * How a source writes a kind's prose (#2308): `text` (drawn as it is),
  * `markdown` (CommonMark with GitHub's extensions, Gitea's), or `jira_wiki`
  * (Jira's wiki markup: `h1.`, `{code}`, `*bold*`). The shell draws the last

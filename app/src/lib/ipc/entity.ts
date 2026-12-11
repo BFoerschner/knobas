@@ -340,6 +340,7 @@ export type {
   Republication,
   PageAddress,
   PageCrumb,
+  PageLink,
   Pace,
   PageTab,
   ColumnKind,
@@ -403,6 +404,8 @@ export type {
   WorkingTreeState,
   WriteAsk,
 } from "./generated/entity";
+// A loose file in a view (spec #2838, #2842): the file list block's entries, and what its byte read is asked by.
+export type { FileListEntry, LooseAt, LooseFile } from "./generated/entity";
 
 /**
  * The most rows `list_entities` and `room_suggestions` answer in one read:

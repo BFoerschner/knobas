@@ -177,6 +177,11 @@ export const QUIET: ReadonlySet<string> = new Set([
   "page_view",
   // The answer it last read (#2730): the held store, which no kept read answers from.
   "page_held",
+  // A loose file's bytes and a pipeline over them (#2842): the source's own read on a press, never kept here.
+  "loose_bytes",
+  "loose_piped",
+  // Its *Download* (#2849): the same read, written to the Downloads folder, which no kept read answers from.
+  "loose_piped_save",
   // The rail of a source's page (#2735): the source's own read, never kept here.
   "page_rail",
   // The rail drawn from the mirror (#2739): the backend draws it on each ask, nothing kept here.

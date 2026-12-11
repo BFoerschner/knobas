@@ -4,6 +4,8 @@
  * `kind_of`, `check` and `fill` that the menus and *It will run* read (held to the Rust by `oneoff-twin.json`).
  */
 import { secondsLabel } from "../time/format";
+import { contentEnding } from "./defaults";
+import { endingOf } from "./json-sniff";
 import type { OneOff, OneOffEnded, OneOffFinding, OneOffKind, OneOffLine, OneOffPlace, OneOffResultKind, OneOffStdin, OneOffStyle, OneOffTarget, OneOffUrl } from "../ipc/oneoff";
 
 /** One piece of a line: its text, its classes, and the place or address it is a link to. */
@@ -200,7 +202,20 @@ export function targetLabel(target: OneOffTarget, repo: string, rendererName: (i
       return `${target.base}..${target.head} of ${repo}`;
     case "files":
       return `${many(target.paths.length, "file", "files")} of ${repo}`;
+    case "loose":
+      return `${target.file.path} in ${repo}`;
   }
+}
+
+/**
+ * Whether two targets are the same thing to run on: a loose file is its source, its key and its chain, whatever order
+ * its address's words were written in; any other is equal as written.
+ */
+export function sameTarget(a: OneOffTarget, b: OneOffTarget): boolean {
+  if (a.kind === "loose" || b.kind === "loose") {
+    return a.kind === "loose" && b.kind === "loose" && a.source_id === b.source_id && a.file.key === b.file.key && JSON.stringify(a.steps) === JSON.stringify(b.steps);
+  }
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 // -- the twins of knobas_core::checkout::oneoff --------------------------------------------------------------------
@@ -440,6 +455,40 @@ export function takesMadeFile(c: OneOff, path: string, facts: Facts): boolean {
 /** Whether `c` takes a generated folder's folder at `path` (`""` its top), whose own files are `own`. */
 export function takesMadeFolder(c: OneOff, path: string, own: readonly string[] | null, facts: Facts): boolean {
   return gitName(c) === null && takesFolder(c, path, own, facts);
+}
+
+/** The first placeholder `command` holds, as written (`{file}`), if any (`knobas_core::checkout::oneoff::first_placeholder`). */
+export function firstPlaceholder(command: string): string | null {
+  for (const w of words(command) ?? []) {
+    const name = namesIn(w)?.[0];
+    if (name !== undefined) return `{${name}}`;
+  }
+  return null;
+}
+
+/**
+ * Whether `c`'s file patterns take the loose file at `path` of content type `contentType` (#2891): by its path, or by
+ * its path with the ending its type names. A path with no ending whose type names none, or says no more than *text*, is
+ * hidden from no command: whether `*.edi` takes it would be a guess.
+ */
+function takesLoosePath(c: OneOff, path: string, contentType: string | null): boolean {
+  if (c.files.length === 0) return true;
+  const ending = contentEnding(contentType);
+  if (c.files.some((p) => glob(p, path) || (ending !== null && glob(p, `${path}${ending}`)))) return true;
+  return endingOf(path) === "" && (ending === null || ending === ".txt");
+}
+
+/**
+ * Whether `c` can take a loose file at all (ADR-0060 amended 2026-12-10): its stdin is the whole file and it holds no
+ * placeholder. One kept to some repositories takes none: a loose file is in none.
+ */
+export function readsLoose(c: { command: string; stdin: OneOffStdin; repos: readonly string[]; repo_holds: readonly string[] }): boolean {
+  return c.stdin === "file" && words(c.command) !== null && firstPlaceholder(c.command) === null && c.repos.length === 0 && c.repo_holds.length === 0;
+}
+
+/** Whether `c` takes the loose file at `path`: it can take one, and its file patterns take this one. */
+export function takesLoose(c: OneOff, path: string, contentType: string | null = null): boolean {
+  return readsLoose(c) && takesLoosePath(c, path, contentType);
 }
 
 /** Whether `c` takes the repository itself. */

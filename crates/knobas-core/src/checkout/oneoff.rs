@@ -359,6 +359,21 @@ impl From<super::open::TemplateError> for Refusal {
     }
 }
 
+/// The first placeholder `command` holds, as written (`{file}`), if any: a
+/// command on a loose file holds none (ADR-0060, amended 2026-12-10).
+///
+/// # Errors
+///
+/// The command does not split into words.
+pub fn first_placeholder(command: &str) -> Result<Option<String>, Refusal> {
+    for word in words(command)? {
+        if let Some(name) = names_in(&word)?.first() {
+            return Ok(Some(format!("{{{name}}}")));
+        }
+    }
+    Ok(None)
+}
+
 /// The placeholder names in `word`, in order.
 fn names_in(word: &str) -> Result<Vec<&str>, Refusal> {
     let mut out = Vec::new();

@@ -949,39 +949,23 @@ pub(crate) async fn save_run(
     run: crate::file_pipeline::PipeRun,
     name: &str,
 ) -> Result<String, IpcError> {
-    use base64::Engine as _;
-    use tokio::io::AsyncWriteExt as _;
-    let bytes = match run {
-        crate::file_pipeline::PipeRun::Done { output, .. } => match output {
-            crate::file_pipeline::PipeOutput::Text { text } => text.into_bytes(),
-            crate::file_pipeline::PipeOutput::Bytes { base64, .. } => {
-                base64::engine::general_purpose::STANDARD
-                    .decode(base64)
-                    .map_err(IpcError::internal)?
-            }
-        },
-        crate::file_pipeline::PipeRun::Failed { failure } => {
-            return Err(IpcError::invalid(format!(
-                "step {}, {}, failed: {}",
-                failure.index + 1,
-                failure.name,
-                failure.error
-            )));
-        }
-    };
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            crate::IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
-    let (saved, mut file) = crate::downloads::create_free(&dir, &crate::downloads::safe_name(name))
-        .await
-        .map_err(|(at, error)| IpcError::internal(format!("{}: {error}", at.display())))?;
-    file.write_all(&bytes)
-        .await
-        .map_err(|error| IpcError::internal(format!("{}: {error}", saved.display())))?;
-    Ok(saved.display().to_string())
+    let dir = crate::commands::downloads_dir()?;
+    Ok(save_run_in(run, &dir, name).await?.display().to_string())
+}
+
+/// [`save_run`] into `dir`: what a run gave, written under `name` (its last
+/// part, made safe, or a free name beside a file there); answers the path. A
+/// run that failed is refused with its failure and writes nothing.
+///
+/// # Errors
+///
+/// A failed run; the write.
+pub(crate) async fn save_run_in(
+    run: crate::file_pipeline::PipeRun,
+    dir: &std::path::Path,
+    name: &str,
+) -> Result<std::path::PathBuf, IpcError> {
+    crate::downloads::save(dir, name, &run.into_bytes()?).await
 }
 
 /// The bytes of `path` at the working tree or the index of `entity_id`'s

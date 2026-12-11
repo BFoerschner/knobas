@@ -475,6 +475,22 @@ const EVENTS_JSON = JSON.stringify({
 const WRAPPED: Record<string, { inner: string; size: number }> = {
   "fixtures/events.json.gz": { inner: EVENTS_JSON, size: 49_357 },
 };
+/**
+ * `?fake-pipeline`'s file in ISO 8859-1 (#2841): an EDIFACT order whose buyer is `Müller`. The source reads it as text
+ * with U+FFFD where UTF-8 fails, as `file_text::capped` does; the byte read answers one byte a character; the `charset`
+ * step reads them back.
+ */
+const LATIN1: Record<string, string> = {
+  "edi/orders-1252.edi": "UNA:+.? 'UNB+UNOC:3+TIDEWATER+ACME+261029:0814+1'UNH+1+ORDERS:D:96A:UN'NAD+BY+++Müller GmbH'UNT+3+1'UNZ+1+1'\n",
+};
+const latin1Bytes = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0));
+/**
+ * `?fake-pipeline`'s UTF-8 file that writes U+FFFD itself (#2841): its text shows the character, so the viewer reads its
+ * bytes, and they are valid UTF-8, so it offers nothing.
+ */
+const WRITES_FFFD: Record<string, string> = {
+  "docs/decoding.md": "# Decoding\n\nA byte UTF-8 cannot read is drawn as \uFFFD, U+FFFD REPLACEMENT CHARACTER.\n",
+};
 
 /**
  * `?fake-binary`'s files (#2260): binary files in payout-service's tree, read through the byte read. A three-page
@@ -603,6 +619,8 @@ function filesOf(repoId: string, branch: string | null): Record<string, string> 
       ...(query.has("fake-md-hostile") ? { "docs/hostile.md": HOSTILE_MD } : {}),
       // `?fake-pipeline` (#2264): a gzipped JSON file to unwrap.
       ...(query.has("fake-pipeline") ? Object.fromEntries(Object.keys(WRAPPED).map((path) => [path, ""])) : {}),
+      ...(query.has("fake-pipeline") ? Object.fromEntries(Object.entries(LATIN1).map(([path, text]) => [path, new TextDecoder().decode(latin1Bytes(text))])) : {}),
+      ...(query.has("fake-pipeline") ? WRITES_FFFD : {}),
       // `?fake-binary` (#2260): binary files; the text here is a stand-in, `binaryOf` has their bytes.
       ...(query.has("fake-binary") ? Object.fromEntries(Object.keys(BINARY).map((path) => [path, ""])) : {}),
       ...(query.has("fake-openapi") ? openapiFiles() : {}),
@@ -906,6 +924,8 @@ export function repoFileBytes(entityId: string, path: string): Uint8Array | unde
   if (files === null) return undefined;
   // A wrapped fixture's bytes start as gzip's do, so the viewer offers its unwrap (#2265).
   if (WRAPPED[path] !== undefined) return Uint8Array.of(0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0x03);
+  // A file in ISO 8859-1 answers its own bytes, so the viewer offers Windows-1252 (#2841).
+  if (LATIN1[path] !== undefined && files[path] !== undefined) return latin1Bytes(LATIN1[path]);
   const held = repoId === PAYOUT ? xmlHeld.binary.get(path) : undefined;
   if (held !== undefined) return held;
   const image = repoId === PAYOUT ? (binaryOf(path) ?? PAYOUT_IMAGES[path]) : undefined;
@@ -1078,7 +1098,8 @@ function fakeJq(filter: string, input: unknown): unknown[] {
 
 /**
  * `entity_file_piped` for the repositories this module draws (#2264): gunzip unwraps a `?fake-pipeline` file by
- * name, jq is {@link fakeJq}, pretty-print JSON re-lays it; any other step fails, naming the dev fake.
+ * name, Windows-1252 reads the ISO 8859-1 one, jq is {@link fakeJq}, pretty-print JSON re-lays it; any other step
+ * fails, naming the dev fake.
  */
 export function repoFilePiped(entityId: string, path: string, steps: PipeStep[]): PipeRun | undefined {
   // `?fake-diff-pipeline`'s fixture at the newest commit (after) and its parent (before).
@@ -1121,6 +1142,8 @@ export function repoFilePiped(entityId: string, path: string, steps: PipeStep[])
         text = gz.inner;
         gz = undefined;
         name = name.replace(/\.gz$/, "");
+      } else if (step.step === "charset" && step.charset === "windows1252" && index === 0 && LATIN1[path] !== undefined) {
+        text = LATIN1[path];
       } else if (gz !== undefined) {
         return fail("the input is not JSON: expected value at 1:1");
       } else if (step.step === "jq") {

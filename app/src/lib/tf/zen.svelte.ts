@@ -27,6 +27,9 @@ export const ZEN_KEY_LABEL = ZEN_KEY.toUpperCase();
  * and the rails on a page's left with their side edges.
  */
 export const ZEN_HIDES = [
+  ".tf-pv:has(.tf-filelist-view) > :not(:has(> .tf-bmain))",
+  ".tf-full:has(.tf-filelist-view) .tf-blk:not(:has(.tf-filelist))",
+  ".tf-filelist > .tf-filelist-files",
   ".tf-full > .tf-crumbs",
   ".tf-full > .tf-fhead",
   ".tf-full > .tf-tabs",
@@ -48,7 +51,27 @@ class Zen {
   /** Whether the reader asked for it. */
   on = $state(false);
   /** Whether the page shown is one of Code's (the shell says so). */
-  here = $state(false);
+  code = $state(false);
+  /**
+   * How many loose-file viewers are drawn (spec #2838, #2842): Zen works on a loose file as on a file, so a page that
+   * draws a file list's viewer is Zen's while it does.
+   */
+  viewers = $state(0);
+  /** Whether Zen works on the page shown: a Code page, or one that draws a loose file's viewer. */
+  get here(): boolean {
+    return this.code || this.viewers > 0;
+  }
+  /**
+   * A loose file's viewer drawn (#2842): Zen works while it stands. Answers its leave, which ends Zen with the last
+   * viewer on a page that is none of Code's, as leaving Code does.
+   */
+  viewer(): () => void {
+    this.viewers += 1;
+    return () => {
+      this.viewers -= 1;
+      if (!this.here) this.on = false;
+    };
+  }
   /** Whether the page is drawn in Zen mode now. */
   get shown(): boolean {
     return this.on && this.here;

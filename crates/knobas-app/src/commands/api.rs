@@ -170,21 +170,10 @@ pub async fn api_set_servers<R: tauri::Runtime>(
 /// `not_found` once the body is no longer kept; the folder or the write fails.
 #[tauri::command]
 pub async fn api_save_answer(id: u64, name: String) -> Result<String, IpcError> {
-    use tokio::io::AsyncWriteExt as _;
     let bytes = send::body(id, false)
         .ok_or_else(|| IpcError::new(IpcErrorCode::NotFound, "The answer is no longer kept."))?;
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
-    let (path, mut file) = crate::downloads::create_free(&dir, &crate::downloads::safe_name(&name))
-        .await
-        .map_err(|(path, error)| IpcError::internal(format!("{}: {error}", path.display())))?;
-    file.write_all(&bytes)
-        .await
-        .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
+    let dir = crate::commands::downloads_dir()?;
+    let path = crate::downloads::save(&dir, &name, &bytes).await?;
     Ok(path.display().to_string())
 }
 
@@ -196,19 +185,8 @@ pub async fn api_save_answer(id: u64, name: String) -> Result<String, IpcError> 
 /// No Downloads folder, or the file cannot be written.
 #[tauri::command]
 pub async fn xsd_save_example(name: String, text: String) -> Result<String, IpcError> {
-    use tokio::io::AsyncWriteExt as _;
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
-    let (path, mut file) = crate::downloads::create_free(&dir, &crate::downloads::safe_name(&name))
-        .await
-        .map_err(|(path, error)| IpcError::internal(format!("{}: {error}", path.display())))?;
-    file.write_all(text.as_bytes())
-        .await
-        .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
+    let dir = crate::commands::downloads_dir()?;
+    let path = crate::downloads::save(&dir, &name, text.as_bytes()).await?;
     Ok(path.display().to_string())
 }
 

@@ -93,10 +93,13 @@ pub async fn set_oneoff_commands(
 /// Runs saved command `command` on `target` of `entity_id`'s checkout. Its
 /// lines follow on `channel` in batches, the last one carrying how it ended.
 /// A generated folder's target runs in the folder `made_token` names, where
-/// knobas kept it (ADR-0060, amended 2026-11-25).
+/// knobas kept it (ADR-0060, amended 2026-11-25). A loose file's target
+/// (amended 2026-12-10) is read from its source and through its chain here,
+/// and handed to the command on stdin; `entity_id` is not read for it.
 ///
 /// # Errors
-/// As [`crate::oneoff::start`].
+/// As [`crate::oneoff::start`]; for a loose file, as
+/// [`crate::oneoff::start_loose_in`] and [`loose_input`].
 #[tauri::command]
 pub async fn oneoff_run<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -108,6 +111,38 @@ pub async fn oneoff_run<R: tauri::Runtime>(
     channel: Channel<Batch>,
 ) -> Result<Started, IpcError> {
     let pool = lifecycle.pool()?;
+    if let Target::Loose {
+        source_id,
+        at,
+        file,
+        steps,
+    } = &target
+    {
+        let state = crate::sources::state(&app)?;
+        let commands = crate::commands::api::commands_for(&app, steps).await?;
+        let read = loose_input(
+            &state.pool,
+            &state.secrets,
+            &state.registry,
+            &state.live,
+            crate::sources::crud::LooseRef {
+                source_id,
+                at,
+                file,
+            },
+            steps,
+            &commands,
+        );
+        return crate::oneoff::start_loose_in(
+            &Runs::global(),
+            &pool,
+            &command,
+            target.clone(),
+            read,
+            Arc::new(ChannelSink::new(&app, channel)),
+        )
+        .await;
+    }
     crate::oneoff::start(
         &pool,
         &entity_id,
@@ -117,6 +152,49 @@ pub async fn oneoff_run<R: tauri::Runtime>(
         Arc::new(ChannelSink::new(&app, channel)),
     )
     .await
+}
+
+/// What a command on a loose file gets on stdin (ADR-0060, amended
+/// 2026-12-10): the bytes of `file`, read from source `source_id` for `at` as
+/// the viewer reads them, through `steps` where there are any. A step that
+/// fails refuses the run, naming the step.
+///
+/// # Errors
+///
+/// As [`crate::commands::sources::loose_bytes_inner`] with no steps, else as
+/// [`crate::commands::sources::loose_piped_inner`];
+/// [`Invalid`](crate::IpcErrorCode::Invalid) naming a step that failed.
+pub async fn loose_input(
+    pool: &sqlx::PgPool,
+    secrets: &Arc<dyn knobas_secrets::SecretStore>,
+    registry: &Arc<dyn knobas_sync::scheduler::AdapterRegistry>,
+    live: &crate::sources::live::LiveSources,
+    loose: crate::sources::crud::LooseRef<'_>,
+    steps: &[crate::file_pipeline::PipeStep],
+    commands: &[crate::file_pipeline::saved::CommandStep],
+) -> Result<Vec<u8>, IpcError> {
+    use crate::commands::sources::LooseRead;
+    if steps.is_empty() {
+        let (read, bytes) =
+            crate::commands::sources::loose_bytes_inner(pool, secrets, registry, live, loose)
+                .await?;
+        return match read {
+            LooseRead::Read | LooseRead::Kept { .. } => Ok(bytes),
+            LooseRead::TooLarge { .. } => Err(IpcError::invalid(format!(
+                "{} is too large to read, so no command runs on it",
+                loose.file.path
+            ))),
+            LooseRead::Gone => Err(IpcError::invalid(format!(
+                "{} is no longer there, so no command runs on it",
+                loose.file.path
+            ))),
+        };
+    }
+    let run = crate::commands::sources::loose_piped_inner(
+        pool, secrets, registry, live, loose, steps, commands,
+    )
+    .await?;
+    run.into_bytes()
 }
 
 /// Tries saved command `command` on pasted text, a chosen file or a chosen
@@ -191,7 +269,6 @@ pub async fn oneoff_save(
     result: bool,
     file: Option<String>,
 ) -> Result<String, IpcError> {
-    use tokio::io::AsyncWriteExt as _;
     let gone = || {
         IpcError::new(
             crate::IpcErrorCode::NotFound,
@@ -209,18 +286,8 @@ pub async fn oneoff_save(
             .ok_or_else(gone)?
             .into_bytes()
     };
-    let dir = dirs::download_dir().ok_or_else(|| {
-        IpcError::new(
-            crate::IpcErrorCode::Internal,
-            "This computer has no Downloads folder.",
-        )
-    })?;
-    let (path, mut out) = crate::downloads::create_free(&dir, &crate::downloads::safe_name(&name))
-        .await
-        .map_err(|(path, error)| IpcError::internal(format!("{}: {error}", path.display())))?;
-    out.write_all(&bytes)
-        .await
-        .map_err(|error| IpcError::internal(format!("{}: {error}", path.display())))?;
+    let dir = crate::commands::downloads_dir()?;
+    let path = crate::downloads::save(&dir, &name, &bytes).await?;
     Ok(path.display().to_string())
 }
 

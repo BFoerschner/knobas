@@ -83,7 +83,7 @@ use chrono::{DateTime, Utc};
 
 use knobas_secrets::SecretStore;
 use knobas_source::grants::{RefusedWrite, WriteAsk};
-use knobas_source::view::{FileBytes, SourceView, Standing, WithStanding};
+use knobas_source::view::{FileBytes, LooseBytes, SourceView, Standing, WithStanding};
 use knobas_source::{AuthMethod, Source, SourceError};
 use knobas_sync::scheduler::AdapterRegistry;
 use sqlx::PgPool;
@@ -97,6 +97,54 @@ use super::{SecretInput, SourcesError};
 /// -- which a 64 MiB bound would have kept by dropping nearly every view.
 pub const DEFAULT_BOUND: usize = 128 * 1024 * 1024;
 
+/// How an unchanging loose file's read under way landed (#2891): its bytes
+/// are in the read cache, or the answer with no bytes to keep.
+#[derive(Clone)]
+enum LooseLanding {
+    Kept,
+    Said(Arc<Result<Option<LooseBytes>, SourceError>>),
+}
+
+/// What an asker of an unchanging loose file's bytes does next.
+enum LooseTurn {
+    Kept(Arc<LooseBytes>),
+    Wait(tokio::sync::watch::Receiver<Option<LooseLanding>>),
+    Ask(LooseAsking),
+}
+
+/// The one read of a loose file under way: told how it lands, and no longer
+/// under way once dropped, answered or not.
+struct LooseAsking {
+    live: LiveSources,
+    key: Key,
+    tell: tokio::sync::watch::Sender<Option<LooseLanding>>,
+}
+
+impl Drop for LooseAsking {
+    fn drop(&mut self) {
+        let mut asking = self
+            .live
+            .0
+            .loose
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        asking.remove(&self.key);
+    }
+}
+
+/// `answer` once more, for another asker. An error is copied through its
+/// JSON, the form it crosses from a component in.
+fn again(
+    answer: &Result<Option<LooseBytes>, SourceError>,
+) -> Result<Option<LooseBytes>, SourceError> {
+    match answer {
+        Ok(read) => Ok(read.clone()),
+        Err(error) => Err(serde_json::to_value(error)
+            .and_then(serde_json::from_value)
+            .unwrap_or_else(|_| SourceError::protocol(error.to_string()))),
+    }
+}
+
 /// The built sources and the read cache, one per app (held by
 /// [`SourcesState`](super::SourcesState)). Cheap to clone: clones share both.
 #[derive(Clone)]
@@ -108,6 +156,9 @@ struct Inner {
     /// keychain for one source holds up no other.
     built: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Built>>>>>,
     reads: Mutex<Reads>,
+    /// The reads of an unchanging loose file's bytes under way, by its key
+    /// ([`LiveSources::loose_once`]).
+    loose: Mutex<HashMap<Key, tokio::sync::watch::Receiver<Option<LooseLanding>>>>,
     /// Each build's number, which the views read through it are keyed by.
     builds: AtomicU64,
     /// Advanced by every [`LiveSources::forget`]. A build that saw it move
@@ -278,6 +329,7 @@ impl LiveSources {
         Self(Arc::new(Inner {
             built: Mutex::new(HashMap::new()),
             reads: Mutex::new(Reads::new(bound)),
+            loose: Mutex::new(HashMap::new()),
             builds: AtomicU64::new(0),
             forgets: AtomicU64::new(0),
             behind: Mutex::new(HashMap::new()),
@@ -1197,6 +1249,140 @@ impl LiveSources {
         }
     }
 
+    /// The bytes of the unchanging loose file keyed `key` (#2844, ADR-0032):
+    /// what was kept of it through this build of the source, the second kind
+    /// of kept read by key beside a file's at a commit, else what `ask`
+    /// answers. **Asked once** (#2891): a default's chain and the plain read
+    /// ask in the same moment when the file is first opened, and the second
+    /// waits for the first one's answer, an error too.
+    ///
+    /// # Errors
+    ///
+    /// What `ask` answered.
+    pub(crate) async fn loose_once(
+        &self,
+        lent: &Lent,
+        key: &str,
+        ask: impl AsyncFnOnce() -> Result<Option<LooseBytes>, SourceError>,
+    ) -> Result<Option<LooseBytes>, SourceError> {
+        self.loose_once_at(&Self::loose_key(lent, key, None), ask)
+            .await
+    }
+
+    /// [`Self::loose_once`] at its key in the read cache.
+    async fn loose_once_at(
+        &self,
+        at: &Key,
+        ask: impl AsyncFnOnce() -> Result<Option<LooseBytes>, SourceError>,
+    ) -> Result<Option<LooseBytes>, SourceError> {
+        loop {
+            match self.loose_turn(at) {
+                LooseTurn::Kept(kept) => return Ok(Some(kept.as_ref().clone())),
+                LooseTurn::Wait(mut asked) => {
+                    let landed = match asked.wait_for(Option::is_some).await {
+                        Ok(landed) => landed.clone(),
+                        // Whoever asked went away with no answer: ask anew.
+                        Err(_) => None,
+                    };
+                    match landed {
+                        Some(LooseLanding::Said(answer)) => return again(&answer),
+                        Some(LooseLanding::Kept) | None => {}
+                    }
+                }
+                LooseTurn::Ask(asking) => {
+                    let answer = ask().await;
+                    let landing = match &answer {
+                        Ok(Some(read @ (LooseBytes::Read(_) | LooseBytes::Kept { .. }))) => {
+                            self.keep_loose(at, read);
+                            LooseLanding::Kept
+                        }
+                        said => LooseLanding::Said(Arc::new(again(said))),
+                    };
+                    asking.tell.send_replace(Some(landing));
+                    return answer;
+                }
+            }
+        }
+    }
+
+    /// Whose turn the read at `key` is. What is kept is looked up while the
+    /// reads under way are held still: one that lands keeps its bytes before
+    /// it leaves them, so no asker finds neither.
+    fn loose_turn(&self, key: &Key) -> LooseTurn {
+        let mut asking = self
+            .0
+            .loose
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(asked) = asking.get(key) {
+            return LooseTurn::Wait(asked.clone());
+        }
+        if let Some(Answer::Loose(kept)) = self.reads().get(key) {
+            return LooseTurn::Kept(kept);
+        }
+        let (tell, asked) = tokio::sync::watch::channel(None);
+        asking.insert(key.clone(), asked);
+        LooseTurn::Ask(LooseAsking {
+            live: self.clone(),
+            key: key.clone(),
+            tell,
+        })
+    }
+
+    /// Keep `read`, the bytes of a loose file its view marks as never
+    /// changing, for the session, at its key (#2844): only bytes, read now or
+    /// kept by the source; an answer with none (too large, gone) is asked
+    /// again. Held in memory alone, never on disk, and dropped with the built
+    /// source, as every kept read is.
+    fn keep_loose(&self, key: &Key, read: &LooseBytes) {
+        self.reads()
+            .put(key.clone(), Answer::Loose(Arc::new(read.clone())));
+    }
+
+    /// A pipeline's kept run over the loose file keyed `key` (#2844):
+    /// `pipeline` names the steps and their limits, as for a file's.
+    pub(crate) fn kept_loose_run(
+        &self,
+        lent: &Lent,
+        key: &str,
+        pipeline: &str,
+    ) -> Option<Arc<crate::file_pipeline::PipeRun>> {
+        match self
+            .reads()
+            .get(&Self::loose_key(lent, key, Some(pipeline)))
+        {
+            Some(Answer::Piped(kept)) => Some(kept),
+            _ => None,
+        }
+    }
+
+    /// Keep `run` over an unchanging loose file's bytes as
+    /// [`Self::kept_loose_run`] finds it.
+    pub(crate) fn keep_loose_run(
+        &self,
+        lent: &Lent,
+        key: &str,
+        pipeline: &str,
+        run: Arc<crate::file_pipeline::PipeRun>,
+    ) {
+        self.reads().put(
+            Self::loose_key(lent, key, Some(pipeline)),
+            Answer::Piped(run),
+        );
+    }
+
+    /// A loose file's kept bytes, or with `pipeline` a run over them: by the
+    /// build, the file's key and the steps.
+    fn loose_key(lent: &Lent, key: &str, pipeline: Option<&str>) -> Key {
+        Key {
+            generation: lent.generation,
+            entity: key.to_owned(),
+            ask: Ask::Loose {
+                pipeline: pipeline.map(str::to_owned),
+            },
+        }
+    }
+
     /// The asks among `asks` the source's credential cannot make, as
     /// `Source::refused_writes` answers: each ask whose kept answer stands
     /// fixed or moving is answered from the cache, and a moving one asked
@@ -1317,7 +1503,7 @@ impl LiveSources {
                     )),
                     // Kept only where fixed, so never read behind; a read
                     // other than a view is read behind by its own closure.
-                    Ask::Bytes { .. } | Ask::Piped { .. } | Ask::Read(_) => {}
+                    Ask::Bytes { .. } | Ask::Piped { .. } | Ask::Loose { .. } | Ask::Read(_) => {}
                 }
             }
             for (key, section) in views {
@@ -1590,6 +1776,11 @@ enum Ask {
     },
     /// A source read other than a view, by its name (ADR-0042).
     Read(String),
+    /// A loose file's bytes, keyed by its key in `Key::entity` (#2844), or
+    /// with `pipeline` a run over them.
+    Loose {
+        pipeline: Option<String>,
+    },
 }
 
 impl Key {
@@ -1679,6 +1870,8 @@ enum Answer {
     Refused(Option<RefusedWrite>, Standing),
     Bytes(Option<Arc<FileBytes>>),
     Piped(Arc<crate::file_pipeline::PipeRun>),
+    /// A loose file's bytes (#2844).
+    Loose(Arc<LooseBytes>),
     /// A read other than a view, as JSON (ADR-0042).
     Json(Arc<serde_json::Value>),
 }
@@ -1717,6 +1910,14 @@ impl Answer {
             }
             // Kept only over fixed bytes, so never compared either.
             Self::Piped(run) => return Some((run.weight(), 0)),
+            // Kept only where it never changes, so never compared either.
+            Self::Loose(read) => {
+                let bytes = match read.as_ref() {
+                    LooseBytes::Read(bytes) | LooseBytes::Kept { bytes, .. } => bytes.len(),
+                    LooseBytes::TooLarge { .. } | LooseBytes::Gone => 0,
+                };
+                return Some((bytes, 0));
+            }
         };
         Some((json.len(), digest(&json)))
     }
@@ -1957,5 +2158,86 @@ mod tests {
             Some((None, Some(Standing::Fixed)))
         );
         assert_eq!(held_view(serde_json::json!({ "sections": 3 })), None);
+    }
+
+    fn loose_at(key: &str) -> Key {
+        Key {
+            generation: 1,
+            entity: key.to_owned(),
+            ask: Ask::Loose { pipeline: None },
+        }
+    }
+
+    /// **One read of an unchanging loose file** (#2891, spec #2838 story 62):
+    /// a default's chain and the plain read ask in the same moment, the
+    /// source is asked once, and both get its bytes. A press after it is
+    /// answered from what was kept.
+    #[tokio::test]
+    async fn two_askers_of_a_loose_file_ask_its_source_once() {
+        let (live, at) = (LiveSources::default(), loose_at("m-1"));
+        let asks = AtomicUsize::new(0);
+        let answered = tokio::sync::Notify::new();
+        let ask = async || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            answered.notified().await;
+            Ok(Some(LooseBytes::Read(b"<a/>".to_vec())))
+        };
+        let (first, second, ()) = tokio::join!(
+            live.loose_once_at(&at, ask),
+            live.loose_once_at(&at, ask),
+            async {
+                tokio::task::yield_now().await;
+                answered.notify_waiters();
+            }
+        );
+        let bytes = Some(LooseBytes::Read(b"<a/>".to_vec()));
+        assert_eq!(
+            (first.unwrap(), second.unwrap()),
+            (bytes.clone(), bytes.clone())
+        );
+        assert_eq!(live.loose_once_at(&at, ask).await.unwrap(), bytes);
+        assert_eq!(asks.load(Ordering::Relaxed), 1);
+    }
+
+    /// An answer with no bytes is every waiting asker's, an error in full,
+    /// and is asked for anew by the next.
+    #[tokio::test]
+    async fn a_loose_read_that_failed_fails_its_askers_and_is_asked_again() {
+        let (live, at) = (LiveSources::default(), loose_at("m-1"));
+        let asks = AtomicUsize::new(0);
+        let ask = async || {
+            asks.fetch_add(1, Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            Err(SourceError::Unreachable("no answer within 30 s".into()))
+        };
+        let (first, second) =
+            tokio::join!(live.loose_once_at(&at, ask), live.loose_once_at(&at, ask));
+        for answer in [first, second] {
+            assert!(
+                matches!(&answer, Err(SourceError::Unreachable(why)) if why == "no answer within 30 s"),
+                "{answer:?}"
+            );
+        }
+        assert_eq!(asks.load(Ordering::Relaxed), 1);
+        live.loose_once_at(&at, ask).await.unwrap_err();
+        assert_eq!(asks.load(Ordering::Relaxed), 2);
+    }
+
+    /// Whoever asked went away before the answer: the one waiting asks.
+    #[tokio::test]
+    async fn an_asker_that_went_away_leaves_the_read_to_the_next() {
+        let (live, at) = (LiveSources::default(), loose_at("m-1"));
+        let gone = async {
+            let never = live.loose_once_at(&at, async || std::future::pending().await);
+            tokio::select! {
+                biased;
+                _ = never => unreachable!(),
+                () = async { for _ in 0..3 { tokio::task::yield_now().await; } } => {}
+            }
+        };
+        let next = live.loose_once_at(&at, async || Ok(Some(LooseBytes::Gone)));
+        let ((), answer) = tokio::join!(gone, next);
+        assert_eq!(answer.unwrap(), Some(LooseBytes::Gone));
+        assert!(live.0.loose.lock().unwrap().is_empty());
     }
 }

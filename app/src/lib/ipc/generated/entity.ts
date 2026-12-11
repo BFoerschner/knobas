@@ -2262,6 +2262,17 @@ export type FieldOptions = { options: Array<FieldOption>,
 complete: boolean, };
 
 /**
+ * One row of a [`Block::FileList`] (spec #2838, #2842): the loose file and
+ * the line drawn under its name (for a message, the step that wrote it).
+ * Every string is source text, interpolated.
+ */
+export type FileListEntry = { file: LooseFile, 
+/**
+ * Left out when `None`.
+ */
+line?: string, };
+
+/**
  * A [`LineThread`] on a file the diff no longer holds (issue #709): written
  * on `path` in an earlier round, which a later push reverted or dropped.
  * Outdated by definition -- there is no line left to be on -- and drawn in
@@ -3306,6 +3317,76 @@ export type LoggedBy = {
 author: string, seconds: number, };
 
 /**
+ * What a view that names a loose file answered for (spec #2838, #2842): an
+ * address on the adapter's page (`{"page": PageAddress}`), or an item's
+ * detail (`{"item": "<source>:<key>"}`). [`Source::loose_bytes`](crate::Source::loose_bytes)
+ * is handed it back with the loose file's key.
+ */
+export type LooseAt = { "page": PageAddress } | { "item": string };
+
+/**
+ * A loose file (spec #2838, ADR-0069; CONTEXT.md *loose file*): a file in no
+ * repository that a view names and the source hands over only on a press,
+ * through [`Source::loose_bytes`](crate::Source::loose_bytes). A view never
+ * carries a byte of its content, so a held read (`sync.held_read`) keeps
+ * its name, path and size and nothing else.
+ */
+export type LooseFile = { 
+/**
+ * The adapter's own name for it, which the byte read is handed back:
+ * for an integration server's message, its id. Not empty, and apart
+ * from every other loose file of the view (battery clause 43).
+ */
+key: string, 
+/**
+ * The path the adapter composes, which the viewer shows and the
+ * renderer defaults match as a file's: for a message, its scenario and
+ * its variable (`Shipping/desadvIn`). The same on every read and for
+ * every item that has the file, since a step from item to item keeps the
+ * file at the path shown: so it has an ending only where that is known
+ * before the bytes are read. Not empty (battery clause 43).
+ */
+path: string, 
+/**
+ * Its media type where known (`application/xml`): the renderer it opens
+ * with where no default's pattern matches its path. Left out when
+ * `None`.
+ */
+content_type?: string, 
+/**
+ * Its size in bytes where known. Left out when `None`.
+ */
+size?: number, 
+/**
+ * Whether its bytes never change: a message once written is never
+ * written again, and a new version is a new loose file. Left out when
+ * `false`.
+ */
+unchanging?: boolean, 
+/**
+ * The key of the loose file this one follows, where there is one: a
+ * message written again follows the one written before it, and the
+ * viewer offers *Compare with before* on it (#2848). A loose file of the
+ * same view (battery clause 43). Left out when `None`.
+ */
+follows?: string, 
+/**
+ * The item it is, where the source keeps it as one (#2843): for a
+ * message a server no longer has, the item of a message kind whose
+ * payload holds its bytes. Where the mirror holds that item live,
+ * knobas hands its payload to the byte read, and never reads it itself
+ * (ADR-0007). Its kind is one of the descriptor's `entity_kinds`
+ * (battery clause 43). Left out when `None`.
+ */
+item?: LooseItem, };
+
+/**
+ * The item a [`LooseFile`] is (#2843): its kind, one of the source's, and
+ * its key, as the sync emits it (`EntityRef::key`).
+ */
+export type LooseItem = { kind: string, key: string, };
+
+/**
  * What a *Mark … as read* covers (ADR-0063): every run, the runs of a set of
  * pipelines, runs by id, or any union of them. *Everything* needs no list
  * from the page, so a press before the pipeline list has loaded marks what
@@ -3825,6 +3906,19 @@ state: Record<string, string[]>, };
  * with no address of its own.
  */
 export type PageCrumb = { name: string, path: string | null, };
+
+/**
+ * A link of a [`Block::Problem`] (spec #2838, #2847): words that open an
+ * address on the same page and source, its path and its view state, as a
+ * timeline's chip does. Every key the state names is one the page names
+ * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
+ * clause 37).
+ */
+export type PageLink = { label: string, path: string, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, };
 
 /**
  * The rail of one source's page (spec #2719, #2735): what
@@ -5437,7 +5531,19 @@ entity?: string,
  * `disabled` reason; one that can never apply to it is left out. Left
  * out when empty.
  */
-actions?: Array<ViewAction>, };
+actions?: Array<ViewAction>, 
+/**
+ * The row's links (spec #2838, story 57, #2869, interface 1.13.0):
+ * words that open an address on the same page and source, as a
+ * problem block's links do, drawn at the row's end before its actions.
+ * A press is the link's, never the row's: one whose `path` is the
+ * row's opens it as the row does, with its view state, so `J` and `K`
+ * step on from there (a transfer's *Messages* tab, one press from the
+ * yard). A link is no write. Worded, and naming only keys its page
+ * names (battery clause 37). On an item's detail, which has no view
+ * state, none is drawn. Left out when empty.
+ */
+links?: Array<PageLink>, };
 
 /**
  * How [`PipeStep::Take`] reads the bytes it cuts out of the file.
@@ -6123,6 +6229,17 @@ items?: Array<string>, };
  *   `context` a quiet line (how many others stopped there); `actions`
  *   the writes that answer it, each queued as an actions block's is.
  *   `None` and empty draw none. `knobas:adapter@1.11.0` and later.
+ * - `file_list`: Loose files in the order the adapter gives (spec #2838,
+ *   #2842, ADR-0069; CONTEXT.md *file list*), each a [`FileListEntry`]: a
+ *   [`LooseFile`] and a line drawn under its name. The shell draws the
+ *   viewer beside the picked one, reading its bytes on the press
+ *   ([`Source::loose_bytes`](crate::Source::loose_bytes)); the view carries
+ *   none of them. `pick` is the key of the view state that names the picked
+ *   file's key: with none set the first is picked, and that pick is not
+ *   written to the address; a key the list does not hold draws a line in
+ *   the viewer saying so. A list cut at a limit sends the first and says
+ *   how many there are in `total` (#2869). Battery clause 43.
+ *   `knobas:adapter@1.13.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6335,7 +6452,45 @@ detail: string | null,
 /**
  * Absent on the wire reads as `None`.
  */
-context: string | null, actions: Array<ViewAction>, };
+context: string | null, actions: Array<ViewAction>, 
+/**
+ * Links drawn beside its actions (spec #2838, #2847, interface
+ * 1.13.0): each opens an address on the same page and source, such
+ * as the message the failed step read. A link is no write: it reads
+ * nothing until pressed and stays enabled over a draw from the
+ * mirror. Absent on the wire reads as empty, and left out when
+ * empty, so a problem block without links is as it was. Worded, and
+ * naming only keys its page names (battery clause 37).
+ */
+links?: Array<PageLink>, } | { "type": "file_list", 
+/**
+ * In the adapter's order, the first picked where `pick` names none.
+ */
+files: Array<FileListEntry>, 
+/**
+ * The view-state key that holds the picked file's key: one its page
+ * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
+ * battery clause 43).
+ */
+pick: string, 
+/**
+ * Where set, the list is drawn short, without the viewer (spec
+ * #2838, #2847: a transfer's *Overview*), and a row opens the
+ * address on the same page and path with this view state and `pick`
+ * set to its file's key: the tab that draws the list whole. Every key
+ * it names is one the page names (battery clause 43). `None`, the
+ * default, is the list with its viewer. Left out when `None`.
+ */
+opens?: Record<string, string[]>, 
+/**
+ * How many loose files the source holds, where it holds more than
+ * it sent (spec #2838, story 16, #2869): the list is cut at a limit,
+ * and the shell says the first are shown and how many there are, as
+ * a [`Block::Timeline`]'s `total` does. Past `files.len()` (battery
+ * clause 43). `None`, the default, is a list that is all of them.
+ * Left out when `None`.
+ */
+total?: number, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

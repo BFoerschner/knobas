@@ -149,7 +149,7 @@
     /** The view drawn hidden at idle to warm its code (`doc-warm.ts`): not a document opened. */
     warming?: boolean;
     /** How a value pipeline runs and saves over this file; `null` where no pipeline can run (no value is looked at). */
-    values?: { run: (steps: PipeStep[]) => Promise<PipeRun>; save: (steps: PipeStep[], name: string) => Promise<string> } | null;
+    values?: { run: (steps: PipeStep[]) => Promise<PipeRun>; save: ((steps: PipeStep[], name: string) => Promise<string>) | null } | null;
     /**
      * The repository's files: whether one is there (`null` until its paths are read), a read of its paths, opening one,
      * and its bytes. `null` where none is known: no path is a link.
@@ -532,7 +532,7 @@
     if (list === undefined) return null;
     for (const v of list) {
       const k = keptFor(v.field, path, kept.list);
-      const g = guessOf(v.head, v.said, { length: v.length, bare: v.bare });
+      const g = guessOf(v.head, v.said, v);
       if (k !== null || g !== null) return { value: v, guess: g, kept: k === null ? null : { pipeline: k.pipeline, end: k.kept.end } };
     }
     return null;
@@ -573,7 +573,7 @@
       push({ text: "This line holds no value to look at." });
       return;
     }
-    const g = guessOf(v.head, v.said, { length: v.length, bare: v.bare });
+    const g = guessOf(v.head, v.said, v);
     const k = keptFor(v.field, path, kept.list);
     looking = {
       value: lookedAt(v),

@@ -35,6 +35,7 @@
     pattern,
     onpick,
     onmakedefault,
+    off = false,
     layers = sharedLayers,
   }: {
     /** What takes the file and what it opens with. */
@@ -45,6 +46,8 @@
     pattern: string;
     onpick: (renderer: Renderer) => void;
     onmakedefault: (renderer: Renderer) => void;
+    /** Drawn and off, its menu shut: a loose file's header keeps its room while the next file is read (#2891). */
+    off?: boolean;
     layers?: Layers | undefined;
   } = $props();
 
@@ -58,6 +61,10 @@
     if (shown.id !== opened.renderer?.id) return shown;
     if (shown.id !== "source") return opened.offered.find((r) => r.id === "source") ?? null;
     return opened.offered.find((r) => r.id !== shown.id) ?? null;
+  });
+
+  $effect(() => {
+    if (off) open = false;
   });
 
   function pick(renderer: Renderer) {
@@ -78,6 +85,7 @@
     class="tf-btn tf-sm tf-rsw-face"
     aria-haspopup="menu"
     aria-expanded={open}
+    disabled={off}
     title="Render as {shown.name}"
     onclick={() => (open = !open)}
     ><span class="tf-rsw-lab">Render as</span>{" "}<b>{shown.name}</b><svg class="tf-caret" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"

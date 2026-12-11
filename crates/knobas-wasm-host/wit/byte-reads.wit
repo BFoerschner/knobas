@@ -1,9 +1,9 @@
-package knobas:adapter@1.12.0;
+package knobas:adapter@1.13.0;
 
 /// Byte reads, a family of `knobas:adapter@1.8.0` (spec #2638): bytes the
 /// source holds, written into a host-owned sink as a download is: file,
 /// artifact and attachment bytes, an attachment download, and the archive
-/// read.
+/// read. 1.13.0 adds the byte read of a loose file (`loose-files`, #2842).
 ///
 /// Its interfaces are declared in this file, and its functions join the
 /// two worlds below.
@@ -72,9 +72,35 @@ interface bytes {
     attachment-bytes: func(instance: instance, entity: string, url: string, cap: u64) -> result<json, source-error>;
 }
 
+/// The byte read of a loose file (1.13.0, spec #2838, #2842, ADR-0069): a
+/// file in no repository that a view names by a key the component owns, and
+/// knobas reads only when a person presses to open it. A component that does
+/// not export it, any built against 1.12.0 or earlier, names no loose file.
+interface loose-files {
+    use types.{json, instance, source-error};
+
+    /// `knobas_source::Source::loose_bytes`: the bytes of the loose file
+    /// keyed `key` that the view of `at` named, written into `byte-sink`,
+    /// at most `cap` of them (the pipeline's input cap, 50 MiB). `at` is a
+    /// `LooseAt`'s JSON: `{"page": PageAddress}` for an address on the
+    /// component's page, `{"item": "<source>:<key>"}` for an item's detail.
+    /// `payload` is the payload the mirror holds live of the item the loose
+    /// file names, where it names one; knobas never reads it itself. Answers
+    /// JSON: `{"answer": "read" | {"too_large": {"size": N | null}} | null}`.
+    /// `"read"` is: what it wrote is the whole file, read from the server
+    /// now. `too_large` is a file longer than the cap, with nothing written,
+    /// its size where known. `null` is "this adapter reads no loose files",
+    /// as the trait's default. Asked on a person's press, never by the watch:
+    /// it has the adapter's HTTP allowance. A key the view did not name is a
+    /// `protocol` error; a failed read is an error.
+    loose-bytes: func(instance: instance, at: json, key: string, payload: option<json>, cap: u64) -> result<json, source-error>;
+}
+
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
-/// 1.0 to 1.7 still loads.
+/// 1.0 to 1.7 still loads (and one built against 1.12.0 or earlier without
+/// `loose-files`).
 world byte-reads-exports {
     export bytes;
+    export loose-files;
 }

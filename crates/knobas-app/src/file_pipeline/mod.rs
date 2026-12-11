@@ -410,6 +410,30 @@ impl PipeRun {
         }
     }
 
+    /// The bytes the last step gave: what a save writes and a command on a
+    /// loose file reads on stdin.
+    ///
+    /// # Errors
+    ///
+    /// `invalid` naming the step that failed and what it said.
+    pub(crate) fn into_bytes(self) -> Result<Vec<u8>, crate::IpcError> {
+        use base64::Engine as _;
+        match self {
+            Self::Done { output, .. } => match output {
+                PipeOutput::Text { text } => Ok(text.into_bytes()),
+                PipeOutput::Bytes { base64, .. } => base64::engine::general_purpose::STANDARD
+                    .decode(base64)
+                    .map_err(crate::IpcError::internal),
+            },
+            Self::Failed { failure } => Err(crate::IpcError::invalid(format!(
+                "step {}, {}, failed: {}",
+                failure.index + 1,
+                failure.name,
+                failure.error
+            ))),
+        }
+    }
+
     fn timed_out(&self) -> bool {
         matches!(self, Self::Failed { failure } if failure.why == PipeWhy::TimedOut)
     }
@@ -709,6 +733,74 @@ pub enum Piped {
     },
     /// The source reads no bytes.
     NoBytes,
+}
+
+/// What a pipeline over a loose file came to (#2844).
+#[derive(Debug)]
+pub enum LoosePiped {
+    Ran(Arc<PipeRun>),
+    /// The loose file is too large to read, by knobas' cap or the source's.
+    TooLarge,
+    /// The source's server no longer has it, and nothing kept it.
+    Gone,
+    /// The source reads no loose files.
+    NoBytes,
+}
+
+/// `steps` over the bytes of loose file `file` that source `source_id`'s
+/// view of `at` named (spec #2838, #2844): read as `crud::loose_bytes`
+/// reads them, and where its view marks it as never changing, the run kept
+/// for the session by the built source, the file's key and the steps
+/// (ADR-0032), as a file's at a commit is. Any other runs on each press.
+///
+/// # Errors
+///
+/// As `crud::loose_bytes`. A step's failure is an answer, not an error.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_on_loose(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    loose: crate::sources::crud::LooseRef<'_>,
+    steps: &[PipeStep],
+    commands: &[saved::CommandStep],
+    limits: Limits,
+) -> Result<LoosePiped, SourcesError> {
+    use knobas_source::view::LooseBytes;
+    let file = loose.file;
+    let lent = live
+        .source_of(pool, secrets, registry, loose.source_id.to_owned())
+        .await?;
+    // The path names the run's output, and the value viewer hands one of its
+    // own, so it is part of what the run is kept by.
+    let pipeline = format!("{}\n{}", file.path, pipeline_key(steps, commands, limits));
+    if file.unchanging
+        && let Some(kept) = live.kept_loose_run(&lent, &file.key, &pipeline)
+    {
+        return Ok(LoosePiped::Ran(kept));
+    }
+    let read = crate::sources::crud::read_loose(pool, live, &lent, loose).await?;
+    let bytes = match read {
+        Some(LooseBytes::Read(bytes) | LooseBytes::Kept { bytes, .. }) => bytes,
+        Some(LooseBytes::TooLarge { .. }) => return Ok(LoosePiped::TooLarge),
+        Some(LooseBytes::Gone) => return Ok(LoosePiped::Gone),
+        None => return Ok(LoosePiped::NoBytes),
+    };
+    let ran = Arc::new(
+        run(
+            steps,
+            commands,
+            Carried::PipeStep(Arc::new(bytes)),
+            &file.path,
+            limits,
+        )
+        .await,
+    );
+    if file.unchanging && !ran.timed_out() {
+        live.keep_loose_run(&lent, &file.key, &pipeline, ran.clone());
+    }
+    Ok(LoosePiped::Ran(ran))
 }
 
 /// `steps` over the bytes of the file at `path` in `entity_id`'s tree, at

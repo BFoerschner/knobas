@@ -546,6 +546,7 @@ async fn a_default_may_name_only_a_pipeline() {
         pattern: "*.json.gz".to_owned(),
         renderer: renderer.to_owned(),
         pipeline: pipeline.map(str::to_owned),
+        scope: None,
     };
     let saved = renderers::save_defaults(&f.pool, &[row("", Some(" events "))])
         .await

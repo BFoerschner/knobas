@@ -168,8 +168,9 @@
 .tf-fileview .tf-fpad { padding: 12px; }
 /* An example opened in the XML view (E1, #2626): its meta takes only the room the name and the trail leave, so *Copy*
    and *Save to Downloads* stay on the name's line when the explorer's meta (seed, parts, lines) replaces the seed's
-   shorter one. Cut, the whole line is its title. */
-.tf-exhead > .tf-fmeta { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+   shorter one. Cut, the whole line is its title. A loose file's header too (#2891): the facts give way before the
+   controls take a second line, so `[` and `]` onto a file with *Compare with before* move nothing under the header. */
+.tf-exhead > .tf-fmeta, .tf-loose > header > .tf-fmeta { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-banner { display: flex; gap: 10px; align-items: center; padding: 8px 12px; font-size: calc(var(--t-sm) * var(--fs)); border-bottom: 1px solid var(--rule); }
 .tf-banner.tf-warn { background: var(--warn-bg); color: var(--warn); }
 .tf-banner.tf-info { background: var(--info-bg); color: var(--info); }
@@ -640,6 +641,12 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 /* The steps take the row, and what acts on the bar ends it: an untouched bar's *Close* stands beside *Add step…*, not alone under it. */
 .tf-pipe > .tf-psteps { flex: 1 1 320px; min-width: 0; }
 .tf-pipe > .tf-acts { flex-wrap: wrap; }
+/* A default's steps (#2892): the sentence that says whose they are follows the chain in the bar's own rows, cut to what the
+   chain's last row leaves it, and with less than 130 px left it takes the next row. So the chain wraps only where it is
+   wider than the bar, and the sentence never adds a row while there is room beside *Add step…*. */
+.tf-pipe.tf-pwhose > .tf-psteps { display: contents; }
+.tf-pipe.tf-pwhose > .tf-acts { flex: 1 1 0; min-width: 130px; flex-wrap: nowrap; justify-content: flex-end; }
+.tf-pipe.tf-pwhose > .tf-acts > [aria-live] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-pipe > .tf-psave { flex: 1 1 100%; }
 .tf-psteps { display: flex; align-items: center; gap: var(--control-gap); flex-wrap: wrap; }
 .tf-plab { font-weight: 600; margin-right: 4px; }
@@ -671,7 +678,7 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 .tf-psave label { display: inline-flex; align-items: center; gap: 6px; }
 /* Its own line, under the fields and buttons (F-237). */
 .tf-psave .tf-psave-note { flex: 1 1 100%; text-align: right; }
-.tf-psave input { height: var(--control-h-sm); padding: 0 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--field); color: var(--ink); }
+.tf-psave input { max-width: 100%; height: var(--control-h-sm); padding: 0 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--field); color: var(--ink); }
 .tf-suggest { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--rule); background: var(--info-bg); color: var(--info); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-stepfail .tf-sfcols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .tf-stepfail .tf-sfcols b { display: block; font-size: calc(var(--t-xs) * var(--fs)); margin-bottom: 4px; }
@@ -846,6 +853,9 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 .tf-main.tf-zen :is(.tf-dgrid > .tf-dnav, .tf-dgrid > .tf-sedge, .tf-dgrid > .tf-railbar) { display: none; }
 .tf-main.tf-zen :is(.tf-rbv > .tf-rbrail, .tf-rbv > .tf-sedge) { display: none; }
 .tf-main.tf-zen :is(.tf-repo, .tf-dgrid, .tf-rbv) { grid-template-columns: minmax(0, 1fr); }
+/* A loose file's viewer (#2842): the page's rail, every block but the file list, and the list beside the file. */
+.tf-main.tf-zen :is(.tf-pv:has(.tf-filelist-view) > :not(:has(> .tf-bmain)), .tf-full:has(.tf-filelist-view) .tf-blk:not(:has(.tf-filelist)), .tf-filelist > .tf-filelist-files) { display: none; }
+.tf-main.tf-zen :is(.tf-pv:has(.tf-filelist-view), .tf-filelist) { grid-template-columns: minmax(0, 1fr); }
 /* An API spec in a comparison (ux31, `TfOasDiff`): each side's inline form scrolls on its own inside the stage's
    height, so the stage itself does not scroll; *Show all of it* gives it a tall fixed box, not its content's height. */
 .tf-rstage[data-renderer="openapi"] { overflow: hidden; }

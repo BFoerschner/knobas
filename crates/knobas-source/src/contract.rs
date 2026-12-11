@@ -1022,8 +1022,11 @@ where
     //     see `SourceView::check_steps`. Held on the same addresses as 33,
     //     and on every item's detail (`check_views`), which names no keys.
     // 37. A problem block names what stopped (#2793): its heading is not
-    //     blank -- see `SourceView::check_problems`. On the same addresses,
-    //     and on every item's detail.
+    //     blank -- see `SourceView::check_problems`. Its links (spec #2838,
+    //     #2847, interface 1.13.0), and a table row's (#2869), are worded
+    //     and name only keys its page names -- see
+    //     `SourceView::check_problem_links`. On the same addresses, and on
+    //     every item's detail, which names no keys.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
     //     entries, a `total` only past what it sent, a `focus` only on an
     //     entry it sent (#2810), instants RFC 3339 and oldest first, and
@@ -1032,6 +1035,17 @@ where
     //     item's detail, which names no keys. 33 and 35 to 39 hold on every
     //     tab a page head of those addresses names too (a trace stands on its
     //     item's *Trace* tab).
+    // 43. A file list keeps its shape (spec #2838, #2842, interface
+    //     1.13.0): each loose file's key and path not empty, no two keys
+    //     alike in a view, a `follows` naming a loose file of the same view
+    //     (#2848), its pick a key the page names, a short list's
+    //     `opens` (#2847) naming only keys the page names, and a `total`
+    //     only past the files it sent (#2869) -- see
+    //     `SourceView::check_file_lists`; and an item a loose file names
+    //     of one of the source's `entity_kinds` (#2843) -- see
+    //     `SourceView::check_loose_items`. Held in this loop, the tabs it
+    //     reads included (a transfer's messages stand on its *Messages*
+    //     tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1071,6 +1085,9 @@ where
                 if let Err(error) = view.check_problems() {
                     panic!("page_view of {address:?}: clause 37: {error}");
                 }
+                if let Err(error) = view.check_problem_links(keys) {
+                    panic!("page_view of {address:?}: clause 37: {error}");
+                }
                 if let Err(error) = view.check_bulk() {
                     panic!("page_view of {address:?}: clause 35: {error}");
                 }
@@ -1082,6 +1099,13 @@ where
                 }
                 if let Err(error) = view.check_search_fields(keys) {
                     panic!("page_view of {address:?}: clause 41: {error}");
+                }
+                if let Err(error) = view.check_file_lists(keys) {
+                    panic!("page_view of {address:?}: clause 43: {error}");
+                }
+                let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
+                if let Err(error) = view.check_loose_items(&kinds) {
+                    panic!("page_view of {address:?}: clause 43: {error}");
                 }
             }
             Ok(None) => {}
@@ -2413,6 +2437,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     }
     if let Err(error) = view.check_problems() {
         panic!("the source view of {id}: clause 37: {error}");
+    }
+    if let Err(error) = view.check_problem_links(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 37: {error}");
     }
     if let Err(error) = view.check_timelines(&[]) {
         panic!("the source view of {id}, which names no view state: clause 38: {error}");
@@ -3805,6 +3832,12 @@ mod tests {
         DrawsAProblem,
         /// The same problem block with a blank heading (clause 37).
         DrawsAProblemWithABlankHeading,
+        /// The same problem block, its link to `m-1` without words (clause
+        /// 37, #2847).
+        DrawsAProblemLinkWithNoWords,
+        /// The same problem block, its link setting `message`, a key the page
+        /// does not name (clause 37, #2847).
+        DrawsAProblemLinkOnAKeyItsPageLacks,
         /// Claims `test:thing` with a page that names the key `tab`, whose
         /// first address draws a head with the tabs *Overview* and *Trace*
         /// (`tab=trace`), and whose *Trace* draws a timeline, oldest first:
@@ -3816,6 +3849,35 @@ mod tests {
         /// The same timeline, oldest first, its `focus` on a third entry it
         /// did not send (clause 38, #2810).
         DrawsATimelineFocusedPastItsEntries,
+        /// Claims `test:thing` with a page that names the keys `tab` and
+        /// `file`, whose first address draws a head with the tabs
+        /// *Overview* and *Files* (`tab=files`), and whose *Files* draws a
+        /// file list of two loose files picked by `file`: conforming
+        /// (clause 43, #2842).
+        DrawsAFileListOnATab,
+        /// The same, its second loose file's path blank (clause 43).
+        DrawsAFileListWithABlankPath,
+        /// The same, both loose files keyed alike (clause 43).
+        DrawsAFileListKeyedTwice,
+        /// The same, its second loose file's key blank (clause 43).
+        DrawsAFileListWithABlankKey,
+        /// The same, picked by `message`, a key the page does not name
+        /// (clause 43).
+        DrawsAFileListPickedByAKeyThePageLacks,
+        /// The same, its *Overview*'s short list (#2847) opening `view`, a
+        /// key the page does not name, where the conforming one opens
+        /// `tab=files` (clause 43).
+        DrawsAShortFileListOpeningAKeyThePageLacks,
+        /// The same, its second loose file following `m-9`, which no file
+        /// list of the view names (clause 43, #2848).
+        DrawsAFileListFollowingAFileItLacks,
+        /// The same, its *Overview*'s short list of one file saying the
+        /// source holds 1, where the conforming one says 2 (clause 43,
+        /// #2869): a `total` at what it sent cuts nothing.
+        DrawsAFileListCutAtWhatItSent,
+        /// The same, its second loose file naming an item of kind `parcel`,
+        /// which the descriptor does not declare (clause 43, #2843).
+        DrawsAFileListNamingAnItemOfNoKind,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4011,6 +4073,8 @@ mod tests {
                         Behavior::DeclaresAPage
                         | Behavior::DrawsAProblem
                         | Behavior::DrawsAProblemWithABlankHeading
+                        | Behavior::DrawsAProblemLinkWithNoWords
+                        | Behavior::DrawsAProblemLinkOnAKeyItsPageLacks
                         | Behavior::DrawsTwoTablesNamedApart
                         | Behavior::DrawsTwoTablesNamingNone
                         | Behavior::DrawsTwoTablesNamingNoneBehindTheHost
@@ -4051,6 +4115,20 @@ mod tests {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["q", "in"]),
+                            ]
+                        }
+                        Behavior::DrawsAFileListOnATab
+                        | Behavior::DrawsAFileListWithABlankPath
+                        | Behavior::DrawsAFileListKeyedTwice
+                        | Behavior::DrawsAFileListWithABlankKey
+                        | Behavior::DrawsAFileListPickedByAKeyThePageLacks
+                        | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
+                        | Behavior::DrawsAFileListFollowingAFileItLacks
+                        | Behavior::DrawsAFileListCutAtWhatItSent
+                        | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
+                            vec![
+                                RoleClaim::new("test:thing", [])
+                                    .with_page_state_keys("Things", &["tab", "file"]),
                             ]
                         }
                         Behavior::ClaimsAnotherAdaptersCustomRole => {
@@ -4747,8 +4825,91 @@ mod tests {
                     },
                 ])));
             }
+            let second_file = match self.behavior {
+                Behavior::DrawsAFileListOnATab => Some(("m-2", "Shipping/statusIn.json")),
+                Behavior::DrawsAFileListWithABlankPath => Some(("m-2", " ")),
+                Behavior::DrawsAFileListKeyedTwice => Some(("m-1", "Shipping/statusIn.json")),
+                Behavior::DrawsAFileListWithABlankKey => Some((" ", "Shipping/statusIn.json")),
+                Behavior::DrawsAFileListPickedByAKeyThePageLacks
+                | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
+                | Behavior::DrawsAFileListFollowingAFileItLacks
+                | Behavior::DrawsAFileListCutAtWhatItSent
+                | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
+                    Some(("m-2", "Shipping/statusIn.json"))
+                }
+                _ => None,
+            };
+            // The key *Overview*'s short list opens (#2847).
+            let opens = if self.behavior == Behavior::DrawsAShortFileListOpeningAKeyThePageLacks {
+                serde_json::json!({ "view": ["files"] })
+            } else {
+                serde_json::json!({ "tab": ["files"] })
+            };
+            // How many files the short list's source holds (#2869): past the
+            // one it sends, in the conforming list.
+            let total = if self.behavior == Behavior::DrawsAFileListCutAtWhatItSent {
+                1
+            } else {
+                2
+            };
+            // The conforming list's second file follows its first (#2848).
+            let follows = match self.behavior {
+                Behavior::DrawsAFileListFollowingAFileItLacks => "m-9",
+                _ => "m-1",
+            };
+            // The first names an item of a declared kind, which stands; the
+            // second, where asked, one of a kind nobody declared (#2843).
+            let second_item = (self.behavior == Behavior::DrawsAFileListNamingAnItemOfNoKind)
+                .then(|| serde_json::json!({ "kind": "parcel", "key": "p-2" }));
+            let pick = if self.behavior == Behavior::DrawsAFileListPickedByAKeyThePageLacks {
+                "message"
+            } else {
+                "file"
+            };
+            if let Some((key, path)) = second_file
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let on_files = address
+                    .state
+                    .get("tab")
+                    .is_some_and(|tab| tab == &["files"]);
+                let blocks = if on_files {
+                    serde_json::json!([{ "type": "file_list", "pick": pick, "files": [
+                        { "file": { "key": "m-1", "path": "Shipping/desadvIn",
+                                    "content_type": "application/xml", "size": 812, "unchanging": true,
+                                    "item": { "kind": "ticket", "key": "1" } },
+                          "line": "Map to DESADV" },
+                        { "file": { "key": key, "path": path, "follows": follows, "item": second_item } },
+                    ] }])
+                } else {
+                    serde_json::json!([{
+                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
+                        "sub": null, "facts": [], "actions": [],
+                        "tabs": [
+                            { "name": "Overview", "key": "tab", "value": null },
+                            { "name": "Files", "key": "tab", "value": "files" },
+                        ],
+                    }, { "type": "file_list", "pick": pick, "opens": opens, "total": total, "files": [
+                        { "file": { "key": "m-1", "path": "Shipping/desadvIn" } },
+                    ] }])
+                };
+                let blocks =
+                    serde_json::from_value::<Vec<crate::view::Block>>(blocks).expect("blocks");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks,
+                    },
+                ])));
+            }
             let heading = match self.behavior {
-                Behavior::DrawsAProblem => Some("Lift"),
+                Behavior::DrawsAProblem
+                | Behavior::DrawsAProblemLinkWithNoWords
+                | Behavior::DrawsAProblemLinkOnAKeyItsPageLacks => Some("Lift"),
                 Behavior::DrawsAProblemWithABlankHeading => Some(" "),
                 _ => None,
             };
@@ -4756,8 +4917,20 @@ mod tests {
                 && address.page == "test:thing"
                 && address.path.is_empty()
             {
+                // A link to the message the failed step read (#2847), on a path
+                // of the same page: the page names no keys.
+                let link = match self.behavior {
+                    Behavior::DrawsAProblemLinkWithNoWords => {
+                        serde_json::json!({ "label": " ", "path": "m-1" })
+                    }
+                    Behavior::DrawsAProblemLinkOnAKeyItsPageLacks => serde_json::json!({
+                        "label": "Message read", "path": "m-1", "state": { "message": ["m-1"] },
+                    }),
+                    _ => serde_json::json!({ "label": "Message read", "path": "m-1" }),
+                };
                 let problem = serde_json::from_value::<crate::view::Block>(serde_json::json!({
                     "type": "problem", "heading": heading, "detail": "The crane did not answer.",
+                    "links": [link],
                 }))
                 .expect("a problem block");
                 return Ok(Some(crate::view::SourceView::new(vec![
@@ -5270,6 +5443,7 @@ mod tests {
                             detail: Some("The crane did not answer.".into()),
                             context: None,
                             actions: vec![],
+                            links: vec![],
                         }],
                         ..log(false)
                     }],
@@ -5699,6 +5873,27 @@ mod tests {
         .await;
     }
 
+    /// A link is pressed by its words (#2847), so one without is refused.
+    #[tokio::test]
+    async fn rejects_a_problem_link_without_words() {
+        rejects(
+            Behavior::DrawsAProblemLinkWithNoWords,
+            "clause 37: a link of problem block \"Lift\" (to \"m-1\") has no words",
+        )
+        .await;
+    }
+
+    /// A key the page does not name is dropped from the address, so the
+    /// link would lead elsewhere (#2847).
+    #[tokio::test]
+    async fn rejects_a_problem_link_on_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAProblemLinkOnAKeyItsPageLacks,
+            "clause 37: link \"Message read\" of problem block \"Lift\" sets key \"message\"",
+        )
+        .await;
+    }
+
     // -- clause 35: only a table row's action is bulk-able (#2799) --------
 
     #[tokio::test]
@@ -5798,6 +5993,101 @@ mod tests {
         rejects(
             Behavior::DrawsATimelineGoingBackOnItsDetail,
             "the source view of test:1, which names no view state: clause 38: timeline entry 1 (\"Lift failed.\")",
+        )
+        .await;
+    }
+
+    // -- clause 43: a file list keeps its shape, on a tab too (#2842) -------
+
+    #[tokio::test]
+    async fn accepts_a_files_tab_whose_file_list_keeps_its_shape() {
+        run(Behavior::DrawsAFileListOnATab).await.expect(
+            "two loose files keyed apart, each with a path, picked by a key the page names",
+        );
+    }
+
+    /// The viewer shows the path and the defaults match it, so a blank one
+    /// is refused, on the tab the first address's head names.
+    #[tokio::test]
+    async fn rejects_a_loose_file_with_a_blank_path() {
+        rejects(
+            Behavior::DrawsAFileListWithABlankPath,
+            "clause 43: loose file \"m-2\" has a blank path: give it one that is the same on every read, such as \"Shipping/statusIn\"",
+        )
+        .await;
+    }
+
+    /// The byte read is asked by the key, so two alike are refused.
+    #[tokio::test]
+    async fn rejects_two_loose_files_keyed_alike() {
+        rejects(
+            Behavior::DrawsAFileListKeyedTwice,
+            "clause 43: two loose files of the view share the key \"m-1\"",
+        )
+        .await;
+    }
+
+    /// The byte read is asked by the key, so a blank one is refused.
+    #[tokio::test]
+    async fn rejects_a_loose_file_with_a_blank_key() {
+        rejects(
+            Behavior::DrawsAFileListWithABlankKey,
+            "clause 43: a loose file at \"Shipping/statusIn.json\" has a blank key: give it a key of your own that names this file",
+        )
+        .await;
+    }
+
+    /// A key the page does not name is dropped from the address, so no pick
+    /// under it would stand.
+    #[tokio::test]
+    async fn rejects_a_file_list_picked_by_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAFileListPickedByAKeyThePageLacks,
+            "clause 43: a file list picks by key \"message\", which its page does not name",
+        )
+        .await;
+    }
+
+    /// A short list's row opens the tab it names (#2847): a key the page
+    /// does not name is dropped, so the row would open another.
+    #[tokio::test]
+    async fn rejects_a_short_file_list_opening_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAShortFileListOpeningAKeyThePageLacks,
+            "clause 43: a short file list's rows open key \"view\", which its page does not name",
+        )
+        .await;
+    }
+
+    /// *Compare with before* reads the loose file a `follows` names from the
+    /// same view, so one the view does not name is refused (#2848).
+    #[tokio::test]
+    async fn rejects_a_loose_file_following_one_the_view_does_not_name() {
+        rejects(
+            Behavior::DrawsAFileListFollowingAFileItLacks,
+            "clause 43: loose file \"m-2\" follows \"m-9\", which no file list of the view names: list the file it follows in the same view, or leave out `follows`",
+        )
+        .await;
+    }
+
+    /// A list cut at a limit says how many the source holds (#2869): a
+    /// `total` at or below the files sent says a cut that is none.
+    #[tokio::test]
+    async fn rejects_a_file_list_whose_total_is_no_more_than_it_sent() {
+        rejects(
+            Behavior::DrawsAFileListCutAtWhatItSent,
+            "clause 43: a file list's `total` is 1 beside 1 files",
+        )
+        .await;
+    }
+
+    /// knobas finds the item a loose file names in the mirror by its kind,
+    /// so an item of a kind the source never declared is refused (#2843).
+    #[tokio::test]
+    async fn rejects_a_loose_file_naming_an_item_of_no_declared_kind() {
+        rejects(
+            Behavior::DrawsAFileListNamingAnItemOfNoKind,
+            "clause 43: loose file \"m-2\" names an item of kind \"parcel\", which is not one of the source's entity_kinds ([\"ticket\"]): name a kind your descriptor declares, or leave out `item`",
         )
         .await;
     }

@@ -274,6 +274,15 @@ pub struct RendererDefault {
     /// existed reads as none.
     #[serde(default)]
     pub pipeline: Option<String>,
+    /// The adapter page the row was saved on (spec #2838, #2850,
+    /// ADR-0059), by its custom role (`wasm-fixture:survey-desk`): it takes
+    /// only the loose files of that page, never a repository's file. `None`
+    /// takes files and loose files alike, which every row stored before the
+    /// field existed reads as; left out of the row then, so it is stored as
+    /// before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<String>,
 }
 
 /// The default renderers per file pattern, in the person's order.
@@ -293,7 +302,8 @@ pub async fn defaults(pool: &PgPool) -> Result<Vec<RendererDefault>, IpcError> {
 /// # Errors
 ///
 /// [`Invalid`](crate::IpcErrorCode::Invalid) for a row with no pattern, or
-/// neither a renderer nor a pipeline, or a pattern listed twice, naming it;
+/// neither a renderer nor a pipeline, or a pattern listed twice in one scope
+/// (the same pattern unscoped and scoped to a page are two rows), naming it;
 /// [`Internal`](crate::IpcErrorCode::Internal) if the write fails.
 pub async fn save_defaults(
     pool: &PgPool,
@@ -319,10 +329,14 @@ pub async fn save_defaults(
                 "{pattern} names no renderer and no pipeline"
             )));
         }
-        if out
-            .iter()
-            .any(|d| d.pattern.to_lowercase() == pattern.to_lowercase())
-        {
+        let scope = row
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|page| !page.is_empty());
+        if out.iter().any(|d| {
+            d.pattern.to_lowercase() == pattern.to_lowercase() && d.scope.as_deref() == scope
+        }) {
             return Err(IpcError::invalid(format!(
                 "{pattern} has a default already"
             )));
@@ -331,6 +345,7 @@ pub async fn save_defaults(
             pattern: pattern.to_owned(),
             renderer: renderer.to_owned(),
             pipeline: pipeline.map(str::to_owned),
+            scope: scope.map(str::to_owned),
         });
     }
     let value = serde_json::to_value(&out).map_err(IpcError::internal)?;

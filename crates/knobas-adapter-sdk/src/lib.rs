@@ -117,6 +117,8 @@ mod glue;
 pub mod http;
 pub mod markdown;
 
+#[cfg(since_1_13)]
+pub use family::byte_reads::LooseAnswer;
 #[cfg(since_1_8)]
 pub use family::byte_reads::{ByteAnswer, ByteSink};
 #[cfg(since_1_8)]
@@ -158,6 +160,16 @@ pub mod bindings {
     wit_bindgen::generate!({
         world: "adapter",
         path: "../knobas-wasm-host/wit",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
+    #[cfg(world = "1.12")]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.12.0",
         pub_export_macro: true,
         export_macro_name: "export_world",
         default_bindings_module: "knobas_adapter_sdk::bindings",
@@ -766,6 +778,48 @@ pub trait Adapter: Sized + 'static {
         sink: &mut ByteSink,
     ) -> Result<Option<ByteAnswer>, SourceError> {
         let _ = (entity, url, sink);
+        Ok(None)
+    }
+
+    /// The bytes of the loose file keyed `key` that your view of `at`
+    /// named, written into `sink` (1.13.0, spec #2838, #2842, ADR-0069):
+    /// `knobas_source::Source::loose_bytes`. A loose file is a file in no
+    /// repository, such as an integration server's message: your view names
+    /// it in a `file_list` block by a key you own, with a path, a content
+    /// type and a size, and never a byte of it. knobas asks this only when a
+    /// person presses to open it, never on the watch's pace.
+    ///
+    /// `at` is the address on your page ([`LooseAt::Page`](spi::view::LooseAt::Page))
+    /// or the item's detail ([`LooseAt::Item`](spi::view::LooseAt::Item))
+    /// whose view named it. `payload` is the payload knobas holds of the
+    /// item the loose file names, where it names one, so you can answer once
+    /// your server no longer has the file.
+    ///
+    /// Write the bytes as you read them, never more than
+    /// [`sink.cap()`](ByteSink::cap) (50 MiB, the pipeline's input cap):
+    /// past it the sink refuses the write and knobas answers the read as too
+    /// large, so return its error with `?`. A file you know is longer than
+    /// the cap, or than your server's own limit, is
+    /// [`LooseAnswer::TooLarge`], with nothing written: never answer part of
+    /// a file. A key your view did not name is [`SourceError::Protocol`].
+    ///
+    /// Once your server no longer has the file: where `payload` holds it
+    /// (an item you keep messages as, which the loose file names by its
+    /// `item`), write its bytes from there and answer [`LooseAnswer::Kept`]
+    /// with when it was kept; else answer [`LooseAnswer::Gone`].
+    ///
+    /// The default reads none (`None`): name no loose file without it.
+    /// Built against 1.12.0 or earlier, it does not exist, and knobas reads
+    /// no loose file.
+    #[cfg(since_1_13)]
+    fn loose_bytes(
+        &self,
+        at: &spi::view::LooseAt,
+        key: &str,
+        payload: Option<&serde_json::Value>,
+        sink: &mut ByteSink,
+    ) -> Result<Option<LooseAnswer>, SourceError> {
+        let _ = (at, key, payload, sink);
         Ok(None)
     }
 

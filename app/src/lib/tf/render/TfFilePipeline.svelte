@@ -13,13 +13,18 @@
 
   #2265: *Add step* also lists the person's own command steps (*Your commands*, saved in Settings › Renderers).
   *Save as default for `*.json.gz`…* asks for a name and a pattern and hands them to `onsave`; a pipeline shown
-  because it is a pattern's default says so where *Not saved* stands.
+  because it is a pattern's default says so where *Not saved* stands, in a sentence that gives way before the chain
+  does (#2892): it is cut to what the steps leave, whole in its title. On a loose file (#2850) `saves` puts one such
+  button per pattern in its place, each in its own words (*Save as default for desadvOut in Restow…*, *…in every
+  folder…*), and the same form opens on the pattern pressed.
 
   On a value (the XML view's design, 2026-11-23, section 16; `source="value"`): `value → step → step → renderer`, the
   last box a select of the renderers that can take what the chain gives, and where the chain came from said in
   `status` (*knobas's guess*, *Kept as …*).
 -->
 <script lang="ts">
+  import { untrack } from "svelte";
+
   import type { CommandStep } from "../../ipc/app";
   import type { PipeFormat, PipeStep } from "../../ipc/entity";
   import { CHARSETS, FORMATS, STEP_CHOICES, moveStep, nameAfter, stepName, withStep } from "../../render/pipeline";
@@ -45,6 +50,7 @@
     commands = [],
     saved = null,
     savePattern = "",
+    saves = null,
     savedName = "",
     onsave,
     onaddcommand,
@@ -78,6 +84,8 @@
     saved?: { name: string; pattern: string } | null;
     /** The pattern *Save as default* offers. */
     savePattern?: string;
+    /** Several patterns to save as, each its own button in its own words, in place of {@link savePattern}'s one. */
+    saves?: readonly { pattern: string; words: string }[] | null;
     /** The name *Save as default* offers (the default's, when these steps were edited from one). */
     savedName?: string;
     /** Saves the steps as `name`, the default for `pattern`; no button without it. */
@@ -95,6 +103,9 @@
     layers?: Layers | undefined;
   } = $props();
 
+  /** The steps are a default's as it stands, and the bar says whose: that sentence is cut to what the chain leaves it (#2892). */
+  const whose = $derived(status === null && saved !== null ? `${saved.name}, the default for ${saved.pattern}` : null);
+
   /** How long typing in a jq filter rests before it runs. */
   const SETTLE_MS = 350;
 
@@ -106,6 +117,8 @@
   let over = $state<number | null>(null);
   /** The *Save as default* form, while it is open. */
   let saving = $state<{ name: string; pattern: string } | null>(null);
+  /** The pattern field's width in characters, set as the form opens: a longer pattern shows its end, and typing moves nothing. */
+  const patternSize = $derived(saving === null ? 20 : untrack(() => Math.min(60, Math.max(20, (saving?.pattern.length ?? 0) + 1))));
   let storing = $state(false);
   let saveFace = $state<HTMLButtonElement | null>(null);
   /** What *Save* waits for, in words beside it (design system, the enabled rule). */
@@ -193,7 +206,7 @@
   }
 </script>
 
-<div class="tf-pipe" bind:this={bar} {@attach onclose !== null && inlineEditor(onclose, { back: closeTo, focus: ".tf-pfilter, [aria-haspopup=menu]", layers })}>
+<div class="tf-pipe" class:tf-pwhose={whose !== null} bind:this={bar} {@attach onclose !== null && inlineEditor(onclose, { back: closeTo, focus: ".tf-pfilter, [aria-haspopup=menu]", layers })}>
   <div class="tf-psteps">
     <span class="tf-plab">Pipeline</span><span class="tf-psrc">{source === "value" ? "value" : "bytes"}</span><span class="tf-parrow" aria-hidden="true">→</span>
     {#each steps as step, i (i)}
@@ -319,13 +332,26 @@
     </span>
   </div>
   <div class="tf-acts tf-trail">
-    <span class="tf-dim tf-small" aria-live="polite"
-      >{running ? "Running…" : status !== null ? status : saved !== null ? `${saved.name}, the default for ${saved.pattern}` : steps.length > 0 ? "Not saved" : ""}</span
+    <span class="tf-dim tf-small" aria-live="polite" title={whose}
+      >{running ? "Running…" : status !== null ? status : whose !== null ? whose : steps.length > 0 ? "Not saved" : ""}</span
     >
     {#if onsave !== undefined && saved === null && steps.length > 0 && saving === null}
-      <button type="button" class="tf-btn tf-sm" bind:this={saveFace} onclick={() => (saving = { name: savedName, pattern: savePattern })}
-        >Save as default for <span class="tf-pmono">{savePattern}</span>…</button
-      >
+      {#if saves !== null}
+        {#each saves as offer (offer.pattern)}
+          <button
+            type="button"
+            class="tf-btn tf-sm"
+            onclick={(event) => {
+              saveFace = event.currentTarget;
+              saving = { name: savedName, pattern: offer.pattern };
+            }}>{offer.words}</button
+          >
+        {/each}
+      {:else}
+        <button type="button" class="tf-btn tf-sm" bind:this={saveFace} onclick={() => (saving = { name: savedName, pattern: savePattern })}
+          >Save as default for <span class="tf-pmono">{savePattern}</span>…</button
+        >
+      {/if}
     {/if}
     {#if edited && steps.length > 0}
       <button type="button" class="tf-btn tf-sm tf-ghost" onclick={reset}>Reset</button>
@@ -344,7 +370,7 @@
       }}
     >
       <label>Name <input aria-label="Pipeline name" bind:value={saving.name} placeholder="Gzipped JSON" spellcheck="false" /></label>
-      <label>Default for <input class="tf-pmono" aria-label="File pattern" bind:value={saving.pattern} spellcheck="false" /></label>
+      <label>Default for <input class="tf-pmono" aria-label="File pattern" size={patternSize} bind:value={saving.pattern} spellcheck="false" /></label>
       {#if saveNeeds !== null}<p class="tf-dwhy" role="status">{saveNeeds}</p>{/if}
       <button type="submit" class="tf-btn tf-sm tf-primary" disabled={storing || saveNeeds !== null}>Save</button>
       <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => (saving = null)}>Cancel</button>

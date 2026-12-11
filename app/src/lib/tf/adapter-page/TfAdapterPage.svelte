@@ -18,7 +18,8 @@
   now, `L` pauses, and the *Live* control in its head says the pace; shown again after the pace it reads once. A read
   replaces only what changed, and never a section that holds a field the reader is typing in. A table's row opens its
   address, and there `J` and `K` step through the rows of the list it was opened from and `Esc` goes back to it
-  (`walk.svelte.ts`, #2733).
+  (`walk.svelte.ts`, #2733). A step keeps the tab, and carries the path of the loose file a file list shows, which the
+  next address's list shows again (#2846); `[` and `]` move a file list's pick.
 
   A write the page offers (#2748) is a source action, pressed in the head's toolbar or on a table's row. How a press
   finds its target, asks, queues and echoes is the page's one write path, `writes.svelte.ts` (#2798): this component
@@ -31,7 +32,7 @@
 -->
 <script module lang="ts">
   import { submitWrite, submitWrites } from "../../ipc/entity";
-  import { pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
+  import { looseBytes, loosePiped, loosePipedSave, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
   import type { LeftOutPorts } from "./left-out.svelte";
   import type { OlderPorts } from "./older.svelte";
@@ -40,15 +41,23 @@
   import type { WritePorts } from "./writes.svelte";
 
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts;
+  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts;
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
+  /** A file list's reads of a loose file (#2842): its bytes and a pipeline over them, on a press. */
+  interface LoosePorts {
+    looseBytes: typeof looseBytes;
+    loosePiped: typeof loosePiped;
+    loosePipedSave: typeof loosePipedSave;
+  }
+
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, looseBytes, loosePiped, loosePipedSave, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
 </script>
 
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import type { PageAddress } from "../../ipc/entity";
-  import TfBlocks, { type BlockHost } from "../blocks/TfBlocks.svelte";
+  import type { LooseAt, PageAddress } from "../../ipc/entity";
+  import { everyBlock } from "../blocks/arrange";
+  import TfBlocks, { type BlockHost, type FileListKeys } from "../blocks/TfBlocks.svelte";
   import TfEntityAction from "../TfEntityAction.svelte";
   import { actionName } from "../../detail/view/actions";
   import { PageWrites } from "./writes.svelte";
@@ -74,8 +83,8 @@
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { currentWalk, settleWalk, startWalk, stepWalk, walkAt } from "./walk.svelte";
-  import { LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
+  import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
+  import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import TfLive from "./TfLive.svelte";
@@ -437,6 +446,16 @@
   /** The address in front, as the page reads it; `null` while it names no source that fills the page. */
   const here = $derived<PageAddress | null>(page === undefined || source === undefined ? null : { page: page.role, path: place.path, state: place.state });
 
+  /**
+   * A read of a loose file on the address in front (#2842, #2843): `read` asked of the page's source at that address, a
+   * person's read, one of the source's four in flight.
+   */
+  function looseInFlight<T>(read: (id: string, at: LooseAt) => Promise<T>): Promise<T> {
+    const [id, at] = [source?.id, here];
+    if (id === undefined || at === null) return Promise.reject(new Error("the page names no source"));
+    return heldInFlight(id, () => read(id, { page: at }));
+  }
+
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path, state = {}) => (source === undefined ? null : pageHash(section, source.id, path, state)),
@@ -463,13 +482,13 @@
     act: (action, on) => writes.act(action, on),
     echo: (actions, on) => writes.echoAt(actions, on),
     bulk: (action, items, picked, queued) => writes.actAll(action, items, picked, queued),
-    openRow: (rows, at, table) => {
+    openRow: (rows, at, table, state = {}) => {
       const row = rows[at];
       if (page === undefined || source === undefined || row === undefined) return;
       // The list is called what the shell calls its address, as it is when it is the opener `Esc` steps back to.
       startWalk(
         { section, source: source.id, list: location.hash, name: openerName(parseTfHash(location.hash), null), rows, at, table },
-        pageHash(section, source.id, row.path),
+        pageHash(section, source.id, row.path, state),
       );
     },
     leftRow: (table) => {
@@ -487,6 +506,35 @@
         return () => joined.delete(keys);
       },
       of: (table, key) => lookIn(leftOuts, table)?.of(reads.drawn, key),
+    },
+    // A file list's viewer (#2842): the picked loose file's bytes, read from the source the address names for the address
+    // the view answered for, on the press that opened it. A person's read, one of the source's four in flight.
+    loose: {
+      get id() {
+        return `loose:${source?.id ?? sourceId ?? ""}`;
+      },
+      get page() {
+        return page?.role ?? "";
+      },
+      bytes: (file) => looseInFlight((id, at) => ports.looseBytes(id, at, file)),
+      piped: (file, steps) => looseInFlight((id, at) => ports.loosePiped(id, at, file, steps)),
+      save: (file, steps, name, version) => looseInFlight((id, at) => ports.loosePipedSave(id, at, file, steps, name ?? null, version ?? null)),
+      // *Run…* on a loose file (#2851): the backend reads it again for the run, from this source for the address in front.
+      get runs() {
+        const one = source;
+        if (one === undefined) return undefined;
+        return { source: one.id, name: one.display_name || one.id, at: () => (here === null ? null : { page: here }) };
+      },
+    },
+    // The page's keys on a file list's viewer (#2846): `[` and `]`, and the path `J` and `K` carry.
+    files: {
+      carried: () => (source === undefined ? null : carriedAt(section, source.id, place.path)),
+      walks: () => source !== undefined && walkOn(section, source.id, place.path) !== null,
+      join: (list) => {
+        fileLists.push(list);
+        return () => fileLists.splice(fileLists.indexOf(list), 1);
+      },
+      named: () => view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock).flatMap((block) => (block.type === "file_list" ? block.files : [])) ?? [],
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {
@@ -511,9 +559,28 @@
 
   /**
    * The list this address was opened from (#2733), when it was: `J` and `K` step through its rows, and `Esc` goes back
-   * to it. An address reached another way (the launcher, a link) has none, and the keys do nothing.
+   * to it. An address reached another way (the launcher, a link to another row) has none, and the keys do nothing.
    */
   const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
+  /** The file lists that draw a viewer (#2846), in the order they joined: the keys move the last. */
+  const fileLists: FileListKeys[] = [];
+  /** The keys the tabs of the last row stepped from set, for a step from one whose page has not landed. */
+  let tabKeys: string[] | null = null;
+  /**
+   * The view state a step of the walk keeps (#2846): the open tab, each key the page head's tabs set. Pressed again
+   * before the page landed (#2891) there is no head to read, so the last row's keys stand, and with none seen the whole
+   * view state, which the row or the last step wrote.
+   */
+  function keptTab(): ViewState {
+    const keys = view === null ? tabKeys : (tabKeys = (pageHead(view)?.tabs ?? []).map((tab) => tab.key));
+    if (keys === null) return place.state;
+    const kept: ViewState = {};
+    for (const key of keys) {
+      const values = place.state[key];
+      if (values !== undefined && values.length > 0) kept[key] = values;
+    }
+    return kept;
+  }
   const shown = pageVisible();
   // Each arrival at an address of this page settles the walk: it follows its own steps and history's, and ends on any
   // other (`settleWalk`). A page a keep-alive shows again has arrived too, at the address it kept. Untracked, as it
@@ -526,13 +593,16 @@
   });
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
 
-  // `J` and `K`: the next and the previous row of the list, stopping at its ends. The shell's keys, never an adapter's;
-  // not in a field, a dialog or a menu, nor on a page a keep-alive holds hidden.
+  // `J` and `K`: the next and the previous row of the list, stopping at its ends, on the same tab. `[` and `]`: the file
+  // before and after in a file list (#2846). The shell's keys, never an adapter's; not in a field, a dialog or a menu,
+  // nor on a page a keep-alive holds hidden.
   onMount(() => {
     const onkey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
+      // ⌥ types a bracket on a Mac's German layout: allowed with `[` and `]` alone.
+      const bracket = event.key === "[" || event.key === "]";
+      if (event.metaKey || event.ctrlKey || (event.altKey && !bracket) || event.shiftKey || event.defaultPrevented) return;
       const key = event.key.toLowerCase();
-      if (!["j", "k", "r", "l"].includes(key) || !shown()) return;
+      if (!["j", "k", "r", "l", "[", "]"].includes(key) || !shown()) return;
       // A held `R` or `L` is one press; a held `J` or `K` walks on, as before.
       if (event.repeat && (key === "r" || key === "l")) return;
       const at = document.activeElement;
@@ -545,10 +615,20 @@
         else watch.toggle();
         return;
       }
-      const on = walk;
+      if (bracket) {
+        const list = fileLists.at(-1);
+        if (list === undefined) return;
+        event.preventDefault();
+        list.step(key === "]" ? 1 : -1);
+        return;
+      }
+      const on = source === undefined ? null : walkOn(section, source.id, place.path);
       if (on === null) return;
       event.preventDefault();
-      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path));
+      const tab = keptTab();
+      // The path shown, or where the page has not landed, the one the last step carried (#2891): `J` pressed faster than
+      // a page lands loses nothing.
+      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path, tab), fileLists.at(-1)?.path() ?? (view === null ? carriedOn(on) : null));
     };
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);

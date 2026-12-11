@@ -104,8 +104,8 @@
   import type { DiffTalk } from "./talk";
   import TfDiffCard from "./TfDiffCard.svelte";
   import { ipcCommands, type CommandPort } from "../../render/command";
-  import { MADE_DEFAULTS, makeDefaultPattern, openWith, withDefault, type Opened, type RendererDefault } from "../../render/defaults";
-  import { rendererDefaults } from "../../render/defaults.svelte";
+  import { MADE_DEFAULTS, makeDefaultPattern, openWith, scoped, type Opened, type RendererDefault } from "../../render/defaults";
+  import { rendererDefaults, saveAsDefault } from "../../render/defaults.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
   import { docHint, hunkText, renderedChoices, renderedPlan, renderedRoom, specHint, type DiffMode, type RenderedPlan, type Side, type SideGot } from "./rendered";
   import type { OpenAt } from "./TfDiffCard.svelte";
@@ -1030,7 +1030,7 @@
     const all = allRenderers();
     // The choices by the file's name where nothing takes a file by its folder and every side is read as bytes: the
     // band's *Rendered* plans every file of a list for its room, and 10,000 files asked the registry's globs each.
-    const byName = can.bytes && !all.some((r) => r.patterns.some((p) => p.includes("/"))) && !list.some((d) => d.pattern.includes("/")) ? new Map<string, { opened: Opened; choices: Renderer[] }>() : null;
+    const byName = can.bytes && !all.some((r) => r.patterns.some((p) => p.includes("/"))) && !list.some((d) => !scoped(d) && d.pattern.includes("/")) ? new Map<string, { opened: Opened; choices: Renderer[] }>() : null;
     const madeList = [...list, ...MADE_DEFAULTS];
     const choicesOf = (file: DrawnFile) => {
       const binary = file.change === "binary";
@@ -1068,14 +1068,11 @@
   });
   /** *Render as*'s *Use ⟨name⟩ for `*.ext` by default*: the same `render.defaults` row the file viewer writes. */
   async function makeDefault(file: DrawnFile, opened: Opened, chosen: Renderer, path = file.path) {
-    if (defaults.save === undefined) return;
-    try {
-      await defaults.save(withDefault(defaults.list, makeDefaultPattern(opened, path), chosen.id));
-      const { [keyOf(file)]: _, ...rest } = picked;
-      picked = rest;
-    } catch (cause) {
-      push({ text: `Could not make ${chosen.name} the default: ${ipcErrorMessage(cause)}`, tone: "err" });
-    }
+    const save = defaults.save;
+    if (save === undefined) return;
+    if (!(await saveAsDefault(save, defaults.list, makeDefaultPattern(opened, path), chosen))) return;
+    const { [keyOf(file)]: _, ...rest } = picked;
+    picked = rest;
   }
   /** The mode the reader picked per file; a binary file with a rendered mode opens in it (it has no lines). */
   let modes = $state.raw<Record<string, DiffMode>>({});

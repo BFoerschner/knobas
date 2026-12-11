@@ -6,11 +6,13 @@ import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fix
 import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
+import { contentEnding, typeAfter } from "../../../render/defaults";
 import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { Pace, PageAddress, ShownView } from "../../../ipc/entity";
+import type { LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
+import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
@@ -900,6 +902,9 @@ export function seed(params: URLSearchParams): void {
   // `?fake-page-trace=<n>` (#2806): each transfer's trace holds n entries (at most 500), a *Trace* tab to scroll.
   const traces = Number(params.get("fake-page-trace"));
   if (Number.isFinite(traces) && traces > 0) lengthenTraces(traces);
+  // `?fake-page-message=<n>` (#2853): each transfer's invoice holds n lines of goods, a message to scroll.
+  const invoiceLines = Number(params.get("fake-page-message"));
+  if (Number.isFinite(invoiceLines) && invoiceLines > 0) lengthenInvoices(invoiceLines);
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
     installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });
@@ -992,6 +997,34 @@ export function handlers(): Handlers {
       const view = fakePageView(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress);
       if (view !== null) heldPages.set(heldPageKey(id, args["address"] as PageAddress), { ...view, held_at: new Date().toISOString() });
       return view;
+    },
+    // A transfer's message (#2842): its bytes, and the steps the fake knows run on them, as the fixture's.
+    loose_bytes: (args) => {
+      const at = args["at"] as LooseAt;
+      if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
+      return fakeLooseBytes(at.page.path, args["file"] as LooseFile);
+    },
+    loose_piped: (args) => {
+      const at = args["at"] as LooseAt;
+      if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
+      return fakeLoosePiped(at.page.path, args["file"] as LooseFile, (args["steps"] ?? []) as PipeStep[]);
+    },
+    // Its *Download* (#2849): the run's name, as the backend saves it; a failed run is refused with its step.
+    loose_piped_save: (args) => {
+      const at = args["at"] as LooseAt;
+      if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
+      const run = fakeLoosePiped(at.page.path, args["file"] as LooseFile, (args["steps"] ?? []) as PipeStep[]);
+      if (run.outcome === "failed") throw { code: "invalid", message: `step ${run.failure.index + 1}, ${run.failure.name}, failed: ${run.failure.error}`, source_id: null };
+      const bare = run.name.slice(run.name.lastIndexOf("/") + 1);
+      // A name with no ending takes its content type's (#2891), as the backend's `named_by_type`.
+      const typed = typeAfter((args["steps"] ?? []) as PipeStep[], (args["file"] as LooseFile).content_type ?? null);
+      const own = bare.lastIndexOf(".") > 0 ? bare : `${bare}${contentEnding(typed) ?? ""}`;
+      // A later file at its path saves under its count (#2869), as the backend's `counted`: before the first dot past the start.
+      const version = typeof args["version"] === "number" ? args["version"] : 1;
+      const dot = own.indexOf(".", 1);
+      const counted = version > 1 ? (dot < 0 ? `${own}-${version}` : `${own.slice(0, dot)}-${version}${own.slice(dot)}`) : own;
+      const name = typeof args["name"] === "string" ? args["name"] : counted;
+      return `~/Downloads/${name.slice(name.lastIndexOf("/") + 1)}`;
     },
     // The rail of a source's page (#2735), as the fixture answers it.
     page_rail: (args) => {

@@ -435,6 +435,34 @@
      "rowsMs": 200,
      "moved": 0
     }
+   },
+   "adapter-message-next": {
+    "1": {
+     "rowsMs": 100,
+     "moved": 0
+    },
+    "4": {
+     "rowsMs": 200,
+     "moved": 0
+    },
+    "6": {
+     "rowsMs": 200,
+     "moved": 0
+    }
+   },
+   "adapter-message-walk-j": {
+    "1": {
+     "rowsMs": 100,
+     "moved": 0
+    },
+    "4": {
+     "rowsMs": 200,
+     "moved": 0
+    },
+    "6": {
+     "rowsMs": 200,
+     "moved": 0
+    }
    }
   },
   "recent-letter": {
