@@ -126,6 +126,10 @@
 .tf-stepsbar > svg { display: block; }
 /* Its room while the log is read, and where the log has no steps: a quiet outline, its words muted (the nothing-moves pass). */
 .tf-stepsbar.tf-sbnone { box-sizing: border-box; border: 1px solid var(--rule); display: flex; align-items: center; padding: 0 10px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+/* What part of a longer whole the bar is drawn from (#2861, a *Steps* block's alone): a quiet line at its start. */
+.tf-sbrow { display: flex; align-items: center; gap: 12px; margin: 0 22px 14px; }
+.tf-sbrow > .tf-stepsbar { flex: 1; min-width: 0; margin: 0; }
+.tf-sbpart { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 .tf-sbseg { fill: var(--ok-bg); }
 .tf-sbgap { fill: var(--sheet); }
 .tf-sbseg.tf-err { fill: var(--err); }
@@ -144,6 +148,18 @@
 .tf-sbseg:is(.tf-wait, .tf-warn, .tf-muted) { stroke: var(--sheet); stroke-width: 4px; stroke-dasharray: 5 3; }
 .tf-sbseg.tf-warn ~ text { fill: var(--sheet); }
 .tf-sbseg.tf-muted ~ text { fill: var(--ink-2); }
+/* A loop's passes (#2865, a *Steps* block's alone): a tick each in a strip along the foot of its segment. A passed one is
+   low and quiet; any other is taller and in its state's full colour, so it stands out by its height too. */
+.tf-sbstrip { fill: var(--sheet); }
+.tf-sbtick { fill: var(--ok); opacity: .55; }
+.tf-sbtick.tf-err { fill: var(--err); opacity: 1; }
+.tf-sbtick.tf-run { fill: var(--info); opacity: 1; }
+.tf-sbtick.tf-warn { fill: var(--warn); opacity: 1; }
+.tf-sbtick.tf-muted { fill: var(--ink-2); opacity: 1; }
+.tf-sbhit { fill: var(--ink); opacity: 0; }
+.tf-stepsbar [role="img"] .tf-sbhit { pointer-events: none; }
+.tf-stepsbar a:hover .tf-sbhit, .tf-stepsbar a:focus-visible .tf-sbhit { opacity: .14; }
+.tf-stepsbar a:focus-visible .tf-sbtick { stroke: var(--ink); stroke-width: 2px; }
 .tf-stepsbar a { cursor: pointer; }
 .tf-stepsbar a:hover .tf-sbseg, .tf-stepsbar a:focus-visible .tf-sbseg { opacity: .85; }
 .tf-stepsbar a:focus-visible { outline: none; }

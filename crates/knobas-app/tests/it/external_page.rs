@@ -63,6 +63,46 @@ fn title(view: &SourceView) -> &str {
     }
 }
 
+/// A long trace opens at its newest end, and its way back answers (#2861):
+/// the transfer of 527 entries shows 27 to 526, and the address its `earlier`
+/// link names, with the view state as the app hands it on (a key the page
+/// does not name is dropped), shows 0 to 499.
+#[tokio::test]
+async fn a_long_trace_s_earlier_link_answers_the_entries_before() {
+    let yard = serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let (pool, registry, _store) = page_source("long-trace", &[("yard", yard)]).await;
+    // The rail transfer that weighs 130 boxes at that instant (`lanes::LOOPED`).
+    let mut address = PageAddress::new(PAGE, "transfer/rail-19956954");
+    address.state.insert("tab".into(), vec!["trace".into()]);
+    let shown = async |address: &PageAddress| {
+        let view = read(&pool, &registry, "yard", address)
+            .await
+            .expect("the read runs")
+            .expect("the fixture brings the page");
+        let found = view
+            .every_block()
+            .into_iter()
+            .find_map(|block| match block {
+                Block::Timeline {
+                    entries,
+                    start,
+                    total,
+                    earlier,
+                    ..
+                } => Some((entries.clone(), (*start, *total), earlier.clone())),
+                _ => None,
+            });
+        found.expect("a timeline")
+    };
+    let (newest, window, earlier) = shown(&address).await;
+    assert_eq!((newest.len(), window), (500, (Some(27), Some(527))));
+    address.state = earlier.expect("the way to the entries before").state;
+    let (before, window, earlier) = shown(&address).await;
+    assert_eq!((before.len(), window), (500, (Some(0), Some(527))));
+    assert_eq!(earlier, None);
+    assert_eq!(before[27], newest[0], "the two windows overlap");
+}
+
 /// The page's first address is each source's own answer: the source with
 /// its yard on draws the yard, the one without says it has none. A path
 /// the fixture does not know is its own answer; a page it does not bring

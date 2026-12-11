@@ -6,6 +6,7 @@
  */
 
 import type { Step, Tone } from "../ipc/entity";
+import { counted, thousands } from "./counted";
 
 /**
  * How a segment is drawn: `err` failed, `run` running, `ok` passed, `wait` not
@@ -47,13 +48,34 @@ export const MARKED: ReadonlySet<SegmentState> = new Set(["wait", "warn", "muted
  */
 export const TONE_SEGMENT: Record<Tone, SegmentState> = { ok: "ok", err: "err", info: "run", muted: "muted", warn: "warn" };
 
-/** A *Steps* block's step as a segment: an equal share of the bar each, which the bar fits to the names. */
+/** A *Steps* block's step as a segment: its share of the bar, which the bar fits to the names. */
 type BlockSegment = BarSegment & { step: Step };
 
-/** A *Steps* block's steps as the bar's segments (#2792), in order, each an equal share before fitting. */
+/**
+ * A *Steps* block's steps as the bar's segments (#2792), in order, each an equal share before fitting. A loop (#2865) is
+ * one segment, in the tone of its last pass, its name followed by how many ran. It takes the root of their number in
+ * shares, so its ticks have room and a hundred passes still leave the other steps theirs.
+ */
 export function blockSegments(steps: readonly Step[]): BlockSegment[] {
-  const width = steps.length === 0 ? 0 : 100 / steps.length;
-  return steps.map((step, i) => ({ name: step.name, state: TONE_SEGMENT[step.tone], tip: step.tip, x: i * width, width, step }));
+  const shares = steps.map((step) => Math.sqrt(Math.max(1, step.passes?.length ?? 1)));
+  const all = shares.reduce((sum, share) => sum + share, 0);
+  let before = 0;
+  return steps.map((step, i) => {
+    const [x, width] = [(before / all) * 100, (shares[i]! / all) * 100];
+    before += shares[i]!;
+    const last = step.passes?.at(-1);
+    if (step.passes === undefined || last === undefined) return { name: step.name, state: TONE_SEGMENT[step.tone], tip: step.tip, x, width, step };
+    const ran = counted(step.passes.length, "pass", "passes", thousands);
+    const passes = step.passes.map(({ label, tone, tip }) => ({ state: TONE_SEGMENT[tone], tip: tip === "" ? label : `${label}: ${tip}` }));
+    return { name: `${step.name} · ${ran}`, state: TONE_SEGMENT[last.tone], tip: step.tip, x, width, step, passes };
+  });
+}
+
+/** One pass of a loop (#2865), drawn as a tick on its segment. */
+export interface BarPass {
+  state: SegmentState;
+  /** What the tick says on hover and to a screen reader: the pass's label, then its tip. */
+  tip: string;
 }
 
 /** One segment of a steps bar, placed in percent of the bar. */
@@ -64,6 +86,8 @@ export interface BarSegment {
   tip: string;
   x: number;
   width: number;
+  /** The passes of a loop, in order (#2865); a step that is none has no such field, as Builds' have none. */
+  passes?: readonly BarPass[];
 }
 
 /**

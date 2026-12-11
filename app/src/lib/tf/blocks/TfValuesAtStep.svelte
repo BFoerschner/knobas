@@ -45,7 +45,7 @@
     changes: readonly Change[];
     /** The place of the picked column, `-1` for the one before the first. */
     at: number;
-    /** The place of the column the item stands in. */
+    /** The place of the column the item stands in, `-1` where none is drawn. */
     stands: number;
     onpick: (at: number) => void;
     /** The key of the name whose history stands beside the view. */

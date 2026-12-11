@@ -37,7 +37,7 @@
     rows: ValueRow[];
     /** The place of the column the block opens on. */
     focus: number;
-    /** The place of the column the item stands in. */
+    /** The place of the column the item stands in, `-1` where none is drawn. */
     stands: number;
     /** The key of the name whose history stands beside the view. */
     open: string | null;

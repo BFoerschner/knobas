@@ -84,9 +84,13 @@ export function focusColumn({ columns, focus }: Pick<ValuesBlock, "columns" | "f
   return at < 0 ? columns.length - 1 : at;
 }
 
-/** The column the item stands or stopped in, whatever the block opens on: where its adapter doesn't say, the one it opens on. */
+/**
+ * The column the item stands or stopped in, whatever the block opens on: where its adapter doesn't say, the one it opens
+ * on. `-1` where the block covers another part of the whole.
+ */
 export function standsColumn(block: Pick<ValuesBlock, "columns" | "focus" | "stands">): number {
-  return block.stands === undefined ? focusColumn(block) : columnAt(block.columns, block.stands);
+  const { columns, stands } = block;
+  return stands === undefined ? focusColumn(block) : columns.findIndex(({ first, last }) => first <= stands && stands <= last);
 }
 
 /** The writes of `row` in column `at`, in order. */

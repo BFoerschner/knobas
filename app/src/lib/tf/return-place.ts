@@ -199,6 +199,14 @@ const FIRST_LOOK = 2;
 /** Returns still holding focus for what they will put it on. */
 let restoring = 0;
 
+/** Returns still setting the scroll. */
+let scrolling = 0;
+
+/** Whether a return is still setting a page's scroll: a list that draws itself over several frames draws whole instead, or the reader watches it scroll by. */
+export function scrollRestoring(): boolean {
+  return scrolling > 0;
+}
+
 /**
  * Whether a return is still putting a place back: focus is its to set for now (`focus-keep.ts`). One with nothing to focus
  * lets go after a first look, so a launcher jump's `Esc` lands at once. The scroll keeps being held, and a row drawn late still takes focus from the heading.
@@ -228,9 +236,11 @@ export function restorePlace(place: Place, page: Element, withFocus = true): () 
   const end = () => {
     if (over) return;
     over = true;
+    scrolling -= 1;
     letGo();
     for (const type of READER_MOVES) window.removeEventListener(type, end, true);
   };
+  scrolling += 1;
   if (withFocus) restoring += 1;
   // Passive: it only notes that the reader moved, and a wheel listener that is not holds each scroll for the main thread.
   for (const type of READER_MOVES) window.addEventListener(type, end, { capture: true, passive: true });

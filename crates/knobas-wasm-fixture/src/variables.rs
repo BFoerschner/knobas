@@ -28,14 +28,12 @@
 use knobas_adapter_sdk::spi::view::VALUE_TEXT;
 use serde_json::{Value as Json, json};
 
+use crate::family::pages::Shown;
 use crate::lanes::{COUNT, Entry, TALLY, Told, stir};
 use crate::messages;
 
 /// The value of key `tab` that opens a transfer's *Variables* (#2862).
 pub const TAB: &str = "variables";
-
-/// How many entries of a longer trace the *Variables* tab covers, its newest.
-const WINDOW: usize = 500;
 
 /// The flow whose transfers keep the values they started with.
 pub const STARTED: &str = "Load";
@@ -324,25 +322,27 @@ fn packing_list(about: &About) -> String {
 
 /// Transfer `transfer`'s *Variables* tab (#2862): the writes of `trace`, its
 /// whole one and not empty, as a *values by step* block, a column a step and
-/// a column a pass, whose header opens *Trace* at its first entry. A trace
-/// past [`WINDOW`] is covered from its newest end, with what it held before
-/// that under *Before entry N*; one that is whole begins with *Start* where
-/// its flow keeps a start state. It opens on `entry`, the one the address
-/// names, where the block covers it, else on the newest, which is where the
-/// transfer stands or stopped whatever the address says.
+/// a column a pass, whose header opens *Trace* at its first entry. Of a long
+/// trace it covers the entries the address shows ([`Shown`], #2861), with
+/// what it held before them under *Before entry N*; one that is whole begins
+/// with *Start* where its flow keeps a start state. It opens on `entry`, the
+/// one the address names, where the block covers it, else on the newest it
+/// covers. The transfer stands or stopped at the trace's last entry, whatever
+/// the address says.
 pub fn values_by_step(
     transfer: &str,
     about: &About,
     trace: &[Entry],
     entry: Option<usize>,
+    shown: &Shown,
 ) -> Json {
-    let (first, last) = newest(trace);
+    let (first, last) = (shown.first, shown.end - 1);
     let columns: Vec<Json> = spans(trace, (first, last))
         .into_iter()
         .map(|span| {
             json!({
                 "label": span.label, "tone": span.tone, "first": span.first, "last": span.last,
-                "state": { "tab": ["trace"], "entry": [span.first.to_string()] },
+                "state": shown.opening(span.first),
             })
         })
         .collect();
@@ -366,7 +366,7 @@ pub fn values_by_step(
     let focus = entry.filter(|at| (first..=last).contains(at));
     let mut block = json!({
         "type": "values_by_step", "columns": columns, "writes": writes,
-        "focus": focus.unwrap_or(last), "stands": last,
+        "focus": focus.unwrap_or(last), "stands": trace.len() - 1,
     });
     let (label, started) = if first == 0 {
         ("Start".to_owned(), start(about))
@@ -385,21 +385,15 @@ pub fn values_by_step(
             .collect();
         block["before"] = json!({ "label": label, "values": values });
     }
-    if first > 0 {
-        block["window"] = json!({ "first": first, "last": last, "total": trace.len() });
+    if let Some(part) = shown.part() {
+        block["window"] = part;
     }
     block
 }
 
-/// The first and last entry of `trace` the *Variables* tab covers: its newest
-/// [`WINDOW`], or all of it.
-fn newest(trace: &[Entry]) -> (usize, usize) {
-    (trace.len().saturating_sub(WINDOW), trace.len() - 1)
-}
-
-/// A name with the line of a local one, as the block's writes and values
-/// carry it.
-fn named(name: &str, local: Option<&str>) -> Json {
+/// A name with the line of a local one, as the block's writes and values and
+/// a trace entry's changes carry it.
+pub(crate) fn named(name: &str, local: Option<&str>) -> Json {
     match local {
         Some(step) => json!({ "name": name, "local": format!("local to {step}") }),
         None => json!({ "name": name }),
@@ -409,7 +403,7 @@ fn named(name: &str, local: Option<&str>) -> Json {
 /// `value` of a variable of transfer `transfer` of flow `flow` as a view
 /// carries it: a text, cut where it is past [`VALUE_TEXT`], or the message as
 /// a loose file with the address that opens it, worded as its chip on *Trace*.
-fn held(transfer: &str, flow: &str, value: &Value) -> Json {
+pub fn held(transfer: &str, flow: &str, value: &Value) -> Json {
     match value {
         Value::Text(text) if text.len() > VALUE_TEXT => {
             let cut = &text[..text.floor_char_boundary(VALUE_TEXT)];

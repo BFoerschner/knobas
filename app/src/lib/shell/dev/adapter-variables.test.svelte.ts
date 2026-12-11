@@ -72,6 +72,16 @@ test("opened from another step the block opens there, and the column it stopped 
   expect(atStep.stands()).toBe("B03");
 });
 
+test("over an earlier part of a trace no column is where the transfer stopped", async () => {
+  await openPage(`${YARD}/transfer/${LONG}?from=0&tab=variables`, viewPicked("grid"));
+  await until(() => valuesGrid().columns.length > 0, "the grid never drew");
+  expect(text(shown())).toContain("Showing entries 0 to 499 of 527.");
+  expect(valuesGrid().columns.filter((column) => column.endsWith("*"))).toEqual([]);
+  expect(valuesGrid.scroller().querySelector(".tf-vbs-band")).toBeNull();
+  valuesViews.show("At a step");
+  expect([atStep.picked() !== "", atStep.stands()]).toEqual([true, ""]);
+});
+
 test("a value the adapter cut says so, and one longer than a line stands on one, whole on hover", async () => {
   await openVariables(STOPPED_COUNT, viewPicked("grid"));
   const list = valuesGrid.cell("packingList", "Open");
