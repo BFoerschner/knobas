@@ -147,7 +147,7 @@ test("under the watch new entries join at the end, the drawn ones stay where the
 
 test("a trace past the source's limit shows the first entries and says how many there are", async () => {
   await openPage(`${YARD}/long`, answering("long", () => traced(Array.from({ length: 500 }, (_, i) => entry(i)), 1204)));
-  await until(() => timeline().length === 500, "the trace never drew");
+  await until(() => timeline.elements().length === 500, "the trace never drew");
   expect(timeline.line()).toBe("Showing the first 500 of 1,204 entries.");
   press(timeline.show("Steps"));
   expect(timeline()).toHaveLength(50);
@@ -157,9 +157,11 @@ test("a trace past the source's limit shows the first entries and says how many 
 test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace holds 500 entries: its steps, entries under each, oldest first, its failure last", async () => {
   lengthenTraces(500);
   await openPage(TRACE);
-  await until(() => timeline().length > 3, "the long trace never drew");
+  await until(() => timeline.elements().length > 3, "the long trace never drew");
+  // The window first, the rest under it on the frames after.
+  expect(timeline.elements().length).toBeLessThan(500);
+  await until(() => timeline.elements().length === 500, "the rest never joined");
   const entries = timeline();
-  expect(entries).toHaveLength(500);
   // The steps and the failure stay as the fixture's: the headings in order, the failure last.
   expect(entries.filter((e) => e.heading).map((e) => e.words.slice(0, 2))).toEqual([
     ["Unlash", "Step 1 of 3"],

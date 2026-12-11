@@ -47,7 +47,8 @@
 //! **A transfer's trace** (#2790): its address answers the trace the
 //! fixture derives from the clock (`lanes::trace`), from the 1.11.0 build
 //! on. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
-//! *Steps* block after it, a segment per step the trace reached (#2792); a
+//! *Steps* block after it, a segment per step the trace reached (#2792), a
+//! loop one with a tick per pass from the 1.14.0 build on (#2865); a
 //! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
 //! draws the trace as a *Timeline* block (#2794), at most
 //! `TIMELINE_ENTRIES` of it and how many there are, from the 1.14.0 build on

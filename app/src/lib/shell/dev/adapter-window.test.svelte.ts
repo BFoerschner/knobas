@@ -25,7 +25,7 @@ const link = (words: string) => [...(shown()?.querySelectorAll<HTMLAnchorElement
 
 test("a trace past the source's limit opens at its newest end and says which entries it shows", async () => {
   await openPage(TRACE);
-  await until(() => timeline().length === 500, "the trace never drew");
+  await until(() => timeline.elements().length === 500, "the trace never drew");
   expect(timeline.line()).toBe("Showing entries 27 to 526 of 527. Read the 500 before");
   expect(timeline()[0]!.words).toEqual(["Weigh", "Weigh worked"]);
   expect(timeline().at(-1)!.words[1]).toMatch(/^Weigh failed\./);
@@ -35,7 +35,7 @@ test("a trace past the source's limit opens at its newest end and says which ent
 
 test("Read the 500 before opens the window before at the same address, and nothing is before that", async () => {
   await openPage(TRACE);
-  await until(() => timeline().length === 500, "the trace never drew");
+  await until(() => timeline.elements().length === 500, "the trace never drew");
   const before = link("Read the 500 before")!;
   expect(before.getAttribute("href")).toBe(BEFORE);
   reads.length = 0;
@@ -43,7 +43,6 @@ test("Read the 500 before opens the window before at the same address, and nothi
   await until(() => timeline()[0]?.words[1] === "Step 1 of 4", "the window before never drew");
   expect(location.hash).toBe(BEFORE);
   expect(reads).toContain(`a-yard transfer/${LONG}?from=0&tab=trace`);
-  expect(timeline()).toHaveLength(500);
   expect(timeline.line()).toBe("Showing entries 0 to 499 of 527.");
   expect(barNote()).toBe("Entries 0 to 499 of 527");
 });
@@ -67,7 +66,7 @@ test("the steps bar and the Messages list say which entries they are drawn from,
 test("a step's press marks its entry and brings it into view inside the window", async () => {
   const scrolled = watchScrolls();
   await openPage(BEFORE);
-  await until(() => timeline().length === 500, "the window before never drew");
+  await until(() => timeline.elements().length === 500, "the window before never drew");
   press(steps.segment(1));
   await until(() => timeline.marked().length === 1, "the step's entry was never marked");
   expect(location.hash).toBe(`${AT}?entry=2&from=0&tab=trace`);

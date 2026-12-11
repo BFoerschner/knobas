@@ -13,6 +13,9 @@
   and what it became, or *gone*. A local one's edge is dashed. A text is drawn on one line and said whole on hover; a loose
   file is a chip that opens its address, as an entry's chips are.
 
+  A long list draws the window first, as Monitors does: its first entries in the frame it lands or a filter answers, and
+  more under them on each frame after. 500 entries with what each changed are 8,000 elements, 200 ms of a press at once.
+
   `focus` (#2810) is the entry the address leads to, as a press on a step names it: drawn marked (`aria-current`, an ink
   outline, as a selection is) and brought to the top of the page where it is not wholly in view, before the frame paints.
   Only when the timeline lands or `focus` changes: a read of the watch that leaves it the same scrolls nothing (ADR-0067,
@@ -46,6 +49,31 @@
 
   let show = $state<TimelineShow>("all");
   const shown = $derived(shownEntries(entries, show));
+  /** How many entries the first frame draws, more than a tall window holds, and how many join on each frame after. */
+  const FIRST_ENTRIES = 60;
+  const FILL_ENTRIES = 60;
+  let fill = $state(FIRST_ENTRIES);
+  /** What is drawn now: to the entry the address leads to and a window past it at least, or it could not be scrolled to. */
+  const drawn = $derived.by(() => {
+    const least = focus === undefined ? 0 : shown.indexOf(focus) + 1 + FIRST_ENTRIES;
+    return fill >= shown.length ? shown : shown.slice(0, Math.max(fill, least));
+  });
+  $effect(() => {
+    if (fill === Infinity) return;
+    // Every entry is drawn: one the watch brings from here on draws as it lands.
+    const all = drawn.length === shown.length;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => (timer = setTimeout(() => (fill = all ? Infinity : fill + FILL_ENTRIES))));
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  });
+  function pick(mode: TimelineShow) {
+    if (mode === show) return;
+    show = mode;
+    fill = FIRST_ENTRIES;
+  }
   const line = $derived(shownLine(shown.length, entries.length, total, start));
   /** The place in the whole of the first entry. */
   const first = $derived(start ?? 0);
@@ -100,7 +128,7 @@
   <div class="tf-tl-bar">
     <div class="tf-seg" role="group" aria-label="Show">
       {#each SHOWS as [mode, words] (mode)}
-        <button type="button" aria-pressed={show === mode} onclick={() => (show = mode)}>{words}</button>
+        <button type="button" aria-pressed={show === mode} onclick={() => pick(mode)}>{words}</button>
       {/each}
     </div>
     <!-- Holds its room whether or not it says anything, so a press moves nothing under it. -->
@@ -112,7 +140,7 @@
     <p class="tf-item-meta">{show === "steps" ? "No entry starts a step." : "No entry is a problem."}</p>
   {:else}
     <ol class="tf-tl-list" bind:this={list}>
-      {#each shown as at (first + at)}
+      {#each drawn as at (first + at)}
         {@const entry = entries[at]!}
         {@const when = entryClock(entry.at)}
         <li class={["tf-tl-e", `tf-tl-${entry.tone}`, { "tf-tl-head": entry.heading === true }]} aria-current={at === focus ? "true" : undefined}>

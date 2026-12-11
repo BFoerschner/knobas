@@ -28,7 +28,9 @@
  *
  * Loops (#2859, spec #2857), as the fixture's 1.14.0 build has them: {@link COUNTED} walked twelve passes over three
  * steps, {@link STOPPED_COUNT} stopped in its third, and {@link LONG}'s trace holds 527 entries over 130 passes. Every
- * transfer's trace carries what each entry changed (`variables.ts`); {@link transferTrace} answers it.
+ * transfer's trace carries what each entry changed (`variables.ts`), which *Trace* draws (#2860); {@link transferTrace}
+ * answers it. A trace past 500 entries is shown from its newest end ({@link shownOf}, #2861), and a loop is one segment
+ * of the steps bar with a tick for each pass (#2865).
  */
 import type { EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
