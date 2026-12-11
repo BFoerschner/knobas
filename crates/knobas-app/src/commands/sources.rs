@@ -558,9 +558,10 @@ pub async fn loose_piped_save_inner(
     let content_type = loose.file.content_type.as_deref();
     let run = loose_piped_inner(pool, secrets, registry, live, loose, steps, commands).await?;
     let own = match &run {
-        crate::file_pipeline::PipeRun::Done { name, .. } => {
-            counted(&named_by_type(name, steps, content_type), version)
-        }
+        crate::file_pipeline::PipeRun::Done { name, output } => counted(
+            &named_by_type(name, steps, content_type, &head_of(output)),
+            version,
+        ),
         // A failed run names nothing: `save_run_in` refuses it with its step.
         crate::file_pipeline::PipeRun::Failed { .. } => String::new(),
     };
@@ -571,11 +572,14 @@ pub async fn loose_piped_save_inner(
 /// that type names where it has none (spec #2838, its comment of 2026-12-10
 /// 11:26Z, #2891): `orderXml` of `application/xml` is `orderXml.xml`. A step
 /// that gives an ending has named it already, and one that changes more than
-/// the encoding leaves a type nobody knows, so `name` stays as it is.
+/// the encoding leaves a type nobody knows: there the ending `head`, the
+/// output's first bytes, shows is taken, as the viewer's `pipedFile` names it
+/// (#2901: an attachment an XPath step took out is `invoiceOut.pdf`).
 fn named_by_type(
     name: &str,
     steps: &[crate::file_pipeline::PipeStep],
     content_type: Option<&str>,
+    head: &[u8],
 ) -> String {
     use crate::file_pipeline::PipeStep;
     let last = name.rfind('/').map_or(0, |slash| slash + 1);
@@ -586,8 +590,49 @@ fn named_by_type(
     let ending = content_type
         .filter(|_| !ended && typed)
         .and_then(content_ending)
+        .or_else(|| {
+            (!ended)
+                .then(|| head_ending(head))
+                .flatten()
+                .map(str::to_owned)
+        })
         .unwrap_or_default();
     format!("{name}{ending}")
+}
+
+/// The first bytes of what a run gave.
+fn head_of(output: &crate::file_pipeline::PipeOutput) -> Vec<u8> {
+    use base64::Engine as _;
+    match output {
+        crate::file_pipeline::PipeOutput::Text { text } => {
+            text.as_bytes()[..text.len().min(16)].to_vec()
+        }
+        crate::file_pipeline::PipeOutput::Bytes { base64, .. } => {
+            base64::engine::general_purpose::STANDARD
+                .decode(&base64[..base64.len().min(24)])
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// The ending bytes that start so are known by, for what a renderer reads by
+/// its bytes: the viewer's `sniffBytes` for a PDF, an image, a zip, gzip and
+/// zstd (`app/src/lib/render/value-guess.ts`).
+fn head_ending(head: &[u8]) -> Option<&'static str> {
+    let known: [(&[u8], usize, &str); 8] = [
+        (b"%PDF-", 0, ".pdf"),
+        (b"\x89PNG", 0, ".png"),
+        (b"\xff\xd8\xff", 0, ".jpg"),
+        (b"GIF8", 0, ".gif"),
+        (b"WEBP", 8, ".webp"),
+        (b"PK\x03\x04", 0, ".zip"),
+        (b"\x1f\x8b", 0, ".gz"),
+        (b"\x28\xb5\x2f\xfd", 0, ".zst"),
+    ];
+    known
+        .into_iter()
+        .find(|(magic, at, _)| head.get(*at..).is_some_and(|h| h.starts_with(magic)))
+        .map(|(_, _, ending)| ending)
 }
 
 /// The ending a content type names, `None` for one that names none: the
@@ -2113,11 +2158,36 @@ mod tests {
         ];
         for (name, steps, content_type, want) in cases {
             assert_eq!(
-                super::named_by_type(name, steps, content_type),
+                super::named_by_type(name, steps, content_type, b""),
                 want,
                 "{name} of {content_type:?}"
             );
         }
+    }
+
+    /// #2901: what a chain took out of a message, with no ending and no type
+    /// known, takes the ending its first bytes show, as the viewer names it.
+    #[test]
+    fn a_chain_s_output_with_no_ending_is_named_by_its_first_bytes() {
+        use crate::file_pipeline::PipeStep;
+        let chain = [
+            PipeStep::Xpath {
+                expression: "//attachment/text()".to_owned(),
+            },
+            PipeStep::Base64Decode,
+        ];
+        let named =
+            |name, head: &[u8]| super::named_by_type(name, &chain, Some("application/xml"), head);
+        assert_eq!(
+            named("Shipping/invoiceOut", b"%PDF-1.4\n"),
+            "Shipping/invoiceOut.pdf"
+        );
+        assert_eq!(named("scan", b"\x89PNG\r\n\x1a\n"), "scan.png");
+        assert_eq!(
+            named("Shipping/invoiceOut", b"SGVsbG8="),
+            "Shipping/invoiceOut"
+        );
+        assert_eq!(named("invoice.bin", b"%PDF-1.4"), "invoice.bin");
     }
 }
 
