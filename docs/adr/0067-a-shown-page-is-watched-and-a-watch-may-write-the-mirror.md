@@ -40,6 +40,9 @@ knobas reads a source in two ways: the sync, every few minutes, and a page's one
 - **A source that does not answer is asked half as often each time, up to a minute.** The page keeps its last answer under ADR-0042's held line, and the status bar names the source.
 - **A page's reads are held to four in flight per source**, where the watch issues them. A tick rides the background lane. The first read of an address and a pressed read are a person's.
 - **No read replaces a form field that holds unsaved input.**
+
+*Amended 2026-12-11 (spec #2870, #2873): a watch read never replaces a field that holds unsaved input, and it lands on a *form* block field by field, while the reader types too. A field the reader hasn't touched takes the value read. One that holds an edit keeps it, and where the source's value under it changed since the edit began, it says *Now <value> on the source* (a secret: *Changed on the source*), its mark's *was* the new value. Until then the page kept the whole block as drawn while focus was in one of its text fields. While any field holds unsaved input, a change of address asks *Discard your changes?* first: Back, a tab, `J` and `K`, a crumb, the rail, the launcher, a link. Nothing of the edit is kept once the form is gone, in memory or in browser storage.*
+
 - **The *Live* control stands where a page's *Refresh* stands.** It says the pace and counts down to the next read. Its menu says the pace, that this is not the sync and when the source last synced, and offers *Read now* and *Sync now*.
 
 ### Nothing moves under the reader
