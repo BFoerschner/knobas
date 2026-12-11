@@ -44,6 +44,8 @@ test("a local name is gone with its step: its line ends in a mark, and a flow wi
   expect(valuesGrid().columns).toEqual(["Name", "Berth", "Unlash", "Lift", "Stack*"]);
   expect(valuesGrid.row("crane")).toEqual(["", "", "STS-04", "gone"]);
   expect(valuesGrid.cell("crane", "Stack").title).toBe("Gone here. It was STS-04.");
+  const dashed = [...valuesGrid.element()!.querySelectorAll("tbody.tf-vbs-local th[scope=row] b")].map(text);
+  expect(dashed, "the rows drawn dashed").toEqual(["crane", "gang"]);
 });
 
 test("a loop has a column a pass, and the pass it stopped in is marked in its tone", async () => {
@@ -51,9 +53,11 @@ test("a loop has a column a pass, and the pass it stopped in is marked in its to
   expect(valuesGrid().columns).toEqual(["Name", "Open", "B01", "B02", "B03*"]);
   const drawn = [...valuesGrid.element()!.querySelectorAll("thead th")].slice(1).map((th) => [...th.classList].find((name) => /-(ok|err|warn|info|muted)$/.test(name))?.replace(/^.*-/, ""));
   expect(drawn).toEqual(["ok", "ok", "ok", "err"]);
-  // Set at Scan and gone at Compare, in each pass; the step it stopped at keeps its own.
+  const focus = [...valuesGrid.scroller().querySelectorAll(".tf-vbs-on, .tf-vbs-band")];
+  expect(focus.map((node) => node.classList.contains("tf-vbs-err")), "its header, and the column under it").toEqual([true, true]);
+  // Set at Scan and gone at Compare, in each pass; the one of Compare goes in the next pass, which sets its own.
   expect(valuesGrid.row("reader").map((cell) => cell.replace(/^RDR-\d/, "RDR"))).toEqual(["", "RDR gone", "RDR gone", "RDR gone"]);
-  expect(valuesGrid.row("expected")[3]).toMatch(/^\d+$/);
+  expect(valuesGrid.row("expected").map((cell) => cell.replace(/\d+$/, "N"))).toEqual(["", "N", "gone N", "gone N"]);
 
   await nextVariables(COUNTED);
   expect(valuesGrid().columns).toEqual(["Name", "Open", ...Array.from({ length: 12 }, (_, n) => `B${String(n + 1).padStart(2, "0")}`), "Close*"]);
@@ -77,6 +81,10 @@ test("a windowed block says which entries it covers, and begins with what was he
   expect(columns.at(-1)).toBe("130*");
   expect(text(shown())).toContain("Showing entries 27 to 526 of 527.");
   expect(valuesGrid.row("container")[0]).toMatch(/^[A-Z]{4} \d+$/);
+  // Let go at Place and set anew at Weigh, in one pass.
+  const gross = valuesGrid.cell("gross", "130");
+  expect(text(gross)).toMatch(/^gone \d+ kg$/);
+  expect(gross.classList.contains("tf-vbs-chg"), "a new value is no change").toBe(false);
   await nextVariables(LOAD);
   expect(text(shown())).not.toContain("Showing entries");
 });
@@ -108,9 +116,9 @@ test("under the watch a running transfer's grid gains columns and writes, and wh
   expect(valuesGrid.scroller().scrollLeft).toBe(40);
 });
 
-/** A running item's values over a window of 40 passes of one entry each, the newest `last`. */
-function sliding(last: number): SourceView {
-  const passes = Array.from({ length: 40 }, (_, n) => last - 39 + n);
+/** A running item's values over a window of `many` passes of one entry each, the newest `last`. */
+function sliding(last: number, many = 40): SourceView {
+  const passes = Array.from({ length: many }, (_, n) => last - many + 1 + n);
   return {
     actions: [],
     sections: [
@@ -125,9 +133,9 @@ function sliding(last: number): SourceView {
             type: "values_by_step",
             columns: passes.map((n) => ({ label: String(n), tone: n === last ? "info" : "ok", first: n, last: n })),
             writes: passes.map((n) => ({ name: "box", entry: n, at: new Date(NOON + n).toISOString(), after: { type: "text", text: `box ${n}` } })),
-            before: { label: `Before entry ${last - 39}`, values: [] },
+            before: { label: `Before entry ${passes[0]}`, values: [] },
             focus: last,
-            window: { first: last - 39, last, total: last + 1 },
+            window: { first: passes[0]!, last, total: last + 1 },
           },
         ],
       },
@@ -156,4 +164,51 @@ test("a wide grid opens with its focus in view, and as its window slides on the 
   } finally {
     width.mockRestore();
   }
+});
+
+test("a grid at its end that loses a column keeps the others where they are", async () => {
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+  // A browser holds a scroll to the end of what is drawn, which jsdom doesn't.
+  let left = 0;
+  const end = () => [...valuesGrid.scroller().querySelectorAll("col")].reduce((sum, col) => sum + Number(col.getAttribute("width") ?? 0), 0) - 900;
+  const scroll = vi.spyOn(Element.prototype, "scrollLeft", "get").mockImplementation(() => (left = Math.min(left, end())));
+  const scrolled = vi.spyOn(Element.prototype, "scrollLeft", "set").mockImplementation((to) => void (left = to));
+  try {
+    fakeClock();
+    let many = 40;
+    await openPage(`${YARD}/sliding`, (handlers) => ({
+      ...handlers,
+      page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? sliding(500, many--) : handlers["page_view"]!(args)),
+    }));
+    await until(() => valuesGrid().columns.length === 42, "the grid never drew");
+    const opened = left;
+    expect(opened).toBe(end());
+    await advanceWatch(2_000);
+    await until(() => valuesGrid().columns.length === 41, "the next read never landed");
+    expect(left).toBe(opened - 104);
+    expect(left).toBe(end());
+  } finally {
+    for (const spy of [width, scroll, scrolled]) spy.mockRestore();
+  }
+});
+
+test("values that stood before anything happened are drawn, and a block that holds none says so", async () => {
+  const bare = (values: string[]): SourceView => {
+    const view = sliding(0, 1);
+    const block = view.sections[0]!.blocks[1]!;
+    if (block.type !== "values_by_step") throw new Error("not the values");
+    view.sections[0]!.blocks[1] = { type: "values_by_step", columns: [], writes: [], before: { label: "Start", values: values.map((name) => ({ name, value: { type: "text", text: "set" } })) } };
+    return view;
+  };
+  fakeClock();
+  let read = 0;
+  await openPage(`${YARD}/bare`, (handlers) => ({
+    ...handlers,
+    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "bare" ? bare(read++ === 0 ? [] : ["carrier"]) : handlers["page_view"]!(args)),
+  }));
+  await until(() => text(shown()).includes("No values are recorded."), "it never said so");
+  expect(valuesGrid.element()).toBeNull();
+  await advanceWatch(2_000);
+  await until(() => valuesGrid.element() !== null, "the start state never drew");
+  expect(valuesGrid()).toEqual({ columns: ["Name", "Start"], rows: [{ name: "carrier", line: "", cells: ["set"] }] });
 });

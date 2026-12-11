@@ -229,6 +229,8 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-line > i { display: block; border-top: 1px solid var(--rule); }
 .tf-vbs-grid .tf-vbs-ends { padding-right: 0; }
 .tf-vbs-gone { flex: none; display: block; width: 22px; height: 9px; border-right: 2px solid var(--ink-2); background: linear-gradient(var(--rule), var(--rule)) 0 50% / 100% 1px no-repeat; }
+/* Gone where a new value stands in the same cell: the bar alone, at the end of the line that ran into it. */
+.tf-vbs-gone.tf-vbs-first { width: 12px; margin-left: -8px; }
 .tf-vbs-local .tf-vbs-line > i { border-top-style: dashed; }
 .tf-vbs-local .tf-vbs-gone { background: repeating-linear-gradient(90deg, var(--rule) 0 3px, transparent 3px 6px) 0 50% / 100% 1px no-repeat; }
-.tf-vbs-local .tf-vbs-v:not(.tf-chip) { padding: 1px 5px; border: 1px dashed var(--muted); border-radius: 4px; }
+.tf-vbs-local .tf-vbs-v:not(.tf-chip) { padding: 1px 5px; border: 1px dashed var(--muted); border-radius: 3px; }

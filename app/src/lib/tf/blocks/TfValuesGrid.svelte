@@ -41,11 +41,21 @@
   /** The columns across the grid: the names', the one before the first, each of the block's, and the room left over. */
   const across = $derived(columns.length + (before === undefined ? 2 : 3));
 
+  const tracks = $derived<GridTracks>({ before, columns });
   let scroller = $state<HTMLElement>();
-  /** The columns last drawn, which the scroll stands over. Not reactive. */
+  /** The columns last drawn, which the scroll stands over, and where it stood over them. Not reactive. */
   let drawn: GridTracks | undefined;
+  let stood = 0;
+  /** Whether what stands at the start of `was` is another column in `now`: only then is the scroll read or set. */
+  const slid = (was: GridTracks, now: GridTracks) => (was.before === undefined) !== (now.before === undefined) || was.columns[0]?.first !== now.columns[0]?.first;
+  // Read before the columns change: a grid that got narrower has its scroll cut to its new end by the browser.
+  $effect.pre(() => {
+    const now = tracks;
+    const box = untrack(() => scroller);
+    if (drawn !== undefined && box !== undefined && slid(drawn, now)) stood = box.scrollLeft;
+  });
   $effect(() => {
-    const now: GridTracks = { before: before !== undefined, columns };
+    const now = tracks;
     const was = drawn;
     drawn = now;
     const box = scroller;
@@ -54,15 +64,16 @@
       const left = untrack(() => scrolledTo(now, focus, box.clientWidth));
       // No width: the page is not laid out, so nothing is out of view.
       if (left > 0 && box.clientWidth > 0) box.scrollLeft = left;
-    } else if (was.before !== now.before || was.columns[0]?.first !== columns[0]?.first) {
-      box.scrollLeft = scrolledOver(box.scrollLeft, was, now);
+    } else if (slid(was, now)) {
+      box.scrollLeft = scrolledOver(stood, was, now);
     }
   });
 
   /** The focus' column from the header down, behind the cells: one that spans several columns has no background in each. */
   const band = $derived.by(() => {
-    if (focus < 0) return undefined;
-    const { left, width } = columnEdges({ before: before !== undefined, columns }, focus);
+    const edges = columnEdges(tracks)[focus];
+    if (edges === undefined) return undefined;
+    const { left, width } = edges;
     return (node: HTMLElement) => {
       node.style.left = `${NAMES + left}px`;
       node.style.width = `${width}px`;
@@ -116,13 +127,13 @@
               {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : valueWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start)}</div>{/if}</td>{/if}
               {#each gridCells(row, columns.length) as cell (cell.at)}
                 {#if cell.kind === "set"}
-                  <td class={["tf-vbs-c", { "tf-vbs-chg": cell.was !== undefined }]} title={cellTip(cell)}
-                    ><div>{@render held(cell.value)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{cell.sets}×</span>{/if}{#if cell.gone}{" "}{@render gone()}{/if}</div></td
+                  <td class={["tf-vbs-c", { "tf-vbs-chg": cell.was !== undefined && !cell.ended }]} title={cellTip(cell)}
+                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{cell.sets}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
                   >
                 {:else if cell.kind === "holds"}
                   <td class={["tf-vbs-line", { "tf-vbs-ends": cell.ends }]} colspan={cell.span} title={cellTip(cell)}><i></i><span class="tf-sr">holds</span></td>
                 {:else if cell.kind === "gone"}
-                  <td class="tf-vbs-c" title={cellTip(cell)}>{@render gone()}</td>
+                  <td class="tf-vbs-c" title={cellTip(cell)}>{@render gone(false)}</td>
                 {:else}
                   <td colspan={cell.span}></td>
                 {/if}
@@ -136,4 +147,5 @@
   </table>
 </div>
 
-{#snippet gone()}<i class="tf-vbs-gone"><span class="tf-sr">gone</span></i>{/snippet}
+<!-- The mark of a name gone, `first` where a new value stands after it in the same cell. -->
+{#snippet gone(first: boolean)}<i class={["tf-vbs-gone", { "tf-vbs-first": first }]}><span class="tf-sr">gone</span></i>{/snippet}

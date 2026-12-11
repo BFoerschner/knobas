@@ -2,7 +2,7 @@
 import { expect, test } from "vitest";
 
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
-import { cellTip, columnWidth, gridCells, NAMES, scrolledOver, scrolledTo } from "./values-grid";
+import { cellTip, columnEdges, columnWidth, gridCells, NAMES, scrolledOver, scrolledTo } from "./values-grid";
 import { focusColumn, heldAt, valueRows, writesIn, type ValueRow } from "./values-by-step";
 
 const said = (words: string): HeldValue => ({ type: "text", text: words });
@@ -69,25 +69,36 @@ test("a row's cells cover each column once: a value where it was set, a stretch 
   expect(cellTip(status)).toBe("mapped\nIt was valid.");
 });
 
+test("a name gone and set anew in one column is a new value: its line ends there, and it's no change of what it was", () => {
+  const columns = [column("6", 0, 3), column("7", 4, 7)];
+  const [row] = valueRows({ columns, writes: [write("gross", 2, null, "512 kg", "local to Weigh"), write("gross", 4, "512 kg", null, "local to Weigh"), write("gross", 6, null, "300 kg", "local to Weigh")] });
+  const cell = gridCells(row!, 2)[1]!;
+  expect(cell).toMatchObject({ kind: "set", sets: 1, ended: true, gone: false });
+  expect(cellTip(cell)).toBe("300 kg\nOne before it is gone here.\nIt was 512 kg.");
+});
+
 test("a column keeps its width whatever joins, and the grid opens with the focus in view", () => {
-  const tracks = { before: true, columns: COLUMNS };
+  const tracks = { before: "Before entry 1", columns: COLUMNS };
   const [step, pass] = [columnWidth("Map to IDoc"), columnWidth("B03")];
   expect(pass).toBeLessThan(step);
   const whole = NAMES + step + columnWidth("Map") + 2 * step;
   expect(scrolledTo(tracks, 2, whole)).toBe(0);
   expect(scrolledTo(tracks, 2, whole - 100)).toBe(100);
   expect(scrolledTo(tracks, 0, whole - 100), "a column in view already").toBe(0);
+  expect(columnEdges({ before: "T-1", columns: COLUMNS })[0]!.left, "the column before the first goes by its label too").toBe(columnWidth("T-1"));
 });
 
 test("a window that slid on leaves the columns in view where they are", () => {
   const passes = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, n) => column(String(from + n), (from + n) * 4, (from + n) * 4 + 3));
-  const was = { before: true, columns: passes(10, 40) };
+  const was = { before: "Before entry 1", columns: passes(10, 40) };
   const width = columnWidth("10");
   // Pass 10 and half of 11 fell out at the start, 41 joined.
-  const now = { before: true, columns: [{ ...column("11", 46, 47) }, ...passes(12, 41)] };
+  const now = { before: "Before entry 1", columns: [{ ...column("11", 46, 47) }, ...passes(12, 41)] };
   expect(scrolledOver(900, was, now)).toBe(900 - width);
+  // The one at the left edge fell out: the next one in view stays where it is.
+  expect(scrolledOver(200, was, now)).toBe(200 - width);
   // Columns that join at the end move nothing.
-  expect(scrolledOver(900, was, { before: true, columns: passes(10, 43) })).toBe(900);
+  expect(scrolledOver(900, was, { before: "Before entry 1", columns: passes(10, 43) })).toBe(900);
   // The first window brings what stood before it.
-  expect(scrolledOver(900, { ...was, before: false }, was)).toBe(900 + columnWidth("Before"));
+  expect(scrolledOver(900, { ...was, before: undefined }, was)).toBe(900 + columnWidth("Before"));
 });

@@ -7,7 +7,7 @@
   A block over part of a longer whole says which entries it covers.
 -->
 <script lang="ts">
-  import type { PageLink, ViewWindow } from "../../ipc/entity";
+  import type { PageLink } from "../../ipc/entity";
   import TfValuesGrid from "./TfValuesGrid.svelte";
   import { focusColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
 
@@ -25,16 +25,15 @@
 
   const rows = $derived(valueRows(block));
   const focus = $derived(focusColumn(block));
-  const part = $derived<ViewWindow | undefined>(block.window);
 </script>
 
 <div class="tf-vbs">
-  {#if block.columns.length === 0}
-    <p class="tf-item-meta">Nothing is recorded yet.</p>
+  {#if rows.length === 0}
+    <p class="tf-item-meta">No values are recorded.</p>
   {:else}
     <div class="tf-vbs-bar">
       <span>A value stands where a step set or changed it. The line after it means it still holds, and a bar at the line's end that it's gone.</span>
-      {#if part !== undefined}<span class="tf-vbs-part">Showing {windowWords(part)}.</span>{/if}
+      {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
     </div>
     <TfValuesGrid columns={block.columns} before={block.before?.label} {rows} {focus} {hrefOf} {hrefAt} />
   {/if}
