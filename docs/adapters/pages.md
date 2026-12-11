@@ -226,10 +226,10 @@ What your source records of one item, entry by entry (1.11.0), such as a trace. 
   {"name": "gang", "before": {"type": "text", "text": "Gang 3"}, "local": true},
   {"name": "ordersOut", "after": {"type": "file",
     "file": {"key": "rail-89806311-m2", "path": "Restow/ordersOut", "content_type": "application/edifact", "size": 185, "unchanging": true},
-    "opens": {"label": "edifact · 185 B", "path": "transfer/rail-89806311", "state": {"tab": ["messages"], "message": ["rail-89806311-m2"]}}}}]}
+    "opens": {"label": "ordersOut", "path": "transfer/rail-89806311", "state": {"tab": ["messages"], "message": ["rail-89806311-m2"]}}}}]}
 ```
 
-Leave out `before` where the name had no value and `after` where it is gone, but not both. `local` says the value belongs to one path through the item and not to the item as a whole, and its line is dashed. A value is a text or a loose file. knobas keeps a text to one line and shows its whole on hover. A text holds at most 64 KiB (`view::HELD_TEXT_BYTES`): cut a longer one and set `"cut": true` beside it. A loose file is named as your file list names it ([Loose files](#loose-files)), and is drawn as a chip with the words of `opens`, whose address a press opens. The same file may stand in several values: what one write left is what the next one finds. knobas reads none of its bytes for the trace. Where a change names a message, leave out the entry's own chip for it, or the reader sees it twice. The filter keeps an entry's changes with the entry. Clause 38 fails a change with a blank name or with no value at all, a text past the limit, and a file without a key, a path or a worded link on your `state_keys`.
+Leave out `before` where the name had no value and `after` where it is gone, but not both. `local` says the value belongs to one path through the item and not to the item as a whole, and its line is dashed. A value is a text or a loose file. knobas keeps a text to one line and shows its whole on hover. A text holds at most 64 KiB (`view::VALUE_TEXT`): cut a longer one and set `"cut": true` beside it. A loose file is named as your file list names it ([Loose files](#loose-files)), and is drawn as a chip with the words of `opens`, whose address a press opens. The same file may stand in several values: what one write left is what the next one finds. knobas reads none of its bytes for the trace. Where a change names a message, leave out the entry's own chip for it, or the reader sees it twice. The filter keeps an entry's changes with the entry. Clause 38 fails a change with a blank name or with no value at all, a text past the limit, and a file without a key, a path or a worded link on your `state_keys`.
 
 ### File list
 
@@ -247,6 +247,40 @@ Leave out `before` where the name had no value and `after` where it is gone, but
 `total` (1.13.0, #2869) says a list is cut at a limit, as a timeline's does: where you hold more loose files than you send, send the first and the count in `total`, and knobas says under the rows that it shows the first of that many. The fixture's *Overview* lists a transfer's first four messages and says how many it wrote. Leave it out where the list is all of them. Clause 43 fails a `total` at or below the files you sent.
 
 `window` (1.14.0, #2861) says the files come from a part of a longer whole, as a steps block's does: where you read the newest entries of a trace, list the files those entries wrote, and knobas says *From entries 27 to 526 of 527* under the rows. `total` would say the first files are shown, which is not so. A file that follows one outside the window leaves out its `follows`. Clause 43 holds the window's ends.
+
+### Values by step
+
+```json
+{"type": "values_by_step",
+ "columns": [
+   {"label": "Open", "tone": "ok", "first": 0, "last": 0, "state": {"tab": ["trace"], "entry": ["0"]}},
+   {"label": "B01", "tone": "err", "first": 1, "last": 4, "state": {"tab": ["trace"], "entry": ["1"]}}],
+ "writes": [
+   {"name": "status", "entry": 0, "at": "2026-12-01T11:59:40.120Z",
+    "before": {"type": "text", "text": "booked"}, "after": {"type": "text", "text": "opening"}},
+   {"name": "statusIn", "entry": 0, "at": "2026-12-01T11:59:40.120Z",
+    "after": {"type": "file",
+              "file": {"key": "rail-89806257-m1", "path": "Count/statusIn", "size": 213, "unchanging": true},
+              "opens": {"label": "statusIn", "path": "transfer/rail-89806257",
+                        "state": {"tab": ["messages"], "message": ["rail-89806257-m1"]}}}},
+   {"name": "reader", "local": "local to Scan", "entry": 2, "at": "2026-12-01T12:00:00.120Z",
+    "after": {"type": "text", "text": "RDR-2"}},
+   {"name": "reader", "local": "local to Scan", "entry": 3, "at": "2026-12-01T12:00:10.120Z",
+    "before": {"type": "text", "text": "RDR-2"}}],
+ "before": {"label": "Start", "values": [{"name": "status", "value": {"type": "text", "text": "booked"}}]},
+ "focus": 4}
+```
+
+What an item held as it went (1.14.0, #2862), such as a process's variables. You send what changed, not every entry's state, and knobas builds the grid: a row for each name, a column for each of your columns, a value where a write in that column set it, and a line after it while it holds. It asks you nothing for it.
+
+- **`columns`**, in order: a step, or one pass of a loop, which you label. `first` and `last` are the first and last entry it covers, counted from 0 in the item's whole record, and the columns may not overlap. `tone` colours its header. A press on the header opens its `state` in place of the address's own, as a step's does; leave `state` out and the header is not pressable. A label of up to three characters, as a pass often has, gets a narrow column.
+- **`writes`**, in the order they happened: a `name`, the `entry` it happened at, that entry's instant `at` in RFC 3339, and what the name held `before` and `after`. Leave `before` out where it had no value, and `after` where it is gone, as a local one is when its path ends. `local` is the line of a name that only one path of the item sees, such as `local to Scan`. It is drawn beside the name, in a dashed row under the item's own names. Two paths may each hold a local `tries`: a name together with its line is one row, so give every write of it the same line, the one that drops it too.
+- **A value** is text or a [loose file](#loose-files). A text has at most 64 KiB (`view::VALUE_TEXT`): cut a longer one and set `"cut": true`, and knobas says it is cut. A file names the loose file and what its chip `opens`: the chip's words, a path and a view state, for a message the tab that lists it with it picked. The same file may stand in several values of a view. knobas reads none of its bytes for this block.
+- **`before`** holds the values that stood before the first column, under your label: `Start` where you know what the item started with. Leave it out where you don't, and no column is drawn for it. A write at an entry before your first column counts as what stood there, so its value takes the earlier one's place under that label: give an entry that writes something a column of its own.
+- **`focus`** is the entry the block opens on: where a stopped item stopped, the newest of a running one. Its column is drawn in its tone and stands in view when the block opens. A block that has columns names it.
+- **`window`** says the block covers part of a longer record: `{"first": 27, "last": 526, "total": 527}` for the newest 500 entries of 527, and knobas says *Showing entries 27 to 526 of 527*. Entries stay counted in the whole, so the first column then starts at 27, cut to the window where its pass began before it, and `before` holds what stood there, labelled *Before entry 27*. Leave it out where the block covers everything.
+
+When the watch reads the address again, new columns and writes join and what is drawn stays where it is, so keep the entries a column covers the same from read to read, but for the newest column's and the one a window cuts. The battery's clause 44 holds all of this ([testing.md](testing.md#the-batterys-clauses)). The fixture draws one on a transfer's *Variables* tab.
 
 ### Columns, a stack and a side panel
 
@@ -541,4 +575,5 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] Only a table row's action says `"bulk": true`, and its `confirm` reads after knobas' sentence with the count; an action that names `items` stands off a table row and names no `entity`; clauses 35 and 39 pass.
 - [ ] A kind whose items move after a write declares where they rest and is refreshed by id ([writes.md](writes.md#followed-until-it-rests)).
 - [ ] Each loose file has a key of your own and a path that is the same on every read and every item, marks `unchanging` only a file that never changes, names an `item` only of a kind you declare and `follows` only a file of the same list, and `loose_bytes` answers it whole or not at all; clause 43 passes ([Loose files](#loose-files)).
+- [ ] A `values_by_step` block counts its entries in the item's whole record, gives every write of a local name the same `local` line, cuts a text past 64 KiB and says `cut`, and names its `focus`; clause 44 passes.
 - [ ] The local check passes, names your page and names each kind you expect a write to be followed on.

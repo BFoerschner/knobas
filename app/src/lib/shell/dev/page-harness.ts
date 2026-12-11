@@ -259,6 +259,54 @@ const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HT
 export const pills = (): string[] =>
   pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
 
+/**
+ * The shown page's values by step grid (#2862) as a reader reads it: the words of its columns' headers, the one the block
+ * opens on marked `*`, and each row as its name, its line where it is local, and the words of its cell in each column. A
+ * cell that says the value holds says `holds`, one whose name is gone `gone`, and one before it was set nothing.
+ */
+export const valuesGrid = Object.assign(
+  (): { columns: string[]; rows: { name: string; line: string; cells: string[] }[] } => {
+    const grid = valuesGrid.element();
+    const headers = [...(grid?.querySelectorAll("thead th") ?? [])];
+    const rows = [...(grid?.querySelectorAll("tbody tr") ?? [])].filter((row) => row.querySelector("th")?.getAttribute("scope") === "row");
+    return {
+      columns: headers.map((header) => `${text(header)}${header.getAttribute("aria-current") === "step" ? "*" : ""}`),
+      rows: rows.map((row) => {
+        const [name, line] = [...row.querySelector("th")!.children].map(text);
+        const cells = [...row.querySelectorAll<HTMLTableCellElement>("td:not([aria-hidden])")];
+        return { name: name ?? "", line: line ?? "", cells: cells.flatMap((cell) => Array<string>(cell.colSpan).fill(text(cell))) };
+      }),
+    };
+  },
+  {
+    element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('[aria-label="Values by step"] table') ?? null,
+    /** The box that scrolls the grid sideways. */
+    scroller: (): HTMLElement => {
+      const found = shown()?.querySelector<HTMLElement>('[aria-label="Values by step"]');
+      if (!found) throw new Error("no grid is drawn");
+      return found;
+    },
+    /** The row of `name`, and its cells' words. */
+    row: (name: string): string[] => {
+      const found = valuesGrid().rows.find((row) => row.name === name);
+      if (found === undefined) throw new Error(`no row ${name} among ${valuesGrid().rows.map((row) => row.name).join(", ")}`);
+      return found.cells;
+    },
+    /** The cell of `name` under the column headed `column`, as drawn. */
+    cell: (name: string, column: string): HTMLTableCellElement => {
+      const grid = valuesGrid.element();
+      const at = [...(grid?.querySelectorAll("thead th") ?? [])].findIndex((header) => text(header) === column) - 1;
+      const row = [...(grid?.querySelectorAll("tbody tr") ?? [])].find((row) => text(row.querySelector("th")?.children[0]) === name);
+      let place = 0;
+      for (const cell of row?.querySelectorAll<HTMLTableCellElement>("td") ?? []) {
+        if (at >= place && at < place + cell.colSpan) return cell;
+        place += cell.colSpan;
+      }
+      throw new Error(`no cell of ${name} under ${column}`);
+    },
+  },
+);
+
 /** The segments of the shown page's steps bar (#2792), each its tip and whether a press reaches it (a link, or a step drawn with none). */
 export const steps = Object.assign(
   (): { tip: string; pressable: boolean }[] =>

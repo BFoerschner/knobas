@@ -384,43 +384,6 @@ pub(crate) fn name(place: usize) -> &'static str {
     MESSAGES[place - 1].name
 }
 
-/// What a variable of transfer `transfer` of flow `flow` held, as a
-/// `view::HeldValue` (#2860, interface 1.14.0): its text, cut where it is
-/// longer than a value holds, or the message as a loose file whose words are
-/// its type and its size (`gzip · 213 B`), since the variable's name stands
-/// beside it, and *message* until its first read says them.
-#[cfg(since_1_14)]
-pub(crate) fn held(transfer: &str, flow: &str, value: &crate::variables::Value) -> Value {
-    use knobas_adapter_sdk::spi::view::HELD_TEXT_BYTES;
-    match value {
-        crate::variables::Value::Text(text) if text.len() <= HELD_TEXT_BYTES => {
-            json!({ "type": "text", "text": text })
-        }
-        crate::variables::Value::Text(text) => {
-            let end = (0..=HELD_TEXT_BYTES)
-                .rev()
-                .find(|at| text.is_char_boundary(*at));
-            json!({ "type": "text", "text": text[..end.unwrap_or(0)], "cut": true })
-        }
-        crate::variables::Value::Message(place) => {
-            let file = file(transfer, flow, *place);
-            let (path, state) = opening(transfer, *place);
-            let label = match (file["content_type"].as_str(), &file["size"]) {
-                (Some(kind), Value::Number(size)) => {
-                    let kind = kind.trim_start_matches("application/");
-                    let kind = kind.trim_end_matches("/plain");
-                    format!("{kind} · {size} B")
-                }
-                _ => "message".to_owned(),
-            };
-            json!({
-                "type": "file", "file": file,
-                "opens": { "label": label, "path": path, "state": state },
-            })
-        }
-    }
-}
-
 /// The chips of a trace entry of transfer `transfer` that heads a step
 /// which wrote the messages at `places` (#2847): one for each, named as the
 /// message, opening the *Messages* tab with it picked, and saying so where it
@@ -430,14 +393,19 @@ pub(crate) fn chips(transfer: &str, places: Vec<usize>) -> Vec<Value> {
         .into_iter()
         .map(|place| {
             let (path, state) = opening(transfer, place);
-            let message = &MESSAGES[place - 1];
-            let label = match message.follows {
-                Some(_) => format!("{} · written again", message.name),
-                None => message.name.to_owned(),
-            };
-            json!({ "label": label, "path": path, "state": state })
+            json!({ "label": label(place), "path": path, "state": state })
         })
         .collect()
+}
+
+/// The words of a chip that opens the message at `place`: its name, and that
+/// it was written again where it was.
+pub(crate) fn label(place: usize) -> String {
+    let message = &MESSAGES[place - 1];
+    match message.follows {
+        Some(_) => format!("{} · written again", message.name),
+        None => message.name.to_owned(),
+    }
 }
 
 /// The links of transfer `transfer`'s *Problem* block where it stopped at

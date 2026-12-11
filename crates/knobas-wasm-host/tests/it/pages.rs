@@ -7,7 +7,7 @@
 use knobas_source::Tone;
 use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
-use knobas_source::view::{Block, HELD_TEXT_BYTES, HeldValue, SourceView};
+use knobas_source::view::{Block, HeldValue, SourceView, VALUE_TEXT};
 use knobas_source::{Source, SourceError};
 use knobas_wasm_host::WasmAdapter;
 use serde_json::json;
@@ -603,6 +603,141 @@ async fn the_flows_that_loop_run_in_1_14_and_not_before() {
     assert_eq!(keys(&before), keys(&rows));
 }
 
+/// A transfer's address with its *Variables* tab open (#2862).
+fn variables_tab(key: &str) -> PageAddress {
+    let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+    let tab = vec!["variables".to_owned()];
+    address.state.insert("tab".into(), tab);
+    address
+}
+
+/// The *values by step* block crosses typed from a 1.14.0 component (#2862)
+/// on a transfer's *Variables* tab, and a 1.13.0 component has no such tab
+/// and draws none on its address. Each transfer that carries a case keeps
+/// the block's shape (clause 44), which the battery reads on the first
+/// transfer alone: a *Load* its start state, a *Discharge* a local name let
+/// go, the stopped *Count* a column a pass and a text cut at 64 KiB, the
+/// *Tally* its newest 500 entries of 527.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none() {
+    use knobas_source::view::{
+        HeldValue, VALUE_TEXT, ValueColumn, ValueWrite, ValuesBefore, ViewWindow,
+    };
+    struct Values {
+        columns: Vec<ValueColumn>,
+        writes: Vec<ValueWrite>,
+        before: Option<ValuesBefore>,
+        focus: Option<u64>,
+        window: Option<ViewWindow>,
+    }
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let one = |flow: &str, state: &str| {
+        let found = rows
+            .iter()
+            .find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let keys = {
+        let claims = source.descriptor().roles;
+        let page = claims.into_iter().find_map(|claim| claim.page);
+        page.expect("the fixture has the page").state_keys
+    };
+    let read = async |key: &str| {
+        let view = source.page_view(&variables_tab(key)).await;
+        let view = view.expect("the read crosses").expect("a view");
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{key}");
+        let Some(Block::ValuesByStep {
+            columns,
+            writes,
+            before,
+            focus,
+            window,
+        }) = view.sections[0].blocks.last().cloned()
+        else {
+            panic!("the tab ends in its values: {view:?}");
+        };
+        Values {
+            columns,
+            writes,
+            before,
+            focus,
+            window,
+        }
+    };
+    let labels = |values: &Values| -> Vec<String> {
+        values.columns.iter().map(|c| c.label.clone()).collect()
+    };
+
+    let load = read(&one("Load", "done")).await;
+    assert_eq!(labels(&load), ["Pick", "Lift", "Lash", "Seal", "Sail"]);
+    let start = load.before.expect("a Load keeps what it started with");
+    assert_eq!(start.label, "Start");
+    assert!(start.values.iter().any(|v| v.name == "carrier"));
+    assert!(load.window.is_none());
+
+    let discharge = read(&one("Discharge", "done")).await;
+    assert!(discharge.before.is_none(), "no other flow does");
+    let gone: Vec<_> = discharge
+        .writes
+        .iter()
+        .filter(|w| w.after.is_none())
+        .map(|w| (w.name.as_str(), w.local.as_deref(), w.entry))
+        .collect();
+    assert_eq!(
+        gone,
+        [
+            ("gang", Some("local to Unlash"), 2),
+            ("crane", Some("local to Lift"), 3)
+        ]
+    );
+    let again = discharge.writes.iter().rfind(|w| w.name == "statusIn");
+    let Some(HeldValue::File { file, opens }) = again.and_then(|w| w.after.clone()) else {
+        panic!("a message is a loose file: {again:?}");
+    };
+    assert_eq!(opens.label, "statusIn · written again");
+    assert_eq!(opens.state["message"], [file.key]);
+    assert_eq!(opens.state["tab"], ["messages"]);
+
+    let stopped = read(&one("Count", "failed")).await;
+    assert_eq!(labels(&stopped), ["Open", "B01", "B02", "B03"]);
+    let pass = stopped.columns.last().unwrap();
+    assert_eq!((pass.tone, pass.first, pass.last), (Tone::Err, 7, 10));
+    assert_eq!(stopped.focus, Some(10), "it opens where it stopped");
+    let opens = pass.state.as_ref().expect("a header opens the trace");
+    assert_eq!(
+        (&opens["tab"][0][..], &opens["entry"][0][..]),
+        ("trace", "7")
+    );
+    let list = stopped.writes.iter().find(|w| w.name == "packingList");
+    let Some(HeldValue::Text { text, cut: true }) = list.and_then(|w| w.after.clone()) else {
+        panic!("70,000 bytes are cut");
+    };
+    assert_eq!(text.len(), VALUE_TEXT);
+
+    let long = read(&one("Tally", "failed")).await;
+    let window = ViewWindow {
+        first: 27,
+        last: 526,
+        total: 527,
+    };
+    assert_eq!((long.window, long.focus), (Some(window), Some(526)));
+    assert_eq!(long.before.expect("what it held").label, "Before entry 27");
+    assert_eq!((long.columns.len(), long.columns[0].first), (125, 27));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let address = variables_tab(&one("Load", "done"));
+    let view = older.page_view(&address).await.unwrap().unwrap();
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(!json.contains("Variables"), "{json}");
+    let types = block_types(older.as_ref(), &address).await;
+    assert!(!types.contains(&"values_by_step".to_owned()), "{types:?}");
+}
+
 /// The kinds of block `address` answers, by their wire `type`.
 async fn block_types(source: &dyn Source, address: &PageAddress) -> Vec<String> {
     let view = source
@@ -872,7 +1007,7 @@ async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
         (&file.key, file.path.as_str()),
         (&message, "Load/ordersOut")
     );
-    assert_eq!(opens.label, "edifact · 185 B");
+    assert_eq!(opens.label, "ordersOut");
     assert_eq!(opens.path, format!("transfer/{}", load.key));
     assert_eq!(opens.state["message"], [message]);
     assert!(lift.chips.is_empty(), "its change names it: {lift:?}");
@@ -890,7 +1025,7 @@ async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
         .flat_map(|e| &e.changes)
         .filter(|c| c.name == "packingList");
     let (list, cut) = text(&lists.next().expect("its packing list").after).unwrap();
-    assert!(cut && list.len() <= HELD_TEXT_BYTES && list.len() > 65_000);
+    assert!(cut && list.len() <= VALUE_TEXT && list.len() > 65_000);
 
     let older = yard(
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
@@ -1006,7 +1141,8 @@ fn part_of(view: &SourceView) -> Part {
     timeline.unwrap_or_else(|| panic!("a timeline: {view:?}"))
 }
 
-/// The window the steps block and the file list of `view` say they cover.
+/// The window the steps block, the file list and the values by step block of
+/// `view` say they cover.
 fn windows_of(view: &SourceView) -> Vec<Option<(u64, u64, u64)>> {
     let said = |window: &Option<knobas_source::view::ViewWindow>| {
         window.map(|window| (window.first, window.last, window.total))
@@ -1014,7 +1150,9 @@ fn windows_of(view: &SourceView) -> Vec<Option<(u64, u64, u64)>> {
     let blocks = view.every_block().into_iter();
     blocks
         .filter_map(|block| match block {
-            Block::Steps { window, .. } | Block::FileList { window, .. } => Some(said(window)),
+            Block::Steps { window, .. }
+            | Block::FileList { window, .. }
+            | Block::ValuesByStep { window, .. } => Some(said(window)),
             _ => None,
         })
         .collect()
@@ -1135,6 +1273,16 @@ async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_w
     );
     assert_eq!(windows_of(&opened), [Some((0, 499, 527)); 2]);
 
+    // So do the variables (#2862), in the window before too.
+    for (pairs, window) in [
+        (&[("tab", "variables")][..], (27, 526, 527)),
+        (&[("tab", "variables"), ("from", "0")], (0, 499, 527)),
+    ] {
+        let view = read(pairs).await;
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{pairs:?}");
+        assert_eq!(windows_of(&view), [Some(window); 2]);
+    }
+
     // Every other transfer's trace is whole, and no block says a window.
     let load = first_in(source.as_ref(), "done").await;
     let whole = source.page_view(&trace_tab(&load.key)).await;
@@ -1176,7 +1324,8 @@ async fn steps_of(
         [
             ("Overview", None),
             ("Trace", Some("trace")),
-            ("Messages", Some("messages"))
+            ("Messages", Some("messages")),
+            ("Variables", Some("variables")),
         ]
     );
     for step in steps {

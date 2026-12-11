@@ -48,7 +48,7 @@
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
   import { zen } from "../zen.svelte";
   import type { FilesHost, ViewStateHost } from "./TfBlocks.svelte";
-  import { windowWords } from "./window";
+  import { windowWords } from "./values-by-step";
 
   let {
     files,

@@ -1304,7 +1304,6 @@ pub fn trace(key: &str, now: i64) -> Option<Vec<Entry>> {
 /// what `crate::variables`' functions take beside its trace. `None` for a key
 /// of no transfer.
 #[cfg(since_1_14)]
-#[allow(dead_code)] // Drawn from 1.14.0's blocks on (#2861, #2862).
 pub fn about(key: &str) -> Option<crate::variables::About> {
     transfer_of(key).map(|transfer| transfer.about())
 }

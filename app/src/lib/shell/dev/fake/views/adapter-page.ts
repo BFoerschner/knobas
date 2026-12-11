@@ -38,8 +38,8 @@ import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
-import { heldOf, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart } from "./messages";
-import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, spansOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart } from "./messages";
+import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -719,7 +719,7 @@ const flowOf = (one: Transfer) => one.head.facts.find(([label]) => label === "Fl
 
 /** What an entry changed (#2860), as the fixture's `changes`: each variable's value before and after, local or its own. */
 function changesOf(entry: Entry, one: Transfer): { changes?: EntryChange[] } {
-  const held = (value: HeldValue) => heldOf(one.row.key, one.about.flow, value);
+  const held = (value: HeldValue) => valueOf(one.row.key, one.about.flow, value);
   const changes = entry.changes.map(
     ({ name, local, before, after }): EntryChange => ({
       name,
@@ -850,7 +850,7 @@ function lasted(secs: number): string {
  * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
  * as a row read past the mirror does; a key the log does not hold says so. Its head has the tabs *Overview* and *Trace*
  * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
- * (#2792); *Trace* draws the trace as a *Timeline* (#2794). *Overview* opens with a problem block where it stopped (#2793), then its facts,
+ * (#2792); *Trace* draws the trace as a *Timeline* (#2794), and *Variables* what it wrote by step (#2862). *Overview* opens with a problem block where it stopped (#2793), then its facts,
  * which end with when it started and how long it took (story 10, #2817).
  */
 function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true, state: PageAddress["state"] = {}): SourceView {
@@ -881,6 +881,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Trace", key: "tab", value: "trace" },
         // Its messages (#2842), as the fixture's 1.13.0 build names them.
         { name: "Messages", key: "tab", value: MESSAGES_TAB },
+        // What it held by step (#2862), as the fixture's 1.14.0 build names it.
+        { name: "Variables", key: "tab", value: VARIABLES_TAB },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace, found, shown)]),
     ...(tab === "trace"
@@ -889,6 +891,10 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         : [timelineOf(trace, found, entry, shown)]
       : tab === MESSAGES_TAB
         ? [messagesOf(key, flowOf(found), found.steps, chip === "failed", shown.part)]
+        : tab === VARIABLES_TAB
+        ? trace === null
+          ? []
+          : [valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown))]
         : [...overview, shortMessagesOf(key, flowOf(found), found.steps, chip === "failed", shown.part)]),
   ]);
 }

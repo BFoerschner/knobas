@@ -3,7 +3,7 @@
  * is said. The filter is the block's and calls nobody: a press answers in the frame after it, with no read.
  */
 import type { HeldValue, TimelineEntry } from "../../ipc/entity";
-import { windowWords } from "./window";
+import { windowWords } from "./values-by-step";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
 export type TimelineShow = "all" | "steps" | "problems";

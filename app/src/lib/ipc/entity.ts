@@ -406,10 +406,10 @@ export type {
 } from "./generated/entity";
 // A loose file in a view (spec #2838, #2842): the file list block's entries, and what its byte read is asked by.
 export type { FileListEntry, LooseAt, LooseFile } from "./generated/entity";
-// What a timeline's entry changed (spec #2857, #2860), and what a name held: text or a loose file.
-export type { EntryChange, HeldValue } from "./generated/entity";
-// The part of a longer whole a block shows, and the way to the one before (#2861).
-export type { EarlierLink, ViewWindow } from "./generated/entity";
+// What a timeline's entry changed (spec #2857, #2860), and the way to the entries before a window of one (#2861).
+export type { EarlierLink, EntryChange } from "./generated/entity";
+// What an item held by step (spec #2857, #2862): the values by step block's columns, writes and values.
+export type { HeldValue, NamedValue, ValueColumn, ValuesBefore, ValueWrite, ViewWindow } from "./generated/entity";
 
 /**
  * The most rows `list_entities` and `room_suggestions` answer in one read:

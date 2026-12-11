@@ -25,8 +25,15 @@
 //! [`LONG_TEXT`] bytes, past the 64 KiB a block takes; a `Tally` has 527
 //! entries and a local `attempt` still held where it stopped.
 
+use knobas_adapter_sdk::spi::view::VALUE_TEXT;
+use serde_json::{Value as Json, json};
+
+use crate::family::pages::Shown;
 use crate::lanes::{COUNT, Entry, TALLY, Told, stir};
 use crate::messages;
+
+/// The value of key `tab` that opens a transfer's *Variables* (#2862).
+pub const TAB: &str = "variables";
 
 /// The flow whose transfers keep the values they started with.
 pub const STARTED: &str = "Load";
@@ -134,7 +141,6 @@ pub fn fill(about: &About, entries: &mut [Entry]) {
 /// Every variable as it stood before entry `at` of `trace`, `about`'s whole
 /// one, by name: what a window that begins there found. At the trace's
 /// length, as it stands now.
-#[allow(dead_code)] // Drawn by #2862's column before a window.
 pub fn held_before(about: &About, trace: &[Entry], at: usize) -> Vec<Variable> {
     let mut held = start(about).unwrap_or_default();
     for entry in &trace[..at.min(trace.len())] {
@@ -312,6 +318,105 @@ fn packing_list(about: &About) -> String {
     let mut list: String = (1..).map(line).take(LONG_TEXT / 24 + 1).collect();
     list.truncate(LONG_TEXT);
     list
+}
+
+/// Transfer `transfer`'s *Variables* tab (#2862): the writes of `trace`, its
+/// whole one and not empty, as a *values by step* block, a column a step and
+/// a column a pass, whose header opens *Trace* at its first entry. Of a long
+/// trace it covers the entries the address shows ([`Shown`], #2861), with
+/// what it held before them under *Before entry N*; one that is whole begins with *Start* where
+/// its flow keeps a start state. It opens on `entry`, the one the address
+/// names, where the block covers it, else on the newest, where the transfer
+/// stands or stopped.
+pub fn values_by_step(
+    transfer: &str,
+    about: &About,
+    trace: &[Entry],
+    entry: Option<usize>,
+    shown: &Shown,
+) -> Json {
+    let (first, last) = (shown.first, shown.end - 1);
+    let columns: Vec<Json> = spans(trace, (first, last))
+        .into_iter()
+        .map(|span| {
+            json!({
+                "label": span.label, "tone": span.tone, "first": span.first, "last": span.last,
+                "state": shown.opening(span.first),
+            })
+        })
+        .collect();
+    let value = |value: &Value| held(transfer, about.flow, value);
+    let writes: Vec<Json> = trace[first..=last]
+        .iter()
+        .zip(first..)
+        .flat_map(|(entry, at)| entry.changes.iter().map(move |change| (entry, at, change)))
+        .map(|(entry, at, change)| {
+            let mut write = named(change.name, change.local);
+            write["entry"] = json!(at);
+            write["at"] = json!(crate::lanes::spelled_ms(entry.at_ms));
+            for (side, held) in [("before", &change.before), ("after", &change.after)] {
+                if let Some(held) = held {
+                    write[side] = value(held);
+                }
+            }
+            write
+        })
+        .collect();
+    let focus = entry.filter(|at| (first..=last).contains(at));
+    let mut block = json!({
+        "type": "values_by_step", "columns": columns, "writes": writes,
+        "focus": focus.unwrap_or(last),
+    });
+    let (label, started) = if first == 0 {
+        ("Start".to_owned(), start(about))
+    } else {
+        let before = held_before(about, trace, first);
+        (format!("Before entry {first}"), Some(before))
+    };
+    if let Some(started) = started {
+        let values: Vec<Json> = started
+            .iter()
+            .map(|variable| {
+                let mut one = named(variable.name, variable.local);
+                one["value"] = value(&variable.value);
+                one
+            })
+            .collect();
+        block["before"] = json!({ "label": label, "values": values });
+    }
+    if let Some(part) = shown.part() {
+        block["window"] = part;
+    }
+    block
+}
+
+/// A name with the line of a local one, as the block's writes and values
+/// carry it.
+fn named(name: &str, local: Option<&str>) -> Json {
+    match local {
+        Some(step) => json!({ "name": name, "local": format!("local to {step}") }),
+        None => json!({ "name": name }),
+    }
+}
+
+/// `value` of a variable of transfer `transfer` of flow `flow` as a view
+/// carries it: a text, cut where it is past [`VALUE_TEXT`], or the message as
+/// a loose file with the address that opens it, worded as its chip on *Trace*.
+pub fn held(transfer: &str, flow: &str, value: &Value) -> Json {
+    match value {
+        Value::Text(text) if text.len() > VALUE_TEXT => {
+            let cut = &text[..text.floor_char_boundary(VALUE_TEXT)];
+            json!({ "type": "text", "text": cut, "cut": true })
+        }
+        Value::Text(text) => json!({ "type": "text", "text": text }),
+        Value::Message(place) => {
+            let (path, state) = messages::opening(transfer, *place);
+            json!({
+                "type": "file", "file": messages::file(transfer, flow, *place),
+                "opens": { "label": messages::label(*place), "path": path, "state": state },
+            })
+        }
+    }
 }
 
 /// The steps and passes of `trace`, a whole one, whose entries lie in `first`

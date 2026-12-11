@@ -23,14 +23,14 @@ const FAILURE = "Lift failed. The crane did not answer within 30 s.";
 /** The tabs the shown page's head draws, the open one marked `*`. */
 const tabs = () => [...(shown()?.querySelectorAll('nav:has(a[href$="tab=trace"]) a') ?? [])].map((a) => `${text(a)}${a.getAttribute("aria-current") === "page" ? "*" : ""}`);
 
-test("a transfer has the tabs Overview, Trace and Messages, and its trace stands on Trace alone", async () => {
+test("a transfer has the tabs Overview, Trace, Messages and Variables, and its trace stands on Trace alone", async () => {
   await openPage(AT);
   await until(() => tabs().length > 0, "the tabs never drew");
-  expect(tabs()).toEqual(["Overview*", "Trace", "Messages"]);
+  expect(tabs()).toEqual(["Overview*", "Trace", "Messages", "Variables"]);
   expect(timeline()).toEqual([]);
   press(shown()!.querySelector('nav a[href$="tab=trace"]')!);
   await until(() => timeline().length > 0, "the trace never drew");
-  expect(tabs()).toEqual(["Overview", "Trace*", "Messages"]);
+  expect(tabs()).toEqual(["Overview", "Trace*", "Messages", "Variables"]);
 });
 
 test("Trace lists a transfer's entries oldest first to the millisecond, a step's start drawn as a heading", async () => {
@@ -180,8 +180,8 @@ test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace ho
 
 /** What each entry of the failed *Restow* changed, as its lines say it; a local one is marked `~`. */
 const CHANGED = [
-  ["status = unlashing", "container = QWRU 1297919", "statusIn = gzip · 213 B", "desadvOut = text · 121 B", "~gang = Gang 3"],
-  ["~gang Gang 3 → gone", "status unlashing → lifting", "bay = B17", "ordersOut = edifact · 185 B", "statusIn gzip · 213 B → gzip · 210 B", "~crane = STS-01"],
+  ["status = unlashing", "container = QWRU 1297919", "statusIn = statusIn", "desadvOut = desadvOut", "~gang = Gang 3"],
+  ["~gang Gang 3 → gone", "status unlashing → lifting", "bay = B17", "ordersOut = ordersOut", "statusIn statusIn → statusIn · written again", "~crane = STS-01"],
   ["status lifting → stopped"],
 ];
 
@@ -249,7 +249,7 @@ test("a press on a step opens Trace with that step's heading in view and marked"
   press(steps.segment(1));
   await until(() => timeline().length === 3, "the trace never drew");
   expect(location.hash).toBe(AT_ENTRY(1));
-  expect(tabs()).toEqual(["Overview", "Trace*", "Messages"]);
+  expect(tabs()).toEqual(["Overview", "Trace*", "Messages", "Variables"]);
   expect(timeline.marked()).toEqual([LIFT]);
   await until(() => scrolled.length > 0, "the step's entry was never brought into view");
   expect(scrolled).toEqual([timeline.elements()[1]]);

@@ -91,7 +91,8 @@ test("a loop is one segment named with how many passes ran, a tick for each, and
   expect(passes.map((pass) => pass.says)).toEqual(bays(12).map((bay, i) => `${bay}: pass ${i + 1}`));
   expect(new Set(passes.map((pass) => pass.drawn))).toEqual(new Set(["ok"]));
   // A link made as HTML's draws nothing inside an SVG.
-  expect([steps.segment(1), steps.pass(1, 0)].map((el) => el.namespaceURI)).toEqual(Array(2).fill("http://www.w3.org/2000/svg"));
+  const bar = steps.segment(1).closest('[aria-label="Steps"]')!;
+  expect([steps.segment(1), steps.pass(1, 0)].map((el) => el.namespaceURI === bar.namespaceURI)).toEqual([true, true]);
   expect([steps.passes(0), steps.passes(2)], "a step without passes has no ticks").toEqual([[], []]);
 
   press(steps.pass(1, 2));
