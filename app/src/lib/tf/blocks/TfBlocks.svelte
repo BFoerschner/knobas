@@ -56,7 +56,6 @@
     place: string;
   }
 
-  /** One item of a bulk (#2800): the row's own action, and where it was pressed. */
   /**
    * A form's *Test* as the form hands it to the page (#2874): the source action's id, the item it targets (`null`: the
    * address the form stands on), and every field as read and as edited.
@@ -67,6 +66,7 @@
     fields: DirectField[];
   }
 
+  /** One item of a bulk (#2800): the row's own action, and where it was pressed. */
   export interface BulkItem {
     action: ViewAction;
     on: ActOn;
