@@ -127,8 +127,8 @@
 //!   refusal of an undeclared op is witnessed with (#1950). From the 1.15.0
 //!   build, `direct_action` answers every action too.
 //! * **`"test_asks": "<url>"`** (1.15.0, #2874) makes a lane's *Test* ask
-//!   `PUT <url>/yard/<lane>/test` with the values first, once: a stand-in
-//!   yard a host test watches.
+//!   `GET <url>/yard/<lane>` and then `PUT <url>/yard/<lane>/test` with the
+//!   values first, each once: a stand-in yard a host test watches.
 //! * **The tickets** (ADR-0054, [`tickets`]): with `"tickets": true` two berth
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0

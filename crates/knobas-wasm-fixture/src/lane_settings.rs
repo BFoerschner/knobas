@@ -19,8 +19,9 @@
 //! sent at once with every field of the form, it refuses a speed limit over
 //! [`FASTEST`] km/h with a reason, accepts anything else with a line, and
 //! changes nothing. Where its config's `test_asks` names a yard it asks
-//! there first (`PUT <test_asks>/yard/<lane>/test`), so a host test can see
-//! its request sent once and its refusal's words redacted.
+//! there first, reading the lane (`GET <test_asks>/yard/<lane>`) and then
+//! handing it the values (`PUT <test_asks>/yard/<lane>/test`), so a host test
+//! can see each request sent once and its refusal's words redacted.
 
 use crate::lanes;
 use knobas_adapter_sdk::log::{Level, log};
@@ -202,8 +203,9 @@ pub(crate) fn save(
 /// a speed limit over [`FASTEST`] (or no number) is refused with a reason,
 /// anything else accepted with a line; nothing is kept. It logs the values it
 /// was handed, which the host drops while it runs. Where `asks` names a
-/// yard, it asks there first, once, with every edited value: a status the
-/// yard refuses with fails it with the yard's words.
+/// yard, it asks there first: it reads the lane, then hands the yard every
+/// edited value, each request once; a status the yard refuses with fails it
+/// with the yard's words.
 pub(crate) fn test(asks: &str, action: &DirectAction) -> Result<DirectAnswer, SourceError> {
     let key = action
         .entity
@@ -231,6 +233,17 @@ pub(crate) fn test(asks: &str, action: &DirectAction) -> Result<DirectAnswer, So
         &format!("testing the settings of lane {lane}: {edited:?}"),
     );
     if !asks.is_empty() {
+        // First the lane as the yard holds it now, as an adapter checks
+        // inside the action that its target has not moved: a read the host
+        // sends once, and the SDK reads so (a hang-up is unconfirmed).
+        let client = knobas_adapter_sdk::http::Client::new("");
+        let now = client.exchange(client.get(&format!("{asks}/yard/{lane}")).sent_once())?;
+        if !(200..300).contains(&now.status) {
+            return Err(SourceError::Protocol {
+                status: Some(now.status),
+                message: now.text(),
+            });
+        }
         let url = format!("{asks}/yard/{lane}/test");
         let body = serde_json::to_vec(&edited).expect("the values serialize");
         let hop = crate::fetch::send(knobas_adapter_sdk::http::Method::Put, &url, &body)?;

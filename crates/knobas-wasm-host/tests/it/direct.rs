@@ -70,10 +70,12 @@ fn tested(source: &str, speed: &str) -> DirectAction {
     }
 }
 
-/// How a stand-in yard answers each request.
+/// How a stand-in yard answers each request: a `GET` of the lane is
+/// answered fine unless the yard hangs up on everything.
 #[derive(Clone, Copy)]
 enum Answers {
     Fine,
+    /// The values handed (`PUT`) refused with this body.
     Refuse(&'static str),
     HangUp,
 }
@@ -122,8 +124,12 @@ async fn stand_in(answers: Answers) -> (String, Arc<Mutex<Vec<String>>>, Arc<Ato
                 log.lock()
                     .unwrap()
                     .push(format!("{} {body}", line.join(" ")));
+                let reads = line.first() == Some(&"GET");
                 let reply = match answers {
                     Answers::Fine => "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n".to_owned(),
+                    Answers::Refuse(_) if reads => {
+                        "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n".to_owned()
+                    }
                     Answers::Refuse(body) => format!(
                         "HTTP/1.1 422 Unprocessable Entity\r\ncontent-length: {}\r\n\r\n{body}",
                         body.len()
@@ -153,8 +159,8 @@ fn asking(address: &str, id: &str, config: serde_json::Value) -> Box<dyn Source>
 
 /// The descriptor declares the lane's *Test* as a direct check, with no
 /// permission held; sent, it answers the fixture's line for a speed it
-/// takes and its reason for one over 40, and the yard it asks is handed
-/// every value, the gate code in the clear, once.
+/// takes and its reason for one over 40, and the yard it asks is read once
+/// and handed every value, the gate code in the clear, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lane_s_test_crosses_with_its_secret_and_answers_its_line_or_its_reason() {
     let (address, received, _) = stand_in(Answers::Fine).await;
@@ -182,9 +188,13 @@ async fn a_lane_s_test_crosses_with_its_secret_and_answers_its_line_or_its_reaso
         "Reefer lane can't be set faster than 40 km/h: 45 km/h is over it"
     );
     let sent = received.lock().unwrap().clone();
-    assert_eq!(sent.len(), 2, "one request a test: {sent:?}");
+    assert_eq!(sent.len(), 4, "a read and a hand-over a test: {sent:?}");
     assert!(
-        sent[0].starts_with("PUT /yard/reefer/test ") && sent[0].contains(GATE),
+        sent[0].starts_with("GET /yard/reefer "),
+        "the lane is read first: {sent:?}"
+    );
+    assert!(
+        sent[1].starts_with("PUT /yard/reefer/test ") && sent[1].contains(GATE),
         "the yard is handed the gate code as typed: {sent:?}"
     );
 }
@@ -236,11 +246,18 @@ async fn a_refusal_that_quotes_a_secret_is_redacted() {
         panic!("refused with the yard's status: {answer:?}");
     };
     assert_eq!(message, "the gate code [redacted] is taken");
-    assert_eq!(received.lock().unwrap().len(), 1, "one request");
+    assert_eq!(
+        received.lock().unwrap().len(),
+        2,
+        "the read and the hand-over, once each"
+    );
 }
 
 /// A yard that hangs up on the action is not sent it again: it is
-/// unconfirmed, and the yard saw one request on one connection.
+/// unconfirmed, and the yard saw one request on one connection. The request
+/// it hung up on is the action's read of the lane, a `GET`: the host sends
+/// any other read it was hung up on once more (#2657), so only the call's
+/// send-once (a password write's treatment) keeps this one to one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_direct_action_the_yard_hung_up_on_is_never_sent_again() {
     let (address, received, connections) = stand_in(Answers::HangUp).await;
@@ -250,7 +267,9 @@ async fn a_direct_action_the_yard_hung_up_on_is_never_sent_again() {
         matches!(answer, Err(SourceError::Unconfirmed { .. })),
         "{answer:?}"
     );
-    assert_eq!(received.lock().unwrap().len(), 1, "one request");
+    let sent = received.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "one request: {sent:?}");
+    assert!(sent[0].starts_with("GET /yard/reefer "), "{sent:?}");
     assert_eq!(connections.load(Ordering::SeqCst), 1, "on one connection");
 }
 
