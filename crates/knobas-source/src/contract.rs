@@ -4009,6 +4009,11 @@ mod tests {
         /// The same, saved by `store_thing`, which the descriptor does not
         /// declare (clause 46).
         DrawsAFormSavingAnUndeclaredAction,
+        /// The same as `DrawsAFormWithFieldsNamedAlike`, but its head names
+        /// no *Settings* tab: the form stands only on the address a row
+        /// under its rail's top row opens (`tab=settings`), which clause 33's
+        /// loop reaches through the rail alone (clause 46, #2872).
+        DrawsAFormNamedAlikeWhereItsRailLeads,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4138,6 +4143,7 @@ mod tests {
                     | Behavior::DrawsAFormWithFieldsNamedAlike
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
+                    | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
                     | Behavior::PerformsAnUndeclaredSourceAction
                     | Behavior::SourceActionsWithoutTheOp
                     | Behavior::SourceActionOpWithoutActions
@@ -4253,7 +4259,8 @@ mod tests {
                         | Behavior::DrawsAFormOnATab
                         | Behavior::DrawsAFormWithFieldsNamedAlike
                         | Behavior::DrawsAFormWithAChoiceOffItsOptions
-                        | Behavior::DrawsAFormSavingAnUndeclaredAction => {
+                        | Behavior::DrawsAFormSavingAnUndeclaredAction
+                        | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4314,7 +4321,10 @@ mod tests {
                     | Behavior::DrawsAFormOnATab
                     | Behavior::DrawsAFormWithFieldsNamedAlike
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
-                    | Behavior::DrawsAFormSavingAnUndeclaredAction => vec!["source_action".into()],
+                    | Behavior::DrawsAFormSavingAnUndeclaredAction
+                    | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
+                        vec!["source_action".into()]
+                    }
                     // Something to write, so the capability clause passes and
                     // clause 11 is the one this fails.
                     Behavior::SourceActionsWithoutTheOp => vec!["comment".into()],
@@ -4328,7 +4338,8 @@ mod tests {
                     Behavior::DrawsAFormOnATab
                     | Behavior::DrawsAFormWithFieldsNamedAlike
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
-                    | Behavior::DrawsAFormSavingAnUndeclaredAction => vec!["save_thing".into()],
+                    | Behavior::DrawsAFormSavingAnUndeclaredAction
+                    | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => vec!["save_thing".into()],
                     _ => Vec::new(),
                 },
                 clone_from: match self.behavior {
@@ -5128,6 +5139,9 @@ mod tests {
                 Behavior::DrawsAFormSavingAnUndeclaredAction => {
                     Some(("mode", "day", "store_thing"))
                 }
+                Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
+                    Some(("name", "day", "save_thing"))
+                }
                 _ => None,
             };
             if let Some((second, value, save)) = form
@@ -5147,13 +5161,19 @@ mod tests {
                         ],
                         "save": { "id": save } })
                 } else {
-                    serde_json::json!({
-                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
-                        "sub": null, "facts": [], "actions": [],
-                        "tabs": [
+                    // Where only the rail leads to the form, the head names
+                    // no tab of it.
+                    let tabs = if self.behavior == Behavior::DrawsAFormNamedAlikeWhereItsRailLeads {
+                        serde_json::json!([{ "name": "Overview", "key": "tab", "value": null }])
+                    } else {
+                        serde_json::json!([
                             { "name": "Overview", "key": "tab", "value": null },
                             { "name": "Settings", "key": "tab", "value": "settings" },
-                        ],
+                        ])
+                    };
+                    serde_json::json!({
+                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
+                        "sub": null, "facts": [], "actions": [], "tabs": tabs,
                     })
                 };
                 let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
@@ -5612,6 +5632,40 @@ mod tests {
                 return self.sync(Some(discarded), sink).await;
             }
             self.sync(None, sink).await
+        }
+
+        /// The rail of the adapter whose form only its rail leads to
+        /// (#2872): a top row on the page's first address, and under it a
+        /// row on its *Settings* (`tab=settings`). `None` for every other.
+        async fn page_rail(
+            &self,
+            page: &str,
+        ) -> Result<Option<crate::page::PageRail>, SourceError> {
+            if self.behavior != Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                || page != "test:thing"
+            {
+                return Ok(None);
+            }
+            let row = |key: &str, state: crate::page::ViewState, rows| crate::page::RailRow {
+                key: key.into(),
+                label: key.into(),
+                tone: None,
+                path: String::new(),
+                state,
+                rows,
+                folded: false,
+                counts: Vec::new(),
+                entity: None,
+            };
+            let settings = row(
+                "settings",
+                [("tab".to_owned(), vec!["settings".to_owned()])].into(),
+                Vec::new(),
+            );
+            Ok(Some(crate::page::PageRail {
+                rows: vec![row("all", crate::page::ViewState::new(), vec![settings])],
+                counts: Vec::new(),
+            }))
         }
 
         /// The rail drawn from the mirror (#2739) of the adapters that draw
@@ -6569,6 +6623,18 @@ mod tests {
         rejects(
             Behavior::DrawsAFormWithAChoiceOffItsOptions,
             "clause 46: choice \"mode\" of form \"A thing\" holds \"dusk\", which is none of its options' values",
+        )
+        .await;
+    }
+
+    /// The battery reads the address each row of a page's rail opens, a
+    /// row under another too: a form only the rail leads to (a lane's
+    /// *Settings*) is held to clause 46 as one on a tab is.
+    #[tokio::test]
+    async fn rejects_a_form_whose_fields_share_an_id_where_only_the_rail_leads() {
+        rejects(
+            Behavior::DrawsAFormNamedAlikeWhereItsRailLeads,
+            "clause 46: two fields of form \"A thing\" share the id \"name\"",
         )
         .await;
     }
