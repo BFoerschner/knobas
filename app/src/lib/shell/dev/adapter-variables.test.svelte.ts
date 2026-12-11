@@ -7,15 +7,18 @@ import { expect, test, vi } from "vitest";
 
 import type { SourceView } from "../../ipc/entity";
 import { COUNTED, LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, text, until, usePageHarness, valuesGrid, YARD } from "./page-harness";
+import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, text, until, usePageHarness, valuesGrid, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
 /** A done *Load*, which keeps a start state, a done and a running *Discharge*, which keep none. */
 const [LOAD, DISCHARGE, RUNNING] = ["feeder-89806315", "reefer-89806316", "reefer-89806319"] as const;
 
+/** The fake with the grid picked on the page: a block of more than nine columns opens in *At a step* else (#2863). */
+const inGrid = (handlers: Handlers): Handlers => ({ ...handlers, page_values_view: () => "grid" });
+
 async function openVariables(key: string): Promise<void> {
-  await openPage(`${YARD}/transfer/${key}?tab=variables`);
+  await openPage(`${YARD}/transfer/${key}?tab=variables`, inGrid);
   await until(() => valuesGrid().columns.length > 0, "the grid never drew");
 }
 /** The same of another transfer, from the one shown. */
@@ -44,7 +47,7 @@ test("a local name is gone with its step: its line ends in a mark, and a flow wi
   expect(valuesGrid().columns).toEqual(["Name", "Berth", "Unlash", "Lift", "Stack*"]);
   expect(valuesGrid.row("crane")).toEqual(["", "", "STS-04", "gone"]);
   expect(valuesGrid.cell("crane", "Stack").title).toBe("Gone here. It was STS-04.");
-  const dashed = [...valuesGrid.element()!.querySelectorAll("tbody.tf-vbs-local th[scope=row] b")].map(text);
+  const dashed = [...valuesGrid.element()!.querySelectorAll("tbody.tf-vbs-local th[scope=row] button")].map(text);
   expect(dashed, "the rows drawn dashed").toEqual(["crane", "gang"]);
 });
 
@@ -150,7 +153,7 @@ test("a wide grid opens with its focus in view, and as its window slides on the 
     fakeClock();
     let n = 0;
     await openPage(`${YARD}/sliding`, (handlers) => ({
-      ...handlers,
+      ...inGrid(handlers),
       // Each read finds the window three passes on.
       page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? sliding(500 + 3 * n++) : handlers["page_view"]!(args)),
     }));
@@ -177,7 +180,7 @@ test("a grid at its end that loses a column keeps the others where they are", as
     fakeClock();
     let many = 40;
     await openPage(`${YARD}/sliding`, (handlers) => ({
-      ...handlers,
+      ...inGrid(handlers),
       page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? sliding(500, many--) : handlers["page_view"]!(args)),
     }));
     await until(() => valuesGrid().columns.length === 42, "the grid never drew");

@@ -271,16 +271,40 @@ Leave out `before` where the name had no value and `after` where it is gone, but
  "focus": 4}
 ```
 
-What an item held as it went (1.14.0, #2862), such as a process's variables. You send what changed, not every entry's state, and knobas builds the grid: a row for each name, a column for each of your columns, a value where a write in that column set it, and a line after it while it holds. It asks you nothing for it.
+What an item held as it went (1.14.0, #2862), such as a process's variables. You send what changed, not every entry's state, and knobas builds three views from it. The *grid* has a row for each name and a column for each of your columns, with a value where a write in that column set it and a line after it while it holds. *At a step* lists your columns down its side and every name as the picked one left it, what that column wrote first. *Changes* lists every write in order, with a filter by name. The grid comes first for up to nine columns and *At a step* for more, until the reader picks a view for your page. A press on a name or a value opens that name's history beside the view: every write of it, with your column's label, its instant and what it was. knobas asks you nothing for any of it.
 
 - **`columns`**, in order: a step, or one pass of a loop, which you label. `first` and `last` are the first and last entry it covers, counted from 0 in the item's whole record, and the columns may not overlap. `tone` colours its header. A press on the header opens its `state` in place of the address's own, as a step's does; leave `state` out and the header is not pressable. A label of up to three characters, as a pass often has, gets a narrow column.
 - **`writes`**, in the order they happened: a `name`, the `entry` it happened at, that entry's instant `at` in RFC 3339, and what the name held `before` and `after`. Leave `before` out where it had no value, and `after` where it is gone, as a local one is when its path ends. `local` is the line of a name that only one path of the item sees, such as `local to Scan`. It is drawn beside the name, in a dashed row under the item's own names. Two paths may each hold a local `tries`: a name together with its line is one row, so give every write of it the same line, the one that drops it too.
 - **A value** is text or a [loose file](#loose-files). A text has at most 64 KiB (`view::VALUE_TEXT`): cut a longer one and set `"cut": true`, and knobas says it is cut. A file names the loose file and what its chip `opens`: the chip's words, a path and a view state, for a message the tab that lists it with it picked. The same file may stand in several values of a view. knobas reads none of its bytes for this block.
 - **`before`** holds the values that stood before the first column, under your label: `Start` where you know what the item started with. Leave it out where you don't, and no column is drawn for it. A write at an entry before your first column counts as what stood there, so its value takes the earlier one's place under that label: give an entry that writes something a column of its own.
-- **`focus`** is the entry the block opens on: where a stopped item stopped, the newest of a running one. Its column is drawn in its tone and stands in view when the block opens. A block that has columns names it.
+- **`focus`** is the entry the block opens on: where a stopped item stopped, the newest of a running one. Its column is drawn in its tone and stands in view when the grid opens, and *At a step* opens on it and follows it until the reader picks another. A block that has columns names it.
 - **`window`** says the block covers part of a longer record: `{"first": 27, "last": 526, "total": 527}` for the newest 500 entries of 527, and knobas says *Showing entries 27 to 526 of 527*. Entries stay counted in the whole, so the first column then starts at 27, cut to the window where its pass began before it, and `before` holds what stood there, labelled *Before entry 27*. Leave it out where the block covers everything.
 
 When the watch reads the address again, new columns and writes join and what is drawn stays where it is, so keep the entries a column covers the same from read to read, but for the newest column's and the one a window cuts. The battery's clause 44 holds all of this ([testing.md](testing.md#the-batterys-clauses)). The fixture draws one on a transfer's *Variables* tab.
+
+### Picture
+
+```json
+{"type": "picture", "width": 1020, "height": 148,
+ "file": {"key": "model-count", "path": "Count/model", "content_type": "image/png", "size": 2436,
+          "unchanging": true},
+ "marks": [
+   {"x": 60, "y": 66, "width": 148, "height": 48, "label": "1", "tone": "ok",
+    "tip": "Open, step 1 of 5", "state": {"tab": ["trace"], "entry": ["0"]}},
+   {"x": 624, "y": 66, "width": 148, "height": 48, "label": "4", "tone": "err", "count": 3,
+    "tip": "Compare, step 4 of 5, pass 3. Compare failed.",
+    "state": {"tab": ["trace"], "entry": ["9"]}}]}
+```
+
+An image with marks on it (1.14.0, #2866), such as your server's picture of a process model with the steps a process took. `file` is a [loose file](#loose-files): the view names the image and never carries its bytes. knobas reads them through your `loose_bytes` when the reader opens the tab that draws the block, keeps them for the session, and never asks for them on a watch read. So mark the file `unchanging`, and give it a `key` that names this one picture in your whole source. knobas keeps the bytes by that key whatever address asked for them, so a key used for two pictures draws the first in both places. A changed picture needs a new key. `content_type` is one of `image/png`, `image/jpeg`, `image/gif` and `image/svg+xml`. knobas draws an SVG as an image, so it runs no script.
+
+`width` and `height` are the image's own size in pixels. Send them where you know them: knobas then keeps the picture's room before the bytes arrive. For an SVG, send the size your marks are measured in. knobas draws the picture as wide as the block and never larger than its own size, on a light plate in either theme.
+
+A mark is a box in the image's pixels, measured from its top-left corner. knobas draws the box's outline in `tone`, with `label` on a badge at that corner, and the outline stays on its box as the picture is scaled. `count` says how often what it marks happened and is drawn beside the label as *×3*: mark a loop's step once with how many passes ran it. `tip` is said on hover and is the mark's name to a screen reader, as a step's is: name the step and its state. Without one, the mark is called by its label and count, and hovering says nothing. `state` is the view state a press opens on the same path, as a step's is, and every key it sets must be one of your `state_keys`. `count`, `tip` and `state` may be left out. Marks are drawn in your order, so send the one that matters most last.
+
+Where your boxes don't fit the picture you have, send no marks and say why in a [note](#note) above it. A wrong mark misleads. knobas adds no line of its own. Where the picture is too large, gone or can't be read, knobas says so in its place and the rest of your view stands. An item's detail draws no picture, only a line saying so: hand the block on your page.
+
+The battery's clause 45 holds the file, the sizes and the marks. `SourceView::check_pictures(&state_keys)` is the same check for a unit test, as [below](#how-knobas-checks-them). The battery reads only the first item of each kind, so call it on the items whose marks are unusual: one in a loop, one with no marks.
 
 ### Columns, a stack and a side panel
 
@@ -576,4 +600,5 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] A kind whose items move after a write declares where they rest and is refreshed by id ([writes.md](writes.md#followed-until-it-rests)).
 - [ ] Each loose file has a key of your own and a path that is the same on every read and every item, marks `unchanging` only a file that never changes, names an `item` only of a kind you declare and `follows` only a file of the same list, and `loose_bytes` answers it whole or not at all; clause 43 passes ([Loose files](#loose-files)).
 - [ ] A `values_by_step` block counts its entries in the item's whole record, gives every write of a local name the same `local` line, cuts a text past 64 KiB and says `cut`, and names its `focus`; clause 44 passes.
+- [ ] A `picture` block's file has a key that names one picture in your whole source and says `unchanging`, each mark's box lies within the width and height you send, and a picture your marks don't fit goes out without them under a note; clause 45 passes.
 - [ ] The local check passes, names your page and names each kind you expect a write to be followed on.

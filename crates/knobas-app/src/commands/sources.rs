@@ -922,6 +922,42 @@ pub async fn set_page_hidden<R: tauri::Runtime>(
     crate::sources::nav::set_page_hidden(&state.pool, state.registry.as_ref(), &role, hidden).await
 }
 
+/// The view of a *values by step* block the reader picked on the page of
+/// custom role `page` (spec #2857, #2863), or `None` for none
+/// ([`crate::sources::values_view::picked`]).
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the read fails.
+#[tauri::command]
+pub async fn page_values_view(
+    lifecycle: State<'_, Lifecycle>,
+    page: String,
+) -> Result<Option<crate::sources::values_view::ValuesView>, IpcError> {
+    let pool = lifecycle.pool()?;
+    crate::sources::values_view::picked(&pool, &page).await
+}
+
+/// Keep the view picked on the page of custom role `page`, and answer what is
+/// now stored ([`crate::sources::values_view::pick`]).
+///
+/// # Errors
+///
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up,
+/// [`IpcErrorCode::NotFound`](crate::IpcErrorCode::NotFound) for a role no
+/// installed adapter brings a page for,
+/// [`IpcErrorCode::Internal`](crate::IpcErrorCode::Internal) if the write fails.
+#[tauri::command]
+pub async fn set_page_values_view<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    page: String,
+    view: crate::sources::values_view::ValuesView,
+) -> Result<Option<crate::sources::values_view::ValuesView>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crate::sources::values_view::pick(&state.pool, state.registry.as_ref(), &page, view).await
+}
+
 /// Every installed page's counts for its nav entry (spec #2719, #2741,
 /// [`crate::sources::nav::page_counts`]): the mirror's live items in each
 /// tone a kind counts on the nav, over the sources switched on. A read of

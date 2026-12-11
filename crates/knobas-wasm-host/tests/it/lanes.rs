@@ -423,14 +423,15 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
     // Its tabs, as a live transfer's (#2794): *Overview* draws its facts,
     // and *Trace* the trace the payload draws, as a *Timeline*. No
     // *Messages* (story 2, #2869): the record knobas kept holds none, so
-    // the tab would open on nothing.
+    // the tab would open on nothing. *Diagram* stays (#2866): the picture
+    // is its flow's, which the yard still has, marked from that trace.
     let tabs: Vec<&str> = top["tabs"]
         .as_array()
         .expect("its tabs")
         .iter()
         .map(|tab| tab["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tabs, ["Overview", "Trace"]);
+    assert_eq!(tabs, ["Overview", "Trace", "Diagram"]);
     let blocks = json_of(&kept)["sections"][0]["blocks"].clone();
     let types: Vec<&str> = blocks
         .as_array()
@@ -482,6 +483,18 @@ async fn the_address_of_a_transfer_the_yard_let_go_is_drawn_from_the_mirror_s_pa
     assert!(text(last).starts_with("Let go by the yard at"), "{last}");
     let instants: Vec<&str> = rows.iter().map(|row| row["at"].as_str().unwrap()).collect();
     assert!(instants.windows(2).all(|w| w[0] < w[1]), "{instants:?}");
+    let mut on_diagram = address.clone();
+    on_diagram
+        .state
+        .insert("tab".into(), vec!["diagram".into()]);
+    let drawn = gone
+        .page_view_with_payload(&on_diagram, &removed.payload)
+        .await
+        .unwrap()
+        .expect("its Diagram tab is drawn from the payload");
+    let blocks = json_of(&drawn)["sections"][0]["blocks"].clone();
+    let picture = blocks.as_array().unwrap().last().unwrap();
+    assert_eq!(picture["type"], "picture", "{blocks}");
 
     let config = json!({ "lanes": true, "now": past.to_rfc3339() });
     let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_10())

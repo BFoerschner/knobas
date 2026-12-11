@@ -530,6 +530,76 @@ async fn a_never_changing_message_is_read_once_and_its_chain_run_once() {
     assert_eq!(y.asked().await, 1, "the chain ran over the kept bytes");
 }
 
+/// **A picture is read once a session** (spec #2857, #2866): a running
+/// transfer's *Diagram* tab names its flow's picture and carries no byte of
+/// it, its view read again and again, as the watch reads it, asks the
+/// fixture for none, and its bytes, read when the tab is opened, are the
+/// read cache's from then on, opened again and opened on another transfer of
+/// the flow, which names the same picture.
+#[tokio::test]
+async fn a_picture_is_read_once_a_session_and_by_no_watch_read() {
+    let y = yard("loose-files-picture").await;
+    let rows: Vec<(String, String)> = y
+        .view(&PageAddress::new(PAGE, ""))
+        .await
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Table { rows, .. } => Some(
+                rows.iter()
+                    .map(|row| (row.key.clone(), serde_json::to_string(&row.cells).unwrap()))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .expect("the yard's table");
+    let diagram = |key: &str| {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+        address.state.insert("tab".into(), vec!["diagram".into()]);
+        address
+    };
+    let picture = |view: &knobas_source::view::SourceView| match view.every_block().last() {
+        Some(Block::Picture { file, .. }) => file.clone(),
+        other => panic!("a picture: {other:?}"),
+    };
+    let flow = |(_, cells): &(String, String)| {
+        ["Discharge", "Load", "Restow", "Count", "Tally"]
+            .into_iter()
+            .find(|flow| cells.contains(flow))
+            .expect("a row names its flow")
+    };
+    let running = rows
+        .iter()
+        .find(|(_, cells)| cells.contains("\"running\""))
+        .expect("something runs at noon");
+    let address = diagram(&running.0);
+    let file = picture(&y.view(&address).await);
+    assert!(file.unchanging, "{file:?}");
+    for _ in 0..3 {
+        y.view(&address).await;
+    }
+    assert_eq!(y.asked().await, 0, "a read of the view reads no byte");
+
+    let at = LooseAt::Page(address.clone());
+    let bytes = y.bytes(&at, &file).await;
+    assert!(bytes.starts_with(b"\x89PNG"), "the picture's bytes");
+    assert_eq!(y.asked().await, 1);
+    y.view(&address).await;
+    assert_eq!(y.bytes(&at, &file).await, bytes);
+    let other = rows
+        .iter()
+        .find(|row| row.0 != running.0 && flow(row) == flow(running))
+        .expect("another transfer of the flow");
+    let address = diagram(&other.0);
+    let same = picture(&y.view(&address).await);
+    assert_eq!(y.bytes(&LooseAt::Page(address), &same).await, bytes);
+    assert_eq!(
+        y.asked().await,
+        1,
+        "opened again, the fixture is asked nothing"
+    );
+}
+
 /// A message the fixture marks as may-change (the IDoc) is asked for on
 /// each press, and its chain runs on each, whatever an earlier press on
 /// the same key was marked.

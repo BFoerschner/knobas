@@ -68,7 +68,9 @@
   import { pageHash, readPagePlace, withState, type ViewState } from "./address";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
+  import { ipcErrorMessage } from "../../ipc";
   import { inTextField } from "../../shell/keys";
+  import { push } from "../../shell/toasts.svelte";
   import { pageVisible } from "../kept-pages.svelte";
   import { parentPage } from "../page-name.svelte";
   import { installedPage } from "./pages.svelte";
@@ -87,6 +89,7 @@
   import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
+  import { pickedView, pickView } from "./values-views.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
 
@@ -144,7 +147,9 @@
     return ids;
   }
   function typed(event: Event) {
-    if (event.target instanceof HTMLElement && inTextField(event.target)) typing.add(event.target);
+    // Not a field that narrows what its block draws (`data-own-words`, #2863): its words are no input of the page, and a
+    // read that lands under it takes none of them away.
+    if (event.target instanceof HTMLElement && inTextField(event.target) && !event.target.hasAttribute("data-own-words")) typing.add(event.target);
   }
   function left(event: FocusEvent) {
     if (event.target instanceof HTMLElement) typing.delete(event.target);
@@ -263,6 +268,17 @@
     const seen = () => (windowShown = document.visibilityState !== "hidden");
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
+  });
+  /**
+   * The view of a *values by step* block picked on this page (#2863), asked for as the page opens, ahead of its first
+   * answer. Read anew on each address, so one that could not be read is asked for again.
+   */
+  const valuesView = $derived.by(() => {
+    void asking;
+    return page === undefined ? null : pickedView(page.role);
+  });
+  $effect(() => {
+    if (ready) void valuesView;
   });
   // A new address starts blank, draws its held answer at once and is read at once, a person's read. Shown again, the
   // watch reads it once if its last read is older than the pace.
@@ -535,6 +551,14 @@
         return () => fileLists.splice(fileLists.indexOf(list), 1);
       },
       named: () => view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock).flatMap((block) => (block.type === "file_list" ? block.files : [])) ?? [],
+    },
+    // The view of a *values by step* block (#2863): the page's, whatever the item and its source.
+    valuesView: {
+      picked: () => valuesView,
+      pick: (view) => {
+        if (page === undefined) return;
+        pickView(page.role, view).catch((cause: unknown) => push({ text: `Could not keep the view for ${page.name}: ${ipcErrorMessage(cause)}`, tone: "err" }));
+      },
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {

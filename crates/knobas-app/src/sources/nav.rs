@@ -43,6 +43,26 @@ pub async fn hidden_roles(pool: &PgPool) -> Result<HashSet<String>, sqlx::Error>
         .collect())
 }
 
+/// Refuse a role no installed adapter brings a page for: a row kept for such
+/// a page would outlive any uninstall.
+///
+/// # Errors
+///
+/// [`NotFound`](crate::IpcErrorCode::NotFound), naming the role.
+pub(super) fn brings_page(registry: &dyn AdapterRegistry, role: &str) -> Result<(), IpcError> {
+    let brought = registry
+        .descriptors()
+        .iter()
+        .flat_map(|template| &template.roles)
+        .any(|claim| claim.role == role && claim.page.is_some());
+    if brought {
+        return Ok(());
+    }
+    Err(IpcError::not_found(format!(
+        "no installed adapter brings a page for {role}"
+    )))
+}
+
 /// Hide the nav entry of the page of `role`, or show it again, and answer
 /// whether it is now hidden.
 ///
@@ -57,16 +77,7 @@ pub async fn set_page_hidden(
     role: &str,
     hidden: bool,
 ) -> Result<bool, IpcError> {
-    let brought = registry
-        .descriptors()
-        .iter()
-        .flat_map(|template| &template.roles)
-        .any(|claim| claim.role == role && claim.page.is_some());
-    if !brought {
-        return Err(IpcError::not_found(format!(
-            "no installed adapter brings a page for {role}"
-        )));
-    }
+    brings_page(registry, role)?;
     if hidden {
         crate::settings::write_value(pool, &hidden_key(role), &serde_json::Value::Bool(true))
             .await?;

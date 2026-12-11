@@ -39,6 +39,7 @@ import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart } from "./messages";
+import { DIAGRAM_TAB, diagramOf } from "./pictures";
 import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
@@ -242,9 +243,9 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
       column("", "state", px(26)),
       column("Transfer", "key", { type: "between", least: 150, most: 210 }),
       column("Container", "mono", px(128)),
-      column("Flow", "text", { type: "fraction", fr: 1 }),
+      column("Flow", "text", { type: "wrap", px: 64 }),
       column("Step", "steps", px(84)),
-      column("At", "text", { type: "fraction", fr: 1 }),
+      column("At", "text", { type: "wrap", px: 64 }),
       column("Bay", "number", px(56)),
       column("Manifest", "size", px(84)),
       column("Started", "instant", px(84)),
@@ -882,6 +883,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Messages", key: "tab", value: MESSAGES_TAB },
         // What it held by step (#2862), as the fixture's 1.14.0 build names it.
         { name: "Variables", key: "tab", value: VARIABLES_TAB },
+        // Its flow's picture (#2866), as the fixture's 1.14.0 build names it.
+        { name: "Diagram", key: "tab", value: DIAGRAM_TAB },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace, found, shown)]),
     ...(tab === "trace"
@@ -891,10 +894,14 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
       : tab === MESSAGES_TAB
         ? [messagesOf(key, flowOf(found), found.steps, chip === "failed", shown.part)]
         : tab === VARIABLES_TAB
-        ? trace === null
-          ? []
-          : [valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown))]
-        : [...overview, shortMessagesOf(key, flowOf(found), found.steps, chip === "failed", shown.part)]),
+          ? trace === null
+            ? []
+            : [valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown))]
+          : tab === DIAGRAM_TAB
+            ? trace === null
+              ? []
+              : diagramOf(found.about.flow, trace)
+            : [...overview, shortMessagesOf(key, flowOf(found), found.steps, chip === "failed", shown.part)]),
   ]);
 }
 

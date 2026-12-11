@@ -337,3 +337,50 @@ async fn each_source_answers_its_own_rail() {
         Err(SourcesError::NotFound(_))
     ));
 }
+
+/// **The view of a *values by step* block picked on a page is the page's**
+/// (spec #2857, #2863): kept under its role, refused for a role no adapter
+/// brings a page for, and gone with the adapter that brings it.
+#[tokio::test]
+async fn the_values_view_picked_on_a_page_is_kept_until_its_adapter_goes() {
+    use knobas_app::sources::{installed, values_view};
+
+    const DESK: &str = "wasm-fixture:survey-desk";
+    let (pool, _connector) = scratch("values-view").await;
+    let store = tempfile::tempdir().unwrap();
+    let registry = Registry::default();
+    install_fixture(&pool, &registry, store.path()).await;
+
+    assert_eq!(values_view::picked(&pool, DESK).await.unwrap(), None);
+    let kept = values_view::pick(&pool, &registry, DESK, values_view::ValuesView::Changes)
+        .await
+        .unwrap();
+    assert_eq!(kept, Some(values_view::ValuesView::Changes));
+    assert_eq!(values_view::picked(&pool, DESK).await.unwrap(), kept);
+
+    let refused = values_view::pick(
+        &pool,
+        &registry,
+        "wasm-fixture:no-page",
+        values_view::ValuesView::Grid,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, knobas_app::IpcErrorCode::NotFound);
+
+    let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
+        std::sync::Arc::new(knobas_secrets::MemoryStore::new());
+    let live = knobas_app::sources::live::LiveSources::default();
+    installed::uninstall(
+        &pool,
+        &secrets,
+        &live,
+        &registry,
+        store.path(),
+        "wasm-fixture",
+        &[],
+    )
+    .await
+    .unwrap();
+    assert_eq!(values_view::picked(&pool, DESK).await.unwrap(), None);
+}

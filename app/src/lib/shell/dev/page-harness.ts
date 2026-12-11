@@ -307,6 +307,84 @@ export const valuesGrid = Object.assign(
   },
 );
 
+/** The shown page's values by step views (#2863): its switch's choices, the pressed one marked `*`, and a press of one. */
+export const valuesViews = Object.assign((): string[] => viewButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`), {
+  show: (words: string): void => {
+    const found = viewButtons().find((b) => text(b) === words);
+    if (!found) throw new Error(`no view "${words}" among ${JSON.stringify(valuesViews())}`);
+    press(found);
+  },
+});
+const viewButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>('[role=group][aria-label="View"] button') ?? [])];
+/** The cells of a table's body, row by row, as words; a group's heading is one cell. */
+const tableRows = (table: Element | null | undefined): string[][] => [...(table?.querySelectorAll("tbody tr:not([aria-hidden])") ?? [])].map((row) => [...row.children].map(text));
+
+/**
+ * The *At a step* view as a reader reads it (#2863): the columns down its side, the picked one marked `*` and how many
+ * writes each holds after it, the picked one's name over the table, and the table's rows under their groups' headings.
+ */
+export const atStep = Object.assign(
+  (): { steps: string[]; title: string; rows: string[][] } => ({
+    steps: stepButtons().map((b) => `${[...b.children].map(text).filter((words) => words !== "").join(" ")}${b.getAttribute("aria-current") === "true" ? "*" : ""}`),
+    title: text(atStep.element()?.querySelector("h3")),
+    rows: tableRows(atStep.element()?.querySelector("table")),
+  }),
+  {
+    element: (): HTMLElement | null => stepList()?.parentElement ?? null,
+    /** The column picked, as its side names it. */
+    picked: (): string => text(stepButtons().find((b) => b.getAttribute("aria-current") === "true")?.children[1]),
+    /** The side's column `words`, to press. */
+    step: (words: string): HTMLButtonElement => {
+      const found = stepButtons().find((b) => [...b.children].some((part) => text(part) === words));
+      if (!found) throw new Error(`no step "${words}" among ${JSON.stringify(atStep().steps)}`);
+      return found;
+    },
+    /** The box that scrolls the side. */
+    side: (): HTMLElement => {
+      const found = stepList();
+      if (found === null) throw new Error("no step is listed");
+      return found;
+    },
+  },
+);
+const stepList = (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=group][aria-label="Pick a step"]') ?? null;
+const stepButtons = (): HTMLButtonElement[] => [...(stepList()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+
+/** The *Changes* view's drawn rows (#2863), each its time, its column, its name with its line, what it was and what it is. */
+export const changes = Object.assign((): string[][] => tableRows(changes.element()), {
+  element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('table[aria-label="Changes"]') ?? null,
+  /** The name filter's field. */
+  field: (): HTMLInputElement => {
+    const found = shown()?.querySelector<HTMLInputElement>('input[aria-label="Filter by name"]');
+    if (!found) throw new Error("no name filter is drawn");
+    return found;
+  },
+  /** Types `words` into the name filter, which keeps the focus as a reader's typing leaves it. */
+  filter: (words: string): void => {
+    const field = changes.field();
+    field.focus();
+    field.value = words;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  },
+});
+
+/**
+ * The history open beside a values by step view (#2864), `null` where none is: its name with its line, and each write in
+ * order, its step, its time and what it was and became, the one it was opened at marked `*`.
+ */
+export const valueHistory = Object.assign(
+  (): { name: string; writes: string[][] } | null => {
+    const panel = valueHistory.element();
+    if (panel === null) return null;
+    return {
+      name: text(panel.querySelector("h3")),
+      writes: [...panel.querySelectorAll("li")].map((row) => [...row.children].map((part, n) => `${text(part)}${n === 0 && row.getAttribute("aria-current") === "true" ? "*" : ""}`)),
+    };
+  },
+  { element: (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=region][aria-label^="History of"]') ?? null },
+);
+
 /** The segments of the shown page's steps bar (#2792), each its tip and whether a press reaches it (a link, or a step drawn with none). */
 export const steps = Object.assign(
   (): { tip: string; pressable: boolean }[] =>

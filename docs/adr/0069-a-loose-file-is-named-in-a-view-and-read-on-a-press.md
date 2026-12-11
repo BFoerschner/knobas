@@ -55,3 +55,11 @@ Rejected:
 This ADR first had a message's path end in what its content type names (`Shipping/desadvIn.xml`). A server names the type of some messages only once their bytes are read, so such a path would change after the first read, and `J` and `K` and a saved default would lose the variable in the next process (spec #2838, its comment of 2026-12-10, 11:26Z). The path stays the same on every read. It has an ending only where the adapter knows one for every such file before it reads a byte.
 
 The viewer makes up for the missing ending. The content type names the renderer where it is known, and where it is not, a text that is XML or JSON is opened as that, after a pipeline too. A default saved for `Shipping/desadvIn.*` takes `Shipping/desadvIn` on its page. The type the source learns from the first read redraws nothing in the file that is open.
+
+## Added 2026-12-11: a picture is read when its tab is opened (#2866, spec #2857)
+
+A **picture** block names its image as a loose file. There is no list to pick from and no viewer, so the press that opens the file is the one that opens the tab drawing the block. knobas reads the bytes then, for the address in front, and draws the image in the block. A page knobas opens ahead of that press, or keeps hidden, reads nothing until it is shown.
+
+The file is marked as never changing, which battery clause 45 holds, so *Kept for the session where it never changes* applies: opened again, the picture asks the source nothing. A watch read never asks for it. The read cache keeps the bytes by the source and the file's key alone, without the address, so one key has to name one picture wherever the source names it. The fixture's key is its flow's, and every transfer of that flow shares it.
+
+Rejected: the bytes inline in the view. A picture of 36 KB would cross every 2 s watch read of a running process and rest in the held read on disk.

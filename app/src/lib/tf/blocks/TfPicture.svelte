@@ -1,0 +1,158 @@
+<!--
+  **A picture** (spec #2857, #2866; CONTEXT.md *picture*): an image a view names as a loose file, with marks on it.
+
+  - **Read when the tab that draws it is opened** (ADR-0069): once, when the block is first drawn on the shown page. A
+    watch read lands over it and reads no byte, its marks moving on over the same image. The backend keeps the bytes for
+    the session, so opening it again asks the source nothing.
+  - **On a light plate in either theme**, since it is drawn for white paper; the marks take the light side's tones.
+  - **Scaled to the block's width, never above its own size.** A mark is its box's outline in its tone, placed by its
+    share of the picture, so it stays on its box at every width; its label and count stand on a badge at the box's
+    top-left corner, which keeps its size. Its tip, where the source gives one, is said on hover and is its name, as a
+    step's is. One that names a view state is a link to it.
+  - **Its size** is the view's where it names one, and its room is kept before the bytes come; else the image's own, and
+    it is marked once that is known.
+  - **No image**: too large, gone, refused or no image at all is a line in its place saying why, as the viewer's.
+  - An SVG is drawn as an image, sanitized, never inline (`render/image.ts`).
+-->
+<script lang="ts">
+  import { untrack } from "svelte";
+  import type { Attachment } from "svelte/attachments";
+
+  import { ipcErrorMessage } from "../../ipc";
+  import type { LooseFile, PictureMark } from "../../ipc/entity";
+  import { typedImageBlob } from "../../render/image";
+  import type { ViewState } from "../adapter-page/address";
+  import { pageVisible } from "../kept-pages.svelte";
+  import { unreadWhy } from "../render/loose-unread";
+  import type { LooseReads } from "../render/TfLooseDraw.svelte";
+  import { toneClass } from "../tone";
+
+  let {
+    file,
+    width = null,
+    height = null,
+    marks,
+    reads,
+    hrefAt,
+  }: {
+    file: LooseFile;
+    /** The picture's own size in pixels, where the source knows it. */
+    width?: number | null;
+    height?: number | null;
+    marks: readonly PictureMark[];
+    reads: Pick<LooseReads, "bytes">;
+    /** The address with a mark's view state, as a link's `href`. */
+    hrefAt: (state: ViewState) => string;
+  } = $props();
+
+  /** What it is called in a line: the reader opened one picture, and its path says nothing of it. */
+  const NAMED = "the picture";
+  type Got = { kind: "reading" } | { kind: "image"; src: string } | { kind: "line"; why: string } | { kind: "refused"; why: string };
+  let got = $state.raw<Got>({ kind: "reading" });
+  /** The image's own size, once it has loaded. */
+  let own = $state.raw<{ width: number; height: number } | null>(null);
+  /** Pressed *Read again*: the read runs anew. */
+  let again = $state(0);
+
+  // A page opened ahead of its first press, or kept hidden, reads nothing; shown once, the picture stays as read.
+  const shown = pageVisible();
+  let opened = $state(false);
+  $effect(() => {
+    if (shown()) opened = true;
+  });
+
+  // As strings: a watch read lands the block as a new object, and reads nothing again.
+  const key = $derived(file.key);
+  const type = $derived(file.content_type ?? "");
+  $effect(() => {
+    void key;
+    void again;
+    if (!opened) return;
+    const kind = type;
+    let live = true;
+    let made: string | null = null;
+    got = { kind: "reading" };
+    own = null;
+    const asked = untrack(() => file);
+    // Untracked, the call too: it reads the address in front, which another tab's press changes before this is gone.
+    untrack(() => reads.bytes(asked)).then(
+      ({ read, bytes }) => {
+        if (!live) return;
+        if (read.outcome === "too_large") got = { kind: "line", why: unreadWhy({ kind: "large", size: read.size, cap: read.cap }, NAMED) };
+        else if (read.outcome === "gone") got = { kind: "line", why: unreadWhy({ kind: "gone" }, NAMED, "The picture") };
+        else {
+          made = URL.createObjectURL(typedImageBlob(bytes, kind));
+          got = { kind: "image", src: made };
+        }
+      },
+      (cause: unknown) => live && (got = { kind: "refused", why: ipcErrorMessage(cause) }),
+    );
+    return () => {
+      live = false;
+      if (made !== null) URL.revokeObjectURL(made);
+    };
+  });
+
+  const size = $derived(width !== null && height !== null && width > 0 && height > 0 ? { width, height } : own);
+
+  /** The picture's own size on its plate, which is as wide as it or as the block, and its room before the bytes come. */
+  function sizedTo(to: { width: number; height: number } | null): Attachment<HTMLElement> {
+    return (node) => {
+      if (to === null) return;
+      node.style.setProperty("--tf-picture-w", `${to.width}px`);
+      node.style.setProperty("--tf-picture-ratio", `${to.width} / ${to.height}`);
+      return () => {
+        node.style.removeProperty("--tf-picture-w");
+        node.style.removeProperty("--tf-picture-ratio");
+      };
+    };
+  }
+  /** `mark`'s box as its share of a picture of size `of`. Through the CSSOM: CSP refuses an inline style in markup. */
+  function boxed(mark: PictureMark, of: { width: number; height: number }): Attachment<HTMLElement> {
+    const share = (px: number, whole: number) => `${(px / whole) * 100}%`;
+    const box = { left: share(mark.x, of.width), top: share(mark.y, of.height), width: share(mark.width, of.width), height: share(mark.height, of.height) };
+    return (node) => void Object.assign(node.style, box);
+  }
+  /** What a mark is called: its tip, else its label, and how often where it says. */
+  const called = (mark: PictureMark) => mark.tip ?? (mark.count === undefined ? mark.label : `${mark.label}, ${mark.count} ${mark.count === 1 ? "time" : "times"}`);
+</script>
+
+{#snippet badge(mark: PictureMark)}
+  <span class="tf-picture-badge">{mark.label}{#if mark.count !== undefined}<span class="tf-picture-count">×{mark.count}</span>{/if}</span>
+{/snippet}
+
+{#if got.kind === "refused"}
+  <div class="tf-banner tf-err tf-bnote tf-picture-why" role="alert">
+    <span class="tf-bnote-t">Could not read {NAMED}: {got.why}</span>
+    <button type="button" class="tf-btn tf-sm" onclick={() => (again += 1)}>Read again</button>
+  </div>
+{:else if got.kind === "line"}
+  <p class="tf-banner tf-info tf-bnote tf-picture-why" role="status">{got.why}</p>
+{:else}
+  <div class="tf-picture" {@attach sizedTo(size)}>
+    <div class="tf-picture-room">
+      {#if got.kind === "image"}
+        <img
+          src={got.src}
+          alt={file.path}
+          onload={(event) => {
+            const { naturalWidth, naturalHeight } = event.currentTarget as HTMLImageElement;
+            if (naturalWidth > 0 && naturalHeight > 0) own = { width: naturalWidth, height: naturalHeight };
+          }}
+          onerror={() => (got = { kind: "line", why: `Could not draw ${NAMED}: its bytes are no image knobas can draw.` })}
+        />
+        {#if size !== null}
+          {#each marks as mark, n (n)}
+            {#if mark.state !== undefined}
+              <a class={["tf-picture-mark", toneClass(mark)]} href={hrefAt(mark.state)} title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render badge(mark)}</a>
+            {:else}
+              <span class={["tf-picture-mark", toneClass(mark)]} role="img" title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render badge(mark)}</span>
+            {/if}
+          {/each}
+        {/if}
+      {:else}
+        <p class="tf-picture-reading" role="status">Reading {NAMED}…</p>
+      {/if}
+    </div>
+  </div>
+{/if}
