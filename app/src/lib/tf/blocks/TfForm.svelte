@@ -18,7 +18,9 @@
   another lane.
 -->
 <script lang="ts">
+  import { onMount } from "svelte";
   import type { FormField, ViewAction } from "../../ipc/entity";
+  import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
   import { changedValues, fieldProblem, keptBegan, keptEdits, markOf, saveBlocked, shownValue, sourceChange, type FormBlock } from "./form";
@@ -73,6 +75,9 @@
     edits = new Map();
     began = new Map();
   }
+
+  // While a field holds unsaved input, a change of address asks *Discard your changes?* first; *Discard* drops it here.
+  onMount(() => holdLeaving({ unsaved: () => edits.size > 0, discard: reset }));
 
   function save(): void {
     if (blocked === null) host.act(action, on);

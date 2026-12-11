@@ -143,6 +143,8 @@
   import { oneoffs } from "../render/oneoff.svelte";
   import TfAck from "./TfAck.svelte";
   import TfToasts from "./TfToasts.svelte";
+  import TfLeaveAsk from "./TfLeaveAsk.svelte";
+  import { guardLeaving } from "./leave-guard.svelte";
   import TfThemeKeep from "./TfThemeKeep.svelte";
   import { push as pushToast } from "../shell/toasts.svelte";
   import { unreadableAtStart } from "./themes.svelte";
@@ -1233,6 +1235,8 @@
   // A select rings after a key, not after a press (design system, Motion and focus).
   onMount(() => installInputModality());
   onMount(() => installZoomInput(zoom));
+  // A change of address asks first while the page holds unsaved input (#2873).
+  onMount(() => guardLeaving());
   // So no page's first draw waits on a face and lays itself out again when it lands (the render-cost pass, 2026-11-14).
   onMount(() => loadEveryFace());
   // So a pull request's first *Files changed* runs warm code (the forge-rounds pass, 2026-11-15).
@@ -1319,6 +1323,7 @@
   {#if secretPrompt.source !== null}
     <TfSecretPromptHost sourceId={secretPrompt.source} {layers} ports={secretPorts} />
   {/if}
+  <TfLeaveAsk {layers} />
   <TfRunHost />
   <TfToasts />
   <TfThemeKeep />

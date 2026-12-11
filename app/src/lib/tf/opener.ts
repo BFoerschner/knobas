@@ -35,6 +35,7 @@
  * ends the narrowing. The opener says how `Esc` goes, never where (#2559, `escape.ts`).
  */
 import type { Trip } from "./job/scoped.svelte";
+import { replacing } from "./leave-guard.svelte";
 import { parseTfHash, type TfRoute } from "./route";
 
 export type { Trip };
@@ -136,8 +137,11 @@ export function goLaunched(hash: string): void {
 
 /** Put `hash` in place of the address the reader is on: the same entry, its opener kept. */
 export function replaceAddress(hash: string): void {
-  location.replace(hash);
-  told = { hash: location.hash, how: "replace" };
+  // While the page holds unsaved input it asks first (#2873): history has no step to take a replace back by.
+  replacing(() => {
+    location.replace(hash);
+    told = { hash: location.hash, how: "replace" };
+  });
 }
 
 /**
@@ -146,8 +150,10 @@ export function replaceAddress(hash: string): void {
  * and `⌘]` from there comes back to it. Unlike {@link replaceAddress} it arrives as an opening, from outside the page.
  */
 export function landFromSite(hash: string): void {
-  location.replace(hash);
-  told = { hash: location.hash, how: "land" };
+  replacing(() => {
+    location.replace(hash);
+    told = { hash: location.hash, how: "land" };
+  });
 }
 
 /** How the address change to `hash` was made, if it was told, and the name given for the place left; forgotten once asked. */

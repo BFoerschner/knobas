@@ -3,13 +3,15 @@
  * block, each kind as it asks, a read-only field that can't be edited and a hint beside its field; a changed field is
  * marked *was → is* until it is edited back or *Reset*; a number that doesn't parse holds *Save* off with the reason;
  * *Save* queues one write of the changed values, echoed *queued* then *sent*, and once it lands the marks are gone; and
- * over a draw from the mirror the fields are read-only and *Save* is off.
+ * over a draw from the mirror the fields are read-only and *Save* is off. Under the watch (#2873) a read lands field by
+ * field, keeping an edit and naming the source's change beside it, and leaving with unsaved input asks first.
  */
 import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import { FROM_SYNC } from "../../tf/adapter-page/from-sync";
-import { advanceWatch, fakeClock, NOON, openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { startWalk } from "../../tf/adapter-page/walk.svelte";
+import { advanceWatch, dialog, dialogButton, fakeClock, key, NOON, openPage, PAGE, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -129,7 +131,7 @@ test("Save queues one write of the changed values, echoed queued then sent, and 
   await openSettings();
   type("Speed limit", "30");
   pick("Mode", "rush");
-  // The reader leaves the field for *Save*: a read no longer keeps the form as drawn for what they type.
+  // The reader leaves the field for *Save*, as a press does.
   formButton("Save").focus();
   press(formButton("Save"));
   await advanceWatch(0);
@@ -189,4 +191,144 @@ test("under the watch an edited field keeps its input and names the source's cha
   expect(sourceChanges()).toEqual([]);
   expect(marks()).toEqual(["was nothing → is Mind the reefer plugs."]);
   expect(field("Night shifts").checked).toBe(false);
+});
+
+/** The lane's head tab called `name`: a link to the same address with one key changed. */
+function headTab(name: string): HTMLAnchorElement {
+  const found = [...(shown()?.querySelectorAll<HTMLAnchorElement>(".tf-tabs a") ?? [])].find((a) => text(a) === name);
+  if (!found) throw new Error(`no tab "${name}"`);
+  return found;
+}
+
+/** The question asked before the address changes, with its buttons; `null` while none is asked. */
+const asked = (): string | null => {
+  const open = dialog();
+  return open === null ? null : `${text(open.querySelector("h2"))} [${[...open.querySelectorAll("button")].map(text).filter(Boolean).join(", ")}]`;
+};
+const ASKED = "Discard your changes? [Stay, Discard]";
+
+/** The reefer lane opened at its own address, then its *Settings* tab pressed, so Back leads off the form. */
+async function openSettingsFromLane(): Promise<void> {
+  await openPage(`${YARD}?scope=reefer`);
+  await until(() => [...(shown()?.querySelectorAll(".tf-tabs a") ?? [])].some((a) => text(a) === "Settings"), "the lane's tabs never drew");
+  press(headTab("Settings"));
+  await until(() => form() !== null, "the lane's form never drew");
+}
+
+test("Back asks to discard a form's unsaved input: Stay keeps the form as it was, Discard goes back", async () => {
+  await openSettingsFromLane();
+  type("Speed limit", "30");
+  field("Speed limit").blur();
+
+  key("[", { metaKey: true });
+  await until(() => asked() !== null, "Back asked nothing");
+  expect(asked()).toBe(ASKED);
+  expect(location.hash, "the address stands while it asks").toBe(SETTINGS);
+  press(dialogButton("Stay"));
+  expect(asked()).toBeNull();
+  expect(location.hash).toBe(SETTINGS);
+  expect(field("Speed limit").value, "the input as it was").toBe("30");
+  expect(marks()).toEqual(["was 25 → is 30"]);
+
+  key("[", { metaKey: true });
+  await until(() => asked() !== null, "Back asked nothing the second time");
+  press(dialogButton("Discard"));
+  await until(() => location.hash === `${YARD}?scope=reefer` && form() === null, "Discard never went back");
+
+  // Forward again: the form shows the source's values, nothing of the edit kept.
+  key("]", { metaKey: true });
+  await until(() => form() !== null, "the form never drew again");
+  expect(asked()).toBeNull();
+  expect(field("Speed limit").value).toBe("25");
+  expect(marks()).toEqual([]);
+});
+
+test("a tab press asks while a field holds unsaved input, and Discard goes to the tab", async () => {
+  await openSettings();
+  pick("Mode", "rush");
+
+  press(headTab("Transfers"));
+  await until(() => asked() !== null, "the tab asked nothing");
+  expect(asked()).toBe(ASKED);
+  press(dialogButton("Stay"));
+  expect(location.hash).toBe(SETTINGS);
+  expect(field<HTMLSelectElement>("Mode").value).toBe("rush");
+
+  press(headTab("Transfers"));
+  await until(() => asked() !== null, "the tab asked nothing the second time");
+  press(dialogButton("Discard"));
+  await until(() => form() === null && headTab("Transfers").getAttribute("aria-current") === "page", "Discard never went to the tab");
+
+  press(headTab("Settings"));
+  await until(() => form() !== null, "the form never drew again");
+  expect(asked(), "nothing to discard: the form went with its input").toBeNull();
+  expect(field<HTMLSelectElement>("Mode").value).toBe("steady");
+});
+
+test("J asks while a field holds unsaved input, and Stay stays", async () => {
+  await openSettings();
+  // The lane was opened from a list whose next row is a transfer: `J` steps there.
+  startWalk({ section: PAGE.slice(2), source: "a-yard", list: YARD, name: "Yard", rows: [{ key: "reefer", path: "" }, { key: "next", path: "transfer/next" }], at: 0 }, SETTINGS);
+  press(field("Night shifts"));
+  field("Night shifts").blur();
+
+  key("j");
+  await until(() => asked() !== null, "J asked nothing");
+  expect(asked()).toBe(ASKED);
+  press(dialogButton("Stay"));
+  expect(location.hash).toBe(SETTINGS);
+  expect(field("Night shifts").checked).toBe(true);
+});
+
+test("nothing asks when no field holds unsaved input", async () => {
+  await openSettings();
+  type("Speed limit", "30");
+  type("Speed limit", "25");
+  field("Speed limit").blur();
+
+  press(headTab("Transfers"));
+  await until(() => form() === null && headTab("Transfers").getAttribute("aria-current") === "page", "the tab never opened");
+  expect(asked()).toBeNull();
+});
+
+/** A browser storage that keeps what is set in it, for the test to look in. */
+function keptStorage(): Storage & { all: () => string[] } {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key) => map.get(key) ?? null,
+    key: (index) => [...map.keys()][index] ?? null,
+    removeItem: (key) => void map.delete(key),
+    setItem: (key, value) => void map.set(key, String(value)),
+    all: () => [...map].flat(),
+  };
+}
+
+test("no browser storage holds what is typed in a form, while it is typed or after it is discarded", async () => {
+  const local = keptStorage();
+  const session = keptStorage();
+  const sessionWas = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "localStorage", { value: local, configurable: true, writable: true });
+  Object.defineProperty(window, "sessionStorage", { value: session, configurable: true, writable: true });
+  try {
+    await openSettings();
+    type("Name", "Cold-chain lane");
+    type("Note", "Mind the reefer plugs.");
+    type("Speed limit", "33");
+    const typed = ["Cold-chain lane", "Mind the reefer plugs.", "33"];
+    const held = () => [...local.all(), ...session.all()].filter((entry) => typed.some((words) => entry.includes(words)));
+    expect(held()).toEqual([]);
+
+    field("Speed limit").blur();
+    press(headTab("Transfers"));
+    await until(() => asked() !== null, "the tab asked nothing");
+    press(dialogButton("Discard"));
+    await until(() => form() === null, "Discard never went to the tab");
+    expect(held()).toEqual([]);
+  } finally {
+    if (sessionWas !== undefined) Object.defineProperty(window, "sessionStorage", sessionWas);
+  }
 });
