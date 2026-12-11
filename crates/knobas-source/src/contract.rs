@@ -1046,6 +1046,14 @@ where
     //     `SourceView::check_loose_items`. Held in this loop, the tabs it
     //     reads included (a transfer's messages stand on its *Messages*
     //     tab).
+    // 44. A values by step block keeps its shape (spec #2857, #2862,
+    //     interface 1.14.0): its columns in order, apart and inside its
+    //     window; its names not blank; each write in a column's range or
+    //     before the first one; its focus in a column; a value's text at
+    //     most `VALUE_TEXT` bytes; and only keys its page names opened --
+    //     see `SourceView::check_values_by_step`. On the same addresses,
+    //     the tabs among them, and on every item's detail, which names no
+    //     keys. An item a held loose file names falls under 43.
     // 45. A picture can be drawn with its marks on it (spec #2857, #2866,
     //     interface 1.14.0): its loose file's key and path not empty, one
     //     that never changes, of a type knobas draws; a width and a height,
@@ -1110,6 +1118,9 @@ where
                 }
                 if let Err(error) = view.check_file_lists(keys) {
                     panic!("page_view of {address:?}: clause 43: {error}");
+                }
+                if let Err(error) = view.check_values_by_step(keys) {
+                    panic!("page_view of {address:?}: clause 44: {error}");
                 }
                 if let Err(error) = view.check_pictures(keys) {
                     panic!("page_view of {address:?}: clause 45: {error}");
@@ -2381,10 +2392,11 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// A drawn view is held to the two things the shell depends on: its section
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
-/// tab makes when it is first opened. It is held to clauses 35 to 39 too: no
+/// tab makes when it is first opened. It is held to clauses 35 to 39 and 44 too: no
 /// action on it is bulk-able outside a table's row (`SourceView::check_bulk`);
 /// its steps and timelines keep their shape and set no key, since a detail
-/// names no view state (`check_steps`, `check_timelines`); its problem blocks
+/// names no view state (`check_steps`, `check_timelines`,
+/// `check_values_by_step`); its problem blocks
 /// are headed (`check_problems`); and an action naming its items is no row
 /// action (`SourceView::check_named_items`). A deferred section's own read
 /// is held to them as well.
@@ -2435,7 +2447,7 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     }
 }
 
-/// Clauses 35 to 39 on one answer of an item's detail (`check_views`), the
+/// Clauses 35 to 39 and 44 on one answer of an item's detail (`check_views`), the
 /// first or a deferred section's: `id` names it in the panic.
 fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     if let Err(error) = view.check_bulk() {
@@ -2454,6 +2466,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     }
     if let Err(error) = view.check_timelines(&[]) {
         panic!("the source view of {id}, which names no view state: clause 38: {error}");
+    }
+    if let Err(error) = view.check_values_by_step(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 44: {error}");
     }
     if let Err(error) = view.check_named_items() {
         panic!("the source view of {id}: clause 39: {error}");
@@ -3890,6 +3905,13 @@ mod tests {
         /// which the descriptor does not declare (clause 43, #2843).
         DrawsAFileListNamingAnItemOfNoKind,
         /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a values by step block of two columns and a
+        /// write in the second: conforming (clause 44, #2862).
+        DrawsValuesByStep,
+        /// The same, its write at an entry between the two columns
+        /// (clause 44).
+        DrawsAValueWrittenBetweenItsColumns,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
         /// first address draws a head with the tabs *Overview* and *Diagram*
         /// (`tab=diagram`), and whose *Diagram* draws a picture of 720 by
         /// 120 with two marks, the second opening `tab`: conforming (clause
@@ -4130,6 +4152,8 @@ mod tests {
                         | Behavior::DrawsATimelineOnATab
                         | Behavior::DrawsATimelineGoingBackOnATab
                         | Behavior::DrawsATimelineFocusedPastItsEntries
+                        | Behavior::DrawsValuesByStep
+                        | Behavior::DrawsAValueWrittenBetweenItsColumns
                         | Behavior::DrawsAPictureOnATab
                         | Behavior::DrawsAPictureWithAMarkPastItsWidth
                         | Behavior::DrawsAPictureWithABlankLabel
@@ -4854,6 +4878,37 @@ mod tests {
                                 block: Box::new(filters),
                             }],
                         }],
+                    },
+                ])));
+            }
+            let written = match self.behavior {
+                Behavior::DrawsValuesByStep => Some(4),
+                Behavior::DrawsAValueWrittenBetweenItsColumns => Some(2),
+                _ => None,
+            };
+            if let Some(entry) = written
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let values = serde_json::from_value(serde_json::json!({
+                    "type": "values_by_step", "focus": 4,
+                    "columns": [
+                        { "label": "Map", "tone": "ok", "first": 0, "last": 1, "state": { "tab": ["trace"] } },
+                        { "label": "Send", "tone": "err", "first": 3, "last": 4 },
+                    ],
+                    "writes": [{
+                        "name": "status", "entry": entry, "at": "2026-12-01T11:59:40.250Z",
+                        "after": { "type": "text", "text": "sent" },
+                    }],
+                }))
+                .expect("a values by step block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![values],
                     },
                 ])));
             }
@@ -6170,6 +6225,26 @@ mod tests {
         rejects(
             Behavior::DrawsAFileListNamingAnItemOfNoKind,
             "clause 43: loose file \"m-2\" names an item of kind \"parcel\", which is not one of the source's entity_kinds ([\"ticket\"]): name a kind your descriptor declares, or leave out `item`",
+        )
+        .await;
+    }
+
+    // -- clause 44: a values by step block keeps its shape (#2862) ----------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_values_by_step_keep_their_shape() {
+        run(Behavior::DrawsValuesByStep)
+            .await
+            .expect("two columns apart, a write and the focus in the second");
+    }
+
+    /// A write no column covers would be drawn nowhere. Each other fault is
+    /// held by `view`'s `a_values_by_step_block_keeps_its_shape`.
+    #[tokio::test]
+    async fn rejects_a_value_written_between_two_columns() {
+        rejects(
+            Behavior::DrawsAValueWrittenBetweenItsColumns,
+            "clause 44: write 0 (of \"status\") is at entry 2, which is in no column's range",
         )
         .await;
     }

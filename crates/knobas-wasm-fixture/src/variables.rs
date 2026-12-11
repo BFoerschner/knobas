@@ -25,8 +25,17 @@
 //! [`LONG_TEXT`] bytes, past the 64 KiB a block takes; a `Tally` has 527
 //! entries and a local `attempt` still held where it stopped.
 
+use knobas_adapter_sdk::spi::view::VALUE_TEXT;
+use serde_json::{Value as Json, json};
+
 use crate::lanes::{COUNT, Entry, TALLY, Told, stir};
 use crate::messages;
+
+/// The value of key `tab` that opens a transfer's *Variables* (#2862).
+pub const TAB: &str = "variables";
+
+/// How many entries of a longer trace the *Variables* tab covers, its newest.
+const WINDOW: usize = 500;
 
 /// The flow whose transfers keep the values they started with.
 pub const STARTED: &str = "Load";
@@ -64,7 +73,6 @@ pub struct Change {
 }
 
 /// The entries of one step, or of one pass of a loop.
-#[allow(dead_code)] // Drawn by #2862's columns and #2865's ticks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     /// The step's name, or the value of the variable that names the pass.
@@ -135,7 +143,6 @@ pub fn fill(about: &About, entries: &mut [Entry]) {
 /// Every variable as it stood before entry `at` of `trace`, `about`'s whole
 /// one, by name: what a window that begins there found. At the trace's
 /// length, as it stands now.
-#[allow(dead_code)] // Drawn by #2862's column before a window.
 pub fn held_before(about: &About, trace: &[Entry], at: usize) -> Vec<Variable> {
     let mut held = start(about).unwrap_or_default();
     for entry in &trace[..at.min(trace.len())] {
@@ -315,10 +322,113 @@ fn packing_list(about: &About) -> String {
     list
 }
 
+/// Transfer `transfer`'s *Variables* tab (#2862): the writes of `trace`, its
+/// whole one and not empty, as a *values by step* block, a column a step and
+/// a column a pass, whose header opens *Trace* at its first entry. A trace
+/// past [`WINDOW`] is covered from its newest end, with what it held before
+/// that under *Before entry N*; one that is whole begins with *Start* where
+/// its flow keeps a start state. It opens on `entry`, the one the address
+/// names, where the block covers it, else on the newest, where the transfer
+/// stands or stopped.
+pub fn values_by_step(
+    transfer: &str,
+    about: &About,
+    trace: &[Entry],
+    entry: Option<usize>,
+) -> Json {
+    let (first, last) = newest(trace);
+    let columns: Vec<Json> = spans(trace, (first, last))
+        .into_iter()
+        .map(|span| {
+            json!({
+                "label": span.label, "tone": span.tone, "first": span.first, "last": span.last,
+                "state": { "tab": ["trace"], "entry": [span.first.to_string()] },
+            })
+        })
+        .collect();
+    let value = |value: &Value| held(transfer, about.flow, value);
+    let writes: Vec<Json> = trace[first..=last]
+        .iter()
+        .zip(first..)
+        .flat_map(|(entry, at)| entry.changes.iter().map(move |change| (entry, at, change)))
+        .map(|(entry, at, change)| {
+            let mut write = named(change.name, change.local);
+            write["entry"] = json!(at);
+            write["at"] = json!(crate::lanes::spelled_ms(entry.at_ms));
+            for (side, held) in [("before", &change.before), ("after", &change.after)] {
+                if let Some(held) = held {
+                    write[side] = value(held);
+                }
+            }
+            write
+        })
+        .collect();
+    let focus = entry.filter(|at| (first..=last).contains(at));
+    let mut block = json!({
+        "type": "values_by_step", "columns": columns, "writes": writes,
+        "focus": focus.unwrap_or(last),
+    });
+    let (label, started) = if first == 0 {
+        ("Start".to_owned(), start(about))
+    } else {
+        let before = held_before(about, trace, first);
+        (format!("Before entry {first}"), Some(before))
+    };
+    if let Some(started) = started {
+        let values: Vec<Json> = started
+            .iter()
+            .map(|variable| {
+                let mut one = named(variable.name, variable.local);
+                one["value"] = value(&variable.value);
+                one
+            })
+            .collect();
+        block["before"] = json!({ "label": label, "values": values });
+    }
+    if first > 0 {
+        block["window"] = json!({ "first": first, "last": last, "total": trace.len() });
+    }
+    block
+}
+
+/// The first and last entry of `trace` the *Variables* tab covers: its newest
+/// [`WINDOW`], or all of it.
+fn newest(trace: &[Entry]) -> (usize, usize) {
+    (trace.len().saturating_sub(WINDOW), trace.len() - 1)
+}
+
+/// A name with the line of a local one, as the block's writes and values
+/// carry it.
+fn named(name: &str, local: Option<&str>) -> Json {
+    match local {
+        Some(step) => json!({ "name": name, "local": format!("local to {step}") }),
+        None => json!({ "name": name }),
+    }
+}
+
+/// `value` of a variable of transfer `transfer` of flow `flow` as a view
+/// carries it: a text, cut where it is past [`VALUE_TEXT`], or the message as
+/// a loose file with the address that opens it, worded as its chip on *Trace*.
+fn held(transfer: &str, flow: &str, value: &Value) -> Json {
+    match value {
+        Value::Text(text) if text.len() > VALUE_TEXT => {
+            let cut = &text[..text.floor_char_boundary(VALUE_TEXT)];
+            json!({ "type": "text", "text": cut, "cut": true })
+        }
+        Value::Text(text) => json!({ "type": "text", "text": text }),
+        Value::Message(place) => {
+            let (path, state) = messages::opening(transfer, *place);
+            json!({
+                "type": "file", "file": messages::file(transfer, flow, *place),
+                "opens": { "label": messages::label(*place), "path": path, "state": state },
+            })
+        }
+    }
+}
+
 /// The steps and passes of `trace`, a whole one, whose entries lie in `first`
 /// to `last` (indices, both in), each cut to them: a block's columns and a
 /// steps bar's segments. Consecutive ones of `pass` are one loop.
-#[allow(dead_code)] // Drawn by #2862's columns and #2865's ticks.
 pub fn spans(trace: &[Entry], (first, last): (usize, usize)) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     // What names the pass. A pass walked again after a *Restart…* finds it

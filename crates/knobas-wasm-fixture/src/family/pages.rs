@@ -54,6 +54,11 @@
 //! entry `entry` names (#2810); an entry where the transfer failed or waits
 //! carries a chip of its lane, which opens the yard's table scoped to it.
 //!
+//! **A transfer's variables** (#2862, 1.14.0): a tab *Variables*
+//! (`tab=variables`) draws what the trace wrote as a *values by step* block
+//! (`variables.rs`), a pass of a loop one column, and of a trace past 500
+//! entries its newest 500.
+//!
 //! **The yard's channels** (#2796, 1.11.0): a third tab, *Channels*
 //! (`tab=channels`), lists the channels (`channels.rs`) of the lane the rail
 //! scoped, or of the whole yard with a column for the lane. Each row names
@@ -1223,6 +1228,8 @@ fn transfer(
             && let Some(messages) = messages_tab(t)
         {
             blocks.push(messages);
+        } else if cfg!(since_1_14) && tab == Some("variables") {
+            blocks.extend(trace.and_then(|trace| variables_tab(t, trace, entry)));
         } else if let Some(diagram) = diagram_tab(tab, t, trace) {
             blocks.extend(diagram);
         } else {
@@ -1462,9 +1469,10 @@ fn entry_of(address: &PageAddress) -> Option<usize> {
     address.state.get("entry")?.first()?.parse().ok()
 }
 
-/// A transfer's tabs (#2792), *Overview* and *Trace*, from the 1.13.0
-/// build on *Messages* (`tab=messages`, #2842) and from the 1.14.0 build on
-/// *Diagram* (`tab=diagram`, #2866), and no other: a tab a later slice
+/// A transfer's tabs (#2792), *Overview* and *Trace*, from the 1.13.0 build
+/// on *Messages* (`tab=messages`, #2842), and from the 1.14.0 build on
+/// *Variables* (`tab=variables`, #2862) and *Diagram* (`tab=diagram`,
+/// #2866), and no other: a tab a later slice
 /// brings is not drawn before it opens something.
 fn transfer_tabs() -> Value {
     let mut tabs = json!([
@@ -1474,7 +1482,10 @@ fn transfer_tabs() -> Value {
     #[cfg(since_1_13)]
     if let Some(all) = tabs.as_array_mut() {
         all.push(json!({ "name": "Messages", "key": "tab", "value": crate::messages::TAB }));
-        #[cfg(since_1_14)]
+    }
+    #[cfg(since_1_14)]
+    if let Some(all) = tabs.as_array_mut() {
+        all.push(json!({ "name": "Variables", "key": "tab", "value": crate::variables::TAB }));
         all.push(json!({ "name": "Diagram", "key": "tab", "value": crate::pictures::TAB }));
     }
     tabs
@@ -1482,12 +1493,16 @@ fn transfer_tabs() -> Value {
 
 /// The tabs of a transfer drawn from the record knobas kept (#2808):
 /// [`transfer_tabs`] without *Messages* (story 2, #2869), which would open on
-/// nothing.
+/// nothing, and *Variables* (#2862), whose values open those messages.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn kept_tabs() -> Value {
     let mut tabs = transfer_tabs();
     if let Some(all) = tabs.as_array_mut() {
-        all.retain(|tab| tab["value"] != "messages");
+        all.retain(|tab| {
+            !["messages", "variables"]
+                .iter()
+                .any(|gone| tab["value"] == *gone)
+        });
     }
     tabs
 }
@@ -1505,6 +1520,21 @@ fn messages_tab(t: &lanes::Held) -> Option<Value> {
 }
 #[cfg(not(since_1_13))]
 fn messages_tab(_: &lanes::Held) -> Option<Value> {
+    None
+}
+
+/// A transfer's *Variables* tab (#2862), from the 1.14.0 build on: what
+/// `trace` wrote, as a *values by step* block, opening on `entry`. Nothing in
+/// an older build.
+#[cfg(since_1_14)]
+fn variables_tab(t: &lanes::Held, trace: &[lanes::Entry], entry: Option<usize>) -> Option<Value> {
+    let about = lanes::about(&t.key).filter(|_| !trace.is_empty())?;
+    Some(crate::variables::values_by_step(
+        &t.key, &about, trace, entry,
+    ))
+}
+#[cfg(not(since_1_14))]
+fn variables_tab(_: &lanes::Held, _: &[lanes::Entry], _: Option<usize>) -> Option<Value> {
     None
 }
 

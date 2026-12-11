@@ -198,6 +198,52 @@
 .tf-filelist-view { min-width: 0; }
 @media (max-width: 1180px) { .tf-filelist { grid-template-columns: minmax(0, 1fr); } .tf-filelist-files { position: static; } }
 
+/* What an item held by step (spec #2857, #2862), as the mockup's grid (`mockups/orchestra`, `.tf-or-vgrid`): a row a
+   name, a column a step, a line while a value holds. Each column's width is its `col`'s (`values-grid.ts`), the last one
+   takes the room left, and the names stay while the rest scrolls sideways. */
+.tf-vbs { margin: 12px 0; }
+.tf-vbs-bar { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 10px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs-part { margin-left: auto; color: var(--ink); }
+.tf-vbs-wrap { position: relative; overflow-x: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+.tf-vbs-grid { position: relative; table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 0; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs-grid :is(th, td) { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--rule-2); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-vbs-grid tbody:last-child tr:last-child > * { border-bottom: 0; }
+.tf-vbs-n { position: sticky; left: 0; z-index: 1; background: var(--sheet); border-right: 1px solid var(--rule-2); font-weight: var(--wt-ui, 400); }
+.tf-vbs-grid thead :is(th, td) { background: var(--sheet-2); font-weight: 600; color: var(--ink); }
+.tf-vbs-n > b { font-weight: 600; }
+.tf-vbs-h { box-shadow: inset 0 3px 0 var(--vbs-tone); }
+.tf-vbs-h > a { color: inherit; text-decoration: none; }
+.tf-vbs-h > a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tf-vbs-ok { --vbs-tone: var(--ok); --vbs-bg: var(--ok-bg); } .tf-vbs-warn { --vbs-tone: var(--warn); --vbs-bg: var(--warn-bg); }
+.tf-vbs-err { --vbs-tone: var(--err); --vbs-bg: var(--err-bg); } .tf-vbs-info { --vbs-tone: var(--info); --vbs-bg: var(--info-bg); }
+.tf-vbs-muted { --vbs-tone: var(--rule); --vbs-bg: var(--muted-bg); }
+/* The column the block opens on, where the item stands or stopped, in its tone from its header down. */
+.tf-vbs-band { position: absolute; top: 0; bottom: 0; background: var(--vbs-bg); }
+.tf-vbs-grid thead th.tf-vbs-on { background: var(--vbs-bg); color: var(--vbs-tone); }
+.tf-vbs-grid .tf-vbs-g > th { overflow: visible; background: var(--sheet-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; }
+.tf-vbs-g > th > span { position: sticky; left: 8px; }
+.tf-vbs-g .tf-dim { font-weight: var(--wt-ui, 400); }
+.tf-vbs-grid tbody tr:not(.tf-vbs-g):hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.tf-vbs-grid tbody tr:hover > .tf-vbs-n { background: var(--sheet-2); }
+.tf-vbs-c > div { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tf-vbs-v { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tf-vbs-v.tf-mono { font-weight: 600; }
+a.tf-vbs-v { text-decoration: none; }
+/* A chip's tint is the focus column's while the item runs, so it has an edge of its own. */
+.tf-vbs-v.tf-chip { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 25%, transparent); }
+.tf-vbs-x { flex: none; font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
+/* A change of a value that stood there before: the mark of a diff's changed line. */
+.tf-vbs-chg { box-shadow: inset 2px 0 0 var(--ink); }
+/* It still holds: a line through the columns that left it alone, dashed for a local name, ending in a bar where it's gone. */
+.tf-vbs-line > i { display: block; border-top: 1px solid var(--rule); }
+.tf-vbs-grid .tf-vbs-ends { padding-right: 0; }
+.tf-vbs-gone { flex: none; display: block; width: 22px; height: 9px; border-right: 2px solid var(--ink-2); background: linear-gradient(var(--rule), var(--rule)) 0 50% / 100% 1px no-repeat; }
+/* Gone where a new value stands in the same cell: the bar alone, at the end of the line that ran into it. */
+.tf-vbs-gone.tf-vbs-first { width: 12px; margin-left: -8px; }
+.tf-vbs-local .tf-vbs-line > i { border-top-style: dashed; }
+.tf-vbs-local .tf-vbs-gone { background: repeating-linear-gradient(90deg, var(--rule) 0 3px, transparent 3px 6px) 0 50% / 100% 1px no-repeat; }
+.tf-vbs-local .tf-vbs-v:not(.tf-chip) { padding: 1px 5px; border: 1px dashed var(--muted); border-radius: 3px; }
+
 /* A picture (spec #2857, #2866, `TfPicture.svelte`): an image on a light plate in either theme, since it is drawn for
    white paper. So the plate is white and takes the light side's tones, whichever theme is on. It is as wide as the block,
    and never wider than the picture's own size and the plate's edge (`--tf-picture-w`, set by the block once the size is known). */

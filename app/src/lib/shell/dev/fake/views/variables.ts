@@ -2,11 +2,18 @@
  * `?fake-ipc`: what a transfer held as it went (#2859, spec #2857), as the fixture's 1.14.0 build derives it
  * (`crates/knobas-wasm-fixture/src/variables.rs`, whose names, kinds and rules these are): a trace entry's changes, the
  * start state a *Load* keeps, the variables before an entry, and the steps and passes of a trace. The values follow the
- * fake's own transfers, so a number differs from the fixture's where its transfers do. Nothing here is drawn yet: the
- * blocks of spec #2857 map it.
+ * fake's own transfers, so a number differs from the fixture's where its transfers do. {@link valuesByStepOf} draws them
+ * as a transfer's *Variables* tab (#2862).
  */
-import type { Tone } from "../../../../ipc/entity";
-import { messageName, messagesWrittenAt } from "./messages";
+import type { HeldValue as BlockValue, Tone, ViewBlock } from "../../../../ipc/entity";
+import { messageFile, messageName, messageOpens, messagesWrittenAt } from "./messages";
+
+/** The value of key `tab` that opens a transfer's *Variables* (#2862). */
+export const VARIABLES_TAB = "variables";
+/** How many entries of a longer trace the *Variables* tab covers, its newest, as the fixture's `WINDOW`. */
+const WINDOW = 500;
+/** The most of a text a block's value has, as `knobas_source::view::VALUE_TEXT` (battery clause 44). */
+const VALUE_TEXT = 64 * 1024;
 
 /** The flow whose transfers keep the values they started with. */
 const STARTED = "Load";
@@ -246,4 +253,35 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
     .filter((span) => span.last >= first && span.first <= last)
     .map((span) => (span.first < first ? { ...span, first, step: trace[first]!.step } : span))
     .map((span) => ({ ...span, last: Math.min(span.last, last) }));
+}
+
+/**
+ * Transfer `transfer`'s *Variables* tab (#2862), as the fixture's `variables::values_by_step`: the writes of `trace`, its
+ * whole one, a column a step and a column a pass; past {@link WINDOW} entries its newest, with what it held before them.
+ * It opens on `entry` where the block covers it, else on the newest.
+ */
+export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry?: number): ViewBlock {
+  const [first, last] = [Math.max(0, trace.length - WINDOW), trace.length - 1];
+  const named = (name: string, local: string | null) => ({ name, ...(local === null ? {} : { local: `local to ${local}` }) });
+  const value = (held: HeldValue): BlockValue => {
+    if ("message" in held) return { type: "file", file: messageFile(transfer, about.flow, held.message), opens: messageOpens(transfer, held.message) };
+    return held.text.length > VALUE_TEXT ? { type: "text", text: held.text.slice(0, VALUE_TEXT), cut: true } : { type: "text", text: held.text };
+  };
+  const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
+  return {
+    type: "values_by_step",
+    columns: spansOf(trace, first, last).map(({ label, tone, first, last }) => ({ label, tone, first, last, state: { tab: ["trace"], entry: [String(first)] } })),
+    writes: trace.slice(first).flatMap(({ at, changes }, n) =>
+      changes.map(({ name, local, before, after }) => ({
+        ...named(name, local),
+        entry: first + n,
+        at: new Date(at).toISOString(),
+        ...(before === null ? {} : { before: value(before) }),
+        ...(after === null ? {} : { after: value(after) }),
+      })),
+    ),
+    ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })) } }),
+    focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
+    ...(first === 0 ? {} : { window: { first, last, total: trace.length } }),
+  };
 }

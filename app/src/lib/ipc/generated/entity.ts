@@ -2357,6 +2357,27 @@ export type GitFound = { "status": "found", path: string, } | { "status": "no_gi
 export type GroupTally = { group: AttentionGroup, count: number, };
 
 /**
+ * What a name held at one moment (spec #2857): text, or a loose file.
+ */
+export type HeldValue = { "type": "text", 
+/**
+ * Source text, at most [`VALUE_TEXT`] bytes.
+ */
+text: string, 
+/**
+ * The adapter cut it. Left out when false.
+ */
+cut?: boolean, } | { "type": "file", 
+/**
+ * The same file may stand in several values of a view.
+ */
+file: LooseFile, 
+/**
+ * Gives the chip's words and the address a press opens.
+ */
+opens: PageLink, };
+
+/**
  * One `@@` hunk.
  */
 export type Hunk = { 
@@ -3335,7 +3356,8 @@ export type LooseFile = {
 /**
  * The adapter's own name for it, which the byte read is handed back:
  * for an integration server's message, its id. Not empty, and apart
- * from every other loose file of the view (battery clause 43).
+ * from every other loose file the view lists (battery clause 43); a
+ * [`HeldValue`] may name one again.
  */
 key: string, 
 /**
@@ -3654,6 +3676,19 @@ commit: string,
  * When the mirror stored it (RFC 3339).
  */
 as_of: string | null, };
+
+/**
+ * One name and what it held, in a [`ValuesBefore`].
+ */
+export type NamedValue = { 
+/**
+ * Not blank (battery clause 44).
+ */
+name: string, 
+/**
+ * As a [`ValueWrite`]'s. Left out when `None`.
+ */
+local?: string, value: HeldValue, };
 
 /**
  * What *New page* asks for (R-10.16).
@@ -6024,6 +6059,71 @@ export type Unsynced = { section: string, title: string, entity_id: string, };
 export type UrlMatch = { entity_id: string, kind: string, };
 
 /**
+ * One column of a [`Block::ValuesByStep`] (spec #2857, #2862): a step, or
+ * one pass of a loop.
+ */
+export type ValueColumn = { label: string, 
+/**
+ * How it ended, or stands: drawn on its header, and on the whole column
+ * where it holds the block's focus.
+ */
+tone: Tone, 
+/**
+ * The first and the last entry it covers, both inclusive, from 0 in the
+ * item's whole record.
+ */
+first: number, last: number, 
+/**
+ * The view state a press on its header goes to, on the same page, source
+ * and path, in place of the address's own, as a [`Step`]'s. Every key it
+ * names is one the page names (battery clause 44). `None` draws a header
+ * no press reaches. Left out when `None`.
+ */
+state?: Record<string, string[]>, };
+
+/**
+ * One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
+ * changed or let go at one entry.
+ */
+export type ValueWrite = { 
+/**
+ * Not blank (battery clause 44).
+ */
+name: string, 
+/**
+ * The line of a name that is local to one path of the item, such as
+ * `local to Map order`; `None` for the item's own. Two paths may each
+ * hold a local one of the same name, so a name together with its line is
+ * what a row of the grid is. Left out when `None`.
+ */
+local?: string, 
+/**
+ * The entry it happened at, from 0 in the item's whole record.
+ */
+entry: number, 
+/**
+ * The entry's instant, in RFC 3339.
+ */
+at: string, 
+/**
+ * What it held before; `None` where it had no value. Left out when
+ * `None`.
+ */
+before?: HeldValue, 
+/**
+ * What it holds from here on; `None` where it is gone, as a local one is
+ * with its path. Left out when `None`.
+ */
+after?: HeldValue, };
+
+/**
+ * The values that stood before a [`Block::ValuesByStep`]'s first column (spec
+ * #2857, #2862), under a label of their own: `Start` where the adapter knows
+ * what the item started with, `Before entry 27` at a window's edge.
+ */
+export type ValuesBefore = { label: string, values: Array<NamedValue>, };
+
+/**
  * One write a view offers: a toolbar button ([`SourceView::actions`]) or one
  * in a [`Block::Actions`].
  *
@@ -6273,6 +6373,17 @@ items?: Array<string>, };
  *   the viewer saying so. A list cut at a limit sends the first and says
  *   how many there are in `total` (#2869). Battery clause 43.
  *   `knobas:adapter@1.13.0` and later.
+ * - `values_by_step`: What an item held as it went (spec #2857, #2862;
+ *   CONTEXT.md *values by step*): `writes` in the order they happened, each
+ *   a [`ValueWrite`] of one name, and the `columns` they fall in, each a
+ *   [`ValueColumn`] over a range of entries (a step, or one pass of a
+ *   loop). The shell builds its grid from them, a row a name and a column a
+ *   column, and asks nobody. `before` holds the values that stood before
+ *   the first column, under a label of their own; `focus` is the entry the
+ *   block opens on. Entries are counted from 0 in the item's whole record,
+ *   also where `window` says that the block covers part of it. The block
+ *   carries no entries itself. Battery clause 44. `knobas:adapter@1.14.0`
+ *   and later.
  * - `picture`: An image with marks on it (spec #2857, #2866; CONTEXT.md
  *   *picture*), for an integration server the picture of a process model
  *   with the steps a process took. `file` names the image as a
@@ -6535,7 +6646,37 @@ opens?: Record<string, string[]>,
  * clause 43). `None`, the default, is a list that is all of them.
  * Left out when `None`.
  */
-total?: number, } | { "type": "picture", 
+total?: number, } | { "type": "values_by_step", 
+/**
+ * In order and apart: each begins after the one before it ends
+ * (battery clause 44).
+ */
+columns: Array<ValueColumn>, 
+/**
+ * In the order they happened, each in a column's range or before
+ * the first one (battery clause 44).
+ */
+writes: Array<ValueWrite>, 
+/**
+ * The values that stood before the first column, such as those the
+ * item started with. `None`, the default, draws no such column. Left
+ * out when `None`.
+ */
+before?: ValuesBefore, 
+/**
+ * The entry the block opens on: where a stopped item stopped, the
+ * newest one of a running item. It falls in a column, and is absent
+ * only where the block has none (battery clause 44). Left out when
+ * `None`.
+ */
+focus?: number, 
+/**
+ * Which of the item's entries the block covers, where it is not all
+ * of them: the shell says so. Every column and write lies in it
+ * (battery clause 44). `None`, the default, is a block that covers
+ * them all. Left out when `None`.
+ */
+window?: ViewWindow, } | { "type": "picture", 
 /**
  * The image, of one of [`PICTURE_TYPES`] and never changing. Its
  * key names this one image wherever the source names it: knobas
@@ -6635,6 +6776,13 @@ deferred: boolean, blocks: Array<ViewBlock>, };
  * Every string in it is source text, interpolated.
  */
 export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, };
+
+/**
+ * Which part of a longer whole a block covers (spec #2857), both ends from 0
+ * and inclusive: `{ first: 27, last: 526, total: 527 }` is the newest 500
+ * entries of 527.
+ */
+export type ViewWindow = { first: number, last: number, total: number, };
 
 /**
  * Where the working tree stood when an answer was read: what the page keeps
