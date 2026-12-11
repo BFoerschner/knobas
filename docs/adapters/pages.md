@@ -658,10 +658,11 @@ What your blocks say is in your views, which no install check reads. The battery
 | the `item` a loose file names, in whichever block | 43 | `check_loose_items(&kinds)` | no |
 | a `values_by_step` block | 44 | `check_values_by_step(&state_keys)` | yes |
 | a `picture` and its `marks` | 45 | `check_pictures(&state_keys)` | no |
+| a `form`, its fields and its `save` and `test` actions | 46 | `check_forms(&source_actions)` | no |
 
 Each answers the first fault in words. `state_keys` are your page's, and an item's detail has none: hand `&[]` for one, so a step, a chip or a column that sets a key fails there.
 
-The battery reads each page's first address, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the page of a kind's second item, nor follows a link that sets any key but a tab's. So a loop, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the JSON of each address as your `page_view` does, from a recorded answer, read it into the SDK's `SourceView`, and call the functions of the blocks you draw.
+The battery reads each page's first address, the address each row of its rail opens, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the page of a kind's second item, nor follows a link that sets any key but a tab's. So a loop, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the JSON of each address as your `page_view` does, from a recorded answer, read it into the SDK's `SourceView`, and call the functions of the blocks you draw.
 
 ```rust
 use knobas_adapter_sdk::spi::view::SourceView;
