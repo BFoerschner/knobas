@@ -587,7 +587,18 @@ function traceOf(one: Transfer): Entry[] {
   };
   const ends = rest[one.state];
   const long = lengthened(entries, traceLength - entries.length - (ends === null ? 0 : 1));
-  return filled(one.about, ends === null ? long : [...long, { at, tone: ends[0], heading: false, step, pass, stepName: name, text: ends[1], told: "rested" }]);
+  const trace = filled(one.about, ends === null ? long : [...long, { at, tone: ends[0], heading: false, step, pass, stepName: name, text: ends[1], told: "rested" }]);
+  // At the frame budget's scale each entry put between writes two variables (#2860), as a long trace's do.
+  return traceLength === 0 ? trace : trace.map((entry, n) => (entry.text.startsWith("Checkpoint ") ? { ...entry, changes: countedAt(n) } : entry));
+}
+
+/** What entry `n` of a lengthened trace changed: the transfer's own count of checkpoints, and a reading of its step's. */
+function countedAt(n: number): Entry["changes"] {
+  const was = (text: string) => (n === 0 ? null : { text });
+  return [
+    { name: "checkpoints", local: null, before: was(String(n - 1)), after: { text: String(n) } },
+    { name: "reading", local: "step", before: was(`${(n * 37) % 900} kg`), after: { text: `${(n * 37 + 37) % 900} kg` } },
+  ];
 }
 
 /**
