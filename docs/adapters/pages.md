@@ -328,6 +328,29 @@ Where your boxes don't fit the picture you have, send no marks and say why in a 
 
 The battery's clause 45 holds the file, the sizes and the marks. `SourceView::check_pictures(&state_keys)` is the same check for a unit test ([What knobas checks](#what-knobas-checks)). The battery reads only the first item of each kind, so call it on the items whose marks are unusual: one in a loop, one with no marks.
 
+### Form
+
+```json
+{"type": "form", "item": "yard:lane-reefer", "title": "Lane settings",
+ "fields": [
+   {"id": "key", "label": "Key", "read_only": true, "kind": {"type": "text", "value": "lane-reefer"}},
+   {"id": "note", "label": "Note", "description": "Shown to whoever works the lane.",
+    "kind": {"type": "long_text", "value": ""}},
+   {"id": "speed", "label": "Speed limit", "hint": "km/h", "kind": {"type": "number", "value": "25"}},
+   {"id": "mode", "label": "Mode", "kind": {"type": "choice", "value": "steady",
+    "options": [{"value": "steady", "label": "Steady"}, {"value": "rush", "label": "Rush hours"}]}},
+   {"id": "night", "label": "Night shifts", "kind": {"type": "on_off", "value": false}}],
+ "save": {"id": "save_lane_settings"}}
+```
+
+An entry's fields and one *Save* (1.15.0, #2872), such as the settings of something your server keeps. Each field has an `id`, the name *Save* hands its value on under, a `label`, and its `kind` with the value your server holds: `text` (one line), `long_text` (several), `number` (text knobas checks as a number), `choice` (a value among its `options`) or `on_off`. A `description` stands under the field and a `hint`, such as a unit, beside it. A `read_only` field is drawn and never edited.
+
+knobas marks each field the reader changes with what it was and what it is, offers *Reset*, and keeps *Save* off while nothing changed or a number doesn't parse, saying why beside it. `save` names a source action your descriptor declares in `source_actions`, with an optional `label` (*Save* where none is given) and `disabled`, your reason it can't be pressed now. *Save* queues it on `item`, an entity id, or on the address the form stands on where you name none, as a page head's action targets it. Its fields are the changed fields' new values by `id`, each as text, an `on_off` as `"true"` or `"false"`: your action reads only what changed. The queue holds it where the item changed since the reader read it, as any source action. Once it lands, knobas reads the page again, so draw the values your server now holds. A draw from the mirror draws the form read-only, with *Save* off until your answer lands.
+
+Set the page head's `pace` to `1m` on the address that draws a form, so the watch reads it once a minute. While the reader's focus is in one of its text fields, a read keeps the form as drawn.
+
+The battery's clause 46 holds every field's `id` not blank, apart from the form's others, and neither `id` nor one that starts with `knobas:`, which knobas uses itself; each label not blank; a choice's value among its options; a number's value a number or empty; and `save` (and `test`) a source action you declare. `SourceView::check_forms(&source_actions)` is the same check for a unit test.
+
 ### A long item
 
 A [steps](#steps) bar, a [timeline](#timeline), [values by step](#values-by-step) and a [file list](#file-list) may all be drawn from one trace. Where that trace is longer than the 500 entries a timeline takes, read it from its newest end and cut all four at the same window, so that a step, an entry, a value and a file agree (1.14.0, #2861). The fixture has a transfer whose trace has 527 entries and sends this of it:
@@ -635,10 +658,11 @@ What your blocks say is in your views, which no install check reads. The battery
 | the `item` a loose file names, in whichever block | 43 | `check_loose_items(&kinds)` | no |
 | a `values_by_step` block | 44 | `check_values_by_step(&state_keys)` | yes |
 | a `picture` and its `marks` | 45 | `check_pictures(&state_keys)` | no |
+| a `form`, its fields and its `save` and `test` actions | 46 | `check_forms(&source_actions)` | no |
 
 Each answers the first fault in words. `state_keys` are your page's, and an item's detail has none: hand `&[]` for one, so a step, a chip or a column that sets a key fails there.
 
-The battery reads each page's first address, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the page of a kind's second item, nor follows a link that sets any key but a tab's. So a loop, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the JSON of each address as your `page_view` does, from a recorded answer, read it into the SDK's `SourceView`, and call the functions of the blocks you draw.
+The battery reads each page's first address, the address each row of its rail opens, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the page of a kind's second item, nor follows a link that sets any key but a tab's. So a loop, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the JSON of each address as your `page_view` does, from a recorded answer, read it into the SDK's `SourceView`, and call the functions of the blocks you draw.
 
 ```rust
 use knobas_adapter_sdk::spi::view::SourceView;

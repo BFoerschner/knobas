@@ -223,6 +223,8 @@ mod code;
 mod docs;
 mod family;
 mod fetch;
+#[cfg(since_1_15)]
+mod lane_settings;
 #[cfg(since_1_8)]
 mod lanes;
 #[cfg(since_1_8)]
@@ -1199,6 +1201,15 @@ impl Adapter for Fixture {
                 .clone()
                 .with_page_draws(&[lanes::TRANSFER, channels::CHANNEL]);
         }
+        // A lane's *Settings* tab drawn from its record (#2872).
+        #[cfg(since_1_15)]
+        {
+            roles[0] = roles[0].clone().with_page_draws(&[
+                lanes::TRANSFER,
+                channels::CHANNEL,
+                lanes::LANE,
+            ]);
+        }
         // The messages it keeps once gone from it (#2843).
         #[cfg(since_1_13)]
         entity_kinds.push(messages::kind());
@@ -1428,6 +1439,14 @@ impl Adapter for Fixture {
             && let Some(written) = channels::write(self, entity, id)
         {
             return written;
+        }
+        // A lane's *Save* on its *Settings* tab (#2872).
+        #[cfg(since_1_15)]
+        if let WriteOp::SourceAction { entity, id, fields } = &op
+            && id == lane_settings::SAVE
+        {
+            self.healthy()?;
+            return lane_settings::save(self.key(entity).unwrap_or_default(), fields);
         }
         // A transfer's row actions and the yard's gate on the page (#2748, #2749).
         #[cfg(since_1_9)]

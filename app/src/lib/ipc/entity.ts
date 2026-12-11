@@ -412,6 +412,8 @@ export type { EarlierLink, EntryChange } from "./generated/entity";
 export type { HeldValue, NamedValue, ValueColumn, ValuesBefore, ValueWrite, ViewWindow } from "./generated/entity";
 // A picture block's mark (spec #2857, #2866): a box in the image's pixels, and the shape of what it marks (#2902).
 export type { MarkShape, PictureMark } from "./generated/entity";
+// A form block's fields and its source actions (spec #2870, #2872).
+export type { FormAction, FormField, FormKind } from "./generated/entity";
 
 /**
  * The most rows `list_entities` and `room_suggestions` answer in one read:

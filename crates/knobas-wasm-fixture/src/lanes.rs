@@ -640,10 +640,22 @@ pub fn lane(source: &str, (key, name, _): (&str, &str, i64)) -> SyncItem {
         body_text: format!("{name}: a transfer every few seconds"),
         author: None,
         updated_at: Utc.with_ymd_and_hms(2026, 11, 30, 8, 0, 0).single(),
-        payload: json!({ "key": format!("lane-{key}"), "name": name }),
+        payload: payload(key, name),
         web_url: None,
         deleted: false,
     }
+}
+
+/// A lane's payload: its key and name, and from the 1.15.0 build its
+/// settings (#2872), so a save that lands changes the lane in the mirror.
+fn payload(key: &str, name: &str) -> Value {
+    #[cfg_attr(not(since_1_15), allow(unused_mut))]
+    let mut payload = json!({ "key": format!("lane-{key}"), "name": name });
+    #[cfg(since_1_15)]
+    if let Some(settings) = crate::lane_settings::Settings::of(key) {
+        payload["settings"] = settings.to_json();
+    }
+    payload
 }
 
 /// Every lane's item.

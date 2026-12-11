@@ -8,7 +8,7 @@
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
   its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
-  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), a picture with its marks (#2866), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), a picture with its marks (#2866), a form with its *Save* (#2872), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
   stays in view. An arrangement draws what it holds with this same renderer and the same host, each
   block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
   (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
@@ -234,6 +234,7 @@
   import TfFileList from "./TfFileList.svelte";
   import TfValuesByStep from "./TfValuesByStep.svelte";
   import TfPicture from "./TfPicture.svelte";
+  import TfForm from "./TfForm.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
@@ -397,6 +398,11 @@
     {:else}
       <p class="tf-item-meta">A picture block is drawn on an adapter's page, not here.</p>
     {/if}
+  {:else if block.type === "form"}
+    <!-- An entry's fields and one *Save* (#2872): the reader's edit lives in the form, made anew for another address or item. -->
+    {#key `${host.drawn?.() ?? ""}\u0000${block.item ?? ""}`}
+      <TfForm {block} {host} />
+    {/key}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

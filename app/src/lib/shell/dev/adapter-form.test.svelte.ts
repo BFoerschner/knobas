@@ -1,0 +1,162 @@
+/**
+ * A form on the adapter page over the fake (spec #2870, #2872): a lane's *Settings* tab draws its settings as a form
+ * block, each kind as it asks, a read-only field that can't be edited and a hint beside its field; a changed field is
+ * marked *was → is* until it is edited back or *Reset*; a number that doesn't parse holds *Save* off with the reason;
+ * *Save* queues one write of the changed values, echoed *queued* then *sent*, and once it lands the marks are gone; and
+ * over a draw from the mirror the fields are read-only and *Save* is off.
+ */
+import { flushSync } from "svelte";
+import { expect, test } from "vitest";
+
+import { FROM_SYNC } from "../../tf/adapter-page/from-sync";
+import { advanceWatch, fakeClock, openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+
+usePageHarness();
+
+/** The reefer lane's *Settings* tab. */
+const SETTINGS = `${YARD}?scope=reefer&tab=settings`;
+
+const form = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-bform") ?? null;
+
+/** The control of the field labelled `label`. */
+function field<T extends HTMLElement = HTMLInputElement>(label: string): T {
+  const found = [...(form()?.querySelectorAll("label") ?? [])].find((one) => text(one) === label);
+  const control = found === undefined ? null : form()?.querySelector<T>(`#${CSS.escape(found.htmlFor)}`);
+  if (!control) throw new Error(`no field "${label}" in the form: ${text(form())}`);
+  return control;
+}
+
+/** What stands beside field `label`: its control's box, with its hint. */
+const beside = (label: string): string => text(field(label).parentElement);
+
+/** The marks drawn, each *was → is*, in the form's order. */
+const marks = (): string[] => [...(form()?.querySelectorAll(".tf-bform-mark") ?? [])].map(text);
+
+/** What the form says is wrong with a field, under it. */
+const problems = (): string[] => [...(form()?.querySelectorAll(".tf-bform-bad") ?? [])].map(text);
+
+const formButton = (words: string): HTMLButtonElement => {
+  const found = [...(form()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => text(one) === words);
+  if (!found) throw new Error(`no button "${words}" in the form`);
+  return found;
+};
+
+/** Why *Save* is off, in the line beside it; `""` while it is on. */
+const why = (): string => text(form()?.querySelector(".tf-bform-acts .tf-dwhy"));
+/** The echo of the form's write, beside its buttons. */
+const echo = (): string => text(form()?.querySelector(".tf-bform-acts .tf-queued-mark"));
+
+/** Types `value` into a text field, as a reader does, in one go: it has the focus, as a field typed in has. */
+function type(label: string, value: string): void {
+  const input = field<HTMLInputElement | HTMLTextAreaElement>(label);
+  input.focus();
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+
+function pick(label: string, value: string): void {
+  const select = field<HTMLSelectElement>(label);
+  select.value = value;
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  flushSync();
+}
+
+async function openSettings(change?: Parameters<typeof openPage>[1]): Promise<void> {
+  await openPage(SETTINGS, change);
+  await until(() => form() !== null, "the lane's form never drew");
+}
+
+test("each kind draws as the source holds it, a read-only field can't be edited, and a hint stands beside its field", async () => {
+  await openSettings();
+  expect(text(form()?.querySelector("h3"))).toBe("Lane settings");
+  expect([...form()!.querySelectorAll("label")].map(text)).toEqual(["Key", "Name", "Note", "Speed limit", "Mode", "Night shifts"]);
+  expect(field("Key").value).toBe("lane-reefer");
+  expect(field("Key").readOnly, "the key is read-only").toBe(true);
+  expect(field("Name").value).toBe("Reefer lane");
+  expect(field("Note").tagName, "a long text is a text area").toBe("TEXTAREA");
+  expect(field("Speed limit").value).toBe("25");
+  expect(beside("Speed limit"), "its hint beside it").toBe("km/h");
+  const mode = field<HTMLSelectElement>("Mode");
+  expect([...mode.options].map(text)).toEqual(["Steady", "Rush hours", "Quiet"]);
+  expect(mode.value).toBe("steady");
+  expect(field("Night shifts").type).toBe("checkbox");
+  expect(field("Night shifts").checked).toBe(false);
+  expect(text(form()), "a description under its field").toContain("Shown to whoever works the lane.");
+
+  type("Key", "lane-other");
+  expect(marks(), "a read-only field takes no edit").toEqual([]);
+});
+
+test("a changed field is marked was → is, one edited back loses its mark, and Reset puts every field back", async () => {
+  await openSettings();
+  expect(formButton("Save").getAttribute("aria-disabled"), "nothing changed yet").toBe("true");
+  expect(why()).toBe("Change a field to save.");
+
+  type("Speed limit", "30");
+  pick("Mode", "rush");
+  press(field("Night shifts"));
+  type("Note", "Mind the reefer plugs.");
+  expect(marks()).toEqual(["was nothing → is Mind the reefer plugs.", "was 25 → is 30", "was Steady → is Rush hours", "was off → is on"]);
+  expect(formButton("Save").getAttribute("aria-disabled")).toBeNull();
+  expect(why()).toBe("");
+
+  type("Speed limit", "25");
+  expect(marks(), "edited back, the speed limit loses its mark").toEqual(["was nothing → is Mind the reefer plugs.", "was Steady → is Rush hours", "was off → is on"]);
+
+  press(formButton("Reset"));
+  expect(marks()).toEqual([]);
+  expect([field("Speed limit").value, field<HTMLSelectElement>("Mode").value, String(field("Night shifts").checked), field("Note").value]).toEqual(["25", "steady", "false", ""]);
+  expect(formButton("Save").getAttribute("aria-disabled")).toBe("true");
+});
+
+test("a number that doesn't parse says so under its field and holds Save off with that reason", async () => {
+  await openSettings();
+  type("Speed limit", "fast");
+  expect(problems()).toEqual(["Not a number."]);
+  expect(formButton("Save").getAttribute("aria-disabled")).toBe("true");
+  expect(why()).toBe("Speed limit is not a number.");
+  press(formButton("Save"));
+  expect(writes, "a press queues nothing").toEqual([]);
+
+  type("Speed limit", "32.5");
+  expect(problems()).toEqual([]);
+  expect(why()).toBe("");
+});
+
+test("Save queues one write of the changed values, echoed queued then sent, and once it lands the marks are gone", async () => {
+  fakeClock();
+  await openSettings();
+  type("Speed limit", "30");
+  pick("Mode", "rush");
+  // The reader leaves the field for *Save*: a read no longer keeps the form as drawn for what they type.
+  formButton("Save").focus();
+  press(formButton("Save"));
+  await advanceWatch(0);
+  expect(writes).toEqual([{ SourceAction: { entity: "a-yard:lane-reefer", id: "save_lane_settings", fields: { speed: "30", mode: "rush" } } }]);
+  expect(echo()).toBe("Save queued");
+
+  await advanceWatch(700);
+  expect(echo()).toBe("Save sent");
+  await advanceWatch(2_100);
+  expect(echo(), "a read asked after it was sent shows the values themselves").toBe("");
+  expect(marks(), "the values read are the ones typed").toEqual([]);
+  expect([field("Speed limit").value, field<HTMLSelectElement>("Mode").value]).toEqual(["30", "rush"]);
+  expect(formButton("Save").getAttribute("aria-disabled")).toBe("true");
+});
+
+test("over a draw from the mirror the fields are read-only and Save is off until the source answers", async () => {
+  // The source never answers: what the page draws is the mirror's.
+  await openSettings((handlers) => ({ ...handlers, page_view: () => new Promise(() => {}) }));
+  for (const label of ["Name", "Note", "Speed limit"]) expect(field<HTMLInputElement>(label).readOnly, label).toBe(true);
+  expect(field<HTMLSelectElement>("Mode").disabled).toBe(true);
+  expect(field("Night shifts").disabled).toBe(true);
+  type("Speed limit", "30");
+  expect(marks()).toEqual([]);
+  const save = formButton("Save");
+  expect(save.getAttribute("aria-disabled")).toBe("true");
+  expect(save.title).toBe(FROM_SYNC);
+  expect(why()).toBe(FROM_SYNC);
+  press(save);
+  expect(writes, "a press queues nothing").toEqual([]);
+});
