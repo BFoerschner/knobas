@@ -7,7 +7,10 @@ import { pageContext } from "../kept-pages.svelte";
 import TfPicture from "./TfPicture.svelte";
 
 const FILE: LooseFile = { key: "model-load", path: "Load/model", content_type: "image/png", unchanging: true };
-const MARKS: PictureMark[] = [{ x: 10, y: 5, width: 20, height: 10, label: "1", tone: "ok" }];
+const MARKS: PictureMark[] = [
+  { x: 10, y: 5, width: 20, height: 10, label: "1", tone: "ok" },
+  { x: 40, y: 5, width: 20, height: 10, label: "2", tone: "err", count: 3 },
+];
 
 let drawn: ReturnType<typeof mount> | null = null;
 afterEach(() => {
@@ -38,7 +41,10 @@ test("a page opened ahead or kept hidden reads no picture until it is shown, and
   visible = true;
   flushSync();
   expect(bytes).toHaveBeenCalledTimes(1);
-  // It names no view state, so it is drawn and no press reaches it.
-  const mark = document.querySelector<HTMLElement>(".tf-picture-mark")!;
-  expect([mark.tagName, mark.getAttribute("aria-label"), mark.style.left, mark.style.top]).toEqual(["SPAN", "1", "10%", "10%"]);
+  // They name no view state, so they are drawn and no press reaches them, and no tip, so each is called what its badge says.
+  const marks = [...document.querySelectorAll<HTMLElement>(".tf-picture-mark")];
+  expect(marks.map((mark) => [mark.tagName, mark.getAttribute("aria-label"), mark.getAttribute("title"), mark.style.left, mark.style.top])).toEqual([
+    ["SPAN", "1", null, "10%", "10%"],
+    ["SPAN", "2, 3 times", null, "40%", "10%"],
+  ]);
 });

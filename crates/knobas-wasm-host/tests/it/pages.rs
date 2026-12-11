@@ -799,8 +799,8 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
 /// clause 45 for a transfer of every flow, the ones the battery never opens
 /// among them: a *Count* that stopped in its third pass has each step it
 /// took marked once on its box, the loop's three with their count, the one
-/// it stopped at in its tone, each opening *Trace* at the entry that began
-/// the step last. `Restow`'s picture is smaller than its boxes, so it
+/// it stopped at in its tone, its tip naming each step and its state, and
+/// each opening *Trace* at the entry that began the step last. `Restow`'s picture is smaller than its boxes, so it
 /// comes with no mark, under the fixture's note. The bytes come from the
 /// byte read alone, a PNG. A component built against 1.13.0 has no
 /// *Diagram* tab and draws no picture on the same address.
@@ -854,7 +854,7 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
         panic!("a picture: {view:?}");
     };
     assert_eq!((width, height), (Some(1020), Some(148)));
-    let mark = |label: &str, x: u32, tone: Tone, count: Option<u64>, entry: &str| PictureMark {
+    let mark = |label: &str, x: u32, tone: Tone, (count, entry, tip)| PictureMark {
         x,
         y: 66,
         width: 148,
@@ -862,10 +862,11 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
         label: label.into(),
         tone,
         count,
+        tip: Some(String::from(tip)),
         state: Some(
             [
                 ("tab".to_owned(), vec!["trace".to_owned()]),
-                ("entry".to_owned(), vec![entry.to_owned()]),
+                ("entry".to_owned(), vec![String::from(entry)]),
             ]
             .into(),
         ),
@@ -874,10 +875,29 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
     assert_eq!(
         marks,
         [
-            mark("1", 60, Tone::Ok, None, "0"),
-            mark("2", 248, Tone::Ok, Some(3), "7"),
-            mark("3", 436, Tone::Ok, Some(3), "8"),
-            mark("4", 624, Tone::Err, Some(3), "9"),
+            mark("1", 60, Tone::Ok, (None, "0", "Open, step 1 of 5")),
+            mark(
+                "2",
+                248,
+                Tone::Ok,
+                (Some(3), "7", "Locate, step 2 of 5, pass 3")
+            ),
+            mark(
+                "3",
+                436,
+                Tone::Ok,
+                (Some(3), "8", "Scan, step 3 of 5, pass 3")
+            ),
+            mark(
+                "4",
+                624,
+                Tone::Err,
+                (
+                    Some(3),
+                    "9",
+                    "Compare, step 4 of 5, pass 3. Compare failed. The bay holds one container more than its plan."
+                )
+            ),
         ]
     );
     let read = source

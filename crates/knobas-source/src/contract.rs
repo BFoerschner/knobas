@@ -1057,11 +1057,11 @@ where
     // 45. A picture can be drawn with its marks on it (spec #2857, #2866,
     //     interface 1.14.0): its loose file's key and path not empty, one
     //     that never changes, of a type knobas draws; a width and a height,
-    //     where given, not 0; and each mark labelled, its box not empty and
-    //     within the width and the height given, opening only keys the page
-    //     names -- see `SourceView::check_pictures`. An item its loose file
-    //     names is held by 43. Held in this loop, the tabs it reads
-    //     included.
+    //     where given, not 0; and each mark labelled, its tip, where given,
+    //     not blank, its box not empty and within the width and the height
+    //     given, opening only keys the page names -- see
+    //     `SourceView::check_pictures`. An item its loose file names is held
+    //     by 43. Held in this loop, the tabs it reads included.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {

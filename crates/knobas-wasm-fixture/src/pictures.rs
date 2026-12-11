@@ -10,8 +10,8 @@
 //!
 //! The marks are the steps the transfer took, each on its step's box with
 //! the step's number: passed, or the one it stands or stopped at in the tone
-//! its trace ends in. A loop's step is marked once, with how many passes ran
-//! it. A mark opens *Trace* at the entry that began its step last.
+//! its trace ends in, its name and state in its tip. A loop's step is marked
+//! once, with how many passes ran it. A mark opens *Trace* at the entry that began its step last.
 //!
 //! `Restow`'s picture is drawn at less than half the size its boxes were
 //! measured at, so they don't fit it: the tab draws the picture alone under
@@ -129,20 +129,23 @@ fn marks(top: u32, trace: &[lanes::Entry]) -> Vec<Value> {
         .filter(|(_, entry)| entry.heading)
         .collect();
     let last = headings.last().map(|(at, _)| *at);
+    let ends = lanes::ends(trace);
     headings
         .iter()
         .enumerate()
         .filter(|(n, (_, entry))| !headings[n + 1..].iter().any(|(_, e)| e.step == entry.step))
         .map(|(_, (at, entry))| {
-            let tone = match lanes::ends(trace) {
-                _ if Some(*at) != last => "ok",
-                Some(end) => end.tone,
-                None => "info",
+            // As the steps bar's: where it stands, then how it ended there.
+            let place = format!("{}, {}", entry.step_name, entry.text.to_lowercase());
+            let (tone, tip) = match ends {
+                _ if Some(*at) != last => ("ok", place),
+                Some(end) => (end.tone, format!("{place}. {}", end.text)),
+                None => ("info", format!("{place}. Running")),
             };
             let nth = u32::try_from(entry.step - 1).unwrap_or(0);
             let mut mark = json!({
                 "x": LEFT + nth * STRIDE, "y": top, "width": BOX.0, "height": BOX.1,
-                "label": entry.step.to_string(), "tone": tone,
+                "label": entry.step.to_string(), "tone": tone, "tip": tip,
                 "state": { "tab": [crate::family::pages::TRACE_TAB], "entry": [at.to_string()] },
             });
             let passes: std::collections::BTreeSet<usize> = headings

@@ -4053,6 +4053,13 @@ label: string, tone: Tone,
  */
 count?: number, 
 /**
+ * Said on hover and to a screen reader as the mark's name, as a
+ * [`Step`]'s `tip` is: for a step, its name and its state. Not blank
+ * where given (battery clause 45). `None` says nothing on hover, and
+ * the label and count name the mark. Left out when `None`.
+ */
+tip?: string, 
+/**
  * The view state a press goes to, on the same page, source and path, in
  * place of the address's own, as a [`Step`]'s: every key it names is one
  * the page names (battery clause 45). `None` draws a mark no press

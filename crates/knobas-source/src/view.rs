@@ -676,9 +676,9 @@ impl SourceView {
     /// its loose file's key and path not empty, one that never changes (the
     /// shell reads it once a session), of one of [`PICTURE_TYPES`]; a width
     /// and a height, where given, of at least a pixel; and each mark
-    /// labelled, its box not empty and within the width and the height that
-    /// are given, opening only keys of `keys`, the view state its page
-    /// names. A source that can't place its marks hands none and says why in
+    /// labelled, its tip, where given, not blank, its box not empty and
+    /// within the width and the height that are given, opening only keys of
+    /// `keys`, the view state its page names. A source that can't place its marks hands none and says why in
     /// a [`Block::Note`]. Battery clause 45.
     ///
     /// # Errors
@@ -739,6 +739,12 @@ impl SourceView {
                     return Err(format!(
                         "mark {at} of picture {key:?} has a blank label: it is what its badge says, such as \
                          the number of the step it marks"
+                    ));
+                }
+                if mark.tip.as_ref().is_some_and(|tip| tip.trim().is_empty()) {
+                    return Err(format!(
+                        "mark {label:?} of picture {key:?} has a blank tip: it names the mark on hover and to a \
+                         screen reader; leave it out where you have none"
                     ));
                 }
                 if mark.width == 0 || mark.height == 0 {
@@ -2145,6 +2151,13 @@ pub struct PictureMark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub count: Option<u64>,
+    /// Said on hover and to a screen reader as the mark's name, as a
+    /// [`Step`]'s `tip` is: for a step, its name and its state. Not blank
+    /// where given (battery clause 45). `None` says nothing on hover, and
+    /// the label and count name the mark. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tip: Option<String>,
     /// The view state a press goes to, on the same page, source and path, in
     /// place of the address's own, as a [`Step`]'s: every key it names is one
     /// the page names (battery clause 45). `None` draws a mark no press
@@ -3315,6 +3328,7 @@ mod tests {
                     label: "1".into(),
                     tone: Tone::Err,
                     count: Some(6),
+                    tip: Some("Load, step 1 of 2".into()),
                     state: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
                 }],
             },
@@ -3361,7 +3375,7 @@ mod tests {
                 "marks": [
                     { "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok" },
                     { "x": 624, "y": 72, "width": 96, "height": 48, "label": "2", "tone": "err",
-                      "count": 6, "state": { "tab": ["trace"] } },
+                      "count": 6, "tip": "Weigh, step 2 of 2", "state": { "tab": ["trace"] } },
                 ] });
             change(&mut block);
             SourceView::new(vec![ViewSection {
@@ -3409,6 +3423,10 @@ mod tests {
             r#"mark 0 of picture "model-load" has a blank label"#,
         );
         refused(
+            &|block| block["marks"][1]["tip"] = " ".into(),
+            r#"mark "2" of picture "model-load" has a blank tip"#,
+        );
+        refused(
             &|block| block["marks"][1]["state"] = serde_json::json!({ "view": ["x"] }),
             r#"mark "2" of picture "model-load" sets key "view""#,
         );
@@ -3440,7 +3458,8 @@ mod tests {
     }
 
     /// A picture with no size and no marks reads as one, and writes neither
-    /// back; a mark's count and view state are left out where it has none.
+    /// back; a mark's count, tip and view state are left out where it has
+    /// none.
     #[test]
     fn a_picture_s_optional_fields_are_left_out_where_there_are_none() {
         let wire = serde_json::json!({ "type": "picture",

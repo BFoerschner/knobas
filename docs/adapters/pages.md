@@ -260,8 +260,9 @@ When the watch reads the address again, new columns and writes join and what is 
           "unchanging": true},
  "marks": [
    {"x": 60, "y": 66, "width": 148, "height": 48, "label": "1", "tone": "ok",
-    "state": {"tab": ["trace"], "entry": ["0"]}},
+    "tip": "Open, step 1 of 5", "state": {"tab": ["trace"], "entry": ["0"]}},
    {"x": 624, "y": 66, "width": 148, "height": 48, "label": "4", "tone": "err", "count": 3,
+    "tip": "Compare, step 4 of 5, pass 3. Compare failed.",
     "state": {"tab": ["trace"], "entry": ["9"]}}]}
 ```
 
@@ -269,7 +270,7 @@ An image with marks on it (1.14.0, #2866), such as your server's picture of a pr
 
 `width` and `height` are the image's own size in pixels. Send them where you know them: knobas then keeps the picture's room before the bytes arrive. For an SVG, send the size your marks are measured in. knobas draws the picture as wide as the block and never larger than its own size, on a light plate in either theme.
 
-A mark is a box in the image's pixels, measured from its top-left corner. knobas draws the box's outline in `tone`, with `label` on a badge at that corner, and the outline stays on its box as the picture is scaled. `count` says how often what it marks happened and is drawn beside the label as *×3*: mark a loop's step once with how many passes ran it. `state` is the view state a press opens on the same path, as a step's is, and every key it sets must be one of your `state_keys`. `count` and `state` may be left out. Marks are drawn in your order, so send the one that matters most last.
+A mark is a box in the image's pixels, measured from its top-left corner. knobas draws the box's outline in `tone`, with `label` on a badge at that corner, and the outline stays on its box as the picture is scaled. `count` says how often what it marks happened and is drawn beside the label as *×3*: mark a loop's step once with how many passes ran it. `tip` is said on hover and is the mark's name to a screen reader, as a step's is: name the step and its state. Without one, the mark is called by its label and count, and hovering says nothing. `state` is the view state a press opens on the same path, as a step's is, and every key it sets must be one of your `state_keys`. `count`, `tip` and `state` may be left out. Marks are drawn in your order, so send the one that matters most last.
 
 Where your boxes don't fit the picture you have, send no marks and say why in a [note](#note) above it. A wrong mark misleads. knobas adds no line of its own. Where the picture is too large, gone or can't be read, knobas says so in its place and the rest of your view stands.
 

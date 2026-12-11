@@ -83,15 +83,22 @@ test("Diagram draws the flow's picture with each step the transfer took marked o
     "3×3 ok 436,66 148x48",
     "4×3 err 624,66 148x48",
   ]);
+  // Said on hover and to a screen reader, as a step's tip is.
+  const tips = [
+    "Open, step 1 of 5",
+    "Locate, step 2 of 5, pass 3",
+    "Scan, step 3 of 5, pass 3",
+    "Compare, step 4 of 5, pass 3. Compare failed. The bay holds one container more than its plan.",
+  ];
+  expect(marks().map((mark) => mark.title)).toEqual(tips);
+  expect(marks().map((mark) => mark.getAttribute("aria-label"))).toEqual(tips);
   expect(asked).toEqual(["model-count"]);
 });
 
 test("a press on a mark opens Trace at the entry that began its step last", async () => {
   await openPage(at(STOPPED_COUNT));
   await until(() => marks().length === 4, "the marks never drew");
-  const last = marks()[3]!;
-  expect(last.getAttribute("aria-label")).toBe("4, 3 times");
-  press(last);
+  press(marks()[3]!);
   await until(() => timeline().length > 0, "the trace never opened");
   expect(location.hash).toBe(`${YARD}/transfer/${STOPPED_COUNT}?entry=9&tab=trace`);
   expect(text(shown()!.querySelector("[aria-current=true]"))).toContain("Step 4 of 5, pass 3");
