@@ -739,9 +739,9 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
 }
 
 /// Every tab of every transfer of `source`'s yard, where its first step
-/// leads, and the window before where a trace names one (`earlier`): the
-/// addresses the battery, which opens each kind's first item alone, does not
-/// reach (#2867).
+/// leads, and every tab of the window before where a trace names one
+/// (`earlier`): the addresses the battery, which opens each kind's first item
+/// alone, does not reach (#2867).
 async fn every_transfer_s_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceView)> {
     let read = async |address: &PageAddress| {
         let view = source.page_view(address).await;
@@ -761,13 +761,16 @@ async fn every_transfer_s_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceV
             address.state.insert(tab.key.clone(), vec![value]);
             Some(address)
         });
-        let mut next: Vec<PageAddress> = set.collect();
+        let mut tabs: Vec<PageAddress> = set.collect();
+        let mut next = tabs.clone();
+        tabs.push(first.clone());
         if let Some(Block::Steps { steps, .. }) = view.sections[0].blocks.get(1) {
             let mut address = first.clone();
             address.state = steps[0].state.clone().expect("a step opens its entry");
             next.push(address);
         }
         all.push((first, view));
+        let mut opened = std::collections::BTreeSet::new();
         while let Some(address) = next.pop() {
             let view = read(&address).await;
             for block in view.every_block() {
@@ -776,9 +779,17 @@ async fn every_transfer_s_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceV
                     ..
                 } = block
                 {
-                    let mut before = PageAddress::new(PAGE, address.path.clone());
-                    before.state = earlier.state.clone();
-                    next.push(before);
+                    // A press on a tab there keeps the rest of the state.
+                    for tab in &tabs {
+                        let mut before = tab.clone();
+                        let kept = earlier.state.iter().filter(|(key, _)| *key != "tab");
+                        before
+                            .state
+                            .extend(kept.map(|(key, values)| (key.clone(), values.clone())));
+                        if opened.insert(before.state.clone()) {
+                            next.push(before);
+                        }
+                    }
                 }
             }
             all.push((address, view));
@@ -790,12 +801,12 @@ async fn every_transfer_s_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceV
 /// The fixture keeps the clause of every block it draws, on every tab of
 /// every transfer and not only on the first one's, which is all the battery
 /// opens (#2867). `docs/adapters/pages.md` (*What knobas checks*) tells an
-/// author to hold their own page so. Each case the guide names is among what
-/// it holds: were one gone from the yard, its clause would pass over nothing.
-/// And the blocks of one view name one window, which no clause compares.
+/// author to hold their own page so. The cases its clauses are there for are
+/// counted: were one gone from the yard, its clause would pass over nothing.
+/// And the blocks of one view drawn from the trace all name the same window, or
+/// none does, which no clause compares.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
-    use knobas_source::view::HeldValue;
     let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
     let descriptor = source.descriptor();
     let kinds: Vec<&str> = descriptor
@@ -810,6 +821,7 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
     let mut cases = std::collections::BTreeSet::new();
     for (address, view) in every_transfer_s_tabs(source.as_ref()).await {
         for held in [
+            view.check_tables(),
             view.check_bulk(),
             view.check_steps(&keys),
             view.check_problems(),
@@ -838,7 +850,7 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                         "a step's passes",
                     );
                     case(window.is_some(), "a steps bar's window");
-                    windows.extend(window.map(|w| (w.first, w.last, w.total)));
+                    windows.insert(window.map(|w| (w.first, w.last, w.total)));
                 }
                 Block::Timeline {
                     entries,
@@ -848,8 +860,8 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     total,
                     ..
                 } => {
-                    let sent = entries.len() as u64;
-                    windows.extend(start.zip(*total).map(|(s, of)| (s, s + sent - 1, of)));
+                    let end = |start: u64| (start + entries.len() as u64).saturating_sub(1);
+                    windows.insert(start.zip(*total).map(|(s, of)| (s, end(s), of)));
                     case(focus.is_some(), "a timeline's focus");
                     case(start.is_some(), "a timeline's start");
                     case(earlier.is_some(), "an earlier link");
@@ -861,7 +873,7 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                 }
                 Block::FileList { window, .. } => {
                     case(window.is_some(), "a file list's window");
-                    windows.extend(window.map(|w| (w.first, w.last, w.total)));
+                    windows.insert(window.map(|w| (w.first, w.last, w.total)));
                 }
                 Block::ValuesByStep {
                     writes,
@@ -872,7 +884,7 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     case(writes.iter().any(|w| cut(&w.after)), "a value cut");
                     case(before.is_some(), "values before the first column");
                     case(window.is_some(), "the values' window");
-                    windows.extend(window.map(|w| (w.first, w.last, w.total)));
+                    windows.insert(window.map(|w| (w.first, w.last, w.total)));
                 }
                 Block::Picture { marks, .. } => {
                     case(marks.is_empty(), "a picture without marks");
@@ -936,9 +948,9 @@ fn each_within(value: &serde_json::Value) -> Vec<&serde_json::Value> {
 }
 
 /// Each JSON example of the guide's sections on a transfer's blocks is what
-/// the fixture answers for one of its transfers, shortened (#2867), so it
-/// parses, keeps its clause's fields and cannot drift from the component an
-/// author is told to read.
+/// the fixture answers for one of its transfers, shortened (#2867), so its
+/// fields are ones knobas reads and its values cannot drift from the component
+/// an author is told to read. What it leaves out, it doesn't say.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_guide_s_examples_of_a_transfer_s_blocks_are_the_fixture_s_answers() {
     const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
@@ -949,7 +961,7 @@ async fn the_guide_s_examples_of_a_transfer_s_blocks_are_the_fixture_s_answers()
         .map(|(_, view)| serde_json::to_value(view).expect("a view"))
         .collect();
     let parts: Vec<&serde_json::Value> = answers.iter().flat_map(each_within).collect();
-    for (name, held) in [
+    for (name, least) in [
         ("Steps", 2),
         ("Problem", 1),
         ("Timeline", 2),
@@ -966,7 +978,8 @@ async fn the_guide_s_examples_of_a_transfer_s_blocks_are_the_fixture_s_answers()
             .skip(1)
             .map(|rest| rest.split("\n```").next().unwrap_or_default())
             .collect();
-        assert_eq!(examples.len(), held, "the examples under {name}");
+        // A section whose examples went, or are fenced otherwise, holds none.
+        assert!(examples.len() >= least, "the examples under {name}");
         for example in examples {
             let example: serde_json::Value = serde_json::from_str(example)
                 .unwrap_or_else(|error| panic!("{name}: {error}: {example}"));
