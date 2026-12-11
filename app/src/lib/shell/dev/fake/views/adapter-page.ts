@@ -31,6 +31,9 @@
  * transfer's trace carries what each entry changed (`variables.ts`), which *Trace* draws (#2860); {@link transferTrace}
  * answers it. A trace past 500 entries is shown from its newest end ({@link shownOf}, #2861), and a loop is one segment
  * of the steps bar with a tick for each pass (#2865).
+ *
+ * A lane's own address (`scope=<lane>`) has a *Settings* tab (#2872, the fixture's 1.15.0 build), read at a minute's
+ * pace, drawing the lane's settings as a form (`lane-settings.ts`); its *Save* keeps what it sets.
  */
 import type { EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
