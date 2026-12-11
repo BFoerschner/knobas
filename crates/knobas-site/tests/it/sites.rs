@@ -28,7 +28,18 @@ fn rules(base: &str) -> SiteRules {
     }
 }
 
+/// Keep the lines `no_log_line_holds_the_password` captures from being switched off by another
+/// test (#2697). While at most one subscriber is registered, `tracing` asks only the thread that
+/// reaches a line first whether anyone listens, and keeps the answer for the whole process. With
+/// two more registered for good, it asks every subscriber.
+fn ask_every_subscriber() {
+    use tracing::{Dispatch, subscriber::NoSubscriber};
+    static KEPT: std::sync::OnceLock<[Dispatch; 2]> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| [(); 2].map(|()| Dispatch::new(NoSubscriber::default())));
+}
+
 fn world() -> World {
+    ask_every_subscriber();
     let shell = Arc::new(FakeShell::new());
     let host = FakeHost::default();
     install_host(Box::new(host.clone()));
@@ -371,6 +382,7 @@ async fn no_log_line_holds_the_password() {
             Ok(())
         }
     }
+    ask_every_subscriber();
     let lines = Lines::default();
     let writer = lines.clone();
     let subscriber = tracing_subscriber::fmt()
