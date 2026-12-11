@@ -18,7 +18,7 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 | [writes.md](writes.md) | the adapter changes things in the source |
 | [memory.md](memory.md) | the adapter asks the same thing on every call, or should read ahead behind a page: what to keep between calls, for how long, and follow-up calls |
 | [docs-sources.md](docs-sources.md) | the adapter claims the wiki role |
-| [pages.md](pages.md) | a custom role brings a page: its declaration, addresses, reads and draws, the rail, the blocks, the watch, writes, a kind's address, the counts and expiry (1.9.0) |
+| [pages.md](pages.md) | a custom role brings a page: its declaration, addresses, reads and draws, the rail, the blocks (a steps bar, a timeline, values by step and a picture among them), a long item's windows, the watch, loose files, writes, a kind's address, the counts and expiry (1.9.0) |
 | [testing.md](testing.md) | before every release: the checks knobas runs, and how to run them first |
 | [release.md](release.md) | you publish: the manifest, the release, install and update |
 | [checklist.md](checklist.md) | before you tag, and when an install is refused |

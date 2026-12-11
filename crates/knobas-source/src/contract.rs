@@ -3829,6 +3829,11 @@ mod tests {
         /// The same detail, its timeline's second instant before its first
         /// (clause 38).
         DrawsATimelineGoingBackOnItsDetail,
+        /// Draws a values by step block of one column on its item detail,
+        /// which opens nothing: conforming (clause 44 on a detail, #2867).
+        DrawsValuesByStepOnItsDetail,
+        /// The same detail, its column's header setting `tab` (clause 44).
+        DrawsAValueColumnOnAKeyOnItsDetail,
         /// Defers its item detail's *Log* tab, whose own read draws a
         /// problem block with a blank heading (clause 37 on a deferred
         /// section).
@@ -5486,6 +5491,31 @@ mod tests {
                         }],
                     }))
                 }
+                (
+                    Behavior::DrawsValuesByStepOnItsDetail
+                    | Behavior::DrawsAValueColumnOnAKeyOnItsDetail,
+                    None,
+                ) => {
+                    let mut column =
+                        serde_json::json!({ "label": "Map", "tone": "ok", "first": 0, "last": 1 });
+                    if self.behavior == Behavior::DrawsAValueColumnOnAKeyOnItsDetail {
+                        column["state"] = serde_json::json!({ "tab": ["trace"] });
+                    }
+                    let blocks = serde_json::json!([{
+                        "type": "values_by_step", "columns": [column], "focus": 1,
+                        "writes": [{
+                            "name": "status", "entry": 1, "at": "2026-12-01T11:59:40.250Z",
+                            "after": { "type": "text", "text": "mapped" },
+                        }],
+                    }]);
+                    Ok(Some(SourceView {
+                        actions: vec![],
+                        sections: vec![ViewSection {
+                            blocks: serde_json::from_value(blocks).expect("a values by step block"),
+                            ..overview("overview")
+                        }],
+                    }))
+                }
                 (_, None) => Ok(Some(SourceView {
                     actions: vec![],
                     sections: vec![overview("overview"), log(true)],
@@ -6048,6 +6078,24 @@ mod tests {
         rejects(
             Behavior::DrawsATimelineGoingBackOnItsDetail,
             "the source view of test:1, which names no view state: clause 38: timeline entry 1 (\"Lift failed.\")",
+        )
+        .await;
+    }
+
+    // -- clause 44 on an item's detail (#2867) ------------------------------
+
+    #[tokio::test]
+    async fn accepts_a_detail_whose_values_by_step_open_nothing() {
+        run(Behavior::DrawsValuesByStepOnItsDetail)
+            .await
+            .expect("a column without a view state, a write and the focus in it");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_detail_whose_value_column_sets_a_key() {
+        rejects(
+            Behavior::DrawsAValueColumnOnAKeyOnItsDetail,
+            "the source view of test:1, which names no view state: clause 44: column \"Map\" sets key \"tab\"",
         )
         .await;
     }

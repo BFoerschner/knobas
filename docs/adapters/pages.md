@@ -10,7 +10,7 @@ The worked example is knobas' own fixture component, `crates/knobas-wasm-fixture
 
 - **Ship markup, style or script.** Every string you write is text, which knobas interpolates and never renders as markup; a text block you mark `markdown` is drawn by knobas' Markdown component, which builds no markup from it. A size is a typed number, never a CSS length. There is no frame to load a page of your own into.
 - **Name a key.** The keys are knobas': `↑` `↓` and `Enter` in a table, `J` and `K` between rows' addresses, `/` to the search, `R` and `⌘R` to read now, `L` to pause, `Esc` back. No block carries a shortcut.
-- **Read the reader's settings.** Whether the page's nav entry is hidden, the pace a reader chose, whether a source counts on the nav, *Ask before every write*, how long finished items are kept: knobas keeps each and your adapter never sees it.
+- **Read the reader's settings.** Whether the page's nav entry is hidden, the pace a reader chose, which view of a [values by step](#values-by-step) block they picked, whether a source counts on the nav, *Ask before every write*, how long finished items are kept: knobas keeps each and your adapter never sees it.
 - **Keep the view state.** The pills, the search, the range, the open tab and the scope are knobas', held in the address and handed to each read. Keep nothing of them between two calls.
 
 ## The declaration
@@ -85,7 +85,7 @@ The rail stacks every source that fills the role, each a top row knobas names. Y
 
 ## The blocks
 
-A view is sections of blocks from the one vocabulary ([`view::Block`](../../crates/knobas-source/src/view.rs), tagged on `type`), the blocks of an item's detail included. A page's first block is its page head. These are the blocks spec #2719 added for a page.
+A view is sections of blocks from the one vocabulary ([`view::Block`](../../crates/knobas-source/src/view.rs), tagged on `type`), the blocks of an item's detail included. A page's first block is its page head. These are the blocks made for a page.
 
 ### Page head
 
@@ -517,7 +517,43 @@ These rules live in your views, which `knobas-adapter-check` does not read: it h
 
 ## What knobas checks
 
-Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 36, on the same views, holds that a step of a `steps` block (1.11.0) sets only keys the page names in `state_keys`. Clause 37 holds that a `problem` block's heading is not blank, and that each of its links, and each link of a table row (1.13.0), is worded and sets only keys the page names. Clause 38 holds a `timeline` block (1.11.0) to its shape: at most 500 entries, a `total` only past what it sent, a `focus` only on an entry it sent, instants RFC 3339 and oldest first, and each chip worded and setting only keys the page names. Clause 39 holds that an action naming its `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank. Clause 41 holds that a search's choice of `field` (1.12.0) is on a key the page names, not the search's own, with at least one option, each worded, no two setting the same value and none a blank one. Clause 43 holds a `file_list` block (1.13.0) to its shape: each loose file's key and path not blank, no two keys alike in a view, a `follows` naming a loose file of the same view, its `pick` a key the page names, an `opens` setting only keys the page names, a `total` only past the files it sent, and the kind of an `item` a loose file names one of your `entity_kinds`. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone. Clauses 33, 35 to 39, 41 and 43 also read every tab a page head of those views names, so a block that stands on a tab is held too, and 35 to 39 hold on every item's detail as well, where a step or a chip sets no key: a detail names no view state.
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone.
+
+What your blocks say is in your views, which no install check reads. The battery holds them against a running source, and each rule is also a function of `view::SourceView` that you can call in a unit test. [testing.md](testing.md#the-batterys-clauses) says what each clause wants.
+
+| What it holds | Clause | In a unit test | On an item's detail too |
+|---|---|---|---|
+| where an action may say `bulk` | 35 | `check_bulk()` | yes |
+| a `steps` block, its `passes` and its `window` | 36 | `check_steps(&state_keys)` | yes |
+| a `problem` block's heading | 37 | `check_problems()` | yes |
+| the links of a `problem` block and of a table's row | 37 | `check_problem_links(&state_keys)` | yes |
+| a `timeline`, its `start`, its `earlier` link and its entries' `changes` | 38 | `check_timelines(&state_keys)` | yes |
+| an action that names its `items` | 39 | `check_named_items()` | yes |
+| a search's `field` | 41 | `check_search_fields(&state_keys)` | no |
+| a `file_list` and its `window` | 43 | `check_file_lists(&state_keys)` | no |
+| the `item` a loose file names, in whichever block | 43 | `check_loose_items(&kinds)` | no |
+| a `values_by_step` block | 44 | `check_values_by_step(&state_keys)` | yes |
+| a `picture` and its `marks` | 45 | `check_pictures(&state_keys)` | no |
+
+Each answers the first fault in words. `state_keys` are your page's, and an item's detail has none: hand `&[]` for one, so a step, a chip or a column that sets a key fails there.
+
+The battery reads each page's first address, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the second item of a kind, nor follows a link that sets any key but a tab's. So a loop, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the view of each address as your `page_view` does, from a recorded answer, and call the functions over it.
+
+```rust
+let view = my_page_view(&address, &recorded);
+for held in [
+    view.check_steps(&state_keys),
+    view.check_timelines(&state_keys),
+    view.check_file_lists(&state_keys),
+    view.check_loose_items(&["transfer", "message"]),
+    view.check_values_by_step(&state_keys),
+    view.check_pictures(&state_keys),
+] {
+    assert_eq!(held, Ok(()), "{address:?}");
+}
+```
+
+The fixture is held so on every tab of every transfer of its yard, and on the window before where a trace has one (`every_tab_of_every_transfer_keeps_its_blocks_clauses` in `crates/knobas-wasm-host/tests/it/pages.rs`). Take at least these: an item that stopped and one that still runs, one with a loop, one longer than you send and its earlier window, one with a value past 64 KiB, and one whose marks don't fit its picture.
 
 Run the local check over your release before you publish it ([testing.md](testing.md#static-what-install-checks)):
 
@@ -540,7 +576,10 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] `page-rows` answers each key it knows as the table it names draws the row, whatever the view state narrows, and leaves out the rest.
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
 - [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 33 pass.
-- [ ] A `steps`, `problem` or `timeline` block sets only `state_keys` in a step's or a chip's state, and a timeline's `focus` comes from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too.
+- [ ] A `steps`, `problem` or `timeline` block sets only `state_keys` in the state of a step, a pass, a chip or an `earlier` link, and a timeline's `focus` comes from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too.
+- [ ] A loop is one step with its `passes`, each labelled, and no step or pass to come is sent; clause 36 passes.
+- [ ] An entry's `changes` name only what the entry changed, each with a value before or after, a text past 64 KiB cut and marked `cut`; clause 38 passes.
+- [ ] An item longer than you send is read from its newest end, and every block drawn from it says the same window ([A long item](#a-long-item)); clauses 36, 38, 43 and 44 pass, on the earlier window too.
 - [ ] A search's `field`, where you send one, is on a key of `state_keys` other than the search's, each option worded and its own value, none blank; clause 41 passes.
 - [ ] Only a table row's action says `"bulk": true`, and its `confirm` reads after knobas' sentence with the count; an action that names `items` stands off a table row and names no `entity`; clauses 35 and 39 pass.
 - [ ] A kind whose items move after a write declares where they rest and is refreshed by id ([writes.md](writes.md#followed-until-it-rests)).
