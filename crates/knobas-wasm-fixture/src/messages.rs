@@ -340,9 +340,10 @@ fn unkept(payload: &Value, key: &str) -> Option<(Vec<u8>, String)> {
     Some((bytes, payload["kept_at"].as_str()?.to_owned()))
 }
 
-/// The view state that opens transfer `transfer`'s message at `place` (from
-/// 1) on its *Messages* tab, and the address's path. A link's state takes the
-/// place of the address's own, so it carries `stay` ([`Shown::messages`]).
+/// The view state that opens transfer `transfer`'s message at `place`, the
+/// first at 1, on its *Messages* tab, and the address's path. A link's state
+/// takes the place of the address's own, so it carries `stay`
+/// ([`Shown::messages`]).
 pub(crate) fn opening(transfer: &str, place: usize, stay: &Value) -> (String, Value) {
     let path = format!("{}{transfer}", crate::family::pages::TRANSFER);
     let mut state = stay.clone();

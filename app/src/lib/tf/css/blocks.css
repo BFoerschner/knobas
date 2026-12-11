@@ -297,12 +297,12 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-was { white-space: normal; overflow-wrap: anywhere; }
 /* By the block's width, so that a value has all the room the rest leaves. */
 .tf-vbs-c-name { width: var(--vbs-name); } .tf-vbs-c-was { width: var(--vbs-was); }
-.tf-vbs-c-when { width: 120px; } .tf-vbs-c-step { width: clamp(90px, 14cqi, 190px); }
+.tf-vbs-c-when { width: 120px; } .tf-vbs-c-step { width: var(--vbs-step); }
 .tf-vbs-writes { margin-left: 6px; white-space: nowrap; }
 .tf-vbs-ms { color: var(--muted); }
 /* A name's history (#2864), beside the view and as long as the window gives it: each write its column and its time over
    what it was and what it became. */
-.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
+.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); --vbs-step: clamp(90px, 14cqi, 190px); display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
 .tf-vbs-view { min-width: 0; }
 .tf-vbs-hist { order: -1; display: flex; flex-direction: column; min-width: 0; max-height: clamp(150px, 26vh, 220px); background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vbs-hhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--rule-2); }
@@ -324,7 +324,7 @@ a.tf-vbs-v { text-decoration: none; }
    the view and stays in view, and the steps and the names give the value their room. A narrower block has it over the
    view, where it's brought into view as it opens (`TfValueHistory`). */
 @container vbs (min-width: 861px) {
-  .tf-vbs-beside { --vbs-side: clamp(130px, 15cqi, 250px); --vbs-name: clamp(130px, 14cqi, 230px); --vbs-was: clamp(100px, 12cqi, 190px); grid-template-columns: minmax(0, 1fr) clamp(260px, 26cqi, 340px); }
+  .tf-vbs-beside { --vbs-side: clamp(130px, 15cqi, 250px); --vbs-name: clamp(130px, 14cqi, 230px); --vbs-was: clamp(100px, 12cqi, 190px); --vbs-step: clamp(90px, 9cqi, 190px); grid-template-columns: minmax(0, 1fr) clamp(260px, 26cqi, 340px); }
   .tf-vbs-hist { order: 0; position: sticky; top: 16px; max-height: clamp(200px, 100vh - 360px, 720px); }
 }
 /* A narrower window wraps the head's actions and the views' bar, so what stands above takes more. */
