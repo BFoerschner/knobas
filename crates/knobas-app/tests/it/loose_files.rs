@@ -652,7 +652,14 @@ async fn after_a_decode_nothing_of_the_message_is_on_disk() {
             let component = path
                 .extension()
                 .is_some_and(|ending| ending == "wasm" || ending == "cwasm");
-            if component {
+            // A headless Chrome beside the tests (`just shot`, the perf
+            // probes) caches the fake front's script, which carries the same
+            // messages.
+            let browser = path.components().any(|part| {
+                let name = part.as_os_str().to_string_lossy();
+                name.starts_with("knobas-shot-") || name.starts_with("knobas-perf-")
+            });
+            if component || browser {
                 continue;
             }
             let Ok(bytes) = std::fs::read(&path) else {
