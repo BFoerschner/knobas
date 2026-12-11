@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "vitest";
 
-import { directFields, saidOf, saidOfError, testBlocked, type FormBlock } from "./form";
+import { directFields, NotSent, saidOf, saidOfError, testBlocked, type FormBlock } from "./form";
 
 const form: FormBlock = {
   type: "form",
@@ -52,7 +52,11 @@ describe("saidOf", () => {
   });
 
   test("an error says it could not test, and a silent source's words stand as they are", () => {
-    expect(saidOfError("the yard is down")).toEqual({ tone: "err", text: "Could not test: the yard is down" });
-    expect(saidOfError("Yard did not answer, so nothing was tested: down")).toEqual({ tone: "err", text: "Yard did not answer, so nothing was tested: down" });
+    expect(saidOfError({ code: "unreachable", message: "the yard is down" })).toEqual({ tone: "err", text: "Could not test: the yard is down" });
+    expect(saidOfError(new NotSent("Yard did not answer, so nothing was tested: down"))).toEqual({ tone: "err", text: "Yard did not answer, so nothing was tested: down" });
+    expect(saidOfError(new Error("Yard did not answer, so nothing was tested: down")), "the words alone are no refusal").toEqual({
+      tone: "err",
+      text: "Could not test: Yard did not answer, so nothing was tested: down",
+    });
   });
 });

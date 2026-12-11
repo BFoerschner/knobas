@@ -7,6 +7,7 @@
  */
 import type { DirectField, FormField, FormKind, Tone, ViewBlock } from "../../ipc/entity";
 import type { DirectReply } from "../../ipc/sources";
+import { ipcErrorMessage } from "../../ipc";
 
 export type FormBlock = Extract<ViewBlock, { type: "form" }>;
 
@@ -123,7 +124,12 @@ export function saidOf(reply: DirectReply): Said {
   }
 }
 
-/** What the form says when *Test* could not be sent or failed: the source silent, or its error, in its words. */
-export function saidOfError(message: string): Said {
-  return { tone: "err", text: message.includes("so nothing was tested") ? message : `Could not test: ${message}` };
+/** A direct call the page refused before sending it (#2874), the source silent: its message says so and why, whole. */
+export class NotSent extends Error {
+  override name = "NotSent";
+}
+
+/** What the form says when *Test* was not sent ({@link NotSent}, its words whole) or failed (its error, in its words). */
+export function saidOfError(error: unknown): Said {
+  return { tone: "err", text: error instanceof NotSent ? error.message : `Could not test: ${ipcErrorMessage(error)}` };
 }

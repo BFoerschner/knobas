@@ -62,6 +62,7 @@
   import { onMount, tick, untrack } from "svelte";
   import type { LooseAt, PageAddress } from "../../ipc/entity";
   import { everyBlock } from "../blocks/arrange";
+  import { NotSent } from "../blocks/form";
   import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys } from "../blocks/TfBlocks.svelte";
   import type { DirectAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
@@ -492,7 +493,7 @@
     const [one, at] = [source, here];
     if (one === undefined || at === null) return Promise.reject(new Error("the page names no source"));
     const why = reads.failed ?? unanswered.get(one.id) ?? null;
-    if (why !== null) return Promise.reject(new Error(`${one.display_name || one.id} did not answer, so nothing was tested: ${why}`));
+    if (why !== null) return Promise.reject(new NotSent(`${one.display_name || one.id} did not answer, so nothing was tested: ${why}`));
     const action: DirectAction = call.item === null ? { id: call.id, entity: addressTarget(one.id, at), address: at, fields: call.fields } : { id: call.id, entity: call.item, fields: call.fields };
     return heldInFlight(one.id, () => ports.directAction(action));
   }

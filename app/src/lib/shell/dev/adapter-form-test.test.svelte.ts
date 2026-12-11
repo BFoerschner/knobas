@@ -7,7 +7,7 @@ import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import type { DirectAction } from "../../ipc/entity";
-import { key, openPage, press, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
+import { key, openPage, press, reads, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -51,9 +51,23 @@ function type(label: string, value: string): void {
 /** Every action sent directly since the page opened. */
 const sent: DirectAction[] = [];
 
-/** `handlers` with every `direct_action` written to {@link sent}, and `page_view` failing while `down()` says so. */
+/** `view` with every form's speed limit read as `speed`, as the source answers once someone else changed it. */
+function withSpeed(view: unknown, speed: string): unknown {
+  if (Array.isArray(view)) return view.map((one) => withSpeed(one, speed));
+  if (view === null || typeof view !== "object") return view;
+  const one = Object.fromEntries(Object.entries(view).map(([name, value]) => [name, withSpeed(value, speed)]));
+  if (one["type"] === "form" && Array.isArray(one["fields"])) {
+    one["fields"] = (one["fields"] as { id: string; kind: { value: unknown } }[]).map((field) => (field.id === "speed" ? { ...field, kind: { ...field.kind, value: speed } } : field));
+  }
+  return one;
+}
+
+/**
+ * `handlers` with every `direct_action` written to {@link sent}, `page_view` failing while `down()` says so, and the
+ * speed limit read as `moved()` says where it says one.
+ */
 const watching =
-  (down: () => boolean = () => false) =>
+  (down: () => boolean = () => false, moved: () => string | null = () => null) =>
   (handlers: Handlers): Handlers => ({
     ...handlers,
     direct_action: (args) => {
@@ -62,13 +76,15 @@ const watching =
     },
     page_view: (args) => {
       if (down()) throw { code: "unreachable", message: "the yard did not answer within 30 s", source_id: "a-yard" };
-      return handlers["page_view"]!(args);
+      const speed = moved();
+      const view = handlers["page_view"]!(args);
+      return speed === null ? view : Promise.resolve(view).then((one) => withSpeed(one, speed));
     },
   });
 
-async function openSettings(down?: () => boolean): Promise<void> {
+async function openSettings(down?: () => boolean, moved?: () => string | null): Promise<void> {
   sent.length = 0;
-  await openPage(SETTINGS, watching(down));
+  await openPage(SETTINGS, watching(down, moved));
   await until(() => form() !== null, "the lane's form never drew");
 }
 
@@ -117,4 +133,23 @@ test("with the source silent, Test fails at once, says why, and sends nothing", 
   await until(() => said() !== null && said()?.text !== "Testing…", "Test said nothing");
   expect(said()).toEqual({ text: "Harbour yard did not answer, so nothing was tested: the yard did not answer within 30 s", tone: "err" });
   expect(sent, "nothing sent").toEqual([]);
+});
+
+test("a read that changes nothing keeps Test's answer, and one that changes a field it sent leaves it behind", async () => {
+  let speed: string | null = null;
+  await openSettings(undefined, () => speed);
+  press(formButton("Test"));
+  await until(() => said() !== null && said()?.text !== "Testing…", "Test never answered");
+  expect(said()).toEqual({ text: "The yard would take these settings.", tone: "ok" });
+
+  const before = reads.length;
+  key("r");
+  await until(() => reads.length > before, "the page was never read again");
+  await until(() => field("Speed limit").value === "25", "the read never landed");
+  expect(said(), "the same values: the answer stands").toEqual({ text: "The yard would take these settings.", tone: "ok" });
+
+  speed = "20";
+  key("r");
+  await until(() => field("Speed limit").value === "20", "the source's change never landed");
+  expect(said(), "the answer was of other values").toBeNull();
 });

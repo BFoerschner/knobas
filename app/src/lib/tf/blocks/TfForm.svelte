@@ -19,7 +19,6 @@
 -->
 <script lang="ts">
   import type { FormField, ViewAction } from "../../ipc/entity";
-  import { ipcErrorMessage } from "../../ipc";
   import TfStateChip from "../TfStateChip.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
   import { changedValues, directFields, fieldProblem, keptEdits, markOf, saidOf, saidOfError, saveBlocked, shownValue, testBlocked, TESTING, type FormBlock, type Said } from "./form";
@@ -72,6 +71,15 @@
     testing = false;
   }
 
+  /** The values *Test* sends now. A read that changes one, as an edit does, leaves its answer behind. */
+  const testValues = $derived(JSON.stringify(directFields(block.fields, edits)));
+  let testedValues: string | undefined;
+  $effect.pre(() => {
+    const now = testValues;
+    if (testedValues !== undefined && now !== testedValues) forgetTest();
+    testedValues = now;
+  });
+
   function edit(field: FormField, value: string): void {
     if (field.read_only === true) return;
     const next = new Map(edits);
@@ -91,7 +99,7 @@
     try {
       answer = saidOf(await direct({ id: block.test.id, item: block.item ?? null, fields: directFields(block.fields, edits) }));
     } catch (error) {
-      answer = saidOfError(ipcErrorMessage(error));
+      answer = saidOfError(error);
     }
     if (mine !== asked) return;
     said = answer;
