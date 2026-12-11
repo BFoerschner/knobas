@@ -1733,10 +1733,15 @@ export type DownloadTarget = { "kind": "log" } | { "kind": "file", path: string,
  * `knobas:adapter@1.14.0` and later): words, such as *Read the 500 before*
  * or *Read the newest*, and the view state a press opens, on the same page, source
  * and path in place of the address's own. Every key it names is one the page
- * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
- * battery clause 38).
+ * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and
+ * an `earlier` link names at least one; a `later` link's empty state is the
+ * plain address (battery clause 38).
  */
-export type EarlierLink = { label: string, state: Record<string, string[]>, };
+export type EarlierLink = { label: string, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, };
 
 /**
  * One id, as a page draws it beside the id: what kind of thing it is, its
@@ -6726,16 +6731,18 @@ start?: number,
 /**
  * The way to the entries before the first one sent (spec #2857,
  * #2861, `knobas:adapter@1.14.0` and later), drawn in the
- * timeline's note. Only where `start` is past 0 (battery clause
- * 38). Left out when `None`.
+ * timeline's note. Only where `start` is past 0, and its `state`
+ * names a key (battery clause 38). Left out when `None`.
  */
 earlier?: EarlierLink, 
 /**
  * The way back to the entries after the last one sent (spec #2857,
  * `knobas:adapter@1.14.0` and later), such as *Read the newest*,
  * drawn in the timeline's note after `earlier`. Only where `total`
- * says entries stand after it (battery clause 38). Left out when
- * `None`.
+ * says entries stand after it (battery clause 38). Its `state` is
+ * empty where the plain address shows the newest end: the timeline
+ * is on the page's first tab, or the page has no tabs. Left out
+ * when `None`.
  */
 later?: EarlierLink, } | { "type": "steps", 
 /**

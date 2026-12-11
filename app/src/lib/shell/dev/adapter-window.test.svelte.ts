@@ -64,6 +64,20 @@ test("a window between the two ends leads both ways", async () => {
   expect(timeline.line()).toBe("Showing entries 10 to 509 of 527. Read the 500 before · Read the newest");
 });
 
+test("a way back that names no view state opens the plain address, where the trace is the page's first tab", async () => {
+  const entry: TimelineEntry = { at: "2026-12-01T11:59:40.250Z", tone: "ok", label: "Lift", text: "Done" };
+  const view: SourceView = {
+    actions: [],
+    sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks: [{ type: "timeline", entries: [entry], total: 3, start: 1, earlier: { label: "Read the one before", state: { from: ["0"] } }, later: { label: "Read the newest" } }] }],
+  };
+  await openPage(`${AT}?from=1`, (handlers) => ({ ...handlers, page_view: () => view }));
+  await until(() => link("Read the newest") !== undefined, "the way back never drew");
+  expect(timeline.line()).toBe("Showing entries 1 to 1 of 3. Read the one before · Read the newest");
+  expect(link("Read the newest")!.getAttribute("href")).toBe(AT);
+  press(link("Read the newest")!);
+  await until(() => location.hash === AT, "the press never left the window");
+});
+
 test("a message opened from the window before leaves the tabs beside it in that window, at the entry chosen", async () => {
   await openPage(`${AT}?entry=2&from=0&tab=trace`);
   await until(() => timeline.elements().length > 0, "the trace never drew");

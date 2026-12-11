@@ -276,8 +276,9 @@ impl SourceView {
     /// (#2810), a `start` (#2861) only beside entries and a `total` they end
     /// within, an `earlier` link only where entries stand before the first
     /// and a `later` one only where `total` says some stand after the last,
-    /// each worded, with a view state and on the page's keys, each instant RFC 3339 and never
-    /// before the one before it,
+    /// each worded and on the page's keys, an `earlier` one with a view state
+    /// (a `later` one may lead to the plain address, where that shows the
+    /// newest end), each instant RFC 3339 and never before the one before it,
     /// and each chip worded and naming only keys of `keys`, the view state
     /// its page names (a key the page does not name is dropped from the
     /// address, so such a chip leads nowhere new), and each change of an
@@ -346,14 +347,24 @@ impl SourceView {
                 }
             }
             let first = start.unwrap_or(0);
-            if let Some(earlier) = earlier
-                && first == 0
-            {
-                return Err(format!(
-                    "a timeline's `earlier` link {:?} stands on one that begins at the first entry: \
-                     nothing is before it",
-                    earlier.label
-                ));
+            if let Some(earlier) = earlier {
+                if first == 0 {
+                    return Err(format!(
+                        "a timeline's `earlier` link {:?} stands on one that begins at the first entry: \
+                         nothing is before it",
+                        earlier.label
+                    ));
+                }
+                // A `later` one may name none: where the trace is the page's
+                // first tab, or it has no tabs, the plain address is the
+                // newest end.
+                if earlier.state.is_empty() {
+                    return Err(format!(
+                        "a timeline's `earlier` link {:?} names no view state: a press would open the plain \
+                         address and not those entries",
+                        earlier.label
+                    ));
+                }
             }
             if let Some(later) = later
                 && total.is_none_or(|total| first.saturating_add(entries.len() as u64) >= total)
@@ -368,13 +379,6 @@ impl SourceView {
                 let Some(link) = link else { continue };
                 if link.label.trim().is_empty() {
                     return Err(format!("a timeline's `{field}` link has no words"));
-                }
-                if link.state.is_empty() {
-                    return Err(format!(
-                        "a timeline's `{field}` link {:?} names no view state: a press would open the page's \
-                         first tab and not those entries",
-                        link.label
-                    ));
                 }
                 if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
                     return Err(format!(
@@ -1698,16 +1702,18 @@ pub enum Block {
         start: Option<u64>,
         /// The way to the entries before the first one sent (spec #2857,
         /// #2861, `knobas:adapter@1.14.0` and later), drawn in the
-        /// timeline's note. Only where `start` is past 0 (battery clause
-        /// 38). Left out when `None`.
+        /// timeline's note. Only where `start` is past 0, and its `state`
+        /// names a key (battery clause 38). Left out when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         earlier: Option<EarlierLink>,
         /// The way back to the entries after the last one sent (spec #2857,
         /// `knobas:adapter@1.14.0` and later), such as *Read the newest*,
         /// drawn in the timeline's note after `earlier`. Only where `total`
-        /// says entries stand after it (battery clause 38). Left out when
-        /// `None`.
+        /// says entries stand after it (battery clause 38). Its `state` is
+        /// empty where the plain address shows the newest end: the timeline
+        /// is on the page's first tab, or the page has no tabs. Left out
+        /// when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         later: Option<EarlierLink>,
@@ -1956,13 +1962,16 @@ pub const TIMELINE_ENTRIES: usize = 500;
 /// `knobas:adapter@1.14.0` and later): words, such as *Read the 500 before*
 /// or *Read the newest*, and the view state a press opens, on the same page, source
 /// and path in place of the address's own. Every key it names is one the page
-/// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
-/// battery clause 38).
+/// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and
+/// an `earlier` link names at least one; a `later` link's empty state is the
+/// plain address (battery clause 38).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct EarlierLink {
     pub label: String,
-    #[ts(type = "Record<string, string[]>")]
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string[]>", optional)]
     pub state: crate::page::ViewState,
 }
 
@@ -4529,7 +4538,8 @@ mod tests {
     /// stands beside a `total` its entries end within, its `earlier` link
     /// only where entries stand before its first and its `later` one only
     /// where some stand after its last, each worded and on the page's
-    /// keys. Each is left out on the wire when unset.
+    /// keys, and only the `later` one may name none. Each is left out on the
+    /// wire when unset.
     #[test]
     fn a_window_is_a_part_of_a_whole() {
         let keys = ["tab".to_owned(), "from".to_owned(), "message".to_owned()];
@@ -4587,6 +4597,9 @@ mod tests {
             serde_json::json!({ "total": 30, "start": 27, "earlier": earlier("Before", "from"), "later": later("Read the newest", "tab") }),
             serde_json::json!({ "total": 3, "start": 0, "later": later("Read the newest", "tab") }),
             serde_json::json!({ "total": 3, "later": later("Read the newest", "tab") }),
+            // The plain address, where the trace is the page's first tab.
+            serde_json::json!({ "total": 30, "start": 27, "later": { "label": "Read the newest", "state": {} } }),
+            serde_json::json!({ "total": 30, "start": 27, "later": { "label": "Read the newest" } }),
         ] {
             assert_eq!(timeline(fine), Ok(()));
         }
@@ -4632,8 +4645,8 @@ mod tests {
                 "a timeline's `earlier` link \"Before\" names no view state:",
             ),
             (
-                serde_json::json!({ "total": 30, "start": 27, "later": { "label": "Newest", "state": {} } }),
-                "a timeline's `later` link \"Newest\" names no view state:",
+                serde_json::json!({ "total": 29, "start": 27, "earlier": { "label": "Before" } }),
+                "a timeline's `earlier` link \"Before\" names no view state:",
             ),
             (
                 serde_json::json!({ "total": 30, "start": 27, "later": later(" ", "tab") }),

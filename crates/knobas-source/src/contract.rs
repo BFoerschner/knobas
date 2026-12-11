@@ -1038,7 +1038,8 @@ where
     //     #2861, interface 1.14.0) only beside a `total` the entries end
     //     within, an `earlier` link only where entries stand before the
     //     first and a `later` one only where some stand after the last,
-    //     each worded and on those keys, and an entry's changes
+    //     each worded and on those keys, an `earlier` one naming at least
+    //     one, and an entry's changes
     //     (spec #2857, #2860, interface 1.14.0) named, a local one's line
     //     not blank, each with a value before or after that keeps its
     //     shape -- see `SourceView::check_timelines`. On the same addresses and on every
