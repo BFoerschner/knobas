@@ -3,8 +3,11 @@
  * tab (`crates/knobas-wasm-fixture/src/pictures.rs`, whose PNGs these bytes are, in base64): black ink on nothing, so
  * it is drawn for white paper. The marks are the steps the transfer's trace reached, a loop's once with how many passes
  * ran it, the one it stands or stopped at in the tone the trace ends in, each with its name and state as its tip and
- * opening *Trace* at the entry that began its step last. `Restow`'s picture is smaller than its steps' boxes, so it
- * stands alone under a note.
+ * opening *Trace* at the entry that began its step last. Each is a box, its corners as round as the picture draws them.
+ * `Restow`'s picture is smaller than its steps' boxes, so it stands alone under a note.
+ *
+ * The fixture's steps are all boxes. `?fake-page-picture=shapes` (#2902) draws every transfer a picture with an item of
+ * each shape a mark can take instead, and one its mark names no shape for.
  */
 import { onFakeReset } from "../../fake-seed";
 import type { PictureMark, Tone, ViewBlock } from "../../../../ipc/entity";
@@ -18,6 +21,8 @@ export const DIAGRAM_TAB = "diagram";
 const KEY = "model-";
 /** A step's box, which stand in a row, `STRIDE` apart from `LEFT` on, as the fixture's. */
 const [LEFT, STRIDE, WIDE, HIGH] = [60, 188, 148, 48];
+/** How round the pictures draw a box's corners, in pixels. */
+const RADIUS = 5;
 
 const PICTURES: Readonly<Record<string, { width: number; height: number; top: number; base64: string }>> = {
   Discharge: { width: 832, height: 116, top: 34, base64: "iVBORw0KGgoAAAANSUhEUgAAA0AAAAB0BAMAAABeTk9XAAAAMFBMVEUAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABaPxwLAAAAEHRSTlMAESIzRFVmd4iZqrvM3e7/dpUBFQAABUFJREFUeNrtnFFoW1UYx78ka3ubre1dFfYgM9dNmC+yTAZjCEt980FJfBEU4XY+VJBisoniUEjAqqMI6ZyCL+0tjLqhsMbtFgvORVG7ga7Ng9LNPrT6YlaRFrt2N13bIzdJa9om95xTbmzE/++lvZfbP+eeHzk59zu3hwgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMC2cORTVziJdLl0URT2w5cucIUlkC6TLkwy4c4HUbGQLpMuitdya6hMBpEuni5Mw6xbzWiJIV08XRj/1241Y1c/0sXTxQWl3GrGzn6ki6dDEARBEARBELoQgpAOQRAEQRAEQdUXlBI7919Jr2bP+F56vVx97vnJ5QEIqgFBdWOMLUU2Xfc4Y4xdhqBtF+QxbBM5daM2lify/xO0uwqCWg9tve0PsJUL3TPs8w2XhQqC5tZODHOb0cLYzdXf76deqWYMO3ehxyIK5FfEwlrxlHfetfQizf1ETT3KvR0qybfdsWfqGbtE+9cOx8XShws/DHuNVWG5DZelC4Lu/XPC4gq69sbY6rKirskJyqeLCNK3IoiTXiLIH2v+NhAh+bY79kx45Mkl6ls7zIql53OpjuVvVN8wmBVHuJIxLs0snqAeaspsVZCdXj1BzuklgogCMWlB3J4xNDI0eUF2Lu0qvKSgsPULTv5VQf0lHymLK2hnht76Rav/6Prkd72d06rMTTKLK+jUC9Oqru25+gntGb3svXvxe5fSSwQ1nkjfGhuXFcTrmUGVjh6YuVR38QvVl76mZunNNiFBtqHQSuFoZm7dVU2rgjKlY57lLOjc4Xi7P9f5m8KGjJNG1ugRfxzjpBcEGb8P9uta8p3BNqNj1MvOT2rupJd+B52JDsQ/lHuU5KfHR4K04+rx8EAycXDESGSVBZH0fC5FF4uSFzZ+4ReYXX1fa8Y+WuZMElaCoZjHUuZJ1wzNn3FqxvS6t8E46UVBmj+ja+9RIHaDHtm3SKGIO+nrJgmBdv4QJ5veMMPOUh89R00pQ2vMZI2ISHo+14oX30ZJ3q0k6LOSyyccBZ1pferX6IXT08os6VofKVOSNznBEWRH6pqvezIWv/2Md4EC7e6kuyHIOd33Mgv2kffUWOqGPVotq8KCfqogqPwQZ/K+g3zz8Y9Pv6tM5ScJzoI2DxNO6YtEoVhvXpAxrMd876+0zjsJkkuXFSSZ7ukiCif6KHq9MzVhC3J8h27dEGdWGuLKThJM7iSh/o4eode2JsgxfVSleFte0EMWHYy9TaEX5QSZVE1BnPQ/Cp//H6kplabGVNY/JyjIrDhJKDfNNnnT7KFn05kHfz56R5mi8HFZQc7punlkiQqCFvePJa48EX1MSpApUAVpHuno2GsL+kBWEC89efbhdDAZ/Gqf8U34XDSR9fypCgkyK0+zyzyomgKVhFuqb3KlXZmivQuSgjjp9Xatw44Ma6+w7vljLOeVEWSKlKmaGWOP9rS0+3OSgrjpCmNDdOyvp9n5XAO7rY6TnhARZDo8qG4u9XQJ1uJ8hbKTKneT3HTvWjXLEyTNc1hzNV2uGieffl8w3yWHaDe1kmh6l2Opp+rFUizYCaZXKJZWfbkBggTTKyw3VH3BDoJE0yss2JUFXbgd6RWWvCGodtKFQRdCENIhCIIgCIIgqNqCepAung5BEARB/44g/KN8bf8bPraaoNreyMLn3oYnGtLF0yX+Gtsd1fRmStgwrNa3I6MD7mxb9yrS5dIBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABUm78BkuUI41nEM3kAAAAASUVORK5CYII=" },
@@ -34,6 +39,7 @@ export const pictureBytes = (flow: string): Uint8Array => Uint8Array.from(atob(P
 
 /** The *Diagram* tab of a transfer of flow `flow` whose trace is `trace`, as the fixture's `pictures::diagram`. */
 export function diagramOf(flow: string, trace: readonly Entry[]): ViewBlock[] {
+  if (drawnAs === "shapes") return [shapes()];
   const picture = PICTURES[flow];
   if (picture === undefined) return [];
   const { width, height, top } = picture;
@@ -63,6 +69,8 @@ function marksOf(top: number, trace: readonly Entry[]): PictureMark[] {
         y: top,
         width: WIDE,
         height: HIGH,
+        shape: "box",
+        radius: RADIUS,
         label: String(entry.step),
         tone,
         tip,
@@ -72,22 +80,53 @@ function marksOf(top: number, trace: readonly Entry[]): PictureMark[] {
     });
 }
 
-/** How every picture's read ends (`?fake-page-picture=large|gone|refused`), for a shot of each line; `null` reads it. */
-let unread: string | null = null;
+/**
+ * How every picture is drawn (`?fake-page-picture=`), for a shot of it: `large`, `gone` and `refused` end its read so, and
+ * `shapes` draws {@link shapes} in its place. `null` draws the flow's own.
+ */
+let drawnAs: string | null = null;
 onFakeReset(() => {
-  unread = null;
+  drawnAs = null;
 });
-export function failPictures(how: string | null): void {
-  unread = how;
+export function drawPicturesAs(how: string | null): void {
+  drawnAs = how;
+}
+
+/**
+ * An SVG with an item of each shape, as an adapter draws one from its model: its names carry the width they were measured
+ * at, and every mark is on an item of exactly its box. The sanitizer writes the namespace.
+ */
+const SHAPES = `<svg viewBox="0 0 880 130" width="880" height="130" font-family="Helvetica, Arial, sans-serif" font-size="15" text-anchor="middle">
+<g fill="none" stroke="#000" stroke-width="1.5"><path d="M70 65H110M258 65H300M360 65H402M542 65H584M732 65H774"/><circle cx="50" cy="65" r="20"/><rect x="110" y="41" width="148" height="48" rx="14"/><path d="M330 35L360 65L330 95L300 65Z"/><ellipse cx="472" cy="65" rx="70" ry="28"/><rect x="584" y="41" width="148" height="48"/><circle cx="794" cy="65" r="20" stroke-width="3"/></g>
+<text x="184" y="70" textLength="60" lengthAdjust="spacingAndGlyphs">Weigh in</text><text x="472" y="70" textLength="56" lengthAdjust="spacingAndGlyphs">Crane</text><text x="658" y="70" textLength="44" lengthAdjust="spacingAndGlyphs">Lash</text></svg>`;
+
+function shapes(): ViewBlock {
+  const opens = { state: { tab: ["trace"], entry: ["0"] } };
+  return {
+    type: "picture",
+    file: { key: `${KEY}shapes`, path: "Shapes/model", content_type: "image/svg+xml", size: SHAPES.length, unchanging: true },
+    width: 880,
+    height: 130,
+    marks: [
+      { x: 30, y: 45, width: 40, height: 40, shape: "ellipse", label: "1", tone: "ok", tip: "Arrived", ...opens },
+      { x: 110, y: 41, width: 148, height: 48, shape: "box", radius: 14, label: "2", tone: "ok", count: 3, tip: "Weigh in, pass 3", ...opens },
+      { x: 300, y: 35, width: 60, height: 60, shape: "diamond", label: "3", tone: "info", tip: "Over the limit?", ...opens },
+      { x: 402, y: 37, width: 140, height: 56, shape: "ellipse", label: "4", tone: "warn", count: 12, tip: "Crane", ...opens },
+      // The same again with no shape named, as a component built before #2902 hands it.
+      { x: 584, y: 41, width: 148, height: 48, label: "5", tone: "muted", tip: "Lash", ...opens },
+      { x: 774, y: 45, width: 40, height: 40, shape: "ellipse", label: "6", tone: "err", tip: "Left" },
+    ],
+  };
 }
 
 /** `loose_bytes` of a picture: the bytes of the one keyed `key`, framed as the backend answers; `null` for a message's key. */
 export function fakePictureBytes(key: string): Uint8Array | null {
   if (!key.startsWith(KEY)) return null;
+  if (key === `${KEY}shapes`) return frameLoose({ outcome: "read" }, new TextEncoder().encode(SHAPES));
   const flow = Object.keys(PICTURES).find((one) => one.toLowerCase() === key.slice(KEY.length));
   if (flow === undefined) throw { code: "internal", message: `wasm-fixture adapter: no flow has the picture "${key}"`, source_id: null };
-  if (unread === "large") return frameLoose({ outcome: "too_large", size: 3 * 1024 * 1024, cap: null });
-  if (unread === "gone") return frameLoose({ outcome: "gone" });
-  if (unread === "refused") throw { code: "unreachable", message: "the yard did not answer", source_id: null };
+  if (drawnAs === "large") return frameLoose({ outcome: "too_large", size: 3 * 1024 * 1024, cap: null });
+  if (drawnAs === "gone") return frameLoose({ outcome: "gone" });
+  if (drawnAs === "refused") throw { code: "unreachable", message: "the yard did not answer", source_id: null };
   return frameLoose({ outcome: "read" }, pictureBytes(flow));
 }

@@ -3468,6 +3468,13 @@ pipelines: Array<string>,
 runs: Array<string>, };
 
 /**
+ * The shape of what a [`PictureMark`] marks (#2902), within the mark's box.
+ * The shell draws it 2 px wide in the mark's tone at every scale, tinted
+ * with the tone, its badge where the shape begins.
+ */
+export type MarkShape = "box" | "ellipse" | "diamond";
+
+/**
  * One artifact's Maven coordinates, found inside the archive.
  */
 export type Maven = { group: string, artifact: string, version: string, 
@@ -4067,9 +4074,10 @@ hint: string | null, kind: ParameterKind, };
 
 /**
  * One mark on a [`Block::Picture`] (spec #2857, #2866): a box in the
- * image's own pixels, drawn as its outline in its tone, with its label on a
- * badge at the box's top-left corner. Within the picture's width and height
- * where those are given (battery clause 45).
+ * image's own pixels, drawn as the shape it names in its tone, or as the
+ * box's outline where it names none, with its label on a badge where the
+ * shape begins. Within the picture's width and height where those are given
+ * (battery clause 45).
  */
 export type PictureMark = { 
 /**
@@ -4081,13 +4089,27 @@ x: number,
  */
 y: number, width: number, height: number, 
 /**
+ * The shape of what it marks (#2902). `None` draws the box's outline,
+ * with no tint. Left out when `None`.
+ */
+shape?: MarkShape, 
+/**
+ * How round the corners of a [`MarkShape::Box`] are, in the image's
+ * pixels; `None` is square. From 0 to half the box's smaller side, and
+ * with no other shape (battery clause 45). Signed, so that a view with
+ * a negative one is read and the battery says what is wrong with it.
+ * Left out when `None`.
+ */
+radius?: number, 
+/**
  * What the badge says: for a step, its number. Not blank (battery
  * clause 45).
  */
 label: string, tone: Tone, 
 /**
  * How often what it marks happened, drawn beside the label (*×6*): for
- * a step of a loop, how many passes ran it. Left out when `None`.
+ * a step of a loop, how many passes ran it. Not 0 (battery clause 45).
+ * Left out when `None`.
  */
 count?: number, 
 /**
@@ -6816,13 +6838,14 @@ window?: ViewWindow, } | { "type": "picture",
  */
 file: LooseFile, 
 /**
- * The image's own width in pixels where known, which the marks'
- * boxes lie within; the shell keeps its room before the bytes are
- * there. Left out when `None`.
+ * The image's own width in pixels where known, with `height`,
+ * which the marks' boxes lie within; by the two the shell keeps the
+ * picture's room before the bytes are there. One without the other
+ * is refused (battery clause 45). Left out when `None`.
  */
 width?: number, 
 /**
- * Its height, as `width`.
+ * Its height, with `width`. Left out when `None`.
  */
 height?: number, 
 /**

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { SourceView, ViewBlock } from "../../ipc/entity";
 import { frameLoose } from "../../ipc/sources";
 import { STOPPED_COUNT } from "./fake/views/adapter-page";
-import { pictureBytes } from "./fake/views/pictures";
+import { drawPicturesAs, pictureBytes } from "./fake/views/pictures";
 import { advanceWatch, fakeClock, notes, openPage, press, reads, shown, steps, text, timeline, title, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
@@ -95,6 +95,65 @@ test("Diagram draws the flow's picture with each step the transfer took marked o
   expect(asked).toEqual(["model-count"]);
 });
 
+/** A mark's shape as it is drawn, in the picture's pixels from its box's corner; `null` where it is its box's frame. */
+const shapeOf = (mark: HTMLElement) => {
+  const drawing = mark.querySelector("svg.tf-picture-shape");
+  if (drawing === null) return null;
+  const it = drawing.firstElementChild!;
+  const of = (...names: string[]) => names.map((name) => it.getAttribute(name)).join(" ");
+  // Stretched over the mark's box, which is its share of the picture, so it stays on its item at every width.
+  expect(drawing.getAttribute("preserveAspectRatio")).toBe("none");
+  const [, , w, h] = drawing.getAttribute("viewBox")!.split(" ").map(Number);
+  return `${it.localName} ${it.localName === "rect" ? of("width", "height", "rx") : it.localName === "ellipse" ? of("cx", "cy", "rx", "ry") : of("points")} in ${w}x${h}`;
+};
+
+test("a step's mark is a box with its picture's round corners", async () => {
+  await openPage(at(STOPPED_COUNT));
+  await until(() => marks().length === 4, "the marks never drew");
+  expect(marks().map(shapeOf)).toEqual(Array(4).fill("rect 148 48 5 in 148x48"));
+});
+
+test("a mark of each shape lies on its item, its badge where the shape begins, and one with no shape is its box's frame", async () => {
+  const sheet = document.createElement("style");
+  sheet.textContent = readFileSync(resolve("src/lib/tf/css/blocks.css"), "utf8");
+  document.head.append(sheet);
+  try {
+    await openPage(at(STOPPED_COUNT), (handlers) => {
+      drawPicturesAs("shapes");
+      return handlers;
+    });
+    await until(() => marks().length === 6, "the marks never drew");
+    expect(drawn(880, 130)).toEqual(["1 ok 30,45 40x40", "2×3 ok 110,41 148x48", "3 info 300,35 60x60", "4×12 warn 402,37 140x56", "5 muted 584,41 148x48", "6 err 774,45 40x40"]);
+    expect(marks().map(shapeOf)).toEqual([
+      "ellipse 20 20 20 20 in 40x40",
+      "rect 148 48 14 in 148x48",
+      "polygon 30,0 60,30 30,60 0,30 in 60x60",
+      "ellipse 70 28 70 28 in 140x56",
+      null,
+      "ellipse 20 20 20 20 in 40x40",
+    ]);
+    // Where each badge's middle stands, on a picture at its own width and at half of it. The badge is as large at both.
+    for (const scale of [1, 0.5]) {
+      const middle = (n: number, w: number, h: number): [number, number] => {
+        const { left, top, transform } = getComputedStyle(marks()[n]!.querySelector(".tf-picture-badge")!);
+        expect([left, top].every((side) => /^([\d.]+%|0px)$/.test(side)), `${left} ${top} follows the box`).toBe(true);
+        expect(transform).toBe("translate(-50%, -50%)");
+        return [(parseFloat(left) / 100) * w * scale, (parseFloat(top) / 100) * h * scale];
+      };
+      expect(middle(1, 148, 48), "a box's corner").toEqual([0, 0]);
+      expect(middle(2, 60, 60), "the middle of a diamond's upper-left side").toEqual([15 * scale, 15 * scale]);
+      for (const [n, w, h] of [[0, 40, 40], [3, 140, 56]] as const) {
+        const [x, y] = middle(n, w, h);
+        const [rx, ry] = [(w / 2) * scale, (h / 2) * scale];
+        expect(((x - rx) / rx) ** 2 + ((y - ry) / ry) ** 2, "on an ellipse's outline").toBeCloseTo(1, 3);
+        expect(x < rx && y < ry, "at its upper left").toBe(true);
+      }
+    }
+  } finally {
+    sheet.remove();
+  }
+});
+
 test("a press on a mark opens Trace at the entry that began its step last", async () => {
   await openPage(at(STOPPED_COUNT));
   await until(() => marks().length === 4, "the marks never drew");
@@ -168,7 +227,7 @@ test("an SVG is drawn as an image, never inline, and one whose bytes are no imag
   );
   await until(() => image() !== null, "the picture never drew");
   expect(image()!.src).toBe("blob:1:image/svg+xml");
-  expect(shown()!.querySelector(".tf-picture svg")).toBeNull();
+  expect(shown()!.querySelector(".tf-picture svg:not(.tf-picture-shape)"), "no SVG but the marks' own shapes").toBeNull();
   image()!.dispatchEvent(new Event("error"));
   await until(() => why() !== "", "nothing was said");
   expect(why()).toBe("Could not draw the picture: its bytes are no image knobas can draw.");

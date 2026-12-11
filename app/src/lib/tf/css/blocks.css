@@ -334,10 +334,19 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-picture-room { position: relative; aspect-ratio: var(--tf-picture-ratio, auto); }
 .tf-picture-room > img { display: block; width: 100%; height: 100%; }
 .tf-picture-reading { margin: 0; color: var(--muted); font-size: calc(var(--t-sm) * var(--fs)); }
-/* A mark: the outline of its box in its tone, and the badge on the box's top-left corner, which keeps its size as the
-   picture is scaled. */
-.tf-picture-mark { --tone: var(--muted); position: absolute; box-sizing: border-box; border: 2px solid var(--tone); border-radius: 5px; text-decoration: none; }
+/* A mark: its item's shape in its tone, stretched over its box as the picture is scaled, its line and its badge keeping
+   their size (#2902). The badge's middle is where the shape begins: a box's top-left corner, an ellipse's outline at its
+   upper left ((1 - cos 45deg) / 2 of the box each way), the middle of a diamond's upper-left side. A mark that names no
+   shape is its box's frame. */
+.tf-picture-mark { --tone: var(--muted); position: absolute; box-sizing: border-box; border-radius: 5px; text-decoration: none; }
+.tf-picture-frame { border: 2px solid var(--tone); }
+.tf-picture-shape { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible; fill: color-mix(in srgb, var(--tone) 12%, transparent); stroke: var(--tone); stroke-width: 2px; }
+.tf-picture-shape > * { vector-effect: non-scaling-stroke; }
 .tf-picture-mark.tf-ok { --tone: var(--ok); } .tf-picture-mark.tf-warn { --tone: var(--warn); } .tf-picture-mark.tf-err { --tone: var(--err); } .tf-picture-mark.tf-info { --tone: var(--info); }
 .tf-picture-badge { position: absolute; top: -10px; left: -10px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 5px; border-radius: 10px; background: var(--tone); color: var(--tf-plate); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tf-picture-box > .tf-picture-badge { top: 0; left: 0; transform: translate(-50%, -50%); }
+.tf-picture-ellipse > .tf-picture-badge { top: 14.645%; left: 14.645%; transform: translate(-50%, -50%); }
+.tf-picture-diamond > .tf-picture-badge { top: 25%; left: 25%; transform: translate(-50%, -50%); }
 .tf-picture-count { font-weight: 400; }
-a.tf-picture-mark:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
+a.tf-picture-frame:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
+a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }

@@ -14,3 +14,12 @@ test("an SVG blob keeps its drawing and loses its script", async () => {
   expect(svg).toContain("<circle");
   expect(svg).not.toContain("script");
 });
+
+test("an SVG's text keeps the width its maker gave it, and no script in its place", async () => {
+  // A picture an adapter drew (#2902): its labels are measured in another font, so each names the width it must take.
+  const label = '<svg><text textLength="96.5" lengthAdjust="spacingAndGlyphs">Weigh</text><text textLength="javascript:x()" lengthAdjust="javascript:x()">Lift</text></svg>';
+  const svg = new DOMParser().parseFromString(await typedImageBlob(new TextEncoder().encode(label), "image/svg+xml").text(), "image/svg+xml");
+  const [weigh, lift] = [...svg.querySelectorAll("text")].map((text) => [text.getAttribute("textLength"), text.getAttribute("lengthAdjust")]);
+  expect(weigh).toEqual(["96.5", "spacingAndGlyphs"]);
+  expect(lift).toEqual([null, null]);
+});
