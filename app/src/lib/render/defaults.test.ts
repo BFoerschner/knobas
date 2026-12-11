@@ -131,7 +131,7 @@ describe("openLoose", () => {
     const steps = [{ step: "gunzip" as const }];
     const both: NamedPipeline[] = [{ id: "any", name: "Any", steps }, { id: "own", name: "Own", steps }];
     const rows: RendererDefault[] = [
-      { pattern: "Shipping/desadvIn.*", renderer: "", pipeline: "any" },
+      { pattern: "Shipping/desadvIn.*", renderer: "", pipeline: "any", scope: page },
       { pattern: "Shipping/desadvIn", renderer: "", pipeline: "own", scope: page },
     ];
     for (const list of [rows, [...rows].reverse()]) expect(defaultPipeline("Shipping/desadvIn", list, both, page)?.pipeline.id).toBe("own");

@@ -82,8 +82,8 @@ function takenBy(pattern: string, path: string, loose: boolean): string | null {
 /**
  * The rows of `defaults` whose pattern takes `path` on `page`, the one that decides first. Of two equally specific
  * patterns, the page's own row decides before one with no scope: `*.json` made a default on a message wins there over
- * the `*.json` every file shares, which it was saved beside (#2850). Before either, the one written as the file's own
- * name decides before one that takes it by its `.*` (#2891).
+ * the `*.json` every file shares, which it was saved beside (#2850). Of two still equal, the one that takes the path as
+ * it is decides before one that takes it by its `.*` (#2891).
  */
 function taking(path: string, defaults: readonly RendererDefault[], page: string | null): RendererDefault[] {
   return defaults
@@ -94,8 +94,8 @@ function taking(path: string, defaults: readonly RendererDefault[], page: string
     .sort(
       (a, b) =>
         specificity(b.by) - specificity(a.by) ||
-        Number(b.by === b.d.pattern) - Number(a.by === a.d.pattern) ||
         Number(scoped(b.d)) - Number(scoped(a.d)) ||
+        Number(b.by === b.d.pattern) - Number(a.by === a.d.pattern) ||
         a.at - b.at,
     )
     .map(({ d }) => d);
