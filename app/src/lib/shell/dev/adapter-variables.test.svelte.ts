@@ -3,10 +3,11 @@
  * value where a step set or changed it and a line while it holds. A pass of a loop is one column, a windowed one says
  * what it covers, and under the watch columns and writes join without moving what is drawn.
  */
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
+import type { SourceView } from "../../ipc/entity";
 import { COUNTED, LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, fakeClock, openPage, press, reads, shown, text, until, usePageHarness, valuesGrid, YARD } from "./page-harness";
+import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, text, until, usePageHarness, valuesGrid, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -105,4 +106,54 @@ test("under the watch a running transfer's grid gains columns and writes, and wh
   expect(valuesGrid.cell("status", "Berth") === status, "the drawn cells stay").toBe(true);
   expect(valuesGrid.row("status").at(-1), "its write joined").not.toBe("holds");
   expect(valuesGrid.scroller().scrollLeft).toBe(40);
+});
+
+/** A running item's values over a window of 40 passes of one entry each, the newest `last`. */
+function sliding(last: number): SourceView {
+  const passes = Array.from({ length: 40 }, (_, n) => last - 39 + n);
+  return {
+    actions: [],
+    sections: [
+      {
+        id: "page",
+        title: "Yard",
+        count: null,
+        deferred: false,
+        blocks: [
+          { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
+          {
+            type: "values_by_step",
+            columns: passes.map((n) => ({ label: String(n), tone: n === last ? "info" : "ok", first: n, last: n })),
+            writes: passes.map((n) => ({ name: "box", entry: n, at: new Date(NOON + n).toISOString(), after: { type: "text", text: `box ${n}` } })),
+            before: { label: `Before entry ${last - 39}`, values: [] },
+            focus: last,
+            window: { first: last - 39, last, total: last + 1 },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test("a wide grid opens with its focus in view, and as its window slides on the columns in view stay where they are", async () => {
+  // jsdom lays nothing out: the box is as wide as the page gives it on a small window.
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+  try {
+    fakeClock();
+    let n = 0;
+    await openPage(`${YARD}/sliding`, (handlers) => ({
+      ...handlers,
+      // Each read finds the window three passes on.
+      page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? sliding(500 + 3 * n++) : handlers["page_view"]!(args)),
+    }));
+    await until(() => valuesGrid().columns.at(-1) === "500*", "the grid never drew");
+    const opened = valuesGrid.scroller().scrollLeft;
+    // The names' 230 px, the column before's 148 and 40 of 104, less the 900 the box shows.
+    expect(opened).toBe(230 + 148 + 40 * 104 - 900);
+    await advanceWatch(2_000);
+    await until(() => valuesGrid().columns.at(-1) === "503*", "the next read never landed");
+    expect(valuesGrid.scroller().scrollLeft, "three columns went at its start").toBe(opened - 3 * 104);
+  } finally {
+    width.mockRestore();
+  }
 });
