@@ -166,6 +166,16 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
+    #[cfg(world = "1.14")]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.14.0",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
     #[cfg(world = "1.13")]
     wit_bindgen::generate!({
         world: "adapter",
