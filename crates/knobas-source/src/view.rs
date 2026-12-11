@@ -277,8 +277,8 @@ impl SourceView {
     /// and each chip worded and naming only keys of `keys`, the view state
     /// its page names (a key the page does not name is dropped from the
     /// address, so such a chip leads nowhere new), and each change of an
-    /// entry (#2860) named, with a value before or after that keeps its
-    /// shape ([`HeldValue::check`]).
+    /// entry (#2860) named, its `local` line not blank, with a value before or
+    /// after that keeps its shape ([`HeldValue::check`]).
     /// Battery clause 38.
     ///
     /// # Errors
@@ -388,6 +388,17 @@ impl SourceView {
                     let of = || format!("timeline entry {n} ({:?})", entry.text);
                     if change.name.trim().is_empty() {
                         return Err(format!("a change of {} has a blank name", of()));
+                    }
+                    if change
+                        .local
+                        .as_ref()
+                        .is_some_and(|line| line.trim().is_empty())
+                    {
+                        return Err(format!(
+                            "change {:?} of {} has a blank `local`: say what it is local to, or leave it out",
+                            change.name,
+                            of()
+                        ));
                     }
                     if change.before.is_none() && change.after.is_none() {
                         return Err(format!(
@@ -1751,11 +1762,13 @@ pub struct EntryChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after: Option<HeldValue>,
-    /// Whether it is local to one path through the item rather than the
-    /// item's own: drawn dashed. Left out when `false`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
-    pub local: bool,
+    /// The line of a name that is local to one path through the item, such as
+    /// `local to Map order`, as a [`ValueWrite`]'s; `None` for the item's
+    /// own. The change is drawn dashed and says the line on hover. Not blank
+    /// (battery clause 38). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub local: Option<String>,
 }
 
 /// A chip of a [`TimelineEntry`] (spec #2784, #2794): words that open an
@@ -3193,7 +3206,7 @@ mod tests {
                                     text: "lifting".into(),
                                     cut: true,
                                 }),
-                                local: false,
+                                local: None,
                             },
                             EntryChange {
                                 name: "statusIn".into(),
@@ -3215,7 +3228,7 @@ mod tests {
                                             .into(),
                                     },
                                 }),
-                                local: true,
+                                local: Some("local to Lift".into()),
                             },
                         ],
                     },
@@ -4092,8 +4105,8 @@ mod tests {
         }
     }
 
-    /// #2860, battery clause 38: an entry's changes are named, each with a
-    /// value before or after; a value's text is within [`VALUE_TEXT`],
+    /// #2860, battery clause 38: an entry's changes are named, a local one's
+    /// line not blank, each with a value before or after; a value's text is within [`VALUE_TEXT`],
     /// and its file is keyed, has a path and opens by a worded link on the
     /// page's keys. One file may stand in several values: what one write
     /// left is what the next one found.
@@ -4124,7 +4137,7 @@ mod tests {
         assert_eq!(
             checked(serde_json::json!([
                 { "name": "status", "before": text(""), "after": text("lifting") },
-                { "name": "gang", "before": text(&held), "local": true },
+                { "name": "gang", "before": text(&held), "local": "local to Unlash" },
                 { "name": "statusIn", "after": first },
                 { "name": "statusIn", "before": first, "after": file("m-5", "Restow/statusIn", "gzip", "tab") },
             ])),
@@ -4135,6 +4148,10 @@ mod tests {
             (
                 serde_json::json!({ "name": " ", "after": text("a") }),
                 format!("a change of {on} has a blank name"),
+            ),
+            (
+                serde_json::json!({ "name": "gang", "after": text("a"), "local": " " }),
+                format!("change \"gang\" of {on} has a blank `local`:"),
             ),
             (
                 serde_json::json!({ "name": "gang" }),
@@ -4162,16 +4179,18 @@ mod tests {
         }
     }
 
-    /// #2860: an entry's changes, a change's values and whether it is local,
-    /// and a value's `cut` are left out on the wire when unset.
+    /// #2860: an entry's changes, a change's values and its `local` line, and
+    /// a value's `cut` are left out on the wire when unset.
     #[test]
     fn an_entry_s_changes_leave_out_what_is_unset() {
         let wire = serde_json::json!([
             { "name": "status", "before": { "type": "text", "text": "valid" }, "after": { "type": "text", "text": "mapped" } },
-            { "name": "gang", "before": { "type": "text", "text": "Gang 3", "cut": true }, "local": true },
+            { "name": "gang", "before": { "type": "text", "text": "Gang 3", "cut": true }, "local": "local to Unlash" },
         ]);
         let changes: Vec<EntryChange> = serde_json::from_value(wire.clone()).unwrap();
-        assert!(changes[1].after.is_none() && changes[1].local && !changes[0].local);
+        assert_eq!(changes[1].after, None);
+        assert_eq!(changes[1].local.as_deref(), Some("local to Unlash"));
+        assert_eq!(changes[0].local, None);
         assert_eq!(serde_json::to_value(&changes).unwrap(), wire);
     }
 

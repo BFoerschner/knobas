@@ -253,6 +253,9 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
     .map((span) => ({ ...span, last: Math.min(span.last, last) }));
 }
 
+/** A name with the line of a local one, as the fixture's `variables::named`: in the block's writes and values and a trace entry's changes. */
+export const named = (name: string, local: string | null) => ({ name, ...(local === null ? {} : { local: `local to ${local}` }) });
+
 /** What a variable of transfer `transfer` of flow `flow` held, as the fixture's `variables::held` hands it to a block. */
 export function valueOf(transfer: string, flow: string, held: HeldValue): BlockValue {
   if ("message" in held) return { type: "file", file: messageFile(transfer, flow, held.message), opens: messageOpens(transfer, held.message) };
@@ -267,7 +270,6 @@ export function valueOf(transfer: string, flow: string, held: HeldValue): BlockV
  */
 export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end }: { first: number; end: number }, opening: (at: number) => Record<string, string[]>): ViewBlock {
   const last = end - 1;
-  const named = (name: string, local: string | null) => ({ name, ...(local === null ? {} : { local: `local to ${local}` }) });
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
   return {

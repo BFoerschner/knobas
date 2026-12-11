@@ -189,6 +189,9 @@ test("Trace names under each entry what it changed, a line each: before and afte
   await openPage(TRACE);
   await until(() => timeline().length === 3, "the trace never drew");
   expect(timeline().map((entry) => entry.changes)).toEqual(CHANGED);
+  // What a local one is local to is said on hover.
+  const says = changesOf(timeline.elements()[1]).map((change) => change.querySelector<HTMLElement>(".tf-tl-name")!.title);
+  expect(says).toEqual(["gang, local to Unlash", "status", "bay", "ordersOut", "statusIn", "crane, local to Lift"]);
 });
 
 test("a message an entry wrote is a chip in its change that opens it on Messages, and no chip beside the entry names it twice", async () => {

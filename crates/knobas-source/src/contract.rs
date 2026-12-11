@@ -1038,9 +1038,9 @@ where
     //     #2861, interface 1.14.0) only beside a `total` the entries end
     //     within, an `earlier` link only where entries stand before the
     //     first, worded and on those keys, and an entry's changes
-    //     (spec #2857, #2860, interface 1.14.0) named, each with a value
-    //     before or after that keeps its shape -- see
-    //     `SourceView::check_timelines`. On the same addresses and on every
+    //     (spec #2857, #2860, interface 1.14.0) named, a local one's line
+    //     not blank, each with a value before or after that keeps its
+    //     shape -- see `SourceView::check_timelines`. On the same addresses and on every
     //     item's detail, which names no keys. 33 and 35 to 39 hold on every
     //     tab a page head of those addresses names too (a trace stands on its
     //     item's *Trace* tab).

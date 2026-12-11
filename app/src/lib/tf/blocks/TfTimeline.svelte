@@ -11,7 +11,7 @@
   whether entries leave above them or join there.
 
   What an entry changed (#2860) stands under it, a line each, in every filter that keeps the entry: the name, what it was
-  and what it became, or *gone*. A local one's edge is dashed. A text is drawn on one line and said whole on hover; a loose
+  and what it became, or *gone*. A local one's edge is dashed, and its name says on hover what it is local to. A text is drawn on one line and said whole on hover; a loose
   file is a chip that opens its address, as an entry's chips are.
 
   A long list draws the window first: its first entries, more than the window holds, in the frame it lands or a filter
@@ -160,8 +160,8 @@
           {#if entry.changes !== undefined && entry.changes.length > 0}
             <ul class="tf-tl-changes" aria-label="Changes">
               {#each entry.changes as change, c (c)}
-                <li class={["tf-tl-change", { "tf-tl-local": change.local === true }]}>
-                  <span class="tf-mono tf-tl-name" title={change.local === true ? `${change.name}, local to one path` : change.name}>{change.name}</span>
+                <li class={["tf-tl-change", { "tf-tl-local": change.local !== undefined }]}>
+                  <span class="tf-mono tf-tl-name" title={change.local === undefined ? change.name : `${change.name}, ${change.local}`}>{change.name}</span>
                   {#if change.before !== undefined}{@render held(change.before, true)}{" "}<span class="tf-tl-to">→</span>{:else}<span class="tf-tl-to">=</span>{/if}
                   {#if change.after !== undefined}{@render held(change.after, false)}{:else}<span class="tf-tl-none">gone</span>{/if}
                 </li>

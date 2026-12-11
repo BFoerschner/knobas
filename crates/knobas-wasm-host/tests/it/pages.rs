@@ -954,7 +954,7 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
 }
 
 /// What a trace entry changed crosses typed (#2860, 1.14.0): a name with its
-/// value before and after, local or the transfer's own, a message as a loose
+/// value before and after, the line of a local one, a message as a loose
 /// file that opens its *Messages* tab, named there and by no chip besides, and
 /// a text past what a value holds cut and said to be. Clause 38 holds every
 /// transfer's trace the yard lists. A component built against 1.13.0 hands no
@@ -984,15 +984,15 @@ async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
     let changed: Vec<_> = lift
         .changes
         .iter()
-        .map(|c| (c.name.as_str(), c.local))
+        .map(|c| (c.name.as_str(), c.local.as_deref()))
         .collect();
     assert_eq!(
         changed,
         [
-            ("status", false),
-            ("bay", false),
-            ("ordersOut", false),
-            ("crane", true)
+            ("status", None),
+            ("bay", None),
+            ("ordersOut", None),
+            ("crane", Some("local to Lift"))
         ]
     );
     let status = &lift.changes[0];
@@ -1013,7 +1013,8 @@ async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
     assert!(lift.chips.is_empty(), "its change names it: {lift:?}");
     let lash = entries.iter().find(|e| e.label == "Lash").expect("Lash");
     let gone = lash.changes.iter().find(|c| c.name == "crane").unwrap();
-    assert!(gone.local && gone.before.is_some() && gone.after.is_none());
+    assert_eq!(gone.local.as_deref(), Some("local to Lift"));
+    assert!(gone.before.is_some() && gone.after.is_none());
 
     let stopped = rows
         .iter()

@@ -390,9 +390,9 @@ pub fn values_by_step(
     block
 }
 
-/// A name with the line of a local one, as the block's writes and values
-/// carry it.
-fn named(name: &str, local: Option<&str>) -> Json {
+/// A name with the line of a local one, as the block's writes and values and
+/// a trace entry's changes carry it.
+pub(crate) fn named(name: &str, local: Option<&str>) -> Json {
     match local {
         Some(step) => json!({ "name": name, "local": format!("local to {step}") }),
         None => json!({ "name": name }),

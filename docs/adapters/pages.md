@@ -223,13 +223,13 @@ What your source records of one item, entry by entry (1.11.0), such as a trace. 
 ```json
 {"at": "2026-12-01T11:59:40.120Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 2 of 3", "changes": [
   {"name": "status", "before": {"type": "text", "text": "unlashing"}, "after": {"type": "text", "text": "lifting"}},
-  {"name": "gang", "before": {"type": "text", "text": "Gang 3"}, "local": true},
+  {"name": "gang", "before": {"type": "text", "text": "Gang 3"}, "local": "local to Unlash"},
   {"name": "ordersOut", "after": {"type": "file",
     "file": {"key": "rail-89806311-m2", "path": "Restow/ordersOut", "content_type": "application/edifact", "size": 185, "unchanging": true},
     "opens": {"label": "ordersOut", "path": "transfer/rail-89806311", "state": {"tab": ["messages"], "message": ["rail-89806311-m2"]}}}}]}
 ```
 
-Leave out `before` where the name had no value and `after` where it is gone, but not both. `local` says the value belongs to one path through the item and not to the item as a whole, and its line is dashed. A value is a text or a loose file. knobas keeps a text to one line and shows its whole on hover. A text holds at most 64 KiB (`view::VALUE_TEXT`): cut a longer one and set `"cut": true` beside it. A loose file is named as your file list names it ([Loose files](#loose-files)), and is drawn as a chip with the words of `opens`, whose address a press opens. The same file may stand in several values: what one write left is what the next one finds. knobas reads none of its bytes for the trace. Where a change names a message, leave out the entry's own chip for it, or the reader sees it twice. The filter keeps an entry's changes with the entry. Clause 38 fails a change with a blank name or with no value at all, a text past the limit, and a file without a key, a path or a worded link on your `state_keys`.
+Leave out `before` where the name had no value and `after` where it is gone, but not both. `local` is the line of a name that only one path of the item sees, such as `local to Unlash`, the same line a [values by step](#values-by-step) write of it has, so you hand one change to both. knobas draws the change dashed and says the line on hover. A value is a text or a loose file. knobas keeps a text to one line and shows its whole on hover. A text holds at most 64 KiB (`view::VALUE_TEXT`): cut a longer one and set `"cut": true` beside it. A loose file is named as your file list names it ([Loose files](#loose-files)), and is drawn as a chip with the words of `opens`, whose address a press opens. The same file may stand in several values: what one write left is what the next one finds. knobas reads none of its bytes for the trace. Where a change names a message, leave out the entry's own chip for it, or the reader sees it twice. The filter keeps an entry's changes with the entry. Clause 38 fails a change with a blank name, a blank `local` or no value at all, a text past the limit, and a file without a key, a path or a worded link on your `state_keys`.
 
 ### File list
 

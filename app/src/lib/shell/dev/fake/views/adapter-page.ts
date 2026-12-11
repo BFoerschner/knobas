@@ -39,7 +39,7 @@ import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart } from "./messages";
-import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -722,10 +722,9 @@ function changesOf(entry: Entry, one: Transfer): { changes?: EntryChange[] } {
   const held = (value: HeldValue) => valueOf(one.row.key, one.about.flow, value);
   const changes = entry.changes.map(
     ({ name, local, before, after }): EntryChange => ({
-      name,
+      ...named(name, local),
       ...(before === null ? {} : { before: held(before) }),
       ...(after === null ? {} : { after: held(after) }),
-      ...(local === null ? {} : { local: true }),
     }),
   );
   return changes.length === 0 ? {} : { changes };
@@ -736,9 +735,9 @@ function changesOf(entry: Entry, one: Transfer): { changes?: EntryChange[] } {
  * where it failed or waits, a chip of its lane opens the yard's table scoped to it.
  */
 function chipsOf(entry: Entry, one: Transfer, lane: string): { chips?: TimelineChip[] } {
-  const named = entry.changes.flatMap(({ after }) => (after !== null && "message" in after ? [after.message] : []));
+  const changed = entry.changes.flatMap(({ after }) => (after !== null && "message" in after ? [after.message] : []));
   const wrote = entry.heading ? messagesWrittenAt(one.about.flow, entry.step, entry.pass) : [];
-  const chips = messageChips(one.row.key, wrote.filter((place) => !named.includes(place)));
+  const chips = messageChips(one.row.key, wrote.filter((place) => !changed.includes(place)));
   if (entry.told === "rested" && (entry.tone === "err" || entry.tone === "warn")) chips.push({ label: lane, path: "", state: { scope: [one.lane] } });
   return chips.length === 0 ? {} : { chips };
 }

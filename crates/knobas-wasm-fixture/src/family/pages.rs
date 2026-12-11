@@ -1739,7 +1739,7 @@ fn message_chips(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
 fn changes(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
     let held = |value: &crate::variables::Value| crate::variables::held(&t.key, t.flow, value);
     let each = entry.changes.iter().map(|change| {
-        let mut one = json!({ "name": change.name, "local": change.local.is_some() });
+        let mut one = crate::variables::named(change.name, change.local);
         if let Some(before) = &change.before {
             one["before"] = held(before);
         }

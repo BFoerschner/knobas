@@ -2194,10 +2194,12 @@ before?: HeldValue,
  */
 after?: HeldValue, 
 /**
- * Whether it is local to one path through the item rather than the
- * item's own: drawn dashed. Left out when `false`.
+ * The line of a name that is local to one path through the item, such as
+ * `local to Map order`, as a [`ValueWrite`]'s; `None` for the item's
+ * own. The change is drawn dashed and says the line on hover. Not blank
+ * (battery clause 38). Left out when `None`.
  */
-local?: boolean, };
+local?: string, };
 
 /**
  * What a [`TreeEntry`] is, as git records it.
