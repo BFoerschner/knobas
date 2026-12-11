@@ -7,7 +7,7 @@
 use knobas_source::Tone;
 use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
-use knobas_source::view::{Block, SourceView};
+use knobas_source::view::{Block, HeldValue, SourceView, VALUE_TEXT};
 use knobas_source::{Source, SourceError};
 use knobas_wasm_host::WasmAdapter;
 use serde_json::json;
@@ -559,7 +559,7 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
 
 /// From the 1.14.0 build on the yard runs two flows that loop (#2859): a
 /// *Count*, whose steps name their pass and which stops in its third, and a
-/// *Tally*, whose trace holds 527 entries, the first 500 sent with how many
+/// *Tally*, whose trace holds 527 entries, 500 of them sent with how many
 /// there are. The 1.13.0 build's yard holds the same keys in the three flows
 /// it always had. What their entries changed is the fixture's own tests'.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1010,6 +1010,7 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
                 opens,
                 pick,
                 total,
+                ..
             } => Some((files.len(), opens.clone(), pick.clone(), *total)),
             _ => None,
         })
@@ -1024,7 +1025,13 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
             Some(8),
         )
     );
-    let (entries, _) = timeline_of(source.as_ref(), &key).await;
+    // In the 1.13.0 build: from 1.14.0 on the entry's change names the
+    // message, and the chip is not drawn twice (#2860).
+    let chips = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config.clone(),
+    );
+    let (entries, _) = timeline_of(chips.as_ref(), &key).await;
     let chipped: Vec<(String, knobas_source::page::ViewState)> = entries
         .iter()
         .flat_map(|e| e.chips.iter())
@@ -1074,6 +1081,355 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     );
 }
 
+/// What a trace entry changed crosses typed (#2860, 1.14.0): a name with its
+/// value before and after, the line of a local one, a message as a loose
+/// file that opens its *Messages* tab, named there and by no chip besides, and
+/// a text past what a value holds cut and said to be. Clause 38 holds every
+/// transfer's trace the yard lists. A component built against 1.13.0 hands no
+/// change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    for row in &rows {
+        let view = source.page_view(&trace_tab(&row.key)).await;
+        let view = view.unwrap().unwrap();
+        assert_eq!(view.check_timelines(&keys), Ok(()), "{}", row.key);
+    }
+    let text = |value: &Option<HeldValue>| match value {
+        Some(HeldValue::Text { text, cut }) => Some((text.clone(), *cut)),
+        _ => None,
+    };
+    let load = rows
+        .iter()
+        .find(|row| word(row, 3) == "Load" && word(row, 0) == "done")
+        .expect("a Load that is done");
+    let (entries, _) = timeline_of(source.as_ref(), &load.key).await;
+    let lift = entries.iter().find(|e| e.label == "Lift").expect("Lift");
+    let changed: Vec<_> = lift
+        .changes
+        .iter()
+        .map(|c| (c.name.as_str(), c.local.as_deref()))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            ("status", None),
+            ("bay", None),
+            ("ordersOut", None),
+            ("crane", Some("local to Lift"))
+        ]
+    );
+    let status = &lift.changes[0];
+    assert_eq!(text(&status.before), Some(("picking".to_owned(), false)));
+    assert_eq!(text(&status.after), Some(("lifting".to_owned(), false)));
+    assert_eq!(lift.changes[1].before, None, "it had no bay");
+    let Some(HeldValue::File { file, opens }) = &lift.changes[2].after else {
+        panic!("a message: {:?}", lift.changes[2]);
+    };
+    let message = format!("{}-m2", load.key);
+    assert_eq!(
+        (&file.key, file.path.as_str()),
+        (&message, "Load/ordersOut")
+    );
+    assert_eq!(opens.label, "ordersOut");
+    assert_eq!(opens.path, format!("transfer/{}", load.key));
+    assert_eq!(opens.state["message"], [message]);
+    assert!(lift.chips.is_empty(), "its change names it: {lift:?}");
+    let lash = entries.iter().find(|e| e.label == "Lash").expect("Lash");
+    let gone = lash.changes.iter().find(|c| c.name == "crane").unwrap();
+    assert_eq!(gone.local.as_deref(), Some("local to Lift"));
+    assert!(gone.before.is_some() && gone.after.is_none());
+
+    let stopped = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a Count that stopped");
+    let (entries, _) = timeline_of(source.as_ref(), &stopped.key).await;
+    let mut lists = entries
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| c.name == "packingList");
+    let (list, cut) = text(&lists.next().expect("its packing list").after).unwrap();
+    assert!(cut && list.len() <= VALUE_TEXT && list.len() > 65_000);
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let (entries, _) = timeline_of(older.as_ref(), &load.key).await;
+    assert!(!entries.is_empty() && entries.iter().all(|e| e.changes.is_empty()));
+}
+
+/// A loop crosses as one step with its passes (#2865, 1.14.0): the Count that
+/// walked twelve bays draws three segments, the second with a pass for each
+/// bay, told by it, each opening *Trace* at its first entry; the one that
+/// stopped in its third has three passes, the last toned as it stands; and
+/// the Tally's 130 passes are one step, of which its window shows 125. Clause
+/// 36 holds each. A component built against 1.13.0 hands no pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_s_passes_cross_typed_and_a_1_13_component_hands_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let one = |flow: &str, state: &str| {
+        let mut rows = rows.iter();
+        let found = rows.find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let bar = async |source: &dyn Source, key: &str| {
+        let view = source.page_view(&trace_tab(key)).await.unwrap().unwrap();
+        assert_eq!(view.check_steps(&keys), Ok(()), "{key}");
+        let blocks = view.every_block().into_iter();
+        let mut bars = blocks.filter_map(|block| match block {
+            Block::Steps { steps, .. } => Some(steps.clone()),
+            _ => None,
+        });
+        bars.next().expect("a steps bar")
+    };
+
+    let walked = one("Count", "done");
+    let steps = bar(source.as_ref(), &walked).await;
+    let named: Vec<(&str, Tone, usize)> = steps
+        .iter()
+        .map(|step| (step.name.as_str(), step.tone, step.passes.len()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("Open", Tone::Ok, 0),
+            ("Locate to Compare", Tone::Ok, 12),
+            ("Close", Tone::Ok, 0)
+        ]
+    );
+    let (entries, _) = timeline_of(source.as_ref(), &walked).await;
+    for (n, pass) in steps[1].passes.iter().enumerate() {
+        assert_eq!(pass.label, format!("B{:02}", n + 1));
+        let state = pass.state.as_ref().expect("it opens its first entry");
+        assert_eq!(state["tab"], ["trace"]);
+        let at: usize = state["entry"][0].parse().unwrap();
+        let text = format!("Step 2 of 5, pass {}", n + 1);
+        assert_eq!(entries[at].text, text, "the pass' first entry");
+    }
+
+    let stopped = bar(source.as_ref(), &one("Count", "failed")).await;
+    let tones: Vec<Tone> = stopped[1].passes.iter().map(|pass| pass.tone).collect();
+    assert_eq!((stopped.len(), stopped[1].tone), (2, Tone::Err));
+    assert_eq!(tones, [Tone::Ok, Tone::Ok, Tone::Err]);
+    assert!(stopped[1].passes[2].tip.contains("Compare failed."));
+
+    let long = bar(source.as_ref(), &one("Tally", "failed")).await;
+    let named: Vec<(&str, usize)> = long
+        .iter()
+        .map(|step| (step.name.as_str(), step.passes.len()))
+        .collect();
+    assert_eq!(named, [("Place to Weigh", 125)]);
+    assert_eq!(long[0].passes[0].label, "6");
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let steps = bar(older.as_ref(), &walked).await;
+    assert!(!steps.is_empty() && steps.iter().all(|step| step.passes.is_empty()));
+}
+
+/// The timeline `address` answers, as what it says of its window: the first
+/// and last entry's text and how many there are, `start`, `total`, `focus`
+/// and the `earlier` link.
+#[derive(Debug)]
+struct Part {
+    entries: Vec<knobas_source::view::TimelineEntry>,
+    said: (Option<u64>, Option<u64>, Option<u64>),
+    earlier: Option<(String, knobas_source::page::ViewState)>,
+}
+
+fn part_of(view: &SourceView) -> Part {
+    let timeline = view
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Timeline {
+                entries,
+                start,
+                total,
+                focus,
+                earlier,
+            } => Some(Part {
+                entries: entries.clone(),
+                said: (*start, *total, *focus),
+                earlier: earlier.clone().map(|link| (link.label, link.state)),
+            }),
+            _ => None,
+        });
+    timeline.unwrap_or_else(|| panic!("a timeline: {view:?}"))
+}
+
+/// The window the steps block, the file list and the values by step block of
+/// `view` say they cover.
+fn windows_of(view: &SourceView) -> Vec<Option<(u64, u64, u64)>> {
+    let said = |window: &Option<knobas_source::view::ViewWindow>| {
+        window.map(|window| (window.first, window.last, window.total))
+    };
+    let blocks = view.every_block().into_iter();
+    blocks
+        .filter_map(|block| match block {
+            Block::Steps { window, .. }
+            | Block::FileList { window, .. }
+            | Block::ValuesByStep { window, .. } => Some(said(window)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A long trace is read from its newest end (#2861, 1.14.0): the Tally of
+/// 527 entries answers 27 to 526, says where they begin and leads to the 500
+/// before, which its `from` answers. The steps bar and the messages cover the
+/// same window and say so. An address that leads to an entry or a message
+/// outside of it shows the window that holds it, with `focus` a place among
+/// the entries sent. Clauses 36, 38 and 43 hold each of these addresses,
+/// which the battery does not reach. A component built against 1.13.0 says no
+/// window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_window() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let long = rows
+        .iter()
+        .find(|row| word(row, 3) == "Tally")
+        .expect("a Tally")
+        .key
+        .clone();
+    let state = |pairs: &[(&str, &str)]| -> knobas_source::page::ViewState {
+        let pairs = pairs.iter();
+        pairs
+            .map(|(key, value)| ((*key).to_owned(), vec![(*value).to_owned()]))
+            .collect()
+    };
+    let read = async |pairs: &[(&str, &str)]| {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{long}"));
+        address.state = state(pairs);
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        assert_eq!(view.check_timelines(&keys), Ok(()), "{pairs:?}");
+        assert_eq!(view.check_steps(&keys), Ok(()), "{pairs:?}");
+        assert_eq!(view.check_file_lists(&keys), Ok(()), "{pairs:?}");
+        view
+    };
+    let newest = read(&[("tab", "trace")]).await;
+    let part = part_of(&newest);
+    assert_eq!(part.entries.len(), 500);
+    assert_eq!(part.said, (Some(27), Some(527), None));
+    assert_eq!(part.entries[0].text, "Weigh worked");
+    assert_eq!(part.entries[499].tone, Tone::Err);
+    let before = state(&[("tab", "trace"), ("from", "0")]);
+    assert_eq!(
+        part.earlier,
+        Some(("Read the 500 before".to_owned(), before))
+    );
+    assert_eq!(windows_of(&newest), [Some((27, 526, 527))]);
+
+    let older = read(&[("tab", "trace"), ("from", "0")]).await;
+    let part = part_of(&older);
+    assert_eq!(part.entries.len(), 500);
+    assert_eq!(part.said, (Some(0), Some(527), None));
+    assert_eq!(part.entries[0].text, "Step 1 of 4");
+    assert_eq!(part.earlier, None, "nothing is before the first");
+    assert_eq!(windows_of(&older), [Some((0, 499, 527))]);
+
+    // A step's press in either window opens its entry in that window.
+    for (view, window) in [(&newest, (27, 526, 527)), (&older, (0, 499, 527))] {
+        let blocks = view.every_block();
+        let Some(Block::Steps { steps, .. }) = blocks
+            .into_iter()
+            .find(|block| matches!(block, Block::Steps { .. }))
+        else {
+            panic!("a steps bar: {view:?}");
+        };
+        let step = steps.last().expect("the window falls in a step");
+        // The loop's last pass, whose first entry the window holds.
+        let pass = step.passes.last().expect("the loop's passes");
+        let state = pass.state.clone().expect("a pass opens its entry");
+        let pairs: Vec<(&str, &str)> = state
+            .iter()
+            .map(|(key, values)| (key.as_str(), values[0].as_str()))
+            .collect();
+        let opened = read(&pairs).await;
+        assert_eq!(windows_of(&opened), [Some(window)]);
+        let part = part_of(&opened);
+        let focus = usize::try_from(part.said.2.expect("it leads to the step")).unwrap();
+        assert!(part.entries[focus].heading);
+        assert_eq!(part.entries[focus].label, "Place");
+    }
+    // One outside of the newest window, as a link kept from before names it:
+    // the 500 it stands among, the ones *Read the 500 before* shows.
+    let opened = read(&[("tab", "trace"), ("entry", "2")]).await;
+    let part = part_of(&opened);
+    assert_eq!(part.said, (Some(0), Some(527), Some(2)));
+    assert_eq!(part.entries[2].text, "Step 2 of 4");
+
+    // The messages the window's entries wrote, without the one a message
+    // written again follows where the window begins after it.
+    let files = |view: &SourceView| -> Vec<(String, Option<String>)> {
+        let blocks = view.every_block().into_iter();
+        let files = blocks.filter_map(|block| match block {
+            Block::FileList { files, .. } => Some(files.clone()),
+            _ => None,
+        });
+        files
+            .flatten()
+            .map(|one| (one.file.key, one.file.follows))
+            .collect()
+    };
+    let message = |n: &str| format!("{long}-{n}");
+    let newest = read(&[("tab", "messages")]).await;
+    assert_eq!(
+        files(&newest),
+        ["m5", "big", "kept", "gone"].map(|n| (message(n), None))
+    );
+    assert_eq!(windows_of(&newest), [Some((27, 526, 527)); 2]);
+    let first = message("m1");
+    let opened = read(&[("tab", "messages"), ("message", &first)]).await;
+    assert_eq!(
+        files(&opened),
+        ["m1", "m2", "m3", "m4"].map(|n| (message(n), None))
+    );
+    assert_eq!(windows_of(&opened), [Some((0, 499, 527)); 2]);
+
+    // So do the variables (#2862), in the window before too.
+    for (pairs, window) in [
+        (&[("tab", "variables")][..], (27, 526, 527)),
+        (&[("tab", "variables"), ("from", "0")], (0, 499, 527)),
+    ] {
+        let view = read(pairs).await;
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{pairs:?}");
+        assert_eq!(windows_of(&view), [Some(window); 2]);
+    }
+
+    // Every other transfer's trace is whole, and no block says a window.
+    let load = first_in(source.as_ref(), "done").await;
+    let whole = source.page_view(&trace_tab(&load.key)).await;
+    let whole = whole.unwrap().unwrap();
+    assert_eq!(windows_of(&whole), [None]);
+    assert_eq!(part_of(&whole).said, (None, None, None));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let view = older.page_view(&trace_tab(&long)).await.unwrap().unwrap();
+    assert_eq!(windows_of(&view), [None]);
+    let part = part_of(&view);
+    assert_eq!((part.said.0, part.earlier), (None, None));
+}
+
 /// The steps a transfer's address draws after its head (#2792), as
 /// `(name, tone, view state)`.
 async fn steps_of(
@@ -1086,7 +1442,7 @@ async fn steps_of(
         .expect("the read crosses")
         .expect("the fixture has the page");
     let blocks = &view.sections[0].blocks;
-    let [Block::PageHead { tabs, .. }, Block::Steps { steps }, ..] = &blocks[..] else {
+    let [Block::PageHead { tabs, .. }, Block::Steps { steps, .. }, ..] = &blocks[..] else {
         panic!("a head, then its steps: {view:?}");
     };
     let tabs: Vec<_> = tabs

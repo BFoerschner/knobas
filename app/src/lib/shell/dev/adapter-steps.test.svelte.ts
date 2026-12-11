@@ -1,12 +1,14 @@
 /**
  * A *Steps* block over the fake (#2792): a transfer's head draws the steps its trace reached, the last toned as it
  * stands and each with its tip, above the head's tabs; a step that names a view state goes there and reads, and one that
- * names none is not pressable.
+ * names none is not pressable. A loop is one segment with a tick for each of its passes (#2865).
  */
+import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import type { SourceView } from "../../ipc/entity";
-import { openPage, press, reads, shown, steps, text, title, until, usePageHarness, YARD } from "./page-harness";
+import { COUNTED, LONG, STOPPED_COUNT } from "./fake/views/adapter-page";
+import { openPage, press, reads, shown, steps, text, timeline, title, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -75,4 +77,81 @@ test("a step that names no view state draws no press", async () => {
     { tip: "Weigh, waiting", pressable: false },
   ]);
   expect(steps.drawn()).toEqual(["ok", "warn"]);
+});
+
+// -- A loop's passes (#2865).
+
+const bays = (n: number) => Array.from({ length: n }, (_, i) => `B${String(i + 1).padStart(2, "0")}`);
+
+test("a loop is one segment named with how many passes ran, a tick for each, and a tick opens Trace at its pass's first entry", async () => {
+  await openPage(`${YARD}/transfer/${COUNTED}`);
+  await until(() => steps().length > 0, "the steps never drew");
+  expect(steps.names()).toEqual(["Open", "Locate to Compare · 12 passes", "Close"]);
+  expect(steps.drawn()).toEqual(["ok", "ok", "ok"]);
+  const passes = steps.passes(1);
+  expect(passes.map((pass) => pass.says)).toEqual(bays(12).map((bay, i) => `${bay}: pass ${i + 1}`));
+  expect(new Set(passes.map((pass) => pass.drawn))).toEqual(new Set(["ok"]));
+  // A link made as HTML's draws nothing inside an SVG.
+  const bar = steps.segment(1).closest('[aria-label="Steps"]')!;
+  expect([steps.segment(1), steps.pass(1, 0)].map((el) => el.namespaceURI === bar.namespaceURI)).toEqual([true, true]);
+  expect([steps.passes(0), steps.passes(2)], "a step without passes has no ticks").toEqual([[], []]);
+
+  press(steps.pass(1, 2));
+  // Open's heading (0), then three headings a pass: the third pass begins at entry 7.
+  await until(() => timeline.marked().length === 1, "the pass's entry was never marked");
+  expect(location.hash).toBe(`${YARD}/transfer/${COUNTED}?entry=7&tab=trace`);
+  expect(timeline.marked()).toEqual([["Locate", "Step 2 of 5, pass 3"]]);
+});
+
+test("a loop that stopped is drawn in its last pass's tone, and that pass's tick alone is in it", async () => {
+  await openPage(`${YARD}/transfer/${STOPPED_COUNT}`);
+  await until(() => steps().length > 0, "the steps never drew");
+  expect(steps.names()).toEqual(["Open", "Locate to Compare · 3 passes"]);
+  expect(steps.drawn()).toEqual(["ok", "err"]);
+  expect(steps.passes(1).map((pass) => pass.drawn)).toEqual(["ok", "ok", "err"]);
+  expect(steps.passes(1)[2]!.says).toBe("B03: pass 3. Compare failed. The bay holds one container more than its plan.");
+});
+
+test("a loop of 130 passes is one segment of the window it is drawn from", async () => {
+  await openPage(`${YARD}/transfer/${LONG}`);
+  await until(() => steps().length > 0, "the steps never drew");
+  expect(steps.names()).toEqual(["Place to Weigh · 125 passes"]);
+  expect(steps.passes(0)).toHaveLength(125);
+  expect(steps.passes(0)[0]!.says).toBe("6: pass 6");
+  expect(steps.passes(0).at(-1)!.drawn).toBe("err");
+});
+
+test("a pass that names no view state draws a tick no press reaches, and says its label alone where it has no tip", async () => {
+  const pass = { label: "B01", tone: "ok" as const, tip: "" };
+  const view: SourceView = {
+    actions: [],
+    sections: [{ id: "page", title: "Yard", count: null, deferred: false, blocks: [{ type: "steps", steps: [{ name: "Weigh", tone: "ok", tip: "Weigh, done", state: { tab: ["trace"] }, passes: [pass] }] }] }],
+  };
+  await openPage(`${YARD}/somewhere`, (handlers) => ({ ...handlers, page_view: () => view }));
+  await until(() => steps().length === 1, "the steps never drew");
+  expect(steps.names()).toEqual(["Weigh · 1 pass"]);
+  expect(steps()).toEqual([{ tip: "Weigh, done", pressable: true }]);
+  expect(steps.passes(0)).toEqual([{ says: "B01", drawn: "ok", opens: null }]);
+});
+
+test("a loop's ticks are one stop of Tab, its last pass', and the arrow keys walk them", async () => {
+  await openPage(`${YARD}/transfer/${LONG}`);
+  await until(() => steps().length > 0, "the steps never drew");
+  const stops = () => [...steps.pass(0, 0).parentElement!.querySelectorAll("a")].flatMap((tick, p) => (tick.getAttribute("tabindex") === "0" ? [p] : []));
+  expect(stops()).toEqual([124]);
+  (steps.pass(0, 124) as unknown as SVGAElement).focus();
+  const key = (name: string, more: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true, ...more });
+    document.activeElement!.dispatchEvent(event);
+    flushSync();
+    return event.defaultPrevented;
+  };
+  const at = () => document.activeElement?.getAttribute("aria-label");
+  expect([key("ArrowLeft"), at(), stops()]).toEqual([true, "129: pass 129", [123]]);
+  expect([key("Home"), at(), stops()]).toEqual([true, "6: pass 6", [0]]);
+  expect([key("ArrowLeft"), at()], "it stops at the first").toEqual([true, "6: pass 6"]);
+  expect([key("ArrowRight"), at()]).toEqual([true, "7: pass 7"]);
+  // *At a step* takes these, and knobas' own back takes an arrow with a modifier.
+  expect([key("ArrowDown"), key("ArrowUp"), key("ArrowLeft", { altKey: true }), at()]).toEqual([false, false, false, "7: pass 7"]);
+  expect([key("End"), stops()]).toEqual([true, [124]]);
 });

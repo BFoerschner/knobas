@@ -18,7 +18,7 @@
  * attachment, a message to scroll.
  */
 import { onFakeReset } from "../../fake-seed";
-import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock } from "../../../../ipc/entity";
+import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock, ViewWindow } from "../../../../ipc/entity";
 import { frameLoose } from "../../../../ipc/sources";
 import { nameAfter } from "../../../../render/pipeline";
 
@@ -105,16 +105,24 @@ export function messageFile(transfer: string, flow: string, place: number): Loos
   };
 }
 
+/** A window of a transfer's trace, as the fixture's `Shown` hands it to its messages (#2861). */
+export interface TracePart {
+  window: ViewWindow;
+  /** The messages the window's entries wrote, by place. */
+  places: readonly number[];
+}
+
 /**
  * Transfer `transfer`'s *Messages* tab of flow `flow`, whose steps are `steps`, as the fixture's `file_list`; a failed
- * one's three more after them (#2843).
+ * one's three more after them (#2843). Over a window of a long trace (`part`, #2861), what its entries wrote alone.
  */
-export function messagesOf(transfer: string, flow: string, steps: readonly string[], failed = false): ViewBlock {
-  const files: FileListEntry[] = MESSAGES.map((_, at) => ({
-    file: messageFile(transfer, flow, at + 1),
-    line: `Written by ${steps[writerOf(flow, at + 1).step - 1] ?? "Start"}`,
+export function messagesOf(transfer: string, flow: string, steps: readonly string[], failed = false, part: TracePart | null = null): ViewBlock {
+  const places = MESSAGES.map((_, at) => at + 1).filter((place) => part === null || part.places.includes(place));
+  const files: FileListEntry[] = places.map((place) => ({
+    file: messageFile(transfer, flow, place),
+    line: `Written by ${steps[writerOf(flow, place).step - 1] ?? "Start"}`,
   }));
-  if (failed) {
+  if (failed && (part === null || part.window.last + 1 === part.window.total)) {
     const line = `Written by ${steps.at(-1) ?? "Start"}`;
     files.push(
       { file: { key: `${transfer}-big`, path: `${flow}/manifestOut`, content_type: "application/xml", size: BIG, unchanging: true }, line },
@@ -122,7 +130,20 @@ export function messagesOf(transfer: string, flow: string, steps: readonly strin
       { file: { key: `${transfer}-gone`, path: `${flow}/ackIn`, content_type: "application/json", unchanging: true }, line },
     );
   }
-  return { type: "file_list", files, pick: MESSAGE_PICK };
+  // A message written again stands without the one it follows where the window begins between them.
+  for (const { file } of files) if (!files.some((one) => one.file.key === file.follows)) delete file.follows;
+  return { type: "file_list", files, pick: MESSAGE_PICK, ...(part === null ? {} : { window: part.window }) };
+}
+
+/**
+ * The entry of `trace`, transfer `transfer`'s of flow `flow`, that wrote the message keyed `key`, as the fixture's
+ * `messages::entry_of` (#2861): its step's heading, a failed transfer's three more at the trace's end.
+ */
+export function messageEntry(key: string, transfer: string, flow: string, trace: readonly { heading: boolean; step: number; pass: number | null }[]): number | undefined {
+  const name = key.startsWith(`${transfer}-`) ? key.slice(transfer.length + 1) : "";
+  if (["big", "kept", "gone"].includes(name)) return trace.length - 1;
+  const at = trace.findIndex((entry) => entry.heading && messagesWrittenAt(flow, entry.step, entry.pass).some((place) => name === `m${place}`));
+  return at < 0 ? undefined : at;
 }
 
 /** The most messages *Overview*'s short list names (#2869), as the fixture's `messages::SHORT`. */
@@ -133,8 +154,8 @@ const SHORT = 4;
  * list drawn short, each row opening that tab with its message picked, cut at the first {@link SHORT} with how many
  * there are (#2869).
  */
-export function shortMessagesOf(transfer: string, flow: string, steps: readonly string[], failed = false): ViewBlock {
-  const list = messagesOf(transfer, flow, steps, failed) as Extract<ViewBlock, { type: "file_list" }>;
+export function shortMessagesOf(transfer: string, flow: string, steps: readonly string[], failed = false, part: TracePart | null = null): ViewBlock {
+  const list = messagesOf(transfer, flow, steps, failed, part) as Extract<ViewBlock, { type: "file_list" }>;
   const cut = list.files.length > SHORT ? { files: list.files.slice(0, SHORT), total: list.files.length } : {};
   return { ...list, opens: { tab: [MESSAGES_TAB] }, ...cut };
 }
@@ -170,11 +191,11 @@ function opening(transfer: string, place: number): { path: string; state: Record
 }
 
 /**
- * The chips of the trace entry heading step `step` (from 1) of transfer `transfer` of flow `flow` in pass `pass`
- * (#2847), as the fixture's `messages::chips`: one for each message the step wrote, one written again saying so.
+ * The chips of a trace entry of transfer `transfer` that heads a step which wrote the messages at `places` (#2847), as
+ * the fixture's `messages::chips`: one for each, one written again saying so.
  */
-export function messageChips(transfer: string, flow: string, step: number, pass: number | null): TimelineChip[] {
-  return messagesWrittenAt(flow, step, pass).map((place) => messageOpens(transfer, place));
+export function messageChips(transfer: string, places: readonly number[]): TimelineChip[] {
+  return places.map((place) => messageOpens(transfer, place));
 }
 
 /** The chip that opens transfer `transfer`'s message `place` (from 1), one written again saying so. */

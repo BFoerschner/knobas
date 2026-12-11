@@ -47,17 +47,19 @@
 //! **A transfer's trace** (#2790): its address answers the trace the
 //! fixture derives from the clock (`lanes::trace`), from the 1.11.0 build
 //! on. Its head has two tabs, *Overview* and *Trace* (`tab=trace`), and a
-//! *Steps* block after it, a segment per step the trace reached (#2792); a
+//! *Steps* block after it, a segment per step the trace reached (#2792), a
+//! loop one with a tick per pass from the 1.14.0 build on (#2865); a
 //! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
-//! draws the trace as a *Timeline* block (#2794), its first
-//! `TIMELINE_ENTRIES` and how many there are past that, its `focus` the
-//! entry `entry` names (#2810); an entry where the transfer failed or waits
+//! draws the trace as a *Timeline* block (#2794), at most
+//! `TIMELINE_ENTRIES` of it and how many there are, from the 1.14.0 build on
+//! the newest ones and the way to those before (`from`, [`Shown`], #2861),
+//! its `focus` the entry `entry` names (#2810); an entry where the transfer failed or waits
 //! carries a chip of its lane, which opens the yard's table scoped to it.
 //!
 //! **A transfer's variables** (#2862, 1.14.0): a tab *Variables*
 //! (`tab=variables`) draws what the trace wrote as a *values by step* block
 //! (`variables.rs`), a pass of a loop one column, and of a trace past 500
-//! entries its newest 500.
+//! entries those the address shows.
 //!
 //! **The yard's channels** (#2796, 1.11.0): a third tab, *Channels*
 //! (`tab=channels`), lists the channels (`channels.rs`) of the lane the rail
@@ -137,12 +139,17 @@ pub(crate) fn page_view(
             #[cfg(not(since_1_11))]
             let trace: Option<Vec<lanes::Entry>> = None;
             let tab = address.state.get("tab").and_then(|tab| tab.first());
+            let shown = Shown::of(
+                address,
+                found.as_ref(),
+                trace.as_deref().unwrap_or_default(),
+            );
             transfer(
                 &fixture.id,
                 found.as_ref(),
                 key,
                 trace.as_deref(),
-                (tab.map(String::as_str), entry_of(address)),
+                (tab.map(String::as_str), entry_of(address), &shown),
                 held,
                 &channels,
             )
@@ -180,10 +187,11 @@ pub(crate) fn page_view_with_payload(
     {
         fixture.healthy()?;
         let tab = address.state.get("tab").and_then(|tab| tab.first());
+        let shown = Shown::of(address, Some(&kept), &trace);
         return Ok(Some(decoded(dropped(
             &kept,
             &trace,
-            (tab.map(String::as_str), entry_of(address)),
+            (tab.map(String::as_str), entry_of(address), &shown),
         ))));
     }
     page_view(fixture, address)
@@ -255,7 +263,7 @@ const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas
 fn dropped(
     t: &lanes::Held,
     trace: &[lanes::Entry],
-    (tab, entry): (Option<&str>, Option<usize>),
+    (tab, entry, shown): (Option<&str>, Option<usize>, &Shown),
 ) -> Value {
     let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
     let mut facts = vec![
@@ -273,10 +281,10 @@ fn dropped(
             "sub": format!("{GONE} At {}, step {} of {}.", t.step_name, t.step, t.steps),
             "facts": [], "actions": [], "tabs": kept_tabs(),
         }),
-        steps(trace),
+        steps(trace, t, shown),
     ];
     if tab == Some(TRACE_TAB) {
-        blocks.push(timeline(trace, t, entry));
+        blocks.push(timeline(trace, t, entry, shown));
     } else if let Some(diagram) = diagram_tab(tab, t, Some(trace)) {
         blocks.extend(diagram);
     } else {
@@ -390,12 +398,23 @@ pub(crate) fn page_draw(
         ),
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
             let tab = address.state.get("tab").and_then(|tab| tab.first());
+            let found = held.iter().find(|t| t.key == key);
+            // The record keeps no trace to draw, but the one it walks says
+            // which entries a list of messages comes from (#2861), so the
+            // source's answer lands over the same list.
+            let trace = records
+                .iter()
+                .find(|record| record.payload["key"] == key && record.kind == lanes::TRANSFER)
+                .and_then(|record| lanes::as_kept(&record.payload))
+                .map(|(_, trace)| trace)
+                .unwrap_or_default();
+            let shown = Shown::of(address, found, &trace);
             transfer(
                 &fixture.id,
-                held.iter().find(|t| t.key == key),
+                found,
                 key,
                 None,
-                (tab.map(String::as_str), entry_of(address)),
+                (tab.map(String::as_str), entry_of(address), &shown),
                 now.map(|now| (now, held.as_slice())),
                 &channels,
             )
@@ -1188,7 +1207,7 @@ fn transfer(
     found: Option<&lanes::Held>,
     key: &str,
     trace: Option<&[lanes::Entry]>,
-    (tab, entry): (Option<&str>, Option<usize>),
+    (tab, entry, shown): (Option<&str>, Option<usize>, &Shown),
     yard: Option<(i64, &[lanes::Held])>,
     channels: &Channels,
 ) -> Value {
@@ -1222,15 +1241,15 @@ fn transfer(
         blocks[0]["tabs"] = transfer_tabs();
         let facts = blocks[0]["facts"].take();
         blocks[0]["facts"] = json!([]);
-        blocks.extend(trace.map(steps));
+        blocks.extend(trace.map(|trace| steps(trace, t, shown)));
         if tab == Some(TRACE_TAB) {
-            blocks.extend(trace.map(|trace| timeline(trace, t, entry)));
+            blocks.extend(trace.map(|trace| timeline(trace, t, entry, shown)));
         } else if tab == Some("messages")
-            && let Some(messages) = messages_tab(t)
+            && let Some(messages) = messages_tab(t, shown)
         {
             blocks.push(messages);
         } else if cfg!(since_1_14) && tab == Some("variables") {
-            blocks.extend(trace.and_then(|trace| variables_tab(t, trace, entry)));
+            blocks.extend(trace.and_then(|trace| variables_tab(t, trace, entry, shown)));
         } else if let Some(diagram) = diagram_tab(tab, t, trace) {
             blocks.extend(diagram);
         } else {
@@ -1243,7 +1262,7 @@ fn transfer(
                 facts.extend(times(t, now));
             }
             blocks.push(json!({ "type": "facts", "facts": facts }));
-            blocks.extend(short_messages(t));
+            blocks.extend(short_messages(t, shown));
         }
     }
     page(blocks)
@@ -1470,6 +1489,117 @@ fn entry_of(address: &PageAddress) -> Option<usize> {
     address.state.get("entry")?.first()?.parse().ok()
 }
 
+/// Which entries of its trace a transfer's address shows (#2861), at most
+/// [`TIMELINE_ENTRIES`]. Every part of the page that is drawn from the trace
+/// shows the same ones and says so: *Trace*, the steps bar, the messages and
+/// the variables.
+///
+/// Up to the 1.13.0 build the first ones. From 1.14.0 on the newest, or those
+/// from `from` on, which *Read the 500 before* names; a window is always full,
+/// so one that would run past the trace's end begins earlier. An address that
+/// names an entry, or a message, outside of them shows the 500 it stands
+/// among, counted from the trace's start: what a link leads to is shown
+/// however long the trace has grown since, and a press from one message to
+/// the next of the list leaves the list as it is.
+pub(crate) struct Shown {
+    /// The first one, and the one after the last, as places in the trace.
+    pub(crate) first: usize,
+    pub(crate) end: usize,
+    total: usize,
+    /// The messages they wrote, by place.
+    #[cfg_attr(not(since_1_13), allow(dead_code))]
+    pub(crate) places: Vec<usize>,
+}
+
+impl Shown {
+    fn of(address: &PageAddress, found: Option<&lanes::Held>, trace: &[lanes::Entry]) -> Self {
+        let total = trace.len();
+        let newest = if cfg!(since_1_14) {
+            total.saturating_sub(TIMELINE_ENTRIES)
+        } else {
+            0
+        };
+        let value = |key: &str| address.state.get(key)?.first();
+        let mut first = value("from")
+            .and_then(|from| from.parse().ok())
+            .map_or(newest, |from: usize| from.min(newest));
+        if let Some(at) = named(address, found, trace).filter(|at| *at < total)
+            && !(first..first + TIMELINE_ENTRIES).contains(&at)
+        {
+            first = (at - at % TIMELINE_ENTRIES).min(newest);
+        }
+        let end = total.min(first + TIMELINE_ENTRIES);
+        Self {
+            first,
+            end,
+            total,
+            places: wrote(found, &trace[first..end]),
+        }
+    }
+
+    /// The window as a block names it (`view::ViewWindow`); `None` where it
+    /// is the whole trace, and before the 1.14.0 build.
+    pub(crate) fn part(&self) -> Option<Value> {
+        let part = cfg!(since_1_14) && self.end - self.first < self.total;
+        part.then(|| json!({ "first": self.first, "last": self.end - 1, "total": self.total }))
+    }
+
+    /// Whether the trace's last entry is among them.
+    pub(crate) fn to_the_end(&self) -> bool {
+        self.end == self.total
+    }
+
+    /// The view state that opens *Trace* at entry `at`, one of them, in this
+    /// same window.
+    pub(crate) fn opening(&self, at: usize) -> Value {
+        let mut state = json!({ "tab": [TRACE_TAB], "entry": [at.to_string()] });
+        if cfg!(since_1_14) && !self.to_the_end() {
+            state["from"] = json!([self.first.to_string()]);
+        }
+        state
+    }
+}
+
+/// The entry of `trace` that `address` leads to: where the message it picks
+/// on *Messages* was written, else its `entry`.
+fn named(
+    address: &PageAddress,
+    found: Option<&lanes::Held>,
+    trace: &[lanes::Entry],
+) -> Option<usize> {
+    #[cfg(since_1_14)]
+    if let Some(t) = found
+        && address
+            .state
+            .get("tab")
+            .is_some_and(|tab| tab == &[crate::messages::TAB])
+        && let Some(key) = address
+            .state
+            .get(crate::messages::PICK)
+            .and_then(|keys| keys.first())
+    {
+        return crate::messages::entry_of(key, &t.key, t.flow, trace);
+    }
+    let _ = (found, trace);
+    entry_of(address)
+}
+
+/// The messages the steps `entries` head wrote, by place.
+#[cfg(since_1_13)]
+fn wrote(found: Option<&lanes::Held>, entries: &[lanes::Entry]) -> Vec<usize> {
+    let Some(t) = found else {
+        return Vec::new();
+    };
+    let heads = entries.iter().filter(|entry| entry.heading);
+    heads
+        .flat_map(|entry| crate::messages::written_at(t.flow, entry.step, entry.pass))
+        .collect()
+}
+#[cfg(not(since_1_13))]
+fn wrote(_: Option<&lanes::Held>, _: &[lanes::Entry]) -> Vec<usize> {
+    Vec::new()
+}
+
 /// A transfer's tabs (#2792), *Overview* and *Trace*, from the 1.13.0 build
 /// on *Messages* (`tab=messages`, #2842), and from the 1.14.0 build on
 /// *Variables* (`tab=variables`, #2862) and *Diagram* (`tab=diagram`,
@@ -1511,16 +1641,17 @@ fn kept_tabs() -> Value {
 /// A transfer's *Messages* tab (#2842), from the 1.13.0 build on: the
 /// messages it wrote, as a file list. Nothing in an older build.
 #[cfg(since_1_13)]
-fn messages_tab(t: &lanes::Held) -> Option<Value> {
+fn messages_tab(t: &lanes::Held, shown: &Shown) -> Option<Value> {
     Some(crate::messages::file_list(
         &t.key,
         t.flow,
         flow_steps(t),
         t.state == "failed",
+        shown,
     ))
 }
 #[cfg(not(since_1_13))]
-fn messages_tab(_: &lanes::Held) -> Option<Value> {
+fn messages_tab(_: &lanes::Held, _: &Shown) -> Option<Value> {
     None
 }
 
@@ -1528,14 +1659,24 @@ fn messages_tab(_: &lanes::Held) -> Option<Value> {
 /// `trace` wrote, as a *values by step* block, opening on `entry`. Nothing in
 /// an older build.
 #[cfg(since_1_14)]
-fn variables_tab(t: &lanes::Held, trace: &[lanes::Entry], entry: Option<usize>) -> Option<Value> {
+fn variables_tab(
+    t: &lanes::Held,
+    trace: &[lanes::Entry],
+    entry: Option<usize>,
+    shown: &Shown,
+) -> Option<Value> {
     let about = lanes::about(&t.key).filter(|_| !trace.is_empty())?;
     Some(crate::variables::values_by_step(
-        &t.key, &about, trace, entry,
+        &t.key, &about, trace, entry, shown,
     ))
 }
 #[cfg(not(since_1_14))]
-fn variables_tab(_: &lanes::Held, _: &[lanes::Entry], _: Option<usize>) -> Option<Value> {
+fn variables_tab(
+    _: &lanes::Held,
+    _: &[lanes::Entry],
+    _: Option<usize>,
+    _: &Shown,
+) -> Option<Value> {
     None
 }
 
@@ -1569,16 +1710,17 @@ fn flow_steps(t: &lanes::Held) -> &'static [&'static str] {
 /// *Overview*'s short list of `t`'s messages (#2847), after its facts, from
 /// the 1.13.0 build on: each row opens the *Messages* tab with it picked.
 #[cfg(since_1_13)]
-fn short_messages(t: &lanes::Held) -> Option<Value> {
+fn short_messages(t: &lanes::Held, shown: &Shown) -> Option<Value> {
     Some(crate::messages::short_list(
         &t.key,
         t.flow,
         flow_steps(t),
         t.state == "failed",
+        shown,
     ))
 }
 #[cfg(not(since_1_13))]
-fn short_messages(_: &lanes::Held) -> Option<Value> {
+fn short_messages(_: &lanes::Held, _: &Shown) -> Option<Value> {
     None
 }
 
@@ -1595,27 +1737,125 @@ fn linked(problem: &mut Value, t: &lanes::Held) {
 fn linked(_: &mut Value, _: &lanes::Held) {}
 
 /// The chips of a trace entry `entry` of `t` (#2847), from the 1.13.0 build
-/// on: a heading names the messages its step wrote.
+/// on: a heading names the messages its step wrote. From the 1.14.0 build on
+/// an entry's changes name them ([`changes`]), so a chip is left for one that
+/// changed nothing: a step walked again after a *Restart…* (#2860).
 #[cfg(since_1_13)]
 fn message_chips(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
-    if entry.heading {
-        crate::messages::chips(&t.key, t.flow, entry.step, entry.pass)
-    } else {
-        Vec::new()
+    if !entry.heading {
+        return Vec::new();
     }
+    #[cfg_attr(not(since_1_14), allow(unused_mut))]
+    let mut places = crate::messages::written_at(t.flow, entry.step, entry.pass);
+    #[cfg(since_1_14)]
+    places.retain(|place| {
+        let message = Some(crate::variables::Value::Message(*place));
+        entry.changes.iter().all(|change| change.after != message)
+    });
+    crate::messages::chips(&t.key, places)
 }
 #[cfg(not(since_1_13))]
 fn message_chips(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
     Vec::new()
 }
 
-/// A transfer's steps bar (#2792): a segment for each step its trace
+/// What trace entry `entry` of `t` changed (#2860), from the 1.14.0 build
+/// on, as a *Timeline* entry's `changes`.
+#[cfg(since_1_14)]
+fn changes(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
+    let held = |value: &crate::variables::Value| crate::variables::held(&t.key, t.flow, value);
+    let each = entry.changes.iter().map(|change| {
+        let mut one = crate::variables::named(change.name, change.local);
+        if let Some(before) = &change.before {
+            one["before"] = held(before);
+        }
+        if let Some(after) = &change.after {
+            one["after"] = held(after);
+        }
+        one
+    });
+    each.collect()
+}
+#[cfg(not(since_1_14))]
+fn changes(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
+    Vec::new()
+}
+
+/// A transfer's steps bar from the 1.14.0 build on (#2865): a segment for
+/// each step the entries `shown` fall in, in trace order, and one for a loop's
+/// passes however many, named by its steps, with a tick for each (`B03`,
+/// [`crate::variables::spans`]). A step and a pass before the last passed, one
+/// that failed and was walked again or skipped too, since it got past; the
+/// last takes the tone of how the trace ends after it, or `info` while it
+/// runs. A press opens *Trace* at the step's, or the pass', first entry shown.
+#[cfg(since_1_14)]
+fn steps(trace: &[lanes::Entry], t: &lanes::Held, shown: &Shown) -> Value {
+    let course = lanes::Course::of(t.flow);
+    let (names, repeats) = course.map_or((&[][..], None), |course| (course.steps, course.repeats));
+    let last = shown.end.saturating_sub(1);
+    let spans = if trace.is_empty() {
+        Vec::new()
+    } else {
+        crate::variables::spans(trace, (shown.first, last))
+    };
+    let ends = match lanes::ends(trace) {
+        Some(end) => end.text.clone(),
+        None => "Running".to_owned(),
+    };
+    // What the trace's last span says besides its place: how it ended.
+    let tip = |place: String, span: &crate::variables::Span| {
+        if span.last + 1 == trace.len() {
+            format!("{place}. {ends}")
+        } else {
+            place
+        }
+    };
+    let mut steps: Vec<Value> = Vec::new();
+    for loops in spans.chunk_by(|a, b| a.pass.is_some() && b.pass.is_some()) {
+        let (first, end) = (&loops[0], &loops[loops.len() - 1]);
+        let state = shown.opening(first.first);
+        steps.push(match first.pass {
+            None => {
+                let place = format!("{}, step {} of {}", first.label, first.step, names.len());
+                json!({ "name": first.label, "tone": first.tone, "tip": tip(place, first), "state": state })
+            }
+            Some(_) => {
+                let (from, to) = repeats.map_or((1, 1), |(from, to, _)| (from, to));
+                let name = format!("{} to {}", names[from - 1], names[to - 1]);
+                let place = format!("{name}, steps {from} to {to} of {}", names.len());
+                let passes: Vec<Value> = loops
+                    .iter()
+                    .map(|span| {
+                        let pass = format!("pass {}", span.pass.unwrap_or(1));
+                        json!({
+                            "label": span.label, "tone": span.tone, "tip": tip(pass, span),
+                            "state": shown.opening(span.first),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "name": name, "tone": end.tone, "tip": tip(place, end), "state": state,
+                    "passes": passes,
+                })
+            }
+        });
+    }
+    let mut block = json!({ "type": "steps", "steps": steps });
+    if let Some(part) = shown.part() {
+        block["window"] = part;
+    }
+    block
+}
+
+/// A transfer's steps bar up to the 1.13.0 build (#2792): a segment for each
+/// step its trace
 /// reached, in trace order (a step a resume or a retry walks again is
 /// reached again), and no tail of steps to come. Each before the last
 /// passed; the last takes the tone of how the trace ends after it (failed,
 /// waiting, paused, done), or `info` while it runs. A press opens *Trace*
 /// at the step's entry, `entry` being its index in the trace.
-fn steps(trace: &[lanes::Entry]) -> Value {
+#[cfg(not(since_1_14))]
+fn steps(trace: &[lanes::Entry], _: &lanes::Held, _: &Shown) -> Value {
     let headings: Vec<(usize, &lanes::Entry)> = trace
         .iter()
         .enumerate()
@@ -1647,13 +1887,14 @@ fn steps(trace: &[lanes::Entry]) -> Value {
 /// entry carries a chip of its lane, which opens the yard's table scoped to
 /// the lane, the other transfers that stopped beside it. From the 1.13.0
 /// build on, a step's heading carries a chip for each message the step
-/// wrote, which opens it (#2847). The first
-/// [`TIMELINE_ENTRIES`] of a longer trace, with how many there are. It
-/// leads to `entry` (#2810), where that is an entry it sends.
-fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Value {
-    let entries: Vec<Value> = trace
+/// wrote, which opens it (#2847), and from the 1.14.0 build on each entry
+/// names what it changed (#2860). Those `shown` of a longer trace, with how
+/// many there are, where they begin and the way to the ones before (#2861).
+/// It leads to `entry` (#2810), its place in the trace, where that is an
+/// entry it sends.
+fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>, shown: &Shown) -> Value {
+    let entries: Vec<Value> = trace[shown.first..shown.end]
         .iter()
-        .take(TIMELINE_ENTRIES)
         .map(|entry| {
             let mut one = json!({
                 "at": lanes::spelled_ms(entry.at_ms), "tone": entry.tone,
@@ -1671,6 +1912,10 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Va
             if !chips.is_empty() {
                 one["chips"] = json!(chips);
             }
+            let changes = changes(entry, t);
+            if !changes.is_empty() {
+                one["changes"] = json!(changes);
+            }
             one
         })
         .collect();
@@ -1678,8 +1923,18 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Va
     if trace.len() > TIMELINE_ENTRIES {
         block["total"] = json!(trace.len());
     }
-    if let Some(at) = entry.filter(|at| *at < trace.len().min(TIMELINE_ENTRIES)) {
-        block["focus"] = json!(at);
+    if shown.part().is_some() {
+        block["start"] = json!(shown.first);
+    }
+    if shown.first > 0 {
+        let before = shown.first.saturating_sub(TIMELINE_ENTRIES);
+        block["earlier"] = json!({
+            "label": format!("Read the {TIMELINE_ENTRIES} before"),
+            "state": { "tab": [TRACE_TAB], "from": [before.to_string()] },
+        });
+    }
+    if let Some(at) = entry.filter(|at| (shown.first..shown.end).contains(at)) {
+        block["focus"] = json!(at - shown.first);
     }
     block
 }

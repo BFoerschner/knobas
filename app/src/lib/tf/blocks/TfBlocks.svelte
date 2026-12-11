@@ -214,7 +214,7 @@
 </script>
 
 <script lang="ts">
-  import type { Fact, Step, ViewBlock } from "../../ipc/entity";
+  import type { Fact, ViewBlock } from "../../ipc/entity";
   import TfStepsBar from "../TfStepsBar.svelte";
   import TfProblem from "../TfProblem.svelte";
   import { blockSegments } from "../steps-bar";
@@ -231,6 +231,7 @@
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
+  import { windowWords } from "./values-by-step";
   import TfBlocks from "./TfBlocks.svelte";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
@@ -247,13 +248,19 @@
 {/snippet}
 
 <!-- A *Steps* block (#2792): the shared steps bar, a segment per step. A step that names a view state is a link to the
-     address with that state; one that names none, or one on a detail, which has no view state, draws no press. -->
-{#snippet stepsBar(steps: Step[])}
+     address with that state; one that names none, or one on a detail, which has no view state, draws no press. A bar drawn
+     from a part of a longer whole says which at its start (#2861). A loop's passes are pressed as a step is (#2865). -->
+{#snippet stepsBar({ steps, window: part }: Extract<ViewBlock, { type: "steps" }>)}
   {@const state = host.viewState}
   <TfStepsBar
     segments={blockSegments(steps)}
     link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}
+    passHref={(segment, pass) => {
+      const at = segment.step.passes?.[pass]?.state;
+      return at === undefined || state === null ? null : state.hrefAt(at);
+    }}
     empty="No steps yet."
+    part={part === undefined ? null : `Entries${windowWords(part).slice("entries".length)}`}
   />
 {/snippet}
 
@@ -301,7 +308,7 @@
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
     <!-- A *Steps* block right after the head is the head's (#2792), drawn above its tabs as the run page's bar is. -->
     {@const next = blocks[n + 1]}
-    {#if next?.type === "steps"}{@render stepsBar(next.steps)}{/if}
+    {#if next?.type === "steps"}{@render stepsBar(next)}{/if}
     {#if block.tabs !== undefined && block.tabs.length > 0 && host.viewState !== null}
       <!-- Its tabs are addresses (#2729): each sets one key of the view state, and the one the address holds is open. -->
       {@const state = host.viewState}
@@ -329,7 +336,8 @@
     </div>
   {:else if block.type === "timeline"}
     <!-- An item's history entry by entry (#2794): its filter is its own; a chip opens an address on the page. -->
-    <TfTimeline entries={block.entries} total={block.total} focus={block.focus} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
+    {@const state = host.viewState}
+    <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} earlier={block.earlier === undefined || state === null ? null : { label: block.earlier.label, href: state.hrefAt(block.earlier.state) }} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
   {:else if block.type === "columns"}
     <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->
     <div class="tf-bcols" {@attach arranged(block.columns.map((column) => column.width))}>
@@ -351,7 +359,7 @@
     </div>
   {:else if block.type === "steps"}
     <!-- Right after a page head it is drawn in that head, above the tabs; anywhere else, where it stands. -->
-    {#if !headHoldsSteps(blocks, n - 1)}{@render stepsBar(block.steps)}{/if}
+    {#if !headHoldsSteps(blocks, n - 1)}{@render stepsBar(block)}{/if}
   {:else if block.type === "problem"}
     <!-- Builds' problem block (#2793), the shared one: the heading, the source's words, its actions, the quiet line. Its
          actions press as an actions block's do, so a write to the item echoes on the page head. Its links (#2847) stand
@@ -368,7 +376,7 @@
     <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 || links.length > 0 ? acts : undefined} />
   {:else if block.type === "file_list"}
     <!-- Loose files and the viewer beside the picked one (#2842): the pick is a key of the address's view state. -->
-    <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} />
+    <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} part={block.window ?? null} />
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     <TfValuesByStep {block} kept={host.valuesView ?? null} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />

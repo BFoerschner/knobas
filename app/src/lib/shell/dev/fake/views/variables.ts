@@ -3,15 +3,13 @@
  * (`crates/knobas-wasm-fixture/src/variables.rs`, whose names, kinds and rules these are): a trace entry's changes, the
  * start state a *Load* keeps, the variables before an entry, and the steps and passes of a trace. The values follow the
  * fake's own transfers, so a number differs from the fixture's where its transfers do. {@link valuesByStepOf} draws them
- * as a transfer's *Variables* tab (#2862).
+ * as a transfer's *Variables* tab (#2862), and {@link valueOf} one value of a trace entry's change (#2860).
  */
 import type { HeldValue as BlockValue, Tone, ViewBlock } from "../../../../ipc/entity";
 import { messageFile, messageName, messageOpens, messagesWrittenAt } from "./messages";
 
 /** The value of key `tab` that opens a transfer's *Variables* (#2862). */
 export const VARIABLES_TAB = "variables";
-/** How many entries of a longer trace the *Variables* tab covers, its newest, as the fixture's `WINDOW`. */
-const WINDOW = 500;
 /** The most of a text a block's value has, as `knobas_source::view::VALUE_TEXT` (battery clause 44). */
 const VALUE_TEXT = 64 * 1024;
 
@@ -255,23 +253,29 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
     .map((span) => ({ ...span, last: Math.min(span.last, last) }));
 }
 
+/** A name with the line of a local one, as the fixture's `variables::named`: in the block's writes and values and a trace entry's changes. */
+export const named = (name: string, local: string | null) => ({ name, ...(local === null ? {} : { local: `local to ${local}` }) });
+
+/** What a variable of transfer `transfer` of flow `flow` held, as the fixture's `variables::held` hands it to a block. */
+export function valueOf(transfer: string, flow: string, held: HeldValue): BlockValue {
+  if ("message" in held) return { type: "file", file: messageFile(transfer, flow, held.message), opens: messageOpens(transfer, held.message) };
+  return held.text.length > VALUE_TEXT ? { type: "text", text: held.text.slice(0, VALUE_TEXT), cut: true } : { type: "text", text: held.text };
+}
+
 /**
  * Transfer `transfer`'s *Variables* tab (#2862), as the fixture's `variables::values_by_step`: the writes of `trace`, its
- * whole one, a column a step and a column a pass; past {@link WINDOW} entries its newest, with what it held before them.
- * It opens on `entry` where the block covers it, else on the newest.
+ * whole one, a column a step and a column a pass; of a long trace the entries the address shows (`first` to before `end`,
+ * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest, and a column's
+ * header on what `opening` answers for its first entry.
  */
-export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry?: number): ViewBlock {
-  const [first, last] = [Math.max(0, trace.length - WINDOW), trace.length - 1];
-  const named = (name: string, local: string | null) => ({ name, ...(local === null ? {} : { local: `local to ${local}` }) });
-  const value = (held: HeldValue): BlockValue => {
-    if ("message" in held) return { type: "file", file: messageFile(transfer, about.flow, held.message), opens: messageOpens(transfer, held.message) };
-    return held.text.length > VALUE_TEXT ? { type: "text", text: held.text.slice(0, VALUE_TEXT), cut: true } : { type: "text", text: held.text };
-  };
+export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end }: { first: number; end: number }, opening: (at: number) => Record<string, string[]>): ViewBlock {
+  const last = end - 1;
+  const value = (held: HeldValue) => valueOf(transfer, about.flow, held);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
   return {
     type: "values_by_step",
-    columns: spansOf(trace, first, last).map(({ label, tone, first, last }) => ({ label, tone, first, last, state: { tab: ["trace"], entry: [String(first)] } })),
-    writes: trace.slice(first).flatMap(({ at, changes }, n) =>
+    columns: spansOf(trace, first, last).map(({ label, tone, first, last }) => ({ label, tone, first, last, state: opening(first) })),
+    writes: trace.slice(first, end).flatMap(({ at, changes }, n) =>
       changes.map(({ name, local, before, after }) => ({
         ...named(name, local),
         entry: first + n,
@@ -282,6 +286,6 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     ),
     ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })) } }),
     focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
-    ...(first === 0 ? {} : { window: { first, last, total: trace.length } }),
+    ...(end - first === trace.length ? {} : { window: { first, last, total: trace.length } }),
   };
 }

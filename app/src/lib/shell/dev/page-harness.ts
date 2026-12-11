@@ -399,22 +399,44 @@ export const steps = Object.assign(
       if (!found) throw new Error(`no step ${at} among ${JSON.stringify(steps())}`);
       return found;
     },
+    /** The words drawn in each segment: the step's name, a loop's with how many passes ran. */
+    names: (): string[] => segments().map((segment) => text(segment.querySelector("text"))),
+    /** The ticks of the loop drawn as segment `at` (#2865), each what it says, its state as {@link steps.drawn}, and its address (`null`: not pressable). */
+    passes: (at: number): { says: string; drawn: string; opens: string | null }[] =>
+      passes(at).map((pass) => ({
+        says: pass.getAttribute("aria-label") ?? "",
+        drawn: [...(pass.querySelector(".tf-sbtick")?.classList ?? [])].find((name) => name !== "tf-sbtick")?.replace(/^tf-/, "") ?? "",
+        opens: pass.getAttribute("href"),
+      })),
+    /** The tick of pass `pass` (from 0) on segment `at`, to press. */
+    pass: (at: number, pass: number): Element => {
+      const found = passes(at)[pass];
+      if (!found) throw new Error(`no pass ${pass} among ${JSON.stringify(steps.passes(at))}`);
+      return found;
+    },
   },
 );
 const segments = (): Element[] => [...(shown()?.querySelectorAll('[aria-label="Steps"] > :is(a, [role=img])') ?? [])];
+/** A loop's ticks, in the group drawn over its segment. */
+const passes = (at: number): Element[] => {
+  const over = segments()[at]?.nextElementSibling;
+  return over?.getAttribute("role") === "group" ? [...over.querySelectorAll(":scope > :is(a, [role=img])")] : [];
+};
 
 /**
  * The shown page's timeline (#2794): its entries as drawn, each its time as said, whether it is a heading, its words
- * (label, text, then each chip's), its chips' addresses and whether it is marked as the one the address leads to
- * (`aria-current`, #2810); and its filter (`Show`) with the line beside it.
+ * (label, text, then each chip's), its chips' addresses, what it changed (#2860: a line each, a local one marked `~`
+ * before its name) and whether it is marked as the one the address leads to (`aria-current`, #2810); and its filter
+ * (`Show`) with the line beside it.
  */
 export const timeline = Object.assign(
-  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[]; marked: boolean }[] =>
+  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[]; changes: string[]; marked: boolean }[] =>
     timelineEntries().map((entry) => ({
       at: text(entry.querySelector("time")),
       heading: entry.querySelector("h1, h2, h3, h4, [role=heading]") !== null,
       words: entryWords(entry),
       opens: [...(entry.children[3]?.children ?? [])].map((chip) => chip.getAttribute("href")),
+      changes: changesOf(entry).map((change) => `${change.classList.contains("tf-tl-local") ? "~" : ""}${text(change)}`),
       marked: entry.hasAttribute("aria-current") && entry.getAttribute("aria-current") !== "false",
     })),
   {
@@ -440,6 +462,8 @@ function entryWords(entry: Element): string[] {
   const own = [...(words?.childNodes ?? [])].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent ?? "");
   return [text(label), own.join("").replace(/\s+/g, " ").trim(), ...[...(words?.children ?? [])].map(text)];
 }
+/** The lines of what `entry` changed (#2860), as drawn under it. */
+export const changesOf = (entry: Element | undefined): HTMLElement[] => [...(entry?.querySelectorAll<HTMLElement>(":scope > ul > li") ?? [])];
 const showGroup = (): Element | null => shown()?.querySelector('[role=group][aria-label="Show"]') ?? null;
 const showButtons = (): HTMLButtonElement[] => [...(showGroup()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
 const timelineEntries = (): Element[] => [...(showGroup()?.parentElement?.parentElement?.querySelectorAll(":scope > ol > li") ?? [])];

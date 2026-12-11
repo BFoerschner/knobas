@@ -51,6 +51,7 @@
 //! The byte read does not look up whether the transfer it is asked about
 //! failed: a key of these shapes is answered for any transfer.
 
+use crate::family::pages::Shown;
 use crate::lanes::{Course, Spot};
 use knobas_adapter_sdk::spi::page::PageAddress;
 use knobas_adapter_sdk::spi::view::LooseAt;
@@ -168,16 +169,26 @@ pub(crate) fn file(transfer: &str, flow: &str, place: usize) -> Value {
 /// The *Messages* tab of transfer `transfer` of flow `flow`, whose steps are
 /// `steps`: a file list of its messages in the order written, each with the
 /// step that wrote it under its name, picked by [`PICK`]; a failed one's
-/// three more after them (#2843).
-pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str], failed: bool) -> Value {
+/// three more after them (#2843). Where the address shows a window of the
+/// trace (#2861), only the messages its entries wrote, the three at the end
+/// where it holds the trace's end, and which entries they come from.
+pub(crate) fn file_list(
+    transfer: &str,
+    flow: &str,
+    steps: &[&str],
+    failed: bool,
+    shown: &Shown,
+) -> Value {
+    let part = shown.part();
     let mut files: Vec<Value> = (1..=MESSAGES.len())
+        .filter(|place| part.is_none() || shown.places.contains(place))
         .map(|place| {
             let by = writer(flow, steps.len(), place).step;
             let step = steps.get(by - 1).copied().unwrap_or("Start");
             json!({ "file": file(transfer, flow, place), "line": format!("Written by {step}") })
         })
         .collect();
-    if failed {
+    if failed && shown.to_the_end() {
         let last = steps.last().copied().unwrap_or("Start");
         let kept = kept_bytes(transfer);
         files.extend([
@@ -205,7 +216,42 @@ pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str], failed: bool
             }),
         ]);
     }
+    // A message written again stands without the one it follows where the
+    // window begins between them: the list names no file it does not hold.
+    let listed: Vec<Value> = files.iter().map(|one| one["file"]["key"].clone()).collect();
+    for one in &mut files {
+        if let Some(file) = one["file"].as_object_mut()
+            && file.get("follows").is_some_and(|at| !listed.contains(at))
+        {
+            file.remove("follows");
+        }
+    }
+    if let Some(part) = part {
+        return json!({ "type": "file_list", "pick": PICK, "files": files, "window": part });
+    }
     json!({ "type": "file_list", "pick": PICK, "files": files })
+}
+
+/// The entry of `trace`, the trace of transfer `transfer` of flow `flow`, at
+/// which the message keyed `key` was written (#2861): the heading of the step
+/// that wrote it, a failed transfer's three more at its end. `None` for a key
+/// that is none of its messages', or of one not written yet.
+#[cfg(since_1_14)]
+pub(crate) fn entry_of(
+    key: &str,
+    transfer: &str,
+    flow: &str,
+    trace: &[crate::lanes::Entry],
+) -> Option<usize> {
+    let name = key.strip_prefix(transfer)?.strip_prefix('-')?;
+    if ["big", "kept", "gone"].contains(&name) {
+        return trace.len().checked_sub(1);
+    }
+    let place = name.strip_prefix('m')?.parse().ok()?;
+    let wrote = |entry: &crate::lanes::Entry| {
+        entry.heading && written_at(flow, entry.step, entry.pass).contains(&place)
+    };
+    trace.iter().position(wrote)
 }
 
 /// The kind of a kept message, for the descriptor: never refreshed, and a
@@ -338,13 +384,12 @@ pub(crate) fn name(place: usize) -> &'static str {
     MESSAGES[place - 1].name
 }
 
-/// The chips of a trace entry of transfer `transfer` that heads step `step`
-/// (from 1) of flow `flow` in pass `pass` (#2847): one for each message that
-/// step wrote, named as the message, opening the *Messages* tab with it
-/// picked, and saying so where it is one written again, so two chips of one
-/// entry read apart. None for a step that wrote none.
-pub(crate) fn chips(transfer: &str, flow: &str, step: usize, pass: Option<usize>) -> Vec<Value> {
-    written_at(flow, step, pass)
+/// The chips of a trace entry of transfer `transfer` that heads a step
+/// which wrote the messages at `places` (#2847): one for each, named as the
+/// message, opening the *Messages* tab with it picked, and saying so where it
+/// is one written again, so two chips of one entry read apart.
+pub(crate) fn chips(transfer: &str, places: Vec<usize>) -> Vec<Value> {
+    places
         .into_iter()
         .map(|place| {
             let (path, state) = opening(transfer, place);
@@ -397,8 +442,14 @@ pub(crate) fn row_link(transfer: &str) -> Value {
 /// *Messages* tab's list drawn short, without the viewer, each row opening
 /// that tab with its message picked. Cut at the first [`SHORT`], saying how
 /// many there are (#2869), so the fixture's view uses a file list's `total`.
-pub(crate) fn short_list(transfer: &str, flow: &str, steps: &[&str], failed: bool) -> Value {
-    let mut list = file_list(transfer, flow, steps, failed);
+pub(crate) fn short_list(
+    transfer: &str,
+    flow: &str,
+    steps: &[&str],
+    failed: bool,
+    shown: &Shown,
+) -> Value {
+    let mut list = file_list(transfer, flow, steps, failed, shown);
     list["opens"] = json!({ "tab": [TAB] });
     if let Some(files) = list["files"].as_array_mut()
         && files.len() > SHORT
