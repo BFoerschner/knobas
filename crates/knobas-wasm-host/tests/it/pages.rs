@@ -949,21 +949,77 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
     );
 }
 
-/// The fixture built against the frozen 1.14.0 world draws every tab of
-/// every transfer as the current build does, for 1.15.0 adds nothing yet
-/// (#2871). Spec #2870's blocks add to the current build alone, and each
-/// names here what the 1.14.0 build leaves out.
+/// The yard's own addresses, outside its transfers: the yard, every row of
+/// its rail (the *Lanes* group and each lane), and every tab each one's head
+/// offers there, with what each draws (#2871).
+async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceView)> {
+    let read = async |address: &PageAddress| {
+        let view = source.page_view(address).await;
+        view.expect("the read crosses")
+            .unwrap_or_else(|| panic!("a view of {address:?}"))
+    };
+    let rail = source.page_rail(PAGE).await.expect("the read crosses");
+    let rail = rail.expect("the fixture has a rail");
+    let mut firsts = vec![PageAddress::new(PAGE, "")];
+    let mut rows: Vec<&knobas_source::page::RailRow> = rail.rows.iter().collect();
+    while let Some(row) = rows.pop() {
+        let mut address = PageAddress::new(PAGE, row.path.clone());
+        address.state = row.state.clone();
+        firsts.push(address);
+        rows.extend(&row.rows);
+    }
+    let mut all: Vec<(PageAddress, SourceView)> = Vec::new();
+    for first in firsts {
+        let view = read(&first).await;
+        let mut addresses = vec![first.clone()];
+        if let Block::PageHead { tabs, .. } = head(&view) {
+            for tab in tabs {
+                let Some(value) = &tab.value else { continue };
+                let mut address = first.clone();
+                address.state.insert(tab.key.clone(), vec![value.clone()]);
+                addresses.push(address);
+            }
+        }
+        for address in addresses {
+            if all.iter().all(|(seen, _)| *seen != address) {
+                let view = read(&address).await;
+                all.push((address, view));
+            }
+        }
+    }
+    all
+}
+
+/// The fixture built against the frozen 1.14.0 world draws its page as the
+/// current build does, for 1.15.0 adds nothing yet (#2871): the same rail,
+/// and the same view on every address of the yard and every tab of every
+/// transfer. Spec #2870's form goes on a lane's *Settings* tab, in the
+/// current build alone; the ticket that adds it leaves that tab out of the
+/// comparison here, and its own test holds that the 1.14.0 build draws no
+/// form.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_1_14_build_draws_every_tab_of_every_transfer_as_the_current_one_does() {
+async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
     let older = yard(
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14()),
         at_noon(),
     );
-    let now = every_transfer_s_tabs(current.as_ref()).await;
-    let then = every_transfer_s_tabs(older.as_ref()).await;
+    let rail = async |source: &dyn Source| source.page_rail(PAGE).await.expect("the read crosses");
+    assert_eq!(rail(older.as_ref()).await, rail(current.as_ref()).await);
+    let mut now = the_yard_s_own_tabs(current.as_ref()).await;
+    let mut then = the_yard_s_own_tabs(older.as_ref()).await;
+    assert!(
+        now.iter().any(|(a, _)| a.state.contains_key("scope")),
+        "a lane among the yard's addresses: {:?}",
+        now.iter().map(|(a, _)| a).collect::<Vec<_>>()
+    );
+    now.extend(every_transfer_s_tabs(current.as_ref()).await);
+    then.extend(every_transfer_s_tabs(older.as_ref()).await);
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
-    assert_eq!(then.len(), now.len());
+    let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
+        all.iter().map(|(address, _)| address.clone()).collect()
+    };
+    assert_eq!(addresses(&then), addresses(&now));
     for ((address, view), (_, before)) in now.iter().zip(&then) {
         assert_eq!(before, view, "{address:?}");
     }
