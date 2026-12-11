@@ -60,6 +60,12 @@ describe("what two sides compare as", () => {
     expect(got.kind === "compared" && got.as).toBe("xml");
   });
 
+  test("two texts that hold a JSON value a line compare by line: they are no one document", () => {
+    const side = (last: string) => sideOfBytes(utf8(`{"a":1}\n{"a":${last}}`), "Restow/eventsOut", null);
+    const got = compareSides("Restow/eventsOut", side("2"), side("3"));
+    expect(got.kind === "compared" && [got.as, got.lines.additions]).toEqual([null, 1]);
+  });
+
   test("XML read in another character set is the XML its content type says it was", () => {
     const side = (text: string) => sideOfRun(done("Restow/invoiceOut", text), [{ step: "charset", charset: "windows1252" }], "application/xml");
     const got = compareSides("Restow/invoiceOut", side("<a>1</a>"), side("<a>2</a>"));

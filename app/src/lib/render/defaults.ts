@@ -28,7 +28,7 @@
  */
 import type { NamedPipeline, RendererDefault } from "../ipc/app";
 import CONTENT_ENDINGS from "./content-endings.json";
-import { endingOf, isJsonFile } from "./json-sniff";
+import { endingOf, isJsonFile, isJsonLines } from "./json-sniff";
 import type { PipeStep } from "../ipc/entity";
 import { accepts, fits, SOURCE, type Renderer } from "./registry";
 import { isXmlFile } from "./xml-sniff";
@@ -145,24 +145,19 @@ export function contentEnding(contentType: string | null): string | null {
   return null;
 }
 
-/** The last character of `text` that is no white space; empty where it has none. */
-function lastOf(text: string): string {
-  let at = text.length - 1;
-  while (at >= 0 && /\s/.test(text[at]!)) at -= 1;
-  return at < 0 ? "" : text[at]!;
-}
-
 /**
  * The ending `text` shows it would have (#2891), for a file whose path has none: `.xml` where it starts with a tag or an
- * XML declaration and ends with `>`, `.json` where it starts as an object or an array and ends as one. Its start and its
- * end alone are read, never the whole. A page of HTML is no XML document. `null` for any other text.
+ * XML declaration and ends with `>`, `.json` where it starts as an object or an array and ends as one, `.ndjson` where
+ * it holds one a line. Its start and its end alone are read, never the whole. A page of HTML is no XML document. `null`
+ * for any other text.
  */
-export function textEnding(text: string): ".xml" | ".json" | null {
-  const last = lastOf(text);
+export function textEnding(text: string): ".xml" | ".json" | ".ndjson" | null {
+  const last = text.trimEnd().at(-1);
   if (last === ">") return isXmlFile(text, "loose.xml") && !/^\s*(<!doctype\s+html|<html)\b/i.test(text.slice(0, 256)) ? ".xml" : null;
   if (last !== "}" && last !== "]") return null;
   // `[2026-12-01] started [ok]` is a log's line: what follows the bracket has to start a value.
-  return isJsonFile(text, "loose.json") && /^\ufeff?\s*(\{\s*["}]|\[\s*([\]{["-]|-?\d+(\.\d+)?([eE][+-]?\d+)?\s*[,\]]|true\b|false\b|null\b))/.test(text.slice(0, 4096)) ? ".json" : null;
+  const opens = isJsonFile(text, "loose.json") && /^\ufeff?\s*(\{\s*["}]|\[\s*([\]{["-]|-?\d+(\.\d+)?([eE][+-]?\d+)?\s*[,\]]|true\b|false\b|null\b))/.test(text.slice(0, 4096));
+  return !opens ? null : isJsonLines(text) ? ".ndjson" : ".json";
 }
 
 /** The content type of what `steps` gave a file of `contentType` (#2891): its own where they change the encoding alone, else unknown. */
@@ -172,18 +167,19 @@ export function typeAfter(steps: readonly PipeStep[], contentType: string | null
 
 /**
  * The endings a loose file is known by beside its path, the one that decides first: its content type's, then, where its
- * path has none, its text's (#2891).
+ * path has none, its text's (#2891). HTML by its type is no XML, though a piece of a page may look like some.
  */
 export function knownEndings(file: { path: string; binary: boolean; text?: string }, contentType: string | null): string[] {
   const typed = contentEnding(contentType);
-  const said = endingOf(file.path) === "" && !file.binary && file.text !== undefined ? textEnding(file.text) : null;
+  const said = endingOf(file.path) === "" && typed !== ".html" && !file.binary && file.text !== undefined ? textEnding(file.text) : null;
   return [typed, said].filter((ending) => ending !== null);
 }
 
 /**
  * What a loose file, or what its pipeline gave, opens with (spec #2838, #2842): the default whose pattern takes its path
  * best, as a file does; where none does, what a file of its content type's ending opens with, if that takes the file as
- * read, and where it has no type and no ending, what one of its text's does ({@link knownEndings}, #2891). So a default
+ * read and is more than Source; then, where its path has no ending, what one of its text's does ({@link knownEndings},
+ * #2891). So a default
  * for `*.json` takes a message known as JSON. Else what its path alone opens it with. That renderer joins the
  * switcher's list.
  */

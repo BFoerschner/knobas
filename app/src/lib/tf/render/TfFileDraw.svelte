@@ -179,7 +179,7 @@
     <TfDocView
       text={doc.text}
       path={doc.path}
-      kind={docKindOf(renderer, doc.path)}
+      kind={docKindOf(renderer, doc.path, doc.text)}
       jq={!json || f === null ? null : { open: () => f.query(doc) }}
       onpipeline={!json || f === null || !f.asRead(doc) ? null : (filter) => f.pipeline(doc.path, filter)}
       repo={f?.id ?? ""}

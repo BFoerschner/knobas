@@ -93,12 +93,15 @@ test("on a message under a chain the run is asked with the chain, and the backen
   const ran: OneOffTarget[] = [];
   await openPage(picking(1), withCommands(ran));
   await until(() => text(viewer()?.querySelector(".tf-suggest b")) !== "", "the gunzip offer never came");
-  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
-  await until(() => drawnAs() === "json", "what gunzip gave was never drawn");
   await openMenu();
   // `*.edi` does not take a message known as gzip.
   expect(menuRows()).toEqual(["Show it"]);
-  press([...document.querySelectorAll<HTMLElement>("[role=menu][aria-label=Run] [role=menuitem]")][0]!);
+  press([...viewer()!.querySelectorAll("button")].find((b) => text(b) === "Unwrap with gunzip")!);
+  await until(() => drawnAs() === "json", "what gunzip gave was never drawn");
+  if (menuRows().length === 0) await openMenu();
+  // What gunzip gave is of no type anyone named, so no pattern hides a command from it (#2891).
+  expect(menuRows()).toEqual(["EDIFACT check", "Show it"]);
+  press([...document.querySelectorAll<HTMLElement>("[role=menu][aria-label=Run] [role=menuitem]")][1]!);
   await until(() => dialogLines().some((l) => l.includes('"status":"delivered"')), "what the chain gave never reached the run");
   const first = ran[0]!;
   expect(first.kind === "loose" ? [first.file.key, first.steps] : null).toEqual([`${TRANSFER}-m1`, [{ step: "gunzip" }]]);

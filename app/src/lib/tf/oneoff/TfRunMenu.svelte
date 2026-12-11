@@ -24,6 +24,7 @@
   import TfMenu from "../TfMenu.svelte";
   import TfCommand from "../TfCommand.svelte";
   import { ago, endedShort, fill, sameTarget, shown, stateOf, takesCommit, takesFile, takesFolder, takesLoose, takesMadeFile, takesMadeFolder, takesRange, takesRepository } from "../../render/oneoff";
+  import { typeAfter } from "../../render/defaults";
   import { BATCH_MAX } from "../../render/oneoff.svelte";
   import { oneoffs as sharedStore, type OneOffs } from "../../render/oneoff.svelte";
   import { commandPageHash } from "../settings/command-page";
@@ -101,10 +102,15 @@
   /** The generated file shown's commands, and the generated folder's. */
   const madeFile = $derived(made === null || made.shown === null ? [] : store.commands.filter((c) => takesMadeFile(c, made.shown!, facts)));
   const madeFolder = $derived(made === null ? [] : store.commands.filter((c) => takesMadeFolder(c, "", madeTop, facts)));
+  /**
+   * A loose file's content type. A command is handed what the chain gave (#2891), and past gunzip nobody knows its type,
+   * so there the type of the file as read hides no command.
+   */
+  const looseType = $derived(target.kind === "loose" ? (target.file.content_type ?? null) : null);
   const takes = $derived(
     store.commands.filter((c) =>
       target.kind === "loose"
-        ? takesLoose(c, target.file.path, target.file.content_type ?? null)
+        ? takesLoose(c, target.file.path, looseType) || takesLoose(c, target.file.path, typeAfter(target.steps, looseType))
         : target.kind === "range"
         ? takesRange(c, facts)
         : target.kind === "commit"

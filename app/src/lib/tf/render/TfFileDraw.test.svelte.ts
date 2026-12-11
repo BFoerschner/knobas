@@ -10,7 +10,7 @@ import type { PipeRun, PipeStep } from "../../ipc/entity";
 import { plainPort } from "../../render/port";
 import { allRenderers } from "../../render/registry";
 import { until } from "../../shell/test-wait";
-import type { FileDrawFrom } from "./file-draw";
+import { docKindOf, type FileDrawFrom } from "./file-draw";
 
 const jq = vi.hoisted(() => ({ asked: [] as [number, string][] }));
 vi.mock("../../ipc/api", async (original) => ({
@@ -50,6 +50,14 @@ const commands = { run: async () => ({ outcome: "drawn", output: "html", body: "
 const renderer = (id: string) => allRenderers().find((r) => r.id === id)!;
 /** The links drawn that open something in the app. */
 const inAppLinks = () => [...target.querySelectorAll("a[href^='#']")].map((a) => a.getAttribute("href"));
+
+test("a loose file with no ending that holds a JSON value a line is read as JSON Lines; a name that has an ending says so itself (#2891)", () => {
+  const lines = '{"a":1}\n{"a":2}\n';
+  expect(docKindOf(renderer("json"), "Load/eventsOut", lines)).toBe("jsonl");
+  expect(docKindOf(renderer("json"), "Load/statusIn", '{\n  "a": 1\n}')).toBe("json");
+  expect(docKindOf(renderer("json"), "events.ndjson", lines)).toBe("jsonl");
+  expect(docKindOf(renderer("json"), "events.json", lines)).toBe("json");
+});
 
 test("a file with no repository asks jq through where it came from, and opens no file", async () => {
   const drawn = { path: "orders.json", text: '{"orders": [{"id": 7}]}\n', binary: false };

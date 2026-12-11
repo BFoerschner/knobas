@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import type { NamedPipeline } from "../ipc/app";
-import { defaultPipeline, makeDefaultPattern, openLoose, openWith, scoped, typeAfter, withDefault, type RendererDefault } from "./defaults";
+import { defaultPipeline, makeDefaultPattern, openLoose, openWith, scoped, textEnding, typeAfter, withDefault, type RendererDefault } from "./defaults";
 import { allRenderers, IMAGE, MARKDOWN, SOURCE, type Renderer } from "./registry";
 
 const PUML: Renderer = {
@@ -87,9 +87,19 @@ describe("openLoose", () => {
     expect(opens("<a/>", "Load/statusIn", "text/plain").renderer?.id).toBe("xml");
     // A path with an ending says what it is.
     expect(opens('{"status":"delivered"}', "Load/statusIn.txt").renderer?.id).toBe("source");
+    // A piece of a page, HTML by its type, is no XML.
+    expect(opens("<p>Held at<br>the quay</p>", "Load/noteIn", "text/html").renderer?.id).toBe("source");
     for (const text of ["[2026-12-01] started [ok]", "{braces} in words}", "<html><body></body></html>", "<mara@harbour.example> wrote:", "[", "{", ""]) {
       expect([text, opens(text).renderer?.id]).toEqual([text, "source"]);
     }
+  });
+
+  test("a value a line is known as JSON Lines by its text, and one document over several lines is not (#2891)", () => {
+    const ending = (text: string) => textEnding(text);
+    expect(ending('{"a":1}\r\n{"a":2}\r\n')).toBe(".ndjson");
+    expect(ending("[1]\n\n[2]")).toBe(".ndjson");
+    for (const text of ['{"a":1}', '{\n  "a": [1]\n}', '[{"a":1},\n{"a":2}]', "[[1]\n,[2]]", "[\n[1]]", '{"a": {"b":1}\n}']) expect([text, ending(text)]).toEqual([text, ".json"]);
+    expect(openLoose({ path: "Load/events", binary: false, text: '{"a":1}\n{"a":2}' }, null, ALL, []).renderer?.id).toBe("json");
   });
 
   test("a default for an ending takes a loose file known by it, and Make default still names the file", () => {
