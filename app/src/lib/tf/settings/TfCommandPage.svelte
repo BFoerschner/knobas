@@ -4,7 +4,7 @@
   repository and a file or folder to try it on. Shaped as the folder renderer's page.
 
   - *Name*; *Command* with the placeholder buttons, the refusal under the field as it is typed, and *It is offered on*
-    as one line that holds its room; *It shows*; *Timeout*; *Which files* or *Which folders*; *How it starts*.
+    as one line that holds its room; *It reads on stdin* (#2892), which is what *Run…* on a loose file goes by; *It shows*; *Timeout*; *Which files* or *Which folders*; *How it starts*.
   - **Try it on** (`TfTryOn`, #2562): pasted text (on stdin, or as a throwaway file of its name, as the command takes
     it), a file or a folder chosen anywhere on this disk (in the checkout's place), or a repository with a checkout here
     and a file or folder in it. *Try it* saves the command (only a saved command runs, ADR-0016) and opens the run
@@ -35,6 +35,7 @@
     commandDraftFrom,
     commandWhy,
     offeredOn,
+    READS,
     READY_TO_ADD,
     sameCommandDraft,
     SHOWS,
@@ -77,7 +78,7 @@
   const changed = $derived(!sameCommandDraft(draft, commandDraftFrom(saved)));
   const why = $derived(busy ? null : commandWhy(draft));
   const ready = $derived(why === null && !busy);
-  const offered = $derived(offeredOn(draft));
+  const offered = $derived(offeredOn(draft, saved?.repos));
   const kind = $derived(kindOf(draft.command, draft.stdin));
 
   let commandField = $state<HTMLInputElement | null>(null);
@@ -242,6 +243,16 @@
           />
           {#if draft.command.trim() !== "" && why !== null && draft.name.trim() !== ""}<small class="tf-stg-errt" role="status">{why}</small>{/if}
           <p class="tf-oo-offered" role="status">{#if offered !== null}<b>It is offered on</b> {offered}{/if}</p>
+        </div>
+      </div>
+      <div class="tf-stg-row">
+        <label class="tf-stg-l" for="tf-ocp-stdin"
+          >It reads on stdin<small><i>Run…</i> on a loose file, such as a message, offers the commands that read the whole file here and hold no placeholder.</small></label
+        >
+        <div class="tf-stg-c">
+          <select id="tf-ocp-stdin" class="tf-stg-in" bind:value={draft.stdin}>
+            {#each READS as one (one.value)}<option value={one.value}>{one.label}</option>{/each}
+          </select>
         </div>
       </div>
       <div class="tf-stg-row">

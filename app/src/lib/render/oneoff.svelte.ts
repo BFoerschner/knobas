@@ -710,6 +710,14 @@ const EMPTY: Omit<OneOff, "id" | "name" | "command"> = {
 /** The window's one store. */
 export const oneoffs = new OneOffs();
 
+/** For tests: the window's store as it starts, with no command, no run and nothing read. */
+export function forgetOneOffs(): void {
+  oneoffs.commands = [];
+  oneoffs.rows = [];
+  oneoffs.open = null;
+  oneoffs.loaded = false;
+}
+
 /** The words `command` becomes on `target`, as the page knows it, `root` the checkout (or the kept folder for a generated folder's). */
 export function filledArgv(command: OneOff, target: OneOffTarget, root: string): string[] {
   const file = target.kind === "file" || (target.kind === "made" && !target.dir) ? target.path : null;

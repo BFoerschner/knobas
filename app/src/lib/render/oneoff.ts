@@ -479,18 +479,16 @@ function takesLoosePath(c: OneOff, path: string, contentType: string | null): bo
 }
 
 /**
- * Whether `c` takes a loose file at `path` (ADR-0060 amended 2026-12-10): its stdin is the whole file, it holds no
- * placeholder, and its file patterns take it. One kept to some repositories takes none: a loose file is in none.
+ * Whether `c` can take a loose file at all (ADR-0060 amended 2026-12-10): its stdin is the whole file and it holds no
+ * placeholder. One kept to some repositories takes none: a loose file is in none.
  */
+export function readsLoose(c: { command: string; stdin: OneOffStdin; repos: readonly string[]; repo_holds: readonly string[] }): boolean {
+  return c.stdin === "file" && words(c.command) !== null && firstPlaceholder(c.command) === null && c.repos.length === 0 && c.repo_holds.length === 0;
+}
+
+/** Whether `c` takes the loose file at `path`: it can take one, and its file patterns take this one. */
 export function takesLoose(c: OneOff, path: string, contentType: string | null = null): boolean {
-  return (
-    c.stdin === "file" &&
-    words(c.command) !== null &&
-    firstPlaceholder(c.command) === null &&
-    takesLoosePath(c, path, contentType) &&
-    c.repos.length === 0 &&
-    c.repo_holds.length === 0
-  );
+  return readsLoose(c) && takesLoosePath(c, path, contentType);
 }
 
 /** Whether `c` takes the repository itself. */

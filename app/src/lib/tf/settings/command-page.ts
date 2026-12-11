@@ -6,7 +6,7 @@
  * or folder to try it on: `…/<repo entity id>/<path…>`, so a menu's *Add a command* opens the page with that thing.
  */
 import type { OneOff, OneOffDraft, OneOffKind, OneOffShows, OneOffStartIn, OneOffStdin } from "../../ipc/oneoff";
-import { check, kindOf, many } from "../../render/oneoff";
+import { check, kindOf, many, readsLoose } from "../../render/oneoff";
 
 /** Where the page is. */
 export interface CommandPageAt {
@@ -164,8 +164,15 @@ export const SHOWS: readonly { value: OneOffShows; label: string }[] = [
   { value: "pdf", label: "A PDF" },
 ];
 
+/** *It reads on stdin*, in the page's order. With no lines picked the backend hands over the whole file. */
+export const READS: readonly { value: OneOffStdin; label: string }[] = [
+  { value: "none", label: "Nothing" },
+  { value: "file", label: "The whole file" },
+  { value: "selection", label: "The selected lines, or the whole file where none are" },
+];
+
 /** What a kind reads as: *A file*, *A folder*. */
-export const KIND_WORDS: Record<OneOffKind, string> = {
+const KIND_WORDS: Record<OneOffKind, string> = {
   file: "A file",
   folder: "A folder",
   repository: "The repository",
@@ -173,12 +180,19 @@ export const KIND_WORDS: Record<OneOffKind, string> = {
   range: "A comparison",
 };
 
-/** *It is offered on*, one line read from the placeholders and the globs as they are typed; `null` while it cannot run. */
-export function offeredOn(draft: Pick<CommandDraft, "command" | "stdin" | "files" | "folders" | "has" | "repoHolds">): string | null {
+/** A command's kind with what it reads on stdin: *A file*, *A file on stdin*, *Selected lines on stdin*. */
+export function kindWords(kind: OneOffKind, stdin: OneOffStdin): string {
+  return stdin === "file" ? "A file on stdin" : stdin === "selection" ? "Selected lines on stdin" : KIND_WORDS[kind];
+}
+
+/** *It is offered on*, one line read from the placeholders and the globs as they are typed; `null` while it cannot run.
+ * `repos` are the repositories a saved command is kept to, which the page has no field for. */
+export function offeredOn(draft: Pick<CommandDraft, "command" | "stdin" | "files" | "folders" | "has" | "repoHolds">, repos: readonly string[] = []): string | null {
   if (draft.command.trim() === "" || check(draft.command, draft.stdin) !== null) return null;
   const kind = kindOf(draft.command, draft.stdin);
   if (kind === null) return null;
-  const parts = [KIND_WORDS[kind]];
+  const loose = readsLoose({ command: draft.command, stdin: draft.stdin, repos, repo_holds: split(draft.repoHolds) });
+  const parts = [loose ? "A file or a loose file" : KIND_WORDS[kind]];
   if (kind === "file" && split(draft.files).length > 0) parts.push(`matching ${split(draft.files).join(" ")}`);
   if (kind === "folder" && split(draft.folders).length > 0) parts.push(`named ${split(draft.folders).join(" ")}`);
   if (kind === "folder" && split(draft.has).length > 0) parts.push(`holding ${split(draft.has).join(" ")}`);
@@ -206,7 +220,7 @@ export const READY_TO_ADD: readonly (Partial<OneOff> & { name: string; command: 
 /** How a command is offered, for the table's *On* column. */
 export function onWords(c: OneOff): string {
   const kind = kindOf(c.command, c.stdin);
-  const base = kind === null ? "Nothing" : KIND_WORDS[kind];
+  const base = kind === null ? "Nothing" : kindWords(kind, c.stdin);
   const globs = kind === "file" ? c.files : kind === "folder" ? [...c.folders, ...c.has] : [];
   return globs.length > 0 ? `${base}: ${globs.join(" ")}` : base;
 }
