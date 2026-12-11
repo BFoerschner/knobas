@@ -1491,7 +1491,11 @@ fn transfer_tabs() -> Value {
 fn kept_tabs() -> Value {
     let mut tabs = transfer_tabs();
     if let Some(all) = tabs.as_array_mut() {
-        all.retain(|tab| !["messages", "variables"].iter().any(|gone| tab["value"] == *gone));
+        all.retain(|tab| {
+            !["messages", "variables"]
+                .iter()
+                .any(|gone| tab["value"] == *gone)
+        });
     }
     tabs
 }
@@ -1516,13 +1520,11 @@ fn messages_tab(_: &lanes::Held) -> Option<Value> {
 /// `trace` wrote, as a *values by step* block, opening on `entry`. Nothing in
 /// an older build.
 #[cfg(since_1_14)]
-fn variables_tab(
-    t: &lanes::Held,
-    trace: &[lanes::Entry],
-    entry: Option<usize>,
-) -> Option<Value> {
+fn variables_tab(t: &lanes::Held, trace: &[lanes::Entry], entry: Option<usize>) -> Option<Value> {
     let about = lanes::about(&t.key).filter(|_| !trace.is_empty())?;
-    Some(crate::variables::values_by_step(&t.key, &about, trace, entry))
+    Some(crate::variables::values_by_step(
+        &t.key, &about, trace, entry,
+    ))
 }
 #[cfg(not(since_1_14))]
 fn variables_tab(_: &lanes::Held, _: &[lanes::Entry], _: Option<usize>) -> Option<Value> {

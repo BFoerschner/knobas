@@ -3356,7 +3356,8 @@ export type LooseFile = {
 /**
  * The adapter's own name for it, which the byte read is handed back:
  * for an integration server's message, its id. Not empty, and apart
- * from every other loose file of the view (battery clause 43).
+ * from every other loose file the view lists (battery clause 43); a
+ * [`HeldValue`] may name one again.
  */
 key: string, 
 /**

@@ -648,12 +648,23 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
         let view = source.page_view(&variables_tab(key)).await;
         let view = view.expect("the read crosses").expect("a view");
         assert_eq!(view.check_values_by_step(&keys), Ok(()), "{key}");
-        let Some(Block::ValuesByStep { columns, writes, before, focus, window }) =
-            view.sections[0].blocks.last().cloned()
+        let Some(Block::ValuesByStep {
+            columns,
+            writes,
+            before,
+            focus,
+            window,
+        }) = view.sections[0].blocks.last().cloned()
         else {
             panic!("the tab ends in its values: {view:?}");
         };
-        Values { columns, writes, before, focus, window }
+        Values {
+            columns,
+            writes,
+            before,
+            focus,
+            window,
+        }
     };
     let labels = |values: &Values| -> Vec<String> {
         values.columns.iter().map(|c| c.label.clone()).collect()
@@ -695,7 +706,10 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
     assert_eq!((pass.tone, pass.first, pass.last), (Tone::Err, 7, 10));
     assert_eq!(stopped.focus, Some(10), "it opens where it stopped");
     let opens = pass.state.as_ref().expect("a header opens the trace");
-    assert_eq!((&opens["tab"][0][..], &opens["entry"][0][..]), ("trace", "7"));
+    assert_eq!(
+        (&opens["tab"][0][..], &opens["entry"][0][..]),
+        ("trace", "7")
+    );
     let list = stopped.writes.iter().find(|w| w.name == "packingList");
     let Some(HeldValue::Text { text, cut: true }) = list.and_then(|w| w.after.clone()) else {
         panic!("70,000 bytes are cut");
@@ -703,7 +717,11 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
     assert_eq!(text.len(), VALUE_TEXT);
 
     let long = read(&one("Tally", "failed")).await;
-    let window = ViewWindow { first: 27, last: 526, total: 527 };
+    let window = ViewWindow {
+        first: 27,
+        last: 526,
+        total: 527,
+    };
     assert_eq!((long.window, long.focus), (Some(window), Some(526)));
     assert_eq!(long.before.expect("what it held").label, "Before entry 27");
     assert_eq!((long.columns.len(), long.columns[0].first), (125, 27));

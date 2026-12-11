@@ -613,7 +613,11 @@ impl SourceView {
                 Ok(())
             };
             for one in before.iter().flat_map(|before| &before.values) {
-                named(&one.name, one.local.as_deref(), "a value before the first column")?;
+                named(
+                    &one.name,
+                    one.local.as_deref(),
+                    "a value before the first column",
+                )?;
             }
             let held_in = |entry: u64| columns.iter().any(|c| (c.first..=c.last).contains(&entry));
             let mut last = 0;
@@ -1903,7 +1907,8 @@ pub enum FileBytes {
 pub struct LooseFile {
     /// The adapter's own name for it, which the byte read is handed back:
     /// for an integration server's message, its id. Not empty, and apart
-    /// from every other loose file of the view (battery clause 43).
+    /// from every other loose file the view lists (battery clause 43); a
+    /// [`HeldValue`] may name one again.
     pub key: String,
     /// The path the adapter composes, which the viewer shows and the
     /// renderer defaults match as a file's: for a message, its scenario and
@@ -3325,26 +3330,94 @@ mod tests {
         assert_eq!(check(&full), Ok(()));
 
         let cases = [
-            ("/columns/1/first", json!(30), "column \"7\" begins at entry 30, and the one before it ends at 30"),
-            ("/columns/0/last", json!(27), "column \"6\" covers entries 28 to 27"),
-            ("/columns/1/last", json!(34), "column \"7\" covers entries 31 to 34, outside its block's window (27 to 33)"),
-            ("/columns/0/state", json!({ "entry": ["28"] }), "column \"6\" sets key \"entry\""),
+            (
+                "/columns/1/first",
+                json!(30),
+                "column \"7\" begins at entry 30, and the one before it ends at 30",
+            ),
+            (
+                "/columns/0/last",
+                json!(27),
+                "column \"6\" covers entries 28 to 27",
+            ),
+            (
+                "/columns/1/last",
+                json!(34),
+                "column \"7\" covers entries 31 to 34, outside its block's window (27 to 33)",
+            ),
+            (
+                "/columns/0/state",
+                json!({ "entry": ["28"] }),
+                "column \"6\" sets key \"entry\"",
+            ),
             ("/window/first", json!(34), "window is 34 to 33 of 34"),
-            ("/window", json!({ "first": 0, "last": 33, "total": 34 }), "which is the whole"),
-            ("/writes/0/entry", json!(26), "write 0 (of \"status\") is at entry 26, which is in no column's range"),
-            ("/writes/2/entry", json!(34), "write 2 (of \"statusIn\") is at entry 34, which is in no column's range"),
-            ("/writes/1/entry", json!(26), "write 1 (of \"gross\") at entry 26 comes after one at entry 27"),
-            ("/writes/0/at", json!("11:59:40"), "write 0 (of \"status\") is at \"11:59:40\", not RFC 3339"),
+            (
+                "/window",
+                json!({ "first": 0, "last": 33, "total": 34 }),
+                "which is the whole",
+            ),
+            (
+                "/writes/0/entry",
+                json!(26),
+                "write 0 (of \"status\") is at entry 26, which is in no column's range",
+            ),
+            (
+                "/writes/2/entry",
+                json!(34),
+                "write 2 (of \"statusIn\") is at entry 34, which is in no column's range",
+            ),
+            (
+                "/writes/1/entry",
+                json!(26),
+                "write 1 (of \"gross\") at entry 26 comes after one at entry 27",
+            ),
+            (
+                "/writes/0/at",
+                json!("11:59:40"),
+                "write 0 (of \"status\") is at \"11:59:40\", not RFC 3339",
+            ),
             ("/writes/0/name", json!(" "), "write 0 has a blank name"),
-            ("/writes/1/local", json!(""), "write 1 has a blank name or line"),
-            ("/before/values/0/name", json!(""), "a value before the first column has a blank name"),
-            ("/focus", json!(27), "`focus` is entry 27, which is in no column's range"),
+            (
+                "/writes/1/local",
+                json!(""),
+                "write 1 has a blank name or line",
+            ),
+            (
+                "/before/values/0/name",
+                json!(""),
+                "a value before the first column has a blank name",
+            ),
+            (
+                "/focus",
+                json!(27),
+                "`focus` is entry 27, which is in no column's range",
+            ),
             ("/focus", Value::Null, "has columns and no `focus`"),
-            ("/writes/0/after/text", json!("x".repeat(VALUE_TEXT + 1)), "a value of \"status\" is a text of 65537 bytes, past the 65536"),
-            ("/before/values/0/value/text", json!("x".repeat(VALUE_TEXT + 1)), "a value of \"box\" is a text of 65537 bytes"),
-            ("/writes/2/after/file/key", json!(" "), "a value of \"statusIn\" is a loose file with a blank key"),
-            ("/writes/2/after/opens/label", json!(" "), "loose file \"m-1\", has no words"),
-            ("/writes/2/after/opens/state", json!({ "message": ["m-1"] }), "opens key \"message\", which its page does not name"),
+            (
+                "/writes/0/after/text",
+                json!("x".repeat(VALUE_TEXT + 1)),
+                "a value of \"status\" is a text of 65537 bytes, past the 65536",
+            ),
+            (
+                "/before/values/0/value/text",
+                json!("x".repeat(VALUE_TEXT + 1)),
+                "a value of \"box\" is a text of 65537 bytes",
+            ),
+            (
+                "/writes/2/after/file/key",
+                json!(" "),
+                "a value of \"statusIn\" is a loose file with a blank key",
+            ),
+            (
+                "/writes/2/after/opens/label",
+                json!(" "),
+                "loose file \"m-1\", has no words",
+            ),
+            (
+                "/writes/2/after/opens/state",
+                json!({ "message": ["m-1"] }),
+                "opens key \"message\", which its page does not name",
+            ),
         ];
         for (at, wrong, says) in cases {
             let mut block = sound.clone();
@@ -3375,7 +3448,10 @@ mod tests {
         }]);
         assert_eq!(view.check_loose_items(&["message"]), Ok(()));
         let error = view.check_loose_items(&["transfer"]).unwrap_err();
-        assert!(error.contains("names an item of kind \"message\""), "{error}");
+        assert!(
+            error.contains("names an item of kind \"message\""),
+            "{error}"
+        );
     }
 
     /// A page head written before tabs (#2726) reads with none and writes
