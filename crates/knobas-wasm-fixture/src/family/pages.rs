@@ -826,17 +826,18 @@ fn tabs(scoped: bool) -> Value {
     tabs
 }
 
-/// Lane `lane`'s settings (#2872): as the source holds them now, or, where
-/// `records` is the mirror's the page is drawn from, as its lane's record
-/// holds them. `None` for no lane of the yard, and for a lane the records
-/// don't hold.
+/// Lane `lane`'s settings (#2872): as the source holds them at `now`, or,
+/// where `records` is the mirror's the page is drawn from, as its lane's
+/// record holds them. `None` for no lane of the yard, and for a lane the
+/// records don't hold.
 #[cfg(since_1_15)]
 fn lane_settings(
     lane: &str,
     records: Option<&[PageRecord]>,
+    now: i64,
 ) -> Option<crate::lane_settings::Settings> {
     match records {
-        None => crate::lane_settings::Settings::of(lane),
+        None => crate::lane_settings::Settings::at(lane, now),
         Some(records) => records
             .iter()
             .find(|record| {
@@ -1056,7 +1057,7 @@ fn yard(
         && let Some(lane) = Narrow::of(state).scope
     {
         blocks[0]["pace"] = json!("1m");
-        blocks.push(match lane_settings(lane, records) {
+        blocks.push(match lane_settings(lane, records, now) {
             Some(settings) => crate::lane_settings::form(source, lane, &settings),
             None => json!({ "type": "text", "markdown": false, "text": format!("The yard has no lane {lane:?}.") }),
         });

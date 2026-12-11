@@ -1223,6 +1223,66 @@ async fn a_lane_s_save_keeps_an_empty_speed_limit_as_none() {
     );
 }
 
+/// A lane's settings change by the clock now and then (#2873): from each
+/// hour's 40th minute to its 45th the lane is under inspection, its note
+/// says so and its night shifts are on, and outside it they are as kept. A
+/// save in that time keeps the settings as the form drew them, with its
+/// changed fields set, so its read draws what it sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lane_s_settings_change_by_the_clock_under_inspection() {
+    use knobas_source::WriteOp;
+    use knobas_source::view::FormKind;
+
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("scope".into(), vec!["reefer".into()]);
+    address.state.insert("tab".into(), vec!["settings".into()]);
+    let drawn = async |source: &dyn Source| -> Vec<FormKind> {
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        let Some(Block::Form { fields, .. }) = view.every_block().last().copied() else {
+            panic!("the tab ends in its form: {view:?}");
+        };
+        ["note", "speed", "night"]
+            .map(|id| fields.iter().find(|f| f.id == id).expect(id).kind.clone())
+            .into()
+    };
+    let at = |time: &str| json!({ "lanes": true, "now": format!("2026-12-01T{time}Z") });
+    let kind = |note: &str, speed: &str, night: bool| {
+        vec![
+            FormKind::LongText { value: note.into() },
+            FormKind::Number { value: speed.into() },
+            FormKind::OnOff { value: night },
+        ]
+    };
+
+    let before = yard(&knobas_wasm_host::load_fixture(), at("12:39:59"));
+    assert_eq!(drawn(before.as_ref()).await, kind("", "25", false));
+    let after = yard(&knobas_wasm_host::load_fixture(), at("12:45:00"));
+    assert_eq!(drawn(after.as_ref()).await, kind("", "25", false));
+
+    let under = yard(&knobas_wasm_host::load_fixture(), at("12:41:00"));
+    assert_eq!(
+        drawn(under.as_ref()).await,
+        kind("Under inspection", "25", true)
+    );
+    under
+        .write(WriteOp::SourceAction {
+            entity: "yard:lane-reefer".to_owned(),
+            id: "save_lane_settings".to_owned(),
+            fields: [
+                ("note".to_owned(), "Plugs checked".to_owned()),
+                ("speed".to_owned(), "30".to_owned()),
+            ]
+            .into(),
+        })
+        .await
+        .expect("the save lands");
+    assert_eq!(
+        drawn(under.as_ref()).await,
+        kind("Plugs checked", "30", true),
+        "the save keeps what the form drew, with its change"
+    );
+}
+
 /// Whether `example` is `answer`, shortened: an object may leave fields out,
 /// a list entries, in their order, and a text its end, where it ends in `…`.
 fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {

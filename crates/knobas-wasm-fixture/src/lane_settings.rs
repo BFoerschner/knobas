@@ -14,6 +14,14 @@
 //! it is held as one whose target changed. *Save* refuses a speed limit that
 //! is no number (an empty one is none), a mode it has no option for, a blank
 //! name and a field the form doesn't draw, with the fixture's reason.
+//!
+//! **The settings change by the clock now and then** (#2873), so a test can
+//! see a field change under an edit: from each hour's 40th minute to its
+//! 45th by the yard's clock ([`INSPECTION`]) a lane is under inspection, its
+//! note says so and its night shifts are on, unless a save landed since the
+//! inspection began. A save keeps the settings as the form drew them, with
+//! its changed fields set, and when it landed. The lane's payload carries the
+//! settings as saved, with no inspection.
 
 use crate::lanes;
 use knobas_adapter_sdk::{SourceError, WriteReceipt, memory};
@@ -28,6 +36,13 @@ pub(crate) const SAVE: &str = "save_lane_settings";
 
 /// What the kept memory holds a lane's settings under, before its key.
 const KEPT: &str = "lane-settings-";
+
+/// When a save of a lane's settings landed, in the yard's seconds, under
+/// this before its key.
+const SAVED_AT: &str = "lane-settings-at-";
+
+/// The inspection's note, and the seconds of each hour it lasts, from and to.
+const INSPECTION: (&str, i64, i64) = ("Under inspection", 40 * 60, 45 * 60);
 
 /// A lane's modes: the value and the words of each option.
 const MODES: [(&str, &str); 3] = [
@@ -58,6 +73,20 @@ impl Settings {
                 .and_then(|kept| Self::from_json(&kept))
                 .unwrap_or(first),
         )
+    }
+
+    /// Lane `key`'s settings as the source holds them at `now`, the yard's
+    /// clock: an inspection under way since no save lands on them.
+    pub(crate) fn at(key: &str, now: i64) -> Option<Self> {
+        let mut settings = Self::of(key)?;
+        let into = now.rem_euclid(3_600);
+        let began = now - into + INSPECTION.1;
+        let saved = memory::get_text(&format!("{SAVED_AT}{key}")).and_then(|at| at.trim().parse::<i64>().ok());
+        if (INSPECTION.1..INSPECTION.2).contains(&into) && saved.is_none_or(|at| at < began) {
+            INSPECTION.0.clone_into(&mut settings.note);
+            settings.night = true;
+        }
+        Some(settings)
     }
 
     /// The settings a lane's payload carries, as [`Self::to_json`] wrote them.
@@ -161,20 +190,24 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
 }
 
 /// Perform [`SAVE`] on `key`, the lane's key in the source (`lane-reefer`),
-/// with `fields`: the new settings kept in the kept memory, or the
+/// with `fields`, at `now`, the yard's clock: the settings as the form drew
+/// them with `fields` set, kept in the kept memory with when, or the
 /// fixture's reason for refusing them.
 pub(crate) fn save(
     key: &str,
     fields: &BTreeMap<String, String>,
+    now: i64,
 ) -> Result<WriteReceipt, SourceError> {
     let lane = key.strip_prefix("lane-").unwrap_or(key);
-    let Some(settings) = Settings::of(lane) else {
+    let Some(settings) = Settings::at(lane, now) else {
         return Err(SourceError::protocol(format!(
             "the yard has no lane {key:?}"
         )));
     };
     let saved = settings.with(fields).map_err(SourceError::protocol)?;
     memory::set_text(&format!("{KEPT}{lane}"), &saved.to_json().to_string())
+        .map_err(SourceError::protocol)?;
+    memory::set_text(&format!("{SAVED_AT}{lane}"), &now.to_string())
         .map_err(SourceError::protocol)?;
     Ok(WriteReceipt { remote_id: None })
 }

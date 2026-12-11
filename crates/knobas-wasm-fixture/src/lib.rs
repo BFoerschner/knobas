@@ -1446,7 +1446,8 @@ impl Adapter for Fixture {
             && id == lane_settings::SAVE
         {
             self.healthy()?;
-            return lane_settings::save(self.key(entity).unwrap_or_default(), fields);
+            let now = self.lanes.unwrap_or_default();
+            return lane_settings::save(self.key(entity).unwrap_or_default(), fields, now);
         }
         // A transfer's row actions and the yard's gate on the page (#2748, #2749).
         #[cfg(since_1_9)]
