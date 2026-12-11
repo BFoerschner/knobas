@@ -61,6 +61,7 @@ export interface Span {
   /** Its first and last entry, as indices in the whole trace. */
   first: number;
   last: number;
+  /** `ok` for each before the last; the last's is how the transfer came to rest, `info` while it runs. */
   tone: Tone;
 }
 
@@ -226,6 +227,8 @@ export function endsOf(trace: readonly Entry[]): Entry | undefined {
  */
 export function spansOf(trace: readonly Entry[], first = 0, last = trace.length - 1): Span[] {
   const spans: Span[] = [];
+  // What names the pass, held from entry to entry: a pass walked again may find it set and write no change.
+  let name: string | undefined;
   for (const [at, entry] of trace.entries()) {
     const open = spans.at(-1);
     if (open === undefined || (entry.heading && (entry.pass === null || entry.pass !== open.pass))) {
@@ -233,8 +236,9 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
     }
     const span = spans.at(-1)!;
     span.last = at;
-    const named = entry.pass === null ? undefined : entry.changes.filter(({ name }) => name === "bay" || name === "box").at(-1)?.after;
-    if (named != null && "text" in named) span.label = named.text;
+    const named = entry.changes.filter(({ name }) => name === "bay" || name === "box").at(-1)?.after;
+    if (named != null && "text" in named) name = named.text;
+    if (entry.pass !== null && name !== undefined) span.label = name;
   }
   const end = spans.at(-1);
   if (end !== undefined) end.tone = endsOf(trace)?.tone ?? "info";

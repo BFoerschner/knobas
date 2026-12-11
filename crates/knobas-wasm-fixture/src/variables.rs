@@ -76,8 +76,9 @@ pub struct Span {
     /// Its first and last entry, as indices in the whole trace.
     pub first: usize,
     pub last: usize,
-    /// `ok` for one that passed, `info` where the transfer runs, else how
-    /// it came to rest there.
+    /// `ok` for each before the last, one that failed and was walked again or
+    /// skipped too, as a steps bar draws it; the last's is how the transfer
+    /// came to rest, `info` while it runs.
     pub tone: &'static str,
 }
 
@@ -320,6 +321,9 @@ fn packing_list(about: &About) -> String {
 #[allow(dead_code)] // Drawn by #2862's columns and #2865's ticks.
 pub fn spans(trace: &[Entry], (first, last): (usize, usize)) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
+    // What names the pass. A pass walked again after a *Restart…* finds it
+    // set and writes no change, so it is held from entry to entry.
+    let mut named = None;
     for (at, entry) in trace.iter().enumerate() {
         let goes_on = spans.last().is_some_and(|span| {
             !entry.heading || (entry.pass.is_some() && entry.pass == span.pass)
@@ -338,12 +342,13 @@ pub fn spans(trace: &[Entry], (first, last): (usize, usize)) -> Vec<Span> {
             continue;
         };
         span.last = at;
-        if entry.pass.is_some() {
-            let names = entry.changes.iter().rev();
-            let mut names = names.filter(|change| matches!(change.name, "bay" | "box"));
-            if let Some(Some(Value::Text(name))) = names.next().map(|change| &change.after) {
-                span.label.clone_from(name);
+        for change in &entry.changes {
+            if let ("bay" | "box", Some(Value::Text(name))) = (change.name, &change.after) {
+                named = Some(name);
             }
+        }
+        if let (Some(_), Some(name)) = (entry.pass, named) {
+            span.label.clone_from(name);
         }
     }
     if let Some(span) = spans.last_mut() {

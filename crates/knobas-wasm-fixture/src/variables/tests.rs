@@ -69,22 +69,28 @@ fn every_write_follows_from_the_one_before_it() {
         assert!(all.iter().any(|t| t.flow == flow), "a {flow}");
     }
     for t in all {
-        let mut now: BTreeMap<&str, Value> = start(&about(&t.key))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|v| (v.name, v.value))
-            .collect();
-        let mut scopes = BTreeMap::new();
-        for entry in trace(&t.key, NOON) {
-            for change in entry.changes {
-                let place = format!("{} at {}: {}", t.key, entry.step_name, change.name);
-                assert_eq!(now.remove(change.name), change.before, "{place}");
-                assert_ne!(change.before, change.after, "{place}");
-                let scope = *scopes.entry(change.name).or_insert(change.local);
-                assert_eq!(scope, change.local, "{place}");
-                if let Some(value) = change.after {
-                    now.insert(change.name, value);
-                }
+        follows(&t.key, &trace(&t.key, NOON));
+    }
+}
+
+/// Each write of `trace`, `key`'s, says what its name held just before it,
+/// changes it, and keeps it own or local.
+fn follows(key: &str, trace: &[Entry]) {
+    let mut now: BTreeMap<&str, Value> = start(&about(key))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| (v.name, v.value))
+        .collect();
+    let mut scopes = BTreeMap::new();
+    for entry in trace {
+        for change in &entry.changes {
+            let place = format!("{key} at {}: {}", entry.step_name, change.name);
+            assert_eq!(now.remove(change.name), change.before, "{place}");
+            assert_ne!(change.before, change.after, "{place}");
+            let scope = *scopes.entry(change.name).or_insert(change.local);
+            assert_eq!(scope, change.local, "{place}");
+            if let Some(value) = change.after.clone() {
+                now.insert(change.name, value);
             }
         }
     }
@@ -284,4 +290,64 @@ fn a_retried_count_walks_on_through_its_passes() {
     let spans = spans(&after, (0, after.len() - 1));
     assert_eq!(spans.len(), 14, "the retried pass is one: {spans:?}");
     assert_eq!(after.last().unwrap().text, "Done");
+}
+
+/// A loop aborted in its first pass and restarted begins that pass again
+/// with the variable that names it unchanged: both passes keep the label.
+#[test]
+fn a_pass_walked_again_after_a_restart_keeps_its_label() {
+    for (key, number, first) in [(COUNTED[0], 19_956_941, "B01"), (LONG, 19_956_954, "1")] {
+        let started = number * 90;
+        let first_pass = started + if key == LONG { 2 } else { 15 };
+        let landed = [
+            (key, Act::Abort, first_pass),
+            (key, Act::Restart, first_pass + 5),
+        ];
+        let trace = with_landed(&landed, || lanes::trace(key, first_pass + 25)).unwrap();
+        let labels = |pass| {
+            let spans = spans(&trace, (0, trace.len() - 1));
+            let passes = spans.into_iter().filter(|s| s.pass == Some(pass));
+            passes.map(|s| s.label).collect::<Vec<_>>()
+        };
+        assert_eq!(labels(1), [first, first], "{key}");
+    }
+}
+
+/// Whatever a reader writes on a transfer that loops, each change still
+/// follows from the one before it and a name stays own or local.
+#[test]
+fn every_write_of_the_reader_s_keeps_a_loop_s_changes_in_step() {
+    for key in [COUNTED[0], STOPPED, LONG] {
+        let ended = NOON;
+        for acts in [
+            &[Act::Retry][..],
+            &[Act::Skip],
+            &[Act::Abort, Act::Restart],
+            &[Act::Retry, Act::Pause, Act::Resume],
+            &[Act::Skip, Act::Pause, Act::Abort, Act::Restart],
+        ] {
+            let landed: Vec<(&str, Act, i64)> = acts
+                .iter()
+                .zip(0..)
+                .map(|(act, n)| (key, *act, ended + 25 * n))
+                .collect();
+            let after = with_landed(&landed, || lanes::trace(key, ended + 900)).unwrap();
+            assert_eq!(after.last().map(|e| e.tone), Some("ok"), "{key} {acts:?}");
+            follows(key, &after);
+        }
+    }
+}
+
+/// The long one's record draws its 527 entries while it says *failed* and,
+/// but for its last, once the yard let it go.
+#[test]
+fn a_tally_the_yard_let_go_still_failed_its_last_step() {
+    let live = trace(LONG, NOON);
+    let payload = with_landed(&[], || lanes::read("yard", LONG, NOON));
+    let payload = payload.flatten().expect("the yard holds it").payload;
+    assert_eq!(lanes::as_kept(&payload).expect("a record").1, live);
+    let gone = with_landed(&[], || lanes::let_go("yard", &payload, NOON + 1800));
+    let (held, kept) = lanes::as_kept(&gone.expect("let go").payload).expect("a record");
+    assert_eq!((held.state, kept.len()), (lanes::REMOVED, 527));
+    assert_eq!(kept[..526], live[..526]);
 }

@@ -792,7 +792,7 @@ impl Transfer {
     fn trace(&self, now: i64) -> Vec<Entry> {
         let mut trace = Trace::new(self);
         self.walk(now, &mut trace);
-        trace.told()
+        trace.filled()
     }
 
     /// Where it stands at `now`, its way there written to `trace` (#2790):
@@ -1182,7 +1182,7 @@ impl Trace {
     /// The entries, each with what it changed (#2859), from the 1.14.0
     /// build on.
     #[cfg_attr(not(since_1_14), allow(unused_mut))]
-    fn told(mut self) -> Vec<Entry> {
+    fn filled(mut self) -> Vec<Entry> {
         #[cfg(since_1_14)]
         crate::variables::fill(&self.about, &mut self.entries);
         self.entries
@@ -1606,7 +1606,8 @@ pub fn as_kept(payload: &Value) -> Option<(Held, Vec<Entry>)> {
     });
     for place in 1..=stands {
         let at = held.started + trace.course.secs(place - 1);
-        let fails = held.state == "failed" && transfer.fails_at(place);
+        // One the yard let go failed there too, if it stood there.
+        let fails = matches!(held.state, "failed" | REMOVED) && transfer.fails_at(place);
         trace.reached(at.min(until), place, fails);
     }
     let name = held.step_name;
@@ -1623,7 +1624,7 @@ pub fn as_kept(payload: &Value) -> Option<(Held, Vec<Entry>)> {
     if let (Some((tone, text)), Some(finished)) = (rest, held.finished) {
         trace.rested(finished, tone, stands, text);
     }
-    Some((held, trace.told()))
+    Some((held, trace.filled()))
 }
 
 impl Transfer {
