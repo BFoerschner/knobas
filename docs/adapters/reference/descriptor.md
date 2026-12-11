@@ -133,6 +133,7 @@ Every field this example leaves out takes its default. The fields of a page's `p
 | `payload_paths` | array of `KindPaths` | no | `[]` |
 | `roles` | array of `RoleClaim` | no | `[]` |
 | `source_actions` | array of string | no | `[]` |
+| `direct_actions` | array of `DirectDecl` | no | `[]`; read since 1.15.0, from a component that exports `direct-action` |
 | `clone_from` | array of `CloneFrom` | no | `[]` |
 | `url_forms` | array of `UrlForm` | no | `[]` |
 | `code_pages` | `CodePages` object | no | absent |
@@ -607,6 +608,12 @@ The adapter's own ids for writes outside every role's vocabulary, such as `"add_
 A source action's dialog is a view action whose `write_op` is `source_action` and whose fixed `values` hold the action's id under the key `id`; no dialog field may be named `id`. See [writes.md](../writes.md).
 
 Source: `SourceDescriptor::source_actions`, `SOURCE_ACTION` and `SOURCE_ACTION_ID` in `crates/knobas-source/src/lib.rs`; `check_source_actions` in `crates/knobas-source/src/contract.rs`.
+
+### `direct_actions`
+
+The source actions that may be sent **directly**, at once and never queued, through `direct-action` (1.15.0): each `{"id": "test_lane_settings", "check": true}`, where `check` (left out when `false`) says it changes nothing at the source, as a form's *Test*. Each id is one of `source_actions`, named once. knobas calls `direct-action` only for an id listed here and refuses any other by name without a call. The battery, clause 47, holds these rules and sends `direct-action` every source action not listed, expecting `Protocol` with no status. A form's `test` must be listed as a check (clause 46). A component that does not export `direct-action`, any built against 1.14.0 or earlier, has the list dropped. See [interface.md](interface.md#interface-direct-actions-exported-optional-since-1150).
+
+Source: `SourceDescriptor::direct_actions` and `SourceDescriptor::declares_direct` in `crates/knobas-source/src/lib.rs`; `DirectDecl` and `check` in `crates/knobas-source/src/direct.rs`; `check_direct_actions` in `crates/knobas-source/src/contract.rs`.
 
 ### `clone_from`
 
