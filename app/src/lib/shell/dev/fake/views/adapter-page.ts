@@ -37,7 +37,7 @@ import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageLinks, messagesOf, shortMessagesOf } from "./messages";
-import { COUNT, TALLY, courseOf, endsOf, filled, placesOf, type About, type Entry } from "./variables";
+import { COUNT, TALLY, VARIABLES_TAB, courseOf, endsOf, filled, placesOf, valuesByStepOf, type About, type Entry } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -777,7 +777,7 @@ function lasted(secs: number): string {
  * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
  * as a row read past the mirror does; a key the log does not hold says so. Its head has the tabs *Overview* and *Trace*
  * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
- * (#2792); *Trace* draws the trace as a *Timeline* (#2794). *Overview* opens with a problem block where it stopped (#2793), then its facts,
+ * (#2792); *Trace* draws the trace as a *Timeline* (#2794), and *Variables* what it wrote by step (#2862). *Overview* opens with a problem block where it stopped (#2793), then its facts,
  * which end with when it started and how long it took (story 10, #2817).
  */
 function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true, entry?: number): SourceView {
@@ -805,6 +805,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Trace", key: "tab", value: "trace" },
         // Its messages (#2842), as the fixture's 1.13.0 build names them.
         { name: "Messages", key: "tab", value: MESSAGES_TAB },
+        // What it held by step (#2862), as the fixture's 1.14.0 build names it.
+        { name: "Variables", key: "tab", value: VARIABLES_TAB },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace)]),
     ...(tab === "trace"
@@ -813,6 +815,10 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         : [timelineOf(trace, found, entry)]
       : tab === MESSAGES_TAB
         ? [messagesOf(key, flowOf(found), found.steps, chip === "failed")]
+        : tab === VARIABLES_TAB
+        ? trace === null
+          ? []
+          : [valuesByStepOf(key, found.about, trace, entry)]
         : [...overview, shortMessagesOf(key, flowOf(found), found.steps, chip === "failed")]),
   ]);
 }

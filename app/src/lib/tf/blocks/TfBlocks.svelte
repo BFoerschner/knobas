@@ -8,7 +8,7 @@
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
   its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
-  a file list with the viewer beside its picked loose file (#2842), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
   stays in view. An arrangement draws what it holds with this same renderer and the same host, each
   block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
   (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
@@ -215,6 +215,7 @@
   import TfBlockTable from "./TfBlockTable.svelte";
   import TfTimeline from "./TfTimeline.svelte";
   import TfFileList from "./TfFileList.svelte";
+  import TfValuesByStep from "./TfValuesByStep.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
@@ -356,6 +357,9 @@
   {:else if block.type === "file_list"}
     <!-- Loose files and the viewer beside the picked one (#2842): the pick is a key of the address's view state. -->
     <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} />
+  {:else if block.type === "values_by_step"}
+    <!-- What an item held by step (#2862): its grid is built from the block alone; a chip and a header open an address. -->
+    <TfValuesByStep {block} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

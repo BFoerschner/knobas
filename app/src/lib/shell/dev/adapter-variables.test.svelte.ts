@@ -1,0 +1,108 @@
+/**
+ * A *values by step* block over the fake (#2862): a transfer's *Variables* tab draws a row a name and a column a step, a
+ * value where a step set or changed it and a line while it holds. A pass of a loop is one column, a windowed one says
+ * what it covers, and under the watch columns and writes join without moving what is drawn.
+ */
+import { expect, test } from "vitest";
+
+import { COUNTED, LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
+import { advanceWatch, fakeClock, openPage, press, reads, shown, text, until, usePageHarness, valuesGrid, YARD } from "./page-harness";
+
+usePageHarness();
+
+/** A done *Load*, which keeps a start state, a done and a running *Discharge*, which keep none. */
+const [LOAD, DISCHARGE, RUNNING] = ["feeder-89806315", "reefer-89806316", "reefer-89806319"] as const;
+
+async function openVariables(key: string): Promise<void> {
+  await openPage(`${YARD}/transfer/${key}?tab=variables`);
+  await until(() => valuesGrid().columns.length > 0, "the grid never drew");
+}
+/** The same of another transfer, from the one shown. */
+async function nextVariables(key: string): Promise<void> {
+  const left = valuesGrid.element();
+  location.hash = `${YARD}/transfer/${key}?tab=variables`;
+  await until(() => valuesGrid.element() !== null && valuesGrid.element() !== left, "the next grid never drew");
+}
+
+test("a transfer's variables are a row a name, its own first, and a column a step, a value where a step set it and a line while it holds", async () => {
+  await openVariables(LOAD);
+  const { columns, rows } = valuesGrid();
+  expect(columns).toEqual(["Name", "Start", "Pick", "Lift", "Lash", "Seal", "Sail*"]);
+  expect(rows.map(({ name, line }) => [name, line])).toEqual([
+    ["bay", ""], ["carrier", ""], ["container", ""], ["desadvOut", ""], ["instructions", ""], ["invoiceOut", ""], ["ordersOut", ""], ["status", ""], ["statusIn", ""],
+    ["crane", "local to Lift"], ["rods", "local to Lash"],
+  ]);
+  expect(valuesGrid.row("carrier")).toEqual(["Nordhafen Feeder", "holds", "holds", "holds", "holds", "holds"]);
+  // Sail is walked and the transfer done at it: two writes in one column, the last one drawn.
+  expect(valuesGrid.row("status")).toEqual(["booked", "picking", "lifting", "lashing", "sealing", "done 2×"]);
+  expect(valuesGrid.row("statusIn")).toEqual(["", "statusIn", "holds", "holds", "holds", "statusIn · written again"]);
+});
+
+test("a local name is gone with its step: its line ends in a mark, and a flow with no start state has no Start column", async () => {
+  await openVariables(DISCHARGE);
+  expect(valuesGrid().columns).toEqual(["Name", "Berth", "Unlash", "Lift", "Stack*"]);
+  expect(valuesGrid.row("crane")).toEqual(["", "", "STS-04", "gone"]);
+  expect(valuesGrid.cell("crane", "Stack").title).toBe("Gone here. It was STS-04.");
+});
+
+test("a loop has a column a pass, and the pass it stopped in is marked in its tone", async () => {
+  await openVariables(STOPPED_COUNT);
+  expect(valuesGrid().columns).toEqual(["Name", "Open", "B01", "B02", "B03*"]);
+  const drawn = [...valuesGrid.element()!.querySelectorAll("thead th")].slice(1).map((th) => [...th.classList].find((name) => /-(ok|err|warn|info|muted)$/.test(name))?.replace(/^.*-/, ""));
+  expect(drawn).toEqual(["ok", "ok", "ok", "err"]);
+  // Set at Scan and gone at Compare, in each pass; the step it stopped at keeps its own.
+  expect(valuesGrid.row("reader").map((cell) => cell.replace(/^RDR-\d/, "RDR"))).toEqual(["", "RDR gone", "RDR gone", "RDR gone"]);
+  expect(valuesGrid.row("expected")[3]).toMatch(/^\d+$/);
+
+  await nextVariables(COUNTED);
+  expect(valuesGrid().columns).toEqual(["Name", "Open", ...Array.from({ length: 12 }, (_, n) => `B${String(n + 1).padStart(2, "0")}`), "Close*"]);
+});
+
+test("a value the adapter cut says so, and one longer than a line stands on one, whole on hover", async () => {
+  await openVariables(STOPPED_COUNT);
+  const list = valuesGrid.cell("packingList", "Open");
+  expect(text(list)).toMatch(/^00001;.* cut$/);
+  expect(text(list).length, "a cell draws a line of it").toBeLessThan(300);
+  expect(list.title).toContain("The source cut it.");
+  await nextVariables(LOAD);
+  expect(valuesGrid.cell("instructions", "Start").title).toContain("customs inspection booked at the gate.");
+});
+
+test("a windowed block says which entries it covers, and begins with what was held before them", async () => {
+  await openVariables(LONG);
+  const { columns } = valuesGrid();
+  expect(columns).toHaveLength(127);
+  expect(columns.slice(0, 3)).toEqual(["Name", "Before entry 27", "6"]);
+  expect(columns.at(-1)).toBe("130*");
+  expect(text(shown())).toContain("Showing entries 27 to 526 of 527.");
+  expect(valuesGrid.row("container")[0]).toMatch(/^[A-Z]{4} \d+$/);
+  await nextVariables(LOAD);
+  expect(text(shown())).not.toContain("Showing entries");
+});
+
+test("a message opens its address, and a step's header the trace at its entry", async () => {
+  await openVariables(LOAD);
+  const messages = `${YARD}/transfer/${LOAD}?message=${LOAD}-m1&tab=messages`;
+  expect(valuesGrid.cell("statusIn", "Pick").querySelector("a")?.getAttribute("href")).toBe(messages);
+  press([...valuesGrid.element()!.querySelectorAll("thead a")].find((a) => text(a) === "Lift")!);
+  await until(() => location.hash === `${YARD}/transfer/${LOAD}?entry=1&tab=trace`, "the header opened nothing");
+});
+
+test("under the watch a running transfer's grid gains columns and writes, and what is drawn stays where it is", async () => {
+  fakeClock();
+  await openVariables(RUNNING);
+  const before = valuesGrid().columns.map((name) => name.replace("*", ""));
+  const status = valuesGrid.cell("status", "Berth");
+  valuesGrid.scroller().scrollLeft = 40;
+  walkOn(1);
+  reads.length = 0;
+  await advanceWatch(2_000);
+  await until(() => valuesGrid().columns.length > before.length, "no column joined");
+  expect(reads).toHaveLength(1);
+  const after = valuesGrid().columns;
+  expect(after.slice(0, before.length)).toEqual(before);
+  expect(after.at(-1), "the column it stands in").toMatch(/\*$/);
+  expect(valuesGrid.cell("status", "Berth") === status, "the drawn cells stay").toBe(true);
+  expect(valuesGrid.row("status").at(-1), "its write joined").not.toBe("holds");
+  expect(valuesGrid.scroller().scrollLeft).toBe(40);
+});

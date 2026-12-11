@@ -174,10 +174,13 @@ function opening(transfer: string, place: number): { path: string; state: Record
  * (#2847), as the fixture's `messages::chips`: one for each message the step wrote, one written again saying so.
  */
 export function messageChips(transfer: string, flow: string, step: number, pass: number | null): TimelineChip[] {
-  return messagesWrittenAt(flow, step, pass).map((place) => {
-    const { name, follows } = MESSAGES[place - 1]!;
-    return { label: follows === undefined ? name : `${name} · written again`, ...opening(transfer, place) };
-  });
+  return messagesWrittenAt(flow, step, pass).map((place) => messageOpens(transfer, place));
+}
+
+/** The chip that opens transfer `transfer`'s message `place` (from 1), one written again saying so. */
+export function messageOpens(transfer: string, place: number): PageLink {
+  const { name, follows } = MESSAGES[place - 1]!;
+  return { label: follows === undefined ? name : `${name} · written again`, ...opening(transfer, place) };
 }
 
 /**
