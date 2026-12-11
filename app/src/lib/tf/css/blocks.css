@@ -305,6 +305,10 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-hist .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 /* A value asked for whole: in a box of its own, so the writes after it stay near. */
 .tf-vbs-hist li > .tf-vbs-whole { max-height: 320px; overflow-y: auto; }
+/* A narrower window wraps the head's actions and the views' bar, so what stands above takes more; and beside a history the
+   columns give the picked one their room. */
+@media (max-width: 1100px) { .tf-vbs-side, .tf-vbs-hist { max-height: clamp(200px, 100vh - 420px, 720px); } }
+@media (min-width: 901px) and (max-width: 1100px) { .tf-vbs-beside .tf-vbs-at { grid-template-columns: 130px minmax(0, 1fr); gap: 12px; } }
 @media (max-width: 900px) { .tf-vbs-at { grid-template-columns: minmax(0, 1fr); } .tf-vbs-side { position: static; max-height: 220px; } }
 
 /* A picture (spec #2857, #2866, `TfPicture.svelte`): an image on a light plate in either theme, since it is drawn for
