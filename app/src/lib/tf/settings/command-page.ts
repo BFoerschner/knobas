@@ -164,11 +164,14 @@ export const SHOWS: readonly { value: OneOffShows; label: string }[] = [
   { value: "pdf", label: "A PDF" },
 ];
 
-/** *It reads on stdin*, in the page's order. With no lines picked the backend hands over the whole file. */
+/**
+ * *It reads on stdin*, in the page's order. `selection` takes lines, but no page picks more than one: a right-click on a
+ * line hands over that line, and *Run…* in a file's header none, which the backend reads as the whole file.
+ */
 export const READS: readonly { value: OneOffStdin; label: string }[] = [
   { value: "none", label: "Nothing" },
   { value: "file", label: "The whole file" },
-  { value: "selection", label: "The selected lines, or the whole file where none are" },
+  { value: "selection", label: "The line right-clicked, or the whole file" },
 ];
 
 /** What a kind reads as: *A file*, *A folder*. */
@@ -180,12 +183,12 @@ const KIND_WORDS: Record<OneOffKind, string> = {
   range: "A comparison",
 };
 
-/** A command's kind with what it reads on stdin: *A file*, *A file on stdin*, *Selected lines on stdin*. */
+/** A command's kind with what it reads on stdin: *A file*, *A file on stdin*, *A line on stdin*. */
 export function kindWords(kind: OneOffKind, stdin: OneOffStdin): string {
-  return stdin === "file" ? "A file on stdin" : stdin === "selection" ? "Selected lines on stdin" : KIND_WORDS[kind];
+  return stdin === "file" ? "A file on stdin" : stdin === "selection" ? "A line on stdin" : KIND_WORDS[kind];
 }
 
-/** *It is offered on*, one line read from the placeholders and the globs as they are typed; `null` while it cannot run.
+/** *It is offered on*, one line read from the placeholders, the stdin and the globs as they are typed; `null` while it cannot run.
  * `repos` are the repositories a saved command is kept to, which the page has no field for. */
 export function offeredOn(draft: Pick<CommandDraft, "command" | "stdin" | "files" | "folders" | "has" | "repoHolds">, repos: readonly string[] = []): string | null {
   if (draft.command.trim() === "" || check(draft.command, draft.stdin) !== null) return null;

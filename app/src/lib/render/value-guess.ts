@@ -137,12 +137,16 @@ const DATA = /^data:([\w.+-]+\/[\w.+-]+)?(?:;charset=[\w-]+)?(;base64)?,/i;
 
 /** How long a whole value is, where only its start is at hand. */
 export interface Whole {
-  /** In characters, and with its white space taken out. */
+  /** In characters, as the file writes it. */
   length: number;
+  /** In characters, its references and escapes read and its white space taken out. */
   bare: number;
   /** How many `=` end it, which base64 decodes to nothing: 0, 1 or 2. */
   pad: number;
 }
+
+/** Whether `start`, a value's first characters, holds nothing but what base64 is written in. */
+export const readsAsBase64 = (start: string): boolean => B64.test(start);
 
 /** What {@link Whole} counts in `value`, its references and escapes already read. */
 export function counted(value: string): Pick<Whole, "bare" | "pad"> {
@@ -177,7 +181,7 @@ export function guess(value: string, said: Said = {}, whole?: Whole): Guess | nu
     return { what: "hex", steps: [{ step: "hex_decode" }], end: endFor(said.mime, null), sure: true, chip: { lead: "", bold: "hex", tail: "" }, why: "hex, as its schema says", sniffed: null, bytes: Math.floor(v.replace(/\s+/g, "").length / 2) };
   }
   const { bare, pad } = whole ?? counted(v);
-  const looks = length >= 24 && B64.test(v) && bare % 4 === 0;
+  const looks = length >= 24 && readsAsBase64(v) && bare % 4 === 0;
   if (said.base64 === true || looks) {
     const head = b64Head(v, 48);
     let kind = sniffBytes(head);

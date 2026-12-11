@@ -138,6 +138,22 @@ test("opened by its address the list says [ and ], and not J and K, which do not
   expect(said()).toEqual(["[] file"]);
 });
 
+test("a list of one file says neither [ nor ], which have no file to go to (#2892)", async () => {
+  await openPage(MESSAGES, (handlers) => {
+    const view = handlers["page_view"]!;
+    return {
+      ...handlers,
+      page_view: (args) => {
+        const one = structuredClone(view(args)) as SourceView | null;
+        for (const block of one?.sections.flatMap((section) => section.blocks) ?? []) if (block.type === "file_list") block.files = block.files.slice(0, 1);
+        return one;
+      },
+    };
+  });
+  await until(() => files().length === 1 && viewer() !== null, "the one message never drew");
+  expect(shown()!.querySelector(".tf-filelist-keys")).toBeNull();
+});
+
 test("opened from a table the list says J and K too, from the press of J to the page it lands on (#2892)", async () => {
   const [next] = await onMessage(2, oneFlow());
   expect(said()).toEqual(["[] file", "JK row"]);

@@ -4,7 +4,7 @@
   repository and a file or folder to try it on. Shaped as the folder renderer's page.
 
   - *Name*; *Command* with the placeholder buttons, the refusal under the field as it is typed, and *It is offered on*
-    as one line that holds its room; *It reads on stdin* (#2892), which is what *Run…* on a loose file goes by; *It shows*; *Timeout*; *Which files* or *Which folders*; *How it starts*.
+    as one line that holds its room; *It reads on stdin* (#2892), which decides first whether *Run…* on a loose file offers it; *It shows*; *Timeout*; *Which files* or *Which folders*; *How it starts*.
   - **Try it on** (`TfTryOn`, #2562): pasted text (on stdin, or as a throwaway file of its name, as the command takes
     it), a file or a folder chosen anywhere on this disk (in the checkout's place), or a repository with a checkout here
     and a file or folder in it. *Try it* saves the command (only a saved command runs, ADR-0016) and opens the run
@@ -247,7 +247,7 @@
       </div>
       <div class="tf-stg-row">
         <label class="tf-stg-l" for="tf-ocp-stdin"
-          >It reads on stdin<small><i>Run…</i> on a loose file, such as a message, offers the commands that read the whole file here and hold no placeholder.</small></label
+          >It reads on stdin<small><i>Run…</i> on a loose file, such as a message, offers the commands that read the whole file here, hold no placeholder and are kept to no repository.</small></label
         >
         <div class="tf-stg-c">
           <select id="tf-ocp-stdin" class="tf-stg-in" bind:value={draft.stdin}>

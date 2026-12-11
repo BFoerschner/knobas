@@ -181,14 +181,14 @@ test("a saved command's form shows what it reads on stdin, and saving it unchang
     "A file on stdin",
     "A file",
     "A file on stdin",
-    "Selected lines on stdin",
+    "A line on stdin",
     "A file on stdin",
   ]);
   const had = structuredClone(listed());
   for (const [name, reads] of [
     ["EDIFACT check", "The whole file"],
     ["ESLint", "Nothing"],
-    ["Count the lines picked", "The selected lines, or the whole file where none are"],
+    ["Count the lines picked", "The line right-clicked, or the whole file"],
     ["Only in one repository", "The whole file"],
   ] as const) {
     press([...shown()!.querySelectorAll(".tf-oo-tbl tbody tr")].find((row) => text(row.children[0]) === name)!.querySelector("a")!);

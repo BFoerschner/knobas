@@ -318,6 +318,16 @@ export class OneOffs {
     this.ports = ports;
   }
 
+  /** For tests: nothing read, run or kept, as the window starts. The menus leave with the pages that draw them. */
+  startOver(): void {
+    this.commands = [];
+    this.rows = [];
+    this.open = null;
+    this.loaded = false;
+    this.mine.clear();
+    this.kept.clear();
+  }
+
   /** The runs still going. */
   get running(): OneOffRunRow[] {
     return this.rows.filter((r) => r.ended === null || r.ended === undefined);
@@ -709,14 +719,6 @@ const EMPTY: Omit<OneOff, "id" | "name" | "command"> = {
 
 /** The window's one store. */
 export const oneoffs = new OneOffs();
-
-/** For tests: the window's store as it starts, with no command, no run and nothing read. */
-export function forgetOneOffs(): void {
-  oneoffs.commands = [];
-  oneoffs.rows = [];
-  oneoffs.open = null;
-  oneoffs.loaded = false;
-}
 
 /** The words `command` becomes on `target`, as the page knows it, `root` the checkout (or the kept folder for a generated folder's). */
 export function filledArgv(command: OneOff, target: OneOffTarget, root: string): string[] {

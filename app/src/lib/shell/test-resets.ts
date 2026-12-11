@@ -267,7 +267,7 @@ export const RESETS: Record<string, () => Promise<void>> = {
   "tf/docs/TfDocs.svelte#closedSpaces": async () => (await import("../tf/docs/TfDocs.svelte")).forgetDocFolds(),
   "tf/docs/TfDocs.svelte#closedFolds": async () => (await import("../tf/docs/TfDocs.svelte")).forgetDocFolds(),
   // The commands and runs as last read (#2892): each test reads its own.
-  "render/oneoff.svelte.ts#oneoffs": async () => (await import("../render/oneoff.svelte")).forgetOneOffs(),
+  "render/oneoff.svelte.ts#oneoffs": async () => (await import("../render/oneoff.svelte")).oneoffs.startOver(),
   // In a plain `.ts` file, so the scan lists it by hand ({@link UNSCANNED}): the shell's
   // one write follower, with the listener it registered.
   "shell/follow-write.ts#shared": async () => (await import("./follow-write")).resetWriteFollower(),

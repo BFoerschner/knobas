@@ -53,7 +53,9 @@ test("a base64 value's chip says the size its bytes have, whatever ends it and h
     const b64 = btoa(String.fromCharCode(...pdf));
     const says = size === 9_001 ? "8.8 KB" : `${size} B`;
     expect(chip(`<a>\n<b encoding="base64">${b64}</b>\n</a>`, "xml", 2)).toBe(says);
+    // A line's end as a reference, and for the long one as Java writes it, where the 4 KB a chip reads end inside `&#13;`.
     expect(chip(`<a>\n<b encoding="base64">${b64.replace(/.{76}/g, "$&&#xD;")}</b>\n</a>`, "xml", 2)).toBe(says);
+    expect(chip(`<a>\n<b>${b64.replace(/.{76}/g, "$&&#13;\n")}</b>\n</a>`, "xml", 2)).toBe(says);
     expect(chip(`{\n"b": ${JSON.stringify(b64).replaceAll("/", "\\/")}\n}`, "json", 2)).toBe(says);
   }
 });
