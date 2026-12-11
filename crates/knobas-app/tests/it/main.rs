@@ -93,6 +93,7 @@ mod notes_search_ipc;
 mod oneoff;
 mod page_catch_up;
 mod page_channels;
+mod page_forms;
 mod page_nav;
 mod page_recovery;
 mod page_writes;
