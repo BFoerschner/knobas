@@ -1048,10 +1048,12 @@ where
     //     tab).
     // 44. A values by step block keeps its shape (spec #2857, #2862,
     //     interface 1.14.0): its columns in order, apart and inside its
-    //     window; its names not blank; each write in a column's range or
-    //     before the first one; its focus in a column; a value's text at
-    //     most `VALUE_TEXT` bytes; and only keys its page names opened --
-    //     see `SourceView::check_values_by_step`. On the same addresses,
+    //     window; its labels and names not blank; a name with its line once
+    //     among the values before the first column; its writes in order, by
+    //     entry and instant, each with a value before or after and in a
+    //     column's range or before the first one; its focus, and where the
+    //     item stands, in a column; a value's text at most `VALUE_TEXT`
+    //     bytes; and only keys its page names opened -- see `SourceView::check_values_by_step`. On the same addresses,
     //     the tabs among them, and on every item's detail, which names no
     //     keys. An item a held loose file names falls under 43.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
@@ -4859,7 +4861,7 @@ mod tests {
                 && address.path.is_empty()
             {
                 let values = serde_json::from_value(serde_json::json!({
-                    "type": "values_by_step", "focus": 4,
+                    "type": "values_by_step", "focus": 0, "stands": 4,
                     "columns": [
                         { "label": "Map", "tone": "ok", "first": 0, "last": 1, "state": { "tab": ["trace"] } },
                         { "label": "Send", "tone": "err", "first": 3, "last": 4 },
@@ -6151,9 +6153,9 @@ mod tests {
 
     #[tokio::test]
     async fn accepts_a_page_whose_values_by_step_keep_their_shape() {
-        run(Behavior::DrawsValuesByStep)
-            .await
-            .expect("two columns apart, a write and the focus in the second");
+        run(Behavior::DrawsValuesByStep).await.expect(
+            "two columns apart, the focus in the first, a write and where it stands in the second",
+        );
     }
 
     /// A write no column covers would be drawn nowhere. Each other fault is

@@ -258,7 +258,7 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
 /**
  * Transfer `transfer`'s *Variables* tab (#2862), as the fixture's `variables::values_by_step`: the writes of `trace`, its
  * whole one, a column a step and a column a pass; past {@link WINDOW} entries its newest, with what it held before them.
- * It opens on `entry` where the block covers it, else on the newest.
+ * It opens on `entry` where the block covers it, else on the newest, where the transfer stands whatever the address says.
  */
 export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry?: number): ViewBlock {
   const [first, last] = [Math.max(0, trace.length - WINDOW), trace.length - 1];
@@ -282,6 +282,7 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     ),
     ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })) } }),
     focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
+    stands: last,
     ...(first === 0 ? {} : { window: { first, last, total: trace.length } }),
   };
 }

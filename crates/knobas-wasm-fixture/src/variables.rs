@@ -328,8 +328,8 @@ fn packing_list(about: &About) -> String {
 /// past [`WINDOW`] is covered from its newest end, with what it held before
 /// that under *Before entry N*; one that is whole begins with *Start* where
 /// its flow keeps a start state. It opens on `entry`, the one the address
-/// names, where the block covers it, else on the newest, where the transfer
-/// stands or stopped.
+/// names, where the block covers it, else on the newest, which is where the
+/// transfer stands or stopped whatever the address says.
 pub fn values_by_step(
     transfer: &str,
     about: &About,
@@ -366,7 +366,7 @@ pub fn values_by_step(
     let focus = entry.filter(|at| (first..=last).contains(at));
     let mut block = json!({
         "type": "values_by_step", "columns": columns, "writes": writes,
-        "focus": focus.unwrap_or(last),
+        "focus": focus.unwrap_or(last), "stands": last,
     });
     let (label, started) = if first == 0 {
         ("Start".to_owned(), start(about))
