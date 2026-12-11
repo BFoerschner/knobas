@@ -4038,8 +4038,9 @@ mod tests {
         whole["stands"] = json!(34);
         let error = check(&whole).expect_err("past every column");
         assert!(error.contains("`stands` is entry 34"), "{error}");
-        let error = check(&json!({ "type": "values_by_step", "columns": [], "writes": [], "stands": 0 }))
-            .expect_err("no column to stand in");
+        let error =
+            check(&json!({ "type": "values_by_step", "columns": [], "writes": [], "stands": 0 }))
+                .expect_err("no column to stand in");
         assert!(error.contains("`stands` is entry 0"), "{error}");
         // 64 KiB stands.
         let mut full = sound.clone();
