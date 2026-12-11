@@ -643,6 +643,8 @@ pub async fn uninstall(
         .await?;
     // Its pages' switches go with it (#2727): installed again, each page is shown.
     super::nav::forget_adapter(pool, kind).await?;
+    // And the views the reader picked on them (#2863).
+    super::values_view::forget_adapter(pool, kind).await?;
     registry.remove(kind);
     drop_unused_artifact(pool, store, &installed.artifact_sha256).await;
     tracing::info!(%kind, sources = answered.len(), "external adapter uninstalled");

@@ -795,6 +795,134 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
     }
 }
 
+/// The *picture* block (spec #2857, #2866, 1.14.0) crosses typed, and holds
+/// clause 45 for a transfer of every flow, the ones the battery never opens
+/// among them: a *Count* that stopped in its third pass has each step it
+/// took marked once on its box, the loop's three with their count, the one
+/// it stopped at in its tone, its tip naming each step and its state, and
+/// each opening *Trace* at the entry that began the step last. `Restow`'s
+/// picture is smaller than its boxes, so it comes with no mark, under the
+/// fixture's note. The bytes come from the byte read alone, a PNG. A
+/// component built against 1.13.0 has no *Diagram* tab and draws no picture
+/// on the same address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
+    use knobas_source::view::{BYTES_CAP, LooseAt, LooseBytes, PictureMark};
+
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let diagram_of = |key: &str| {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+        address.state.insert("tab".into(), vec!["diagram".into()]);
+        address
+    };
+    let descriptor = source.descriptor();
+    let claim = descriptor.roles.iter().find(|claim| claim.role == PAGE);
+    let keys = &claim.unwrap().page.as_ref().unwrap().state_keys;
+    let rows = yard_rows(source.as_ref()).await;
+    for flow in ["Discharge", "Load", "Restow", "Count", "Tally"] {
+        for row in rows.iter().filter(|row| word(row, 3) == flow) {
+            let address = diagram_of(&row.key);
+            let view = source.page_view(&address).await.unwrap().unwrap();
+            assert_eq!(view.check_pictures(keys), Ok(()), "{flow}: {address:?}");
+            let blocks = view.every_block();
+            let Some(Block::Picture { file, marks, .. }) = blocks.last() else {
+                panic!("{flow}'s tab ends in its picture: {blocks:?}");
+            };
+            assert_eq!(file.key, format!("model-{}", flow.to_lowercase()));
+            let noted = blocks.iter().any(|b| matches!(b, Block::Note { .. }));
+            assert_eq!(
+                (marks.is_empty(), noted),
+                (flow == "Restow", flow == "Restow"),
+                "{flow}"
+            );
+        }
+    }
+
+    let stopped = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a count that stopped");
+    let address = diagram_of(&stopped.key);
+    let view = source.page_view(&address).await.unwrap().unwrap();
+    let Some(Block::Picture {
+        file,
+        width,
+        height,
+        marks,
+    }) = view.every_block().pop().cloned()
+    else {
+        panic!("a picture: {view:?}");
+    };
+    assert_eq!((width, height), (Some(1020), Some(148)));
+    let mark = |label: &str, x: u32, tone: Tone, (count, entry, tip)| PictureMark {
+        x,
+        y: 66,
+        width: 148,
+        height: 48,
+        label: label.into(),
+        tone,
+        count,
+        tip: Some(String::from(tip)),
+        state: Some(
+            [
+                ("tab".to_owned(), vec!["trace".to_owned()]),
+                ("entry".to_owned(), vec![String::from(entry)]),
+            ]
+            .into(),
+        ),
+    };
+    // Its 11 entries: *Open*, three passes of three steps, and its failure.
+    assert_eq!(
+        marks,
+        [
+            mark("1", 60, Tone::Ok, (None, "0", "Open, step 1 of 5")),
+            mark(
+                "2",
+                248,
+                Tone::Ok,
+                (Some(3), "7", "Locate, step 2 of 5, pass 3")
+            ),
+            mark(
+                "3",
+                436,
+                Tone::Ok,
+                (Some(3), "8", "Scan, step 3 of 5, pass 3")
+            ),
+            mark(
+                "4",
+                624,
+                Tone::Err,
+                (
+                    Some(3),
+                    "9",
+                    "Compare, step 4 of 5, pass 3. Compare failed. The bay holds one container more than its plan."
+                )
+            ),
+        ]
+    );
+    let read = source
+        .loose_bytes(&LooseAt::Page(address.clone()), &file.key, None, BYTES_CAP)
+        .await
+        .expect("the read crosses");
+    let Some(LooseBytes::Read(bytes)) = read else {
+        panic!("the picture's bytes: {read:?}");
+    };
+    assert!(bytes.starts_with(b"\x89PNG"), "a PNG");
+    assert_eq!(file.size, Some(bytes.len() as u64));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let view = older.page_view(&address).await.unwrap().unwrap();
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(
+        !json.contains("picture") && !json.contains("Diagram"),
+        "{json}"
+    );
+}
+
 /// The ways into a message (spec #2838, #2847, 1.13.0) cross typed: a
 /// failed transfer's *Problem* block links the message its step read and the
 /// answer it got, its *Overview* lists its messages short, each row opening
@@ -972,6 +1100,7 @@ async fn steps_of(
             ("Trace", Some("trace")),
             ("Messages", Some("messages")),
             ("Variables", Some("variables")),
+            ("Diagram", Some("diagram"))
         ]
     );
     for step in steps {

@@ -1248,6 +1248,10 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // *Download* on a loose file (spec #2838, #2849), appended at the foot
         // (§10.8).
         commands::sources::loose_piped_save,
+        // The view of a *values by step* block picked on a page (spec #2857,
+        // #2863), appended at the foot (§10.8).
+        commands::sources::page_values_view,
+        commands::sources::set_page_values_view,
     ]
 }
 

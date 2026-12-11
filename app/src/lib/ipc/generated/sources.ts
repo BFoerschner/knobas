@@ -2771,6 +2771,11 @@ template: string,
 fields: Array<PayloadPath>, };
 
 /**
+ * A view of a *values by step* block.
+ */
+export type ValuesView = "grid" | "at_step" | "changes";
+
+/**
  * Why a pending write has not gone yet.
  *
  * - `unreachable`: the server did not answer, or the keychain would not

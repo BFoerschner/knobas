@@ -39,8 +39,11 @@ const BOX = ".tf-scroller, .pane";
 const READING_KEYS = new Set(["PageDown", "PageUp", " ", "Home", "End", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]);
 /** What turns a page, which a row in a reading rail hands on: the arrows stay the rail's, to walk its rows. */
 const PAGE_KEYS = new Set(["PageDown", "PageUp", " "]);
-/** A rail of links beside what they open, as Docs' tree and its search hits are: a press there opens a page to read. */
-const READING_RAIL = "[data-reading-rail] a[href]";
+/**
+ * A rail beside what it opens, as Docs' tree and its search hits are: a press on a link there opens a page to read, and
+ * one on a button, a step of *At a step* (#2863), makes it the current one, which `Space` would only press again.
+ */
+const READING_RAIL = "[data-reading-rail] a[href], [data-reading-rail] button[aria-current]";
 
 const later = (run: () => void): number => (typeof requestAnimationFrame === "function" ? requestAnimationFrame(run) : (setTimeout(run, 16) as unknown as number));
 const stop = (handle: number): void => {
@@ -212,7 +215,8 @@ export function installKeysHere(): () => void {
     const nothing = at === null || at === document.body || railRow || at.matches('.tf-main, .tf-scroller, .tf-top a, h1[tabindex="-1"]') || at.closest("[hidden]") !== null;
     if (!nothing || document.querySelector(".tf-modal, .tf-drawer") !== null) return;
     const box = !railRow && aimed?.isConnected && aimed.closest("[hidden]") === null ? aimed : readingBox();
-    if (box !== null && !box.contains(at)) box.focus({ preventScroll: true });
+    // A heading in the box keeps the focus while the key moves the box. A rail's row in it stands in a scroller of its own.
+    if (box !== null && (railRow || !box.contains(at))) box.focus({ preventScroll: true });
   };
   window.addEventListener("pointerdown", aim, true);
   window.addEventListener("wheel", aim, { capture: true, passive: true });

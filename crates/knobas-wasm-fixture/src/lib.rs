@@ -231,6 +231,8 @@ mod long_poll;
 mod messages;
 #[cfg(since_1_8)]
 mod monitors;
+#[cfg(since_1_14)]
+mod pictures;
 #[cfg(since_1_5)]
 mod tickets;
 #[cfg(since_1_14)]
@@ -2045,6 +2047,11 @@ impl Adapter for Fixture {
                 .unwrap_or(0);
             knobas_adapter_sdk::memory::set_text(messages::ASKS, &(asked + 1).to_string())
                 .map_err(SourceError::protocol)?;
+        }
+        // A flow's picture (#2866), whichever transfer's address asks for it.
+        #[cfg(since_1_14)]
+        if let Some(answer) = pictures::loose_bytes(key, sink)? {
+            return Ok(Some(answer));
         }
         messages::loose_bytes(at, key, payload, sink)
     }

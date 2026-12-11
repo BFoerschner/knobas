@@ -71,8 +71,8 @@
    */
   export const ACTIONS_PX = 156;
 
-  /** The width of a table's column of row links (#2869): fixed, as the actions' is, room for a short ghost link. */
-  export const LINKS_PX = 96;
+  /** The width of a table's column of row links (#2869): fixed, as the actions' is, room for one short ghost link such as *Messages*. */
+  export const LINKS_PX = 102;
 
   /** The width of a table's column of pick boxes (#2799): a box and the room around it. */
   export const PICK_PX = 32;

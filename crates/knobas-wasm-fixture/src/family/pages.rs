@@ -245,11 +245,12 @@ const GONE: &str = "The yard no longer has this transfer. Drawn from what knobas
 
 /// The transfer address of `t`, which the yard no longer has, drawn from the
 /// record knobas kept (#2808): its head with no action and no pace, since
-/// nothing of it moves, saying so, the same two tabs and steps bar as its
-/// live address (#2794), and on `tab` *Trace* the kept `trace` as its
-/// *Timeline*, leading to `entry` (#2810), else its facts. No *Messages*
-/// tab (story 2, #2869): the record holds no message, and a tab opens on
-/// something.
+/// nothing of it moves, saying so, the steps bar of its live address
+/// (#2794) and the tabs of it that still open something, and on `tab`
+/// *Trace* the kept `trace` as its *Timeline*, leading to `entry` (#2810),
+/// on *Diagram* its flow's picture marked from that trace (#2866), else its
+/// facts. No *Messages* tab (story 2, #2869): the record holds no message,
+/// and a tab opens on something.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn dropped(
     t: &lanes::Held,
@@ -265,7 +266,7 @@ fn dropped(
     ];
     // Nothing of it counts on: how long it took only where it finished.
     facts.extend(times(t, None));
-    page(vec![
+    let mut blocks = vec![
         json!({
             "type": "page_head", "crumbs": [{ "name": t.key, "path": null }],
             "title": format!("{} {}", t.flow, t.container), "chip": t.state, "tone": tone(t.state),
@@ -273,12 +274,15 @@ fn dropped(
             "facts": [], "actions": [], "tabs": kept_tabs(),
         }),
         steps(trace),
-        if tab == Some(TRACE_TAB) {
-            timeline(trace, t, entry)
-        } else {
-            json!({ "type": "facts", "facts": facts })
-        },
-    ])
+    ];
+    if tab == Some(TRACE_TAB) {
+        blocks.push(timeline(trace, t, entry));
+    } else if let Some(diagram) = diagram_tab(tab, t, Some(trace)) {
+        blocks.extend(diagram);
+    } else {
+        blocks.push(json!({ "type": "facts", "facts": facts }));
+    }
+    page(blocks)
 }
 
 /// The transfers of the yard's table after the row keyed `before`, read
@@ -1110,9 +1114,9 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
             { "label": "", "kind": "state", "width": px(26) },
             { "label": "Transfer", "kind": "key", "width": { "type": "between", "least": 150, "most": 210 } },
             { "label": "Container", "kind": "mono", "width": px(128) },
-            { "label": "Flow", "kind": "text", "width": { "type": "fraction", "fr": 1 } },
+            { "label": "Flow", "kind": "text", "width": { "type": "wrap", "px": 64 } },
             { "label": "Step", "kind": "steps", "width": px(84) },
-            { "label": "At", "kind": "text", "width": { "type": "fraction", "fr": 1 } },
+            { "label": "At", "kind": "text", "width": { "type": "wrap", "px": 64 } },
             { "label": "Bay", "kind": "number", "width": px(56) },
             { "label": "Manifest", "kind": "size", "width": px(84) },
             { "label": "Started", "kind": "instant", "width": px(84) },
@@ -1227,6 +1231,8 @@ fn transfer(
             blocks.push(messages);
         } else if cfg!(since_1_14) && tab == Some("variables") {
             blocks.extend(trace.and_then(|trace| variables_tab(t, trace, entry)));
+        } else if let Some(diagram) = diagram_tab(tab, t, trace) {
+            blocks.extend(diagram);
         } else {
             blocks.extend(problem(source, t, (yard, held), channels).map(|mut p| {
                 linked(&mut p, t);
@@ -1455,7 +1461,7 @@ fn banners(
 }
 
 /// The value of key `tab` that opens a transfer's *Trace* (#2792).
-const TRACE_TAB: &str = "trace";
+pub(crate) const TRACE_TAB: &str = "trace";
 
 /// The trace entry `address` leads to (#2810): its `entry`, the place of the
 /// entry in the trace a step's press names. `None` where it names none or
@@ -1466,7 +1472,8 @@ fn entry_of(address: &PageAddress) -> Option<usize> {
 
 /// A transfer's tabs (#2792), *Overview* and *Trace*, from the 1.13.0 build
 /// on *Messages* (`tab=messages`, #2842), and from the 1.14.0 build on
-/// *Variables* (`tab=variables`, #2862), and no other: a tab a later slice
+/// *Variables* (`tab=variables`, #2862) and *Diagram* (`tab=diagram`,
+/// #2866), and no other: a tab a later slice
 /// brings is not drawn before it opens something.
 fn transfer_tabs() -> Value {
     let mut tabs = json!([
@@ -1480,6 +1487,7 @@ fn transfer_tabs() -> Value {
     #[cfg(since_1_14)]
     if let Some(all) = tabs.as_array_mut() {
         all.push(json!({ "name": "Variables", "key": "tab", "value": crate::variables::TAB }));
+        all.push(json!({ "name": "Diagram", "key": "tab", "value": crate::pictures::TAB }));
     }
     tabs
 }
@@ -1528,6 +1536,24 @@ fn variables_tab(t: &lanes::Held, trace: &[lanes::Entry], entry: Option<usize>) 
 }
 #[cfg(not(since_1_14))]
 fn variables_tab(_: &lanes::Held, _: &[lanes::Entry], _: Option<usize>) -> Option<Value> {
+    None
+}
+
+/// A transfer's *Diagram* tab where `tab` opens it (#2866), from the 1.14.0
+/// build on: its flow's picture with the steps of `trace` marked, and
+/// nothing where there is no trace, on a draw from the mirror. `None` for
+/// another tab, and in an older build.
+#[cfg(since_1_14)]
+fn diagram_tab(
+    tab: Option<&str>,
+    t: &lanes::Held,
+    trace: Option<&[lanes::Entry]>,
+) -> Option<Vec<Value>> {
+    (tab == Some(crate::pictures::TAB))
+        .then(|| trace.map_or_else(Vec::new, |trace| crate::pictures::diagram(t.flow, trace)))
+}
+#[cfg(not(since_1_14))]
+fn diagram_tab(_: Option<&str>, _: &lanes::Held, _: Option<&[lanes::Entry]>) -> Option<Vec<Value>> {
     None
 }
 

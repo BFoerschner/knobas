@@ -30,7 +30,18 @@ export interface ValueRow {
   writes: PlacedWrite[];
 }
 
-const keyOf = (name: string, local: string | undefined) => (local === undefined ? name : `${name}\n${local}`);
+/** The key of the row a write or a held value belongs to ({@link ValueRow.key}). */
+export const rowKey = ({ name, local }: { name: string; local?: string }): string => (local === undefined ? name : `${name}\n${local}`);
+
+/** The block's writes, in order, each with the column it falls in. */
+export function placedWrites({ columns, writes }: Pick<ValuesBlock, "columns" | "writes">): PlacedWrite[] {
+  let column = -1;
+  return writes.map((write) => {
+    // The writes are in order, as the columns are (battery clause 44), so each looks on from the one before it.
+    while (column + 1 < columns.length && columns[column + 1]!.first <= write.entry) column += 1;
+    return { write, column };
+  });
+}
 
 /**
  * The block's rows: the item's own names first, then the local ones, each sorted by name, and two local ones of one name
@@ -38,20 +49,17 @@ const keyOf = (name: string, local: string | undefined) => (local === undefined 
  */
 export function valueRows({ columns, writes, before }: Pick<ValuesBlock, "columns" | "writes" | "before">): ValueRow[] {
   const rows = new Map<string, ValueRow>();
-  const rowOf = (name: string, local: string | undefined): ValueRow => {
-    const key = keyOf(name, local);
+  const rowOf = (of: { name: string; local?: string }): ValueRow => {
+    const key = rowKey(of);
     let row = rows.get(key);
-    if (row === undefined) rows.set(key, (row = { key, name, local, start: undefined, writes: [] }));
+    if (row === undefined) rows.set(key, (row = { key, name: of.name, local: of.local, start: undefined, writes: [] }));
     return row;
   };
-  for (const { name, local, value } of before?.values ?? []) rowOf(name, local).start = value;
-  let column = -1;
-  for (const write of writes) {
-    // The writes are in order, as the columns are (battery clause 44), so each looks on from the one before it.
-    while (column + 1 < columns.length && columns[column + 1]!.first <= write.entry) column += 1;
-    const row = rowOf(write.name, write.local);
-    row.writes.push({ write, column });
-    if (column < 0) row.start = write.after;
+  for (const held of before?.values ?? []) rowOf(held).start = held.value;
+  for (const placed of placedWrites({ columns, writes })) {
+    const row = rowOf(placed.write);
+    row.writes.push(placed);
+    if (placed.column < 0) row.start = placed.write.after;
   }
   return [...rows.values()].sort(
     (a, b) => Number(a.local !== undefined) - Number(b.local !== undefined) || byWords(a.name, b.name) || byWords(a.local ?? "", b.local ?? ""),
@@ -88,6 +96,9 @@ export function heldAt(row: ValueRow, at: number): { value: HeldValue | undefine
   const by = row.writes.filter(({ column }) => column <= at).at(-1);
   return { value: by === undefined ? row.start : by.write.after, by };
 }
+
+/** What column `at` is called; what stood before the first one by the block's label for it, *Before* where it has none. */
+export const columnWords = ({ columns, before }: { columns: readonly ValueColumn[]; before: string | undefined }, at: number): string => columns[at]?.label ?? before ?? "Before";
 
 /** The most of a text a tip says: a value may be 64 KiB, and a tip is read at a glance. */
 const TIP = 1_000;

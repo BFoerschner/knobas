@@ -51,6 +51,7 @@ import type {
   SyncRunRow,
   ToneChoice,
   UpdatePreview,
+  ValuesView,
   WriteOpPayload,
 } from "./generated/sources";
 import type { LooseAt, LooseFile, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow } from "./generated/entity";
@@ -142,6 +143,7 @@ export type {
   UpdateCheck,
   UpdatePreview,
   UpdateStyle,
+  ValuesView,
   WaitReason,
   WriteOpPayload,
   WriteState,
@@ -436,6 +438,20 @@ export function pageAsksFirst(sourceId: string): Promise<boolean> {
 /** Turn source `sourceId`'s *Ask before every write* on or off; answers what is now stored. */
 export function setPageAsksFirst(sourceId: string, on: boolean): Promise<boolean> {
   return invoke<boolean>("set_page_asks_first", { id: sourceId, on });
+}
+
+/**
+ * The view of a *values by step* block the reader picked on the page of custom role `page` (#2863), or `null` for none.
+ * A setting row keyed by the page's role, so it covers every source and item of it; carried in a backup and dropped when
+ * its adapter is uninstalled.
+ */
+export function pageValuesView(page: string): Promise<ValuesView | null> {
+  return invoke<ValuesView | null>("page_values_view", { page });
+}
+
+/** Keep the view picked on the page of custom role `page`; answers what is now stored. */
+export function setPageValuesView(page: string, view: ValuesView): Promise<ValuesView | null> {
+  return invoke<ValuesView | null>("set_page_values_view", { page, view });
 }
 
 /** Check every installed adapter for a newer release; changes no install. */
