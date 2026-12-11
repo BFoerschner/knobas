@@ -591,7 +591,7 @@ fn named_by_type(
         .filter(|_| !ended && typed)
         .and_then(content_ending)
         .or_else(|| {
-            (!ended)
+            (!ended && !typed)
                 .then(|| head_ending(head))
                 .flatten()
                 .map(str::to_owned)
@@ -2196,6 +2196,18 @@ mod tests {
         assert_eq!(named("note", b"xxxxxxxxWEBP"), "note");
         assert_eq!(named("anim", b"GIF89a\x01\0"), "anim.gif");
         assert_eq!(named("gift", b"GIF8 card"), "gift");
+        // The bytes as read, or read as another character set, keep the
+        // name #2891 gives them: only a chain's output is named by its bytes.
+        let as_read = |steps: &[PipeStep]| {
+            super::named_by_type("Shipping/orderXml", steps, None, b"\x1f\x8b\x08")
+        };
+        assert_eq!(as_read(&[]), "Shipping/orderXml");
+        assert_eq!(
+            as_read(&[PipeStep::Charset {
+                charset: crate::file_pipeline::Charset::Windows1252
+            }]),
+            "Shipping/orderXml"
+        );
     }
 }
 
