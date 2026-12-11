@@ -641,6 +641,11 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 /* The steps take the row, and what acts on the bar ends it: an untouched bar's *Close* stands beside *Add step…*, not alone under it. */
 .tf-pipe > .tf-psteps { flex: 1 1 320px; min-width: 0; }
 .tf-pipe > .tf-acts { flex-wrap: wrap; }
+/* A default's steps (#2892): the chain takes the width it needs, and the sentence that says whose it is gets the rest, cut
+   there. With less than that left it goes to a row of its own, and only then does a chain wider than the bar wrap. */
+.tf-pipe.tf-pwhose > .tf-psteps { flex: 0 1 auto; }
+.tf-pipe.tf-pwhose > .tf-acts { flex: 1 1 0; min-width: 130px; flex-wrap: nowrap; justify-content: flex-end; }
+.tf-pipe.tf-pwhose > .tf-acts > [aria-live] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-pipe > .tf-psave { flex: 1 1 100%; }
 .tf-psteps { display: flex; align-items: center; gap: var(--control-gap); flex-wrap: wrap; }
 .tf-plab { font-weight: 600; margin-right: 4px; }

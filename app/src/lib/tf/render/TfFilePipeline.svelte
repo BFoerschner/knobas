@@ -13,7 +13,8 @@
 
   #2265: *Add step* also lists the person's own command steps (*Your commands*, saved in Settings › Renderers).
   *Save as default for `*.json.gz`…* asks for a name and a pattern and hands them to `onsave`; a pipeline shown
-  because it is a pattern's default says so where *Not saved* stands. On a loose file (#2850) `saves` puts one such
+  because it is a pattern's default says so where *Not saved* stands, in a sentence that gives way before the chain
+  does (#2892): it is cut to what the steps leave, whole in its title. On a loose file (#2850) `saves` puts one such
   button per pattern in its place, each in its own words (*Save as default for desadvOut in Restow…*, *…in every
   folder…*), and the same form opens on the pattern pressed.
 
@@ -101,6 +102,9 @@
     status?: string | null;
     layers?: Layers | undefined;
   } = $props();
+
+  /** The steps are a default's as it stands, and the bar says whose: that sentence is cut to what the chain leaves it (#2892). */
+  const whose = $derived(status === null && saved !== null ? `${saved.name}, the default for ${saved.pattern}` : null);
 
   /** How long typing in a jq filter rests before it runs. */
   const SETTLE_MS = 350;
@@ -202,7 +206,7 @@
   }
 </script>
 
-<div class="tf-pipe" bind:this={bar} {@attach onclose !== null && inlineEditor(onclose, { back: closeTo, focus: ".tf-pfilter, [aria-haspopup=menu]", layers })}>
+<div class="tf-pipe" class:tf-pwhose={whose !== null} bind:this={bar} {@attach onclose !== null && inlineEditor(onclose, { back: closeTo, focus: ".tf-pfilter, [aria-haspopup=menu]", layers })}>
   <div class="tf-psteps">
     <span class="tf-plab">Pipeline</span><span class="tf-psrc">{source === "value" ? "value" : "bytes"}</span><span class="tf-parrow" aria-hidden="true">→</span>
     {#each steps as step, i (i)}
@@ -328,8 +332,8 @@
     </span>
   </div>
   <div class="tf-acts tf-trail">
-    <span class="tf-dim tf-small" aria-live="polite"
-      >{running ? "Running…" : status !== null ? status : saved !== null ? `${saved.name}, the default for ${saved.pattern}` : steps.length > 0 ? "Not saved" : ""}</span
+    <span class="tf-dim tf-small" aria-live="polite" title={whose}
+      >{running ? "Running…" : status !== null ? status : whose !== null ? whose : steps.length > 0 ? "Not saved" : ""}</span
     >
     {#if onsave !== undefined && saved === null && steps.length > 0 && saving === null}
       {#if saves !== null}
