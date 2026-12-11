@@ -228,6 +228,17 @@ impl History {
         Some(versions)
     }
 
+    /// `settings` alone, as version 1: the history of a lane whose record
+    /// was mirrored before its payload carried versions.
+    pub(crate) fn only(settings: Settings) -> Self {
+        Self(vec![Version {
+            number: 1,
+            at: None,
+            from: None,
+            settings,
+        }])
+    }
+
     /// The versions a lane's payload carries, as [`Self::to_json`] wrote
     /// them; `None` for none.
     pub(crate) fn from_json(json: &Value) -> Option<Self> {

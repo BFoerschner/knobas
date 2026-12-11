@@ -847,10 +847,12 @@ fn lane_settings(
                 record.kind == lanes::LANE && record.payload["key"] == format!("lane-{lane}")
             })
             .and_then(|record| {
-                Some((
-                    Settings::from_json(&record.payload["settings"])?,
-                    History::from_json(&record.payload["versions"])?,
-                ))
+                let settings = Settings::from_json(&record.payload["settings"])?;
+                // A record mirrored before its payload carried versions has
+                // its settings alone.
+                let history = History::from_json(&record.payload["versions"])
+                    .unwrap_or_else(|| History::only(settings.clone()));
+                Some((settings, history))
             }),
     }
 }
