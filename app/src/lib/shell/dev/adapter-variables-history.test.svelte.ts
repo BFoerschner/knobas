@@ -301,3 +301,21 @@ test("a history that takes room from the grid leaves the pressed cell in view", 
   await until(() => valueHistory() !== null && scroller.scrollLeft !== end, "the pressed column is out of view");
   expect(scroller.scrollLeft).toBe(end + 360);
 });
+
+test("a history opened from a name leaves the column the transfer stands in where it was seen", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => (valueHistory.element() === null ? 900 : 540));
+  await openVariables(LONG, viewPicked("grid"));
+  const scroller = valuesGrid.scroller();
+  const end = scroller.scrollLeft;
+  const name = [...valuesGrid.element()!.querySelectorAll("tbody button")].find((button) => text(button) === "weight")!;
+  press(name);
+  await until(() => valueHistory() !== null && scroller.scrollLeft !== end, "the column it stands in is out of view");
+  expect(scroller.scrollLeft).toBe(end + 360);
+  // Scrolled out of view by the reader, it stays so.
+  press(name);
+  await until(() => valueHistory() === null, "the history never closed");
+  scroller.scrollLeft = 1_000;
+  press(name);
+  await until(() => valueHistory() !== null, "the history never opened");
+  expect(scroller.scrollLeft).toBe(1_000);
+});

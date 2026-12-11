@@ -5,7 +5,8 @@
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import type { ValuesView } from "../../ipc/sources";
-import { columnAt, heldAt, placedWrites, rowKey, type PlacedWrite, type ValueRow, type ValuesBlock } from "./values-by-step";
+import { columnAt, heldAt, placedWrites, rowKey, writesIn, type PlacedWrite, type ValueRow, type ValuesBlock } from "./values-by-step";
+import { writtenCell, type WrittenCell } from "./values-grid";
 
 /** The views in the order their switch draws them, each with its words. */
 export const VIEWS: readonly (readonly [ValuesView, string])[] = [
@@ -53,10 +54,19 @@ export interface KeptValue {
   by: PlacedWrite | undefined;
 }
 
+/** A name that a column wrote: what it was before the column and what the column left, as the grid's cell has it. */
+export interface WrittenValue {
+  row: ValueRow;
+  left: WrittenCell;
+  /** How many writes of the column that took, and the last of them. */
+  writes: number;
+  last: ValueWrite;
+}
+
 /** Everything as column `at` left it. */
 export interface AtColumn {
-  /** The column's own writes, in order: a name it wrote twice stands twice, each with what it was before. */
-  wrote: Change[];
+  /** The names the column wrote, once each, in the rows' order. */
+  wrote: WrittenValue[];
   /** The names it left alone that hold a value, the item's own and the local ones, in the rows' order. */
   own: KeptValue[];
   local: KeptValue[];
@@ -68,16 +78,17 @@ export interface AtColumn {
  * What *At a step* lists for column `at`. Before the first one (`-1`) nothing was written: what stood there is all of it,
  * a write before the first column included, as the grid's column before it has it.
  */
-export function atColumn(rows: readonly ValueRow[], changes: readonly Change[], at: number): AtColumn {
-  const wrote = at < 0 ? [] : changes.filter(({ column }) => column === at);
-  const written = new Set(wrote.map(({ row }) => row));
+export function atColumn(rows: readonly ValueRow[], at: number): AtColumn {
+  const wrote: WrittenValue[] = [];
   const [own, local]: [KeptValue[], KeptValue[]] = [[], []];
   let held = 0;
   for (const row of rows) {
+    const writes = at < 0 ? [] : writesIn(row, at);
+    if (writes.length > 0) wrote.push({ row, left: writtenCell(at, writes), writes: writes.length, last: writes.at(-1)! });
     const { value, by } = heldAt(row, at);
     if (value === undefined) continue;
     held += 1;
-    if (!written.has(row.key)) (row.local === undefined ? own : local).push({ row, value, by });
+    if (writes.length === 0) (row.local === undefined ? own : local).push({ row, value, by });
   }
   return { wrote, own, local, held };
 }

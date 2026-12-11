@@ -675,6 +675,7 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
         let view = source.page_view(&variables_tab(&row.key)).await;
         let view = view.expect("the read crosses").expect("a view");
         assert_eq!(view.check_values_by_step(&keys), Ok(()), "{}", row.key);
+        assert_eq!(view.check_steps(&keys), Ok(()), "{}", row.key);
     }
     let labels = |values: &Values| -> Vec<String> {
         values.columns.iter().map(|c| c.label.clone()).collect()

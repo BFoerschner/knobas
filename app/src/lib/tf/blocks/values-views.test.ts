@@ -33,9 +33,9 @@ const BLOCK = {
   ],
 };
 const at = (n: number) => {
-  const { wrote, own, local, held } = atColumn(valueRows(BLOCK), changesOf(BLOCK), n);
+  const { wrote, own, local, held } = atColumn(valueRows(BLOCK), n);
   return {
-    wrote: wrote.map(({ write: w }) => [w.name, words(w.before), words(w.after)]),
+    wrote: wrote.map(({ row, left, writes }) => [row.name, words(left.was), left.kind === "gone" ? null : words(left.value), left.kind === "gone" || left.gone, writes]),
     kept: [...own, ...local].map(({ row, value, by }) => [row.name, row.local ?? null, words(value), by?.column ?? null]),
     held,
   };
@@ -52,15 +52,15 @@ test("every write is a change, in the order they happened, with its column and a
   expect(slid.map(({ key }) => key)).toEqual(changes.slice(4).map(({ key }) => key));
 });
 
-test("at a column: its writes first, each on its own, then every other name that holds a value and what left it so", () => {
+test("at a column: each name it wrote once, what it was before and what the column left, then every other name that holds a value and what left it so", () => {
   expect(at(1)).toEqual({
-    // Gone and set anew in one pass: two writes, the second of nothing that stood there.
-    wrote: [["gross", "512 kg", null], ["status", "opened", "weighing"], ["status", "weighing", "weighed"], ["gross", null, "300 kg"]],
+    // In the rows' order, not the writes'. Gone and set anew in one pass: it was 512 kg before the pass, and 300 kg after it.
+    wrote: [["status", "opened", "weighed", false, 2], ["gross", "512 kg", "300 kg", false, 2]],
     kept: [["carrier", null, "Nordhafen", null], ["tries", "local to path A", "1", 0], ["tries", "local to path B", "4", 0]],
     held: 5,
   });
   expect(at(0)).toEqual({
-    wrote: [["gross", null, "512 kg"], ["tries", null, "1"], ["tries", null, "4"]],
+    wrote: [["gross", null, "512 kg", false, 1], ["tries", null, "1", false, 1], ["tries", null, "4", false, 1]],
     kept: [["carrier", null, "Nordhafen", null], ["status", null, "opened", -1]],
     held: 5,
   });
@@ -70,9 +70,17 @@ test("at a column: its writes first, each on its own, then every other name that
 
 test("a name that is gone by then is not listed, and counts no more", () => {
   const block = { columns: [column("Lift", 0), column("Stack", 1), column("Sail", 2)], writes: [write("crane", 0, null, "STS-04", "local to Lift"), write("crane", 1, "STS-04", null, "local to Lift")] };
-  const drawn = atColumn(valueRows(block), changesOf(block), 2);
+  const drawn = atColumn(valueRows(block), 2);
   expect([drawn.wrote, drawn.own, drawn.local, drawn.held]).toEqual([[], [], [], 0]);
-  expect(atColumn(valueRows(block), changesOf(block), 1).held, "gone in the column itself").toBe(0);
+  const gone = atColumn(valueRows(block), 1);
+  expect(gone.held, "gone in the column itself").toBe(0);
+  expect(gone.wrote.map(({ left }) => [left.kind, words(left.was)])).toEqual([["gone", "STS-04"]]);
+});
+
+test("a name a column wrote and let go again says both, and its history opens at the last of the writes", () => {
+  const block = { columns: [column("Scan", 0, 2)], writes: [write("reader", 1, null, "RDR-1", "local to Scan"), write("reader", 2, "RDR-1", null, "local to Scan")] };
+  const [reader] = atColumn(valueRows(block), 0).wrote;
+  expect(reader).toMatchObject({ left: { kind: "set", value: said("RDR-1"), was: undefined, gone: true }, writes: 2, last: { entry: 2 } });
 });
 
 test("the grid is first up to nine columns, and At a step past that", () => {

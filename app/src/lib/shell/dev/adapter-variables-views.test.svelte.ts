@@ -101,7 +101,7 @@ test("a pick that could not be kept says so and goes back to the view it was", a
 test("at a step: its writes first with what each was before, then the rest with the step that last wrote it", async () => {
   await openVariables(LOAD);
   valuesViews.show("At a step");
-  expect(atStep().steps).toEqual(["Start", "Pick 3", "Lift 4", "Lash 5", "Seal 3", "Sail 3*"].map((step) => expect.stringMatching(new RegExp(`^${step.replace(/ \d/, " \\d").replace("*", "\\*")}$`))));
+  expect(atStep().steps).toEqual(["Start", "Pick 3", "Lift 4", "Lash 5", "Seal 3", "Sail 2*"].map((step) => expect.stringMatching(new RegExp(`^${step.replace(/ \d/, " \\d").replace("*", "\\*")}$`))));
   press(atStep.step("Lift"));
   expect(atStep.picked()).toBe("Lift");
   const { title, rows } = atStep();
@@ -114,14 +114,18 @@ test("at a step: its writes first with what each was before, then the rest with 
   // No local name stands yet that Lift left alone, and what later steps write isn't there.
   expect(rows.slice(rest)).toEqual([
     ["Its own, left alone"],
-    ["carrier", "Nordhafen Feeder", "Start"],
-    ["container", "QWRU 1266243", "Start"],
-    ["instructions", expect.stringContaining("Keep upright."), "Start"],
+    ["carrier", "Nordhafen Feeder", "since start"],
+    ["container", "QWRU 1266243", "since start"],
+    ["instructions", expect.stringContaining("Keep upright."), "since start"],
     ["statusIn", "statusIn", "since Pick"],
   ]);
-  // Two writes of one name in one step are two rows, and a local name its step let go is gone.
+  // Two writes of one name in one step are one row: what it was before the step, what the step left, and how many it took.
   press(atStep.step("Sail"));
-  expect(atStep().rows.filter(([name]) => name === "status")).toEqual([["status", "sailing", "was sealing"], ["status", "done", "was sailing"]]);
+  expect(atStep().rows.filter(([name]) => name === "status")).toEqual([["status", "done 2 writes", "was sealing"]]);
+  expect(atStep().steps.at(-1), "the side counts the names, as the table lists them").toBe("Sail 2*");
+  press([...atStep.element()!.querySelectorAll("button")].find((button) => text(button) === "2 writes")!);
+  expect(valueHistory()!.writes.filter(([step]) => step!.startsWith("Sail")).map(([step, , what]) => [step, what])).toEqual([["Sail", "sealing → sailing"], ["Sail*", "sailing → done"]]);
+  press(atStep.step("Lift"));
   press(atStep.step("Lash"));
   expect(atStep().rows).toContainEqual(["crane local to Lift", "gone", "was STS-05"]);
   press(atStep.step("Start"));
@@ -237,7 +241,7 @@ async function openDrawn(view: () => SourceView, says?: string): Promise<void> {
   await until(() => (says === undefined ? valuesViews().length === 3 : text(shown()).includes(says)), "the values never drew");
 }
 
-test("a name gone and set anew in one step says both, and a picked step stays picked as its window slides past it", async () => {
+test("a name gone and set anew in one step says what it was before it and how often it was written, and a picked step stays picked as its window slides past it", async () => {
   // Rows of 26 px in a side of 260, as a browser lays them out.
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(26);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(260);
@@ -252,7 +256,7 @@ test("a name gone and set anew in one step says both, and a picked step stays pi
   let last = 500;
   await openDrawn(() => sliding(last, 40));
   expect(atStep.picked()).toBe("500");
-  expect(atStep().rows).toEqual([["Changed here"], ["box local to Scan", "gone", "was box 499"], ["box local to Scan", "box 500", "new"]]);
+  expect(atStep().rows).toEqual([["Changed here"], ["box local to Scan", "box 500 2 writes", "was box 499"]]);
   // 41 rows, the last one in view.
   expect(atStep.side().scrollTop).toBe(41 * 26 + 8 - 260);
   press(atStep.step("470"));
