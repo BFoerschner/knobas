@@ -7,6 +7,7 @@ import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import type { DirectAction } from "../../ipc/entity";
+import { heldInFlight, IN_FLIGHT_MOST } from "../../tf/adapter-page/watch.svelte";
 import { key, openPage, press, reads, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
@@ -152,4 +153,20 @@ test("a read that changes nothing keeps Test's answer, and one that changes a fi
   key("r");
   await until(() => field("Speed limit").value === "20", "the source's change never landed");
   expect(said(), "the answer was of other values").toBeNull();
+});
+
+test("Test counts toward the yard's four in flight: with four of its reads out it waits for one to land", async () => {
+  await openSettings();
+  const landed: (() => void)[] = [];
+  const out = Array.from({ length: IN_FLIGHT_MOST }, () => heldInFlight("a-yard", () => new Promise<void>((resolve) => landed.push(resolve))));
+  expect(landed).toHaveLength(IN_FLIGHT_MOST);
+  press(formButton("Test"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(sent, "held behind the four").toEqual([]);
+  expect(said()).toEqual({ text: "Testing…", tone: "muted" });
+  landed.shift()!();
+  await until(() => sent.length === 1, "Test never went once a read landed");
+  await until(() => said()?.text !== "Testing…", "Test never answered");
+  for (const land of landed) land();
+  await Promise.all(out);
 });
