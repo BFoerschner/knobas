@@ -156,12 +156,11 @@
     void again;
     read = { kind: "reading" };
     let live = true;
-    untrack(() => reads)
-      .bytes(untrack(() => file))
-      .then(
-        (got) => live && (read = readOf(got)),
-        (cause: unknown) => live && (read = { kind: "refused", why: ipcErrorMessage(cause) }),
-      );
+    // Untracked, the call too: it reads the address in front, so a press that leaves the tab would read the file again.
+    untrack(() => reads.bytes(file)).then(
+      (got) => live && (read = readOf(got)),
+      (cause: unknown) => live && (read = { kind: "refused", why: ipcErrorMessage(cause) }),
+    );
     return () => {
       live = false;
     };
@@ -223,16 +222,15 @@
     const [now, named, type] = [chain, beforePath, beforeType];
     earlier = { kind: "reading" };
     let live = true;
-    const from = untrack(() => reads);
     const one = untrack(() => before);
     if (one === null) return;
     const asked: Promise<CompareSide> =
       now === null
-        ? from.bytes(one).then(
+        ? untrack(() => reads.bytes(one)).then(
             (got) => sideOfRead(readOf(got), named, type),
             (cause: unknown) => unread(ipcErrorMessage(cause)),
           )
-        : from.piped(one, now).then((run) => sideOfRun(run, now, type), (cause: unknown) => unpiped(ipcErrorMessage(cause)));
+        : untrack(() => reads.piped(one, now)).then((run) => sideOfRun(run, now, type), (cause: unknown) => unpiped(ipcErrorMessage(cause)));
     void asked.then((side) => live && (earlier = side));
     return () => {
       live = false;
