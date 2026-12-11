@@ -128,7 +128,8 @@ function historyTable(sourceId: string, lane: string, versions: Version[]): View
         danger: false,
         entity: null,
         values: { id: REVERT_LANE, version: String(version.number) },
-        disabled: null,
+        // A version the lane holds again (a revert went back to it) has nothing to put back.
+        disabled: same(version.settings, newest.settings) ? "The lane holds these settings now." : null,
         with_settings: false,
         line_comments: "none",
       };
@@ -229,6 +230,6 @@ function fakeRevert(lane: string, number: string): { apply: () => void } | { ref
   const versions = historyOf(lane) ?? [];
   const version = versions.find((one) => String(one.number) === number);
   if (version === undefined) return { refused: `lane ${lane} keeps no version "${number}"` };
-  if (version === versions.at(-1)) return { refused: `version ${number} is lane ${lane}'s settings already` };
+  if (same(version.settings, settingsOf(lane)!)) return { refused: `version ${number} is lane ${lane}'s settings already` };
   return { apply: () => keep(lane, version.settings, version.number) };
 }
