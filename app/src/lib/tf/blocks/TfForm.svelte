@@ -12,16 +12,17 @@
   reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
   another lane.
 
-  *Test* (#2874), where the form has one and the host sends it (`host.direct`), sends its action directly with every
-  field as read and as edited: nothing is queued and nothing read after it. Its answer stands beside the buttons in its
-  tone, until a field changes or *Test* is pressed again; an answer to values since edited is dropped.
+  *Test* (#2874), where the form has one and the host sends it (`host.direct`), stands first of the buttons, as the
+  mockup draws it, and sends its action directly with every field as read and as edited: nothing is queued and nothing
+  read after it. *Testing…*, then its answer, stand at the start of the buttons' row in its tone, until a field changes
+  or *Test* is pressed again; an answer to values since edited is dropped.
 -->
 <script lang="ts">
   import type { FormField, ViewAction } from "../../ipc/entity";
   import { ipcErrorMessage } from "../../ipc";
   import TfStateChip from "../TfStateChip.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
-  import { changedValues, directFields, fieldProblem, keptEdits, markOf, saidOf, saveBlocked, shownValue, testBlocked, type FormBlock, type Said } from "./form";
+  import { changedValues, directFields, fieldProblem, keptEdits, markOf, saidOf, saidOfError, saveBlocked, shownValue, testBlocked, TESTING, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -85,11 +86,12 @@
     forgetTest();
     const mine = asked;
     testing = true;
+    said = TESTING;
     let answer: Said;
     try {
-      answer = saidOf(await direct({ id: block.test.id, item: block.item ?? null, fields: directFields(block.fields, edits) }), testLabel);
+      answer = saidOf(await direct({ id: block.test.id, item: block.item ?? null, fields: directFields(block.fields, edits) }));
     } catch (error) {
-      answer = { tone: "err", text: ipcErrorMessage(error) };
+      answer = saidOfError(ipcErrorMessage(error));
     }
     if (mine !== asked) return;
     said = answer;
@@ -152,6 +154,15 @@
     {#if said !== null}<p class="tf-bform-said tf-{said.tone}" role="status">{said.text}</p>{/if}
     {#if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}
     {#if blocked !== null}<p class="tf-dwhy" role="status">{blocked}</p>{/if}
+    {#if block.test !== undefined && host.direct !== undefined}
+      <button
+        type="button"
+        class="tf-btn tf-sm"
+        aria-disabled={testOff !== null || testing ? "true" : undefined}
+        title={testOff ?? undefined}
+        onclick={() => void test()}>{testLabel}</button
+      >
+    {/if}
     <button
       type="button"
       class="tf-btn tf-sm"
@@ -164,15 +175,6 @@
         }
       }}>Reset</button
     >
-    {#if block.test !== undefined && host.direct !== undefined}
-      <button
-        type="button"
-        class="tf-btn tf-sm"
-        aria-disabled={testOff !== null || testing ? "true" : undefined}
-        title={testOff ?? undefined}
-        onclick={() => void test()}>{testing ? (block.test.label === undefined ? "Testing…" : `${testLabel}…`) : testLabel}</button
-      >
-    {/if}
     <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null ? "true" : undefined} title={blocked ?? undefined} onclick={save}>{saveLabel}</button>
   </div>
 </section>

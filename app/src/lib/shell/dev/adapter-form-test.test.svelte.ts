@@ -76,7 +76,8 @@ test("Test is sent directly with every field, its answer stands in its tone, a r
   await openSettings();
   expect(formButton("Test").getAttribute("aria-disabled"), "Test needs no change").toBeNull();
   press(formButton("Test"));
-  await until(() => said() !== null, "Test never answered");
+  expect(said(), "while it is out").toEqual({ text: "Testing…", tone: "muted" });
+  await until(() => said()?.text !== "Testing…", "Test never answered");
   expect(said()).toEqual({ text: "The yard would take these settings.", tone: "ok" });
   expect(sent).toHaveLength(1);
   expect(sent[0]!.id).toBe("test_lane_settings");
@@ -86,8 +87,8 @@ test("Test is sent directly with every field, its answer stands in its tone, a r
   type("Speed limit", "45");
   expect(said(), "a field changed: what Test said is gone").toBeNull();
   press(formButton("Test"));
-  await until(() => said() !== null, "Test never answered");
-  expect(said()).toEqual({ text: "Reefer lane can't be set faster than 40 km/h: 45 km/h is over it", tone: "err" });
+  await until(() => said()?.text !== "Testing…" && said() !== null, "Test never answered");
+  expect(said()).toEqual({ text: "The test failed: Reefer lane can't be set faster than 40 km/h: 45 km/h is over it", tone: "err" });
   expect(sent[1]!.fields.find((one) => one.id === "speed")).toEqual({ kind: "plain", id: "speed", read: "25", edited: "45" });
 
   type("Speed limit", "30");
@@ -113,7 +114,7 @@ test("with the source silent, Test fails at once, says why, and sends nothing", 
   key("r");
   await until(() => text(shown()?.querySelector(".tf-heldnote")).includes("did not answer"), "the read never failed");
   press(formButton("Test"));
-  await until(() => said() !== null, "Test said nothing");
-  expect(said()).toEqual({ text: "Harbour yard did not answer its last read, so nothing was sent: the yard did not answer within 30 s", tone: "err" });
+  await until(() => said() !== null && said()?.text !== "Testing…", "Test said nothing");
+  expect(said()).toEqual({ text: "Harbour yard did not answer, so nothing was tested: the yard did not answer within 30 s", tone: "err" });
   expect(sent, "nothing sent").toEqual([]);
 });

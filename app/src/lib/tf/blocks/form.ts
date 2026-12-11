@@ -104,17 +104,26 @@ export interface Said {
   text: string;
 }
 
+/** What the form says while *Test* is out (#2874), where its answer will stand. */
+export const TESTING: Said = { tone: "muted", text: "Testing…" };
+
 /**
- * What *Test*, labelled `label`, answered, as the form says it (#2874): the source's line, or *done* where it has none;
- * a refusal's reason, in the error's tone; and that no answer came, which may have been stored.
+ * What *Test* answered, as the form says it (#2874), where the mockup's status line stands: the source's line, or that
+ * it passed where it has none; a refusal's reason, as a failed test, in the error's tone; and that no answer came,
+ * which may have been stored.
  */
-export function saidOf(reply: DirectReply, label: string): Said {
+export function saidOf(reply: DirectReply): Said {
   switch (reply.kind) {
     case "done":
-      return reply.line ?? { tone: "ok", text: `${label}: done.` };
+      return reply.line ?? { tone: "ok", text: "The test passed. Nothing was saved." };
     case "refused":
-      return { tone: "err", text: reply.reason };
+      return { tone: "err", text: `The test failed: ${reply.reason}` };
     case "unanswered":
       return { tone: "warn", text: reply.message };
   }
+}
+
+/** What the form says when *Test* could not be sent or failed: the source silent, or its error, in its words. */
+export function saidOfError(message: string): Said {
+  return { tone: "err", text: message.includes("so nothing was tested") ? message : `Could not test: ${message}` };
 }

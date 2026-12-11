@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "vitest";
 
-import { directFields, saidOf, testBlocked, type FormBlock } from "./form";
+import { directFields, saidOf, saidOfError, testBlocked, type FormBlock } from "./form";
 
 const form: FormBlock = {
   type: "form",
@@ -44,10 +44,15 @@ describe("testBlocked", () => {
 });
 
 describe("saidOf", () => {
-  test("the source's line in its tone, done where it has none, a refusal's reason as an error, and no answer as a warning", () => {
-    expect(saidOf({ kind: "done", line: { tone: "info", text: "Fine by the yard." } }, "Test")).toEqual({ tone: "info", text: "Fine by the yard." });
-    expect(saidOf({ kind: "done", line: null }, "Try")).toEqual({ tone: "ok", text: "Try: done." });
-    expect(saidOf({ kind: "refused", reason: "over 40 km/h" }, "Test")).toEqual({ tone: "err", text: "over 40 km/h" });
-    expect(saidOf({ kind: "unanswered", message: "No answer from the source: it may have been stored" }, "Test")).toEqual({ tone: "warn", text: "No answer from the source: it may have been stored" });
+  test("the source's line in its tone, passed where it has none, a refusal's reason as a failed test, and no answer as a warning", () => {
+    expect(saidOf({ kind: "done", line: { tone: "info", text: "Fine by the yard." } })).toEqual({ tone: "info", text: "Fine by the yard." });
+    expect(saidOf({ kind: "done", line: null })).toEqual({ tone: "ok", text: "The test passed. Nothing was saved." });
+    expect(saidOf({ kind: "refused", reason: "over 40 km/h" })).toEqual({ tone: "err", text: "The test failed: over 40 km/h" });
+    expect(saidOf({ kind: "unanswered", message: "No answer from the source: it may have been stored" })).toEqual({ tone: "warn", text: "No answer from the source: it may have been stored" });
+  });
+
+  test("an error says it could not test, and a silent source's words stand as they are", () => {
+    expect(saidOfError("the yard is down")).toEqual({ tone: "err", text: "Could not test: the yard is down" });
+    expect(saidOfError("Yard did not answer, so nothing was tested: down")).toEqual({ tone: "err", text: "Yard did not answer, so nothing was tested: down" });
   });
 });

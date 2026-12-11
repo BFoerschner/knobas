@@ -492,7 +492,7 @@
     const [one, at] = [source, here];
     if (one === undefined || at === null) return Promise.reject(new Error("the page names no source"));
     const why = reads.failed ?? unanswered.get(one.id) ?? null;
-    if (why !== null) return Promise.reject(new Error(`${one.display_name || one.id} did not answer its last read, so nothing was sent: ${why}`));
+    if (why !== null) return Promise.reject(new Error(`${one.display_name || one.id} did not answer, so nothing was tested: ${why}`));
     const action: DirectAction = call.item === null ? { id: call.id, entity: addressTarget(one.id, at), address: at, fields: call.fields } : { id: call.id, entity: call.item, fields: call.fields };
     return heldInFlight(one.id, () => ports.directAction(action));
   }
