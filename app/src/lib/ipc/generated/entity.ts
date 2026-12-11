@@ -6826,9 +6826,10 @@ focus?: number,
  * newest one of a running item, whatever the block opens on. Its
  * column is drawn in its tone in the grid and marked in *At a step*.
  * Counted from 0 in the item's whole record, unlike a
- * [`Block::Timeline`]'s `focus`, and in a column (battery clause
- * 44). `None`, the default, is an item that stands at `focus`. Left
- * out when `None`.
+ * [`Block::Timeline`]'s `focus`. It falls in a column, or among the
+ * entries of the whole that `window` leaves out, and then no column
+ * is drawn so (battery clause 44). `None`, the default, is an item
+ * that stands at `focus`. Left out when `None`.
  */
 stands?: number, 
 /**
