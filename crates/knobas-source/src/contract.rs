@@ -1019,7 +1019,11 @@ where
     // 36. A step of a steps block names only keys its page names (#2792): a
     //     press goes to the view state the step names, and a key the page
     //     does not name is dropped, so the press would lead nowhere new --
-    //     see `SourceView::check_steps`. Held on the same addresses as 33,
+    //     see `SourceView::check_steps`, which also holds a loop's passes
+    //     (spec #2857, #2865, interface 1.14.0) labelled and on those keys,
+    //     and the window a bar is
+    //     drawn from (spec #2857, #2861, interface 1.14.0) a part of its
+    //     whole. Held on the same addresses as 33,
     //     and on every item's detail (`check_views`), which names no keys.
     // 37. A problem block names what stopped (#2793): its heading is not
     //     blank -- see `SourceView::check_problems`. Its links (spec #2838,
@@ -1029,9 +1033,16 @@ where
     //     every item's detail, which names no keys.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
     //     entries, a `total` only past what it sent, a `focus` only on an
-    //     entry it sent (#2810), instants RFC 3339 and oldest first, and
-    //     chips worded and naming only keys its page names -- see
-    //     `SourceView::check_timelines`. On the same addresses and on every
+    //     entry it sent (#2810), instants RFC 3339 and oldest first, chips
+    //     worded and naming only keys its page names, a `start` (spec #2857,
+    //     #2861, interface 1.14.0) only beside a `total` the entries end
+    //     within, an `earlier` link only where entries stand before the
+    //     first and a `later` one only where some stand after the last,
+    //     each worded and on those keys, an `earlier` one naming at least
+    //     one, and an entry's changes
+    //     (spec #2857, #2860, interface 1.14.0) named, a local one's line
+    //     not blank, each with a value before or after that keeps its
+    //     shape -- see `SourceView::check_timelines`. On the same addresses and on every
     //     item's detail, which names no keys. 33 and 35 to 39 hold on every
     //     tab a page head of those addresses names too (a trace stands on its
     //     item's *Trace* tab).
@@ -1039,13 +1050,36 @@ where
     //     1.13.0): each loose file's key and path not empty, no two keys
     //     alike in a view, a `follows` naming a loose file of the same view
     //     (#2848), its pick a key the page names, a short list's
-    //     `opens` (#2847) naming only keys the page names, and a `total`
-    //     only past the files it sent (#2869) -- see
+    //     `opens` (#2847) naming only keys the page names, a `total` only
+    //     past the files it sent (#2869), and a `window` (spec #2857, #2861,
+    //     interface 1.14.0) that is a part of its whole -- see
     //     `SourceView::check_file_lists`; and an item a loose file names
     //     of one of the source's `entity_kinds` (#2843) -- see
     //     `SourceView::check_loose_items`. Held in this loop, the tabs it
     //     reads included (a transfer's messages stand on its *Messages*
     //     tab).
+    // 44. A values by step block keeps its shape (spec #2857, #2862,
+    //     interface 1.14.0): its columns in order, apart and inside its
+    //     window; its labels and names not blank; a name with its line once
+    //     among the values before the first column; its writes in order, by
+    //     entry and instant, each with a value before or after and in a
+    //     column's range or before the first one; its focus in a
+    //     column; where the item stands in one too, or among the entries its
+    //     window leaves out; a value's text at most `VALUE_TEXT` bytes; and
+    //     only keys its page names opened -- see
+    //     `SourceView::check_values_by_step`. On the same addresses,
+    //     the tabs among them, and on every item's detail, which names no
+    //     keys. An item a held loose file names falls under 43.
+    // 45. A picture can be drawn with its marks on it (spec #2857, #2866,
+    //     interface 1.14.0): its loose file's key and path not empty, one
+    //     that never changes, of a type knobas draws; a width and a height,
+    //     both or neither, not 0; and each mark labelled, its tip, where
+    //     given, not blank, its count, where given, not 0, its box not
+    //     empty and within the width and the height given, its radius, where
+    //     given, on a box only and from 0 to half its smaller side (#2902),
+    //     opening only keys the page names -- see
+    //     `SourceView::check_pictures`. An item its loose file names is held
+    //     by 43. Held in this loop, the tabs it reads included.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1102,6 +1136,12 @@ where
                 }
                 if let Err(error) = view.check_file_lists(keys) {
                     panic!("page_view of {address:?}: clause 43: {error}");
+                }
+                if let Err(error) = view.check_values_by_step(keys) {
+                    panic!("page_view of {address:?}: clause 44: {error}");
+                }
+                if let Err(error) = view.check_pictures(keys) {
+                    panic!("page_view of {address:?}: clause 45: {error}");
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
@@ -2370,10 +2410,11 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// A drawn view is held to the two things the shell depends on: its section
 /// ids are unique (a deferred read names one), and each **deferred** section
 /// answers its own read with exactly that section, not deferred -- the read a
-/// tab makes when it is first opened. It is held to clauses 35 to 39 too: no
+/// tab makes when it is first opened. It is held to clauses 35 to 39 and 44 too: no
 /// action on it is bulk-able outside a table's row (`SourceView::check_bulk`);
 /// its steps and timelines keep their shape and set no key, since a detail
-/// names no view state (`check_steps`, `check_timelines`); its problem blocks
+/// names no view state (`check_steps`, `check_timelines`,
+/// `check_values_by_step`); its problem blocks
 /// are headed (`check_problems`); and an action naming its items is no row
 /// action (`SourceView::check_named_items`). A deferred section's own read
 /// is held to them as well.
@@ -2424,7 +2465,7 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
     }
 }
 
-/// Clauses 35 to 39 on one answer of an item's detail (`check_views`), the
+/// Clauses 35 to 39 and 44 on one answer of an item's detail (`check_views`), the
 /// first or a deferred section's: `id` names it in the panic.
 fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     if let Err(error) = view.check_bulk() {
@@ -2443,6 +2484,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     }
     if let Err(error) = view.check_timelines(&[]) {
         panic!("the source view of {id}, which names no view state: clause 38: {error}");
+    }
+    if let Err(error) = view.check_values_by_step(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 44: {error}");
     }
     if let Err(error) = view.check_named_items() {
         panic!("the source view of {id}: clause 39: {error}");
@@ -3814,6 +3858,11 @@ mod tests {
         /// The same detail, its timeline's second instant before its first
         /// (clause 38).
         DrawsATimelineGoingBackOnItsDetail,
+        /// Draws a values by step block of one column on its item detail,
+        /// which opens nothing: conforming (clause 44 on a detail, #2867).
+        DrawsValuesByStepOnItsDetail,
+        /// The same detail, its column's header setting `tab` (clause 44).
+        DrawsAValueColumnOnAKeyOnItsDetail,
         /// Defers its item detail's *Log* tab, whose own read draws a
         /// problem block with a blank heading (clause 37 on a deferred
         /// section).
@@ -3827,6 +3876,13 @@ mod tests {
         /// The same steps block, one step setting `at`, a key the page does
         /// not name (clause 36).
         DrawsAStepOnAKeyItsPageLacks,
+        /// The same steps block, its window past the whole's last entry,
+        /// where the conforming one is entries 27 and 28 of 29 (clause 36,
+        /// #2861).
+        DrawsStepsOfAWindowPastItsWhole,
+        /// The same steps block, its loop's second pass without a label,
+        /// where the conforming one's is `B02` (clause 36, #2865).
+        DrawsAPassWithoutALabel,
         /// Claims `test:thing` with a page whose first address draws a
         /// problem block headed `Lift`: conforming (clause 37, #2793).
         DrawsAProblem,
@@ -3849,6 +3905,13 @@ mod tests {
         /// The same timeline, oldest first, its `focus` on a third entry it
         /// did not send (clause 38, #2810).
         DrawsATimelineFocusedPastItsEntries,
+        /// The same timeline, oldest first, a change of its failure without
+        /// a name, where the conforming one names `status` (clause 38,
+        /// #2860).
+        DrawsATimelineWithAnUnnamedChange,
+        /// The same timeline, its two entries beginning at 28 of 29, where
+        /// the conforming one begins at 27 (clause 38, #2861).
+        DrawsATimelineEndingPastItsTotal,
         /// Claims `test:thing` with a page that names the keys `tab` and
         /// `file`, whose first address draws a head with the tabs
         /// *Overview* and *Files* (`tab=files`), and whose *Files* draws a
@@ -3875,9 +3938,38 @@ mod tests {
         /// source holds 1, where the conforming one says 2 (clause 43,
         /// #2869): a `total` at what it sent cuts nothing.
         DrawsAFileListCutAtWhatItSent,
+        /// The same, its files from a window of entries 4 to 3, where the
+        /// conforming one's are from 2 to 3 of 5 (clause 43, #2861).
+        DrawsAFileListOfAWindowBackwards,
         /// The same, its second loose file naming an item of kind `parcel`,
         /// which the descriptor does not declare (clause 43, #2843).
         DrawsAFileListNamingAnItemOfNoKind,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a values by step block of two columns and a
+        /// write in the second: conforming (clause 44, #2862).
+        DrawsValuesByStep,
+        /// The same, its write at an entry between the two columns
+        /// (clause 44).
+        DrawsAValueWrittenBetweenItsColumns,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a head with the tabs *Overview* and *Diagram*
+        /// (`tab=diagram`), and whose *Diagram* draws a picture of 720 by
+        /// 120 with two marks, the second opening `tab`: conforming (clause
+        /// 45, #2866).
+        DrawsAPictureOnATab,
+        /// The same, its second mark's box ending at 721 (clause 45).
+        DrawsAPictureWithAMarkPastItsWidth,
+        /// The same, its second mark's label blank (clause 45).
+        DrawsAPictureWithABlankLabel,
+        /// The same, its second mark opening `view`, a key the page does not
+        /// name (clause 45).
+        DrawsAPictureMarkedOnAKeyThePageLacks,
+        /// The same, its second mark an ellipse with a corner radius (clause
+        /// 45, #2902).
+        DrawsAPictureWithARadiusOnAnEllipse,
+        /// The same, its loose file naming an item of kind `parcel`, which
+        /// the descriptor does not declare (clause 43, #2843).
+        DrawsAPictureNamingAnItemOfNoKind,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4100,9 +4192,21 @@ mod tests {
                         }
                         Behavior::DrawsStepsOnItsKeys
                         | Behavior::DrawsAStepOnAKeyItsPageLacks
+                        | Behavior::DrawsStepsOfAWindowPastItsWhole
+                        | Behavior::DrawsAPassWithoutALabel
                         | Behavior::DrawsATimelineOnATab
                         | Behavior::DrawsATimelineGoingBackOnATab
-                        | Behavior::DrawsATimelineFocusedPastItsEntries => {
+                        | Behavior::DrawsATimelineFocusedPastItsEntries
+                        | Behavior::DrawsATimelineWithAnUnnamedChange
+                        | Behavior::DrawsATimelineEndingPastItsTotal
+                        | Behavior::DrawsValuesByStep
+                        | Behavior::DrawsAValueWrittenBetweenItsColumns
+                        | Behavior::DrawsAPictureOnATab
+                        | Behavior::DrawsAPictureWithAMarkPastItsWidth
+                        | Behavior::DrawsAPictureWithABlankLabel
+                        | Behavior::DrawsAPictureMarkedOnAKeyThePageLacks
+                        | Behavior::DrawsAPictureWithARadiusOnAnEllipse
+                        | Behavior::DrawsAPictureNamingAnItemOfNoKind => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4125,6 +4229,7 @@ mod tests {
                         | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
                         | Behavior::DrawsAFileListFollowingAFileItLacks
                         | Behavior::DrawsAFileListCutAtWhatItSent
+                        | Behavior::DrawsAFileListOfAWindowBackwards
                         | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
                             vec![
                                 RoleClaim::new("test:thing", [])
@@ -4760,7 +4865,9 @@ mod tests {
                 ])));
             }
             let key = match self.behavior {
-                Behavior::DrawsStepsOnItsKeys => Some("tab"),
+                Behavior::DrawsStepsOnItsKeys
+                | Behavior::DrawsStepsOfAWindowPastItsWhole
+                | Behavior::DrawsAPassWithoutALabel => Some("tab"),
                 Behavior::DrawsAStepOnAKeyItsPageLacks => Some("at"),
                 _ => None,
             };
@@ -4768,10 +4875,21 @@ mod tests {
                 && address.page == "test:thing"
                 && address.path.is_empty()
             {
+                let last = match self.behavior {
+                    Behavior::DrawsStepsOfAWindowPastItsWhole => 29,
+                    _ => 28,
+                };
+                let second = match self.behavior {
+                    Behavior::DrawsAPassWithoutALabel => " ",
+                    _ => "B02",
+                };
                 let steps = serde_json::from_value::<crate::view::Block>(serde_json::json!({
-                    "type": "steps", "steps": [
+                    "type": "steps", "window": { "first": 27, "last": last, "total": 29 }, "steps": [
                         { "name": "Load", "tone": "ok", "tip": "Load", "state": { key: ["trace"] } },
-                        { "name": "Weigh", "tone": "err", "tip": "Weigh" },
+                        { "name": "Weigh", "tone": "err", "tip": "Weigh", "passes": [
+                            { "label": "B01", "tone": "ok", "state": { "tab": ["trace"] } },
+                            { "label": second, "tone": "err", "tip": "Weigh failed" },
+                        ] },
                     ],
                 }))
                 .expect("a steps block");
@@ -4825,6 +4943,37 @@ mod tests {
                     },
                 ])));
             }
+            let written = match self.behavior {
+                Behavior::DrawsValuesByStep => Some(4),
+                Behavior::DrawsAValueWrittenBetweenItsColumns => Some(2),
+                _ => None,
+            };
+            if let Some(entry) = written
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let values = serde_json::from_value(serde_json::json!({
+                    "type": "values_by_step", "focus": 0, "stands": 4,
+                    "columns": [
+                        { "label": "Map", "tone": "ok", "first": 0, "last": 1, "state": { "tab": ["trace"] } },
+                        { "label": "Send", "tone": "err", "first": 3, "last": 4 },
+                    ],
+                    "writes": [{
+                        "name": "status", "entry": entry, "at": "2026-12-01T11:59:40.250Z",
+                        "after": { "type": "text", "text": "sent" },
+                    }],
+                }))
+                .expect("a values by step block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![values],
+                    },
+                ])));
+            }
             let second_file = match self.behavior {
                 Behavior::DrawsAFileListOnATab => Some(("m-2", "Shipping/statusIn.json")),
                 Behavior::DrawsAFileListWithABlankPath => Some(("m-2", " ")),
@@ -4834,6 +4983,7 @@ mod tests {
                 | Behavior::DrawsAShortFileListOpeningAKeyThePageLacks
                 | Behavior::DrawsAFileListFollowingAFileItLacks
                 | Behavior::DrawsAFileListCutAtWhatItSent
+                | Behavior::DrawsAFileListOfAWindowBackwards
                 | Behavior::DrawsAFileListNamingAnItemOfNoKind => {
                     Some(("m-2", "Shipping/statusIn.json"))
                 }
@@ -4851,6 +5001,11 @@ mod tests {
                 1
             } else {
                 2
+            };
+            // Where the trace's entries the files come from begin (#2861).
+            let first = match self.behavior {
+                Behavior::DrawsAFileListOfAWindowBackwards => 4,
+                _ => 2,
             };
             // The conforming list's second file follows its first (#2848).
             let follows = match self.behavior {
@@ -4875,7 +5030,8 @@ mod tests {
                     .get("tab")
                     .is_some_and(|tab| tab == &["files"]);
                 let blocks = if on_files {
-                    serde_json::json!([{ "type": "file_list", "pick": pick, "files": [
+                    serde_json::json!([{ "type": "file_list", "pick": pick,
+                        "window": { "first": first, "last": 3, "total": 5 }, "files": [
                         { "file": { "key": "m-1", "path": "Shipping/desadvIn",
                                     "content_type": "application/xml", "size": 812, "unchanging": true,
                                     "item": { "kind": "ticket", "key": "1" } },
@@ -4903,6 +5059,63 @@ mod tests {
                         count: None,
                         deferred: false,
                         blocks,
+                    },
+                ])));
+            }
+            // The picture's second mark (#2866): its left edge, its label
+            // and the key it opens; and the item its loose file names. It is
+            // a box with round corners, or an ellipse with the same radius.
+            let shape = match self.behavior {
+                Behavior::DrawsAPictureWithARadiusOnAnEllipse => "ellipse",
+                _ => "box",
+            };
+            let picture = match self.behavior {
+                Behavior::DrawsAPictureOnATab | Behavior::DrawsAPictureWithARadiusOnAnEllipse => {
+                    Some((624, "2", "tab", "ticket"))
+                }
+                Behavior::DrawsAPictureWithAMarkPastItsWidth => Some((625, "2", "tab", "ticket")),
+                Behavior::DrawsAPictureWithABlankLabel => Some((624, " ", "tab", "ticket")),
+                Behavior::DrawsAPictureMarkedOnAKeyThePageLacks => {
+                    Some((624, "2", "view", "ticket"))
+                }
+                Behavior::DrawsAPictureNamingAnItemOfNoKind => Some((624, "2", "tab", "parcel")),
+                _ => None,
+            };
+            if let Some((x, label, key, kind)) = picture
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let on_diagram = address
+                    .state
+                    .get("tab")
+                    .is_some_and(|tab| tab == &["diagram"]);
+                let block = if on_diagram {
+                    serde_json::json!({ "type": "picture", "width": 720, "height": 120,
+                        "file": { "key": "model-1", "path": "Shipping/model", "content_type": "image/png",
+                                  "unchanging": true, "item": { "kind": kind, "key": "1" } },
+                        "marks": [
+                            { "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok" },
+                            { "x": x, "y": 72, "width": 96, "height": 48, "label": label, "tone": "err",
+                              "shape": shape, "radius": 5, "count": 6, "state": { key: ["trace"] } },
+                        ] })
+                } else {
+                    serde_json::json!({
+                        "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
+                        "sub": null, "facts": [], "actions": [],
+                        "tabs": [
+                            { "name": "Overview", "key": "tab", "value": null },
+                            { "name": "Diagram", "key": "tab", "value": "diagram" },
+                        ],
+                    })
+                };
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
                     },
                 ])));
             }
@@ -4944,9 +5157,10 @@ mod tests {
                 ])));
             }
             let second = match self.behavior {
-                Behavior::DrawsATimelineOnATab | Behavior::DrawsATimelineFocusedPastItsEntries => {
-                    Some("2026-12-01T11:59:41.007Z")
-                }
+                Behavior::DrawsATimelineOnATab
+                | Behavior::DrawsATimelineFocusedPastItsEntries
+                | Behavior::DrawsATimelineWithAnUnnamedChange
+                | Behavior::DrawsATimelineEndingPastItsTotal => Some("2026-12-01T11:59:41.007Z"),
                 Behavior::DrawsATimelineGoingBackOnATab => Some("2026-12-01T11:59:40.249Z"),
                 _ => None,
             };
@@ -4955,6 +5169,16 @@ mod tests {
             let focus = match self.behavior {
                 Behavior::DrawsATimelineFocusedPastItsEntries => 2,
                 _ => 1,
+            };
+            // Where its two entries begin in the whole's 29 (#2861).
+            let start = match self.behavior {
+                Behavior::DrawsATimelineEndingPastItsTotal => 28,
+                _ => 27,
+            };
+            // What the failure changed (#2860).
+            let changed = match self.behavior {
+                Behavior::DrawsATimelineWithAnUnnamedChange => " ",
+                _ => "status",
             };
             if let Some(second) = second
                 && address.page == "test:thing"
@@ -4968,8 +5192,10 @@ mod tests {
                     serde_json::json!({ "type": "timeline", "entries": [
                         { "at": "2026-12-01T11:59:40.250Z", "tone": "info", "heading": true, "label": "Lift", "text": "Step 1 of 1" },
                         { "at": second, "tone": "err", "label": "Lift", "text": "Lift failed.",
-                          "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }] },
-                    ], "focus": focus })
+                          "chips": [{ "label": "Trace", "path": "", "state": { "tab": ["trace"] } }],
+                          "changes": [{ "name": changed, "after": { "type": "text", "text": "stopped" } }] },
+                    ], "focus": focus, "total": 29, "start": start,
+                       "earlier": { "label": "Read the 27 before", "state": { "tab": ["trace"] } } })
                 } else {
                     serde_json::json!({
                         "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
@@ -5427,6 +5653,31 @@ mod tests {
                         actions: vec![],
                         sections: vec![ViewSection {
                             blocks: serde_json::from_value(blocks).expect("three blocks"),
+                            ..overview("overview")
+                        }],
+                    }))
+                }
+                (
+                    Behavior::DrawsValuesByStepOnItsDetail
+                    | Behavior::DrawsAValueColumnOnAKeyOnItsDetail,
+                    None,
+                ) => {
+                    let mut column =
+                        serde_json::json!({ "label": "Map", "tone": "ok", "first": 0, "last": 1 });
+                    if self.behavior == Behavior::DrawsAValueColumnOnAKeyOnItsDetail {
+                        column["state"] = serde_json::json!({ "tab": ["trace"] });
+                    }
+                    let blocks = serde_json::json!([{
+                        "type": "values_by_step", "columns": [column], "focus": 1,
+                        "writes": [{
+                            "name": "status", "entry": 1, "at": "2026-12-01T11:59:40.250Z",
+                            "after": { "type": "text", "text": "mapped" },
+                        }],
+                    }]);
+                    Ok(Some(SourceView {
+                        actions: vec![],
+                        sections: vec![ViewSection {
+                            blocks: serde_json::from_value(blocks).expect("a values by step block"),
                             ..overview("overview")
                         }],
                     }))
@@ -5997,6 +6248,24 @@ mod tests {
         .await;
     }
 
+    // -- clause 44 on an item's detail (#2867) ------------------------------
+
+    #[tokio::test]
+    async fn accepts_a_detail_whose_values_by_step_open_nothing() {
+        run(Behavior::DrawsValuesByStepOnItsDetail)
+            .await
+            .expect("a column without a view state, a write and the focus in it");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_detail_whose_value_column_sets_a_key() {
+        rejects(
+            Behavior::DrawsAValueColumnOnAKeyOnItsDetail,
+            "the source view of test:1, which names no view state: clause 44: column \"Map\" sets key \"tab\"",
+        )
+        .await;
+    }
+
     // -- clause 43: a file list keeps its shape, on a tab too (#2842) -------
 
     #[tokio::test]
@@ -6092,6 +6361,84 @@ mod tests {
         .await;
     }
 
+    // -- clause 44: a values by step block keeps its shape (#2862) ----------
+
+    #[tokio::test]
+    async fn accepts_a_page_whose_values_by_step_keep_their_shape() {
+        run(Behavior::DrawsValuesByStep).await.expect(
+            "two columns apart, the focus in the first, a write and where it stands in the second",
+        );
+    }
+
+    /// A write no column covers would be drawn nowhere. Each other fault is
+    /// held by `view`'s `a_values_by_step_block_keeps_its_shape`.
+    #[tokio::test]
+    async fn rejects_a_value_written_between_two_columns() {
+        rejects(
+            Behavior::DrawsAValueWrittenBetweenItsColumns,
+            "clause 44: write 0 (of \"status\") is at entry 2, which is in no column's range",
+        )
+        .await;
+    }
+
+    // -- clause 45: a picture's marks lie within it, on a tab too (#2866) ---
+
+    #[tokio::test]
+    async fn accepts_a_diagram_tab_whose_marks_lie_within_its_picture() {
+        run(Behavior::DrawsAPictureOnATab)
+            .await
+            .expect("two labelled marks within the picture, one opening a key the page names");
+    }
+
+    /// A mark past the picture marks nothing on it, so it is refused, on the
+    /// tab the first address's head names.
+    #[tokio::test]
+    async fn rejects_a_mark_whose_box_ends_past_its_picture() {
+        rejects(
+            Behavior::DrawsAPictureWithAMarkPastItsWidth,
+            "clause 45: mark \"2\" of picture \"model-1\" spans 625 to 721 across, past the picture's width of 720: where the boxes don't fit the picture, hand no marks and say why in a note",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_mark_with_a_blank_label() {
+        rejects(
+            Behavior::DrawsAPictureWithABlankLabel,
+            "clause 45: mark 1 of picture \"model-1\" has a blank label",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_mark_opening_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAPictureMarkedOnAKeyThePageLacks,
+            "clause 45: mark \"2\" of picture \"model-1\" sets key \"view\", which its page does not name",
+        )
+        .await;
+    }
+
+    /// Only a box has corners to round (#2902).
+    #[tokio::test]
+    async fn rejects_a_radius_on_a_mark_that_is_no_box() {
+        rejects(
+            Behavior::DrawsAPictureWithARadiusOnAnEllipse,
+            "clause 45: mark \"2\" of picture \"model-1\" has a radius and is no box",
+        )
+        .await;
+    }
+
+    /// A picture's loose file names its item as a file list's does.
+    #[tokio::test]
+    async fn rejects_a_picture_naming_an_item_of_no_declared_kind() {
+        rejects(
+            Behavior::DrawsAPictureNamingAnItemOfNoKind,
+            "clause 43: loose file \"model-1\" names an item of kind \"parcel\"",
+        )
+        .await;
+    }
+
     // -- clause 38: a timeline keeps its shape, on a tab too (#2794) --------
 
     #[tokio::test]
@@ -6118,6 +6465,56 @@ mod tests {
         rejects(
             Behavior::DrawsATimelineFocusedPastItsEntries,
             "clause 38: a timeline's `focus` is 2 beside 2 entries",
+        )
+        .await;
+    }
+
+    /// #2861: a window's entries stand in the whole it names.
+    #[tokio::test]
+    async fn rejects_a_timeline_whose_window_ends_past_its_total() {
+        rejects(
+            Behavior::DrawsATimelineEndingPastItsTotal,
+            "clause 38: a timeline of 2 entries from `start` 28 ends past its `total` of 29",
+        )
+        .await;
+    }
+
+    /// #2861: so do a steps bar's.
+    #[tokio::test]
+    async fn rejects_a_steps_block_whose_window_ends_past_its_whole() {
+        rejects(
+            Behavior::DrawsStepsOfAWindowPastItsWhole,
+            "clause 36: a steps block's window is 27 to 29 of 29",
+        )
+        .await;
+    }
+
+    /// #2865: a pass is told by its label.
+    #[tokio::test]
+    async fn rejects_a_loop_s_pass_without_a_label() {
+        rejects(
+            Behavior::DrawsAPassWithoutALabel,
+            "clause 36: pass 1 of step \"Weigh\" has a blank label",
+        )
+        .await;
+    }
+
+    /// #2861: and the entries a file list's files come from.
+    #[tokio::test]
+    async fn rejects_a_file_list_whose_window_runs_backwards() {
+        rejects(
+            Behavior::DrawsAFileListOfAWindowBackwards,
+            "clause 43: a file list's window is 4 to 3 of 5",
+        )
+        .await;
+    }
+
+    /// #2860: an entry's change says what it changed.
+    #[tokio::test]
+    async fn rejects_a_timeline_entry_s_change_without_a_name() {
+        rejects(
+            Behavior::DrawsATimelineWithAnUnnamedChange,
+            "clause 38: a change of timeline entry 1 (\"Lift failed.\") has a blank name",
         )
         .await;
     }

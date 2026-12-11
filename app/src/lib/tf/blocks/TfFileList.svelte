@@ -15,7 +15,8 @@
   - **Written again** (story 5, #2869): a row whose file follows another of the list says so after its line, from
     `follows` alone: it is the one that offers *Compare with before*.
   - **Cut** (#2869): a list the source cut at a limit says under its rows that these are the first of how many, as a
-    timeline does. A short one's line links the view state its rows open, which holds the whole list (#2892).
+    timeline does. A short one's line links the view state its rows open, which holds the whole list (#2892). One whose
+    files come from a part of a longer whole, such as a trace, says there which entries they come from (#2861).
   - **Its keys said** (#2892): the list with its viewer ends in `[` `]` *file* where it has two, and `J` `K` *row* where they step.
   - On an item's detail, which has no view state and no page to read from, the list is drawn without a viewer.
 -->
@@ -42,10 +43,13 @@
 <script lang="ts">
   import { untrack } from "svelte";
 
+  import type { ViewWindow } from "../../ipc/entity";
   import { sized } from "../../render/pipeline";
+  import { thousands } from "../counted";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
   import { zen } from "../zen.svelte";
   import type { FilesHost, ViewStateHost } from "./TfBlocks.svelte";
+  import { windowWords } from "./values-by-step";
 
   let {
     files,
@@ -55,6 +59,7 @@
     keys = null,
     opens = null,
     total = null,
+    part = null,
   }: {
     files: FileListEntry[];
     /** The view-state key that holds the picked file's key. */
@@ -69,6 +74,8 @@
     opens?: Record<string, string[]> | null;
     /** How many files the source holds where it cut the list at a limit (#2869); `null` for a list that is all of them. */
     total?: number | null;
+    /** The entries of a longer whole the files come from (#2861); `null` for a list drawn from the whole. */
+    part?: ViewWindow | null;
   } = $props();
 
   /** The key the address picks, if it picks one. */
@@ -142,8 +149,11 @@
     {:else}
       <p class="tf-dim tf-filelist-none">No files.</p>
     {/each}
-    {#if total !== null && total > files.length}
-      <p class="tf-dim tf-filelist-cut">Showing the first {files.length.toLocaleString("en-US")} of {total.toLocaleString("en-US")} files.{#if opens !== null && place !== null}{" "}<a href={place.hrefAt(opens)}>All files</a>{/if}</p>
+    {#if (total !== null && total > files.length) || part !== null}
+      <p class="tf-dim tf-filelist-cut">
+        {#if total !== null && total > files.length}Showing the first {thousands(files.length)} of {thousands(total)} files.{#if opens !== null && place !== null}{" "}<a href={place.hrefAt(opens)}>All files</a>{/if}{/if}
+        {#if part !== null}From {windowWords(part)}.{/if}
+      </p>
     {/if}
     {#if reads !== null && keys !== null && (files.length > 1 || keys.walks())}
       <p class="tf-filelist-keys">

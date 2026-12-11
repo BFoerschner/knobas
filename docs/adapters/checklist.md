@@ -49,7 +49,7 @@ For a person before a tag, and for an agent building an adapter end to end: work
 
 ## A page
 
-Only for a custom role that brings a page ([pages.md](pages.md)); every function and key here is new at 1.9.0, except those marked 1.11.0 or 1.12.0.
+Only for a custom role that brings a page ([pages.md](pages.md)); every function and key here is new at 1.9.0, except those marked with a later version.
 
 - [ ] The claim's `page` has a `name`; `state_keys` names every key a tab, pill, search, range, rail row or count sets; `pace` is one the server bears; `draws` names the kinds the page is drawn from ([reference/descriptor.md](reference/descriptor.md#a-custom-roles-page)).
 - [ ] `page-view` answers the page's first address, every path you hand out, and an unknown path with a head of its own, a page head first; none only for another role's page.
@@ -61,10 +61,15 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] `rail-draw-with-counts` (1.12.0) counts the rail from the counts it is handed, not the records, and draws its rows as `rail-draw` does; the battery's clause 42 passes ([pages.md](pages.md#reads-and-draws)).
 - [ ] A row's `key` is stable from read to read; `no_match` is set only while a filter is; every length is a typed size.
 - [ ] A kind's `opens_at`, `nav_counts` and `expiry` keep their rules (below), and `page-view` answers each such kind's address.
-- [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in a step's or a chip's state, a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
+- [ ] A `steps`, `problem` or `timeline` block (1.11.0) sets only `state_keys` in the state of a step, a pass (1.14.0), a chip, an `earlier` or a `later` link (1.14.0), a `problem` block's heading is not blank, and a timeline keeps at most 500 entries, oldest first, with its `focus` read from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too ([pages.md](pages.md#steps)).
 - [ ] Only a table row's action says `"bulk": true` (1.11.0), and its `confirm` reads after knobas' sentence with the count ([writes.md](writes.md#many-items-at-once)); the battery's clause 35 passes.
 - [ ] An action that names `items` (1.11.0) stands off a table row, is not bulk-able, names no `entity` and names each item once, none blank; the battery's clause 39 passes.
 - [ ] A loose file (1.13.0) has a key of your own and a path that is the same on every read and every item, `unchanging` only where it never changes, an `item` only of a kind you declare, and `follows` only a file of the same list; `loose_bytes` answers it whole or not at all, from the payload only once your server no longer has it; the battery's clause 43 passes ([pages.md](pages.md#loose-files)).
+- [ ] A loop is one step with its `passes` (1.14.0), each labelled; an entry's `changes` (1.14.0) name only what it changed, each with a value before or after; a text value past 64 KiB is cut and says `cut`; the battery's clauses 36 and 38 pass ([pages.md](pages.md#steps)).
+- [ ] An item longer than you send is read from its newest end, and every block drawn from it says the same window (1.14.0); clauses 36, 38, 43 and 44 pass, on the earlier window too ([pages.md](pages.md#a-long-item)).
+- [ ] A `values_by_step` block (1.14.0) counts its entries in the item's whole record, gives every write of a local name the same `local` line and names its `focus` and where the item `stands`; the battery's clause 44 passes ([pages.md](pages.md#values-by-step)).
+- [ ] A `picture` block (1.14.0) names an `unchanging` image by a key no other picture in your source has, `loose_bytes` answers its bytes, its width and height go out together or not at all, each mark lies within it and names its item's `shape` where you know it, and a picture your marks don't fit goes out without them under a note; the battery's clause 45 passes ([pages.md](pages.md#picture)).
+- [ ] A unit test holds each of these blocks on the items that carry its unusual cases, which the battery does not open ([pages.md](pages.md#what-knobas-checks)).
 - [ ] If your cursor follows items, `sync_anew` (1.12.0) hands each one the walk from the top no longer lists, as it stands now; it walks from the top whatever cursor it is handed, and one it cannot read is no failure. The battery's clause 40 passes.
 - [ ] `knobas-adapter-check` passes, names the page, and prints a line for each kind you expect a write to be followed on ([testing.md](testing.md#static-what-install-checks)).
 

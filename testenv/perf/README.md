@@ -71,7 +71,8 @@ The fixture's only: the saved database's yard holds the last half hour, about 15
 **A transfer's page and a picked table** (`adapter-trace`, `adapter-picked`, spec #2784, #2806). `adapter-trace` opens
 the yard's failed transfer on its *Trace* tab and scrolls it: the page head with its steps bar, then a timeline of 500
 entries, a timeline's most (`?fake-page-trace=500`, which `frame-budget.sh` adds: each step's heading gets entries under
-it, and the steps and how the transfer came to rest stay the fixture's). The address reads again every 2 s at its own pace, so reads land
+it, each with two changes (#2860), and the steps and how the transfer came to rest stay the fixture's). The list draws
+its first 60 entries in the frame it lands and 60 more on each frame after, so the case waits for the rest. The address reads again every 2 s at its own pace, so reads land
 during the scroll. `adapter-picked` is `adapter-table` with three rows' boxes ticked and the bulk bar drawn over the
 header (#2799, #2800): a table that draws boxes keeps its header sticky, and new rows wait while anything is picked.
 Both hold `adapter-table`'s lines and are the fixture's only: the fixture's own traces hold a handful of entries.

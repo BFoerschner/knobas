@@ -57,6 +57,17 @@ const ONE_OF_EACH: { [T in ViewBlock["type"]]: Extract<ViewBlock, { type: T }> }
   side_panel: { type: "side_panel", width: null, panel: { type: "text", text: "p", markdown: false }, main: { type: "text", text: "m", markdown: false } },
   note: { type: "note", text: "Stopped", tone: null, actions: [PRESS] },
   file_list: { type: "file_list", pick: "message", files: [{ file: { key: "m-1", path: "Load/statusIn", size: 213, unchanging: true }, line: "Written by Pick" }] },
+  values_by_step: {
+    type: "values_by_step",
+    columns: [{ label: "Lift", tone: "ok", first: 0, last: 1 }],
+    writes: [{ name: "status", entry: 0, at: "2026-12-01T11:59:40.250Z", after: { type: "text", text: "lifting" } }],
+    focus: 1,
+  },
+  picture: {
+    type: "picture",
+    file: { key: "model-load", path: "Load/model", content_type: "image/png", unchanging: true },
+    marks: [{ x: 1, y: 2, width: 3, height: 4, label: "1", tone: "ok", state: { tab: ["trace"] } }],
+  },
   timeline: {
     type: "timeline",
     entries: [{ at: "2026-12-01T11:59:40.250Z", tone: "info", heading: true, label: "Lift", text: "Step 1 of 2", chips: [{ label: "crane-4", path: "crane/crane-4", state: { tab: ["trace"] } }] }],

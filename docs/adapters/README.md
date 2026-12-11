@@ -18,21 +18,21 @@ The worked example is [BFoerschner/knobas-adapter-xwiki](https://github.com/BFoe
 | [writes.md](writes.md) | the adapter changes things in the source |
 | [memory.md](memory.md) | the adapter asks the same thing on every call, or should read ahead behind a page: what to keep between calls, for how long, and follow-up calls |
 | [docs-sources.md](docs-sources.md) | the adapter claims the wiki role |
-| [pages.md](pages.md) | a custom role brings a page: its declaration, addresses, reads and draws, the rail, the blocks, the watch, writes, a kind's address, the counts and expiry (1.9.0) |
+| [pages.md](pages.md) | a custom role brings a page: its declaration, addresses, reads and draws, the rail, the blocks (a steps bar, a timeline, values by step and a picture among them), a long item's windows, the watch, loose files, writes, a kind's address, the counts and expiry (1.9.0) |
 | [testing.md](testing.md) | before every release: the checks knobas runs, and how to run them first |
 | [release.md](release.md) | you publish: the manifest, the release, install and update |
 | [checklist.md](checklist.md) | before you tag, and when an install is refused |
 
 Two reference pages hold the exact shapes:
 
-- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.13.0, every function and every JSON type, and how each `Source` method reaches an external adapter.
+- [reference/interface.md](reference/interface.md): the `knobas:adapter` WIT world, version 1.14.0, every function and every JSON type, and how each `Source` method reaches an external adapter.
 - [reference/descriptor.md](reference/descriptor.md): everything an adapter declares about itself, field by field, with the role minimums.
 
 ## What knobas gives you, and what it does not
 
 | You get | From |
 |---|---|
-| The WIT world `knobas:adapter@1.13.0`: the functions of 1.7.0, and what 1.8.0, 1.9.0, 1.10.0, 1.11.0, 1.12.0 and 1.13.0 add, listed once in [the interface's version history](reference/interface.md#version-history) | `crates/knobas-wasm-host/wit/` |
+| The WIT world `knobas:adapter@1.14.0`: the functions of 1.7.0, and what 1.8.0, 1.9.0, 1.10.0, 1.11.0, 1.12.0, 1.13.0 and 1.14.0 add, listed once in [the interface's version history](reference/interface.md#version-history) | `crates/knobas-wasm-host/wit/` |
 | A Rust SDK: bindings, the SPI types, one trait to implement, the export macro | `crates/knobas-adapter-sdk` |
 | An HTTP client that reads answers as the built-in adapters' client does: redirects, a body cap, page walks, several requests at once (SDK 1.8.0) | `knobas_adapter_sdk::http`, [http.md](http.md#the-sdks-client) |
 | The shared HTML reader, for docs sources | `knobas_adapter_sdk::html` |

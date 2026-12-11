@@ -3,7 +3,7 @@
  * the Add-source dialog's writes.
  */
 import { GITEA_SCHEMA, JIRA_SCHEMA, TEAMCITY_SCHEMA } from "../../../sources/fixtures";
-import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow } from "../../../ipc/sources";
+import type { AdapterPermission, AdapterPreview, AdapterStatus, AuthMethod, AuthState, InstalledPage, Keep, KindPaths, SourceDescriptor, SourceSummary, SourceSyncStatus, SyncRunRow, ValuesView } from "../../../ipc/sources";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { contentEnding, typeAfter } from "../../../render/defaults";
@@ -13,6 +13,7 @@ import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
+import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
@@ -905,6 +906,9 @@ export function seed(params: URLSearchParams): void {
   // `?fake-page-message=<n>` (#2853): each transfer's invoice holds n lines of goods, a message to scroll.
   const invoiceLines = Number(params.get("fake-page-message"));
   if (Number.isFinite(invoiceLines) && invoiceLines > 0) lengthenInvoices(invoiceLines);
+  // `?fake-page-picture=large|gone|refused|shapes` (#2866, #2902): how the read of every transfer's picture ends, for a
+  // shot of its line, or a picture with a mark of each shape in its place.
+  drawPicturesAs(params.get("fake-page-picture"));
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
     installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });
@@ -940,6 +944,8 @@ export function handlers(): Handlers {
   const keeps = new Map<string, Map<string, Keep>>();
   // *Ask before every write* per source (#2750), per window: the sources it is on for.
   const asksFirst = new Set<string>();
+  // The view of a *values by step* block picked on a page (#2863), by role, per window; an uninstall drops its adapter's.
+  const valuesViews = new Map<string, ValuesView>();
   // The pages whose nav entry the reader hid (#2727), by role, per window; an uninstall drops its adapter's.
   const hiddenPages = new Set<string>();
   // The sources whose *Count on the navigation* is off (#2741), per window.
@@ -1002,7 +1008,8 @@ export function handlers(): Handlers {
     loose_bytes: (args) => {
       const at = args["at"] as LooseAt;
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
-      return fakeLooseBytes(at.page.path, args["file"] as LooseFile);
+      const file = args["file"] as LooseFile;
+      return fakePictureBytes(file.key) ?? fakeLooseBytes(at.page.path, file);
     },
     loose_piped: (args) => {
       const at = args["at"] as LooseAt;
@@ -1101,12 +1108,20 @@ export function handlers(): Handlers {
       else asksFirst.delete(id);
       return asksFirst.has(id);
     },
+    // The view of a *values by step* block picked on a page (#2863): a setting row per page, none until picked.
+    page_values_view: (args) => valuesViews.get(String(args["page"] ?? "")) ?? null,
+    set_page_values_view: (args) => {
+      const view = args["view"] as ValuesView;
+      valuesViews.set(String(args["page"] ?? ""), view);
+      return view;
+    },
     check_adapter_updates: () => checkUpdates(),
     preview_update_adapter: (args) => previewUpdate(args),
     update_adapter: (args) => updateOne(args),
     switch_adapter_permission: (args) => switchPermission(args),
     uninstall_adapter: (args) => {
       for (const role of [...hiddenPages]) if (role.startsWith(`${String(args["kind"] ?? "")}:`)) hiddenPages.delete(role);
+      for (const role of [...valuesViews.keys()]) if (role.startsWith(`${String(args["kind"] ?? "")}:`)) valuesViews.delete(role);
       return uninstallOne(args);
     },
     credential_health: () => answeredSources().map((source) => source.health),

@@ -94,7 +94,7 @@
 }
 
 /* Inside a box that clips, a ring outside the element loses its sides: it draws inside (design system, Motion and focus). */
-:is(.tf-nav, .tf-tabs, .tf-wtabs, .tf-seg, .tf-pl-list, .tf-dl-body, .tf-tktable, .tf-vlist, .tf-stg-srcs, .tf-stg-nav, .tf-toc, .tf-picks, .tf-picklist, .tf-tbl, .tf-menu, .tf-dh-rows, .tf-ftree, .tf-flist, .tf-fence, .tf-editor) { --focus-o: var(--focus-in); }
+:is(.tf-nav, .tf-tabs, .tf-wtabs, .tf-seg, .tf-pl-list, .tf-dl-body, .tf-tktable, .tf-vlist, .tf-stg-srcs, .tf-stg-nav, .tf-toc, .tf-picks, .tf-picklist, .tf-tbl, .tf-menu, .tf-dh-rows, .tf-ftree, .tf-flist, .tf-fence, .tf-editor, .tf-vbs-wrap, .tf-vbs-side, .tf-vbs-hist) { --focus-o: var(--focus-in); }
 
 .tf-status {
   display: flex; gap: 16px; align-items: center; padding: 6px 14px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2);

@@ -182,9 +182,15 @@ const PLACES = [
   // A transfer's *Trace* (spec #2784, #2806): the head with its steps bar stays, the timeline comes in under it. Opened
   // from the first row's address, which `Esc` leaves for the yard and the row's press opens again before the return.
   { name: "adapter-trace", fixture: true, fake: "fake-page", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
+  // A transfer's *Variables* (spec #2857, #2862): its grid comes in under the head, a column widened for a chip in the
+  // frame it draws, and the watch's reads while the place records move no column drawn.
+  { name: "adapter-variables", fixture: true, fake: "fake-page", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=variables"]`, hash: `${YARD}/`, ready: `${shown} .tf-vbs-view`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
   // A transfer's *Messages* (spec #2838, #2842): the file list comes in under the head, and the viewer on the first
   // message, gzip, waits for its bytes (300 ms late) and lands with its offer in one frame, as `offer-gzip` does on Code.
   { name: "adapter-messages", fixture: true, fake: "fake-page", late: "loose_bytes:300", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=messages"]`, hash: `${YARD}/`, ready: `${shown} .tf-loose .tf-suggest`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
+  // A transfer's *Diagram* (spec #2857, #2866): the picture's plate stands at its size from the first frame, and its bytes
+  // (300 ms late) land in the room kept for them.
+  { name: "adapter-diagram", fixture: true, fake: "fake-page", late: "loose_bytes:300", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=diagram"]`, hash: `${YARD}/`, ready: `${shown} .tf-picture`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
   // A row's box ticked (#2799, #2800): the bulk bar lands over the table's header, from the pick column on, and nothing
   // under it moves. `Esc` clears the pick.
   { name: "adapter-picked", fixture: true, fake: "fake-page", start: YARD, press: `${shown} .tf-vt-body [role=row] input[type=checkbox]`, hash: null, ready: `${shown} [role=toolbar][aria-label="Picked rows"]`, away: "Escape" },

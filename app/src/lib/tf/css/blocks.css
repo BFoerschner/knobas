@@ -93,6 +93,15 @@
 /* The rail's column is the reader's width (`--side-page-rail`, `side-width.svelte.ts`), as Builds' is; under 900 px it
    stacks and folds behind its bar (`.tf-railbar`, chrome.css), and its rows are `.tf-pl`'s (builds.css). */
 .tf-pv { position: relative; display: grid; grid-template-columns: var(--side-page-rail, 280px) minmax(0, 1fr); height: 100%; }
+/* What stands under a page's head is inset as the head is (`.tf-fhead`, 16 px on a narrow window), on both sides: every
+   block at the top of a section, the held line, and a line in the view's place (#2866). The head's own bands, the crumbs,
+   the header and the tabs, bring theirs. Zen keeps a file at the page's width. */
+.tf-pv { --page-inset: 22px; }
+.tf-pv section > .tf-blk > :not(.tf-crumbs, .tf-fhead, .tf-tabs), .tf-pv section > .tf-heldnote, .tf-pv .tf-full > :is(.tf-heldnote, .tf-cfail) { margin-inline: var(--page-inset); }
+.tf-pv section > .tf-blk > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt) { margin-block: 12px; }
+.tf-pv section > .tf-blk > .tf-fhead + .tf-item-facts { margin-block: 0 4px; }
+@media (max-width: 900px) { .tf-pv { --page-inset: 16px; } }
+.tf-main.tf-zen .tf-pv:has(.tf-filelist-view) { --page-inset: 0px; }
 .tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
 @media (max-width: 1240px) { .tf-pv { grid-template-columns: var(--side-page-rail, 240px) minmax(0, 1fr); } }
 @media (max-width: 900px) { .tf-pv { grid-template-columns: 1fr; height: auto; } }
@@ -122,7 +131,7 @@
 .tf-live-bad .tf-live-left { stroke: var(--warn); }
 .tf-live-bad .tf-live-w { color: var(--warn); font-weight: 600; }
 /* An answer with no head of its own draws the control above its sections, at the right. */
-.tf-live-bar { justify-content: flex-end; margin: 0 22px; }
+.tf-live-bar { justify-content: flex-end; margin: 0 var(--page-inset); }
 /* A page block's box (TfAdapterPage): it draws nothing, so a read can keep the one block that holds unsaved input. */
 .tf-blk { display: contents; }
 
@@ -146,9 +155,10 @@
    with its milliseconds, a mark in its tone, its label and its text with its chips. A heading starts a step under a rule;
    an error is tinted with an edge, a warning edged. The count holds its room, so a press moves nothing. */
 .tf-tl-bar { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
-.tf-tl-count { min-height: 1lh; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-tl-count { min-height: 1lh; font-variant-numeric: tabular-nums; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-tl-count a { text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
 .tf-tl-list { list-style: none; margin: 0; padding: 4px 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
-.tf-tl-e { display: grid; grid-template-columns: 104px 8px 150px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 4px 14px; }
+.tf-tl-e { display: grid; grid-template-columns: 104px 8px 150px minmax(0, 1fr); gap: 4px 10px; align-items: baseline; padding: 4px 14px; }
 .tf-tl-e:hover { background: var(--sheet-2); }
 .tf-tl-at { font-variant-numeric: tabular-nums; color: var(--ink-2); white-space: nowrap; }
 .tf-tl-ms { color: var(--muted); }
@@ -158,6 +168,15 @@
 .tf-tl-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .tf-tl-text { min-width: 0; margin: 0; font: inherit; overflow-wrap: anywhere; }
 .tf-tl-chip { text-decoration: none; }
+/* What an entry changed (#2860), a line each under its text, as the mockup's (`mockups/orchestra`, `.tf-or-chg`): a local
+   one's edge is dashed. A value keeps to its line; its whole is its title. */
+.tf-tl-changes { grid-column: 4; list-style: none; margin: 0; padding: 0 0 2px; display: grid; justify-items: start; gap: 3px; min-width: 0; }
+.tf-tl-change { display: flex; align-items: baseline; gap: 6px; max-width: 100%; min-width: 0; box-sizing: border-box; padding: 0 6px; border: 1px solid var(--rule-2); border-radius: 3px; background: var(--sheet-2); font-size: calc(var(--t-xs) * var(--fs)); white-space: nowrap; }
+.tf-tl-change.tf-tl-local { border-style: dashed; border-color: var(--rule); }
+.tf-tl-name { flex: none; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; }
+.tf-tl-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.tf-tl-value.tf-tl-was { font-weight: inherit; color: var(--ink-2); }
+.tf-tl-to, .tf-tl-none { flex: none; color: var(--ink-2); }
 .tf-tl-head { margin-top: 6px; border-top: 1px solid var(--rule-2); padding-top: 8px; }
 .tf-tl-head:first-child { margin-top: 0; border-top: 0; }
 .tf-tl-head .tf-tl-text { font-weight: 600; }
@@ -167,7 +186,7 @@
    to the page's top with room above it. */
 .tf-tl-e { scroll-margin-top: 16px; }
 .tf-tl-e[aria-current="true"] { outline: 2px solid var(--ink); outline-offset: -2px; }
-@media (max-width: 700px) { .tf-tl-e { grid-template-columns: 92px 8px minmax(0, 1fr); } .tf-tl-label { display: none; } }
+@media (max-width: 700px) { .tf-tl-e { grid-template-columns: 92px 8px minmax(0, 1fr); } .tf-tl-label { display: none; } .tf-tl-changes { grid-column: 3; } }
 
 /* A file list (spec #2838, #2842): the loose files a view names, each its name, its line and its size, beside the Code
    page's viewer on the picked one; as the mockup's messages (`mockups/orchestra`, `.tf-or-mgrid`). The list stays in
@@ -188,3 +207,160 @@
 .tf-filelist-keys span { display: inline-flex; align-items: center; gap: 3px; }
 .tf-filelist-view { min-width: 0; }
 @media (max-width: 1180px) { .tf-filelist { grid-template-columns: minmax(0, 1fr); } .tf-filelist-files { position: static; } }
+
+/* What an item held by step (spec #2857, #2862), as the mockup's grid (`mockups/orchestra`, `.tf-or-vgrid`): a row a
+   name, a column a step, a line while a value holds. Each column's width is its `col`'s (`values-grid.ts`), the last one
+   takes the room left, and the names stay while the rest scrolls sideways. */
+.tf-vbs { container: vbs / inline-size; margin: 12px 0; }
+.tf-vbs-bar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; margin: 0 0 10px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs-bar .tf-fsearch { flex: none; width: 220px; }
+/* What the view draws, in the room the switch leaves: it wraps in its place, so the switch stays where it is from view to view. */
+.tf-vbs-says { flex: 1 1 320px; min-width: 0; }
+/* Their first line is level with the switch's words, and the rest goes under it. */
+.tf-vbs-says, .tf-vbs-part { line-height: 18px; padding-top: calc((var(--control-h-sm) - 18px) / 2); }
+.tf-vbs-part { margin-left: auto; color: var(--ink); }
+/* The grid's last column goes by the width of this box (`drawnWidth`). */
+.tf-vbs-wrap { container-type: inline-size; position: relative; overflow-x: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+.tf-vbs-grid { position: relative; table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 0; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs-grid :is(th, td) { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--rule-2); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-vbs-grid tbody:last-child tr:last-child > * { border-bottom: 0; }
+.tf-vbs-n { position: sticky; left: 0; z-index: 1; background: var(--sheet); border-right: 1px solid var(--rule-2); font-weight: var(--wt-ui, 400); }
+.tf-vbs-grid thead :is(th, td) { background: var(--sheet-2); font-weight: 600; color: var(--ink); }
+/* A name is the button of its history, and the row it stands in answers a press on a value. */
+.tf-vbs-name.tf-mono { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.tf-vbs-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tf-vbs-h { box-shadow: inset 0 3px 0 var(--vbs-tone); }
+.tf-vbs-h > a { color: inherit; text-decoration: none; }
+.tf-vbs-h > a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tf-vbs-ok { --vbs-tone: var(--ok); --vbs-bg: var(--ok-bg); } .tf-vbs-warn { --vbs-tone: var(--warn); --vbs-bg: var(--warn-bg); }
+.tf-vbs-err { --vbs-tone: var(--err); --vbs-bg: var(--err-bg); } .tf-vbs-info { --vbs-tone: var(--info); --vbs-bg: var(--info-bg); }
+.tf-vbs-muted { --vbs-tone: var(--rule); --vbs-bg: var(--muted-bg); }
+/* The column the item stands or stopped in, in its tone from its header down. */
+.tf-vbs-band { position: absolute; top: 0; bottom: 0; background: var(--vbs-bg); }
+.tf-vbs-grid thead th.tf-vbs-on { background: var(--vbs-bg); color: var(--vbs-tone); }
+.tf-vbs-grid .tf-vbs-g > th { overflow: visible; background: var(--sheet-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; }
+.tf-vbs-g > th > span { position: sticky; left: 8px; }
+.tf-vbs-g .tf-dim { font-weight: var(--wt-ui, 400); }
+.tf-vbs-grid tbody tr:not(.tf-vbs-g):hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.tf-vbs-grid tbody tr:hover > .tf-vbs-n { background: var(--sheet-2); }
+/* The row whose history stands beside the view. */
+.tf-vbs-grid tbody tr.tf-vbs-open { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+:is(.tf-vbs-grid tbody tr.tf-vbs-open > .tf-vbs-n, .tf-vbs-tbl tbody tr.tf-vbs-open > td) { background: var(--sheet-2); }
+.tf-vbs-c > div { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tf-vbs-v { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tf-vbs-v.tf-mono { font-weight: 600; }
+a.tf-vbs-v { text-decoration: none; }
+/* A chip's tint is the standing column's while the item runs, so it has an edge of its own. */
+.tf-vbs-v.tf-chip { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 25%, transparent); }
+.tf-vbs-x { flex: none; font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
+/* A change of a value that stood there before: the mark of a diff's changed line. */
+.tf-vbs-chg { box-shadow: inset 2px 0 0 var(--ink); }
+/* It still holds: a line through the columns that left it alone, dashed for a local name, ending in a bar where it's gone. */
+.tf-vbs-line > i { display: block; border-top: 1px solid var(--rule); }
+.tf-vbs-grid .tf-vbs-ends { padding-right: 0; }
+.tf-vbs-gone { flex: none; display: block; width: 22px; height: 9px; border-right: 2px solid var(--ink-2); background: linear-gradient(var(--rule), var(--rule)) 0 50% / 100% 1px no-repeat; }
+/* Gone where a new value stands in the same cell: the bar alone, at the end of the line that ran into it. */
+.tf-vbs-gone.tf-vbs-first { width: 12px; margin-left: -8px; }
+.tf-vbs-local .tf-vbs-line > i { border-top-style: dashed; }
+.tf-vbs-local .tf-vbs-gone { background: repeating-linear-gradient(90deg, var(--rule) 0 3px, transparent 3px 6px) 0 50% / 100% 1px no-repeat; }
+.tf-vbs-local .tf-vbs-v:not(.tf-chip) { padding: 1px 5px; border: 1px dashed var(--muted); border-radius: 3px; }
+/* *At a step* (#2863), as the mockup's (`.tf-or-vsplit`): the columns down the side, scrolling on their own, and every name
+   as the picked one left it. The side and a name's history end above the window's foot as the page opens, so the newest
+   column and the marked write are in view. */
+.tf-vbs-at { display: grid; grid-template-columns: var(--vbs-side) minmax(0, 1fr); gap: 18px; align-items: start; }
+.tf-vbs-side { position: sticky; top: 16px; max-height: clamp(200px, 100vh - 360px, 720px); overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+.tf-vbs-step { display: flex; align-items: center; gap: 8px; width: 100%; height: 27px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--ink); text-align: left; font-size: calc(var(--t-sm) * var(--fs)); cursor: pointer; }
+.tf-vbs-step > :first-child { flex: none; display: flex; }
+.tf-vbs-step > .tf-cut { flex: 1; }
+.tf-vbs-step:hover { background: var(--sheet-2); }
+/* The column the item stands in, in its tone as the grid's is, under the picked one's ground. */
+.tf-vbs-stands { background: var(--vbs-bg); box-shadow: inset 3px 0 0 var(--vbs-tone); }
+.tf-vbs-step[aria-current="true"] { background: var(--sel-row); color: var(--on-sel-row); --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); }
+.tf-vbs-step[aria-current="true"] .tf-rg { --rg-x: var(--sel-row); }
+.tf-vbs-step[aria-current="true"] .tf-rg-none { color: inherit; opacity: .7; }
+.tf-vbs-count { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--rule); color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.tf-vbs-step[aria-current="true"] .tf-vbs-count { background: color-mix(in srgb, currentColor 22%, transparent); color: inherit; }
+.tf-vbs-pane { min-width: 0; }
+.tf-vbs-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-height: var(--control-h-sm); margin: 0 0 8px; }
+.tf-vbs-walk { display: inline-flex; gap: var(--control-gap); }
+.tf-vbs-head h3 { margin: 0; font-size: calc(var(--t-md) * var(--fs)); font-weight: 600; }
+.tf-vbs-head h3 a { color: inherit; text-decoration: none; }
+.tf-vbs-head h3 a:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tf-vbs-said { color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+/* The table of *At a step* and of *Changes*: columns that no row's words move, and a value over as many lines as it takes. */
+.tf-vbs-tbl { table-layout: fixed; }
+.tf-vbs-tbl td { overflow-wrap: anywhere; }
+.tf-vbs-tbl tbody tr:not(.tf-vbs-g, .tf-wgap):hover > td { background: var(--sheet-2); }
+.tf-vbs-tbl .tf-vbs-g > th { color: var(--ink); }
+.tf-vbs-tbl .tf-vbs-v:not(.tf-chip) { display: inline; overflow-wrap: anywhere; white-space: normal; }
+.tf-vbs-tbl .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
+.tf-vbs-was { white-space: normal; overflow-wrap: anywhere; }
+/* By the block's width, so that a value has all the room the rest leaves. */
+.tf-vbs-c-name { width: var(--vbs-name); } .tf-vbs-c-was { width: var(--vbs-was); }
+.tf-vbs-c-when { width: 120px; } .tf-vbs-c-step { width: var(--vbs-step); }
+.tf-vbs-writes { margin-left: 6px; white-space: nowrap; }
+.tf-vbs-ms { color: var(--muted); }
+/* A name's history (#2864), beside the view or over its foot and as long as the window gives it: each write its column and
+   its time over what it was and what it became. */
+.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); --vbs-step: clamp(90px, 14cqi, 190px); display: flex; flex-direction: column; gap: 18px; }
+.tf-vbs-view { min-width: 0; }
+/* Its room is after the view, so neither opening nor closing it moves a row: it stands at the window's foot until the view's
+   own end is in sight. */
+.tf-vbs-hist { position: sticky; bottom: 16px; z-index: 2; display: flex; flex-direction: column; min-width: 0; max-height: clamp(150px, 26vh, 220px); background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; box-shadow: var(--shadow); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs-hhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--rule-2); }
+.tf-vbs-hhead > div { min-width: 0; }
+.tf-vbs-hhead h3 { margin: 0; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.tf-vbs-none { margin: 0; padding: 10px 12px; color: var(--ink-2); }
+.tf-vbs-hist > ol { position: relative; min-height: 0; margin: 0; padding: 4px 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; list-style: none; }
+.tf-vbs-hist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; align-items: baseline; padding: 6px 12px; }
+.tf-vbs-hist li + li { border-top: 1px solid var(--rule-2); }
+.tf-vbs-hist li[aria-current="true"] { background: var(--sheet-2); box-shadow: inset 2px 0 0 var(--ink); }
+.tf-vbs-hist li > b { font-weight: 600; overflow-wrap: anywhere; }
+.tf-vbs-hist li > time { color: var(--ink-2); }
+.tf-vbs-hist li > div { grid-column: 1 / -1; min-width: 0; line-height: 1.6; overflow-wrap: anywhere; }
+.tf-vbs-hist .tf-vbs-v:not(.tf-chip) { display: inline; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tf-vbs-hist .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
+/* A value asked for whole: in a box of its own, so the writes after it stay near. */
+.tf-vbs-hist li > .tf-vbs-whole { max-height: 320px; overflow-y: auto; }
+/* By the block's own width: the window's rail and insets take of it too. Where it's wide enough the history stands beside
+   the view and stays in view, and the steps and the names give the value their room. A narrower block has it over the
+   view's foot. */
+@container vbs (min-width: 861px) {
+  .tf-vbs-beside { --vbs-side: clamp(130px, 15cqi, 250px); --vbs-name: clamp(130px, 14cqi, 230px); --vbs-was: clamp(100px, 12cqi, 190px); --vbs-step: clamp(90px, 9cqi, 190px); display: grid; grid-template-columns: minmax(0, 1fr) clamp(260px, 26cqi, 340px); align-items: start; }
+  .tf-vbs-hist { top: 16px; bottom: auto; z-index: auto; box-shadow: none; max-height: clamp(200px, 100vh - 360px, 720px); }
+}
+/* A narrower window wraps the head's actions and the views' bar, so what stands above takes more. */
+@media (max-width: 1100px) { .tf-vbs-side { max-height: clamp(200px, 100vh - 420px, 720px); } }
+@media (max-width: 900px) { .tf-vbs-at { grid-template-columns: minmax(0, 1fr); } .tf-vbs-side { position: static; max-height: 220px; } }
+/* There the whole page scrolls and not this box, which would hold the history at its own foot. */
+@media (max-width: 900px) { .tf-pv .tf-bmain:has(.tf-vbs) { overflow: clip visible; } }
+
+/* A picture (spec #2857, #2866, `TfPicture.svelte`): an image on a light plate in either theme, since it is drawn for
+   white paper. So the plate is white and takes the light side's tones, whichever theme is on. It is as wide as the block,
+   and never wider than the picture's own size and the plate's edge (`--tf-picture-w`, set by the block once the size is known). */
+.tf-picture {
+  --ok: var(--ok-light, #1F7444); --warn: var(--warn-light, #8A5600); --err: var(--err-light, #B0262A); --info: var(--info-light, #2F55D4); --muted: var(--muted-light, #5F6975);
+  --focus: var(--focus-light, #2F55D4);
+  --tf-plate: #FFFFFF; color-scheme: light;
+  box-sizing: border-box; max-width: calc(var(--tf-picture-w) + 34px); margin: 12px 0; padding: 16px; background: var(--tf-plate); border: 1px solid var(--rule); border-radius: 6px;
+}
+/* The picture's room, kept from before its bytes are there where its size is known. */
+.tf-picture-room { position: relative; aspect-ratio: var(--tf-picture-ratio, auto); }
+.tf-picture-room > img { display: block; width: 100%; height: 100%; }
+.tf-picture-reading { margin: 0; color: var(--muted); font-size: calc(var(--t-sm) * var(--fs)); }
+/* A mark: its item's shape in its tone, stretched over its box as the picture is scaled, its line and its badge keeping
+   their size (#2902). The badge's middle is where the shape begins: a box's top-left corner, an ellipse's outline at its
+   upper left ((1 - cos 45deg) / 2 of the box each way), the middle of a diamond's upper-left side. A mark that names no
+   shape is its box's frame. */
+.tf-picture-mark { --tone: var(--muted); position: absolute; box-sizing: border-box; border-radius: 5px; text-decoration: none; }
+.tf-picture-frame { border: 2px solid var(--tone); }
+.tf-picture-shape { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible; fill: color-mix(in srgb, var(--tone) 12%, transparent); stroke: var(--tone); stroke-width: 2px; }
+.tf-picture-shape > * { vector-effect: non-scaling-stroke; }
+.tf-picture-mark.tf-ok { --tone: var(--ok); } .tf-picture-mark.tf-warn { --tone: var(--warn); } .tf-picture-mark.tf-err { --tone: var(--err); } .tf-picture-mark.tf-info { --tone: var(--info); }
+.tf-picture-badge { position: absolute; top: -10px; left: -10px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 5px; border-radius: 10px; background: var(--tone); color: var(--tf-plate); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tf-picture-box > .tf-picture-badge { top: 0; left: 0; transform: translate(-50%, -50%); }
+.tf-picture-ellipse > .tf-picture-badge { top: 14.645%; left: 14.645%; transform: translate(-50%, -50%); }
+.tf-picture-diamond > .tf-picture-badge { top: 25%; left: 25%; transform: translate(-50%, -50%); }
+.tf-picture-count { font-weight: 400; }
+a.tf-picture-frame:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
+a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }

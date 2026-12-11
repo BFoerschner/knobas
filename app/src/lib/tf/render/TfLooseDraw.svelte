@@ -80,6 +80,7 @@
   import { isBinary, pipedFile, savedAs, sized, suggestion } from "../../render/pipeline";
   import { commandSteps as appCommandSteps, namedPipelines as appPipelines, type CommandSteps, type NamedPipelines } from "../../render/pipelines.svelte";
   import { allRenderers, type Renderer } from "../../render/registry";
+  import { unreadWhy } from "./loose-unread";
   import { sideOfBytes, sideOfRun, unpiped, unread, type CompareSide } from "./loose-compare";
   import TfLooseCompare from "./TfLooseCompare.svelte";
   import { renderPort, type RenderPort } from "../../render/port";
@@ -155,12 +156,11 @@
     void again;
     read = { kind: "reading" };
     let live = true;
-    untrack(() => reads)
-      .bytes(untrack(() => file))
-      .then(
-        (got) => live && (read = readOf(got)),
-        (cause: unknown) => live && (read = { kind: "refused", why: ipcErrorMessage(cause) }),
-      );
+    // Untracked, the call too: it reads the address in front, so a press that leaves the tab would read the file again.
+    untrack(() => reads.bytes(file)).then(
+      (got) => live && (read = readOf(got)),
+      (cause: unknown) => live && (read = { kind: "refused", why: ipcErrorMessage(cause) }),
+    );
     return () => {
       live = false;
     };
@@ -215,23 +215,22 @@
   function sideOfRead(got: Read, named: string, type: string | null): CompareSide {
     if (got.kind === "reading") return { kind: "reading" };
     if (got.kind === "refused") return unread(got.why);
-    return got.kind === "read" ? sideOfBytes(got.bytes, named, type) : unread(unreadWhy(got, named));
+    return got.kind === "read" ? sideOfBytes(got.bytes, named, type) : unread(unreadWhy(got, named.slice(named.lastIndexOf("/") + 1)));
   }
   $effect(() => {
     if (!compared || beforeKey === null || beforePath === null) return;
     const [now, named, type] = [chain, beforePath, beforeType];
     earlier = { kind: "reading" };
     let live = true;
-    const from = untrack(() => reads);
     const one = untrack(() => before);
     if (one === null) return;
     const asked: Promise<CompareSide> =
       now === null
-        ? from.bytes(one).then(
+        ? untrack(() => reads.bytes(one)).then(
             (got) => sideOfRead(readOf(got), named, type),
             (cause: unknown) => unread(ipcErrorMessage(cause)),
           )
-        : from.piped(one, now).then((run) => sideOfRun(run, now, type), (cause: unknown) => unpiped(ipcErrorMessage(cause)));
+        : untrack(() => reads.piped(one, now)).then((run) => sideOfRun(run, now, type), (cause: unknown) => unpiped(ipcErrorMessage(cause)));
     void asked.then((side) => live && (earlier = side));
     return () => {
       live = false;
@@ -356,13 +355,6 @@
   const cut = $derived(path.lastIndexOf("/") + 1);
   const name = $derived(path.slice(cut));
 
-  /** What a read that gave no bytes says in the file's place (#2843): too large, with its size and whose limit, or gone. */
-  function unreadWhy(got: { kind: "large"; size: number | null; cap: number | null } | { kind: "gone" }, of: string = path): string {
-    const named = of.slice(of.lastIndexOf("/") + 1);
-    if (got.kind === "gone") return `${named} is no longer on the server, and nothing kept it.`;
-    const over = got.cap !== null ? `more than knobas reads of a loose file (${sized(got.cap)})` : "more than the source hands over (its own limit or its server's)";
-    return `Not read: ${named} is ${got.size !== null ? `${sized(got.size)}, ` : ""}${over}.`;
-  }
   /** The size the header says: the bytes read, else what the read or the view knows. */
   const size = $derived(read.kind === "read" ? read.bytes.length : read.kind === "large" && read.size !== null ? read.size : (file.size ?? null));
 
@@ -455,7 +447,7 @@
       <button type="button" class="tf-btn tf-sm" onclick={() => (again += 1)}>Read again</button>
     </div>
   {:else if read.kind === "large" || read.kind === "gone"}
-    <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read)}</p>
+    <p class="tf-banner tf-info tf-loose-why" role="status">{unreadWhy(read, name)}</p>
   {:else if drawn === null && chain !== null && failure === null && pipeRefused === null}
     <TfPipeState what="the file" running={chain} commands={stepCommands.list} pad />
   {:else if drawn !== null}

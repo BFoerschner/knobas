@@ -25,14 +25,22 @@
  * A stopped channel (#2802): two of the reefer lane's transfers wait on `REEFER_PLUG_OUT` at *Stack*. Over the yard's
  * table in a scope that holds them stands a note for the channel with *Start REEFER_PLUG_OUT* and *Recover all 2…*;
  * their problem block names the channel and offers the same, and *Recover* is on a waiting transfer's toolbar.
+ *
+ * Loops (#2859, spec #2857), as the fixture's 1.14.0 build has them: {@link COUNTED} walked twelve passes over three
+ * steps, {@link STOPPED_COUNT} stopped in its third, and {@link LONG}'s trace holds 527 entries over 130 passes. Every
+ * transfer's trace carries what each entry changed (`variables.ts`), which *Trace* draws (#2860); {@link transferTrace}
+ * answers it. A trace past 500 entries is shown from its newest end ({@link shownOf}, #2861), and a loop is one segment
+ * of the steps bar with a tick for each pass (#2865).
  */
-import type { PageAddress, PageRail, RailCount, RailRow, Size, SourceView, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
-import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageLinks, messagesOf, shortMessagesOf } from "./messages";
+import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
+import { DIAGRAM_TAB, diagramOf } from "./pictures";
+import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -46,7 +54,7 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in", MESSAGE_PICK];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in", MESSAGE_PICK, "from"];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -120,6 +128,23 @@ const FLOWS: [string, string[]][] = [
   ["Load", ["Pick", "Lift", "Lash", "Seal", "Sail"]],
   ["Restow", ["Unlash", "Lift", "Lash"]],
 ];
+/**
+ * The transfers that walk a flow with a loop (#2859), by place in the log, newest first: the flow, its steps and the
+ * place in its walk it stands at (a count's 38, its third pass' last, and the tally's last). Their fates stay
+ * {@link fateOf}'s: one done that the yard holds, two failed ones past it.
+ */
+const COUNT_STEPS = ["Open", "Locate", "Scan", "Compare", "Close"];
+const LOOPED: Readonly<Record<number, [flow: string, steps: string[], place: number]>> = {
+  20: [COUNT, COUNT_STEPS, 38],
+  62: [COUNT, COUNT_STEPS, 10],
+  74: [TALLY, ["Unload", "Zero", "Place", "Weigh"], 262],
+};
+/** The key of the log's transfer `i`, whose lane is `lane`. */
+const keyAt = (i: number, lane: string) => `${lane}-${89806319 - i}`;
+/** The count that walked its twelve passes, the one that stopped in its third, and the transfer of 527 trace entries. */
+export const COUNTED = keyAt(20, "rail");
+export const STOPPED_COUNT = keyAt(62, "rail");
+export const LONG = keyAt(74, "rail");
 /** How many transfers the yard holds: the newest of its log. */
 const HELD = 39;
 /** How many transfers the yard's log keeps past what it holds, back about two hours (#2747). */
@@ -151,6 +176,20 @@ onFakeReset(() => {
  */
 export function lengthenTraces(count: number): void {
   traceLength = Math.min(TIMELINE_ENTRIES, Math.max(0, Math.trunc(count)));
+}
+
+/** How many steps further than its fate left it each running transfer has walked ({@link walkOn}). */
+let walked = 0;
+onFakeReset(() => {
+  walked = 0;
+});
+
+/**
+ * Each running transfer walks `steps` further (#2859), to its last step at most, where it runs on: its next read has a
+ * longer trace, as a watch read of the fixture's does.
+ */
+export function walkOn(steps: number): void {
+  walked += steps;
 }
 
 /** How many new transfers join the top of the yard's table at each read (`?fake-page-joins=<n>`, #2773), and so far. */
@@ -204,9 +243,9 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
       column("", "state", px(26)),
       column("Transfer", "key", { type: "between", least: 150, most: 210 }),
       column("Container", "mono", px(128)),
-      column("Flow", "text", { type: "fraction", fr: 1 }),
+      column("Flow", "text", { type: "wrap", px: 64 }),
       column("Step", "steps", px(84)),
-      column("At", "text", { type: "fraction", fr: 1 }),
+      column("At", "text", { type: "wrap", px: 64 }),
       column("Bay", "number", px(56)),
       column("Manifest", "size", px(84)),
       column("Started", "instant", px(84)),
@@ -232,6 +271,10 @@ interface Transfer {
   /** Its flow's steps, and the one it stands at, from 1 (#2792). */
   steps: string[];
   step: number;
+  /** Its place in its walk, from 1 (#2859): its step, but in a flow with a loop, whose steps are walked again. */
+  place: number;
+  /** What its variables are derived from (#2859). */
+  about: About;
   /** The channel it waits on, by reference (#2802): the one its step uses, stopped when it got there; else `null`. */
   waitsOn: string | null;
 }
@@ -372,7 +415,7 @@ const yardClock = (now: number) => (yardAt ??= now);
 /** The yard's log at `now`, newest first (#2747): the transfers it holds, then older ones; one that has not ended counts its time on from its start. */
 function logged(now: number, sourceId: string): Transfer[] {
   const at0 = yardClock(now);
-  const key = JSON.stringify([at0, yardHeld, sourceId, [...HOLDS]]);
+  const key = JSON.stringify([at0, yardHeld, walked, sourceId, [...HOLDS]]);
   if (loggedOnce?.key !== key) loggedOnce = { key, all: loggedAt(at0, sourceId) };
   return loggedOnce.all.map((one) => counting(one, now));
 }
@@ -401,19 +444,23 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
   const now = at0;
   return Array.from({ length: yardHeld + PAST_HELD }, (_, i) => i).flatMap((i): Transfer[] => {
     const fate = fateOf(i);
-    const [flow, steps] = FLOWS[i % 3]!;
+    const looped = LOOPED[i];
+    const [flow, steps] = looped ?? FLOWS[i % 3]!;
+    const course = courseOf(flow, steps);
     const lane = LANES[i % 3]!;
     const started = at0 - startedBefore(i) * 1000;
-    const key = `${lane.split(" ")[0]!.toLowerCase()}-${89806319 - i}`;
+    const key = keyAt(i, lane.split(" ")[0]!.toLowerCase());
     // Where its fate left it; a landed row action sets its state, not its step. A deleted one is gone (#2795).
     const held = HOLDS.get(key);
     if (held === "deleted") return [];
     const state = held ?? fate;
     // One that waits on a channel stopped at the step that uses it, the last of a discharge (#2802).
     const channel = ON_CHANNEL[i] ?? null;
-    const step = fate === "done" || channel !== null ? steps.length : fate === "running" ? Math.min(steps.length, 1 + (i % 3)) : steps.length - 1;
+    const stands = fate === "done" || channel !== null ? steps.length : fate === "running" ? Math.min(steps.length, 1 + (i % 3) + (state === "running" ? walked : 0)) : steps.length - 1;
+    const place = looped?.[2] ?? stands;
+    const step = placesOf(course)[place - 1]!.step;
     const ended = state === "done" || state === "failed" || state === "aborted";
-    const took = ended ? step * 10 : Math.round((now - started) / 1000);
+    const took = ended ? place * course.stepSecs : Math.round((now - started) / 1000);
     const at = new Date(started).toISOString().replace(/\.\d{3}Z$/, "Z");
     const container = `QWRU ${String(1234567 + i * 7919).padStart(7, "0")}`;
     const bay = 1 + ((i * 7) % 40);
@@ -444,7 +491,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
       ],
     };
     return [
-      { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), container, steps, step, waitsOn: state === "waiting" ? channel : null },
+      { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), container, steps, step, place, about: { flow, seed: i, container, bay, fails: fate === "failed" }, waitsOn: state === "waiting" ? channel : null },
     ];
   });
 }
@@ -502,34 +549,40 @@ export function fakeLaneView(sources: readonly SourceSummary[], id: string): Sou
   return { sections: [{ id: "transfers", title: lane.name, count: null, deferred: false, blocks: [yardTable(rows, `No transfer in the ${lane.name.toLowerCase()}.`)] }], actions: [] };
 }
 
-/** One entry of a transfer's trace, as the fixture's `lanes::Entry` (#2790): what its steps bar is drawn from. */
-interface Entry {
-  at: number;
-  tone: Tone;
-  heading: boolean;
-  stepName: string;
-  text: string;
-}
-
 /** The fixture's words for where a transfer stopped, by its state. */
 const STOPPED: Partial<Record<State, string>> = {
   failed: "The crane did not answer within 30 s.",
   waiting: "Waits for a free straddle carrier.",
   paused: "Paused by the yard's planner.",
 };
+/** Why a failed transfer stopped (#2859): a flow with a loop has words of its own, as the fixture's `stopped_words`. */
+const failedWords = ({ flow }: About) =>
+  flow === COUNT ? "The bay holds one container more than its plan." : flow === TALLY ? "The scale did not answer, three times over." : STOPPED.failed!;
 
 /**
  * A transfer's trace, as the fixture derives it from the clock (`lanes::trace`): a heading for each step it reached,
- * 10 s apart, then how it came to rest, if it has.
+ * 10 s apart, then how it came to rest, if it has. A tally's steps are a second apart and say besides that they worked,
+ * or where it failed each of three attempts (#2859). Each entry carries what it changed (`variables.ts`).
  */
 function traceOf(one: Transfer): Entry[] {
   const n = one.steps.length;
-  const entries: Entry[] = one.steps.slice(0, one.step).map((stepName, i) => ({ at: one.started + i * 10_000 + 120, tone: "info", heading: true, stepName, text: `Step ${i + 1} of ${n}` }));
-  const at = one.started + (one.step - 1) * 10_000 + 5_600;
+  const course = courseOf(one.about.flow, one.steps);
+  const apart = course.stepSecs * 1000;
+  type Bare = Omit<Entry, "changes">;
+  const entries = placesOf(course).slice(0, one.place).flatMap(({ step, pass }, i): Bare[] => {
+    const stepName = one.steps[step - 1]!;
+    const line = (after: number, fields: Pick<Bare, "tone" | "text" | "told">): Bare => ({ at: one.started + i * apart + after, heading: fields.told === "began", step, pass, stepName, ...fields });
+    const heading = line(120, { tone: "info", text: `Step ${step} of ${n}${pass === null ? "" : `, pass ${pass}`}`, told: "began" });
+    if (one.about.flow !== TALLY) return [heading];
+    if (one.state !== "failed" || i + 1 < one.place) return [heading, line(500, { tone: "info", text: `${stepName} worked`, told: "worked" })];
+    return [heading, ...[1, 2, 3].map((n) => line(400 + n * 50, { tone: "warn", text: `No answer from the scale, attempt ${n} of 3`, told: { tried: n } }))];
+  });
+  const { step, pass } = entries.at(-1)!;
+  const at = one.started + (one.place - 1) * apart + apart * 0.56;
   const name = one.steps[one.step - 1]!;
   const rest: Record<State, [Tone, string] | null> = {
     done: ["ok", "Done"],
-    failed: ["err", `${name} failed. ${STOPPED.failed}`],
+    failed: ["err", `${name} failed. ${failedWords(one.about)}`],
     waiting: ["warn", one.waitsOn === null ? `Waits at ${name}. ${STOPPED.waiting}` : `Waits at ${name}. Channel ${one.waitsOn} is stopped.`],
     paused: ["muted", `Paused at ${name}. ${STOPPED.paused}`],
     aborted: ["muted", `Aborted at ${name}.`],
@@ -537,14 +590,34 @@ function traceOf(one: Transfer): Entry[] {
   };
   const ends = rest[one.state];
   const long = lengthened(entries, traceLength - entries.length - (ends === null ? 0 : 1));
-  return ends === null ? long : [...long, { at, tone: ends[0], heading: false, stepName: name, text: ends[1] }];
+  const trace = filled(one.about, ends === null ? long : [...long, { at, tone: ends[0], heading: false, step, pass, stepName: name, text: ends[1], told: "rested" }]);
+  // At the frame budget's scale each entry put between writes two variables (#2860), as a long trace's do.
+  return traceLength === 0 ? trace : trace.map((entry, n) => (entry.text.startsWith("Checkpoint ") ? { ...entry, changes: countedAt(n) } : entry));
+}
+
+/** What entry `n` of a lengthened trace changed: the transfer's own count of checkpoints, and a reading of its step's. */
+function countedAt(n: number): Entry["changes"] {
+  const was = (text: string) => (n === 0 ? null : { text });
+  return [
+    { name: "checkpoints", local: null, before: was(String(n - 1)), after: { text: String(n) } },
+    { name: "reading", local: "step", before: was(`${(n * 37) % 900} kg`), after: { text: `${(n * 37 + 37) % 900} kg` } },
+  ];
+}
+
+/**
+ * The trace of the transfer keyed `key` in the log of fixture source `sourceId`, whole, and what its variables are
+ * derived from (#2859): what `variables.ts`' `startOf`, `heldBefore` and `spansOf` take. `null` for a key it lacks.
+ */
+export function transferTrace(key: string, sourceId = "yard"): { about: About; trace: Entry[] } | null {
+  const one = logged(Date.now(), sourceId).find((one) => one.row.key === key);
+  return one === undefined ? null : { about: one.about, trace: traceOf(one) };
 }
 
 /**
  * `headings` with `more` entries spread after them, each step's under its heading and before the next step and the
  * rest (5.6 s into the last step), a millisecond apart or more, so the trace stays oldest first (#2806).
  */
-function lengthened(headings: Entry[], more: number): Entry[] {
+function lengthened(headings: Omit<Entry, "changes">[], more: number): Omit<Entry, "changes">[] {
   if (more <= 0 || headings.length === 0) return headings;
   const each = Math.ceil(more / headings.length);
   const gap = Math.max(1, Math.floor(5_400 / (each + 1)));
@@ -552,60 +625,126 @@ function lengthened(headings: Entry[], more: number): Entry[] {
   return headings.flatMap((heading) => {
     const lines = Math.min(each, left);
     left -= lines;
-    return [heading, ...Array.from({ length: lines }, (_, j) => ({ at: heading.at + (j + 1) * gap, tone: "info" as Tone, heading: false, stepName: heading.stepName, text: `Checkpoint ${j + 1} of ${heading.stepName}` }))];
+    return [heading, ...Array.from({ length: lines }, (_, j) => ({ ...heading, at: heading.at + (j + 1) * gap, heading: false, text: `Checkpoint ${j + 1} of ${heading.stepName}`, told: "worked" as const }))];
   });
 }
 
+/** The entries of a trace a transfer's address shows (#2861), as the fixture's `Shown`: `end` is the one after the last. */
+interface Shown {
+  first: number;
+  end: number;
+  /** The window, where it is not the whole trace, with the messages its entries wrote. */
+  part: TracePart | null;
+  /** What a link to a message carries of the address beside the message: the entry chosen, and the window where it isn't the newest. */
+  stay: ViewState;
+}
+
 /**
- * A transfer's steps bar (#2792), as the fixture's `steps`: a segment per step its trace reached, each before the last
- * passed, the last toned by how the trace ends after it (or running), each opening *Trace* at its entry.
+ * Which entries of `trace` the address with view state `state` shows, as the fixture's `Shown::of`: the newest
+ * {@link TIMELINE_ENTRIES}, or those from `from` on, never fewer; and where it leads to an entry, or picks a message,
+ * outside of them, the ones it stands among, counted from the trace's start.
  */
-function stepsOf(trace: Entry[]): ViewBlock {
-  const headings = trace.flatMap((entry, at) => (entry.heading ? [{ entry, at }] : []));
-  const last = headings.at(-1)?.at;
-  const ends = last === undefined ? undefined : trace.slice(last + 1).at(-1);
-  return {
-    type: "steps",
-    steps: headings.map(({ entry, at }) => {
-      const place = `${entry.stepName}, ${entry.text.toLowerCase()}`;
-      const [tone, tip]: [Tone, string] = at !== last ? ["ok", place] : ends !== undefined ? [ends.tone, `${place}. ${ends.text}`] : ["info", `${place}. Running`];
-      return { name: entry.stepName, tone, tip, state: { tab: ["trace"], entry: [String(at)] } };
-    }),
-  };
+function shownOf(trace: Entry[], one: Transfer, state: PageAddress["state"]): Shown {
+  const number = (key: string) => (/^\d+$/.test(state[key]?.[0] ?? "") ? Number(state[key]![0]) : undefined);
+  const newest = Math.max(0, trace.length - TIMELINE_ENTRIES);
+  let first = Math.min(number("from") ?? newest, newest);
+  const picked = state["tab"]?.[0] === MESSAGES_TAB ? state[MESSAGE_PICK]?.[0] : undefined;
+  const at = picked === undefined ? number("entry") : messageEntry(picked, one.row.key, one.about.flow, trace);
+  if (at !== undefined && at < trace.length && (at < first || at >= first + TIMELINE_ENTRIES)) first = Math.min(at - (at % TIMELINE_ENTRIES), newest);
+  const end = Math.min(trace.length, first + TIMELINE_ENTRIES);
+  const chosen = number("entry");
+  const stay = { ...(chosen === undefined ? {} : { entry: [String(chosen)] }), ...(end === trace.length ? {} : { from: [String(first)] }) };
+  const places = trace.slice(first, end).flatMap((entry) => (entry.heading ? messagesWrittenAt(one.about.flow, entry.step, entry.pass) : []));
+  return { first, end, part: end - first < trace.length ? { window: { first, last: end - 1, total: trace.length }, places } : null, stay };
+}
+
+/** The view state that opens *Trace* at entry `at` in the window `shown`, as the fixture's `Shown::opening`. */
+function openingAt(at: number, trace: Entry[], shown: Shown): Record<string, string[]> {
+  return { tab: ["trace"], entry: [String(at)], ...(shown.end === trace.length ? {} : { from: [String(shown.first)] }) };
+}
+
+/**
+ * A transfer's steps bar (#2792), as the fixture's `steps`: a segment per step the entries `shown` fall in, one for a
+ * loop's passes however many, with a tick for each (#2865). Each before the last passed, the last is toned by how the
+ * trace ends after it (or running), and each opens *Trace* at its first entry shown.
+ */
+function stepsOf(trace: Entry[], one: Transfer, shown: Shown): ViewBlock {
+  const { steps: names, repeats } = courseOf(one.about.flow, one.steps);
+  const ends = endsOf(trace)?.text ?? "Running";
+  const tip = (place: string, span: Span) => (span.last + 1 === trace.length ? `${place}. ${ends}` : place);
+  const steps: Step[] = [];
+  let looped = false;
+  for (const span of spansOf(trace, shown.first, shown.end - 1)) {
+    const state = openingAt(span.first, trace, shown);
+    if (span.pass === null || repeats === null) {
+      steps.push({ name: span.label, tone: span.tone, tip: tip(`${span.label}, step ${span.step} of ${names.length}`, span), state });
+      looped = false;
+      continue;
+    }
+    const [from, to] = repeats;
+    const name = `${names[from - 1]} to ${names[to - 1]}`;
+    if (!looped) steps.push({ name, tone: span.tone, tip: "", state, passes: [] });
+    looped = true;
+    const loop = steps.at(-1)!;
+    loop.tone = span.tone;
+    loop.tip = tip(`${name}, steps ${from} to ${to} of ${names.length}`, span);
+    loop.passes!.push({ label: span.label, tone: span.tone, tip: tip(`pass ${span.pass}`, span), state });
+  }
+  return { type: "steps", steps, ...(shown.part === null ? {} : { window: shown.part.window }) };
 }
 
 /**
  * A transfer's trace as a *Timeline* (#2794), as the fixture's `timeline`: an entry each, a step's start a heading, the
  * step its label; where it failed or waits, a chip of its lane that opens the yard's table scoped to it. It leads to
- * `entry` (#2810), the place a step's press names, where the trace holds it.
+ * `entry` (#2810), the place a step's press names, where the trace holds it. Of a long trace, the entries `shown`, with
+ * where they begin, the way to the ones before and the way back to the newest (#2861).
  */
-function timelineOf(trace: Entry[], one: Transfer, focus: number | undefined): ViewBlock {
+function timelineOf(trace: Entry[], one: Transfer, entry: number | undefined, shown: Shown): ViewBlock {
   const lane = one.head.facts[0]![1];
   return {
     type: "timeline",
-    entries: trace.map((entry) => ({
+    entries: trace.slice(shown.first, shown.end).map((entry) => ({
       at: new Date(entry.at).toISOString(),
       tone: entry.tone,
       ...(entry.heading ? { heading: true } : {}),
       label: entry.stepName,
       text: entry.text,
-      ...chipsOf(entry, one, lane),
+      ...chipsOf(entry, one, lane, shown.stay),
+      ...changesOf(entry, one, shown.stay),
     })),
-    // The entry the address leads to (#2810), where it is one the trace holds.
-    ...(focus !== undefined && focus < trace.length ? { focus } : {}),
+    ...(shown.part === null ? {} : { total: trace.length, start: shown.first }),
+    ...(shown.first === 0 ? {} : { earlier: { label: `Read the ${TIMELINE_ENTRIES} before`, state: { tab: ["trace"], from: [String(Math.max(0, shown.first - TIMELINE_ENTRIES))] } } }),
+    ...(shown.part === null || shown.end === trace.length ? {} : { later: { label: "Read the newest", state: { tab: ["trace"] } } }),
+    // The entry the address leads to (#2810), where it is one the timeline sends.
+    ...(entry !== undefined && entry >= shown.first && entry < shown.end ? { focus: entry - shown.first } : {}),
   };
 }
 
 /** The flow transfer `one` runs, as its *Flow* fact names it. */
 const flowOf = (one: Transfer) => one.head.facts.find(([label]) => label === "Flow")?.[1] ?? "";
 
+/** What an entry changed (#2860), as the fixture's `changes`: each variable's value before and after, local or its own. */
+function changesOf(entry: Entry, one: Transfer, stay: ViewState): { changes?: EntryChange[] } {
+  const held = (value: HeldValue) => valueOf(one.row.key, one.about.flow, value, stay);
+  const changes = entry.changes.map(
+    ({ name, local, before, after }): EntryChange => ({
+      ...named(name, local),
+      ...(before === null ? {} : { before: held(before) }),
+      ...(after === null ? {} : { after: held(after) }),
+    }),
+  );
+  return changes.length === 0 ? {} : { changes };
+}
+
 /**
- * An entry's chips: a step's heading names the messages the step wrote (#2847), and where it failed or waits, a chip of
- * its lane opens the yard's table scoped to it.
+ * An entry's chips: a step's heading names the messages the step wrote (#2847) that its changes do not name (#2860), and
+ * where it failed or waits, a chip of its lane opens the yard's table scoped to it.
  */
-function chipsOf(entry: Entry, one: Transfer, lane: string): { chips?: TimelineChip[] } {
-  const chips = entry.heading ? messageChips(one.row.key, one.steps.indexOf(entry.stepName) + 1, one.steps.length) : [];
-  if (entry.tone === "err" || entry.tone === "warn") chips.push({ label: lane, path: "", state: { scope: [one.lane] } });
+function chipsOf(entry: Entry, one: Transfer, lane: string, stay: ViewState): { chips?: TimelineChip[] } {
+  const changed = entry.changes.flatMap(({ after }) => (after !== null && "message" in after ? [after.message] : []));
+  const wrote = entry.heading ? messagesWrittenAt(one.about.flow, entry.step, entry.pass) : [];
+  const chips = messageChips(one.row.key, wrote.filter((place) => !changed.includes(place)), stay);
+  if (entry.told === "rested" && (entry.tone === "err" || entry.tone === "warn")) chips.push({ label: lane, path: "", state: { scope: [one.lane] } });
   return chips.length === 0 ? {} : { chips };
 }
 
@@ -677,7 +816,7 @@ function bannersOf(all: Transfer[], scope: string | undefined, sourceId: string)
  * step as the context; a failed one's action is its row's *Retry…*, a waiting one's those of {@link waitingOf} (#2802).
  * One the yard let go (`takes` false) draws them disabled. `null` for one that has not stopped.
  */
-function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[], sourceId: string, takes: boolean): ViewBlock | null {
+function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[], sourceId: string, takes: boolean, stay: ViewState): ViewBlock | null {
   const stopped = (state: State) => state === "failed" || state === "waiting";
   if (!stopped(one.state)) return null;
   const step = one.steps[one.step - 1]!;
@@ -686,8 +825,8 @@ function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[], sourc
   const context =
     others === 0 ? `No other transfer of the ${lane} waits at ${step}.` : others === 1 ? `1 other transfer of the ${lane} waits at ${step}.` : `${others} other transfers of the ${lane} wait at ${step}.`;
   // Its links (#2847): the message its step read and the answer it got.
-  const links = messageLinks(one.row.key, one.step);
-  if (one.state === "failed") return { type: "problem", heading: step, detail: STOPPED.failed ?? null, context, actions, links };
+  const links = messageLinks(one.row.key, one.step, stay);
+  if (one.state === "failed") return { type: "problem", heading: step, detail: failedWords(one.about), context, actions, links };
   const [waits, words] = waitingOf(one, held, sourceId);
   return { type: "problem", heading: step, detail: words ?? STOPPED.waiting ?? null, context, actions: takes ? waits : letGo(waits, one.row.key), links };
 }
@@ -716,16 +855,19 @@ function lasted(secs: number): string {
  * A transfer's address (#2733): a head with its state and step, and facts; one past the yard opens from its log (#2747),
  * as a row read past the mirror does; a key the log does not hold says so. Its head has the tabs *Overview* and *Trace*
  * (`tab=trace`) and, where its trace is read (`traced`: not on a draw from the mirror, which keeps none), its steps bar
- * (#2792); *Trace* draws the trace as a *Timeline* (#2794). *Overview* opens with a problem block where it stopped (#2793), then its facts,
+ * (#2792); *Trace* draws the trace as a *Timeline* (#2794), and *Variables* what it wrote by step (#2862). *Overview* opens with a problem block where it stopped (#2793), then its facts,
  * which end with when it started and how long it took (story 10, #2817).
  */
-function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true, entry?: number): SourceView {
+function transferPage(key: string, lanes: boolean, sourceId: string, tab: string | undefined, held: Transfer[] = logged(Date.now(), sourceId), traced = true, state: PageAddress["state"] = {}): SourceView {
   const found = lanes ? held.find((one) => one.row.key === key) : undefined;
   if (found === undefined) {
     return page([head({ title: "No such transfer", crumbs: [{ name: key, path: null }], sub: `The yard holds no transfer "${key}".` })]);
   }
   const { title, chip, sub, facts } = found.head;
   const trace = traced ? traceOf(found) : null;
+  const entry = /^\d+$/.test(state["entry"]?.[0] ?? "") ? Number(state["entry"]![0]) : undefined;
+  // The mirror's record draws no trace, but says which entries its messages come from, as the fixture's does.
+  const shown = shownOf(trace ?? traceOf(found), found, state);
   // Its row's actions, each naming the transfer, since the address is no item (#2748).
   // One opened from the yard's log, which the yard no longer holds, takes no writes (#2795).
   const yard = traced ? transfers(Date.now(), sourceId) : held;
@@ -733,7 +875,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   const own = (found.row.actions ?? []).map(({ bulk: _bulk, ...one }) => ({ ...one, entity: found.row.entity ?? null }));
   const actions = takes ? own : letGo(own, key);
   // The others it counts are what the yard holds, or on a draw from the mirror what the mirror keeps.
-  const problem = problemOf(found, yard, actions, sourceId, takes);
+  const problem = problemOf(found, yard, actions, sourceId, takes, shown.stay);
   const overview: ViewBlock[] = [...(problem === null ? [] : [problem]), { type: "facts", facts: [...facts, ...timesOf(found.row)].map(([label, value]) => ({ label, value, tone: null })) }];
   return page([
     // A transfer's address names a pace of its own (#2743), as the fixture's does.
@@ -744,15 +886,27 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Trace", key: "tab", value: "trace" },
         // Its messages (#2842), as the fixture's 1.13.0 build names them.
         { name: "Messages", key: "tab", value: MESSAGES_TAB },
+        // What it held by step (#2862), as the fixture's 1.14.0 build names it.
+        { name: "Variables", key: "tab", value: VARIABLES_TAB },
+        // Its flow's picture (#2866), as the fixture's 1.14.0 build names it.
+        { name: "Diagram", key: "tab", value: DIAGRAM_TAB },
       ] }),
-    ...(trace === null ? [] : [stepsOf(trace)]),
+    ...(trace === null ? [] : [stepsOf(trace, found, shown)]),
     ...(tab === "trace"
       ? trace === null
         ? []
-        : [timelineOf(trace, found, entry)]
+        : [timelineOf(trace, found, entry, shown)]
       : tab === MESSAGES_TAB
-        ? [messagesOf(key, flowOf(found), found.steps, chip === "failed")]
-        : [...overview, shortMessagesOf(key, flowOf(found), found.steps, chip === "failed")]),
+        ? [messagesOf(key, flowOf(found), found.steps, chip === "failed", shown.part)]
+        : tab === VARIABLES_TAB
+          ? trace === null
+            ? []
+            : [valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown))]
+          : tab === DIAGRAM_TAB
+            ? trace === null
+              ? []
+              : diagramOf(found.about.flow, trace)
+            : [...overview, shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part)]),
   ]);
 }
 
@@ -964,8 +1118,7 @@ export function fakePageView(source: SourceSummary | undefined, sourceId: string
     throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
   }
   if (address.path.startsWith("transfer/")) {
-    const entry = /^\d+$/.test(address.state["entry"]?.[0] ?? "") ? Number(address.state["entry"]![0]) : undefined;
-    return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId, address.state["tab"]?.[0], undefined, true, entry);
+    return transferPage(address.path.slice("transfer/".length), config["lanes"] === true, sourceId, address.state["tab"]?.[0], undefined, true, address.state);
   }
   const state = Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key)));
   if (address.path !== "") {
@@ -1017,7 +1170,7 @@ export function fakePageDraw(source: SourceSummary | undefined, address: PageAdd
   const mirror = mirrored(source.id);
   if (address.path.startsWith("transfer/")) {
     const key = address.path.slice("transfer/".length);
-    return mirror.some((one) => one.row.key === key) ? transferPage(key, true, source.id, address.state["tab"]?.[0], mirror, false) : null;
+    return mirror.some((one) => one.row.key === key) ? transferPage(key, true, source.id, address.state["tab"]?.[0], mirror, false, address.state) : null;
   }
   if (address.path !== "") return null;
   return yard(Object.fromEntries(Object.entries(address.state).filter(([key]) => FIXTURE_PAGE_STATE_KEYS.includes(key))), source.id, mirror);

@@ -7,7 +7,7 @@
 use knobas_source::Tone;
 use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
-use knobas_source::view::{Block, SourceView};
+use knobas_source::view::{Block, HeldValue, SourceView, VALUE_TEXT};
 use knobas_source::{Source, SourceError};
 use knobas_wasm_host::WasmAdapter;
 use serde_json::json;
@@ -557,6 +557,475 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
     );
 }
 
+/// From the 1.14.0 build on the yard runs two flows that loop (#2859): a
+/// *Count*, whose steps name their pass and which stops in its third, and a
+/// *Tally*, whose trace holds 527 entries, 500 of them sent with how many
+/// there are. The 1.13.0 build's yard holds the same keys in the three flows
+/// it always had. What their entries changed is the fixture's own tests'.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_flows_that_loop_run_in_1_14_and_not_before() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let flows = |rows: &[knobas_source::table::TableRow]| {
+        let flows = rows.iter().map(|row| word(row, 3));
+        flows.collect::<std::collections::BTreeSet<_>>()
+    };
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    assert_eq!(
+        flows(&rows).into_iter().collect::<Vec<_>>(),
+        ["Count", "Discharge", "Load", "Restow", "Tally"]
+    );
+    let one = |flow: &str, state: &str| {
+        let found = rows
+            .iter()
+            .find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let stopped = trace_of(source.as_ref(), &one("Count", "failed")).await;
+    let (_, step, tone, _) = stopped.last().unwrap();
+    assert_eq!((step.as_str(), *tone), ("Compare", Tone::Err));
+    assert_eq!(stopped[stopped.len() - 2].3, "Step 4 of 5, pass 3");
+    let (entries, total) = timeline_of(source.as_ref(), &one("Tally", "failed")).await;
+    assert_eq!((entries.len(), total), (500, Some(527)));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let before = yard_rows(older.as_ref()).await;
+    assert_eq!(
+        flows(&before).into_iter().collect::<Vec<_>>(),
+        ["Discharge", "Load", "Restow"]
+    );
+    let keys = |rows: &[knobas_source::table::TableRow]| {
+        rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&before), keys(&rows));
+}
+
+/// A transfer's address with its *Variables* tab open (#2862).
+fn variables_tab(key: &str) -> PageAddress {
+    let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+    let tab = vec!["variables".to_owned()];
+    address.state.insert("tab".into(), tab);
+    address
+}
+
+/// The *values by step* block crosses typed from a 1.14.0 component (#2862)
+/// on a transfer's *Variables* tab, and a 1.13.0 component has no such tab
+/// and draws none on its address. Every transfer's keeps the block's shape
+/// (clause 44), which the battery reads on the first transfer alone, and
+/// these carry its cases: a *Load* its start state, a *Discharge* a local name let
+/// go, the stopped *Count* a column a pass and a text cut at 64 KiB, the
+/// *Tally* its newest 500 entries of 527. An `entry` in the address moves
+/// where the block opens, and not where the transfer stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none() {
+    use knobas_source::view::{
+        HeldValue, VALUE_TEXT, ValueColumn, ValueWrite, ValuesBefore, ViewWindow,
+    };
+    struct Values {
+        columns: Vec<ValueColumn>,
+        writes: Vec<ValueWrite>,
+        before: Option<ValuesBefore>,
+        focus: Option<u64>,
+        stands: Option<u64>,
+        window: Option<ViewWindow>,
+    }
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let one = |flow: &str, state: &str| {
+        let found = rows
+            .iter()
+            .find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let keys = {
+        let claims = source.descriptor().roles;
+        let page = claims.into_iter().find_map(|claim| claim.page);
+        page.expect("the fixture has the page").state_keys
+    };
+    let read_at = async |address: &PageAddress| {
+        let view = source.page_view(address).await;
+        let view = view.expect("the read crosses").expect("a view");
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{address:?}");
+        let Some(Block::ValuesByStep {
+            columns,
+            writes,
+            before,
+            focus,
+            stands,
+            window,
+        }) = view.sections[0].blocks.last().cloned()
+        else {
+            panic!("the tab ends in its values: {view:?}");
+        };
+        Values {
+            columns,
+            writes,
+            before,
+            focus,
+            stands,
+            window,
+        }
+    };
+    let read = async |key: &str| read_at(&variables_tab(key)).await;
+    for row in &rows {
+        let view = source.page_view(&variables_tab(&row.key)).await;
+        let view = view.expect("the read crosses").expect("a view");
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{}", row.key);
+        assert_eq!(view.check_steps(&keys), Ok(()), "{}", row.key);
+    }
+    let labels = |values: &Values| -> Vec<String> {
+        values.columns.iter().map(|c| c.label.clone()).collect()
+    };
+
+    let load = read(&one("Load", "done")).await;
+    assert_eq!(labels(&load), ["Pick", "Lift", "Lash", "Seal", "Sail"]);
+    let start = load.before.expect("a Load keeps what it started with");
+    assert_eq!(start.label, "Start");
+    assert!(start.values.iter().any(|v| v.name == "carrier"));
+    assert!(load.window.is_none());
+
+    let discharge = read(&one("Discharge", "done")).await;
+    assert!(discharge.before.is_none(), "no other flow does");
+    let gone: Vec<_> = discharge
+        .writes
+        .iter()
+        .filter(|w| w.after.is_none())
+        .map(|w| (w.name.as_str(), w.local.as_deref(), w.entry))
+        .collect();
+    assert_eq!(
+        gone,
+        [
+            ("gang", Some("local to Unlash"), 2),
+            ("crane", Some("local to Lift"), 3)
+        ]
+    );
+    let again = discharge.writes.iter().rfind(|w| w.name == "statusIn");
+    let Some(HeldValue::File { file, opens }) = again.and_then(|w| w.after.clone()) else {
+        panic!("a message is a loose file: {again:?}");
+    };
+    assert_eq!(opens.label, "statusIn · written again");
+    assert_eq!(opens.state["message"], [file.key]);
+    assert_eq!(opens.state["tab"], ["messages"]);
+
+    let stopped = read(&one("Count", "failed")).await;
+    assert_eq!(labels(&stopped), ["Open", "B01", "B02", "B03"]);
+    let pass = stopped.columns.last().unwrap();
+    assert_eq!((pass.tone, pass.first, pass.last), (Tone::Err, 7, 10));
+    assert_eq!(
+        (stopped.focus, stopped.stands),
+        (Some(10), Some(10)),
+        "it opens where it stopped"
+    );
+    let mut at_three = variables_tab(&one("Count", "failed"));
+    at_three.state.insert("entry".into(), vec!["3".into()]);
+    let from_three = read_at(&at_three).await;
+    assert_eq!(
+        (from_three.focus, from_three.stands),
+        (Some(3), Some(10)),
+        "the address's entry is where it opens, and it stopped where it did"
+    );
+    let opens = pass.state.as_ref().expect("a header opens the trace");
+    assert_eq!(
+        (&opens["tab"][0][..], &opens["entry"][0][..]),
+        ("trace", "7")
+    );
+    let list = stopped.writes.iter().find(|w| w.name == "packingList");
+    let Some(HeldValue::Text { text, cut: true }) = list.and_then(|w| w.after.clone()) else {
+        panic!("70,000 bytes are cut");
+    };
+    assert_eq!(text.len(), VALUE_TEXT);
+
+    let long = read(&one("Tally", "failed")).await;
+    let window = ViewWindow {
+        first: 27,
+        last: 526,
+        total: 527,
+    };
+    assert_eq!((long.window, long.focus), (Some(window), Some(526)));
+    assert_eq!(long.stands, Some(526));
+    let mut start = variables_tab(&one("Tally", "failed"));
+    start.state.insert("from".into(), vec!["0".into()]);
+    let start = read_at(&start).await;
+    assert_eq!(
+        (start.focus, start.stands),
+        (Some(499), Some(526)),
+        "an earlier part opens on its newest entry, and the transfer stopped past it"
+    );
+    assert_eq!(long.before.expect("what it held").label, "Before entry 27");
+    assert_eq!((long.columns.len(), long.columns[0].first), (125, 27));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let address = variables_tab(&one("Load", "done"));
+    let view = older.page_view(&address).await.unwrap().unwrap();
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(!json.contains("Variables"), "{json}");
+    let types = block_types(older.as_ref(), &address).await;
+    assert!(!types.contains(&"values_by_step".to_owned()), "{types:?}");
+}
+
+/// Every tab of every transfer of `source`'s yard, where its first step
+/// leads, and every tab of the window before where a trace names one
+/// (`earlier`): the addresses the battery, which opens each kind's first item
+/// alone, does not reach (#2867).
+async fn every_transfer_s_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceView)> {
+    let read = async |address: &PageAddress| {
+        let view = source.page_view(address).await;
+        view.expect("the read crosses")
+            .unwrap_or_else(|| panic!("a view of {address:?}"))
+    };
+    let mut all = Vec::new();
+    for row in yard_rows(source).await {
+        let first = PageAddress::new(PAGE, format!("transfer/{}", row.key));
+        let view = read(&first).await;
+        let Block::PageHead { tabs, .. } = head(&view) else {
+            panic!("a page head first: {view:?}");
+        };
+        let set = tabs.iter().filter_map(|tab| {
+            let value = tab.value.clone()?;
+            let mut address = first.clone();
+            address.state.insert(tab.key.clone(), vec![value]);
+            Some(address)
+        });
+        let mut tabs: Vec<PageAddress> = set.collect();
+        let mut next = tabs.clone();
+        tabs.push(first.clone());
+        if let Some(Block::Steps { steps, .. }) = view.sections[0].blocks.get(1) {
+            let mut address = first.clone();
+            address.state = steps[0].state.clone().expect("a step opens its entry");
+            next.push(address);
+        }
+        all.push((first, view));
+        let mut opened = std::collections::BTreeSet::new();
+        while let Some(address) = next.pop() {
+            let view = read(&address).await;
+            for block in view.every_block() {
+                if let Block::Timeline {
+                    earlier: Some(earlier),
+                    ..
+                } = block
+                {
+                    // A press on a tab there keeps the rest of the state.
+                    for tab in &tabs {
+                        let mut before = tab.clone();
+                        let kept = earlier.state.iter().filter(|(key, _)| *key != "tab");
+                        before
+                            .state
+                            .extend(kept.map(|(key, values)| (key.clone(), values.clone())));
+                        if opened.insert(before.state.clone()) {
+                            next.push(before);
+                        }
+                    }
+                }
+            }
+            all.push((address, view));
+        }
+    }
+    all
+}
+
+/// The fixture keeps the clause of every block it draws, on every tab of
+/// every transfer and not only on the first one's, which is all the battery
+/// opens (#2867). `docs/adapters/pages.md` (*What knobas checks*) tells an
+/// author to hold their own page so. The cases its clauses are there for are
+/// counted: were one gone from the yard, its clause would pass over nothing.
+/// And the blocks of one view drawn from the trace all name the same window, or
+/// none does, which no clause compares.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let descriptor = source.descriptor();
+    let kinds: Vec<&str> = descriptor
+        .entity_kinds
+        .iter()
+        .map(|k| k.id.as_str())
+        .collect();
+    let claims = descriptor.roles.iter();
+    let page = claims.filter_map(|claim| claim.page.as_ref()).next();
+    let keys = page.expect("the fixture has the page").state_keys.clone();
+    let cut = |value: &Option<HeldValue>| matches!(value, Some(HeldValue::Text { cut: true, .. }));
+    let mut cases = std::collections::BTreeSet::new();
+    for (address, view) in every_transfer_s_tabs(source.as_ref()).await {
+        for held in [
+            view.check_tables(),
+            view.check_bulk(),
+            view.check_steps(&keys),
+            view.check_problems(),
+            view.check_problem_links(&keys),
+            view.check_timelines(&keys),
+            view.check_named_items(),
+            view.check_search_fields(&keys),
+            view.check_file_lists(&keys),
+            view.check_loose_items(&kinds),
+            view.check_values_by_step(&keys),
+            view.check_pictures(&keys),
+        ] {
+            assert_eq!(held, Ok(()), "{address:?}");
+        }
+        let mut windows = std::collections::BTreeSet::new();
+        for block in view.every_block() {
+            let mut case = |there: bool, name: &'static str| {
+                if there {
+                    cases.insert(name);
+                }
+            };
+            match block {
+                Block::Steps { steps, window } => {
+                    case(
+                        steps.iter().any(|s| !s.passes.is_empty()),
+                        "a step's passes",
+                    );
+                    case(window.is_some(), "a steps bar's window");
+                    windows.insert(window.map(|w| (w.first, w.last, w.total)));
+                }
+                Block::Timeline {
+                    entries,
+                    start,
+                    earlier,
+                    later,
+                    focus,
+                    total,
+                    ..
+                } => {
+                    let end = |start: u64| (start + entries.len() as u64).saturating_sub(1);
+                    windows.insert(start.zip(*total).map(|(s, of)| (s, end(s), of)));
+                    case(focus.is_some(), "a timeline's focus");
+                    case(start.is_some(), "a timeline's start");
+                    case(earlier.is_some(), "an earlier link");
+                    case(later.is_some(), "a later link");
+                    let mut changes = entries.iter().flat_map(|entry| &entry.changes);
+                    case(
+                        changes.any(|c| c.local.is_some() && c.after.is_none()),
+                        "a local change gone",
+                    );
+                }
+                Block::FileList { window, .. } => {
+                    case(window.is_some(), "a file list's window");
+                    windows.insert(window.map(|w| (w.first, w.last, w.total)));
+                }
+                Block::ValuesByStep {
+                    writes,
+                    before,
+                    window,
+                    ..
+                } => {
+                    case(writes.iter().any(|w| cut(&w.after)), "a value cut");
+                    case(before.is_some(), "values before the first column");
+                    case(window.is_some(), "the values' window");
+                    windows.insert(window.map(|w| (w.first, w.last, w.total)));
+                }
+                Block::Picture { marks, .. } => {
+                    case(marks.is_empty(), "a picture without marks");
+                    case(marks.iter().any(|m| m.count.is_some()), "a mark's count");
+                }
+                _ => {}
+            }
+        }
+        assert!(windows.len() <= 1, "{address:?} names {windows:?}");
+    }
+    assert_eq!(
+        Vec::from_iter(cases),
+        [
+            "a file list's window",
+            "a later link",
+            "a local change gone",
+            "a mark's count",
+            "a picture without marks",
+            "a step's passes",
+            "a steps bar's window",
+            "a timeline's focus",
+            "a timeline's start",
+            "a value cut",
+            "an earlier link",
+            "the values' window",
+            "values before the first column",
+        ]
+    );
+}
+
+/// Whether `example` is `answer`, shortened: an object may leave fields out,
+/// a list entries, in their order, and a text its end, where it ends in `…`.
+fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (example, answer) {
+        (Value::Object(some), Value::Object(all)) => some
+            .iter()
+            .all(|(key, value)| all.get(key).is_some_and(|of| shortens(value, of))),
+        (Value::Array(some), Value::Array(all)) => {
+            let mut rest = all.iter();
+            some.iter().all(|one| rest.any(|of| shortens(one, of)))
+        }
+        (Value::String(some), Value::String(all)) => match some.strip_suffix('…') {
+            Some(begun) => all.starts_with(begun),
+            None => some == all,
+        },
+        _ => example == answer,
+    }
+}
+
+/// `value` and every value within it.
+fn each_within(value: &serde_json::Value) -> Vec<&serde_json::Value> {
+    use serde_json::Value;
+    let inner: Vec<&Value> = match value {
+        Value::Object(fields) => fields.values().collect(),
+        Value::Array(entries) => entries.iter().collect(),
+        _ => Vec::new(),
+    };
+    let mut all = vec![value];
+    all.extend(inner.into_iter().flat_map(each_within));
+    all
+}
+
+/// Each JSON example of the guide's sections on a transfer's blocks is what
+/// the fixture answers for one of its transfers, shortened (#2867), so its
+/// fields are ones knobas reads and its values cannot drift from the component
+/// an author is told to read. What it leaves out, it doesn't say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_guide_s_examples_of_a_transfer_s_blocks_are_the_fixture_s_answers() {
+    const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let answers: Vec<serde_json::Value> = every_transfer_s_tabs(source.as_ref())
+        .await
+        .iter()
+        .map(|(_, view)| serde_json::to_value(view).expect("a view"))
+        .collect();
+    let parts: Vec<&serde_json::Value> = answers.iter().flat_map(each_within).collect();
+    for (name, least) in [
+        ("Steps", 2),
+        ("Problem", 1),
+        ("Timeline", 2),
+        ("File list", 1),
+        ("Values by step", 2),
+        ("Picture", 1),
+    ] {
+        let section = GUIDE
+            .split("\n### ")
+            .find(|part| part.starts_with(&format!("{name}\n")))
+            .unwrap_or_else(|| panic!("pages.md has a section `### {name}`"));
+        let examples: Vec<&str> = section
+            .split("```json\n")
+            .skip(1)
+            .map(|rest| rest.split("\n```").next().unwrap_or_default())
+            .collect();
+        // A section whose examples went, or are fenced otherwise, holds none.
+        assert!(examples.len() >= least, "the examples under {name}");
+        for example in examples {
+            let example: serde_json::Value = serde_json::from_str(example)
+                .unwrap_or_else(|error| panic!("{name}: {error}: {example}"));
+            assert!(
+                parts.iter().any(|part| shortens(&example, part)),
+                "no transfer of the yard answers this example of {name}: {example:#}"
+            );
+        }
+    }
+}
+
 /// The kinds of block `address` answers, by their wire `type`.
 async fn block_types(source: &dyn Source, address: &PageAddress) -> Vec<String> {
     let view = source
@@ -612,6 +1081,137 @@ async fn the_1_11_blocks_cross_typed_and_a_1_10_component_draws_none() {
             "{address:?}: {types:?}"
         );
     }
+}
+
+/// The *picture* block (spec #2857, #2866, 1.14.0) crosses typed, and holds
+/// clause 45 for a transfer of every flow, the ones the battery never opens
+/// among them: a *Count* that stopped in its third pass has each step it
+/// took marked once on its box, as a box with its picture's round corners
+/// (#2902), the loop's three with their count, the one it stopped at in its
+/// tone, its tip naming each step and its state, and each opening *Trace* at
+/// the entry that began the step last. `Restow`'s picture is smaller than
+/// its boxes, so it comes with no mark, under the fixture's note. The bytes
+/// come from the byte read alone, a PNG. A
+/// component built against 1.13.0 has no *Diagram* tab and draws no picture
+/// on the same address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
+    use knobas_source::view::{BYTES_CAP, LooseAt, LooseBytes, MarkShape, PictureMark};
+
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let diagram_of = |key: &str| {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
+        address.state.insert("tab".into(), vec!["diagram".into()]);
+        address
+    };
+    let descriptor = source.descriptor();
+    let claim = descriptor.roles.iter().find(|claim| claim.role == PAGE);
+    let keys = &claim.unwrap().page.as_ref().unwrap().state_keys;
+    let rows = yard_rows(source.as_ref()).await;
+    for flow in ["Discharge", "Load", "Restow", "Count", "Tally"] {
+        for row in rows.iter().filter(|row| word(row, 3) == flow) {
+            let address = diagram_of(&row.key);
+            let view = source.page_view(&address).await.unwrap().unwrap();
+            assert_eq!(view.check_pictures(keys), Ok(()), "{flow}: {address:?}");
+            let blocks = view.every_block();
+            let Some(Block::Picture { file, marks, .. }) = blocks.last() else {
+                panic!("{flow}'s tab ends in its picture: {blocks:?}");
+            };
+            assert_eq!(file.key, format!("model-{}", flow.to_lowercase()));
+            let noted = blocks.iter().any(|b| matches!(b, Block::Note { .. }));
+            assert_eq!(
+                (marks.is_empty(), noted),
+                (flow == "Restow", flow == "Restow"),
+                "{flow}"
+            );
+        }
+    }
+
+    let stopped = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a count that stopped");
+    let address = diagram_of(&stopped.key);
+    let view = source.page_view(&address).await.unwrap().unwrap();
+    let Some(Block::Picture {
+        file,
+        width,
+        height,
+        marks,
+    }) = view.every_block().pop().cloned()
+    else {
+        panic!("a picture: {view:?}");
+    };
+    assert_eq!((width, height), (Some(1020), Some(148)));
+    let mark = |label: &str, x: u32, tone: Tone, (count, entry, tip)| PictureMark {
+        x,
+        y: 66,
+        width: 148,
+        height: 48,
+        shape: Some(MarkShape::Box),
+        radius: Some(5),
+        label: label.into(),
+        tone,
+        count,
+        tip: Some(String::from(tip)),
+        state: Some(
+            [
+                ("tab".to_owned(), vec!["trace".to_owned()]),
+                ("entry".to_owned(), vec![String::from(entry)]),
+            ]
+            .into(),
+        ),
+    };
+    // Its 11 entries: *Open*, three passes of three steps, and its failure.
+    assert_eq!(
+        marks,
+        [
+            mark("1", 60, Tone::Ok, (None, "0", "Open, step 1 of 5")),
+            mark(
+                "2",
+                248,
+                Tone::Ok,
+                (Some(3), "7", "Locate, step 2 of 5, pass 3")
+            ),
+            mark(
+                "3",
+                436,
+                Tone::Ok,
+                (Some(3), "8", "Scan, step 3 of 5, pass 3")
+            ),
+            mark(
+                "4",
+                624,
+                Tone::Err,
+                (
+                    Some(3),
+                    "9",
+                    "Compare, step 4 of 5, pass 3. Compare failed. The bay holds one container more than its plan."
+                )
+            ),
+        ]
+    );
+    let read = source
+        .loose_bytes(&LooseAt::Page(address.clone()), &file.key, None, BYTES_CAP)
+        .await
+        .expect("the read crosses");
+    let Some(LooseBytes::Read(bytes)) = read else {
+        panic!("the picture's bytes: {read:?}");
+    };
+    assert!(bytes.starts_with(b"\x89PNG"), "a PNG");
+    assert_eq!(file.size, Some(bytes.len() as u64));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let view = older.page_view(&address).await.unwrap().unwrap();
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(
+        !json.contains("picture") && !json.contains("Diagram"),
+        "{json}"
+    );
 }
 
 /// The ways into a message (spec #2838, #2847, 1.13.0) cross typed: a
@@ -701,6 +1301,7 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
                 opens,
                 pick,
                 total,
+                ..
             } => Some((files.len(), opens.clone(), pick.clone(), *total)),
             _ => None,
         })
@@ -715,7 +1316,13 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
             Some(8),
         )
     );
-    let (entries, _) = timeline_of(source.as_ref(), &key).await;
+    // In the 1.13.0 build: from 1.14.0 on the entry's change names the
+    // message, and the chip is not drawn twice (#2860).
+    let chips = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config.clone(),
+    );
+    let (entries, _) = timeline_of(chips.as_ref(), &key).await;
     let chipped: Vec<(String, knobas_source::page::ViewState)> = entries
         .iter()
         .flat_map(|e| e.chips.iter())
@@ -765,6 +1372,437 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     );
 }
 
+/// What a trace entry changed crosses typed (#2860, 1.14.0): a name with its
+/// value before and after, the line of a local one, a message as a loose
+/// file that opens its *Messages* tab, named there and by no chip besides, and
+/// a text past what a value holds cut and said to be. Clause 38 holds every
+/// transfer's trace the yard lists. A component built against 1.13.0 hands no
+/// change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    for row in &rows {
+        let view = source.page_view(&trace_tab(&row.key)).await;
+        let view = view.unwrap().unwrap();
+        assert_eq!(view.check_timelines(&keys), Ok(()), "{}", row.key);
+    }
+    let text = |value: &Option<HeldValue>| match value {
+        Some(HeldValue::Text { text, cut }) => Some((text.clone(), *cut)),
+        _ => None,
+    };
+    let load = rows
+        .iter()
+        .find(|row| word(row, 3) == "Load" && word(row, 0) == "done")
+        .expect("a Load that is done");
+    let (entries, _) = timeline_of(source.as_ref(), &load.key).await;
+    let lift = entries.iter().find(|e| e.label == "Lift").expect("Lift");
+    let changed: Vec<_> = lift
+        .changes
+        .iter()
+        .map(|c| (c.name.as_str(), c.local.as_deref()))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            ("status", None),
+            ("bay", None),
+            ("ordersOut", None),
+            ("crane", Some("local to Lift"))
+        ]
+    );
+    let status = &lift.changes[0];
+    assert_eq!(text(&status.before), Some(("picking".to_owned(), false)));
+    assert_eq!(text(&status.after), Some(("lifting".to_owned(), false)));
+    assert_eq!(lift.changes[1].before, None, "it had no bay");
+    let Some(HeldValue::File { file, opens }) = &lift.changes[2].after else {
+        panic!("a message: {:?}", lift.changes[2]);
+    };
+    let message = format!("{}-m2", load.key);
+    assert_eq!(
+        (&file.key, file.path.as_str()),
+        (&message, "Load/ordersOut")
+    );
+    assert_eq!(opens.label, "ordersOut");
+    assert_eq!(opens.path, format!("transfer/{}", load.key));
+    assert_eq!(opens.state["message"], [message]);
+    assert!(lift.chips.is_empty(), "its change names it: {lift:?}");
+    let lash = entries.iter().find(|e| e.label == "Lash").expect("Lash");
+    let gone = lash.changes.iter().find(|c| c.name == "crane").unwrap();
+    assert_eq!(gone.local.as_deref(), Some("local to Lift"));
+    assert!(gone.before.is_some() && gone.after.is_none());
+
+    let stopped = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a Count that stopped");
+    let (entries, _) = timeline_of(source.as_ref(), &stopped.key).await;
+    let mut lists = entries
+        .iter()
+        .flat_map(|e| &e.changes)
+        .filter(|c| c.name == "packingList");
+    let (list, cut) = text(&lists.next().expect("its packing list").after).unwrap();
+    assert!(cut && list.len() <= VALUE_TEXT && list.len() > 65_000);
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let (entries, _) = timeline_of(older.as_ref(), &load.key).await;
+    assert!(!entries.is_empty() && entries.iter().all(|e| e.changes.is_empty()));
+}
+
+/// A loop crosses as one step with its passes (#2865, 1.14.0): the Count that
+/// walked twelve bays draws three segments, the second with a pass for each
+/// bay, told by it, each opening *Trace* at its first entry; the one that
+/// stopped in its third has three passes, the last toned as it stands; and
+/// the Tally's 130 passes are one step, of which its window shows 125. Clause
+/// 36 holds each. A component built against 1.13.0 hands no pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_s_passes_cross_typed_and_a_1_13_component_hands_none() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let one = |flow: &str, state: &str| {
+        let mut rows = rows.iter();
+        let found = rows.find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let bar = async |source: &dyn Source, key: &str| {
+        let view = source.page_view(&trace_tab(key)).await.unwrap().unwrap();
+        assert_eq!(view.check_steps(&keys), Ok(()), "{key}");
+        let blocks = view.every_block().into_iter();
+        let mut bars = blocks.filter_map(|block| match block {
+            Block::Steps { steps, .. } => Some(steps.clone()),
+            _ => None,
+        });
+        bars.next().expect("a steps bar")
+    };
+
+    let walked = one("Count", "done");
+    let steps = bar(source.as_ref(), &walked).await;
+    let named: Vec<(&str, Tone, usize)> = steps
+        .iter()
+        .map(|step| (step.name.as_str(), step.tone, step.passes.len()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("Open", Tone::Ok, 0),
+            ("Locate to Compare", Tone::Ok, 12),
+            ("Close", Tone::Ok, 0)
+        ]
+    );
+    let (entries, _) = timeline_of(source.as_ref(), &walked).await;
+    for (n, pass) in steps[1].passes.iter().enumerate() {
+        assert_eq!(pass.label, format!("B{:02}", n + 1));
+        let state = pass.state.as_ref().expect("it opens its first entry");
+        assert_eq!(state["tab"], ["trace"]);
+        let at: usize = state["entry"][0].parse().unwrap();
+        let text = format!("Step 2 of 5, pass {}", n + 1);
+        assert_eq!(entries[at].text, text, "the pass' first entry");
+    }
+
+    let stopped = bar(source.as_ref(), &one("Count", "failed")).await;
+    let tones: Vec<Tone> = stopped[1].passes.iter().map(|pass| pass.tone).collect();
+    assert_eq!((stopped.len(), stopped[1].tone), (2, Tone::Err));
+    assert_eq!(tones, [Tone::Ok, Tone::Ok, Tone::Err]);
+    let tip = stopped[1].passes[2].tip.as_deref();
+    assert!(tip.is_some_and(|tip| tip.contains("Compare failed.")));
+
+    let long = bar(source.as_ref(), &one("Tally", "failed")).await;
+    let named: Vec<(&str, usize)> = long
+        .iter()
+        .map(|step| (step.name.as_str(), step.passes.len()))
+        .collect();
+    assert_eq!(named, [("Place to Weigh", 125)]);
+    assert_eq!(long[0].passes[0].label, "6");
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let steps = bar(older.as_ref(), &walked).await;
+    assert!(!steps.is_empty() && steps.iter().all(|step| step.passes.is_empty()));
+}
+
+/// The timeline `address` answers, as what it says of its window: the first
+/// and last entry's text and how many there are, `start`, `total`, `focus`
+/// and the `earlier` and `later` links.
+#[derive(Debug)]
+struct Part {
+    entries: Vec<knobas_source::view::TimelineEntry>,
+    said: (Option<u64>, Option<u64>, Option<u64>),
+    earlier: Option<(String, knobas_source::page::ViewState)>,
+    later: Option<(String, knobas_source::page::ViewState)>,
+}
+
+/// The view state of `pairs`, a value each.
+fn state_of(pairs: &[(&str, &str)]) -> knobas_source::page::ViewState {
+    let pairs = pairs.iter();
+    pairs
+        .map(|(key, value)| ((*key).to_owned(), vec![(*value).to_owned()]))
+        .collect()
+}
+
+fn part_of(view: &SourceView) -> Part {
+    let timeline = view
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Timeline {
+                entries,
+                start,
+                total,
+                focus,
+                earlier,
+                later,
+            } => Some(Part {
+                entries: entries.clone(),
+                said: (*start, *total, *focus),
+                earlier: earlier.clone().map(|link| (link.label, link.state)),
+                later: later.clone().map(|link| (link.label, link.state)),
+            }),
+            _ => None,
+        });
+    timeline.unwrap_or_else(|| panic!("a timeline: {view:?}"))
+}
+
+/// The view state of every way to a message `view` names: the links of its
+/// problem block, its short list, and the held files of its trace's changes
+/// and its variables.
+fn opened_messages(view: &SourceView) -> Vec<knobas_source::page::ViewState> {
+    use knobas_source::view::HeldValue;
+    let of = |value: &Option<HeldValue>| match value {
+        Some(HeldValue::File { opens, .. }) => Some(opens.state.clone()),
+        _ => None,
+    };
+    let mut states = Vec::new();
+    for block in view.every_block() {
+        match block {
+            Block::Problem { links, .. } => {
+                states.extend(links.iter().map(|link| link.state.clone()));
+            }
+            Block::FileList { opens, .. } => states.extend(opens.clone()),
+            Block::Timeline { entries, .. } => {
+                let changes = entries.iter().flat_map(|entry| &entry.changes);
+                states.extend(
+                    changes
+                        .flat_map(|c| [of(&c.before), of(&c.after)])
+                        .flatten(),
+                );
+            }
+            Block::ValuesByStep { writes, .. } => {
+                states.extend(
+                    writes
+                        .iter()
+                        .flat_map(|w| [of(&w.before), of(&w.after)])
+                        .flatten(),
+                );
+            }
+            _ => {}
+        }
+    }
+    states
+}
+
+/// The window the steps block, the file list and the values by step block of
+/// `view` say they cover.
+fn windows_of(view: &SourceView) -> Vec<Option<(u64, u64, u64)>> {
+    let said = |window: &Option<knobas_source::view::ViewWindow>| {
+        window.map(|window| (window.first, window.last, window.total))
+    };
+    let blocks = view.every_block().into_iter();
+    blocks
+        .filter_map(|block| match block {
+            Block::Steps { window, .. }
+            | Block::FileList { window, .. }
+            | Block::ValuesByStep { window, .. } => Some(said(window)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A long trace is read from its newest end (#2861, 1.14.0): the Tally of
+/// 527 entries answers 27 to 526, says where they begin and leads to the 500
+/// before, which its `from` answers, and that one back to the newest. The steps bar and the messages cover the
+/// same window and say so. An address that leads to an entry or a message
+/// outside of it shows the window that holds it, with `focus` a place among
+/// the entries sent. Clauses 36, 38 and 43 hold each of these addresses,
+/// which the battery does not reach. A component built against 1.13.0 says no
+/// window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_trace_crosses_from_its_newest_end_and_a_1_13_component_says_no_window() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let long = rows
+        .iter()
+        .find(|row| word(row, 3) == "Tally")
+        .expect("a Tally")
+        .key
+        .clone();
+    let read = async |pairs: &[(&str, &str)]| {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{long}"));
+        address.state = state_of(pairs);
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        assert_eq!(view.check_timelines(&keys), Ok(()), "{pairs:?}");
+        assert_eq!(view.check_steps(&keys), Ok(()), "{pairs:?}");
+        assert_eq!(view.check_file_lists(&keys), Ok(()), "{pairs:?}");
+        view
+    };
+    let newest = read(&[("tab", "trace")]).await;
+    let part = part_of(&newest);
+    assert_eq!(part.entries.len(), 500);
+    assert_eq!(part.said, (Some(27), Some(527), None));
+    assert_eq!(part.entries[0].text, "Weigh worked");
+    assert_eq!(part.entries[499].tone, Tone::Err);
+    let before = state_of(&[("tab", "trace"), ("from", "0")]);
+    assert_eq!(
+        part.earlier,
+        Some(("Read the 500 before".to_owned(), before.clone()))
+    );
+    assert_eq!(part.later, None, "nothing is after the last");
+    assert_eq!(windows_of(&newest), [Some((27, 526, 527))]);
+
+    let older = read(&[("tab", "trace"), ("from", "0")]).await;
+    let part = part_of(&older);
+    assert_eq!(part.entries.len(), 500);
+    assert_eq!(part.said, (Some(0), Some(527), None));
+    assert_eq!(part.entries[0].text, "Step 1 of 4");
+    assert_eq!(part.earlier, None, "nothing is before the first");
+    let back = Some(("Read the newest".to_owned(), state_of(&[("tab", "trace")])));
+    assert_eq!(part.later, back);
+    assert_eq!(windows_of(&older), [Some((0, 499, 527))]);
+
+    // One between the two leads both ways.
+    let between = part_of(&read(&[("tab", "trace"), ("from", "10")]).await);
+    assert_eq!(between.said, (Some(10), Some(527), None));
+    assert_eq!(between.earlier.map(|(_, state)| state), Some(before));
+    assert_eq!(between.later, back);
+
+    // A step's press in either window opens its entry in that window.
+    for (view, window) in [(&newest, (27, 526, 527)), (&older, (0, 499, 527))] {
+        let blocks = view.every_block();
+        let Some(Block::Steps { steps, .. }) = blocks
+            .into_iter()
+            .find(|block| matches!(block, Block::Steps { .. }))
+        else {
+            panic!("a steps bar: {view:?}");
+        };
+        let step = steps.last().expect("the window falls in a step");
+        // The loop's last pass, whose first entry the window holds.
+        let pass = step.passes.last().expect("the loop's passes");
+        let state = pass.state.clone().expect("a pass opens its entry");
+        let pairs: Vec<(&str, &str)> = state
+            .iter()
+            .map(|(key, values)| (key.as_str(), values[0].as_str()))
+            .collect();
+        let opened = read(&pairs).await;
+        assert_eq!(windows_of(&opened), [Some(window)]);
+        let part = part_of(&opened);
+        let focus = usize::try_from(part.said.2.expect("it leads to the step")).unwrap();
+        assert!(part.entries[focus].heading);
+        assert_eq!(part.entries[focus].label, "Place");
+    }
+    // One outside of the newest window, as a link kept from before names it:
+    // the 500 it stands among, the ones *Read the 500 before* shows.
+    let opened = read(&[("tab", "trace"), ("entry", "2")]).await;
+    let part = part_of(&opened);
+    assert_eq!(part.said, (Some(0), Some(527), Some(2)));
+    assert_eq!(part.entries[2].text, "Step 2 of 4");
+
+    // The messages the window's entries wrote, without the one a message
+    // written again follows where the window begins after it.
+    let files = |view: &SourceView| -> Vec<(String, Option<String>)> {
+        let blocks = view.every_block().into_iter();
+        let files = blocks.filter_map(|block| match block {
+            Block::FileList { files, .. } => Some(files.clone()),
+            _ => None,
+        });
+        files
+            .flatten()
+            .map(|one| (one.file.key, one.file.follows))
+            .collect()
+    };
+    let message = |n: &str| format!("{long}-{n}");
+    let newest = read(&[("tab", "messages")]).await;
+    assert_eq!(
+        files(&newest),
+        ["m5", "big", "kept", "gone"].map(|n| (message(n), None))
+    );
+    assert_eq!(windows_of(&newest), [Some((27, 526, 527)); 2]);
+    let first = message("m1");
+    let opened = read(&[("tab", "messages"), ("message", &first)]).await;
+    assert_eq!(
+        files(&opened),
+        ["m1", "m2", "m3", "m4"].map(|n| (message(n), None))
+    );
+    assert_eq!(windows_of(&opened), [Some((0, 499, 527)); 2]);
+
+    // A message opened from the trace, its changes and *Variables* alike,
+    // keeps the window and the entry the reader chose, so the tabs beside it
+    // are where they left them; one opened from the newest window and no
+    // entry carries neither.
+    for (pairs, stays) in [
+        (&[("tab", "trace")][..], &[][..]),
+        (&[("tab", "trace"), ("from", "0")], &[("from", "0")]),
+        (
+            &[("tab", "trace"), ("from", "0"), ("entry", "2")],
+            &[("from", "0"), ("entry", "2")],
+        ),
+        (
+            &[("tab", "variables"), ("from", "0"), ("entry", "2")],
+            &[("from", "0"), ("entry", "2")],
+        ),
+        (
+            &[("from", "0"), ("entry", "2")],
+            &[("from", "0"), ("entry", "2")],
+        ),
+    ] {
+        let opened = opened_messages(&read(pairs).await);
+        assert!(!opened.is_empty(), "{pairs:?}");
+        for mut state in opened {
+            state.remove("message");
+            assert_eq!(state.remove("tab"), Some(vec!["messages".to_owned()]));
+            assert_eq!(state, state_of(stays), "{pairs:?}");
+        }
+    }
+
+    // So do the variables (#2862), in the window before too.
+    for (pairs, window) in [
+        (&[("tab", "variables")][..], (27, 526, 527)),
+        (&[("tab", "variables"), ("from", "0")], (0, 499, 527)),
+    ] {
+        let view = read(pairs).await;
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{pairs:?}");
+        assert_eq!(windows_of(&view), [Some(window); 2]);
+    }
+
+    // Every other transfer's trace is whole, and no block says a window.
+    let load = first_in(source.as_ref(), "done").await;
+    let whole = source.page_view(&trace_tab(&load.key)).await;
+    let whole = whole.unwrap().unwrap();
+    assert_eq!(windows_of(&whole), [None]);
+    assert_eq!(part_of(&whole).said, (None, None, None));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let view = older.page_view(&trace_tab(&long)).await.unwrap().unwrap();
+    assert_eq!(windows_of(&view), [None]);
+    let part = part_of(&view);
+    assert_eq!((part.said.0, part.earlier, part.later), (None, None, None));
+}
+
 /// The steps a transfer's address draws after its head (#2792), as
 /// `(name, tone, view state)`.
 async fn steps_of(
@@ -777,7 +1815,7 @@ async fn steps_of(
         .expect("the read crosses")
         .expect("the fixture has the page");
     let blocks = &view.sections[0].blocks;
-    let [Block::PageHead { tabs, .. }, Block::Steps { steps }, ..] = &blocks[..] else {
+    let [Block::PageHead { tabs, .. }, Block::Steps { steps, .. }, ..] = &blocks[..] else {
         panic!("a head, then its steps: {view:?}");
     };
     let tabs: Vec<_> = tabs
@@ -789,7 +1827,9 @@ async fn steps_of(
         [
             ("Overview", None),
             ("Trace", Some("trace")),
-            ("Messages", Some("messages"))
+            ("Messages", Some("messages")),
+            ("Variables", Some("variables")),
+            ("Diagram", Some("diagram"))
         ]
     );
     for step in steps {

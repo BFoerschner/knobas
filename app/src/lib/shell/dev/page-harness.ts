@@ -13,7 +13,8 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, vi } from "vitest";
 
 import App from "../../../App.svelte";
-import type { PageAddress } from "../../ipc/entity";
+import type { NamedValue, PageAddress, SourceView, ValueWrite } from "../../ipc/entity";
+import type { ValuesView } from "../../ipc/sources";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
@@ -259,6 +260,191 @@ const pillButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HT
 export const pills = (): string[] =>
   pillButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
 
+/**
+ * The shown page's values by step grid (#2862) as a reader reads it: the words of its columns' headers, the one the item
+ * stands in marked `*`, and each row as its name, its line where it is local, and the words of its cell in each column. A
+ * cell that says the value holds says `holds`, one whose name is gone `gone`, and one before it was set nothing.
+ */
+export const valuesGrid = Object.assign(
+  (): { columns: string[]; rows: { name: string; line: string; cells: string[] }[] } => {
+    const grid = valuesGrid.element();
+    const headers = [...(grid?.querySelectorAll("thead th") ?? [])];
+    const rows = [...(grid?.querySelectorAll("tbody tr") ?? [])].filter((row) => row.querySelector("th")?.getAttribute("scope") === "row");
+    return {
+      columns: headers.map((header) => `${text(header)}${header.getAttribute("aria-current") === "step" ? "*" : ""}`),
+      rows: rows.map((row) => {
+        const [name, line] = [...row.querySelector("th")!.children].map(text);
+        const cells = [...row.querySelectorAll<HTMLTableCellElement>("td:not([aria-hidden])")];
+        return { name: name ?? "", line: line ?? "", cells: cells.flatMap((cell) => Array<string>(cell.colSpan).fill(text(cell))) };
+      }),
+    };
+  },
+  {
+    element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('[aria-label="Values by step"] table') ?? null,
+    /** The box that scrolls the grid sideways. */
+    scroller: (): HTMLElement => {
+      const found = shown()?.querySelector<HTMLElement>('[aria-label="Values by step"]');
+      if (!found) throw new Error("no grid is drawn");
+      return found;
+    },
+    /** The row of `name`, and its cells' words. */
+    row: (name: string): string[] => {
+      const found = valuesGrid().rows.find((row) => row.name === name);
+      if (found === undefined) throw new Error(`no row ${name} among ${valuesGrid().rows.map((row) => row.name).join(", ")}`);
+      return found.cells;
+    },
+    /** The cell of `name` under the column headed `column`, as drawn. */
+    cell: (name: string, column: string): HTMLTableCellElement => {
+      const grid = valuesGrid.element();
+      const at = [...(grid?.querySelectorAll("thead th") ?? [])].findIndex((header) => text(header) === column) - 1;
+      const row = [...(grid?.querySelectorAll("tbody tr") ?? [])].find((row) => text(row.querySelector("th")?.children[0]) === name);
+      let place = 0;
+      for (const cell of row?.querySelectorAll<HTMLTableCellElement>("td") ?? []) {
+        if (at >= place && at < place + cell.colSpan) return cell;
+        place += cell.colSpan;
+      }
+      throw new Error(`no cell of ${name} under ${column}`);
+    },
+  },
+);
+
+/** The shown page's values by step views (#2863): its switch's choices, the pressed one marked `*`, and a press of one. */
+export const valuesViews = Object.assign((): string[] => viewButtons().map((b) => `${text(b)}${b.getAttribute("aria-pressed") === "true" ? "*" : ""}`), {
+  show: (words: string): void => {
+    const found = viewButtons().find((b) => text(b) === words);
+    if (!found) throw new Error(`no view "${words}" among ${JSON.stringify(valuesViews())}`);
+    press(found);
+  },
+});
+const viewButtons = (): HTMLButtonElement[] => [...(shown()?.querySelectorAll<HTMLButtonElement>('[role=group][aria-label="View"] button') ?? [])];
+/** The cells of a table's body, row by row, as words; a group's heading is one cell. */
+const tableRows = (table: Element | null | undefined): string[][] => [...(table?.querySelectorAll("tbody tr:not([aria-hidden])") ?? [])].map((row) => [...row.children].map(text));
+
+/**
+ * The *At a step* view as a reader reads it (#2863): the columns down its side, the picked one marked `*` and how many
+ * writes each holds after it, the picked one's name over the table, and the table's rows under their groups' headings.
+ */
+export const atStep = Object.assign(
+  (): { steps: string[]; title: string; rows: string[][] } => ({
+    steps: stepButtons().map((b) => `${[...b.children].filter((part) => !part.matches(".tf-sr")).map(text).filter((words) => words !== "").join(" ")}${b.getAttribute("aria-current") === "true" ? "*" : ""}`),
+    title: text(atStep.element()?.querySelector("h3")),
+    rows: tableRows(atStep.element()?.querySelector("table")),
+  }),
+  {
+    element: (): HTMLElement | null => stepList()?.parentElement ?? null,
+    /** The column picked, as its side names it. */
+    picked: (): string => text(stepButtons().find((b) => b.getAttribute("aria-current") === "true")?.children[1]),
+    /** The column marked as the one the item stands in, as its side names it; `""` for none. */
+    stands: (): string => text(stepButtons().find((b) => text(b).endsWith("where it stands"))?.children[1]),
+    /** The side's column `words`, to press. */
+    step: (words: string): HTMLButtonElement => {
+      const found = stepButtons().find((b) => [...b.children].some((part) => text(part) === words));
+      if (!found) throw new Error(`no step "${words}" among ${JSON.stringify(atStep().steps)}`);
+      return found;
+    },
+    /** The box that scrolls the side. */
+    side: (): HTMLElement => {
+      const found = stepList();
+      if (found === null) throw new Error("no step is listed");
+      return found;
+    },
+  },
+);
+const stepList = (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=group][aria-label="Pick a step"]') ?? null;
+const stepButtons = (): HTMLButtonElement[] => [...(stepList()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+
+/** The *Changes* view's drawn rows (#2863), each its time, its column, its name with its line, what it was and what it is. */
+export const changes = Object.assign((): string[][] => tableRows(changes.element()), {
+  element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('table[aria-label="Changes"]') ?? null,
+  /** The name filter's field. */
+  field: (): HTMLInputElement => {
+    const found = shown()?.querySelector<HTMLInputElement>('input[aria-label="Filter by name"]');
+    if (!found) throw new Error("no name filter is drawn");
+    return found;
+  },
+  /** Types `words` into the name filter, which keeps the focus as a reader's typing leaves it. */
+  filter: (words: string): void => {
+    const field = changes.field();
+    field.focus();
+    field.value = words;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+  },
+});
+
+/**
+ * The history open beside a values by step view (#2864), `null` where none is: its name with its line, and each write in
+ * order, its step, its time and what it was and became, the one it was opened at marked `*`.
+ */
+export const valueHistory = Object.assign(
+  (): { name: string; writes: string[][] } | null => {
+    const panel = valueHistory.element();
+    if (panel === null) return null;
+    return {
+      name: text(panel.querySelector("h3")),
+      writes: [...panel.querySelectorAll("li")].map((row) => [...row.children].map((part, n) => `${text(part)}${n === 0 && row.getAttribute("aria-current") === "true" ? "*" : ""}`)),
+    };
+  },
+  { element: (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=region][aria-label^="History of"]') ?? null },
+);
+
+/** The fake with `view` picked on the fixture's page before, and none on another. */
+export const viewPicked = (view: ValuesView) => (handlers: Handlers): Handlers => ({
+  ...handlers,
+  page_values_view: (args: Record<string, unknown>) => (args["page"] === "wasm-fixture:survey-desk" ? view : null),
+});
+/** Opens transfer `id`'s *Variables* tab (#2862) once its values are drawn. */
+export async function openVariables(id: string, change?: (handlers: Handlers) => Handlers): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?tab=variables`, change);
+  await waitUntil(() => valuesViews().length === 3, "the values never drew");
+}
+/** Opens the yard's address `sliding`, each read of it answered by `view`. */
+export async function openSliding(view: () => SourceView, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
+  await openPage(`${YARD}/sliding`, (fake) => {
+    const handlers = change(fake);
+    return { ...handlers, page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view() : handlers["page_view"]!(args)) };
+  });
+}
+/** A write of `name` at `entry`, a second an entry. */
+export const wrote = (name: string, entry: number, rest: Partial<ValueWrite>): ValueWrite => ({ name, entry, at: new Date(NOON + entry * 1_000).toISOString(), ...rest });
+/** The text a value holds. */
+export const said = (words: string) => ({ type: "text" as const, text: words });
+/**
+ * A running item's values over a window of `many` passes of `entries` entries each, the newest `last`: pass `n`, whose
+ * first entry is `first`, wrote `writes(n, first)`, and `before` stood before them.
+ */
+export function slidingValues(last: number, many: number, entries: number, writes: (n: number, first: number) => ValueWrite[], before: NamedValue[] = []): SourceView {
+  const passes = Array.from({ length: many }, (_, n) => last - many + 1 + n);
+  const [first, end] = [passes[0]! * entries, (last + 1) * entries - 1];
+  return {
+    actions: [],
+    sections: [
+      {
+        id: "page",
+        title: "Yard",
+        count: null,
+        deferred: false,
+        blocks: [
+          { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
+          {
+            type: "values_by_step",
+            columns: passes.map((n) => ({ label: String(n), tone: n === last ? "info" : "ok", first: n * entries, last: (n + 1) * entries - 1 })),
+            writes: passes.flatMap((n) => writes(n, n * entries)),
+            before: { label: `Before entry ${first}`, values: before },
+            focus: end,
+            window: { first, last: end, total: end + 1 },
+          },
+        ],
+      },
+    ],
+  };
+}
+/** The values by step block of `view`, a {@link slidingValues}, with `change` in place of what it has. */
+export function withValues(view: SourceView, change: Record<string, unknown>): SourceView {
+  Object.assign(view.sections[0]!.blocks[1]!, change);
+  return view;
+}
+
 /** The segments of the shown page's steps bar (#2792), each its tip and whether a press reaches it (a link, or a step drawn with none). */
 export const steps = Object.assign(
   (): { tip: string; pressable: boolean }[] =>
@@ -273,22 +459,44 @@ export const steps = Object.assign(
       if (!found) throw new Error(`no step ${at} among ${JSON.stringify(steps())}`);
       return found;
     },
+    /** The words drawn in each segment: the step's name, a loop's with how many passes ran. */
+    names: (): string[] => segments().map((segment) => text(segment.querySelector("text"))),
+    /** The ticks of the loop drawn as segment `at` (#2865), each what it says, its state as {@link steps.drawn}, and its address (`null`: not pressable). */
+    passes: (at: number): { says: string; drawn: string; opens: string | null }[] =>
+      passes(at).map((pass) => ({
+        says: pass.getAttribute("aria-label") ?? "",
+        drawn: [...(pass.querySelector(".tf-sbtick")?.classList ?? [])].find((name) => name !== "tf-sbtick")?.replace(/^tf-/, "") ?? "",
+        opens: pass.getAttribute("href"),
+      })),
+    /** The tick of pass `pass` (from 0) on segment `at`, to press. */
+    pass: (at: number, pass: number): Element => {
+      const found = passes(at)[pass];
+      if (!found) throw new Error(`no pass ${pass} among ${JSON.stringify(steps.passes(at))}`);
+      return found;
+    },
   },
 );
 const segments = (): Element[] => [...(shown()?.querySelectorAll('[aria-label="Steps"] > :is(a, [role=img])') ?? [])];
+/** A loop's ticks, in the group drawn over its segment. */
+const passes = (at: number): Element[] => {
+  const over = segments()[at]?.nextElementSibling;
+  return over?.getAttribute("role") === "group" ? [...over.querySelectorAll(":scope > :is(a, [role=img])")] : [];
+};
 
 /**
  * The shown page's timeline (#2794): its entries as drawn, each its time as said, whether it is a heading, its words
- * (label, text, then each chip's), its chips' addresses and whether it is marked as the one the address leads to
- * (`aria-current`, #2810); and its filter (`Show`) with the line beside it.
+ * (label, text, then each chip's), its chips' addresses, what it changed (#2860: a line each, a local one marked `~`
+ * before its name) and whether it is marked as the one the address leads to (`aria-current`, #2810); and its filter
+ * (`Show`) with the line beside it.
  */
 export const timeline = Object.assign(
-  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[]; marked: boolean }[] =>
+  (): { at: string; heading: boolean; words: string[]; opens: (string | null)[]; changes: string[]; marked: boolean }[] =>
     timelineEntries().map((entry) => ({
       at: text(entry.querySelector("time")),
       heading: entry.querySelector("h1, h2, h3, h4, [role=heading]") !== null,
       words: entryWords(entry),
       opens: [...(entry.children[3]?.children ?? [])].map((chip) => chip.getAttribute("href")),
+      changes: changesOf(entry).map((change) => `${change.classList.contains("tf-tl-local") ? "~" : ""}${text(change)}`),
       marked: entry.hasAttribute("aria-current") && entry.getAttribute("aria-current") !== "false",
     })),
   {
@@ -314,6 +522,8 @@ function entryWords(entry: Element): string[] {
   const own = [...(words?.childNodes ?? [])].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent ?? "");
   return [text(label), own.join("").replace(/\s+/g, " ").trim(), ...[...(words?.children ?? [])].map(text)];
 }
+/** The lines of what `entry` changed (#2860), as drawn under it. */
+export const changesOf = (entry: Element | undefined): HTMLElement[] => [...(entry?.querySelectorAll<HTMLElement>(":scope > ul > li") ?? [])];
 const showGroup = (): Element | null => shown()?.querySelector('[role=group][aria-label="Show"]') ?? null;
 const showButtons = (): HTMLButtonElement[] => [...(showGroup()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
 const timelineEntries = (): Element[] => [...(showGroup()?.parentElement?.parentElement?.querySelectorAll(":scope > ol > li") ?? [])];

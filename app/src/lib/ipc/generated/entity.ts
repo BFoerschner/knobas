@@ -1728,6 +1728,22 @@ for_you: Array<DocForYou>, };
 export type DownloadTarget = { "kind": "log" } | { "kind": "file", path: string, } | { "kind": "folder", path: string, } | { "kind": "all" };
 
 /**
+ * The way to another part of a [`Block::Timeline`] than the one it shows, the
+ * one before it (`earlier`) or one after it (`later`) (spec #2857, #2861,
+ * `knobas:adapter@1.14.0` and later): words, such as *Read the 500 before*
+ * or *Read the newest*, and the view state a press opens, on the same page, source
+ * and path in place of the address's own. Every key it names is one the page
+ * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and
+ * an `earlier` link names at least one; a `later` link's empty state is the
+ * plain address (battery clause 38).
+ */
+export type EarlierLink = { label: string, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, };
+
+/**
  * One id, as a page draws it beside the id: what kind of thing it is, its
  * title and its state chip. The same columns, read by the same rules, as
  * the detail read's row ([`crate::detail`]), so a brief and a detail of
@@ -2164,6 +2180,34 @@ state: StateChip | null,
 cell?: string, };
 
 /**
+ * One thing a [`TimelineEntry`] changed (spec #2857, #2860): a name and what
+ * it held before and after, such as a process's variable. Drawn as *name
+ * before → after*. At least one of the two values is there (battery clause
+ * 38).
+ */
+export type EntryChange = { 
+/**
+ * Source text, interpolated. Not blank (battery clause 38).
+ */
+name: string, 
+/**
+ * `None` where it had no value. Left out when `None`.
+ */
+before?: HeldValue, 
+/**
+ * `None` where it is gone, as a step's own value is once the step is
+ * over. Left out when `None`.
+ */
+after?: HeldValue, 
+/**
+ * The line of a name that is local to one path through the item, such as
+ * `local to Map order`, as a [`ValueWrite`]'s; `None` for the item's
+ * own. The change is drawn dashed and says the line on hover. Not blank
+ * (battery clause 38). Left out when `None`.
+ */
+local?: string, };
+
+/**
  * What a [`TreeEntry`] is, as git records it.
  */
 export type EntryKind = "dir" | "file" | "symlink" | "submodule";
@@ -2355,6 +2399,27 @@ export type GitFound = { "status": "found", path: string, } | { "status": "no_gi
  * How many rows of the set one [`AttentionGroup`] holds.
  */
 export type GroupTally = { group: AttentionGroup, count: number, };
+
+/**
+ * What a name held at one moment (spec #2857): text, or a loose file.
+ */
+export type HeldValue = { "type": "text", 
+/**
+ * Source text, at most [`VALUE_TEXT`] bytes.
+ */
+text: string, 
+/**
+ * The adapter cut it. Left out when false.
+ */
+cut?: boolean, } | { "type": "file", 
+/**
+ * The same file may stand in several values of a view.
+ */
+file: LooseFile, 
+/**
+ * Gives the chip's words and the address a press opens.
+ */
+opens: PageLink, };
 
 /**
  * One `@@` hunk.
@@ -3335,7 +3400,8 @@ export type LooseFile = {
 /**
  * The adapter's own name for it, which the byte read is handed back:
  * for an integration server's message, its id. Not empty, and apart
- * from every other loose file of the view (battery clause 43).
+ * from every other loose file the view lists (battery clause 43); a
+ * [`HeldValue`] may name one again.
  */
 key: string, 
 /**
@@ -3366,8 +3432,9 @@ unchanging?: boolean,
 /**
  * The key of the loose file this one follows, where there is one: a
  * message written again follows the one written before it, and the
- * viewer offers *Compare with before* on it (#2848). A loose file of the
- * same view (battery clause 43). Left out when `None`.
+ * viewer offers *Compare with before* on it (#2848). Among the files a
+ * file list names, one that a list of the same view names too (battery
+ * clause 43); a [`HeldValue`]'s is not read. Left out when `None`.
  */
 follows?: string, 
 /**
@@ -3406,6 +3473,14 @@ pipelines: Array<string>,
  * marked.
  */
 runs: Array<string>, };
+
+/**
+ * The shape of what a [`PictureMark`] marks (#2902), within the mark's box.
+ * The shell draws its outline in the mark's tone, the line 2 px wide at
+ * every scale, fills it with a light tint of the tone, and puts the badge
+ * where the shape begins.
+ */
+export type MarkShape = "box" | "ellipse" | "diamond";
 
 /**
  * One artifact's Maven coordinates, found inside the archive.
@@ -3654,6 +3729,19 @@ commit: string,
  * When the mirror stored it (RFC 3339).
  */
 as_of: string | null, };
+
+/**
+ * One name and what it held, in a [`ValuesBefore`].
+ */
+export type NamedValue = { 
+/**
+ * Not blank (battery clause 44).
+ */
+name: string, 
+/**
+ * As a [`ValueWrite`]'s. Left out when `None`.
+ */
+local?: string, value: HeldValue, };
 
 /**
  * What *New page* asks for (R-10.16).
@@ -3908,11 +3996,13 @@ state: Record<string, string[]>, };
 export type PageCrumb = { name: string, path: string | null, };
 
 /**
- * A link of a [`Block::Problem`] (spec #2838, #2847): words that open an
- * address on the same page and source, its path and its view state, as a
- * timeline's chip does. Every key the state names is one the page names
+ * Words that open an address on the same page and source, its path and its
+ * view state, as a timeline's chip does: a link of a [`Block::Problem`]
+ * (spec #2838, #2847), and what the chip of a [`HeldValue::File`] opens
+ * (#2862). Every key the state names is one the page names
  * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
- * clause 37).
+ * clause 37 for a problem's and a table row's, 38 for what a held file of an
+ * entry's change opens, 44 for one of a values by step block).
  */
 export type PageLink = { label: string, path: string, 
 /**
@@ -3991,6 +4081,61 @@ label: string | null,
  * What the source says about the value, such as what empty means.
  */
 hint: string | null, kind: ParameterKind, };
+
+/**
+ * One mark on a [`Block::Picture`] (spec #2857, #2866): a box in the
+ * image's own pixels, drawn as the shape it names in its tone, or as the
+ * box's outline where it names none, with its label on a badge where the
+ * shape begins. Within the picture's width and height where those are given
+ * (battery clause 45).
+ */
+export type PictureMark = { 
+/**
+ * The box's left edge, from the image's.
+ */
+x: number, 
+/**
+ * The box's top edge, from the image's.
+ */
+y: number, width: number, height: number, 
+/**
+ * The shape of what it marks (#2902). `None` draws the box's outline,
+ * with no tint. Left out when `None`.
+ */
+shape?: MarkShape, 
+/**
+ * How round the corners of a [`MarkShape::Box`] are, in the image's
+ * pixels; `None` is square. From 0 to half the box's smaller side, and
+ * with no other shape (battery clause 45). Signed, so that a view with
+ * a negative one is read and the battery says what is wrong with it.
+ * Left out when `None`.
+ */
+radius?: number, 
+/**
+ * What the badge says: for a step, its number. Not blank (battery
+ * clause 45).
+ */
+label: string, tone: Tone, 
+/**
+ * How often what it marks happened, drawn beside the label (*×6*): for
+ * a step of a loop, how many passes ran it. Not 0 (battery clause 45).
+ * Left out when `None`.
+ */
+count?: number, 
+/**
+ * Said on hover and to a screen reader as the mark's name, as a
+ * [`Step`]'s `tip` is: for a step, its name and its state. Not blank
+ * where given (battery clause 45). `None` says nothing on hover, and
+ * the label and count name the mark. Left out when `None`.
+ */
+tip?: string, 
+/**
+ * The view state a press goes to, on the same page, source and path, in
+ * place of the address's own, as a [`Step`]'s: every key it names is one
+ * the page names (battery clause 45). `None` draws a mark no press
+ * reaches. Left out when `None`.
+ */
+state?: Record<string, string[]>, };
 
 /**
  * A step that gave no output.
@@ -5405,7 +5550,43 @@ export type StateChip = { text: string, tone: Tone | null, };
  * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
  * clause 36). `None` draws a step no press reaches. Left out when `None`.
  */
-export type Step = { name: string, tone: Tone, tip: string, state?: Record<string, string[]>, };
+export type Step = { name: string, tone: Tone, tip: string, state?: Record<string, string[]>, 
+/**
+ * The passes it ran, in order, where the step is a loop (spec #2857,
+ * #2865, `knobas:adapter@1.14.0` and later): one segment however many,
+ * with a tick for each, in the tone of its last pass in place of `tone`,
+ * and how many ran after its name. The adapter finds them: the shell
+ * folds no steps. Left out when empty, so a step without passes is as it
+ * was.
+ */
+passes?: Array<StepPass>, };
+
+/**
+ * One time round a loop, a [`Step`] with `passes` (spec #2857, #2865): drawn
+ * as a tick on the loop's one segment, in its tone. On hover and to a screen
+ * reader the tick says its label, then its tip where it has one.
+ */
+export type StepPass = { 
+/**
+ * What the pass is told by, such as the batch it worked on (`B03`). Not
+ * blank (battery clause 36).
+ */
+label: string, 
+/**
+ * The pass the item stands or stopped in has the item's.
+ */
+tone: Tone, 
+/**
+ * Said after the label. Not blank (battery clause 36); `None` where the
+ * label says it all. Left out when `None`.
+ */
+tip?: string, 
+/**
+ * The view state a press on the tick goes to, as a step's: every key it
+ * names is one the page names (battery clause 36). `None` draws a tick
+ * no press reaches. Left out when `None`.
+ */
+state?: Record<string, string[]>, };
 
 /**
  * One proposal, as the tray draws it: the row, and **both** its ends.
@@ -5850,7 +6031,15 @@ label: string, text: string,
  * Addresses the entry names, each drawn as a chip after its text. Left
  * out when empty.
  */
-chips?: Array<TimelineChip>, };
+chips?: Array<TimelineChip>, 
+/**
+ * What the entry changed, in order, each drawn as a line under it (spec
+ * #2857, #2860, `knobas:adapter@1.14.0` and later): a filter that keeps
+ * the entry keeps them. One name may stand twice, where the entry wrote
+ * it twice. Left out when empty, so an entry without changes is as it
+ * was.
+ */
+changes?: Array<EntryChange>, };
 
 /**
  * What a value means to a reader, in the shell's five words.
@@ -5989,6 +6178,85 @@ export type Unsynced = { section: string, title: string, entity_id: string, };
  * address; it has nothing that turns an id alone into one.
  */
 export type UrlMatch = { entity_id: string, kind: string, };
+
+/**
+ * One column of a [`Block::ValuesByStep`] (spec #2857, #2862): a step, or
+ * one pass of a loop.
+ */
+export type ValueColumn = { 
+/**
+ * Not blank (battery clause 44).
+ */
+label: string, 
+/**
+ * How it ended, or stands: drawn on its header, and on the whole column
+ * where the item stands in it (the block's `stands`).
+ */
+tone: Tone, 
+/**
+ * The first and the last entry it covers, both inclusive, from 0 in the
+ * item's whole record.
+ */
+first: number, last: number, 
+/**
+ * The view state a press on its header goes to, on the same page, source
+ * and path, in place of the address's own, as a [`Step`]'s. Every key it
+ * names is one the page names (battery clause 44). `None` draws a header
+ * no press reaches. Left out when `None`.
+ */
+state?: Record<string, string[]>, };
+
+/**
+ * One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
+ * changed or let go at one entry. It has a `before`, an `after` or both
+ * (battery clause 44).
+ */
+export type ValueWrite = { 
+/**
+ * Not blank (battery clause 44).
+ */
+name: string, 
+/**
+ * The line of a name that is local to one path of the item, such as
+ * `local to Map order`; `None` for the item's own. Two paths may each
+ * hold a local one of the same name, so a name together with its line is
+ * what a row of the grid is. Left out when `None`.
+ */
+local?: string, 
+/**
+ * The entry it happened at, from 0 in the item's whole record.
+ */
+entry: number, 
+/**
+ * The entry's instant, in RFC 3339, and none before the last write's
+ * (battery clause 44).
+ */
+at: string, 
+/**
+ * What it held before; `None` where it had no value. Left out when
+ * `None`.
+ */
+before?: HeldValue, 
+/**
+ * What it holds from here on; `None` where it is gone, as a local one is
+ * with its path. Left out when `None`.
+ */
+after?: HeldValue, };
+
+/**
+ * The values that stood before a [`Block::ValuesByStep`]'s first column (spec
+ * #2857, #2862), under a label of their own: `Start` where the adapter knows
+ * what the item started with, `Before entry 27` at a window's edge.
+ */
+export type ValuesBefore = { 
+/**
+ * Not blank (battery clause 44).
+ */
+label: string, 
+/**
+ * Each name with its line once (battery clause 44).
+ */
+values: Array<NamedValue>, };
 
 /**
  * One write a view offers: a toolbar button ([`SourceView::actions`]) or one
@@ -6210,8 +6478,12 @@ items?: Array<string>, };
  *   (the headings) and *Problems* (the entries in the `err` and `warn`
  *   tones, each under the heading it falls under). Read again by the
  *   watch, the entries drawn keep their place and new ones join at the end.
- *   At most [`TIMELINE_ENTRIES`]; past that the source sends the first and
- *   says how many it holds in `total`. `focus` names the entry the address
+ *   At most [`TIMELINE_ENTRIES`]; past that the source sends a window of
+ *   them, says how many it holds in `total` and, from 1.14.0 on, where the
+ *   window begins in `start`, with the way to the entries before it
+ *   ([`EarlierLink`], #2861). An entry may name what it changed
+ *   ([`EntryChange`], #2860, `knobas:adapter@1.14.0` and later), a line each
+ *   under it. `focus` names the entry the address
  *   leads to (#2810), which the shell marks and brings into view when the
  *   timeline lands or `focus` changes, and shows again where its filter
  *   hid it. `knobas:adapter@1.11.0` and later.
@@ -6220,9 +6492,12 @@ items?: Array<string>, };
  *   segment each, the names fitted to the bar's width. A step that names a
  *   view state is pressed to go there, the same page, source and path with
  *   that view state, so the adapter decides where a step leads (an entry of
- *   a trace, a tab); one that names none is not pressable. Drawn right after
+ *   a trace, a tab); one that names none is not pressable. A step with
+ *   passes is a loop ([`StepPass`], #2865, 1.14.0): one segment with a tick
+ *   for each, pressed as a step is. Drawn right after
  *   a page head, it is part of that head, above its tabs, as the run page's
- *   bar is. `knobas:adapter@1.11.0` and later.
+ *   bar is. One drawn from a part of a longer whole says which in `window`
+ *   ([`ViewWindow`], #2861, 1.14.0). `knobas:adapter@1.11.0` and later.
  * - `problem`: Builds' problem block (spec #2784, #2793): what stopped and
  *   why, the one loud thing on a page. `heading` names it, drawn in the
  *   error colour; `detail` is the source's own words, drawn preformatted;
@@ -6238,8 +6513,36 @@ items?: Array<string>, };
  *   file's key: with none set the first is picked, and that pick is not
  *   written to the address; a key the list does not hold draws a line in
  *   the viewer saying so. A list cut at a limit sends the first and says
- *   how many there are in `total` (#2869). Battery clause 43.
+ *   how many there are in `total` (#2869); one whose files come from a part
+ *   of a longer whole says which in `window` (#2861, 1.14.0). Battery
+ *   clause 43.
  *   `knobas:adapter@1.13.0` and later.
+ * - `values_by_step`: What an item held as it went (spec #2857, #2862;
+ *   CONTEXT.md *values by step*): `writes` in the order they happened, each
+ *   a [`ValueWrite`] of one name, and the `columns` they fall in, each a
+ *   [`ValueColumn`] over a range of entries (a step, or one pass of a
+ *   loop). The shell builds three views from them, the grid (a row a name
+ *   and a column a column), *At a step* and *Changes*, and each name's
+ *   history, and asks nobody. `before` holds the values that stood before
+ *   the first column, under a label of their own; `focus` is the entry the
+ *   block opens on, and `stands` the one the item stands at. Entries are
+ *   counted from 0 in the item's whole record,
+ *   also where `window` says that the block covers part of it. The block
+ *   carries no entries itself. Battery clause 44. `knobas:adapter@1.14.0`
+ *   and later.
+ * - `picture`: An image with marks on it (spec #2857, #2866; CONTEXT.md
+ *   *picture*), for an integration server the picture of a process model
+ *   with the steps a process took. `file` names the image as a
+ *   [`LooseFile`] that never changes, of one of [`PICTURE_TYPES`], so its
+ *   bytes are never in the view: the shell reads them
+ *   ([`Source::loose_bytes`](crate::Source::loose_bytes)) when the reader
+ *   opens the place that draws the block, and keeps them for the session.
+ *   It is drawn at the block's width, never above its own size, on a light
+ *   plate in either theme, each [`PictureMark`] on its box at every width.
+ *   An image that can't be read is a line in its place saying why. A source
+ *   that can't place its marks hands none, and says so in a `note` of its
+ *   own. For an adapter's page: an item's detail reads no bytes and says so
+ *   in its place. Battery clause 45. `knobas:adapter@1.14.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6422,7 +6725,8 @@ width: Size | null, panel: ViewBlock, main: ViewBlock, } | { "type": "note", tex
 entries: Array<TimelineEntry>, 
 /**
  * How many entries the source holds, where it holds more than it
- * sent: the shell says the first are shown and how many there are.
+ * sent: without a `start` the shell says the first are shown and how
+ * many there are.
  * `None`, the default, is a timeline whose entries are all of it.
  * Left out when `None`.
  */
@@ -6436,11 +6740,45 @@ total?: number,
  * never on a read that leaves it the same. `None`, the default, is
  * a timeline that leads to no entry. Left out when `None`.
  */
-focus?: number, } | { "type": "steps", 
+focus?: number, 
+/**
+ * The place in the whole (from 0) of the first entry sent, where the
+ * timeline shows a window of a longer one (spec #2857, #2861,
+ * `knobas:adapter@1.14.0` and later): with `total` the shell says
+ * *entries 27 to 526 of 527*. `focus` stays a place in `entries`.
+ * Only beside a `total` (battery clause 38). `None`, the default,
+ * leaves `total` its meaning: the first are shown. Left out when
+ * `None`.
+ */
+start?: number, 
+/**
+ * The way to the entries before the first one sent (spec #2857,
+ * #2861, `knobas:adapter@1.14.0` and later), drawn in the
+ * timeline's note. Only where `start` is past 0, and its `state`
+ * names a key (battery clause 38). Left out when `None`.
+ */
+earlier?: EarlierLink, 
+/**
+ * The way back to the entries after the last one sent (spec #2857,
+ * `knobas:adapter@1.14.0` and later), such as *Read the newest*,
+ * drawn in the timeline's note after `earlier`. Only where `total`
+ * says entries stand after it (battery clause 38). Its `state` is
+ * empty where the plain address shows the newest end: the timeline
+ * is on the page's first tab, or the page has no tabs. Left out
+ * when `None`.
+ */
+later?: EarlierLink, } | { "type": "steps", 
 /**
  * In the order drawn, the first at the bar's start.
  */
-steps: Array<Step>, } | { "type": "problem", 
+steps: Array<Step>, 
+/**
+ * Which entries of the whole its steps are drawn from, where that is
+ * a part (spec #2857, #2861, `knobas:adapter@1.14.0` and later): the
+ * shell says so at the bar's start. `None`, the default, is a bar of
+ * every step taken. Left out when `None`.
+ */
+window?: ViewWindow, } | { "type": "problem", 
 /**
  * Not blank (battery clause 37).
  */
@@ -6490,7 +6828,84 @@ opens?: Record<string, string[]>,
  * clause 43). `None`, the default, is a list that is all of them.
  * Left out when `None`.
  */
-total?: number, };
+total?: number, 
+/**
+ * Which entries of a longer whole, such as a trace, the files come
+ * from, where that is a part (spec #2857, #2861,
+ * `knobas:adapter@1.14.0` and later): the shell says which under the
+ * rows, where `total` would say the first are shown. `None`, the
+ * default, is a list drawn from the whole. Left out when `None`.
+ */
+window?: ViewWindow, } | { "type": "values_by_step", 
+/**
+ * In order and apart: each begins after the one before it ends
+ * (battery clause 44).
+ */
+columns: Array<ValueColumn>, 
+/**
+ * In the order they happened, each in a column's range or before
+ * the first one (battery clause 44).
+ */
+writes: Array<ValueWrite>, 
+/**
+ * The values that stood before the first column, such as those the
+ * item started with. `None`, the default, draws no such column. Left
+ * out when `None`.
+ */
+before?: ValuesBefore, 
+/**
+ * The entry the block opens on: the one the address names, where
+ * the adapter reads one from it, else the one the item stands or
+ * stopped at, or the newest the block covers where its `window`
+ * leaves that one out. Counted from 0 in the item's whole record, unlike a
+ * [`Block::Timeline`]'s `focus`, which is a place among that block's
+ * own entries. It falls in a column, and is absent only where the
+ * block has none (battery clause 44). Left out when `None`.
+ */
+focus?: number, 
+/**
+ * The entry the item stands at: where a stopped one stopped, the
+ * newest one of a running item, whatever the block opens on. Its
+ * column is drawn in its tone in the grid and marked in *At a step*.
+ * Counted from 0 in the item's whole record, unlike a
+ * [`Block::Timeline`]'s `focus`. It falls in a column, or among the
+ * entries of the whole that `window` leaves out, and then no column
+ * is drawn so (battery clause 44): an entry the item stands at has a
+ * column, though it wrote nothing. `None`, the default, is an item
+ * that stands at `focus`, or a block without columns. Left out when
+ * `None`.
+ */
+stands?: number, 
+/**
+ * Which of the item's entries the block covers, where it is not all
+ * of them: the shell says so. Every column and write lies in it
+ * (battery clause 44). `None`, the default, is a block that covers
+ * them all. Left out when `None`.
+ */
+window?: ViewWindow, } | { "type": "picture", 
+/**
+ * The image, of one of [`PICTURE_TYPES`] and never changing. Its
+ * key names this one image wherever the source names it: knobas
+ * keeps the bytes by the key for the session, whatever address
+ * asked for them (battery clause 45).
+ */
+file: LooseFile, 
+/**
+ * The image's own width in pixels where known, with `height`,
+ * which the marks' boxes lie within; by the two the shell keeps the
+ * picture's room before the bytes are there. One without the other
+ * is refused (battery clause 45). Left out when `None`.
+ */
+width?: number, 
+/**
+ * Its height, with `width`. Left out when `None`.
+ */
+height?: number, 
+/**
+ * Drawn in order, a later one over an earlier. Absent on the wire
+ * reads as empty; left out when empty: the picture alone.
+ */
+marks?: Array<PictureMark>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell
@@ -6568,6 +6983,13 @@ deferred: boolean, blocks: Array<ViewBlock>, };
  * Every string in it is source text, interpolated.
  */
 export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, };
+
+/**
+ * Which part of a longer whole a block covers (spec #2857), both ends from 0
+ * and inclusive: `{ first: 27, last: 526, total: 527 }` is the newest 500
+ * entries of 527.
+ */
+export type ViewWindow = { first: number, last: number, total: number, };
 
 /**
  * Where the working tree stood when an answer was read: what the page keeps

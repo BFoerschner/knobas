@@ -962,13 +962,14 @@ async fn a_restored_backup_brings_back_the_keep_times_and_the_expiry_mark() {
     );
 }
 
-/// **A source's page pace and its *Ask before every write* survive the
-/// machine move** (user story 90; #2743, #2750, #2770). Each is a
-/// `knobas.setting` row keyed by the source, read back after a restore
-/// through the page's own readers.
+/// **What the reader set on an adapter page survives the machine move**: its
+/// source's pace and *Ask before every write* (user story 90 of spec #2719;
+/// #2743, #2750, #2770), and the view picked on its *values by step* blocks
+/// (spec #2857, #2863). Each is a `knobas.setting` row, read back after a
+/// restore through the page's own readers.
 #[tokio::test]
-async fn a_restored_backup_brings_back_a_source_s_page_pace_and_its_ask_switch() {
-    use knobas_app::sources::{asks, pace};
+async fn a_restored_backup_brings_back_what_the_reader_set_on_an_adapter_page() {
+    use knobas_app::sources::{asks, pace, values_view};
     use knobas_source::page::Pace;
 
     let source = knobas_db::test_util::scratch_database("pagesource").await;
@@ -979,6 +980,13 @@ async fn a_restored_backup_brings_back_a_source_s_page_pace_and_its_ask_switch()
     knobas_app::settings::write_value(&from, &asks::key("yard"), &serde_json::Value::Bool(true))
         .await
         .unwrap();
+    knobas_app::settings::write_value(
+        &from,
+        &values_view::key("wasm-fixture:survey-desk"),
+        &serde_json::json!("at_step"),
+    )
+    .await
+    .unwrap();
 
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("page.knobas");
@@ -997,5 +1005,12 @@ async fn a_restored_backup_brings_back_a_source_s_page_pace_and_its_ask_switch()
     assert!(
         asks::asks_first(&into, "yard").await.unwrap(),
         "the yard's writes still ask first"
+    );
+    assert_eq!(
+        values_view::picked(&into, "wasm-fixture:survey-desk")
+            .await
+            .unwrap(),
+        Some(values_view::ValuesView::AtStep),
+        "the desk still opens its values at a step"
     );
 }

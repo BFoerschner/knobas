@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.13.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.14.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -231,8 +231,12 @@ mod long_poll;
 mod messages;
 #[cfg(since_1_8)]
 mod monitors;
+#[cfg(since_1_14)]
+mod pictures;
 #[cfg(since_1_5)]
 mod tickets;
+#[cfg(since_1_14)]
+mod variables;
 
 use chrono::{TimeZone, Utc};
 use knobas_adapter_sdk::log::{Level, log};
@@ -266,7 +270,8 @@ pub const PAGE: &str = "Survey desk";
 /// picked (#2735). From 1.11.0, `entry`: the entry of a transfer's trace a
 /// step of its steps bar opens (#2792). From 1.12.0, `in`: the field the
 /// search reads (#2824). From 1.13.0, `message`: the message a transfer's
-/// *Messages* tab picks (#2842).
+/// *Messages* tab picks (#2842). From 1.14.0, `from`: the entry of a long
+/// trace its window begins at (#2861).
 #[cfg(not(since_1_11))]
 pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
 /// [`PAGE_STATE_KEYS`] of the 1.11.0 build, with `entry` (#2792).
@@ -275,11 +280,17 @@ pub const PAGE_STATE_KEYS: [&str; 6] = ["tab", "state", "q", "range", "scope", "
 /// [`PAGE_STATE_KEYS`] of the 1.12.0 build, with `in` (#2824).
 #[cfg(all(since_1_12, not(since_1_13)))]
 pub const PAGE_STATE_KEYS: [&str; 7] = ["tab", "state", "q", "range", "scope", "entry", "in"];
-/// [`PAGE_STATE_KEYS`] from the 1.13.0 build on, with `message`: the
-/// message a transfer's *Messages* tab picks (#2842).
-#[cfg(since_1_13)]
+/// [`PAGE_STATE_KEYS`] of the 1.13.0 build, with `message`: the message a
+/// transfer's *Messages* tab picks (#2842).
+#[cfg(all(since_1_13, not(since_1_14)))]
 pub const PAGE_STATE_KEYS: [&str; 8] = [
     "tab", "state", "q", "range", "scope", "entry", "in", "message",
+];
+/// [`PAGE_STATE_KEYS`] from the 1.14.0 build on, with `from`: where the
+/// window of a long trace begins (#2861).
+#[cfg(since_1_14)]
+pub const PAGE_STATE_KEYS: [&str; 9] = [
+    "tab", "state", "q", "range", "scope", "entry", "in", "message", "from",
 ];
 
 /// How often the page is read again while it is shown, by default (#2742):
@@ -2043,6 +2054,11 @@ impl Adapter for Fixture {
                 .unwrap_or(0);
             knobas_adapter_sdk::memory::set_text(messages::ASKS, &(asked + 1).to_string())
                 .map_err(SourceError::protocol)?;
+        }
+        // A flow's picture (#2866), whichever transfer's address asks for it.
+        #[cfg(since_1_14)]
+        if let Some(answer) = pictures::loose_bytes(key, sink)? {
+            return Ok(Some(answer));
         }
         messages::loose_bytes(at, key, payload, sink)
     }
