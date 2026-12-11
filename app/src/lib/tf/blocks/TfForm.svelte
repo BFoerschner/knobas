@@ -73,16 +73,24 @@
       {@const problem = fieldProblem(field, edits)}
       {@const fid = `${id}-${field.id}`}
       {@const readOnly = field.read_only === true}
+      {@const wide = kind.type === "long_text" || kind.type === "on_off"}
+      <!-- A wide field and a tick take the whole row (Controls, *Forms*): a long text under its label, and an on/off a
+           tick with its label beside it, as a source action's dialog draws one. What stands under either does too. -->
+
+      {#if kind.type === "on_off"}
+        <label class="tf-ck" for={fid}
+          ><input id={fid} type="checkbox" role="switch" disabled={readOnly} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
+          {field.label}{#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}</label
+        >
+      {:else}
       <label for={fid}>{field.label}</label>
-      <div class="tf-bform-f" class:tf-bform-changed={mark !== null}>
+      <div class="tf-bform-f" class:tf-fwide={wide} class:tf-bform-changed={mark !== null}>
         {#if kind.type === "long_text"}
           <textarea id={fid} rows="3" readonly={readOnly} {value} oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
         {:else if kind.type === "choice"}
           <select id={fid} disabled={readOnly} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
             {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
           </select>
-        {:else if kind.type === "on_off"}
-          <input id={fid} type="checkbox" role="switch" disabled={readOnly} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
         {:else}
           <input
             id={fid}
@@ -96,9 +104,10 @@
         {/if}
         {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
       </div>
-      {#if problem !== null}<span class="tf-bform-bad" role="status">{problem}</span>{/if}
-      {#if mark !== null}<span class="tf-chg tf-bform-mark" title={mark}>{mark}</span>{/if}
-      {#if field.description !== undefined}<span class="tf-bform-desc">{field.description}</span>{/if}
+      {/if}
+      {#if problem !== null}<span class="tf-bform-bad" class:tf-bform-wide={wide} role="status">{problem}</span>{/if}
+      {#if mark !== null}<span class="tf-chg tf-bform-mark" class:tf-bform-wide={wide} title={mark}>{mark}</span>{/if}
+      {#if field.description !== undefined}<span class="tf-bform-desc" class:tf-bform-wide={wide}>{field.description}</span>{/if}
     {/each}
   </div>
   <div class="tf-bform-acts">

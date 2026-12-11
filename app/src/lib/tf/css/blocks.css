@@ -365,23 +365,22 @@ a.tf-vbs-v { text-decoration: none; }
 a.tf-picture-frame:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
 a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
 
-/* A form block (#2872): its fields on the dialogs' form grid, a label column and a field column, no wider than a form
-   reads well; a field's hint beside it, and under it in the field's column what's wrong with it, its mark (*was → is*,
-   one line, whole in its title) and its description. *Reset* and *Save* at its end, the reason *Save* is off before them. */
+/* A form block (#2872): its fields on the one form grid (Controls, *Forms*), a label column and a field column, no
+   wider than a form reads well. A short field has its label beside it and its hint beside it; a long text takes the
+   whole row under its label, and an on/off is a tick on a row of its own. Under a field, in its column, what's wrong
+   with it, its mark (*was → is*, one line, whole in its title) and its description. *Reset* and *Save* at its end, the
+   reason *Save* is off just before them, as a dialog's footer says it. A read-only value draws no box to type in. */
 .tf-bform { max-width: 720px; margin: 12px 0; }
 .tf-bform-grid { --tf-label: calc(150px * var(--size-ui)); }
 .tf-bform-f { display: flex; gap: 8px; align-items: center; min-width: 0; }
-.tf-bform-f > :is(input:not([type="checkbox"]), select, textarea) { flex: 1; min-width: 0; }
-.tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > :is(select, input):disabled { background: transparent; color: var(--ink-2); }
+.tf-bform-f > :is(input, select, textarea) { flex: 1; min-width: 0; }
+.tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > select:disabled { background: transparent; color: var(--ink-2); }
 .tf-bform-hint { flex: none; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-bform-grid.tf-formgrid > span:is(.tf-bform-desc, .tf-bform-bad, .tf-bform-mark) { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
 .tf-bform-grid.tf-formgrid > span.tf-bform-bad { color: var(--err); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-mark { color: var(--info); font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tf-bform-grid.tf-formgrid > .tf-ck > .tf-bform-hint { align-self: center; }
 .tf-bform-acts { display: flex; gap: var(--control-gap); align-items: center; justify-content: flex-end; margin-top: 12px; }
-.tf-bform-acts > .tf-dwhy { margin-right: auto; }
-/* A label stands level with its field's first line, a text area's too; a read-only value draws no box to type in. */
-.tf-bform-grid.tf-formgrid { align-items: start; }
-.tf-bform-grid.tf-formgrid > label { padding-top: 6px; }
 .tf-bform-grid.tf-formgrid > .tf-bform-f > :is(input, textarea)[readonly] { border-color: transparent; }
-.tf-bform-f > input[type="checkbox"] { margin: 9px 0 3px; }
 .tf-bform-grid.tf-formgrid > .tf-bform-f > input[aria-invalid="true"] { border-color: var(--err); }
