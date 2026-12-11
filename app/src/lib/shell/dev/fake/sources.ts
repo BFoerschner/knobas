@@ -13,6 +13,7 @@ import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
+import { failPictures, fakePictureBytes } from "./views/pictures";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
@@ -905,6 +906,8 @@ export function seed(params: URLSearchParams): void {
   // `?fake-page-message=<n>` (#2853): each transfer's invoice holds n lines of goods, a message to scroll.
   const invoiceLines = Number(params.get("fake-page-message"));
   if (Number.isFinite(invoiceLines) && invoiceLines > 0) lengthenInvoices(invoiceLines);
+  // `?fake-page-picture=large|gone|refused` (#2866): how the read of every transfer's picture ends, for a shot of its line.
+  failPictures(params.get("fake-page-picture"));
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
     installAdapter({ manifest, sha256: previewFor(manifest).confirm_sha256 });
@@ -1004,7 +1007,8 @@ export function handlers(): Handlers {
     loose_bytes: (args) => {
       const at = args["at"] as LooseAt;
       if (!("page" in at)) throw { code: "invalid", message: `${String(args["sourceId"] ?? "")}'s adapter reads no loose files`, source_id: null };
-      return fakeLooseBytes(at.page.path, args["file"] as LooseFile);
+      const file = args["file"] as LooseFile;
+      return fakePictureBytes(file.key) ?? fakeLooseBytes(at.page.path, file);
     },
     loose_piped: (args) => {
       const at = args["at"] as LooseAt;

@@ -93,6 +93,15 @@
 /* The rail's column is the reader's width (`--side-page-rail`, `side-width.svelte.ts`), as Builds' is; under 900 px it
    stacks and folds behind its bar (`.tf-railbar`, chrome.css), and its rows are `.tf-pl`'s (builds.css). */
 .tf-pv { position: relative; display: grid; grid-template-columns: var(--side-page-rail, 280px) minmax(0, 1fr); height: 100%; }
+/* What stands under a page's head is inset as the head is (`.tf-fhead`, 16 px on a narrow window), on both sides: every
+   block at the top of a section, the held line, and a line in the view's place (#2866). The head's own bands, the crumbs,
+   the header and the tabs, bring theirs. Zen keeps a file at the page's width. */
+.tf-pv { --page-inset: 22px; }
+.tf-pv section > .tf-blk > :not(.tf-crumbs, .tf-fhead, .tf-tabs), .tf-pv section > .tf-heldnote, .tf-pv .tf-full > :is(.tf-heldnote, .tf-cfail) { margin-inline: var(--page-inset); }
+.tf-pv section > .tf-blk > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt) { margin-block: 12px; }
+.tf-pv section > .tf-blk > .tf-fhead + .tf-item-facts { margin-block: 0 4px; }
+@media (max-width: 900px) { .tf-pv { --page-inset: 16px; } }
+.tf-main.tf-zen .tf-pv:has(.tf-filelist-view) { --page-inset: 0px; }
 .tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
 @media (max-width: 1240px) { .tf-pv { grid-template-columns: var(--side-page-rail, 240px) minmax(0, 1fr); } }
 @media (max-width: 900px) { .tf-pv { grid-template-columns: 1fr; height: auto; } }
@@ -122,7 +131,7 @@
 .tf-live-bad .tf-live-left { stroke: var(--warn); }
 .tf-live-bad .tf-live-w { color: var(--warn); font-weight: 600; }
 /* An answer with no head of its own draws the control above its sections, at the right. */
-.tf-live-bar { justify-content: flex-end; margin: 0 22px; }
+.tf-live-bar { justify-content: flex-end; margin: 0 var(--page-inset); }
 /* A page block's box (TfAdapterPage): it draws nothing, so a read can keep the one block that holds unsaved input. */
 .tf-blk { display: contents; }
 
@@ -298,4 +307,29 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-hist .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 /* A value asked for whole: in a box of its own, so the writes after it stay near. */
 .tf-vbs-hist li > .tf-vbs-whole { max-height: 320px; overflow-y: auto; }
+/* A narrower window wraps the head's actions and the views' bar, so what stands above takes more; and beside a history the
+   columns give the picked one their room. */
+@media (max-width: 1100px) { .tf-vbs-side, .tf-vbs-hist { max-height: clamp(200px, 100vh - 420px, 720px); } }
+@media (min-width: 901px) and (max-width: 1100px) { .tf-vbs-beside .tf-vbs-at { grid-template-columns: 130px minmax(0, 1fr); gap: 12px; } }
 @media (max-width: 900px) { .tf-vbs-at { grid-template-columns: minmax(0, 1fr); } .tf-vbs-side { position: static; max-height: 220px; } }
+
+/* A picture (spec #2857, #2866, `TfPicture.svelte`): an image on a light plate in either theme, since it is drawn for
+   white paper. So the plate is white and takes the light side's tones, whichever theme is on. It is as wide as the block,
+   and never wider than the picture's own size and the plate's edge (`--tf-picture-w`, set by the block once the size is known). */
+.tf-picture {
+  --ok: var(--ok-light, #1F7444); --warn: var(--warn-light, #8A5600); --err: var(--err-light, #B0262A); --info: var(--info-light, #2F55D4); --muted: var(--muted-light, #5F6975);
+  --focus: var(--focus-light, #2F55D4);
+  --tf-plate: #FFFFFF; color-scheme: light;
+  box-sizing: border-box; max-width: calc(var(--tf-picture-w) + 34px); margin: 12px 0; padding: 16px; background: var(--tf-plate); border: 1px solid var(--rule); border-radius: 6px;
+}
+/* The picture's room, kept from before its bytes are there where its size is known. */
+.tf-picture-room { position: relative; aspect-ratio: var(--tf-picture-ratio, auto); }
+.tf-picture-room > img { display: block; width: 100%; height: 100%; }
+.tf-picture-reading { margin: 0; color: var(--muted); font-size: calc(var(--t-sm) * var(--fs)); }
+/* A mark: the outline of its box in its tone, and the badge on the box's top-left corner, which keeps its size as the
+   picture is scaled. */
+.tf-picture-mark { --tone: var(--muted); position: absolute; box-sizing: border-box; border: 2px solid var(--tone); border-radius: 5px; text-decoration: none; }
+.tf-picture-mark.tf-ok { --tone: var(--ok); } .tf-picture-mark.tf-warn { --tone: var(--warn); } .tf-picture-mark.tf-err { --tone: var(--err); } .tf-picture-mark.tf-info { --tone: var(--info); }
+.tf-picture-badge { position: absolute; top: -10px; left: -10px; display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 20px; height: 20px; box-sizing: border-box; padding: 0 5px; border-radius: 10px; background: var(--tone); color: var(--tf-plate); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tf-picture-count { font-weight: 400; }
+a.tf-picture-mark:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }

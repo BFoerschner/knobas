@@ -226,7 +226,9 @@ impl SourceView {
                 // A loose file is read on a press; it writes nothing.
                 | Block::FileList { .. }
                 // A value says what was written, and a chip opens an address.
-                | Block::ValuesByStep { .. } => {}
+                | Block::ValuesByStep { .. }
+                // A mark opens a view state; it writes nothing.
+                | Block::Picture { .. } => {}
             }
         });
     }
@@ -416,6 +418,7 @@ impl SourceView {
                 Block::ValuesByStep { writes, before, .. } => held_values(writes, before.as_ref())
                     .filter_map(|(_, value)| value.file())
                     .collect(),
+                Block::Picture { file, .. } => vec![file],
                 _ => continue,
             };
             for file in files {
@@ -699,6 +702,116 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether every [`Block::Picture`] of the view, those an arrangement
+    /// holds too, can be drawn with its marks on it (spec #2857, #2866):
+    /// its loose file's key and path not empty, one that never changes (the
+    /// shell reads it once a session), of one of [`PICTURE_TYPES`]; a width
+    /// and a height, where given, of at least a pixel; and each mark
+    /// labelled, its tip, where given, not blank, its box not empty and
+    /// within the width and the height that are given, opening only keys of
+    /// `keys`, the view state its page names. A source that can't place its
+    /// marks hands none and says why in a [`Block::Note`]. Battery clause 45.
+    ///
+    /// # Errors
+    ///
+    /// The first picture or mark that breaks it, in words.
+    pub fn check_pictures(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Picture {
+                file,
+                width,
+                height,
+                marks,
+            } = block
+            else {
+                continue;
+            };
+            let LooseFile { key, path, .. } = file;
+            if key.trim().is_empty() {
+                return Err(format!(
+                    "the picture at {path:?} has a blank key: give it one that names this picture and no \
+                     other in the whole source; knobas hands it back to your byte read and keeps the bytes by it"
+                ));
+            }
+            if path.trim().is_empty() {
+                return Err(format!(
+                    "picture {key:?} has a blank path: it is what the picture is called where it can't be drawn"
+                ));
+            }
+            if !file.unchanging {
+                return Err(format!(
+                    "picture {key:?} is not marked as never changing: set `unchanging`, and give a changed \
+                     picture a key of its own; knobas reads a picture once a session"
+                ));
+            }
+            match &file.content_type {
+                None => {
+                    return Err(format!(
+                        "picture {key:?} names no content type: name one of {PICTURE_TYPES:?}"
+                    ));
+                }
+                Some(kind) if !PICTURE_TYPES.contains(&kind.as_str()) => {
+                    return Err(format!(
+                        "picture {key:?} is {kind:?}, which knobas does not draw: hand one of {PICTURE_TYPES:?}"
+                    ));
+                }
+                Some(_) => {}
+            }
+            for (side, size) in [("width", width), ("height", height)] {
+                if *size == Some(0) {
+                    return Err(format!(
+                        "picture {key:?} has a {side} of 0: leave it out where it is not known"
+                    ));
+                }
+            }
+            for (at, mark) in marks.iter().enumerate() {
+                let PictureMark { label, .. } = mark;
+                if label.trim().is_empty() {
+                    return Err(format!(
+                        "mark {at} of picture {key:?} has a blank label: it is what its badge says, such as \
+                         the number of the step it marks"
+                    ));
+                }
+                if mark.tip.as_ref().is_some_and(|tip| tip.trim().is_empty()) {
+                    return Err(format!(
+                        "mark {label:?} of picture {key:?} has a blank tip: it names the mark on hover and to a \
+                         screen reader; leave it out where you have none"
+                    ));
+                }
+                if mark.width == 0 || mark.height == 0 {
+                    return Err(format!(
+                        "mark {label:?} of picture {key:?} has an empty box ({} by {}): give it the box of \
+                         what it marks, in the picture's pixels",
+                        mark.width, mark.height
+                    ));
+                }
+                for (side, way, from, span, size) in [
+                    ("width", "across", mark.x, mark.width, width),
+                    ("height", "down", mark.y, mark.height, height),
+                ] {
+                    let to = u64::from(from) + u64::from(span);
+                    if let Some(size) = size
+                        && to > u64::from(*size)
+                    {
+                        return Err(format!(
+                            "mark {label:?} of picture {key:?} spans {from} to {to} {way}, past the picture's \
+                             {side} of {size}: where the boxes don't fit the picture, hand no marks and say \
+                             why in a note"
+                        ));
+                    }
+                }
+                let named = mark.state.iter().flat_map(|state| state.keys());
+                if let Some(state) = named.into_iter().find(|state| !keys.contains(state)) {
+                    return Err(format!(
+                        "mark {label:?} of picture {key:?} sets key {state:?}, which its page does not name \
+                         in `state_keys` ({keys:?})"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether only the view's table rows carry a bulk-able action (spec
     /// #2784, #2799): [`ViewAction::bulk`] picks rows to act on together, so
     /// on the toolbar, an actions block, a page head, a note or a problem
@@ -743,7 +856,8 @@ impl SourceView {
                 | Block::Steps { .. }
                 | Block::Timeline { .. }
                 | Block::FileList { .. }
-                | Block::ValuesByStep { .. } => None,
+                | Block::ValuesByStep { .. }
+                | Block::Picture { .. } => None,
             };
             if let Some(error) = found {
                 return Err(error);
@@ -825,7 +939,8 @@ impl SourceView {
                 | Block::Steps { .. }
                 | Block::Timeline { .. }
                 | Block::FileList { .. }
-                | Block::ValuesByStep { .. } => {}
+                | Block::ValuesByStep { .. }
+                | Block::Picture { .. } => {}
             }
         }
         Ok(())
@@ -1162,6 +1277,19 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   also where `window` says that the block covers part of it. The block
 ///   carries no entries itself. Battery clause 44. `knobas:adapter@1.14.0`
 ///   and later.
+/// - `picture`: An image with marks on it (spec #2857, #2866; CONTEXT.md
+///   *picture*), for an integration server the picture of a process model
+///   with the steps a process took. `file` names the image as a
+///   [`LooseFile`] that never changes, of one of [`PICTURE_TYPES`], so its
+///   bytes are never in the view: the shell reads them
+///   ([`Source::loose_bytes`](crate::Source::loose_bytes)) when the reader
+///   opens the place that draws the block, and keeps them for the session.
+///   It is drawn at the block's width, never above its own size, on a light
+///   plate in either theme, each [`PictureMark`] on its box at every width.
+///   An image that can't be read is a line in its place saying why. A source
+///   that can't place its marks hands none, and says so in a `note` of its
+///   own. For an adapter's page: an item's detail reads no bytes and says so
+///   in its place. Battery clause 45. `knobas:adapter@1.14.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -1488,6 +1616,28 @@ pub enum Block {
         #[ts(optional)]
         window: Option<ViewWindow>,
     },
+    Picture {
+        /// The image, of one of [`PICTURE_TYPES`] and never changing. Its
+        /// key names this one image wherever the source names it: knobas
+        /// keeps the bytes by the key for the session, whatever address
+        /// asked for them (battery clause 45).
+        file: LooseFile,
+        /// The image's own width in pixels where known, which the marks'
+        /// boxes lie within; the shell keeps its room before the bytes are
+        /// there. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        width: Option<u32>,
+        /// Its height, as `width`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        height: Option<u32>,
+        /// Drawn in order, a later one over an earlier. Absent on the wire
+        /// reads as empty; left out when empty: the picture alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<PictureMark>>", optional)]
+        marks: Vec<PictureMark>,
+    },
 }
 
 impl Block {
@@ -1519,7 +1669,8 @@ impl Block {
             | Block::Steps { .. }
             | Block::Problem { .. }
             | Block::FileList { .. }
-            | Block::ValuesByStep { .. } => Vec::new(),
+            | Block::ValuesByStep { .. }
+            | Block::Picture { .. } => Vec::new(),
         }
     }
 
@@ -1548,7 +1699,8 @@ impl Block {
             | Block::Steps { .. }
             | Block::Problem { .. }
             | Block::FileList { .. }
-            | Block::ValuesByStep { .. } => Vec::new(),
+            | Block::ValuesByStep { .. }
+            | Block::Picture { .. } => Vec::new(),
         }
     }
 
@@ -2028,6 +2180,49 @@ pub struct FileListEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub line: Option<String>,
+}
+
+/// The media types a [`Block::Picture`] may name (#2866): what the shell
+/// draws as an image, an SVG among them, which it never draws inline, so it
+/// runs no script.
+pub const PICTURE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/svg+xml"];
+
+/// One mark on a [`Block::Picture`] (spec #2857, #2866): a box in the
+/// image's own pixels, drawn as its outline in its tone, with its label on a
+/// badge at the box's top-left corner. Within the picture's width and height
+/// where those are given (battery clause 45).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct PictureMark {
+    /// The box's left edge, from the image's.
+    pub x: u32,
+    /// The box's top edge, from the image's.
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    /// What the badge says: for a step, its number. Not blank (battery
+    /// clause 45).
+    pub label: String,
+    pub tone: Tone,
+    /// How often what it marks happened, drawn beside the label (*×6*): for
+    /// a step of a loop, how many passes ran it. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub count: Option<u64>,
+    /// Said on hover and to a screen reader as the mark's name, as a
+    /// [`Step`]'s `tip` is: for a step, its name and its state. Not blank
+    /// where given (battery clause 45). `None` says nothing on hover, and
+    /// the label and count name the mark. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tip: Option<String>,
+    /// The view state a press goes to, on the same page, source and path, in
+    /// place of the address's own, as a [`Step`]'s: every key it names is one
+    /// the page names (battery clause 45). `None` draws a mark no press
+    /// reaches. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "Record<string, string[]>")]
+    pub state: Option<crate::page::ViewState>,
 }
 
 /// What a view that names a loose file answered for (spec #2838, #2842): an
@@ -3172,6 +3367,30 @@ mod tests {
                     total: 527,
                 }),
             },
+            Block::Picture {
+                file: LooseFile {
+                    key: "model-load".into(),
+                    path: "Load/model".into(),
+                    content_type: Some("image/png".into()),
+                    size: Some(4012),
+                    unchanging: true,
+                    follows: None,
+                    item: None,
+                },
+                width: Some(720),
+                height: Some(120),
+                marks: vec![PictureMark {
+                    x: 40,
+                    y: 30,
+                    width: 96,
+                    height: 48,
+                    label: "1".into(),
+                    tone: Tone::Err,
+                    count: Some(6),
+                    tip: Some("Load, step 1 of 2".into()),
+                    state: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
+                }],
+            },
         ];
         for block in &probes {
             match block {
@@ -3195,10 +3414,120 @@ mod tests {
                 | Block::Tree { .. }
                 | Block::File { .. }
                 | Block::FileList { .. }
-                | Block::ValuesByStep { .. } => {}
+                | Block::ValuesByStep { .. }
+                | Block::Picture { .. } => {}
             }
         }
         probes
+    }
+
+    /// A picture (spec #2857, #2866, clause 45): an image that never changes,
+    /// its marks' boxes within its width and height where those are given,
+    /// each labelled and opening only keys its page names.
+    #[test]
+    fn a_picture_names_an_image_and_its_marks_lie_within_it() {
+        let view = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut block = serde_json::json!({ "type": "picture",
+                "file": { "key": "model-load", "path": "Load/model", "content_type": "image/png",
+                          "unchanging": true },
+                "width": 720, "height": 120,
+                "marks": [
+                    { "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok" },
+                    { "x": 624, "y": 72, "width": 96, "height": 48, "label": "2", "tone": "err",
+                      "count": 6, "tip": "Weigh, step 2 of 2", "state": { "tab": ["trace"] } },
+                ] });
+            change(&mut block);
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![serde_json::from_value(block).unwrap()],
+                }],
+            }])
+        };
+        let keys = ["tab".to_owned()];
+        let stands = |change: &dyn Fn(&mut serde_json::Value)| {
+            assert_eq!(view(change).check_pictures(&keys), Ok(()));
+        };
+        let refused = |change: &dyn Fn(&mut serde_json::Value), why: &str| {
+            let error = view(change).check_pictures(&keys).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        // A box may end at the picture's edge.
+        stands(&|_| {});
+        // Where no width or height is given, no box is held to one.
+        stands(&|block| {
+            block["marks"][1]["x"] = 9000.into();
+            block.as_object_mut().unwrap().remove("width");
+        });
+        for kind in ["image/jpeg", "image/gif", "image/svg+xml"] {
+            stands(&|block| block["file"]["content_type"] = kind.into());
+        }
+        refused(
+            &|block| block["marks"][1]["x"] = 625.into(),
+            r#"mark "2" of picture "model-load" spans 625 to 721 across, past the picture's width of 720"#,
+        );
+        refused(
+            &|block| block["marks"][1]["height"] = 49.into(),
+            r#"mark "2" of picture "model-load" spans 72 to 121 down, past the picture's height of 120"#,
+        );
+        refused(
+            &|block| block["marks"][0]["width"] = 0.into(),
+            r#"mark "1" of picture "model-load" has an empty box"#,
+        );
+        refused(
+            &|block| block["marks"][0]["label"] = " ".into(),
+            r#"mark 0 of picture "model-load" has a blank label"#,
+        );
+        refused(
+            &|block| block["marks"][1]["tip"] = " ".into(),
+            r#"mark "2" of picture "model-load" has a blank tip"#,
+        );
+        refused(
+            &|block| block["marks"][1]["state"] = serde_json::json!({ "view": ["x"] }),
+            r#"mark "2" of picture "model-load" sets key "view""#,
+        );
+        refused(
+            &|block| block["file"]["key"] = "".into(),
+            r#"the picture at "Load/model" has a blank key"#,
+        );
+        refused(
+            &|block| block["file"]["path"] = "".into(),
+            r#"picture "model-load" has a blank path"#,
+        );
+        refused(
+            &|block| block["file"]["unchanging"] = false.into(),
+            r#"picture "model-load" is not marked as never changing"#,
+        );
+        refused(
+            &|block| block["file"]["content_type"] = "image/webp".into(),
+            r#"picture "model-load" is "image/webp""#,
+        );
+        refused(
+            &|block| {
+                block["file"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("content_type");
+            },
+            r#"picture "model-load" names no content type"#,
+        );
+    }
+
+    /// A picture with no size and no marks reads as one, and writes neither
+    /// back; a mark's count, tip and view state are left out where it has
+    /// none.
+    #[test]
+    fn a_picture_s_optional_fields_are_left_out_where_there_are_none() {
+        let wire = serde_json::json!({ "type": "picture",
+            "file": { "key": "model-load", "path": "Load/model" } });
+        let bare: Block = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&bare).unwrap(), wire);
+        let mark = serde_json::json!({ "x": 1, "y": 2, "width": 3, "height": 4, "label": "1", "tone": "ok" });
+        let read: PictureMark = serde_json::from_value(mark.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), mark);
     }
 
     /// A `follows` names a loose file of the same view (#2848, clause 43):
@@ -3656,7 +3985,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 21, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 22, "a block lost its probe");
     }
 
     /// #2794: a timeline entry's `heading` and `chips`, a chip's `state` and

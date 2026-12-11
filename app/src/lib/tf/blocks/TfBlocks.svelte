@@ -8,7 +8,7 @@
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
   its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
-  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), a picture with its marks (#2866), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
   stays in view. An arrangement draws what it holds with this same renderer and the same host, each
   block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
   (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
@@ -147,7 +147,8 @@
     leftOut?: LeftOutHost | undefined;
     /**
      * How a file list's viewer reads the loose file picked (spec #2838, #2842): its bytes and a pipeline over them, from
-     * the source, for the address the view answered for. Absent on a detail, whose file list draws no viewer.
+     * the source, for the address the view answered for; and how a picture block reads its image (#2866). Absent on a
+     * detail, whose file list draws no viewer.
      */
     loose?: LooseReads | undefined;
     /**
@@ -230,6 +231,7 @@
   import TfTimeline from "./TfTimeline.svelte";
   import TfFileList from "./TfFileList.svelte";
   import TfValuesByStep from "./TfValuesByStep.svelte";
+  import TfPicture from "./TfPicture.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
@@ -374,6 +376,14 @@
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     <TfValuesByStep {block} kept={host.valuesView ?? null} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+  {:else if block.type === "picture"}
+    <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. -->
+    {@const [state, reads] = [host.viewState, host.loose]}
+    {#if state !== null && reads !== undefined}
+      <TfPicture file={block.file} width={block.width ?? null} height={block.height ?? null} marks={block.marks ?? []} {reads} hrefAt={(to) => state.hrefAt(to)} />
+    {:else}
+      <p class="tf-item-meta">A picture block is drawn on an adapter's page, not here.</p>
+    {/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

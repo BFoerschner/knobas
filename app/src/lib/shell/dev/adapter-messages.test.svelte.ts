@@ -144,6 +144,27 @@ test("under the watch a new message joins at the end, the drawn rows stay, and t
   expect([asked, piped], "a watch read asks the open viewer nothing").toEqual([[`${TRANSFER}-m1`], [`${TRANSFER}-m1`]]);
 });
 
+test("leaving the tab reads the open message again for nothing (#2866)", async () => {
+  const asked: string[] = [];
+  // The IDoc, which may change: the backend would ask the source for it anew.
+  await openPage(picking(4), countingBytes(asked));
+  await until(() => drawnAs() !== null && drawnAs() !== "reading", "the message never opened");
+  press(shown()!.querySelector('nav a[href$="tab=trace"]')!);
+  await until(() => viewer() === null, "the tab never closed");
+  expect(asked).toEqual([`${TRANSFER}-m4`]);
+});
+
+test("leaving the tab reads neither version of a comparison again (#2866)", async () => {
+  const asked: string[] = [];
+  await openPage(picking(5), countingBytes(asked));
+  await until(() => compare() !== null, "the message never opened");
+  press(compare()!);
+  await until(() => asked.length === 2, "the one before was never read");
+  press(shown()!.querySelector('nav a[href$="tab=trace"]')!);
+  await until(() => viewer() === null, "the tab never closed");
+  expect(asked).toEqual([`${TRANSFER}-m5`, `${TRANSFER}-m1`]);
+});
+
 test("an address naming a key the list does not hold says so in the viewer's place", async () => {
   await openPage(picking("rail-1-m9"));
   await until(() => files().length === 8, "the messages never drew");
