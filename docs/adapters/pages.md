@@ -312,7 +312,7 @@ A loose file stands in a [file list](#file-list) block, one `file` of each entry
 Only `key` and `path` are required. The fixture builds each message's entry from its table of messages. It names a `late` one's type and size only once its byte read left a note in the [kept memory](reference/interface.md#interface-memory-imported-since-180):
 
 ```rust
-let key = key(transfer, at + 1);
+let key = key(transfer, place);
 let known = !message.late || memory::get_text(&learned(&key)).is_some();
 let mut file = json!({
     "key": key,
@@ -326,7 +326,8 @@ if known {
 if let Some(place) = message.follows {
     file["follows"] = json!(self::key(transfer, place));
 }
-json!({ "file": file, "line": format!("Written by {step}") })
+// …
+json!({ "file": file(transfer, flow, place), "line": format!("Written by {step}") })
 // …
 json!({ "type": "file_list", "pick": PICK, "files": files })
 ```
@@ -442,7 +443,7 @@ Give a version written again the same `path` as the one it follows, so the reade
 The pick is in the address, under the `state_keys` key your file list names in `pick`, so anything that opens an address opens a loose file. The fixture opens a message with the transfer's path and its *Messages* tab:
 
 ```rust
-fn opening(transfer: &str, place: usize) -> (String, Value) {
+pub(crate) fn opening(transfer: &str, place: usize) -> (String, Value) {
     let path = format!("{}{transfer}", crate::family::pages::TRANSFER);
     (
         path,

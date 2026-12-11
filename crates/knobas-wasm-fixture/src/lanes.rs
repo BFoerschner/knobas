@@ -74,6 +74,14 @@
 //!   failed at its step, `warn` waiting, `muted` paused). Instants are to
 //!   the millisecond and only grow, so two reads at one clock agree and a
 //!   later clock only adds entries at the end.
+//! * **Two flows with a loop** (#2859, spec #2857, from the 1.14.0 build
+//!   on), by the number of a rail transfer ([`LOOPED`]): of any twenty in a
+//!   row, as many as the yard holds at once, two walk [`COUNT`] to its end
+//!   and one fails in its third pass, and one walks [`TALLY`] and fails in
+//!   its last pass, its trace 527 entries long. Every other transfer walks
+//!   as in the older builds. A step of a looped flow is named by its place
+//!   in the flow and its pass ([`Spot`]), so a row's *step 3 of 5* stays the
+//!   flow's. What each entry of a trace changed is `crate::variables`'.
 //! * **The clock moves** by the seconds the kept memory holds under
 //!   [`AHEAD`], added to the pinned or wall-clock instant: a test sets it
 //!   through `"kept_script"` (`kept:set yard-ahead 600`), since a changed
@@ -102,11 +110,160 @@ pub const LANES: [(&str, &str, i64); 3] = [
 ];
 
 /// `(group, steps)` per flow a transfer runs.
+#[cfg(not(since_1_14))]
 pub const FLOWS: [(&str, &[&str]); 3] = [
     ("Discharge", &["Berth", "Unlash", "Lift", "Stack"]),
     ("Load", &["Pick", "Lift", "Lash", "Seal", "Sail"]),
     ("Restow", &["Unlash", "Lift", "Lash"]),
 ];
+/// `(group, steps)` per flow a transfer runs, with the two that loop
+/// (#2859), which only [`LOOPED`]'s transfers run.
+#[cfg(since_1_14)]
+pub const FLOWS: [(&str, &[&str]); 5] = [
+    ("Discharge", &["Berth", "Unlash", "Lift", "Stack"]),
+    ("Load", &["Pick", "Lift", "Lash", "Seal", "Sail"]),
+    ("Restow", &["Unlash", "Lift", "Lash"]),
+    (COUNT, &["Open", "Locate", "Scan", "Compare", "Close"]),
+    (TALLY, &["Unload", "Zero", "Place", "Weigh"]),
+];
+
+/// The flow that counts a lane's twelve bays, three steps a bay (#2859).
+#[cfg(since_1_14)]
+pub const COUNT: &str = "Count";
+/// The flow that weighs 130 boxes, two steps a box (#2859).
+#[cfg(since_1_14)]
+pub const TALLY: &str = "Tally";
+
+/// Which rail transfers run a flow with a loop (#2859), by the remainder of
+/// their number by 20: the flow, what they come to and, for one that fails,
+/// where. Twenty rail transfers start in the half hour the yard holds one,
+/// so it always holds one of each line. None runs across the full hour or
+/// half hour, where the tests pin the clock.
+#[cfg(since_1_14)]
+const LOOPED: [(i64, &str, Fate, Spot); 4] = [
+    (1, COUNT, Fate::Done, Spot::step(5)),
+    (6, COUNT, Fate::Failed, Spot::pass(4, 3)),
+    (11, COUNT, Fate::Done, Spot::step(5)),
+    (14, TALLY, Fate::Failed, Spot::pass(4, 130)),
+];
+
+/// A place in a transfer's walk: a step of its flow, from 1, and the pass of
+/// the loop the step is walked in, from 1, `None` outside a loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub step: usize,
+    pub pass: Option<usize>,
+}
+
+impl Spot {
+    /// Step `step`, outside a loop.
+    pub const fn step(step: usize) -> Self {
+        Self { step, pass: None }
+    }
+
+    /// Step `step` in pass `pass` of the loop.
+    #[cfg(since_1_14)]
+    pub const fn pass(step: usize, pass: usize) -> Self {
+        Self {
+            step,
+            pass: Some(pass),
+        }
+    }
+}
+
+/// How a flow is walked: each of its steps once, but for a loop's, which are
+/// walked in turn, pass after pass. A walk's **places** count each step
+/// walked, from 1, so a flow without a loop has as many as it has steps.
+#[derive(Clone, Copy, Debug)]
+pub struct Course {
+    pub steps: &'static [&'static str],
+    /// The first and the last step the loop repeats, and its passes.
+    pub repeats: Option<(usize, usize, usize)>,
+    /// How long one step takes, in seconds.
+    pub step_secs: i64,
+}
+
+impl Course {
+    /// The course of flow `flow`; `None` for no flow of the yard's.
+    pub fn of(flow: &str) -> Option<Self> {
+        let (_, steps) = FLOWS.iter().find(|(name, _)| *name == flow)?;
+        #[cfg(since_1_14)]
+        match flow {
+            COUNT => {
+                return Some(Self {
+                    steps,
+                    repeats: Some((2, 4, 12)),
+                    step_secs: STEP_SECS,
+                });
+            }
+            // A second a step: its 262 steps end well within the half hour.
+            TALLY => {
+                return Some(Self {
+                    steps,
+                    repeats: Some((3, 4, 130)),
+                    step_secs: 1,
+                });
+            }
+            _ => {}
+        }
+        Some(Self {
+            steps,
+            repeats: None,
+            step_secs: STEP_SECS,
+        })
+    }
+
+    /// How many places the walk has.
+    pub fn places(&self) -> usize {
+        match self.repeats {
+            Some((first, last, passes)) => self.steps.len() + (last + 1 - first) * (passes - 1),
+            None => self.steps.len(),
+        }
+    }
+
+    /// What stands at place `place`, the walk's last place past its end.
+    pub fn at(&self, place: usize) -> Spot {
+        let place = place.clamp(1, self.places());
+        let Some((first, last, passes)) = self.repeats else {
+            return Spot::step(place);
+        };
+        let long = last + 1 - first;
+        if place < first {
+            return Spot::step(place);
+        }
+        let into = place - first;
+        if into < long * passes {
+            return Spot {
+                step: first + into % long,
+                pass: Some(into / long + 1),
+            };
+        }
+        Spot::step(place - long * (passes - 1))
+    }
+
+    /// The place `spot` stands at: [`Self::at`]'s other way.
+    pub fn place(&self, spot: Spot) -> usize {
+        let Some((first, last, passes)) = self.repeats else {
+            return spot.step;
+        };
+        let long = last + 1 - first;
+        match spot.pass {
+            Some(pass) => spot.step + long * (pass.min(passes) - 1),
+            None if spot.step > last => spot.step + long * (passes - 1),
+            None => spot.step,
+        }
+    }
+
+    /// The name of the step at place `place`.
+    pub fn name(&self, place: usize) -> &'static str {
+        self.steps[self.at(place).step - 1]
+    }
+
+    /// `n` steps' time.
+    fn secs(&self, n: usize) -> i64 {
+        i64::try_from(n).unwrap_or(0) * self.step_secs
+    }
+}
 
 /// The state of a transfer the yard let go, which the mirror keeps (#2778).
 pub const REMOVED: &str = "removed";
@@ -115,7 +272,7 @@ pub const REMOVED: &str = "removed";
 /// stood. Only a write brings a transfer there.
 pub const ABORTED: &str = "aborted";
 
-/// How long one step takes.
+/// How long one step takes, but a `Tally`'s (#2859), which takes a second.
 pub const STEP_SECS: i64 = 10;
 
 /// How far back the yard holds transfers: half an hour.
@@ -368,6 +525,23 @@ fn once<R>(read: impl FnOnce() -> R) -> R {
     answer
 }
 
+/// `read`, with `landed` as the writes the kept memory holds and no channel
+/// written: a unit test on the host target, where the memory's import is not.
+#[cfg(all(test, since_1_14))]
+pub(crate) fn with_landed<R>(landed: &[(&str, Act, i64)], read: impl FnOnce() -> R) -> R {
+    let landed = landed
+        .iter()
+        .map(|(key, act, at)| ((*key).to_owned(), *act, *at));
+    let kept = Kept {
+        landed: landed.collect(),
+        channel_writes: ChannelWrites::default(),
+    };
+    ONCE.with(|once| *once.borrow_mut() = Some(std::rc::Rc::new(kept)));
+    let answer = read();
+    ONCE.with(|once| *once.borrow_mut() = None);
+    answer
+}
+
 /// Every write that landed, `(transfer key, act, instant)`, oldest first.
 fn all_landed() -> Vec<(String, Act, i64)> {
     memory::get_text(LANDED)
@@ -451,7 +625,7 @@ pub(crate) fn spelled_ms(ms: i64) -> String {
 }
 
 /// A number's bits stirred, so neighbours differ (splitmix64's finish).
-fn stir(mut x: u64) -> u64 {
+pub(crate) fn stir(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     x ^ (x >> 31)
@@ -488,9 +662,9 @@ struct Transfer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Standing {
     state: &'static str,
-    /// From 1.
-    step: usize,
-    /// When it came to this state and step.
+    /// Its place in its walk ([`Course`]), from 1.
+    place: usize,
+    /// When it came to this state and place.
     since: i64,
     finished: Option<i64>,
     /// The channel it waits on (#2802): the one its step uses, which was
@@ -499,13 +673,13 @@ struct Standing {
 }
 
 impl Standing {
-    /// Waiting at `step` on channel `on` (#2802), since `calls`, the middle
+    /// Waiting at `place` on channel `on` (#2802), since `calls`, the middle
     /// of the step, where it called the stopped channel.
     #[cfg(since_1_11)]
-    fn waiting_on(step: usize, calls: i64, on: &'static str) -> Self {
+    fn waiting_on(place: usize, calls: i64, on: &'static str) -> Self {
         Self {
             state: "waiting",
-            step,
+            place,
             since: calls,
             finished: None,
             on: Some(on),
@@ -522,19 +696,45 @@ impl Transfer {
         stir(((self.lane as u64) << 48) ^ self.number.unsigned_abs())
     }
 
-    fn flow(&self) -> (&'static str, &'static [&'static str]) {
-        FLOWS[usize::try_from(self.seed() % 3).unwrap_or(0)]
+    /// Its line of [`LOOPED`], where it runs a flow with a loop (#2859).
+    #[cfg(since_1_14)]
+    fn looped(&self) -> Option<&'static (i64, &'static str, Fate, Spot)> {
+        (LANES[self.lane].0 == "rail")
+            .then(|| LOOPED.iter().find(|l| l.0 == self.number.rem_euclid(20)))
+            .flatten()
+    }
+
+    /// The name of its flow.
+    fn flow(&self) -> &'static str {
+        #[cfg(since_1_14)]
+        if let Some((_, flow, ..)) = self.looped() {
+            return flow;
+        }
+        FLOWS[usize::try_from(self.seed() % 3).unwrap_or(0)].0
+    }
+
+    fn course(&self) -> Course {
+        Course::of(self.flow()).expect("a transfer runs a flow of the yard's")
     }
 
     fn fate(&self) -> Fate {
+        #[cfg(since_1_14)]
+        if let Some((_, _, fate, _)) = self.looped() {
+            return *fate;
+        }
         let place = self.number.rem_euclid(12) + 5 * self.lane as i64;
         FATES[usize::try_from(place.rem_euclid(12)).unwrap_or(0)]
     }
 
-    /// The step it fails or stops at: one of its last two, never before
-    /// the third, so the newest of the reefer lane is always running.
+    /// The place it fails or stops at: one of its last two, never before
+    /// the third, so the newest of the reefer lane is always running; a
+    /// looped one's is its line's.
     fn stops_at(&self) -> usize {
-        let steps = self.flow().1.len();
+        #[cfg(since_1_14)]
+        if let Some((_, _, _, at)) = self.looped() {
+            return self.course().place(*at);
+        }
+        let steps = self.course().steps.len();
         (steps - usize::try_from((self.seed() >> 8) % 2).unwrap_or(0)).max(3)
     }
 
@@ -568,31 +768,54 @@ impl Transfer {
 
     /// Where it stands at `now`, the writes that landed by then folded in.
     fn standing(&self, now: i64) -> Standing {
-        self.walk(now).0
+        self.walk(now, &mut Trace::unkept(self))
     }
 
-    /// Where it stands at `now` and its trace (#2790): the clock's walk up
-    /// to the first write that landed, then each write and the walk it
-    /// starts, up to the next.
-    fn walk(&self, now: i64) -> (Standing, Vec<Entry>) {
+    /// What its variables are derived from (#2859).
+    #[cfg(since_1_14)]
+    fn about(&self) -> crate::variables::About {
+        crate::variables::About {
+            flow: self.flow(),
+            seed: self.seed(),
+            container: self.container(),
+            bay: self.bay(),
+            fails: self.fate() == Fate::Failed,
+        }
+    }
+
+    /// The bay it is stowed at, from 1.
+    fn bay(&self) -> i64 {
+        i64::try_from((self.seed() >> 28) % 40).unwrap_or(0) + 1
+    }
+
+    /// Its trace at `now` (#2790), each entry with what it changed.
+    fn trace(&self, now: i64) -> Vec<Entry> {
+        let mut trace = Trace::new(self);
+        self.walk(now, &mut trace);
+        trace.told()
+    }
+
+    /// Where it stands at `now`, its way there written to `trace` (#2790):
+    /// the clock's walk up to the first write that landed, then each write
+    /// and the walk it starts, up to the next.
+    fn walk(&self, now: i64, trace: &mut Trace) -> Standing {
         let start = self.started();
         let writes: Vec<(Act, i64)> = landed(&self.key())
             .into_iter()
             .filter(|(_, at)| (start..=now).contains(at))
             .collect();
-        let mut trace = Trace::new(self);
         let first = writes.first().map_or(now, |(_, at)| *at);
         let mut standing = self.by_clock(first, &written().channel_writes);
         trace.by_clock(self, &standing);
         for (at, (act, when)) in writes.iter().enumerate() {
             let until = writes.get(at + 1).map_or(now, |(_, next)| *next);
-            let step = standing.step;
+            let place = standing.place;
             standing = match act {
                 Act::Pause => {
-                    trace.wrote(*when, "muted", step, "Paused by the reader");
+                    trace.wrote(*when, "muted", place, "Paused by the reader");
                     Standing {
                         state: "paused",
-                        step,
+                        place,
                         since: *when,
                         finished: None,
                         on: None,
@@ -604,37 +827,37 @@ impl Transfer {
                         Act::Recover => "Recovered by the reader",
                         _ => "Resumed by the reader",
                     };
-                    trace.wrote(*when, "info", step, words);
-                    self.run_from(step, (*when, until), *act == Act::Recover, &mut trace)
+                    trace.wrote(*when, "info", place, words);
+                    self.run_from(place, (*when, until), *act == Act::Recover, trace)
                 }
                 Act::Skip => {
-                    trace.wrote(*when, "info", step, "Skipped by the reader");
-                    self.run_from(step + 1, (*when, until), false, &mut trace)
+                    trace.wrote(*when, "info", place, "Skipped by the reader");
+                    self.run_from(place + 1, (*when, until), false, trace)
                 }
                 Act::Abort => {
-                    let name = self.flow().1[step - 1];
-                    trace.wrote(*when, "muted", step, "Aborted by the reader");
-                    trace.rested(*when, "muted", step, format!("Aborted at {name}."));
+                    let name = self.course().name(place);
+                    trace.wrote(*when, "muted", place, "Aborted by the reader");
+                    trace.rested(*when, "muted", place, format!("Aborted at {name}."));
                     Standing {
                         state: ABORTED,
-                        step,
+                        place,
                         since: *when,
                         finished: Some(*when),
                         on: None,
                     }
                 }
                 Act::Restart => {
-                    trace.wrote(*when, "info", step, "Restarted by the reader");
-                    self.run_from(1, (*when, until), false, &mut trace)
+                    trace.wrote(*when, "info", place, "Restarted by the reader");
+                    self.run_from(1, (*when, until), false, trace)
                 }
                 // A deleted transfer is read nowhere (`deleted_by`).
                 Act::Delete => standing,
             };
         }
-        (standing, trace.entries)
+        standing
     }
 
-    /// The walk a *Resume* or *Retry…* at `from` starts: `step` again, then
+    /// The walk a *Resume* or *Retry…* at `from` starts: `place` again, then
     /// each after it, to rest `done`; where it stands at `until`. A *Skip the
     /// step…* starts it at the step after (#2795): past the last, it rests
     /// `done` at once. A *Restart…* starts it at the first (#2813). A step
@@ -644,55 +867,60 @@ impl Transfer {
     /// it through.
     fn run_from(
         &self,
-        step: usize,
+        place: usize,
         (from, until): (i64, i64),
         recovers: bool,
         trace: &mut Trace,
     ) -> Standing {
-        let steps = self.flow().1.len();
-        let secs = |n: usize| i64::try_from(n).unwrap_or(0) * STEP_SECS;
+        let course = self.course();
+        let places = course.places();
         #[cfg(not(since_1_11))]
         let _ = recovers;
         #[cfg(since_1_11)]
         let kept = written();
-        for (n, s) in (step..=steps).enumerate() {
-            if from + secs(n) > until {
+        for (n, p) in (place..=places).enumerate() {
+            if from + course.secs(n) > until {
                 break;
             }
-            trace.heading(from + secs(n), s);
+            trace.reached(from + course.secs(n), p, false);
             #[cfg(since_1_11)]
             {
-                let calls = from + secs(n) + STEP_SECS / 2;
+                let calls = from + course.secs(n) + course.step_secs / 2;
                 if calls <= until
                     && !(recovers && n == 0)
-                    && let Some(on) = self.channel_stopped_at(s, calls, &kept.channel_writes)
+                    && let Some(on) = self.channel_stopped_at(p, calls, &kept.channel_writes)
                 {
-                    let name = self.flow().1[s - 1];
+                    let name = course.name(p);
                     let words = format!("Waits at {name}. Channel {on} is stopped.");
-                    trace.rested(calls, "warn", s, words);
-                    return Standing::waiting_on(s, calls, on);
+                    trace.rested(calls, "warn", p, words);
+                    return Standing::waiting_on(p, calls, on);
                 }
             }
         }
-        let done = from + secs(steps + 1 - step);
+        let done = from + course.secs(places + 1 - place);
         if done <= until {
-            trace.rested(done, "ok", steps, "Done".to_owned());
+            trace.rested(done, "ok", places, "Done".to_owned());
             return Standing {
                 state: "done",
-                step: steps,
+                place: places,
                 since: done,
                 finished: Some(done),
                 on: None,
             };
         }
-        let n = usize::try_from((until - from) / STEP_SECS).unwrap_or(0);
+        let n = usize::try_from((until - from) / course.step_secs).unwrap_or(0);
         Standing {
             state: "running",
-            step: (step + n).min(steps),
-            since: from + secs(n),
+            place: (place + n).min(places),
+            since: from + course.secs(n),
             finished: None,
             on: None,
         }
+    }
+
+    /// Whether the clock's walk fails at `place`.
+    fn fails_at(&self, place: usize) -> bool {
+        self.fate() == Fate::Failed && place == self.stops_at()
     }
 
     /// The words for where it stopped: why its step failed, or what it waits
@@ -703,6 +931,12 @@ impl Transfer {
             "The crane did not answer within 30 s.",
             "The seal number does not match the manifest.",
         ];
+        #[cfg(since_1_14)]
+        match self.flow() {
+            COUNT => return "The bay holds one container more than its plan.",
+            TALLY => return "The scale did not answer, three times over.",
+            _ => {}
+        }
         match self.fate() {
             Fate::Waiting => "Waits for a free straddle carrier.",
             Fate::Paused => "Paused by the yard's planner.",
@@ -733,79 +967,77 @@ impl Transfer {
     /// fate rests it before or at that instant rests by its fate.
     #[cfg(since_1_11)]
     fn stopped_on_channel(&self, now: i64, channel_writes: &str) -> Option<Standing> {
-        let start = self.started();
-        for (at, name) in self.flow().1.iter().enumerate() {
-            let step = at + 1;
-            let calls = start + i64::try_from(at).unwrap_or(0) * STEP_SECS + STEP_SECS / 2;
+        let (start, course) = (self.started(), self.course());
+        for place in 1..=course.places() {
+            let calls = start + course.secs(place - 1) + course.step_secs / 2;
             if calls > now {
                 return None;
             }
-            if crate::channels::of(self.lane, name).is_none() {
+            if crate::channels::of(self.lane, course.name(place)).is_none() {
                 continue;
             }
             let walked = self.by_fate(calls);
-            if walked.state != "running" || walked.step != step {
+            if walked.state != "running" || walked.place != place {
                 return None;
             }
-            if let Some(on) = self.channel_stopped_at(step, calls, channel_writes) {
-                return Some(Standing::waiting_on(step, calls, on));
+            if let Some(on) = self.channel_stopped_at(place, calls, channel_writes) {
+                return Some(Standing::waiting_on(place, calls, on));
             }
         }
         None
     }
 
-    /// The channel step `step` (from 1) uses, by reference, where it was
+    /// The channel the step at `place` uses, by reference, where it was
     /// stopped at `calls` with the landed channel writes `channel_writes` folded in;
     /// `None` for a step that uses none or one that ran (#2802).
     #[cfg(since_1_11)]
     fn channel_stopped_at(
         &self,
-        step: usize,
+        place: usize,
         calls: i64,
         channel_writes: &str,
     ) -> Option<&'static str> {
-        let name = self.flow().1[step - 1];
-        let channel = crate::channels::of(self.lane, name)?;
+        let channel = crate::channels::of(self.lane, self.course().name(place))?;
         (channel.standing_in(channel_writes, calls).state == "stopped").then_some(channel.reference)
     }
 
     /// Where its fate alone walks it by `now`, as if no write landed and no
     /// channel stopped.
     fn by_fate(&self, now: i64) -> Standing {
-        let start = self.started();
+        let (start, course) = (self.started(), self.course());
         let elapsed = (now - start).max(0);
-        let steps = self.flow().1.len();
+        let places = course.places();
         let stop = self.stops_at();
-        let step_secs = |step: usize| i64::try_from(step).unwrap_or(0) * STEP_SECS;
-        let rested = |state, step, at, finished: bool| Standing {
+        let rested = |state, place, at, finished: bool| Standing {
             state,
-            step,
+            place,
             since: start + at,
             finished: finished.then_some(start + at),
             on: None,
         };
+        let halfway = course.secs(stop - 1) + course.step_secs / 2;
         match self.fate() {
-            Fate::Done if elapsed >= step_secs(steps) => {
-                return rested("done", steps, step_secs(steps), true);
+            Fate::Done if elapsed >= course.secs(places) => {
+                return rested("done", places, course.secs(places), true);
             }
-            Fate::Failed if elapsed >= step_secs(stop) => {
-                return rested("failed", stop, step_secs(stop), true);
+            Fate::Failed if elapsed >= course.secs(stop) => {
+                return rested("failed", stop, course.secs(stop), true);
             }
-            Fate::Waiting | Fate::Paused if elapsed >= step_secs(stop - 1) + STEP_SECS / 2 => {
+            Fate::Waiting | Fate::Paused if elapsed >= halfway => {
                 let state = if self.fate() == Fate::Waiting {
                     "waiting"
                 } else {
                     "paused"
                 };
-                return rested(state, stop, step_secs(stop - 1) + STEP_SECS / 2, false);
+                return rested(state, stop, halfway, false);
             }
             _ => {}
         }
-        let step = usize::try_from(elapsed / STEP_SECS).unwrap_or(0) + 1;
+        let place = usize::try_from(elapsed / course.step_secs).unwrap_or(0) + 1;
         Standing {
             state: "running",
-            step,
-            since: start + step_secs(step - 1),
+            place,
+            since: start + course.secs(place - 1),
             finished: None,
             on: None,
         }
@@ -827,22 +1059,28 @@ impl Transfer {
 
     fn item(&self, source: &str, now: i64) -> SyncItem {
         let (key, name, _) = LANES[self.lane];
-        let (flow, steps) = self.flow();
+        let (flow, course) = (self.flow(), self.course());
         let standing = self.standing(now);
+        let spot = course.at(standing.place);
         let container = self.container();
-        let step_name = steps[standing.step - 1];
+        let step_name = course.name(standing.place);
         let mut payload = json!({
             "key": self.key(),
             "lane": { "key": format!("lane-{key}"), "name": name },
             "flow": flow,
             "container": container,
             "state": standing.state,
-            "steps": steps.len(),
-            "step": standing.step,
+            "steps": course.steps.len(),
+            "step": spot.step,
             "step_name": step_name,
             "started": spelled(self.started()),
             "finished": standing.finished.map(spelled),
         });
+        // The pass of the loop it stands in (#2859), so a draw from the
+        // record can tell; a flow without a loop has none.
+        if let Some(pass) = spot.pass {
+            payload["pass"] = json!(pass);
+        }
         // The channel it waits on (#2802), so a draw from the mirror can tell.
         if let Some(channel) = standing.on {
             payload["waits_on"] = json!(channel);
@@ -854,8 +1092,8 @@ impl Transfer {
             body_text: format!(
                 "{flow} of {container} on the {name}: {} at {step_name}, step {} of {}",
                 standing.state,
-                standing.step,
-                steps.len()
+                spot.step,
+                course.steps.len()
             ),
             author: None,
             updated_at: Some(instant(standing.since)),
@@ -879,70 +1117,156 @@ pub struct Entry {
     pub heading: bool,
     /// From 1.
     pub step: usize,
+    /// The pass of the loop it was made in (#2859), from 1; `None` outside
+    /// a loop.
+    pub pass: Option<usize>,
     pub step_name: &'static str,
     pub text: String,
+    /// What it says happened (#2859), which `changes` is drawn from.
+    pub told: Told,
+    /// What it changed (#2859), in order; filled by
+    /// [`crate::variables::fill`] once the trace is whole.
+    #[cfg(since_1_14)]
+    pub changes: Vec<crate::variables::Change>,
+}
+
+/// What a trace entry tells (#2859).
+#[cfg_attr(not(since_1_14), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    /// Its step began: a heading.
+    Began,
+    /// Its step did its work, which [`TALLY`]'s steps say apart.
+    Worked,
+    /// Its step failed at its n-th attempt and tries again.
+    Tried(usize),
+    /// A write of the reader's landed.
+    Wrote,
+    /// It came to rest, in the tone the entry has.
+    Rested,
 }
 
 /// A trace as it is built, oldest first.
 struct Trace {
+    /// What its variables are derived from (#2859).
+    #[cfg(since_1_14)]
+    about: crate::variables::About,
     seed: u64,
-    steps: &'static [&'static str],
+    course: Course,
+    /// Whether the entries are wanted: a read of where a transfer stands
+    /// walks it too, and leaves them out.
+    kept: bool,
     entries: Vec<Entry>,
 }
 
 impl Trace {
     fn new(transfer: &Transfer) -> Self {
         Self {
+            #[cfg(since_1_14)]
+            about: transfer.about(),
             seed: transfer.seed(),
-            steps: transfer.flow().1,
+            course: transfer.course(),
+            kept: true,
             entries: Vec::new(),
         }
+    }
+
+    /// A trace nobody reads: the walk alone is wanted.
+    fn unkept(transfer: &Transfer) -> Self {
+        Self {
+            kept: false,
+            ..Self::new(transfer)
+        }
+    }
+
+    /// The entries, each with what it changed (#2859), from the 1.14.0
+    /// build on.
+    #[cfg_attr(not(since_1_14), allow(unused_mut))]
+    fn told(mut self) -> Vec<Entry> {
+        #[cfg(since_1_14)]
+        crate::variables::fill(&self.about, &mut self.entries);
+        self.entries
     }
 
     /// An entry at `secs`, its milliseconds within the second by its
     /// `rank` (a write 0–99, a heading 100–499, a rest 500–999), and never
     /// before the one before it.
-    fn push(&mut self, secs: i64, rank: u64, entry: (&'static str, bool, usize, String)) {
-        let (tone, heading, step, text) = entry;
+    fn push(&mut self, secs: i64, rank: u64, entry: (&'static str, Told, usize, String)) {
+        if !self.kept {
+            return;
+        }
+        let (tone, told, place, text) = entry;
         let (floor, span) = [(0, 100), (100, 400), (500, 500)][usize::try_from(rank).unwrap_or(0)];
         let n = u64::try_from(self.entries.len()).unwrap_or(0);
         let jitter = i64::try_from(floor + stir(self.seed ^ ((n << 3) | rank)) % span).unwrap_or(0);
         let at_ms =
             (secs * 1000 + jitter).max(self.entries.last().map_or(i64::MIN, |e| e.at_ms + 1));
+        let spot = self.course.at(place);
         self.entries.push(Entry {
             at_ms,
             tone,
-            heading,
-            step,
-            step_name: self.steps[step.clamp(1, self.steps.len()) - 1],
+            heading: told == Told::Began,
+            step: spot.step,
+            pass: spot.pass,
+            step_name: self.course.name(place),
             text,
+            told,
+            #[cfg(since_1_14)]
+            changes: Vec::new(),
         });
     }
 
-    fn heading(&mut self, secs: i64, step: usize) {
-        let text = format!("Step {step} of {}", self.steps.len());
-        self.push(secs, 1, ("info", true, step, text));
+    /// The step at `place` was reached at `secs`: its heading, and what
+    /// [`TALLY`]'s steps say besides (#2859): that they worked, or where
+    /// this one `fails`, each of its three attempts.
+    fn reached(&mut self, secs: i64, place: usize, fails: bool) {
+        let spot = self.course.at(place);
+        let text = format!("Step {} of {}", spot.step, self.course.steps.len());
+        let text = match spot.pass {
+            Some(pass) => format!("{text}, pass {pass}"),
+            None => text,
+        };
+        self.push(secs, 1, ("info", Told::Began, place, text));
+        #[cfg(not(since_1_14))]
+        let _ = fails;
+        #[cfg(since_1_14)]
+        if self.about.flow == TALLY {
+            let name = self.course.name(place);
+            if fails {
+                for n in 1..=3 {
+                    let text = format!("No answer from the scale, attempt {n} of 3");
+                    self.push(secs, 2, ("warn", Told::Tried(n), place, text));
+                }
+            } else {
+                let text = format!("{name} worked");
+                self.push(secs, 2, ("info", Told::Worked, place, text));
+            }
+        }
     }
 
-    fn wrote(&mut self, secs: i64, tone: &'static str, step: usize, text: &str) {
-        self.push(secs, 0, (tone, false, step, text.to_owned()));
+    fn wrote(&mut self, secs: i64, tone: &'static str, place: usize, text: &str) {
+        self.push(secs, 0, (tone, Told::Wrote, place, text.to_owned()));
     }
 
-    fn rested(&mut self, secs: i64, tone: &'static str, step: usize, text: String) {
-        self.push(secs, 2, (tone, false, step, text));
+    fn rested(&mut self, secs: i64, tone: &'static str, place: usize, text: String) {
+        self.push(secs, 2, (tone, Told::Rested, place, text));
     }
 
     /// The clock's walk of `transfer` to `standing`: a heading for each
     /// step it reached, and how it came to rest where it did.
     fn by_clock(&mut self, transfer: &Transfer, standing: &Standing) {
+        if !self.kept {
+            return;
+        }
         let start = transfer.started();
-        for step in 1..=standing.step {
-            self.heading(
-                start + i64::try_from(step - 1).unwrap_or(0) * STEP_SECS,
-                step,
+        for place in 1..=standing.place {
+            self.reached(
+                start + self.course.secs(place - 1),
+                place,
+                transfer.fails_at(place),
             );
         }
-        let name = self.steps[standing.step - 1];
+        let name = self.course.name(standing.place);
         let (tone, text) = match standing.state {
             "done" => ("ok", "Done".to_owned()),
             "failed" => (
@@ -962,7 +1286,7 @@ impl Trace {
             ),
             _ => return,
         };
-        self.rested(standing.since, tone, standing.step, text);
+        self.rested(standing.since, tone, standing.place, text);
     }
 }
 
@@ -973,7 +1297,26 @@ pub fn trace(key: &str, now: i64) -> Option<Vec<Entry>> {
     let transfer = transfer_of(key)?;
     let started = transfer.started();
     (started <= now && started > now - HISTORY_SECS && !transfer.deleted_by(now))
-        .then(|| transfer.walk(now).1)
+        .then(|| transfer.trace(now))
+}
+
+/// What the variables of the transfer keyed `key` are derived from (#2859):
+/// what `crate::variables`' functions take beside its trace. `None` for a key
+/// of no transfer.
+#[cfg(since_1_14)]
+#[allow(dead_code)] // Drawn from 1.14.0's blocks on (#2861, #2862).
+pub fn about(key: &str) -> Option<crate::variables::About> {
+    transfer_of(key).map(|transfer| transfer.about())
+}
+
+/// The entry that says how `trace` ends after its last step began: how the
+/// transfer came to rest, or the reader's write it stands at. `None` while
+/// the step runs.
+#[cfg_attr(not(since_1_11), allow(dead_code))]
+pub fn ends(trace: &[Entry]) -> Option<&Entry> {
+    let after = trace.iter().rposition(|entry| entry.heading)? + 1;
+    let mut rest = trace[after..].iter().rev();
+    rest.find(|entry| matches!(entry.told, Told::Rested | Told::Wrote))
 }
 
 /// A lane's transfers that started in `(after, until]`, oldest first.
@@ -1012,6 +1355,19 @@ pub fn full(source: &str, now: i64) -> Vec<SyncItem> {
     })
 }
 
+/// How long the clock walks a transfer of lane `lane` at most, in seconds:
+/// five steps, and on the rail lane, which runs the flows that loop
+/// (#2859), the longest of theirs.
+fn longest(lane: usize) -> i64 {
+    FLOWS
+        .iter()
+        .filter_map(|(flow, _)| Course::of(flow))
+        .filter(|course| course.repeats.is_none() || LANES[lane].0 == "rail")
+        .map(|course| course.secs(course.places()))
+        .max()
+        .unwrap_or(0)
+}
+
 /// A run's transfers from a cursor read at `since`: each that was running
 /// then and has moved by `now` (handed as gone when the yard no longer
 /// holds it), and each that started since and is kept.
@@ -1020,11 +1376,10 @@ pub fn since(source: &str, since: i64, now: i64) -> Vec<SyncItem> {
         if now <= since {
             return Vec::new();
         }
-        let longest = FLOWS.iter().map(|(_, s)| s.len()).max().unwrap_or(0);
-        let longest = i64::try_from(longest).unwrap_or(0) * STEP_SECS;
         let mut items = Vec::new();
         let forgotten = forgotten();
         for (lane, (_, _, every)) in LANES.iter().enumerate() {
+            let longest = longest(lane);
             for was in started_between(lane, since - longest - STEP_SECS, since) {
                 if !was.held(since) || was.standing(since).state != "running" {
                     continue;
@@ -1119,6 +1474,9 @@ pub struct Held {
     pub state: &'static str,
     /// From 1.
     pub step: usize,
+    /// The pass of the loop it stands in (#2859), from 1; `None` outside a
+    /// loop.
+    pub pass: Option<usize>,
     pub steps: usize,
     pub step_name: &'static str,
     /// Unix seconds.
@@ -1191,12 +1549,18 @@ fn record(payload: &Value, states: &[&'static str]) -> Option<(Transfer, Held)> 
         .iter()
         .copied()
         .find(|state| payload.get("state").and_then(Value::as_str) == Some(*state))?;
-    let steps = transfer.flow().1.len();
-    let step = payload
-        .get("step")
-        .and_then(Value::as_u64)
-        .and_then(|step| usize::try_from(step).ok())?
-        .clamp(1, steps);
+    let number = |key: &str| {
+        let n = payload.get(key).and_then(Value::as_u64)?;
+        usize::try_from(n).ok()
+    };
+    let course = transfer.course();
+    let step = number("step")?.clamp(1, course.steps.len());
+    // The pass its record names (#2859), in a flow that loops alone.
+    let pass = number("pass").filter(|_| course.repeats.is_some());
+    let spot = Spot {
+        step,
+        pass: pass.map(|pass| pass.max(1)),
+    };
     let finished = payload
         .get("finished")
         .and_then(Value::as_str)
@@ -1204,7 +1568,7 @@ fn record(payload: &Value, states: &[&'static str]) -> Option<(Transfer, Held)> 
         .map(|at| at.timestamp());
     let held = Held {
         waits_on: waits_on(payload),
-        ..transfer.shown(state, step, finished)
+        ..transfer.shown(state, spot, finished)
     };
     Some((transfer, held))
 }
@@ -1236,9 +1600,14 @@ pub fn as_kept(payload: &Value) -> Option<(Held, Vec<Entry>)> {
     let (transfer, held) = record(payload, &states)?;
     let mut trace = Trace::new(&transfer);
     let until = held.finished.unwrap_or(i64::MAX);
-    for step in 1..=held.step {
-        let at = held.started + i64::try_from(step - 1).unwrap_or(0) * STEP_SECS;
-        trace.heading(at.min(until), step);
+    let stands = trace.course.place(Spot {
+        step: held.step,
+        pass: held.pass,
+    });
+    for place in 1..=stands {
+        let at = held.started + trace.course.secs(place - 1);
+        let fails = held.state == "failed" && transfer.fails_at(place);
+        trace.reached(at.min(until), place, fails);
     }
     let name = held.step_name;
     let rest = match held.state {
@@ -1252,9 +1621,9 @@ pub fn as_kept(payload: &Value) -> Option<(Held, Vec<Entry>)> {
         _ => None,
     };
     if let (Some((tone, text)), Some(finished)) = (rest, held.finished) {
-        trace.rested(finished, tone, held.step, text);
+        trace.rested(finished, tone, stands, text);
     }
-    Some((held, trace.entries))
+    Some((held, trace.told()))
 }
 
 impl Transfer {
@@ -1262,27 +1631,32 @@ impl Transfer {
     fn shown_at(&self, standing: &Standing) -> Held {
         Held {
             waits_on: standing.on,
-            ..self.shown(standing.state, standing.step, standing.finished)
+            ..self.shown(
+                standing.state,
+                self.course().at(standing.place),
+                standing.finished,
+            )
         }
     }
 
-    /// It as the page lists it, in `state` at `step`, ended at `finished`.
-    fn shown(&self, state: &'static str, step: usize, finished: Option<i64>) -> Held {
-        let (flow, steps) = self.flow();
+    /// It as the page lists it, in `state` at `spot`, ended at `finished`.
+    fn shown(&self, state: &'static str, spot: Spot, finished: Option<i64>) -> Held {
+        let steps = self.course().steps;
         let seed = self.seed();
         Held {
             key: self.key(),
             lane: LANES[self.lane].1,
             lane_key: LANES[self.lane].0,
-            flow,
+            flow: self.flow(),
             container: self.container(),
             state,
-            step,
+            step: spot.step,
+            pass: spot.pass,
             steps: steps.len(),
-            step_name: steps[step - 1],
+            step_name: steps[spot.step - 1],
             started: self.started(),
             finished,
-            bay: i64::try_from((seed >> 28) % 40).unwrap_or(0) + 1,
+            bay: self.bay(),
             manifest: 800 + (seed >> 34) % 120_000,
             waits_on: None,
         }
@@ -1349,25 +1723,24 @@ pub fn stopped_words(key: &str) -> Option<&'static str> {
     transfer_of(key).map(|transfer| transfer.stopped_words())
 }
 
-/// The name of the step after `t`'s, `None` past its flow's last (#2795):
-/// where a *Skip the step…* goes on.
+/// The name of the step after `t`'s, `None` past its walk's last (#2795):
+/// where a *Skip the step…* goes on, the next pass' first step at the end of
+/// a pass (#2859).
 #[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn step_after(t: &Held) -> Option<&'static str> {
-    FLOWS
-        .iter()
-        .find(|(flow, _)| *flow == t.flow)
-        .and_then(|(_, steps)| steps.get(t.step).copied())
+    let course = Course::of(t.flow)?;
+    let next = 1 + course.place(Spot {
+        step: t.step,
+        pass: t.pass,
+    });
+    (next <= course.places()).then(|| course.name(next))
 }
 
 /// The name of `t`'s flow's first step (#2813): where a *Restart…* walks
 /// it from.
 #[cfg_attr(world = "1.8", allow(dead_code))]
 pub fn first_step(t: &Held) -> &'static str {
-    FLOWS
-        .iter()
-        .find(|(flow, _)| *flow == t.flow)
-        .and_then(|(_, steps)| steps.first().copied())
-        .unwrap_or_default()
+    Course::of(t.flow).map_or("", |course| course.name(1))
 }
 
 /// The transfer a key names: its lane and number.

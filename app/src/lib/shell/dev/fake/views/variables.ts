@@ -1,0 +1,245 @@
+/**
+ * `?fake-ipc`: what a transfer held as it went (#2859, spec #2857), as the fixture's 1.14.0 build derives it
+ * (`crates/knobas-wasm-fixture/src/variables.rs`, whose names, kinds and rules these are): a trace entry's changes, the
+ * start state a *Load* keeps, the variables before an entry, and the steps and passes of a trace. The values follow the
+ * fake's own transfers, so a number differs from the fixture's where its transfers do. Nothing here is drawn yet: the
+ * blocks of spec #2857 map it.
+ */
+import type { Tone } from "../../../../ipc/entity";
+import { messageName, messagesWrittenAt } from "./messages";
+
+/** The flow whose transfers keep the values they started with. */
+const STARTED = "Load";
+/** The flow that counts twelve bays, three steps a bay, and the one that weighs 130 boxes, two steps a box. */
+export const COUNT = "Count";
+export const TALLY = "Tally";
+/** How many bytes the failed count's `packingList` has: past the 64 KiB a block takes. */
+export const LONG_TEXT = 70_000;
+
+/** What a variable holds: text, or the transfer's message at a place, from 1 (`messages.ts`' `messageFile`). */
+export type HeldValue = { text: string } | { message: number };
+
+/** A variable and what it holds at one moment; `local` is the step it is local to, `null` for the transfer's own. */
+export interface Variable {
+  name: string;
+  local: string | null;
+  value: HeldValue;
+}
+
+/** One write of a trace entry: `before` is `null` where it had no value, `after` where it is gone with its step. */
+export interface Change {
+  name: string;
+  local: string | null;
+  before: HeldValue | null;
+  after: HeldValue | null;
+}
+
+/** What a trace entry tells, as the fixture's `lanes::Told`: `tried` is its n-th attempt. */
+export type Told = "began" | "worked" | "rested" | { tried: number };
+
+/** One entry of a transfer's trace, as the fixture's `lanes::Entry` (#2790, #2859). */
+export interface Entry {
+  at: number;
+  tone: Tone;
+  heading: boolean;
+  /** The step, from 1, and the pass of the loop it was made in, from 1; `null` outside a loop. */
+  step: number;
+  pass: number | null;
+  stepName: string;
+  text: string;
+  told: Told;
+  changes: Change[];
+}
+
+/** The entries of one step, or of one pass of a loop, as the fixture's `variables::Span`. */
+export interface Span {
+  /** The step's name, or the value of the variable that names the pass. */
+  label: string;
+  pass: number | null;
+  /** The step, or the pass' first one in the window, from 1. */
+  step: number;
+  /** Its first and last entry, as indices in the whole trace. */
+  first: number;
+  last: number;
+  tone: Tone;
+}
+
+/** The transfer a trace is of: what its variables are derived from. */
+export interface About {
+  flow: string;
+  /** Its place in the fake's log, which its numbers follow. */
+  seed: number;
+  container: string;
+  bay: number;
+  fails: boolean;
+}
+
+/** How a flow is walked: its steps once each, but for a loop's, which are walked pass after pass. */
+export interface Course {
+  steps: string[];
+  /** The first and the last step the loop repeats, and its passes. */
+  repeats: [number, number, number] | null;
+  stepSecs: number;
+}
+
+/** The course of the flow named `flow`, whose steps are `steps`. */
+export function courseOf(flow: string, steps: string[]): Course {
+  if (flow === COUNT) return { steps, repeats: [2, 4, 12], stepSecs: 10 };
+  if (flow === TALLY) return { steps, repeats: [3, 4, 130], stepSecs: 1 };
+  return { steps, repeats: null, stepSecs: 10 };
+}
+
+/** The steps of a walk in order, each with its pass: as many as the walk has places. */
+export function placesOf({ steps, repeats }: Course): { step: number; pass: number | null }[] {
+  const once = steps.map((_, at) => ({ step: at + 1, pass: null }));
+  if (repeats === null) return once;
+  const [first, last, passes] = repeats;
+  const looped = Array.from({ length: passes }, (_, n) => once.slice(first - 1, last).map(({ step }) => ({ step, pass: n + 1 })));
+  return [...once.slice(0, first - 1), ...looped.flat(), ...once.slice(last)];
+}
+
+const INSTRUCTIONS =
+  "Keep upright. Plug in within 30 minutes of landing and log the set point. Do not stack above tier 3, and leave the door side clear for the customs inspection booked at the gate.";
+
+/** The values `about` started with, by name; `null` for a flow that keeps none. */
+export function startOf(about: About): Variable[] | null {
+  if (about.flow !== STARTED) return null;
+  const started: [string, string][] = [["carrier", "Nordhafen Feeder"], ["container", about.container], ["instructions", INSTRUCTIONS], ["status", "booked"]];
+  return started.map(([name, text]) => ({ name, local: null, value: { text } }));
+}
+
+/** Fill each of `entries`, the whole trace of `about` oldest first, with what it changed; answers them. */
+export function filled(about: About, entries: Omit<Entry, "changes">[]): Entry[] {
+  const held = held0(about);
+  return entries.map((entry) => {
+    const changes = changesOf(about, entry, held);
+    apply(held, changes);
+    return { ...entry, changes };
+  });
+}
+
+/** Every variable as it stood before entry `at` of `trace`, `about`'s whole one, by name; at its length, as it stands now. */
+export function heldBefore(about: About, trace: readonly Entry[], at: number): Variable[] {
+  const held = held0(about);
+  for (const entry of trace.slice(0, at)) apply(held, entry.changes);
+  return [...held.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
+}
+
+const held0 = (about: About) => new Map((startOf(about) ?? []).map((one) => [one.name, one]));
+
+function apply(held: Map<string, Variable>, changes: readonly Change[]): void {
+  for (const { name, local, after } of changes) {
+    if (after === null) held.delete(name);
+    else held.set(name, { name, local, value: after });
+  }
+}
+
+type Set_ = [name: string, local: boolean, value: HeldValue];
+const REST: Partial<Record<Tone, string>> = { ok: "done", err: "stopped", warn: "waiting" };
+
+/** What `entry` writes over `held`: what was local to a step that is over goes first. */
+function changesOf(about: About, entry: Omit<Entry, "changes">, held: ReadonlyMap<string, Variable>): Change[] {
+  const sets: Set_[] = [];
+  if (entry.told === "began") sets.push(...began(about, entry));
+  else if (entry.told === "worked") {
+    if (about.flow === TALLY && entry.step === 4) sets.push(["weight", false, { text: `${upTo(entry.pass, (n) => gross(about, n))} kg` }]);
+  } else if (entry.told === "rested") sets.push(["status", false, { text: REST[entry.tone] ?? "held" }]);
+  else sets.push(["attempt", true, { text: String(entry.told.tried) }]);
+
+  const over = entry.told === "began" || (entry.told === "rested" && entry.tone === "ok");
+  const written: Change[] = [...held.values()]
+    .filter(({ name, local }) => over && local !== null && !sets.some((set) => set[0] === name))
+    .map(({ name, local, value }) => ({ name, local, before: value, after: null }));
+  for (const [name, local, value] of sets) {
+    const last = written.filter((change) => change.name === name).at(-1);
+    const before = last === undefined ? (held.get(name)?.value ?? null) : last.after;
+    if (!stands(before, value)) written.push({ name, local: local ? entry.stepName : null, before, after: value });
+  }
+  return written;
+}
+
+/** Whether `held` already stands for `value`: the same text, or the same message or a later version of it. */
+function stands(held: HeldValue | null, value: HeldValue): boolean {
+  if (held === null) return false;
+  if ("message" in held) return "message" in value && value.message <= held.message;
+  return "text" in value && value.text === held.text;
+}
+
+/** What the start of `entry`'s step sets, in order. */
+function began(about: About, { step, pass, stepName }: Omit<Entry, "changes">): Set_[] {
+  const { flow } = about;
+  const own = (name: string, text: string): Set_ => [name, false, { text }];
+  const local = (name: string, text: string): Set_ => [name, true, { text }];
+  const short = flow !== COUNT && flow !== TALLY;
+  const stopped = about.fails && flow === COUNT && pass === 3;
+  return [
+    own("status", STATUS[flow]?.[step - 1] ?? ""),
+    ...(step === 1 ? [own("container", about.container)] : []),
+    ...(flow === "Discharge" && step === 1 ? [own("instructions", INSTRUCTIONS)] : []),
+    ...(flow === COUNT && step === 1 ? [own("differences", "0"), own("packingList", packingList(about))] : []),
+    ...(flow === COUNT && step === 2 ? [own("bay", bayName(pass ?? 1))] : []),
+    ...(flow === COUNT && step === 3 ? [own("counted", String(upTo(pass, (n) => inBay(about, n))))] : []),
+    ...(stopped && step === 4 ? [own("differences", "1")] : []),
+    ...(flow === TALLY && step === 3 ? [own("box", String(pass ?? 1))] : []),
+    ...(short && step === 2 ? [own("bay", bayName(about.bay))] : []),
+    ...messagesWrittenAt(flow, step, pass).map((place): Set_ => [messageName(place), false, { message: place }]),
+    ...(stepName === "Unlash" ? [local("gang", `Gang ${(about.seed % 6) + 1}`)] : []),
+    ...(stepName === "Lift" ? [local("crane", `STS-0${(about.seed % 8) + 1}`)] : []),
+    ...(stepName === "Lash" ? [local("rods", String((about.seed % 9) + 8))] : []),
+    ...(stepName === "Scan" ? [local("reader", `RDR-${((pass ?? 1) % 3) + 1}`)] : []),
+    ...(stepName === "Compare" ? [local("expected", String(inBay(about, pass ?? 1) - (stopped ? 1 : 0)))] : []),
+    ...(stepName === "Weigh" ? [local("gross", `${gross(about, pass ?? 1)} kg`)] : []),
+  ];
+}
+
+/** What `status` says while a step runs, by flow: one word for a whole loop, so its passes do not each write it. */
+const STATUS: Record<string, string[]> = {
+  Discharge: ["berthing", "unlashing", "lifting", "stacking"],
+  Load: ["picking", "lifting", "lashing", "sealing", "sailing"],
+  Restow: ["unlashing", "lifting", "lashing"],
+  [COUNT]: ["opening", "counting", "counting", "counting", "closing"],
+  [TALLY]: ["unloading", "zeroing", "weighing", "weighing"],
+};
+
+const bayName = (bay: number) => `B${String(bay).padStart(2, "0")}`;
+const upTo = (pass: number | null, of: (n: number) => number) => Array.from({ length: pass ?? 1 }, (_, n) => of(n + 1)).reduce((a, b) => a + b, 0);
+/** How many containers a count finds in the bay of `pass`, and what box `pass` of a tally weighs, in kg. */
+const inBay = ({ seed }: About, pass: number) => 3 + ((seed + pass * 7) % 5);
+const gross = ({ seed }: About, pass: number) => 180 + ((seed * 31 + pass * 377) % 900);
+
+/** A count's packing list, a line a pallet: three, or for the one that fails {@link LONG_TEXT} bytes of them. */
+function packingList({ container, fails }: About): string {
+  const line = (_: unknown, n: number) => `${String(n + 1).padStart(5, "0")};${container};pallet;${((n + 1) % 24) + 1}\n`;
+  if (!fails) return Array.from({ length: 3 }, line).join("");
+  return Array.from({ length: Math.ceil(LONG_TEXT / 24) }, line).join("").slice(0, LONG_TEXT);
+}
+
+/** The entry that says how `trace` ends: how the transfer came to rest, its last; `undefined` while it runs. */
+export function endsOf(trace: readonly Entry[]): Entry | undefined {
+  const last = trace.at(-1);
+  return last?.told === "rested" ? last : undefined;
+}
+
+/**
+ * The steps and passes of `trace`, a whole one, whose entries lie in `first` to `last` (indices, both in), each cut to
+ * them: a block's columns and a steps bar's segments. Consecutive ones with a pass are one loop.
+ */
+export function spansOf(trace: readonly Entry[], first = 0, last = trace.length - 1): Span[] {
+  const spans: Span[] = [];
+  for (const [at, entry] of trace.entries()) {
+    const open = spans.at(-1);
+    if (open === undefined || (entry.heading && (entry.pass === null || entry.pass !== open.pass))) {
+      spans.push({ label: entry.stepName, pass: entry.pass, step: entry.step, first: at, last: at, tone: "ok" });
+    }
+    const span = spans.at(-1)!;
+    span.last = at;
+    const named = entry.pass === null ? undefined : entry.changes.filter(({ name }) => name === "bay" || name === "box").at(-1)?.after;
+    if (named != null && "text" in named) span.label = named.text;
+  }
+  const end = spans.at(-1);
+  if (end !== undefined) end.tone = endsOf(trace)?.tone ?? "info";
+  return spans
+    .filter((span) => span.last >= first && span.first <= last)
+    .map((span) => (span.first < first ? { ...span, first, step: trace[first]!.step } : span))
+    .map((span) => ({ ...span, last: Math.min(span.last, last) }));
+}

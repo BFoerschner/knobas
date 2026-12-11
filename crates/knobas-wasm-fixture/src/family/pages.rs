@@ -1542,7 +1542,7 @@ fn linked(_: &mut Value, _: &lanes::Held) {}
 #[cfg(since_1_13)]
 fn message_chips(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
     if entry.heading {
-        crate::messages::chips(&t.key, entry.step, t.steps)
+        crate::messages::chips(&t.key, t.flow, entry.step, entry.pass)
     } else {
         Vec::new()
     }
@@ -1565,7 +1565,7 @@ fn steps(trace: &[lanes::Entry]) -> Value {
         .filter(|(_, e)| e.heading)
         .collect();
     let last = headings.last().map(|(at, _)| *at);
-    let ends = last.and_then(|at| trace[at + 1..].last());
+    let ends = lanes::ends(trace);
     let steps: Vec<Value> = headings
         .iter()
         .map(|(at, entry)| {
@@ -1606,7 +1606,7 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>) -> Va
                 one["heading"] = json!(true);
             }
             let mut chips = message_chips(entry, t);
-            if matches!(entry.tone, "err" | "warn") {
+            if entry.told == lanes::Told::Rested && matches!(entry.tone, "err" | "warn") {
                 chips.push(
                     json!({ "label": t.lane, "path": "", "state": { "scope": [t.lane_key] } }),
                 );

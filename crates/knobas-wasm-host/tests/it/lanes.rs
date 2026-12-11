@@ -159,7 +159,7 @@ async fn a_later_run_from_the_cursor_shows_a_running_transfer_ended() {
     }
 
     // A second on nothing moves (a transfer starts, steps or rests only on
-    // a multiple of five seconds): the run hands nothing and keeps the
+    // a multiple of five seconds, but for a *Tally*, at rest by then): the run hands nothing and keeps the
     // cursor, though the clock it read moved.
     let idle_yard = yard(Some(noon() + Duration::seconds(91)));
     let (idle, kept) = synced(idle_yard.as_ref(), Some(next.clone())).await;

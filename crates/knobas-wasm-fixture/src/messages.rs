@@ -51,6 +51,7 @@
 //! The byte read does not look up whether the transfer it is asked about
 //! failed: a key of these shapes is answered for any transfer.
 
+use crate::lanes::{Course, Spot};
 use knobas_adapter_sdk::spi::page::PageAddress;
 use knobas_adapter_sdk::spi::view::LooseAt;
 use knobas_adapter_sdk::spi::{EntityRef, KindInfo};
@@ -143,34 +144,37 @@ fn learned(key: &str) -> String {
     format!("loose-learned:{key}")
 }
 
+/// The loose file transfer `transfer` of flow `flow` wrote as its message at
+/// `place` (from 1).
+pub(crate) fn file(transfer: &str, flow: &str, place: usize) -> Value {
+    let message = &MESSAGES[place - 1];
+    let key = key(transfer, place);
+    let known = !message.late || memory::get_text(&learned(&key)).is_some();
+    let mut file = json!({
+        "key": key,
+        "path": format!("{flow}/{}", message.name),
+        "unchanging": message.unchanging,
+    });
+    if known {
+        file["content_type"] = json!(message.content_type);
+        file["size"] = json!(message.bytes.len());
+    }
+    if let Some(place) = message.follows {
+        file["follows"] = json!(self::key(transfer, place));
+    }
+    file
+}
+
 /// The *Messages* tab of transfer `transfer` of flow `flow`, whose steps are
 /// `steps`: a file list of its messages in the order written, each with the
 /// step that wrote it under its name, picked by [`PICK`]; a failed one's
 /// three more after them (#2843).
 pub(crate) fn file_list(transfer: &str, flow: &str, steps: &[&str], failed: bool) -> Value {
-    let mut files: Vec<Value> = MESSAGES
-        .iter()
-        .enumerate()
-        .map(|(at, message)| {
-            let step = steps
-                .get(at % steps.len().max(1))
-                .copied()
-                .unwrap_or("Start");
-            let key = key(transfer, at + 1);
-            let known = !message.late || memory::get_text(&learned(&key)).is_some();
-            let mut file = json!({
-                "key": key,
-                "path": format!("{flow}/{}", message.name),
-                "unchanging": message.unchanging,
-            });
-            if known {
-                file["content_type"] = json!(message.content_type);
-                file["size"] = json!(message.bytes.len());
-            }
-            if let Some(place) = message.follows {
-                file["follows"] = json!(self::key(transfer, place));
-            }
-            json!({ "file": file, "line": format!("Written by {step}") })
+    let mut files: Vec<Value> = (1..=MESSAGES.len())
+        .map(|place| {
+            let by = writer(flow, steps.len(), place).step;
+            let step = steps.get(by - 1).copied().unwrap_or("Start");
+            json!({ "file": file(transfer, flow, place), "line": format!("Written by {step}") })
         })
         .collect();
     if failed {
@@ -292,7 +296,7 @@ fn unkept(payload: &Value, key: &str) -> Option<(Vec<u8>, String)> {
 
 /// The view state that opens transfer `transfer`'s message at `place` (from
 /// 1) on its *Messages* tab, and the address's path.
-fn opening(transfer: &str, place: usize) -> (String, Value) {
+pub(crate) fn opening(transfer: &str, place: usize) -> (String, Value) {
     let path = format!("{}{transfer}", crate::family::pages::TRANSFER);
     (
         path,
@@ -300,20 +304,48 @@ fn opening(transfer: &str, place: usize) -> (String, Value) {
     )
 }
 
-/// The place (from 1) of the step of a flow of `steps` steps that wrote the
-/// message at `place`: the steps write them in turn, as [`file_list`] says.
-fn written_by(place: usize, steps: usize) -> usize {
-    (place - 1) % steps.max(1) + 1
+/// Where flow `flow`, of `steps` steps, wrote the message at `place`: the
+/// steps write them in turn, a loop's in its first pass (#2859). The second
+/// `statusIn` of a flow with a loop is written in a later pass: a `Count`'s
+/// in its second, a `Tally`'s in its last but one, near its trace's end.
+fn writer(flow: &str, steps: usize, place: usize) -> Spot {
+    #[cfg(since_1_14)]
+    match (flow, place) {
+        (crate::lanes::COUNT, 5) => return Spot::pass(3, 2),
+        (crate::lanes::TALLY, 5) => return Spot::pass(4, 129),
+        (crate::lanes::COUNT, 2..=4) | (crate::lanes::TALLY, 3..=4) => {
+            return Spot::pass(place, 1);
+        }
+        _ => {}
+    }
+    #[cfg(not(since_1_14))]
+    let _ = flow;
+    Spot::step((place - 1) % steps.max(1) + 1)
+}
+
+/// The places of the messages step `step` of flow `flow`, of the yard's,
+/// wrote in pass `pass` (#2859).
+pub(crate) fn written_at(flow: &str, step: usize, pass: Option<usize>) -> Vec<usize> {
+    let steps = Course::of(flow).map_or(1, |course| course.steps.len());
+    (1..=MESSAGES.len())
+        .filter(|place| writer(flow, steps, *place) == Spot { step, pass })
+        .collect()
+}
+
+/// The variable the message at `place` was written to.
+#[cfg_attr(not(since_1_14), allow(dead_code))]
+pub(crate) fn name(place: usize) -> &'static str {
+    MESSAGES[place - 1].name
 }
 
 /// The chips of a trace entry of transfer `transfer` that heads step `step`
-/// (from 1) of a flow of `steps` steps (#2847): one for each message that
+/// (from 1) of flow `flow` in pass `pass` (#2847): one for each message that
 /// step wrote, named as the message, opening the *Messages* tab with it
 /// picked, and saying so where it is one written again, so two chips of one
 /// entry read apart. None for a step that wrote none.
-pub(crate) fn chips(transfer: &str, step: usize, steps: usize) -> Vec<Value> {
-    (1..=MESSAGES.len())
-        .filter(|place| written_by(*place, steps) == step)
+pub(crate) fn chips(transfer: &str, flow: &str, step: usize, pass: Option<usize>) -> Vec<Value> {
+    written_at(flow, step, pass)
+        .into_iter()
         .map(|place| {
             let (path, state) = opening(transfer, place);
             let message = &MESSAGES[place - 1];

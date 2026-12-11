@@ -557,6 +557,52 @@ async fn a_transfer_s_trace_holds_at_one_clock_grows_as_it_moves_and_ends_where_
     );
 }
 
+/// From the 1.14.0 build on the yard runs two flows that loop (#2859): a
+/// *Count*, whose steps name their pass and which stops in its third, and a
+/// *Tally*, whose trace holds 527 entries, the first 500 sent with how many
+/// there are. The 1.13.0 build's yard holds the same keys in the three flows
+/// it always had. What their entries changed is the fixture's own tests'.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_flows_that_loop_run_in_1_14_and_not_before() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let flows = |rows: &[knobas_source::table::TableRow]| {
+        let flows = rows.iter().map(|row| word(row, 3));
+        flows.collect::<std::collections::BTreeSet<_>>()
+    };
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    assert_eq!(
+        flows(&rows).into_iter().collect::<Vec<_>>(),
+        ["Count", "Discharge", "Load", "Restow", "Tally"]
+    );
+    let one = |flow: &str, state: &str| {
+        let found = rows
+            .iter()
+            .find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let stopped = trace_of(source.as_ref(), &one("Count", "failed")).await;
+    let (_, step, tone, _) = stopped.last().unwrap();
+    assert_eq!((step.as_str(), *tone), ("Compare", Tone::Err));
+    assert_eq!(stopped[stopped.len() - 2].3, "Step 4 of 5, pass 3");
+    let (entries, total) = timeline_of(source.as_ref(), &one("Tally", "failed")).await;
+    assert_eq!((entries.len(), total), (500, Some(527)));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),
+        config,
+    );
+    let before = yard_rows(older.as_ref()).await;
+    assert_eq!(
+        flows(&before).into_iter().collect::<Vec<_>>(),
+        ["Discharge", "Load", "Restow"]
+    );
+    let keys = |rows: &[knobas_source::table::TableRow]| {
+        rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&before), keys(&rows));
+}
+
 /// The kinds of block `address` answers, by their wire `type`.
 async fn block_types(source: &dyn Source, address: &PageAddress) -> Vec<String> {
     let view = source

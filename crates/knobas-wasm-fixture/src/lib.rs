@@ -233,6 +233,8 @@ mod messages;
 mod monitors;
 #[cfg(since_1_5)]
 mod tickets;
+#[cfg(since_1_14)]
+mod variables;
 
 use chrono::{TimeZone, Utc};
 use knobas_adapter_sdk::log::{Level, log};

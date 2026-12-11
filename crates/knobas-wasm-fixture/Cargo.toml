@@ -17,10 +17,10 @@ build = "../knobas-adapter-sdk/build.rs"
 # battery run is what holds both the SDK and the fixture to the SPI.
 #
 # A workspace member, so the gate's fmt and clippy see it; on the host target
-# it compiles to a library nothing loads.
+# it compiles to a library nothing loads but its own unit tests (#2859), which
+# hold the data a trace carries and call no import of the world.
 [lib]
 crate-type = ["cdylib"]
-test = false
 doctest = false
 
 [dependencies]

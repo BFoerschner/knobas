@@ -1,0 +1,364 @@
+//! What a transfer held as it went (#2859, spec #2857, interface 1.14.0):
+//! the variables behind its trace, invented, standing for adapter #57's P06,
+//! P16 and P17. Nothing is stored: [`fill`] derives every change from the
+//! trace's entries, which the clock and the writes give.
+//!
+//! * **A variable** is the transfer's **own**, which every step sees, or
+//!   **local** to one step, dropped when the next step begins or the
+//!   transfer ends well. No name is both.
+//! * **A value** is text or one of the transfer's messages
+//!   ([`crate::messages`]), by its place. `statusIn` is written twice, so it
+//!   has two versions; a message is never written back to an older one.
+//! * **An entry's changes** ([`Entry::changes`]) are its writes in order,
+//!   each with the value before and after, absent where it had none or has
+//!   none any more. Setting a value again that it holds is no change. One
+//!   entry may write one name twice: a `Discharge`'s first step writes both
+//!   versions of `statusIn`.
+//! * **The start state** ([`start`]) is kept by a [`STARTED`] alone.
+//! * **A span** ([`spans`]) is a step's entries, or a pass' of a loop,
+//!   labelled by the variable that names the pass: `bay` in a `Count` (`B01`
+//!   to `B12`), `box` in a `Tally` (`1` to `130`).
+//!
+//! The flows, by what they have of their own: a `Discharge` holds
+//! `instructions` longer than a line; a `Load` has a start state; a `Count`
+//! loops, and the one that fails in pass 3 holds a `packingList` of
+//! [`LONG_TEXT`] bytes, past the 64 KiB a block takes; a `Tally` has 527
+//! entries and a local `attempt` still held where it stopped.
+
+use crate::lanes::{COUNT, Entry, TALLY, Told, stir};
+use crate::messages;
+
+/// The flow whose transfers keep the values they started with.
+pub const STARTED: &str = "Load";
+
+/// How many bytes the failed `Count`'s `packingList` has.
+pub const LONG_TEXT: usize = 70_000;
+
+/// What a variable holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Value {
+    Text(String),
+    /// The transfer's message at this place, from 1 ([`messages::file`]).
+    Message(usize),
+}
+
+/// A variable and what it holds at one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Variable {
+    pub name: &'static str,
+    /// The step it is local to, by name; `None` for the transfer's own.
+    pub local: Option<&'static str>,
+    pub value: Value,
+}
+
+/// One write of a trace entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub name: &'static str,
+    /// The step it is local to, by name; `None` for the transfer's own.
+    pub local: Option<&'static str>,
+    /// `None` where it had no value.
+    pub before: Option<Value>,
+    /// `None` where it is gone with its step.
+    pub after: Option<Value>,
+}
+
+/// The entries of one step, or of one pass of a loop.
+#[allow(dead_code)] // Drawn by #2862's columns and #2865's ticks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    /// The step's name, or the value of the variable that names the pass.
+    pub label: String,
+    /// The pass, from 1; `None` for a step outside a loop.
+    pub pass: Option<usize>,
+    /// The step, or the pass' first one in the window, from 1.
+    pub step: usize,
+    /// Its first and last entry, as indices in the whole trace.
+    pub first: usize,
+    pub last: usize,
+    /// `ok` for one that passed, `info` where the transfer runs, else how
+    /// it came to rest there.
+    pub tone: &'static str,
+}
+
+/// The transfer a trace is of: what its variables are derived from.
+#[derive(Clone, Debug)]
+pub struct About {
+    pub flow: &'static str,
+    pub seed: u64,
+    pub container: String,
+    /// The bay it is stowed at, from 1.
+    pub bay: i64,
+    /// Whether the clock walks it to a failure.
+    pub fails: bool,
+}
+
+fn text(value: impl Into<String>) -> Value {
+    Value::Text(value.into())
+}
+
+/// The values `about` started with, by name; `None` for a flow that keeps
+/// none.
+pub fn start(about: &About) -> Option<Vec<Variable>> {
+    (about.flow == STARTED).then(|| {
+        [
+            ("carrier", text("Nordhafen Feeder")),
+            ("container", text(about.container.clone())),
+            ("instructions", text(INSTRUCTIONS)),
+            ("status", text("booked")),
+        ]
+        .into_iter()
+        .map(|(name, value)| Variable {
+            name,
+            local: None,
+            value,
+        })
+        .collect()
+    })
+}
+
+/// Words longer than a line.
+const INSTRUCTIONS: &str = "Keep upright. Plug in within 30 minutes of landing and log the set point. \
+Do not stack above tier 3, and leave the door side clear for the customs inspection booked at the gate.";
+
+/// Fill each of `entries`, the whole trace of `about` oldest first, with what
+/// it changed.
+pub fn fill(about: &About, entries: &mut [Entry]) {
+    let mut held = start(about).unwrap_or_default();
+    for entry in entries {
+        entry.changes = changes(about, entry, &held);
+        apply(&mut held, &entry.changes);
+    }
+}
+
+/// Every variable as it stood before entry `at` of `trace`, `about`'s whole
+/// one, by name: what a window that begins there found. At the trace's
+/// length, as it stands now.
+#[allow(dead_code)] // Drawn by #2862's column before a window.
+pub fn held_before(about: &About, trace: &[Entry], at: usize) -> Vec<Variable> {
+    let mut held = start(about).unwrap_or_default();
+    for entry in &trace[..at.min(trace.len())] {
+        apply(&mut held, &entry.changes);
+    }
+    held
+}
+
+fn apply(held: &mut Vec<Variable>, changes: &[Change]) {
+    for change in changes {
+        held.retain(|variable| variable.name != change.name);
+        if let Some(value) = change.after.clone() {
+            held.push(Variable {
+                name: change.name,
+                local: change.local,
+                value,
+            });
+        }
+    }
+    held.sort_by_key(|variable| variable.name);
+}
+
+/// What `entry` writes over `held`.
+fn changes(about: &About, entry: &Entry, held: &[Variable]) -> Vec<Change> {
+    let mut sets = Vec::new();
+    match entry.told {
+        Told::Began => began(about, entry, &mut sets),
+        Told::Worked if (about.flow, entry.step) == (TALLY, 4) => {
+            sets.push(("weight", false, text(weight(about, entry.pass))));
+        }
+        Told::Tried(n) => sets.push(("attempt", true, text(n.to_string()))),
+        Told::Rested => sets.push(("status", false, text(rest_word(entry.tone)))),
+        Told::Worked | Told::Wrote => {}
+    }
+    // The step before is over, or the transfer is: what was local to it goes.
+    let over = entry.told == Told::Began || (entry.told, entry.tone) == (Told::Rested, "ok");
+    let mut written: Vec<Change> = held
+        .iter()
+        .filter(|v| over && v.local.is_some() && !sets.iter().any(|(name, ..)| *name == v.name))
+        .map(|v| Change {
+            name: v.name,
+            local: v.local,
+            before: Some(v.value.clone()),
+            after: None,
+        })
+        .collect();
+    for (name, local, value) in sets {
+        let before = written
+            .iter()
+            .rev()
+            .find(|change| change.name == name)
+            .map(|change| change.after.clone())
+            .unwrap_or_else(|| {
+                let variable = held.iter().find(|v| v.name == name)?;
+                Some(variable.value.clone())
+            });
+        let stands = match (&before, &value) {
+            (Some(Value::Message(held)), Value::Message(place)) => place <= held,
+            (Some(before), value) => before == value,
+            (None, _) => false,
+        };
+        if !stands {
+            written.push(Change {
+                name,
+                local: local.then_some(entry.step_name),
+                before,
+                after: Some(value),
+            });
+        }
+    }
+    written
+}
+
+fn rest_word(tone: &str) -> &'static str {
+    match tone {
+        "ok" => "done",
+        "err" => "stopped",
+        "warn" => "waiting",
+        _ => "held",
+    }
+}
+
+/// What the start of `entry`'s step sets: `(name, local, value)`, in order.
+fn began(about: &About, entry: &Entry, sets: &mut Vec<(&'static str, bool, Value)>) {
+    let (step, pass) = (entry.step, entry.pass);
+    let mut own = |name, value| sets.push((name, false, value));
+    own("status", text(status(about.flow, step)));
+    if step == 1 {
+        own("container", text(about.container.clone()));
+    }
+    match (about.flow, step) {
+        ("Discharge", 1) => own("instructions", text(INSTRUCTIONS)),
+        (COUNT, 1) => {
+            own("differences", text("0"));
+            own("packingList", text(packing_list(about)));
+        }
+        (COUNT, 2) => own("bay", text(format!("B{:02}", pass.unwrap_or(1)))),
+        (COUNT, 3) => own("counted", text(counted(about, pass).to_string())),
+        (COUNT, 4) if fails_in(about, pass) => own("differences", text("1")),
+        (TALLY, 3) => own("box", text(pass.unwrap_or(1).to_string())),
+        (COUNT | TALLY, _) => {}
+        (_, 2) => own("bay", text(format!("B{:02}", about.bay))),
+        _ => {}
+    }
+    for place in messages::written_at(about.flow, step, pass) {
+        own(messages::name(place), Value::Message(place));
+    }
+    let local = match entry.step_name {
+        "Unlash" => Some(("gang", format!("Gang {}", about.seed % 6 + 1))),
+        "Lift" => Some(("crane", format!("STS-{:02}", (about.seed >> 4) % 8 + 1))),
+        "Lash" => Some(("rods", ((about.seed >> 8) % 9 + 8).to_string())),
+        "Scan" => Some(("reader", format!("RDR-{}", pass.unwrap_or(1) % 3 + 1))),
+        "Compare" => {
+            let more = usize::from(fails_in(about, pass));
+            Some(("expected", (in_bay(about, pass) - more).to_string()))
+        }
+        "Weigh" => Some(("gross", format!("{} kg", gross(about, pass.unwrap_or(1))))),
+        _ => None,
+    };
+    if let Some((name, value)) = local {
+        sets.push((name, true, text(value)));
+    }
+}
+
+/// What `status` says while step `step` of `flow` runs: one word for a whole
+/// loop, so its passes do not each write it.
+fn status(flow: &str, step: usize) -> &'static str {
+    let words: [&str; 5] = match flow {
+        "Discharge" => ["berthing", "unlashing", "lifting", "stacking", ""],
+        "Load" => ["picking", "lifting", "lashing", "sealing", "sailing"],
+        "Restow" => ["unlashing", "lifting", "lashing", "", ""],
+        COUNT => ["opening", "counting", "counting", "counting", "closing"],
+        _ => ["unloading", "zeroing", "weighing", "weighing", ""],
+    };
+    words[step - 1]
+}
+
+/// Whether `about`, a `Count`, finds more in the bay of `pass` than planned:
+/// the one that fails does in its third.
+fn fails_in(about: &About, pass: Option<usize>) -> bool {
+    about.fails && pass == Some(3)
+}
+
+/// How many containers a `Count` finds in the bay of `pass`.
+fn in_bay(about: &About, pass: Option<usize>) -> usize {
+    let pass = pass.unwrap_or(1) as u64;
+    3 + usize::try_from(stir(about.seed ^ pass) % 5).unwrap_or(0)
+}
+
+/// How many a `Count` has counted once it scanned the bay of `pass`.
+fn counted(about: &About, pass: Option<usize>) -> usize {
+    (1..=pass.unwrap_or(1))
+        .map(|n| in_bay(about, Some(n)))
+        .sum()
+}
+
+/// What box `n` of a `Tally` weighs, in kg.
+fn gross(about: &About, n: usize) -> u64 {
+    180 + stir(about.seed ^ ((n as u64) << 8)) % 900
+}
+
+/// What the boxes up to `pass` weigh together.
+fn weight(about: &About, pass: Option<usize>) -> String {
+    let all: u64 = (1..=pass.unwrap_or(1)).map(|n| gross(about, n)).sum();
+    format!("{all} kg")
+}
+
+/// A `Count`'s packing list, a line a pallet: three, or for the one that
+/// fails [`LONG_TEXT`] bytes of them.
+fn packing_list(about: &About) -> String {
+    let line = |n: usize| format!("{n:05};{};pallet;{}\n", about.container, n % 24 + 1);
+    if !about.fails {
+        return (1..=3).map(line).collect();
+    }
+    let mut list: String = (1..).map(line).take(LONG_TEXT / 24 + 1).collect();
+    list.truncate(LONG_TEXT);
+    list
+}
+
+/// The steps and passes of `trace`, a whole one, whose entries lie in `first`
+/// to `last` (indices, both in), each cut to them: a block's columns and a
+/// steps bar's segments. Consecutive ones of `pass` are one loop.
+#[allow(dead_code)] // Drawn by #2862's columns and #2865's ticks.
+pub fn spans(trace: &[Entry], (first, last): (usize, usize)) -> Vec<Span> {
+    let mut spans: Vec<Span> = Vec::new();
+    for (at, entry) in trace.iter().enumerate() {
+        let goes_on = spans.last().is_some_and(|span| {
+            !entry.heading || (entry.pass.is_some() && entry.pass == span.pass)
+        });
+        if !goes_on {
+            spans.push(Span {
+                label: entry.step_name.to_owned(),
+                pass: entry.pass,
+                step: entry.step,
+                first: at,
+                last: at,
+                tone: "ok",
+            });
+        }
+        let Some(span) = spans.last_mut() else {
+            continue;
+        };
+        span.last = at;
+        if entry.pass.is_some() {
+            let names = entry.changes.iter().rev();
+            let mut names = names.filter(|change| matches!(change.name, "bay" | "box"));
+            if let Some(Some(Value::Text(name))) = names.next().map(|change| &change.after) {
+                span.label.clone_from(name);
+            }
+        }
+    }
+    if let Some(span) = spans.last_mut() {
+        span.tone = crate::lanes::ends(trace).map_or("info", |end| end.tone);
+    }
+    spans.retain(|span| span.last >= first && span.first <= last);
+    for span in &mut spans {
+        if span.first < first {
+            span.first = first;
+            span.step = trace[first].step;
+        }
+        span.last = span.last.min(last);
+    }
+    spans
+}
+
+#[cfg(test)]
+mod tests;
