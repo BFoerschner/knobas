@@ -2,7 +2,8 @@
   The history of one name of a *values by step* block (spec #2857, #2864), beside the view it was opened from
   (`TfValuesByStep.svelte`): every write of it in the order they happened, each with its column, its time, what the name
   held and what it holds since, after what stood before the first column. The write it was opened at is marked and
-  brought into view.
+  brought into view. A block too narrow for both has it over the view's foot (`blocks.css`). Either way the page scrolls
+  nowhere as it opens or closes, so the view keeps its place.
 
   A text is drawn to its first characters, and whole on a press, where the other views cut it. A file is the chip that
   opens its address. A read adds its writes at the end; one whose window slid on drops some at the start, and the ones in
@@ -52,12 +53,6 @@
   }
   const long = (value: HeldValue | undefined) => value?.type === "text" && value.text.length > MOST;
 
-  let panel = $state<HTMLElement>();
-  // A narrow window's history stands at the view's top and not beside what was pressed. Guarded: jsdom has no `scrollIntoView`.
-  $effect(() => {
-    if (panel !== undefined && getComputedStyle(panel).position === "static") panel.scrollIntoView?.({ block: "nearest" });
-  });
-
   let list = $state<HTMLElement>();
   // As it opens, and as a press on another value moves the mark. A read moves none.
   $effect(() => {
@@ -88,7 +83,7 @@
   });
 </script>
 
-<div class="tf-vbs-hist" role="region" aria-label="History of {name}" bind:this={panel}>
+<div class="tf-vbs-hist" role="region" aria-label="History of {name}">
   <header class="tf-vbs-hhead">
     <div>
       <h3 class="tf-mono">{name}</h3>
