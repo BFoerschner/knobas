@@ -211,13 +211,16 @@
 /* What an item held by step (spec #2857, #2862), as the mockup's grid (`mockups/orchestra`, `.tf-or-vgrid`): a row a
    name, a column a step, a line while a value holds. Each column's width is its `col`'s (`values-grid.ts`), the last one
    takes the room left, and the names stay while the rest scrolls sideways. */
-.tf-vbs { margin: 12px 0; }
-.tf-vbs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vbs { container: vbs / inline-size; margin: 12px 0; }
+.tf-vbs-bar { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 12px; margin: 0 0 10px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vbs-bar .tf-fsearch { flex: none; width: 220px; }
 /* What the view draws, in the room the switch leaves: it wraps in its place, so the switch stays where it is from view to view. */
 .tf-vbs-says { flex: 1 1 320px; min-width: 0; }
+/* Their first line is level with the switch's words, and the rest goes under it. */
+.tf-vbs-says, .tf-vbs-part { line-height: 18px; padding-top: calc((var(--control-h-sm) - 18px) / 2); }
 .tf-vbs-part { margin-left: auto; color: var(--ink); }
-.tf-vbs-wrap { position: relative; overflow-x: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
+/* The grid's last column goes by the width of this box (`drawnWidth`). */
+.tf-vbs-wrap { container-type: inline-size; position: relative; overflow-x: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
 .tf-vbs-grid { position: relative; table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 0; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vbs-grid :is(th, td) { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--rule-2); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tf-vbs-grid tbody:last-child tr:last-child > * { border-bottom: 0; }
@@ -264,7 +267,7 @@ a.tf-vbs-v { text-decoration: none; }
 /* *At a step* (#2863), as the mockup's (`.tf-or-vsplit`): the columns down the side, scrolling on their own, and every name
    as the picked one left it. The side and a name's history end above the window's foot as the page opens, so the newest
    column and the marked write are in view. */
-.tf-vbs-at { display: grid; grid-template-columns: minmax(150px, 250px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.tf-vbs-at { display: grid; grid-template-columns: var(--vbs-side) minmax(0, 1fr); gap: 18px; align-items: start; }
 .tf-vbs-side { position: sticky; top: 16px; max-height: clamp(200px, 100vh - 360px, 720px); overflow-y: auto; overscroll-behavior: contain; padding: 4px 6px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
 .tf-vbs-step { display: flex; align-items: center; gap: 8px; width: 100%; height: 27px; padding: 0 8px; border: 0; border-radius: 4px; background: none; color: var(--ink); text-align: left; font-size: calc(var(--t-sm) * var(--fs)); cursor: pointer; }
 .tf-vbs-step > :first-child { flex: none; display: flex; }
@@ -292,16 +295,18 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-tbl .tf-vbs-v:not(.tf-chip) { display: inline; overflow-wrap: anywhere; white-space: normal; }
 .tf-vbs-tbl .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .tf-vbs-was { white-space: normal; overflow-wrap: anywhere; }
-.tf-vbs-c-name { width: 34%; } .tf-vbs-c-was { width: 30%; }
-.tf-vbs-c-when { width: 120px; } .tf-vbs-c-step { width: 18%; }
-.tf-vbs-c-step + .tf-vbs-c-name { width: 26%; }
+/* By the block's width, so that a value has all the room the rest leaves. */
+.tf-vbs-c-name { width: var(--vbs-name); } .tf-vbs-c-was { width: var(--vbs-was); }
+.tf-vbs-c-when { width: 120px; } .tf-vbs-c-step { width: var(--vbs-step); }
+.tf-vbs-writes { margin-left: 6px; white-space: nowrap; }
 .tf-vbs-ms { color: var(--muted); }
-/* A name's history (#2864), beside the view and as long as the window gives it: each write its column and its time over
-   what it was and what it became. */
-.tf-vbs-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
-.tf-vbs-beside { grid-template-columns: minmax(0, 1fr) clamp(260px, 30%, 340px); }
+/* A name's history (#2864), beside the view or over its foot and as long as the window gives it: each write its column and
+   its time over what it was and what it became. */
+.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); --vbs-step: clamp(90px, 14cqi, 190px); display: flex; flex-direction: column; gap: 18px; }
 .tf-vbs-view { min-width: 0; }
-.tf-vbs-hist { position: sticky; top: 16px; display: flex; flex-direction: column; min-width: 0; max-height: clamp(200px, 100vh - 360px, 720px); background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+/* Its room is after the view, so neither opening nor closing it moves a row: it stands at the window's foot until the view's
+   own end is in sight. */
+.tf-vbs-hist { position: sticky; bottom: 16px; z-index: 2; display: flex; flex-direction: column; min-width: 0; max-height: clamp(150px, 26vh, 220px); background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; box-shadow: var(--shadow); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vbs-hhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--rule-2); }
 .tf-vbs-hhead > div { min-width: 0; }
 .tf-vbs-hhead h3 { margin: 0; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
@@ -317,15 +322,18 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-hist .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 /* A value asked for whole: in a box of its own, so the writes after it stay near. */
 .tf-vbs-hist li > .tf-vbs-whole { max-height: 320px; overflow-y: auto; }
-/* A narrower window wraps the head's actions and the views' bar, so what stands above takes more; and beside a history the
-   columns give the picked one their room. */
-@media (max-width: 1100px) { .tf-vbs-side, .tf-vbs-hist { max-height: clamp(200px, 100vh - 420px, 720px); } }
-@media (min-width: 901px) and (max-width: 1100px) { .tf-vbs-beside .tf-vbs-at { grid-template-columns: 130px minmax(0, 1fr); gap: 12px; } }
+/* By the block's own width: the window's rail and insets take of it too. Where it's wide enough the history stands beside
+   the view and stays in view, and the steps and the names give the value their room. A narrower block has it over the
+   view's foot. */
+@container vbs (min-width: 861px) {
+  .tf-vbs-beside { --vbs-side: clamp(130px, 15cqi, 250px); --vbs-name: clamp(130px, 14cqi, 230px); --vbs-was: clamp(100px, 12cqi, 190px); --vbs-step: clamp(90px, 9cqi, 190px); display: grid; grid-template-columns: minmax(0, 1fr) clamp(260px, 26cqi, 340px); align-items: start; }
+  .tf-vbs-hist { top: 16px; bottom: auto; z-index: auto; box-shadow: none; max-height: clamp(200px, 100vh - 360px, 720px); }
+}
+/* A narrower window wraps the head's actions and the views' bar, so what stands above takes more. */
+@media (max-width: 1100px) { .tf-vbs-side { max-height: clamp(200px, 100vh - 420px, 720px); } }
 @media (max-width: 900px) { .tf-vbs-at { grid-template-columns: minmax(0, 1fr); } .tf-vbs-side { position: static; max-height: 220px; } }
-/* There the whole page scrolls, so a history can't keep in view: it's brought there as it opens (`TfValueHistory`). A window
-   narrower still, as a zoomed one is, leaves the values no room beside it, so it stands over them. */
-@media (max-width: 900px) { .tf-vbs-hist { position: static; } }
-@media (max-width: 760px) { .tf-vbs-beside { grid-template-columns: minmax(0, 1fr); } .tf-vbs-hist { order: -1; max-height: 220px; } }
+/* There the whole page scrolls and not this box, which would hold the history at its own foot. */
+@media (max-width: 900px) { .tf-pv .tf-bmain:has(.tf-vbs) { overflow: clip visible; } }
 
 /* A picture (spec #2857, #2866, `TfPicture.svelte`): an image on a light plate in either theme, since it is drawn for
    white paper. So the plate is white and takes the light side's tones, whichever theme is on. It is as wide as the block,

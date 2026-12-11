@@ -4,19 +4,22 @@
   many columns as it does, and ends in a mark where the name is gone with its path. The item's own names stand first, then
   the local ones, dashed. The column the item stands or stopped in is drawn in its tone.
 
-  - **The names stay** while the grid scrolls sideways, and each column's width follows from its label alone
-    (`values-grid.ts`), so a column that joins under the watch takes empty room and moves none of those drawn.
+  - **The names stay** while the grid scrolls sideways, and each column's width follows from its label
+    (`values-grid.ts`), so a column that joins under the watch takes empty room and moves none of those drawn. Where the
+    grid has room left, a column is as much wider as its chip takes to say all its words. That's settled while the column
+    is the newest drawn, so it moves none either. A grid a few pixels too wide gets them from its last column.
   - **It opens with its focus in view**, the column the address names or else the one the item stands in, set before the first frame paints. After that the scroll is the reader's: a read
     lands new columns and writes under it, and one whose window slid on leaves the columns in view where they are.
   - A value stands on one line, its first characters alone, whole on hover as far as a tip goes. A file is the chip that opens it.
   - **A press on a cell or a name** opens the name's history beside the grid (#2864), at the write whose value stands in
-    the cell. The scroll stays, but where the room the history takes would hide the pressed column.
+    the cell. The scroll stays, but where the room the history takes would hide the pressed column or the one the item stands in.
 -->
 <script lang="ts">
   import { tick, untrack } from "svelte";
   import type { PageLink, ValueColumn } from "../../ipc/entity";
+  import { thousands } from "../counted";
   import { held, nameButton } from "./TfHeldValue.svelte";
-  import { cellTip, columnEdges, columnWidth, gridCells, NAMES, scrolledOver, scrolledTo, type GridTracks } from "./values-grid";
+  import { cellTip, columnEdges, columnWidth, drawnWidth, gridCells, gridWidth, NAMES, scrolledOver, scrolledTo, trackWidth, widened, type GridTracks } from "./values-grid";
   import { tipWords, type ValueRow } from "./values-by-step";
   import { rowPressed, writeAt, type OpenHistory } from "./values-views";
 
@@ -53,7 +56,8 @@
   /** The columns across the grid: the names', the one before the first, each of the block's, and the room left over. */
   const across = $derived(columns.length + (before === undefined ? 2 : 3));
 
-  const tracks = $derived<GridTracks>({ before, columns });
+  let wider = $state.raw<ReadonlyMap<number, number>>(new Map());
+  const tracks = $derived<GridTracks>({ before, columns, wider });
   let scroller = $state<HTMLElement>();
   /** The columns last drawn, which the scroll stands over, and where it stood over them. Not reactive. */
   let drawn: GridTracks | undefined;
@@ -81,40 +85,89 @@
     }
   });
 
+  /** The first entry of the newest column whose chips were last looked at: those before it keep their width. Not reactive. */
+  let settled = -1;
+  // Before the first frame paints, and as a read brings columns. No width: the page is not laid out.
+  $effect(() => {
+    void rows;
+    const now = columns;
+    untrack(() => {
+      const box = scroller;
+      const from = settled;
+      settled = now.at(-1)?.first ?? settled;
+      if (box === undefined || box.clientWidth <= gridWidth(tracks)) return;
+      const lacks = new Map<number, number>();
+      for (const chip of box.querySelectorAll<HTMLElement>(".tf-vbs-c .tf-chip")) {
+        const at = columnOf(chip.closest("td")!);
+        if (at < 0 || now[at]!.first < from) continue;
+        // Both are whole pixels: a chip short of a part of one is cut too, so it gets one more.
+        const lack = chip.scrollWidth - chip.clientWidth;
+        if (lack > 0) lacks.set(at, Math.max(lacks.get(at) ?? 0, lack + 1));
+      }
+      if (lacks.size > 0) wider = widened(tracks, lacks, box.clientWidth);
+    });
+  });
+
+  /** The last column's width, and the band's over it: CSS of the scrolled box's own width, which an attribute can't say. */
+  const lastWidth = $derived.by(() => {
+    const width = columns.length === 0 ? "" : drawnWidth(tracks, columns.length - 1);
+    return (node: HTMLElement) => {
+      node.style.width = width;
+    };
+  });
+
   /** The column the item stands in, from the header down, behind the cells: one that spans several columns has no background in each. */
   const band = $derived.by(() => {
     const edges = columnEdges(tracks)[stands];
     if (edges === undefined) return undefined;
-    const { left, width } = edges;
+    const [left, width] = [edges.left, drawnWidth(tracks, stands)];
     return (node: HTMLElement) => {
       node.style.left = `${NAMES + left}px`;
-      node.style.width = `${width}px`;
+      node.style.width = width;
     };
   });
 
-  /** A press in `row`: on its name, or on the cell of a column, `-1` for the one before the first. */
+  /** The column a cell begins at, `-1` for the one before the first. */
+  function columnOf(cell: HTMLTableCellElement): number {
+    let at = before === undefined ? 0 : -1;
+    for (let left = cell.previousElementSibling; left instanceof HTMLTableCellElement && left.tagName === "TD"; left = left.previousElementSibling) at += left.colSpan;
+    return at;
+  }
+
+  /** A press in `row`: on its name, or on the cell of a column. */
   function pressed(event: MouseEvent, row: ValueRow) {
     const on = rowPressed(event);
     if (on === null) return;
     const cell = (event.target as Element).closest<HTMLTableCellElement>("td");
-    if (cell === null) return onopen(row, undefined, "name");
-    let at = before === undefined ? 0 : -1;
-    for (let left = cell.previousElementSibling; left instanceof HTMLTableCellElement && left.tagName === "TD"; left = left.previousElementSibling) at += left.colSpan;
+    if (cell === null) {
+      void keepInView(null);
+      return onopen(row, undefined, "name");
+    }
+    const at = columnOf(cell);
     if (at >= columns.length) return;
-    onopen(row, writeAt(row, at), on);
     void keepInView(event.clientX);
+    onopen(row, writeAt(row, at), on);
   }
 
-  /** The column under `x`, which a stretch over several columns doesn't say, kept in view once the history has its room. */
-  async function keepInView(x: number) {
+  /**
+   * The column the item stands in, where it was in view, and the one pressed at `x`, which a stretch over several columns
+   * doesn't say, kept in view once the history has its room. The pressed one comes first where there's no room for both.
+   */
+  async function keepInView(x: number | null) {
     const box = scroller;
-    if (box === undefined) return;
-    const over = x - box.getBoundingClientRect().left + box.scrollLeft - NAMES;
-    const column = columnEdges(tracks).find(({ left, width }) => over >= left && over < left + width);
+    if (box === undefined || box.clientWidth === 0) return;
+    const edges = columnEdges(tracks);
+    const over = x === null ? null : x - box.getBoundingClientRect().left + box.scrollLeft - NAMES;
+    const column = over === null ? undefined : edges.find(({ left, width }) => over >= left && over < left + width);
+    const on = edges[stands];
+    const seen = on !== undefined && on.left >= box.scrollLeft && NAMES + on.left + trackWidth(tracks, stands) / 2 <= box.scrollLeft + box.clientWidth;
     await tick();
-    if (column === undefined || box.clientWidth === 0) return;
-    const end = NAMES + column.left + column.width - box.clientWidth;
-    if (end > box.scrollLeft) box.scrollLeft = end;
+    for (const kept of [seen ? on : undefined, column]) {
+      if (kept === undefined) continue;
+      const end = NAMES + kept.left + kept.width - box.clientWidth;
+      if (end > box.scrollLeft) box.scrollLeft = end;
+    }
+    if (column !== undefined && column.left < box.scrollLeft) box.scrollLeft = column.left;
   }
 
   /** The most characters of a value a cell draws: more than its column shows. */
@@ -128,7 +181,7 @@
     <colgroup>
       <col width={NAMES} />
       {#if before !== undefined}<col width={columnWidth(before)} />{/if}
-      {#each columns as column, at (at)}<col width={columnWidth(column.label)} />{/each}
+      {#each columns as _, at (at)}<col width={trackWidth(tracks, at)} {@attach at === columns.length - 1 && lastWidth} />{/each}
       <col />
     </colgroup>
     <thead>
@@ -157,7 +210,7 @@
               {#each gridCells(row, columns.length) as cell (cell.at)}
                 {#if cell.kind === "set"}
                   <td class={["tf-vbs-c", { "tf-vbs-chg": cell.was !== undefined && !cell.ended }]} title={cellTip(cell)}
-                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{cell.sets}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
+                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{thousands(cell.sets)}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
                   >
                 {:else if cell.kind === "holds"}
                   <td class={["tf-vbs-line", { "tf-vbs-ends": cell.ends }]} colspan={cell.span} title={cellTip(cell)}><i></i><span class="tf-sr">holds</span></td>

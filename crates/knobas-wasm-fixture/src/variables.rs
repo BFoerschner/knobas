@@ -346,7 +346,7 @@ pub fn values_by_step(
             })
         })
         .collect();
-    let value = |value: &Value| held(transfer, about.flow, value);
+    let value = |value: &Value| held(transfer, about.flow, value, shown);
     let writes: Vec<Json> = trace[first..=last]
         .iter()
         .zip(first..)
@@ -403,7 +403,9 @@ pub(crate) fn named(name: &str, local: Option<&str>) -> Json {
 /// `value` of a variable of transfer `transfer` of flow `flow` as a view
 /// carries it: a text, cut where it is past [`VALUE_TEXT`], or the message as
 /// a loose file with the address that opens it, worded as its chip on *Trace*.
-pub fn held(transfer: &str, flow: &str, value: &Value) -> Json {
+/// Where the page has no *Messages* tab (`shown.messages`), a message is its
+/// words alone.
+pub(crate) fn held(transfer: &str, flow: &str, value: &Value, shown: &Shown) -> Json {
     match value {
         Value::Text(text) if text.len() > VALUE_TEXT => {
             let cut = &text[..text.floor_char_boundary(VALUE_TEXT)];
@@ -411,7 +413,10 @@ pub fn held(transfer: &str, flow: &str, value: &Value) -> Json {
         }
         Value::Text(text) => json!({ "type": "text", "text": text }),
         Value::Message(place) => {
-            let (path, state) = messages::opening(transfer, *place);
+            let Some(stay) = &shown.messages else {
+                return json!({ "type": "text", "text": messages::label(*place) });
+            };
+            let (path, state) = messages::opening(transfer, *place, stay);
             json!({
                 "type": "file", "file": messages::file(transfer, flow, *place),
                 "opens": { "label": messages::label(*place), "path": path, "state": state },

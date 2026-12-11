@@ -52,7 +52,8 @@
 //! step opens *Trace* at its entry (`entry`, the entry's index). *Trace*
 //! draws the trace as a *Timeline* block (#2794), at most
 //! `TIMELINE_ENTRIES` of it and how many there are, from the 1.14.0 build on
-//! the newest ones and the way to those before (`from`, [`Shown`], #2861),
+//! the newest ones, the way to those before (`from`, [`Shown`], #2861) and
+//! from there back to the newest,
 //! its `focus` the entry `entry` names (#2810); an entry where the transfer failed or waits
 //! carries a chip of its lane, which opens the yard's table scoped to it.
 //!
@@ -187,7 +188,10 @@ pub(crate) fn page_view_with_payload(
     {
         fixture.healthy()?;
         let tab = address.state.get("tab").and_then(|tab| tab.first());
-        let shown = Shown::of(address, Some(&kept), &trace);
+        let shown = Shown {
+            messages: None,
+            ..Shown::of(address, Some(&kept), &trace)
+        };
         return Ok(Some(decoded(dropped(
             &kept,
             &trace,
@@ -1254,7 +1258,7 @@ fn transfer(
             blocks.extend(diagram);
         } else {
             blocks.extend(problem(source, t, (yard, held), channels).map(|mut p| {
-                linked(&mut p, t);
+                linked(&mut p, t, shown);
                 p
             }));
             let mut facts = facts;
@@ -1495,7 +1499,8 @@ fn entry_of(address: &PageAddress) -> Option<usize> {
 /// the variables.
 ///
 /// Up to the 1.13.0 build the first ones. From 1.14.0 on the newest, or those
-/// from `from` on, which *Read the 500 before* names; a window is always full,
+/// from `from` on, which *Read the 500 before* names and *Read the newest*
+/// leaves out; a window is always full,
 /// so one that would run past the trace's end begins earlier. An address that
 /// names an entry, or a message, outside of them shows the 500 it stands
 /// among, counted from the trace's start: what a link leads to is shown
@@ -1509,6 +1514,13 @@ pub(crate) struct Shown {
     /// The messages they wrote, by place.
     #[cfg_attr(not(since_1_13), allow(dead_code))]
     pub(crate) places: Vec<usize>,
+    /// What a link to a message carries of the address beside the message:
+    /// the entry the reader chose, and the window where it is not the newest,
+    /// so that the other tabs are where they left them. `None` where the page
+    /// has no *Messages* tab to open, as one drawn from the record knobas
+    /// kept ([`kept_tabs`]).
+    #[cfg_attr(not(since_1_13), allow(dead_code))]
+    pub(crate) messages: Option<Value>,
 }
 
 impl Shown {
@@ -1529,11 +1541,21 @@ impl Shown {
             first = (at - at % TIMELINE_ENTRIES).min(newest);
         }
         let end = total.min(first + TIMELINE_ENTRIES);
+        let mut stay = json!({});
+        if cfg!(since_1_14) {
+            if let Some(entry) = entry_of(address) {
+                stay["entry"] = json!([entry.to_string()]);
+            }
+            if end < total {
+                stay["from"] = json!([first.to_string()]);
+            }
+        }
         Self {
             first,
             end,
             total,
             places: wrote(found, &trace[first..end]),
+            messages: Some(stay),
         }
     }
 
@@ -1727,24 +1749,25 @@ fn short_messages(_: &lanes::Held, _: &Shown) -> Option<Value> {
 /// `t`'s *Problem* block `problem` with its links (#2847), from the 1.13.0
 /// build on: the message its step read and the answer it got.
 #[cfg(since_1_13)]
-fn linked(problem: &mut Value, t: &lanes::Held) {
-    let links = crate::messages::links(&t.key, t.step);
+fn linked(problem: &mut Value, t: &lanes::Held, shown: &Shown) {
+    let Some(stay) = &shown.messages else { return };
+    let links = crate::messages::links(&t.key, t.step, stay);
     if !links.is_empty() {
         problem["links"] = json!(links);
     }
 }
 #[cfg(not(since_1_13))]
-fn linked(_: &mut Value, _: &lanes::Held) {}
+fn linked(_: &mut Value, _: &lanes::Held, _: &Shown) {}
 
 /// The chips of a trace entry `entry` of `t` (#2847), from the 1.13.0 build
 /// on: a heading names the messages its step wrote. From the 1.14.0 build on
 /// an entry's changes name them ([`changes`]), so a chip is left for one that
 /// changed nothing: a step walked again after a *Restart…* (#2860).
 #[cfg(since_1_13)]
-fn message_chips(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
-    if !entry.heading {
+fn message_chips(entry: &lanes::Entry, t: &lanes::Held, shown: &Shown) -> Vec<Value> {
+    let Some(stay) = shown.messages.as_ref().filter(|_| entry.heading) else {
         return Vec::new();
-    }
+    };
     #[cfg_attr(not(since_1_14), allow(unused_mut))]
     let mut places = crate::messages::written_at(t.flow, entry.step, entry.pass);
     #[cfg(since_1_14)]
@@ -1752,18 +1775,19 @@ fn message_chips(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
         let message = Some(crate::variables::Value::Message(*place));
         entry.changes.iter().all(|change| change.after != message)
     });
-    crate::messages::chips(&t.key, places)
+    crate::messages::chips(&t.key, places, stay)
 }
 #[cfg(not(since_1_13))]
-fn message_chips(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
+fn message_chips(_: &lanes::Entry, _: &lanes::Held, _: &Shown) -> Vec<Value> {
     Vec::new()
 }
 
 /// What trace entry `entry` of `t` changed (#2860), from the 1.14.0 build
 /// on, as a *Timeline* entry's `changes`.
 #[cfg(since_1_14)]
-fn changes(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
-    let held = |value: &crate::variables::Value| crate::variables::held(&t.key, t.flow, value);
+fn changes(entry: &lanes::Entry, t: &lanes::Held, shown: &Shown) -> Vec<Value> {
+    let held =
+        |value: &crate::variables::Value| crate::variables::held(&t.key, t.flow, value, shown);
     let each = entry.changes.iter().map(|change| {
         let mut one = crate::variables::named(change.name, change.local);
         if let Some(before) = &change.before {
@@ -1777,7 +1801,7 @@ fn changes(entry: &lanes::Entry, t: &lanes::Held) -> Vec<Value> {
     each.collect()
 }
 #[cfg(not(since_1_14))]
-fn changes(_: &lanes::Entry, _: &lanes::Held) -> Vec<Value> {
+fn changes(_: &lanes::Entry, _: &lanes::Held, _: &Shown) -> Vec<Value> {
     Vec::new()
 }
 
@@ -1903,7 +1927,7 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>, shown
             if entry.heading {
                 one["heading"] = json!(true);
             }
-            let mut chips = message_chips(entry, t);
+            let mut chips = message_chips(entry, t, shown);
             if entry.told == lanes::Told::Rested && matches!(entry.tone, "err" | "warn") {
                 chips.push(
                     json!({ "label": t.lane, "path": "", "state": { "scope": [t.lane_key] } }),
@@ -1912,7 +1936,7 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>, shown
             if !chips.is_empty() {
                 one["chips"] = json!(chips);
             }
-            let changes = changes(entry, t);
+            let changes = changes(entry, t, shown);
             if !changes.is_empty() {
                 one["changes"] = json!(changes);
             }
@@ -1932,6 +1956,9 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>, shown
             "label": format!("Read the {TIMELINE_ENTRIES} before"),
             "state": { "tab": [TRACE_TAB], "from": [before.to_string()] },
         });
+    }
+    if shown.part().is_some() && !shown.to_the_end() {
+        block["later"] = json!({ "label": "Read the newest", "state": { "tab": [TRACE_TAB] } });
     }
     if let Some(at) = entry.filter(|at| (shown.first..shown.end).contains(at)) {
         block["focus"] = json!(at - shown.first);

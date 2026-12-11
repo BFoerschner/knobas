@@ -1728,14 +1728,20 @@ for_you: Array<DocForYou>, };
 export type DownloadTarget = { "kind": "log" } | { "kind": "file", path: string, } | { "kind": "folder", path: string, } | { "kind": "all" };
 
 /**
- * The way to the part of a [`Block::Timeline`] before the one it shows (spec
- * #2857, #2861, `knobas:adapter@1.14.0` and later): words, such as *Read the
- * 500 before*, and the view state a press opens, on the same page, source
+ * The way to another part of a [`Block::Timeline`] than the one it shows, the
+ * one before it (`earlier`) or one after it (`later`) (spec #2857, #2861,
+ * `knobas:adapter@1.14.0` and later): words, such as *Read the 500 before*
+ * or *Read the newest*, and the view state a press opens, on the same page, source
  * and path in place of the address's own. Every key it names is one the page
- * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
- * battery clause 38).
+ * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and
+ * an `earlier` link names at least one; a `later` link's empty state is the
+ * plain address (battery clause 38).
  */
-export type EarlierLink = { label: string, state: Record<string, string[]>, };
+export type EarlierLink = { label: string, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, };
 
 /**
  * One id, as a page draws it beside the id: what kind of thing it is, its
@@ -3995,7 +4001,8 @@ export type PageCrumb = { name: string, path: string | null, };
  * (spec #2838, #2847), and what the chip of a [`HeldValue::File`] opens
  * (#2862). Every key the state names is one the page names
  * ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
- * clause 37 for a problem's, 44 for a held file's).
+ * clause 37 for a problem's and a table row's, 38 for what a held file of an
+ * entry's change opens, 44 for one of a values by step block).
  */
 export type PageLink = { label: string, path: string, 
 /**
@@ -5557,7 +5564,7 @@ passes?: Array<StepPass>, };
 /**
  * One time round a loop, a [`Step`] with `passes` (spec #2857, #2865): drawn
  * as a tick on the loop's one segment, in its tone. On hover and to a screen
- * reader the tick says its label, then its tip.
+ * reader the tick says its label, then its tip where it has one.
  */
 export type StepPass = { 
 /**
@@ -5570,9 +5577,10 @@ label: string,
  */
 tone: Tone, 
 /**
- * Empty where the label says it all.
+ * Said after the label. Not blank (battery clause 36); `None` where the
+ * label says it all. Left out when `None`.
  */
-tip: string, 
+tip?: string, 
 /**
  * The view state a press on the tick goes to, as a step's: every key it
  * names is one the page names (battery clause 36). `None` draws a tick
@@ -6746,10 +6754,20 @@ start?: number,
 /**
  * The way to the entries before the first one sent (spec #2857,
  * #2861, `knobas:adapter@1.14.0` and later), drawn in the
- * timeline's note. Only where `start` is past 0 (battery clause
- * 38). Left out when `None`.
+ * timeline's note. Only where `start` is past 0, and its `state`
+ * names a key (battery clause 38). Left out when `None`.
  */
-earlier?: EarlierLink, } | { "type": "steps", 
+earlier?: EarlierLink, 
+/**
+ * The way back to the entries after the last one sent (spec #2857,
+ * `knobas:adapter@1.14.0` and later), such as *Read the newest*,
+ * drawn in the timeline's note after `earlier`. Only where `total`
+ * says entries stand after it (battery clause 38). Its `state` is
+ * empty where the plain address shows the newest end: the timeline
+ * is on the page's first tab, or the page has no tabs. Left out
+ * when `None`.
+ */
+later?: EarlierLink, } | { "type": "steps", 
 /**
  * In the order drawn, the first at the bar's start.
  */

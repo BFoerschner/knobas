@@ -533,7 +533,7 @@ async fn a_never_changing_message_is_read_once_and_its_chain_run_once() {
 /// **A picture is read once a session** (spec #2857, #2866): a running
 /// transfer's *Diagram* tab names its flow's picture and carries no byte of
 /// it, its view read again and again, as the watch reads it, asks the
-/// fixture for none, and its bytes, read when the tab is opened, are the
+/// fixture for none, nor does its *Variables* tab, and its bytes, read when the tab is opened, are the
 /// read cache's from then on, opened again and opened on another transfer of
 /// the flow, which names the same picture.
 #[tokio::test]
@@ -572,6 +572,19 @@ async fn a_picture_is_read_once_a_session_and_by_no_watch_read() {
         .iter()
         .find(|(_, cells)| cells.contains("\"running\""))
         .expect("something runs at noon");
+    // *Variables* holds messages by their names and addresses alone.
+    let mut variables = PageAddress::new(PAGE, format!("transfer/{}", running.0));
+    let on = vec!["variables".to_owned()];
+    variables.state.insert("tab".into(), on);
+    for _ in 0..3 {
+        let view = y.view(&variables).await;
+        assert!(
+            matches!(view.every_block().last(), Some(Block::ValuesByStep { .. })),
+            "{view:?}"
+        );
+    }
+    assert_eq!(y.asked().await, 0, "a read of Variables reads no byte");
+
     let address = diagram(&running.0);
     let file = picture(&y.view(&address).await);
     assert!(file.unchanging, "{file:?}");

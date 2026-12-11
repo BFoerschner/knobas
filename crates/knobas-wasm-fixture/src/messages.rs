@@ -340,14 +340,16 @@ fn unkept(payload: &Value, key: &str) -> Option<(Vec<u8>, String)> {
     Some((bytes, payload["kept_at"].as_str()?.to_owned()))
 }
 
-/// The view state that opens transfer `transfer`'s message at `place` (from
-/// 1) on its *Messages* tab, and the address's path.
-pub(crate) fn opening(transfer: &str, place: usize) -> (String, Value) {
+/// The view state that opens transfer `transfer`'s message at `place`, the
+/// first at 1, on its *Messages* tab, and the address's path. A link's state
+/// takes the place of the address's own, so it carries `stay`
+/// ([`Shown::messages`]).
+pub(crate) fn opening(transfer: &str, place: usize, stay: &Value) -> (String, Value) {
     let path = format!("{}{transfer}", crate::family::pages::TRANSFER);
-    (
-        path,
-        json!({ "message": [key(transfer, place)], "tab": [TAB] }),
-    )
+    let mut state = stay.clone();
+    state["message"] = json!([key(transfer, place)]);
+    state["tab"] = json!([TAB]);
+    (path, state)
 }
 
 /// Where flow `flow`, of `steps` steps, wrote the message at `place`: the
@@ -388,11 +390,11 @@ pub(crate) fn name(place: usize) -> &'static str {
 /// which wrote the messages at `places` (#2847): one for each, named as the
 /// message, opening the *Messages* tab with it picked, and saying so where it
 /// is one written again, so two chips of one entry read apart.
-pub(crate) fn chips(transfer: &str, places: Vec<usize>) -> Vec<Value> {
+pub(crate) fn chips(transfer: &str, places: Vec<usize>, stay: &Value) -> Vec<Value> {
     places
         .into_iter()
         .map(|place| {
-            let (path, state) = opening(transfer, place);
+            let (path, state) = opening(transfer, place, stay);
             json!({ "label": label(place), "path": path, "state": state })
         })
         .collect()
@@ -412,10 +414,10 @@ pub(crate) fn label(place: usize) -> String {
 /// step `step` (from 1) (#2847): the message the step read, the one the step
 /// before it wrote, and the answer it got, the one it wrote itself. A first
 /// step read none, and a step past the last message got none.
-pub(crate) fn links(transfer: &str, step: usize) -> Vec<Value> {
+pub(crate) fn links(transfer: &str, step: usize, stay: &Value) -> Vec<Value> {
     let link = |label: &str, place: usize| {
         let message = MESSAGES.get(place.checked_sub(1)?)?;
-        let (path, state) = opening(transfer, place);
+        let (path, state) = opening(transfer, place, stay);
         Some(json!({ "label": format!("{label}: {}", message.name), "path": path, "state": state }))
     };
     [
@@ -450,7 +452,8 @@ pub(crate) fn short_list(
     shown: &Shown,
 ) -> Value {
     let mut list = file_list(transfer, flow, steps, failed, shown);
-    list["opens"] = json!({ "tab": [TAB] });
+    list["opens"] = shown.messages.clone().unwrap_or_else(|| json!({}));
+    list["opens"]["tab"] = json!([TAB]);
     if let Some(files) = list["files"].as_array_mut()
         && files.len() > SHORT
     {

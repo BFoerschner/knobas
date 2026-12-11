@@ -92,7 +92,7 @@ test("each segment's fill is the one builds.css draws, and a block's five and Bu
 });
 
 test("a loop shares the bar by the root of its passes, so a hundred of them leave the other steps their room (#2865)", () => {
-  const pass = { label: "B01", tone: "ok", tip: "" } as const;
+  const pass = { label: "B01", tone: "ok" } as const;
   const segments = blockSegments([
     { name: "Open", tone: "ok", tip: "Open" },
     { name: "Scan", tone: "info", tip: "Scan", passes: [...Array.from({ length: 63 }, () => pass), { ...pass, label: "B64", tone: "err" }] },
@@ -104,6 +104,13 @@ test("a loop shares the bar by the root of its passes, so a hundred of them leav
     ["Scan · 64 passes", "err", 10, 80, 64],
     ["Close", "ok", 90, 10, undefined],
   ]);
+});
+
+test("a loop drawn from a part of a longer whole says how many of its passes are shown", () => {
+  const loop = (n: number) => [{ name: "Place to Weigh", tone: "ok" as const, tip: "", passes: Array.from({ length: n }, () => ({ label: "6", tone: "ok" as const })) }];
+  expect(blockSegments(loop(125), true)[0]!.name).toBe("Place to Weigh · 125 passes shown");
+  expect(blockSegments(loop(1), true)[0]!.name).toBe("Place to Weigh · 1 pass shown");
+  expect(blockSegments(loop(125))[0]!.name).toBe("Place to Weigh · 125 passes");
 });
 
 test("a Steps block's steps share the bar equally before fitting, in order, each its tip (#2792)", () => {

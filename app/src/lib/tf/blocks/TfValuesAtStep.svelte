@@ -1,7 +1,8 @@
 <!--
   *At a step* of a *values by step* block (spec #2857, #2863), as the mockup draws it (`mockups/orchestra/`, its README's
-  idea 5): the columns down the side, one picked, and beside them every name as that column left it. Its own writes stand
-  first, each with what the name held before, then each name it left alone with the column that last wrote it. The column
+  idea 5): the columns down the side, one picked, and beside them every name as that column left it. The
+  names it wrote stand first, once each: what it left, what the name held before it, and how often it wrote it where that
+  was more than once, which opens the history there. Then each name it left alone, with the column that last wrote it. The column
   the item stands or stopped in has its tone down the side, whichever is picked.
 
   - **The pick is the block's own** (`TfValuesByStep.svelte`), so a press and `↑` `↓` ask nobody. The two keys work
@@ -22,7 +23,7 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
   import { held, nameButton, wasHeld } from "./TfHeldValue.svelte";
-  import { columnWords, type ValueRow } from "./values-by-step";
+  import { columnWords, sinceBefore, type ValueRow } from "./values-by-step";
   import { atColumn, BEFORE, DRAWN, rowPressed, slidBy, type Change, type KeptValue, type OpenHistory } from "./values-views";
 
   let {
@@ -56,14 +57,14 @@
   } = $props();
 
   const first = $derived(before === undefined ? 0 : -1);
-  const left = $derived(atColumn(rows, changes, at));
+  const left = $derived(atColumn(rows, at));
   const column = $derived(columns[at]);
   const words = $derived(columnWords({ columns, before }, at));
-  /** How many writes each column holds. */
+  /** How many names each column wrote, as many as it lists first. */
   const counts = $derived.by(() => {
-    const out = new Map<number, number>();
-    for (const change of changes) if (change.column >= 0) out.set(change.column, (out.get(change.column) ?? 0) + 1);
-    return out;
+    const names = new Map<number, Set<string>>();
+    for (const { column, row } of changes) if (column >= 0) names.set(column, (names.get(column) ?? new Set()).add(row));
+    return names;
   });
   const places = $derived(Array.from({ length: columns.length - first }, (_, n) => n + first));
 
@@ -144,11 +145,11 @@
 <div class="tf-vbs-at">
   <div class="tf-vbs-side" role="group" aria-label="Pick a step" data-reading-rail bind:this={side}>
     {#each places as n (n)}
-      {@const count = counts.get(n)}
+      {@const count = counts.get(n)?.size}
       {@const here = n >= 0 && n === stands}
       <button type="button" class={["tf-vbs-step", here && `tf-vbs-stands tf-vbs-${columns[n]!.tone}`]} aria-current={n === at ? "true" : undefined} tabindex={n === at ? 0 : -1} onclick={() => pick(n)}
         ><span aria-hidden="true"><TfRunGlyph tone={n < 0 ? "none" : GLYPH[columns[n]!.tone]} word="" /></span><span class="tf-cut" title={`${columnWords({ columns, before }, n)}${here ? ", where it stands" : ""}`}>{columnWords({ columns, before }, n)}</span
-        >{#if count !== undefined}<span class="tf-vbs-count" title={counted(count, "write", "writes", thousands)}>{count}</span>{/if}{#if here}<span class="tf-sr">, where it stands</span>{/if}</button
+        >{#if count !== undefined}<span class="tf-vbs-count" title={`${counted(count, "name", "names", thousands)} changed here`}>{count}</span>{/if}{#if here}<span class="tf-sr">, where it stands</span>{/if}</button
       >
     {/each}
   </div>
@@ -162,7 +163,7 @@
         >
       </span>
       <h3>{#if column?.state !== undefined && hrefAt !== null}<a href={hrefAt(column.state)}>{words}</a>{:else}{words}{/if}</h3>
-      <span class="tf-vbs-said">{at < 0 ? "" : `${at + 1} of ${columns.length} · `}{left.held} of {rows.length} names hold a value here</span>
+      <span class="tf-vbs-said">{at < 0 ? "" : `column ${at + 1} of ${columns.length} · `}{left.held} of {rows.length} names hold a value here</span>
     </div>
     <table class="tf-tbl tf-vbs-tbl">
       <colgroup><col class="tf-vbs-c-name" /><col /><col class="tf-vbs-c-was" /></colgroup>
@@ -170,12 +171,18 @@
       <tbody>
         {#if left.wrote.length > 0}
           <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">Changed here</th></tr>
-          {#each left.wrote as { key, row, write } (key)}
+          {#each left.wrote as { row, left: cell, writes, last } (row.key)}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
-            <tr class={{ "tf-vbs-local": write.local !== undefined, "tf-vbs-open": row === open }} onclick={(event) => pressed(event, { key: row, name: write.name, local: write.local }, write)}>
-              <td class="tf-vbs-chg">{@render nameButton(write.name, write.local, row === open)}</td>
-              <td>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
-              <td class="tf-dim">{#if write.before !== undefined}was {@render wasHeld(write.before, hrefOf, DRAWN)}{:else}new{/if}</td>
+            <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row, last)}>
+              <td class="tf-vbs-chg">{@render nameButton(row.name, row.local, row.key === open)}</td>
+              <td
+                >{#if cell.kind === "set"}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.gone}{" "}<span class="tf-dim">then gone</span>{/if}{:else}<span class="tf-dim">gone</span>{/if}{#if writes > 1}{" "}<button
+                    type="button"
+                    class="tf-linkish tf-vbs-writes"
+                    title="Open its history here">{counted(writes, "write", "writes", thousands)}</button
+                  >{/if}</td
+              >
+              <td class="tf-dim">{#if cell.was !== undefined}was {@render wasHeld(cell.was, hrefOf, DRAWN)}{:else}new{/if}</td>
             </tr>
           {/each}
         {/if}
@@ -195,8 +202,8 @@
       <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row, by?.write ?? BEFORE)}>
         <td>{@render nameButton(row.name, row.local, row.key === open)}</td>
         <td>{@render held(value, hrefOf, DRAWN)}</td>
-        <!-- What stood before the first column says so in the block's own words: *Start*, *Before entry 27*. -->
-        <td class="tf-dim">{#if by !== undefined && by.column >= 0}since {columns[by.column]!.label}{:else if at >= 0}{columnWords({ columns, before }, -1)}{/if}</td>
+        <!-- What stood before the first column says so in the block's own words: *since start*, *since before entry 27*. -->
+        <td class="tf-dim">{#if by !== undefined && by.column >= 0}since {columns[by.column]!.label}{:else if at >= 0}{sinceBefore(before)}{/if}</td>
       </tr>
     {/each}
   {/if}

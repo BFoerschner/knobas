@@ -237,7 +237,7 @@
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
-  import { windowWords } from "./values-by-step";
+  import { windowTitle } from "./values-by-step";
   import TfBlocks from "./TfBlocks.svelte";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
@@ -259,14 +259,14 @@
 {#snippet stepsBar({ steps, window: part }: Extract<ViewBlock, { type: "steps" }>)}
   {@const state = host.viewState}
   <TfStepsBar
-    segments={blockSegments(steps)}
+    segments={blockSegments(steps, part !== undefined)}
     link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}
     passHref={(segment, pass) => {
       const at = segment.step.passes?.[pass]?.state;
       return at === undefined || state === null ? null : state.hrefAt(at);
     }}
     empty="No steps yet."
-    part={part === undefined ? null : `Entries${windowWords(part).slice("entries".length)}`}
+    part={part === undefined ? null : windowTitle(part)}
   />
 {/snippet}
 
@@ -343,7 +343,8 @@
   {:else if block.type === "timeline"}
     <!-- An item's history entry by entry (#2794): its filter is its own; a chip opens an address on the page. -->
     {@const state = host.viewState}
-    <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} earlier={block.earlier === undefined || state === null ? null : { label: block.earlier.label, href: state.hrefAt(block.earlier.state) }} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
+    {@const others = state === null ? [] : [block.earlier, block.later].flatMap((link) => (link === undefined ? [] : [{ label: link.label, href: state.hrefAt(link.state ?? {}) }]))}
+    <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
   {:else if block.type === "columns"}
     <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->
     <div class="tf-bcols" {@attach arranged(block.columns.map((column) => column.width))}>

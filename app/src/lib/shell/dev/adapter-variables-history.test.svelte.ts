@@ -55,25 +55,35 @@ test("a cell of the grid opens its name's history beside it, at the write that s
   expect(reads).toEqual([]);
 });
 
-test("a history that stands over the view, as in a narrow window, is brought into view as it opens, and by no read", async () => {
-  // jsdom has no stylesheet, so the history is in the flow as a narrow window's is, and no `scrollIntoView` either.
-  const brought: string[] = [];
+test("the page scrolls nowhere as a history opens, through a read and as it closes, in every view", async () => {
+  // jsdom lays nothing out, so where the history stands is the stylesheet's; this is that nothing asks the page to move.
+  const brought: Element[] = [];
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     configurable: true,
     value(this: Element) {
-      const name = this.getAttribute("aria-label") ?? "";
-      if (name.startsWith("History")) brought.push(name);
+      if (this.closest(".tf-vbs") !== null) brought.push(this);
     },
   });
   fakeClock();
   await openVariables(RUNNING, viewPicked("grid"));
-  press(valuesGrid.cell("status", "Berth"));
-  expect(brought).toEqual(["History of status"]);
-  const before = steps()!.length;
-  walkOn(1);
-  await advanceWatch(2_000);
-  await until(() => steps()!.length > before, "no write joined");
-  expect(brought).toEqual(["History of status"]);
+  const page = shown()!.querySelector<HTMLElement>(".tf-scroller")!;
+  page.scrollTop = 900;
+  const boxes = { Grid: () => valuesGrid.element(), "At a step": () => atStep.element(), Changes: () => shown()!.querySelector(".tf-vbs-view") };
+  for (const [view, box] of Object.entries(boxes)) {
+    valuesViews.show(view);
+    // By `Esc`, by a second press on the name, and by its button, each after a read that added to it.
+    for (const close of [() => key("Escape"), () => press(nameIn(box(), "status")), () => press(valueHistory.element()!.querySelector("button")!)]) {
+      press(nameIn(box(), "status"));
+      expect(valueHistory()?.name, view).toBe("status");
+      reads.length = 0;
+      walkOn(1);
+      await advanceWatch(2_000);
+      await until(() => reads.length > 0, "the watch never read");
+      close();
+      expect(valueHistory(), view).toBeNull();
+    }
+  }
+  expect([page.scrollTop, brought]).toEqual([900, []]);
 });
 
 test("a name opens its history in every view, whose own place stays", async () => {
@@ -334,4 +344,22 @@ test("a history that takes room from the grid leaves the pressed cell in view", 
   valuesGrid.cell("weight", "130").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 890 }));
   await until(() => valueHistory() !== null && scroller.scrollLeft !== end, "the pressed column is out of view");
   expect(scroller.scrollLeft).toBe(end + 360);
+});
+
+test("a history opened from a name leaves the column the transfer stands in where it was seen", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => (valueHistory.element() === null ? 900 : 540));
+  await openVariables(LONG, viewPicked("grid"));
+  const scroller = valuesGrid.scroller();
+  const end = scroller.scrollLeft;
+  const name = [...valuesGrid.element()!.querySelectorAll("tbody button")].find((button) => text(button) === "weight")!;
+  press(name);
+  await until(() => valueHistory() !== null && scroller.scrollLeft !== end, "the column it stands in is out of view");
+  expect(scroller.scrollLeft).toBe(end + 360);
+  // Scrolled out of view by the reader, it stays so.
+  press(name);
+  await until(() => valueHistory() === null, "the history never closed");
+  scroller.scrollLeft = 1_000;
+  press(name);
+  await until(() => valueHistory() !== null, "the history never opened");
+  expect(scroller.scrollLeft).toBe(1_000);
 });

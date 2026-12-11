@@ -3,22 +3,39 @@
  * read leaves its sideways scroll. The widths are numbers here, never measured, so a column that joins moves none of
  * those drawn and a landing reads no layout it doesn't need.
  */
-import type { HeldValue, ValueColumn } from "../../ipc/entity";
+import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
+import { thousands } from "../counted";
 import { columnAt, tipWords, type ValueRow } from "./values-by-step";
 
 /** A cell of a row, from column `at`. A value that holds and an empty stretch are one cell over `span` columns. */
 export type GridCell =
+  | WrittenCell
+  /** It holds what the last write left; `ends` where its name is gone in the column after. */
+  | { kind: "holds"; at: number; span: number; value: HeldValue; ends: boolean }
+  | { kind: "none"; at: number; span: number };
+
+/** What the writes of one column did to one name. */
+export type WrittenCell =
   /**
    * A write of this column set it: the value it left, what the column's first write took the place of by its own word
    * (`undefined`: nothing), as the other views say it, and how many writes set it. `ended` where its name was gone in this column first, so the value is a new one and no change of `was`;
    * `gone` where the name is gone after it.
    */
   | { kind: "set"; at: number; value: HeldValue; was: HeldValue | undefined; sets: number; ended: boolean; gone: boolean }
-  /** It holds what the last write left; `ends` where its name is gone in the column after. */
-  | { kind: "holds"; at: number; span: number; value: HeldValue; ends: boolean }
   /** Its name is gone with its path in this column. */
-  | { kind: "gone"; at: number; was: HeldValue | undefined }
-  | { kind: "none"; at: number; span: number };
+  | { kind: "gone"; at: number; was: HeldValue | undefined };
+
+/** What `writes`, all of one name in column `at` and at least one, did to it: the grid's cell, and *At a step*'s row. */
+export function writtenCell(at: number, writes: readonly ValueWrite[]): WrittenCell {
+  const was = writes[0]?.before;
+  let value: HeldValue | undefined;
+  let [sets, ended, gone] = [0, false, false];
+  for (const { after } of writes) {
+    if (after !== undefined) [value, sets, ended] = [after, sets + 1, ended || gone];
+    gone = after === undefined;
+  }
+  return value === undefined ? { kind: "gone", at, was } : { kind: "set", at, value, was, sets, ended, gone };
+}
 
 /** The cells of `row` over `columns` columns, in order, each column in one of them. */
 export function gridCells(row: ValueRow, columns: number): GridCell[] {
@@ -33,16 +50,11 @@ export function gridCells(row: ValueRow, columns: number): GridCell[] {
   const placed = row.writes.filter(({ column }) => column >= 0);
   for (let i = 0; i < placed.length; ) {
     const { column, write } = placed[i]!;
-    const was = write.before;
     stretch(column, write.after === undefined);
-    let value: HeldValue | undefined;
-    let [sets, ended, gone] = [0, false, false];
-    for (; placed[i]?.column === column; i += 1) {
-      held = placed[i]!.write.after;
-      if (held !== undefined) [value, sets, ended] = [held, sets + 1, ended || gone];
-      gone = held === undefined;
-    }
-    cells.push(value === undefined ? { kind: "gone", at: column, was } : { kind: "set", at: column, value, was, sets, ended, gone });
+    const writes: ValueWrite[] = [];
+    for (; placed[i]?.column === column; i += 1) writes.push(placed[i]!.write);
+    held = writes.at(-1)!.after;
+    cells.push(writtenCell(column, writes));
     next = column + 1;
   }
   stretch(columns, false);
@@ -63,7 +75,7 @@ export function cellTip(cell: GridCell): string | undefined {
         tipWords(cell.value),
         ...(cell.ended ? ["One before it is gone here."] : []),
         ...(cell.was === undefined ? [] : [`It was ${tipWords(cell.was)}.`]),
-        ...(cell.sets > 1 ? [`Written ${cell.sets} times here, this one last.`] : []),
+        ...(cell.sets > 1 ? [`Written ${thousands(cell.sets)} times here, this one last.`] : []),
         ...(cell.gone ? ["Gone here too."] : []),
       ].join("\n");
   }
@@ -74,23 +86,66 @@ export const NAMES = 230;
 const WIDE = 148;
 const NARROW = 104;
 
-/** A column's width, by its label alone, so it never changes under a read: one of up to three characters, as a pass is named, is narrow. */
+/** A column's own width, by its label alone, so it never changes under a read: one of up to three characters, as a pass is named, is narrow. */
 export const columnWidth = (label: string): number => (label.length <= 3 ? NARROW : WIDE);
 
 /** What the columns of a grid are: the label of the one before the first, `undefined` where none stands there, then each. */
 export interface GridTracks {
   before: string | undefined;
   columns: readonly ValueColumn[];
+  /** How much wider than its label's width a column is for a chip in it ({@link widened}), by its first entry. */
+  wider?: ReadonlyMap<number, number>;
 }
 
+/** How wide column `at` of a grid is. */
+export const trackWidth = ({ columns, wider }: GridTracks, at: number): number => columnWidth(columns[at]!.label) + (wider?.get(columns[at]!.first) ?? 0);
+
 /** How far each column of a grid stands from the names' column, and how wide it is. */
-export function columnEdges({ before, columns }: GridTracks): { left: number; width: number }[] {
-  let next = before === undefined ? 0 : columnWidth(before);
-  return columns.map(({ label }) => {
-    const [left, width] = [next, columnWidth(label)];
+export function columnEdges(tracks: GridTracks): { left: number; width: number }[] {
+  let next = tracks.before === undefined ? 0 : columnWidth(tracks.before);
+  return tracks.columns.map((_, at) => {
+    const [left, width] = [next, trackWidth(tracks, at)];
     next += width;
     return { left, width };
   });
+}
+
+/** How wide a grid is, its names' column and all. */
+export function gridWidth(tracks: GridTracks): number {
+  const last = columnEdges(tracks).at(-1);
+  return NAMES + (last === undefined ? 0 : last.left + last.width);
+}
+
+/** The most the last column gives up so that a grid a few pixels too wide fits without a scrollbar. */
+const GIVES = 24;
+
+/**
+ * The width of column `at` as CSS, inside the box that scrolls the grid (`100cqi`). The last one gives up the few pixels
+ * the box lacks, and none where it lacks more than {@link GIVES}: nothing stands after it to move, and it has its own
+ * width again once another column joins.
+ */
+export function drawnWidth(tracks: GridTracks, at: number): string {
+  const width = trackWidth(tracks, at);
+  if (at < tracks.columns.length - 1) return `${width}px`;
+  const all = gridWidth(tracks);
+  // What it lacks; the middle of the clamp is below 0 past GIVES, and past any lack before that.
+  return `calc(${width}px - clamp(0px, (100cqi - ${all - GIVES - 1}px) * 1000, max(0px, ${all}px - 100cqi)))`;
+}
+
+/**
+ * `tracks.wider` with the columns in `lacks` as much wider as a chip in each lacks to say all its words, in order, as long
+ * as the grid still fits a box of `room` pixels.
+ */
+export function widened(tracks: GridTracks, lacks: ReadonlyMap<number, number>, room: number): ReadonlyMap<number, number> {
+  let free = room - gridWidth(tracks);
+  const wider = new Map(tracks.wider);
+  for (const [at, lack] of [...lacks].sort(([a], [b]) => a - b)) {
+    if (lack > free) continue;
+    const { first } = tracks.columns[at]!;
+    wider.set(first, (wider.get(first) ?? 0) + lack);
+    free -= lack;
+  }
+  return wider;
 }
 
 /** Where a grid `room` pixels wide stands so that column `at` is in view: at its start where it is, else with the column at its right edge. */

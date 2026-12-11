@@ -128,7 +128,7 @@
         >
       {/if}
       <span class="tf-vbs-says">
-        {#if view === "grid"}A value stands where a step set or changed it. The line after it means it still holds, and a bar at the line's end that it's gone.
+        {#if view === "grid"}A value stands where a step set or changed it, with 2× where it did so twice. A line after it means it still holds, and a bar at its end means it's gone.
         {:else if view === "at_step"}Every name as one step left it, with what that step changed first.
         {:else}{filter.trim() === "" ? writes(changes.length) : `${thousands(narrow.length)} of ${writes(changes.length)}`}, in the order they happened.{/if}
       </span>

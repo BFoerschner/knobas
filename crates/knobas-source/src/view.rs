@@ -273,9 +273,12 @@ impl SourceView {
     /// Whether every [`Block::Timeline`] of the view, those an arrangement
     /// holds too, keeps its shape (#2794): at most [`TIMELINE_ENTRIES`]
     /// entries, a `total` past what it sent and a `focus` on one it sent
-    /// (#2810), a `start` (#2861) only beside a `total` its entries end
-    /// within, an `earlier` link only where entries stand before the first,
-    /// worded and on the page's keys, each instant RFC 3339 and never before the one before it,
+    /// (#2810), a `start` (#2861) only beside entries and a `total` they end
+    /// within, an `earlier` link only where entries stand before the first
+    /// and a `later` one only where `total` says some stand after the last,
+    /// each worded and on the page's keys, an `earlier` one with a view state
+    /// (a `later` one may lead to the plain address, where that shows the
+    /// newest end), each instant RFC 3339 and never before the one before it,
     /// and each chip worded and naming only keys of `keys`, the view state
     /// its page names (a key the page does not name is dropped from the
     /// address, so such a chip leads nowhere new), and each change of an
@@ -294,6 +297,7 @@ impl SourceView {
                 focus,
                 start,
                 earlier,
+                later,
             } = block
             else {
                 continue;
@@ -329,6 +333,11 @@ impl SourceView {
                         "a timeline's `start` is {start} without a `total`: say how many entries the whole has"
                     ));
                 };
+                if entries.is_empty() {
+                    return Err(format!(
+                        "a timeline's `start` is {start} beside no entries: it is the place of the first one sent"
+                    ));
+                }
                 let end = start.saturating_add(entries.len() as u64);
                 if end > *total {
                     return Err(format!(
@@ -337,22 +346,45 @@ impl SourceView {
                     ));
                 }
             }
+            let first = start.unwrap_or(0);
             if let Some(earlier) = earlier {
-                if start.unwrap_or(0) == 0 {
+                if first == 0 {
                     return Err(format!(
                         "a timeline's `earlier` link {:?} stands on one that begins at the first entry: \
                          nothing is before it",
                         earlier.label
                     ));
                 }
-                if earlier.label.trim().is_empty() {
-                    return Err("a timeline's `earlier` link has no words".to_owned());
-                }
-                if let Some(key) = earlier.state.keys().find(|key| !keys.contains(key)) {
+                // A `later` one may name none: where the trace is the page's
+                // first tab, or it has no tabs, the plain address is the
+                // newest end.
+                if earlier.state.is_empty() {
                     return Err(format!(
-                        "a timeline's `earlier` link {:?} sets key {key:?}, which its page does not name in \
-                         `state_keys` ({keys:?})",
+                        "a timeline's `earlier` link {:?} names no view state: a press would open the plain \
+                         address and not those entries",
                         earlier.label
+                    ));
+                }
+            }
+            if let Some(later) = later
+                && total.is_none_or(|total| first.saturating_add(entries.len() as u64) >= total)
+            {
+                return Err(format!(
+                    "a timeline's `later` link {:?} stands on one that ends at the last entry: \
+                     nothing is after it",
+                    later.label
+                ));
+            }
+            for (field, link) in [("earlier", earlier), ("later", later)] {
+                let Some(link) = link else { continue };
+                if link.label.trim().is_empty() {
+                    return Err(format!("a timeline's `{field}` link has no words"));
+                }
+                if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
+                    return Err(format!(
+                        "a timeline's `{field}` link {:?} sets key {key:?}, which its page does not name in \
+                         `state_keys` ({keys:?})",
+                        link.label
                     ));
                 }
             }
@@ -424,15 +456,15 @@ impl SourceView {
     /// arrangement holds too, names only keys of `keys`, the view state its
     /// page names (#2792): a press goes to the view state a step names, and a
     /// key the page does not name is dropped from the address, so such a step
-    /// leads nowhere new. A loop's passes (#2865) are labelled, and each
-    /// names only those keys. A `window` (#2861) is a part of a whole
+    /// leads nowhere new. A loop's passes (#2865) are labelled, no tip of one
+    /// is blank, and each names only those keys. A `window` (#2861) is a part of a whole
     /// ([`ViewWindow::check`]). Battery clause 36.
     ///
     /// # Errors
     ///
     /// The first fault, in words: a window that is no part of a whole, a
     /// step or a pass that names a key `keys` lacks, or a pass without a
-    /// label.
+    /// label or with a blank tip.
     pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::Steps { steps, window } = block else {
@@ -454,6 +486,12 @@ impl SourceView {
                         return Err(format!(
                             "pass {n} of step {:?} has a blank label: it is told by it",
                             step.name
+                        ));
+                    }
+                    if pass.tip.as_ref().is_some_and(|tip| tip.trim().is_empty()) {
+                        return Err(format!(
+                            "pass {:?} of step {:?} has a blank tip: leave it out where the label says it all",
+                            pass.label, step.name
                         ));
                     }
                     let named = pass.state.iter().flat_map(|state| state.keys());
@@ -687,7 +725,8 @@ impl SourceView {
     /// a local one, not blank; no name and line twice among the values
     /// before the first column; its writes in order, by their entries and
     /// their instants, each instant RFC 3339, each entry in a column's range
-    /// or before the first one, and each with a value before or after; its
+    /// or, where the block names a `before`, before the first one, and each
+    /// with a value before or after; its
     /// `focus` in a column, and absent only where it has none; its `stands`,
     /// where it has one, in a column or among the entries its window leaves
     /// out; each value's text at most
@@ -776,6 +815,12 @@ impl SourceView {
                     return Err(format!(
                         "write {n} (of {name:?}) is at entry {entry}, which is in no column's range and not \
                          before the first one"
+                    ));
+                }
+                if early && before.is_none() {
+                    return Err(format!(
+                        "write {n} (of {name:?}) is at entry {entry}, before the first column, and the block \
+                         names no `before` to draw it in: name one, or give the entry a column"
                     ));
                 }
             }
@@ -1696,11 +1741,21 @@ pub enum Block {
         start: Option<u64>,
         /// The way to the entries before the first one sent (spec #2857,
         /// #2861, `knobas:adapter@1.14.0` and later), drawn in the
-        /// timeline's note. Only where `start` is past 0 (battery clause
-        /// 38). Left out when `None`.
+        /// timeline's note. Only where `start` is past 0, and its `state`
+        /// names a key (battery clause 38). Left out when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         earlier: Option<EarlierLink>,
+        /// The way back to the entries after the last one sent (spec #2857,
+        /// `knobas:adapter@1.14.0` and later), such as *Read the newest*,
+        /// drawn in the timeline's note after `earlier`. Only where `total`
+        /// says entries stand after it (battery clause 38). Its `state` is
+        /// empty where the plain address shows the newest end: the timeline
+        /// is on the page's first tab, or the page has no tabs. Left out
+        /// when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        later: Option<EarlierLink>,
     },
     Steps {
         /// In the order drawn, the first at the bar's start.
@@ -1942,17 +1997,21 @@ pub struct PageTab {
 /// where the window begins (#2861).
 pub const TIMELINE_ENTRIES: usize = 500;
 
-/// The way to the part of a [`Block::Timeline`] before the one it shows (spec
-/// #2857, #2861, `knobas:adapter@1.14.0` and later): words, such as *Read the
-/// 500 before*, and the view state a press opens, on the same page, source
+/// The way to another part of a [`Block::Timeline`] than the one it shows, the
+/// one before it (`earlier`) or one after it (`later`) (spec #2857, #2861,
+/// `knobas:adapter@1.14.0` and later): words, such as *Read the 500 before*
+/// or *Read the newest*, and the view state a press opens, on the same page, source
 /// and path in place of the address's own. Every key it names is one the page
-/// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys),
-/// battery clause 38).
+/// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and
+/// an `earlier` link names at least one; a `later` link's empty state is the
+/// plain address (battery clause 38).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct EarlierLink {
     pub label: String,
-    #[ts(type = "Record<string, string[]>")]
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string[]>", optional)]
     pub state: crate::page::ViewState,
 }
 
@@ -2042,7 +2101,8 @@ pub struct TimelineChip {
 /// (spec #2838, #2847), and what the chip of a [`HeldValue::File`] opens
 /// (#2862). Every key the state names is one the page names
 /// ([`RolePage::state_keys`](crate::role::RolePage::state_keys), battery
-/// clause 37 for a problem's, 44 for a held file's).
+/// clause 37 for a problem's and a table row's, 38 for what a held file of an
+/// entry's change opens, 44 for one of a values by step block).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct PageLink {
@@ -2083,7 +2143,7 @@ pub struct Step {
 
 /// One time round a loop, a [`Step`] with `passes` (spec #2857, #2865): drawn
 /// as a tick on the loop's one segment, in its tone. On hover and to a screen
-/// reader the tick says its label, then its tip.
+/// reader the tick says its label, then its tip where it has one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct StepPass {
@@ -2092,8 +2152,11 @@ pub struct StepPass {
     pub label: String,
     /// The pass the item stands or stopped in has the item's.
     pub tone: Tone,
-    /// Empty where the label says it all.
-    pub tip: String,
+    /// Said after the label. Not blank (battery clause 36); `None` where the
+    /// label says it all. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tip: Option<String>,
     /// The view state a press on the tick goes to, as a step's: every key it
     /// names is one the page names (battery clause 36). `None` draws a tick
     /// no press reaches. Left out when `None`.
@@ -3592,6 +3655,10 @@ mod tests {
                     label: "Read the 500 before".into(),
                     state: [("from".to_owned(), vec!["202".to_owned()])].into(),
                 }),
+                later: Some(EarlierLink {
+                    label: "Read the newest".into(),
+                    state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
+                }),
             },
             Block::Steps {
                 steps: vec![
@@ -3617,13 +3684,13 @@ mod tests {
                             StepPass {
                                 label: "B01".into(),
                                 tone: Tone::Ok,
-                                tip: String::new(),
+                                tip: None,
                                 state: Some([("entry".to_owned(), vec!["2".to_owned()])].into()),
                             },
                             StepPass {
                                 label: "B02".into(),
                                 tone: Tone::Err,
-                                tip: "Weigh failed".into(),
+                                tip: Some("Weigh failed".into()),
                                 state: None,
                             },
                         ],
@@ -4247,6 +4314,11 @@ mod tests {
                 "column 1 (entries 31 to 33) has a blank label",
             ),
             (
+                "/before",
+                Value::Null,
+                "write 0 (of \"status\") is at entry 27, before the first column, and the block names no `before`",
+            ),
+            (
                 "/before/label",
                 json!(""),
                 "the values before the first column have a blank label",
@@ -4473,6 +4545,7 @@ mod tests {
                 focus: None,
                 start: None,
                 earlier: None,
+                later: None,
             }
         );
         assert_eq!(serde_json::to_value(&block).unwrap(), wire);
@@ -4515,6 +4588,7 @@ mod tests {
                         focus,
                         start: None,
                         earlier: None,
+                        later: None,
                     }],
                 }],
             }])
@@ -4586,9 +4660,11 @@ mod tests {
 
     /// #2861, battery clauses 36, 38 and 43: a window's ends are places in
     /// the whole, in order, and it is a part of it; a timeline's `start`
-    /// stands beside a `total` its entries end within, and its `earlier` link
-    /// only where entries stand before its first, worded and on the page's
-    /// keys. Each is left out on the wire when unset.
+    /// stands beside a `total` its entries end within, its `earlier` link
+    /// only where entries stand before its first and its `later` one only
+    /// where some stand after its last, each worded and on the page's
+    /// keys, and only the `later` one may name none. Each is left out on the
+    /// wire when unset.
     #[test]
     fn a_window_is_a_part_of_a_whole() {
         let keys = ["tab".to_owned(), "from".to_owned(), "message".to_owned()];
@@ -4635,12 +4711,20 @@ mod tests {
             }
             view(block).check_timelines(&keys)
         };
-        let earlier =
+        let link =
             |label: &str, key: &str| serde_json::json!({ "label": label, "state": { key: ["0"] } });
+        let earlier = link;
+        let later = link;
         for fine in [
             serde_json::json!({ "total": 29, "start": 27, "focus": 1, "earlier": earlier("Read the 500 before", "from") }),
             serde_json::json!({ "total": 3, "start": 0 }),
             serde_json::json!({ "total": 3 }),
+            serde_json::json!({ "total": 30, "start": 27, "earlier": earlier("Before", "from"), "later": later("Read the newest", "tab") }),
+            serde_json::json!({ "total": 3, "start": 0, "later": later("Read the newest", "tab") }),
+            serde_json::json!({ "total": 3, "later": later("Read the newest", "tab") }),
+            // The plain address, where the trace is the page's first tab.
+            serde_json::json!({ "total": 30, "start": 27, "later": { "label": "Read the newest", "state": {} } }),
+            serde_json::json!({ "total": 30, "start": 27, "later": { "label": "Read the newest" } }),
         ] {
             assert_eq!(timeline(fine), Ok(()));
         }
@@ -4668,6 +4752,34 @@ mod tests {
             (
                 serde_json::json!({ "total": 29, "start": 27, "earlier": earlier("Before", "at") }),
                 "a timeline's `earlier` link \"Before\" sets key \"at\", which its page does not name",
+            ),
+            (
+                serde_json::json!({ "total": 29, "start": 27, "later": later("Newest", "tab") }),
+                "a timeline's `later` link \"Newest\" stands on one that ends at the last entry:",
+            ),
+            (
+                serde_json::json!({ "later": later("Newest", "tab") }),
+                "a timeline's `later` link \"Newest\" stands on one that ends at the last entry:",
+            ),
+            (
+                serde_json::json!({ "entries": [], "total": 29, "start": 29 }),
+                "a timeline's `start` is 29 beside no entries:",
+            ),
+            (
+                serde_json::json!({ "total": 29, "start": 27, "earlier": { "label": "Before", "state": {} } }),
+                "a timeline's `earlier` link \"Before\" names no view state:",
+            ),
+            (
+                serde_json::json!({ "total": 29, "start": 27, "earlier": { "label": "Before" } }),
+                "a timeline's `earlier` link \"Before\" names no view state:",
+            ),
+            (
+                serde_json::json!({ "total": 30, "start": 27, "later": later(" ", "tab") }),
+                "a timeline's `later` link has no words",
+            ),
+            (
+                serde_json::json!({ "total": 30, "start": 27, "later": later("Newest", "at") }),
+                "a timeline's `later` link \"Newest\" sets key \"at\", which its page does not name",
             ),
             (
                 serde_json::json!({ "total": 29, "start": 27, "focus": 27 }),
@@ -5718,11 +5830,11 @@ mod tests {
             "names the step and the key: {error}"
         );
         // #2865: a loop's passes are told by their labels, and each names
-        // only the page's keys too.
-        let looped = |label: &str, key: &str| {
+        // only the page's keys too. A tip is left out or says something.
+        let looped = |label: &str, tip: &str, key: &str| {
             let passes = serde_json::json!([
-                { "label": "B01", "tone": "ok", "tip": "" },
-                { "label": label, "tone": "err", "tip": "stopped", "state": { key: ["3"] } },
+                { "label": "B01", "tone": "ok" },
+                { "label": label, "tone": "err", "tip": tip, "state": { key: ["3"] } },
             ]);
             view(vec![Step {
                 passes: serde_json::from_value(passes).unwrap(),
@@ -5730,12 +5842,17 @@ mod tests {
             }])
             .check_steps(&keys)
         };
-        assert_eq!(looped("B02", "entry"), Ok(()));
+        assert_eq!(looped("B02", "stopped", "entry"), Ok(()));
         assert_eq!(
-            looped(" ", "entry"),
+            looped(" ", "stopped", "entry"),
             Err("pass 1 of step \"Weigh\" has a blank label: it is told by it".to_owned())
         );
-        let error = looped("B02", "at").unwrap_err();
+        let error = looped("B02", " ", "entry").unwrap_err();
+        assert!(
+            error.starts_with("pass \"B02\" of step \"Weigh\" has a blank tip"),
+            "{error}"
+        );
+        let error = looped("B02", "stopped", "at").unwrap_err();
         assert!(
             error.starts_with(
                 "pass \"B02\" of step \"Weigh\" sets key \"at\", which its page does not name"

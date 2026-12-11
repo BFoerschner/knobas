@@ -66,7 +66,8 @@ fn title(view: &SourceView) -> &str {
 /// A long trace opens at its newest end, and its way back answers (#2861):
 /// the transfer of 527 entries shows 27 to 526, and the address its `earlier`
 /// link names, with the view state as the app hands it on (a key the page
-/// does not name is dropped), shows 0 to 499.
+/// does not name is dropped), shows 0 to 499, whose `later` link shows the
+/// newest end again.
 #[tokio::test]
 async fn a_long_trace_s_earlier_link_answers_the_entries_before() {
     let yard = serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
@@ -88,19 +89,29 @@ async fn a_long_trace_s_earlier_link_answers_the_entries_before() {
                     start,
                     total,
                     earlier,
+                    later,
                     ..
-                } => Some((entries.clone(), (*start, *total), earlier.clone())),
+                } => Some((
+                    entries.clone(),
+                    (*start, *total),
+                    earlier.clone(),
+                    later.clone(),
+                )),
                 _ => None,
             });
         found.expect("a timeline")
     };
-    let (newest, window, earlier) = shown(&address).await;
+    let (newest, window, earlier, later) = shown(&address).await;
     assert_eq!((newest.len(), window), (500, (Some(27), Some(527))));
+    assert_eq!(later, None);
     address.state = earlier.expect("the way to the entries before").state;
-    let (before, window, earlier) = shown(&address).await;
+    let (before, window, earlier, later) = shown(&address).await;
     assert_eq!((before.len(), window), (500, (Some(0), Some(527))));
     assert_eq!(earlier, None);
     assert_eq!(before[27], newest[0], "the two windows overlap");
+    address.state = later.expect("the way back to the newest").state;
+    let (again, window, ..) = shown(&address).await;
+    assert_eq!((again, window), (newest, (Some(27), Some(527))));
 }
 
 /// The page's first address is each source's own answer: the source with

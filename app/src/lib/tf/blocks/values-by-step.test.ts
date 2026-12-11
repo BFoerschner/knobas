@@ -2,8 +2,8 @@
 import { expect, test } from "vitest";
 
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
-import { cellTip, columnEdges, columnWidth, gridCells, NAMES, scrolledOver, scrolledTo } from "./values-grid";
-import { focusColumn, heldAt, valueRows, writesIn, type ValueRow } from "./values-by-step";
+import { cellTip, columnEdges, columnWidth, gridCells, gridWidth, NAMES, scrolledOver, scrolledTo, widened } from "./values-grid";
+import { focusColumn, heldAt, sinceBefore, valueRows, writesIn, type ValueRow } from "./values-by-step";
 
 const said = (words: string): HeldValue => ({ type: "text", text: words });
 const column = (label: string, first: number, last = first): ValueColumn => ({ label, tone: "ok", first, last });
@@ -32,6 +32,8 @@ const BLOCK = {
   ],
 };
 const rowOf = (name: string, local?: string): ValueRow => valueRows(BLOCK).find((row) => row.name === name && row.local === local)!;
+
+const passes = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, n) => column(String(from + n), (from + n) * 4, (from + n) * 4 + 3));
 
 test("a row is a name with its line: own names first, each group sorted, and two paths' local ones of one name apart", () => {
   expect(valueRows(BLOCK).map(({ name, local }) => [name, local])).toEqual([
@@ -111,7 +113,6 @@ test("a column keeps its width whatever joins, and the grid opens with the focus
 });
 
 test("a window that slid on leaves the columns in view where they are", () => {
-  const passes = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, n) => column(String(from + n), (from + n) * 4, (from + n) * 4 + 3));
   const was = { before: "Before entry 1", columns: passes(10, 40) };
   const width = columnWidth("10");
   // Pass 10 and half of 11 fell out at the start, 41 joined.
@@ -123,4 +124,17 @@ test("a window that slid on leaves the columns in view where they are", () => {
   expect(scrolledOver(900, was, { before: "Before entry 1", columns: passes(10, 43) })).toBe(900);
   // The first window brings what stood before it.
   expect(scrolledOver(900, { ...was, before: undefined }, was)).toBe(900 + columnWidth("Before"));
+});
+
+test("a column is wider for a chip only as long as the grid still fits its box", () => {
+  const tracks = { before: undefined, columns: passes(1, 4) };
+  const room = gridWidth(tracks) + 100;
+  const wider = widened(tracks, new Map([[2, 60], [1, 70]]), room);
+  expect([...wider], "in the columns' order, and what no longer fits stays as it is").toEqual([[tracks.columns[1]!.first, 70]]);
+  expect(gridWidth({ ...tracks, wider })).toBe(room - 30);
+  expect(columnEdges({ ...tracks, wider }).map(({ left }) => left - columnEdges(tracks)[0]!.left)).toEqual([0, 104, 278, 382]);
+});
+
+test("what stood before the first column is said since when, in the label's words", () => {
+  expect(["Start", "Before entry 27", "SAP start", "B03", undefined].map(sinceBefore)).toEqual(["since start", "since before entry 27", "since SAP start", "since B03", "since before"]);
 });
