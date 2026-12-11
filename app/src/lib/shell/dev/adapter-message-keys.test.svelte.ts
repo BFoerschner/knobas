@@ -186,6 +186,20 @@ test("J pressed again before the next transfer landed keeps the Messages tab and
   expect(picked()).toBe("ordersOut");
 });
 
+test("J from another tab carries no message, not the one the last step came with", async () => {
+  const [next, after] = await onMessage(2, oneFlow());
+  key("j");
+  await until(() => crumbs().includes(`›${next}`) && viewer() !== null && viewed() === "Flow/ordersOut", "the next transfer's ordersOut was never shown");
+  location.hash = `${YARD}/transfer/${next}?tab=trace`;
+  await until(() => viewer() === null && shown()?.querySelector(".tf-tabs [aria-current=page]")?.textContent?.trim() === "Trace", "the trace never drew");
+  key("j");
+  expect(location.hash).toBe(`${YARD}/transfer/${after}?tab=trace`);
+  await until(() => crumbs().includes(`›${after}`), "the transfer after it never drew");
+  location.hash = `${YARD}/transfer/${after}?tab=messages`;
+  await until(() => viewer() !== null && picked() !== null, "its messages never drew");
+  expect(picked(), "the first message").toBe("statusIn");
+});
+
 test("J pressed at once on a transfer a yard row's Messages link opened steps on with the tab", async () => {
   const held: (() => void)[] = [];
   await openPage(YARD, (handlers) => {

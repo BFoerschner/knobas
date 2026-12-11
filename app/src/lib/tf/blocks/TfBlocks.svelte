@@ -17,7 +17,7 @@
 -->
 <script module lang="ts">
   import type { Snippet } from "svelte";
-  import type { TableRow, ViewAction } from "../../ipc/entity";
+  import type { FileListEntry, TableRow, ViewAction } from "../../ipc/entity";
   import type { ViewState } from "../adapter-page/address";
   import type { EscTarget } from "../escape";
   import type { OlderState } from "../adapter-page/older.svelte";
@@ -172,6 +172,8 @@
     carried: () => string | null;
     /** The list joins the page's keys while it draws its viewer; answers its leave. */
     join: (list: FileListKeys) => () => void;
+    /** Every loose file the view drawn names, over all its file lists in order (#2891): what *Download* counts among. */
+    named: () => readonly FileListEntry[];
   }
 
   /**

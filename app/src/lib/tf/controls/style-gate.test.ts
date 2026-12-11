@@ -956,7 +956,9 @@ test("(q) no two stylesheets style one block's root, but for the three that did 
   expect(rootsStyledTwice(sheets), "a block's class is another block's: give the new one a name of its own").toEqual([
     // The find bar of a doc is drawn over the code's own: one block on two pages.
     "tf-findbar: code.css docs.css",
+    // Stood before the rule: the note under a dialog's list, its size said once more in pr.css.
     "tf-dnote: connections.css pr.css",
+    // Stood before the rule: one pane heading in both, with a margin on a ticket's page.
     "tf-pane-h: dialogs.css tickets.css",
   ]);
 });

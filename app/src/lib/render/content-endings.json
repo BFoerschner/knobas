@@ -14,5 +14,7 @@
   "application/x-gzip": ".gz",
   "application/edifact": ".edi",
   "image/svg+xml": ".svg",
-  "image/jpeg": ".jpg"
+  "image/jpeg": ".jpg",
+  "image/x-icon": ".ico",
+  "image/vnd.microsoft.icon": ".ico"
 }

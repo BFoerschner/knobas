@@ -316,7 +316,7 @@ export function loosePiped(sourceId: string, at: LooseAt, file: LooseFile, steps
  * `name`, or where that is `null` the last part of the name the run gives its output (`statusIn.json.gz` through gunzip
  * is `statusIn.json`), ended by its content type where it has no ending of its own (#2891), a free name beside a file
  * there; answers the path. The value viewer gives its own name (#2845). `version` is its place among the files of its
- * list at its path, which counts a later one's name. The backend runs the chain again where {@link loosePiped} runs it, so the decoded bytes never cross here. Rejects with
+ * view at its path, which counts a later one's name. The backend runs the chain again where {@link loosePiped} runs it, so the decoded bytes never cross here. Rejects with
  * the failed step and what it said, and writes nothing then.
  */
 export function loosePipedSave(sourceId: string, at: LooseAt, file: LooseFile, steps: PipeStep[], name: string | null = null, version: number | null = null): Promise<string> {

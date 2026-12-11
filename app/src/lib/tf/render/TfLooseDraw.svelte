@@ -19,7 +19,7 @@
     says which default ran, and *on this page* for a scoped one.
   - ***Download*** (#2849, ADR-0059): what the chain gave, or the bytes as read where there is no chain, saved to the
     Downloads folder by the backend under the name the run gives, with the content type's ending where the chain gives
-    none of its own and the type is known (`invoiceOut.xml`), and a count where an earlier file of the list has its path
+    none of its own and the type is known (`invoiceOut.xml`), and a count where an earlier file of the view has its path
     (`version`, #2891). The backend runs the chain again where it runs it here, so nothing decoded crosses back. Off while the
     chain runs and where it failed, saying why: the one press that writes a loose file's content to disk (ADR-0069).
     The value viewer's *Download* is the same save, under the name the value viewer gives. While *Compare with before*
@@ -37,7 +37,8 @@
     read under a line that says the server no longer has it and when the source kept it. A read that failed says why
     and offers *Read again*.
   - **The header keeps its room** (#2891): *Render as*, *Pipeline*, *Download* and *Run…* stay drawn and off while the
-    next file is read or a chain runs, so stepping with `[` and `]` moves nothing.
+    next file is read, so stepping with `[` and `]` moves nothing. While a chain runs all but *Run…* are off: a command
+    has the backend run the chain itself.
   - **Compare with before** (#2848): on a loose file that follows another (`before`), the header's *This version |
     Compare with before*. Pressed, the one before is read as this one is, through the same chain, and what the two gave
     is compared in the file's place (`TfLooseCompare`). Nothing is read for it before the press.
@@ -110,7 +111,7 @@
     file: LooseFile;
     /** The loose file it follows (`file.follows`), where its list holds one: *Compare with before* compares the two. */
     before?: LooseFile | null;
-    /** Its place from 1 among its list's files at its path (#2891): *Download* counts a later one's name. */
+    /** Its place from 1 among its view's files at its path (#2891): *Download* counts a later one's name. */
     version?: number;
     reads: LooseReads;
     defaults?: RendererDefaults;

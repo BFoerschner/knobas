@@ -189,7 +189,7 @@ The steps bar Builds draws a run with (1.11.0): a segment for each step in order
 
 Builds' problem block (1.11.0), the one loud thing on a page: `heading` names what stopped, `detail` is your own words drawn preformatted, `context` a quiet line under the actions, and `actions` the writes that answer it ([Writes](#writes)). `detail`, `context` and `actions` may be left out. A blank heading fails the battery's clause 37. Its actions are never bulk-able, but one may name its items: a *Recover all 3…* that names every transfer stopped at the same step answers the problem for all of them at once ([Writes](#writes)).
 
-`links` (1.13.0, #2847) are drawn beside the actions. Each has a `label` and opens an address on the same page and source, its `path` and its `state`, as a timeline's chip does: `{"label": "Answer: ordersOut.edi", "path": "transfer/rail-89806311", "state": {"tab": ["messages"], "message": ["rail-89806311-m2"]}}` opens a transfer's message. A link writes nothing, so knobas reads nothing for it until it is pressed and leaves it enabled over a draw from the mirror, where the actions beside it are disabled. Leave `links` out and the block draws as it did before 1.13.0. Clause 37 fails a link without words, and one whose `state` sets a key that is not one of your `state_keys`. On an item's detail, which has no view state, knobas does not draw a link.
+`links` (1.13.0, #2847) are drawn beside the actions. Each has a `label` and opens an address on the same page and source, its `path` and its `state`, as a timeline's chip does: `{"label": "Answer: ordersOut", "path": "transfer/rail-89806311", "state": {"tab": ["messages"], "message": ["rail-89806311-m2"]}}` opens a transfer's message. A link writes nothing, so knobas reads nothing for it until it is pressed and leaves it enabled over a draw from the mirror, where the actions beside it are disabled. Leave `links` out and the block draws as it did before 1.13.0. Clause 37 fails a link without words, and one whose `state` sets a key that is not one of your `state_keys`. On an item's detail, which has no view state, knobas does not draw a link.
 
 ### Timeline
 
@@ -207,7 +207,7 @@ What your source records of one item, entry by entry (1.11.0), such as a trace. 
 
 ```json
 {"type": "file_list", "pick": "message", "files": [
-  {"file": {"key": "rail-89806311-m1", "path": "Restow/statusIn.json.gz", "content_type": "application/gzip",
+  {"file": {"key": "rail-89806311-m1", "path": "Restow/statusIn", "content_type": "application/gzip",
             "size": 213, "unchanging": true},
    "line": "Written by Unlash"}]}
 ```
@@ -435,7 +435,7 @@ The item's kind must be one of your `entity_kinds`: knobas looks the item up in 
 
 Where your server writes a message a second time, as an integration server writes a variable again, name the new one as a loose file of its own and set its `follows` to the key of the one before. The viewer then offers *Compare with before* in its header: it runs the reader's pipeline over both files and compares what each gave, so two gzipped JSON bodies compare as JSON. knobas offers it where the same file list holds the file followed, so list both in one block. The fixture's fifth message is `statusIn` written again, following the first.
 
-Give a version written again the same `path` as the one it follows, so the reader's defaults match it, and `J` and `K` land on the newest, the last of the list with that path. knobas tells files at one path apart when the reader saves one with *Download*: it counts each by its place among the files of the list at that path, whether or not they follow one another. The first `statusIn` keeps the plain name, the second saves as `statusIn-2`, and the third as `statusIn-3`. An ending comes after the count: the one the pipeline's last step gives, or with no pipeline the one the content type names (`statusIn-2.gz`), and none where neither is known. From its `follows`, the list also says *written again* on its row.
+Give a version written again the same `path` as the one it follows, so the reader's defaults match it, and `J` and `K` land on the newest, the last of the list with that path. knobas tells files at one path apart when the reader saves one with *Download*: it counts each by its place among the files of the view at that path, whether or not they follow one another. The first `statusIn` keeps the plain name, the second saves as `statusIn-2`, and the third as `statusIn-3`. An ending comes after the count: the one the pipeline's last step gives, or with no pipeline the one the content type names (`statusIn-2.gz`), and none where neither is known. From its `follows`, the list also says *written again* on its row.
 
 ### Opening one from elsewhere
 

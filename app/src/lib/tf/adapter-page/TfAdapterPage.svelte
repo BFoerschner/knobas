@@ -56,6 +56,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import type { LooseAt, PageAddress } from "../../ipc/entity";
+  import { everyBlock } from "../blocks/arrange";
   import TfBlocks, { type BlockHost, type FileListKeys } from "../blocks/TfBlocks.svelte";
   import TfEntityAction from "../TfEntityAction.svelte";
   import { actionName } from "../../detail/view/actions";
@@ -532,6 +533,7 @@
         fileLists.push(list);
         return () => fileLists.splice(fileLists.indexOf(list), 1);
       },
+      named: () => view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock).flatMap((block) => (block.type === "file_list" ? block.files : [])) ?? [],
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {
@@ -623,9 +625,9 @@
       if (on === null) return;
       event.preventDefault();
       const tab = keptTab();
-      // The path shown, or where no list is drawn yet, the one the last step carried (#2891): `J` pressed faster than a
-      // page lands loses nothing.
-      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path, tab), fileLists.at(-1)?.path() ?? carriedOn(on));
+      // The path shown, or where the page has not landed, the one the last step carried (#2891): `J` pressed faster than
+      // a page lands loses nothing.
+      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path, tab), fileLists.at(-1)?.path() ?? (view === null ? carriedOn(on) : null));
     };
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);

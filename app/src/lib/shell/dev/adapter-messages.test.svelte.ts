@@ -348,6 +348,33 @@ test("Download of the message written again asks for it as the second version, a
   expect(text(document.querySelector(".tf-toasts"))).toContain("Saved statusIn-2 to Downloads");
 });
 
+test("Download counts a file among every file list of its view: the second list's statusIn saves as statusIn-2", async () => {
+  const saved: unknown[] = [];
+  await openPage(MESSAGES, (handlers) => ({
+    ...handlers,
+    page_view: (args) => {
+      const answer = structuredClone(handlers["page_view"]!(args)) as SourceView;
+      for (const section of answer.sections) {
+        section.blocks = section.blocks.flatMap((block): ViewBlock[] =>
+          block.type === "file_list" ? [{ ...block, files: block.files.slice(0, 4) }, { ...block, pick: "again", files: block.files.slice(4, 5) }] : [block],
+        );
+      }
+      return answer;
+    },
+    loose_piped_save: (args) => {
+      saved.push([(args["file"] as LooseFile).key, args["version"]]);
+      return handlers["loose_piped_save"]!(args);
+    },
+  }));
+  const viewers = () => [...(shown()?.querySelectorAll<HTMLElement>(".tf-loose") ?? [])];
+  const button = (at: number) => [...(viewers()[at]?.querySelectorAll<HTMLButtonElement>("header button") ?? [])].find((b) => text(b) === "Download");
+  await until(() => button(0)?.disabled === false && button(1)?.disabled === false, "the two lists never drew their files");
+  press(button(1)!);
+  press(button(0)!);
+  await until(() => saved.length === 2, "Download never saved");
+  expect(saved).toEqual([[`${TRANSFER}-m5`, 2], [`${TRANSFER}-m1`, 1]]);
+});
+
 test("Download of a message with no chain ends its name in the type its read told, once the list names it", async () => {
   fakeClock();
   await openPage(picking(3));

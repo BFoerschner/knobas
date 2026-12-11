@@ -109,6 +109,36 @@ describe("openLoose", () => {
     expect(makeDefaultPattern(openLoose(status, null, ALL, mine), status.path)).toBe("statusIn");
   });
 
+  test("Make default on a loose file known by its text writes the file's own name, which then decides over the row for the ending", () => {
+    const page = "wasm-fixture:survey-desk";
+    const kinds: [string, string, string][] = [
+      ["*.json", "json", '{"a":1}'],
+      ["*.ndjson", "json", '{"a":1}\n{"a":2}'],
+      ["*.xml", "xml", "<a>1</a>"],
+    ];
+    for (const [pattern, id, text] of kinds) {
+      const row: RendererDefault[] = [{ pattern, renderer: "source", pipeline: null }];
+      const file = { path: "Load/ev", binary: false, text };
+      const before = openLoose(file, null, ALL, row, page);
+      expect([before.renderer?.id, makeDefaultPattern(before, file.path)]).toEqual(["source", "ev"]);
+      const after = openLoose(file, null, ALL, withDefault(row, "ev", id, page), page);
+      expect([after.renderer?.id, after.pattern]).toEqual([id, "ev"]);
+    }
+  });
+
+  test("a default for the name itself decides before one for the name with any ending, whichever was saved first", () => {
+    const page = "wasm-fixture:survey-desk";
+    const steps = [{ step: "gunzip" as const }];
+    const both: NamedPipeline[] = [{ id: "any", name: "Any", steps }, { id: "own", name: "Own", steps }];
+    const rows: RendererDefault[] = [
+      { pattern: "Shipping/desadvIn.*", renderer: "", pipeline: "any" },
+      { pattern: "Shipping/desadvIn", renderer: "", pipeline: "own", scope: page },
+    ];
+    for (const list of [rows, [...rows].reverse()]) expect(defaultPipeline("Shipping/desadvIn", list, both, page)?.pipeline.id).toBe("own");
+    // And the one for any ending still comes before a broader name.
+    expect(defaultPipeline("Shipping/desadvIn", [{ pattern: "*/desadvIn", renderer: "", pipeline: "own" }, rows[0]!], both, page)?.pipeline.id).toBe("any");
+  });
+
   test("only a chain that changes the encoding alone leaves the content type known", () => {
     expect(typeAfter([], "application/xml")).toBe("application/xml");
     expect(typeAfter([{ step: "charset", charset: "windows1252" }], "application/xml")).toBe("application/xml");

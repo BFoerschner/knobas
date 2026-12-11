@@ -485,7 +485,7 @@ pub async fn loose_piped_inner(
 /// content type where it has no ending (#2891), a free name beside
 /// a file there; answers the path. The value viewer gives its own name
 /// (#2845), as it does to [`entity_file_piped_save`](crate::commands::entity::entity_file_piped_save).
-/// `version` (#2869) is the loose file's place among the files of its list
+/// `version` (#2869) is the loose file's place among the files of its view
 /// at its path (#2891): a second one's own name takes `-2` before its ending.
 /// The run is read again where [`loose_piped`] reads it, so what it decoded
 /// never crosses to the web view and back. A run that failed writes nothing.
@@ -534,7 +534,7 @@ pub async fn loose_piped_save<R: tauri::Runtime>(
 /// Where none is, the run's name, with the ending its content type names
 /// where it has none of its own and `steps` change no more than the encoding
 /// ([`named_by_type`], #2891), and `version`, the loose file's place from 1
-/// among the files of its list at its path (spec #2838, its comment of
+/// among the files of its view at its path (spec #2838, its comment of
 /// 2026-12-10 10:56Z, #2891), counts a later one: the second saves as
 /// `<stem>-2<ending>`. Files that share a path share a name, so the name
 /// alone could not tell them apart.

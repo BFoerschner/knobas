@@ -68,25 +68,36 @@ function inScope(d: RendererDefault, page: string | null): boolean {
 }
 
 /**
- * Whether `pattern` takes the file at `path` read on `page`. A loose file's path may have no ending (spec #2838, #2891),
- * so there a pattern that ends in `.*` takes the name without one too: `Shipping/desadvIn.*` takes `Shipping/desadvIn`.
- * A repository's file (`page` `null`) is taken by its own name alone.
+ * The pattern by which `pattern` takes the file at `path`, `null` where it takes it not. A loose file's path may have no
+ * ending (spec #2838, #2891), so there (`loose`) a pattern that ends in `.*` takes the name without one too, as the
+ * pattern before the `.*` would: `Shipping/desadvIn.*` takes `Shipping/desadvIn`. A repository's file is taken by its
+ * own name alone.
  */
-function takes(pattern: string, path: string, page: string | null): boolean {
-  if (accepts(pattern, path)) return true;
-  return page !== null && pattern.endsWith(".*") && endingOf(path) === "" && accepts(pattern.slice(0, -2), path);
+function takenBy(pattern: string, path: string, loose: boolean): string | null {
+  if (accepts(pattern, path)) return pattern;
+  const bare = pattern.slice(0, -2);
+  return loose && pattern.endsWith(".*") && endingOf(path) === "" && accepts(bare, path) ? bare : null;
 }
 
 /**
  * The rows of `defaults` whose pattern takes `path` on `page`, the one that decides first. Of two equally specific
  * patterns, the page's own row decides before one with no scope: `*.json` made a default on a message wins there over
- * the `*.json` every file shares, which it was saved beside (#2850).
+ * the `*.json` every file shares, which it was saved beside (#2850). Before either, the one written as the file's own
+ * name decides before one that takes it by its `.*` (#2891).
  */
 function taking(path: string, defaults: readonly RendererDefault[], page: string | null): RendererDefault[] {
   return defaults
-    .map((d, at) => ({ d, at }))
-    .filter(({ d }) => inScope(d, page) && takes(d.pattern, path, page))
-    .sort((a, b) => specificity(b.d.pattern) - specificity(a.d.pattern) || Number(scoped(b.d)) - Number(scoped(a.d)) || a.at - b.at)
+    .flatMap((d, at) => {
+      const by = inScope(d, page) ? takenBy(d.pattern, path, page !== null) : null;
+      return by === null ? [] : [{ d, at, by }];
+    })
+    .sort(
+      (a, b) =>
+        specificity(b.by) - specificity(a.by) ||
+        Number(b.by === b.d.pattern) - Number(a.by === a.d.pattern) ||
+        Number(scoped(b.d)) - Number(scoped(a.d)) ||
+        a.at - b.at,
+    )
     .map(({ d }) => d);
 }
 
@@ -148,8 +159,8 @@ export function contentEnding(contentType: string | null): string | null {
 /**
  * The ending `text` shows it would have (#2891), for a file whose path has none: `.xml` where it starts with a tag or an
  * XML declaration and ends with `>`, `.json` where it starts as an object or an array and ends as one, `.ndjson` where
- * it holds one a line. Its start and its end alone are read, never the whole. A page of HTML is no XML document. `null`
- * for any other text.
+ * it holds one a line. Only its start, its end and where its first line ends are looked at. A page of HTML is no XML
+ * document. `null` for any other text.
  */
 export function textEnding(text: string): ".xml" | ".json" | ".ndjson" | null {
   const last = text.trimEnd().at(-1);
@@ -176,12 +187,15 @@ export function knownEndings(file: { path: string; binary: boolean; text?: strin
 }
 
 /**
- * What a loose file, or what its pipeline gave, opens with (spec #2838, #2842): the default whose pattern takes its path
- * best, as a file does; where none does, what a file of its content type's ending opens with, if that takes the file as
- * read and is more than Source; then, where its path has no ending, what one of its text's does ({@link knownEndings},
- * #2891). So a default
- * for `*.json` takes a message known as JSON. Else what its path alone opens it with. That renderer joins the
- * switcher's list.
+ * What a loose file, or what its pipeline gave, opens with (spec #2838, #2842), read under its path and under its path
+ * with each ending it is known by ({@link knownEndings}, #2891):
+ *
+ * 1. the default whose pattern takes its path best, as a file does, then one that takes it by a known ending, so
+ *    `*.json` takes a file known as JSON;
+ * 2. the renderer a known ending names, if it takes the file as read and is more than Source, which takes any text;
+ * 3. what its path alone opens it with.
+ *
+ * The switcher lists what takes it under any of those names.
  */
 export function openLoose(
   file: { path: string; binary: boolean; text?: string },
@@ -190,15 +204,18 @@ export function openLoose(
   defaults: readonly RendererDefault[],
   page: string | null = null,
 ): Opened {
-  const opened = openWith(file, all, defaults, page);
-  if (opened.pattern !== null) return opened;
-  for (const ending of knownEndings(file, contentType)) {
-    const named = openWith({ ...file, path: `${file.path}${ending}` }, all, defaults, page);
-    // Source takes any text whatever its type: it is no renderer the ending names, unless a default names it.
-    if (named.renderer === null || (named.pattern === null && named.renderer.id === SOURCE.id)) continue;
-    return { ...named, offered: [...named.offered, ...opened.offered.filter((r) => !named.offered.includes(r))] };
+  const paths = [file.path, ...knownEndings(file, contentType).map((ending) => `${file.path}${ending}`)];
+  const under = paths.map((path) => openWith({ ...file, path }, all, defaults, page));
+  const offered = all.filter((r) => under.some((one) => one.offered.includes(r)));
+  for (const path of paths) {
+    for (const d of taking(path, defaults, page)) {
+      const renderer = offered.find((r) => r.id === d.renderer);
+      if (renderer) return { offered, renderer, pattern: d.pattern };
+    }
   }
-  return opened;
+  // No default decided, so each `renderer` is the first its name is offered.
+  const named = under.slice(1).find((one) => one.renderer !== null && one.renderer.id !== SOURCE.id);
+  return { offered, renderer: (named ?? under[0]!).renderer, pattern: null };
 }
 
 /** The pattern *Make default* writes for a file: `*.<extension>`, lowercase, or the file's whole name without one. */
@@ -213,11 +230,13 @@ export function defaultPattern(path: string): string {
  * the one that chose its current default (so a `docs/*.md` row is changed,
  * not shadowed by a `*.md` it outranks), unless that pattern is broader than
  * the file's own {@link defaultPattern}. A `*` row deciding a README must not
- * become "Markdown for every file": the switcher's offer is per `*.ext`.
+ * become "Markdown for every file": the switcher's offer is per `*.ext`. Nor may
+ * a `*.json` row that took a loose file with no ending by its type or its text
+ * (#2891): its pattern does not take the path, so the file's own name is written.
  */
 export function makeDefaultPattern(opened: Opened, path: string): string {
   const own = defaultPattern(path);
-  if (opened.pattern === null || specificity(opened.pattern) < specificity(own)) return own;
+  if (opened.pattern === null || takenBy(opened.pattern, path, true) === null || specificity(opened.pattern) < specificity(own)) return own;
   return opened.pattern;
 }
 
