@@ -3470,8 +3470,9 @@ runs: Array<string>, };
 
 /**
  * The shape of what a [`PictureMark`] marks (#2902), within the mark's box.
- * The shell draws it 2 px wide in the mark's tone at every scale, tinted
- * with the tone, its badge where the shape begins.
+ * The shell draws its outline in the mark's tone, the line 2 px wide at
+ * every scale, fills it with a light tint of the tone, and puts the badge
+ * where the shape begins.
  */
 export type MarkShape = "box" | "ellipse" | "diamond";
 
