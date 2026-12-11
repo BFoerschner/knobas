@@ -348,14 +348,19 @@ pub(crate) fn chips(transfer: &str, flow: &str, step: usize, pass: Option<usize>
         .into_iter()
         .map(|place| {
             let (path, state) = opening(transfer, place);
-            let message = &MESSAGES[place - 1];
-            let label = match message.follows {
-                Some(_) => format!("{} · written again", message.name),
-                None => message.name.to_owned(),
-            };
-            json!({ "label": label, "path": path, "state": state })
+            json!({ "label": label(place), "path": path, "state": state })
         })
         .collect()
+}
+
+/// The words of a chip that opens the message at `place`: its name, and that
+/// it was written again where it was.
+pub(crate) fn label(place: usize) -> String {
+    let message = &MESSAGES[place - 1];
+    match message.follows {
+        Some(_) => format!("{} · written again", message.name),
+        None => message.name.to_owned(),
+    }
 }
 
 /// The links of transfer `transfer`'s *Problem* block where it stopped at
