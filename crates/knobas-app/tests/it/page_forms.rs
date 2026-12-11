@@ -298,3 +298,69 @@ async fn a_test_answers_at_once_and_changes_and_reads_nothing() {
     );
     state.scheduler.shutdown().await;
 }
+
+/// **A Test that went out and got no answer** (#2874): the yard the lane's
+/// *Test* asks hangs up on it, and the app answers *No answer from the
+/// source: it may have been stored*, as a reply and not an error, after one
+/// request on one connection: it is never sent again, and nothing is queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_the_yard_hung_up_on_is_unanswered_and_never_sent_again() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+    let registry = knobas_app::sources::Registry::default();
+    registry
+        .add(
+            knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component()).with_hosts(
+                vec![knobas_wasm_host::allow::HostPattern::parse(&address).unwrap()],
+            ),
+        )
+        .expect("the fixture's kind is free");
+    let (state, _heard) = crate::refresh::scheduled(
+        "page_forms_unanswered",
+        registry,
+        "wasm-fixture",
+        &[(
+            "yard",
+            json!({ "lanes": true, "test_asks": format!("http://{address}") }),
+        )],
+    )
+    .await;
+    let action = DirectAction {
+        id: "test_lane_settings".into(),
+        entity: "yard:lane-reefer".into(),
+        address: None,
+        fields: vec![DirectField::Plain {
+            id: "speed".into(),
+            read: "25".into(),
+            edited: "35".into(),
+        }],
+    };
+    let reply = knobas_app::sources::crud::direct_action(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        action,
+    )
+    .await
+    .expect("no answer is a reply, not an error");
+    assert_eq!(
+        reply,
+        DirectReply::Unanswered {
+            message: knobas_app::sources::crud::NO_ANSWER.into()
+        }
+    );
+    assert_eq!(connections.load(Ordering::SeqCst), 1, "sent once");
+    assert_eq!(rows(&state).await.0, 0, "nothing queued");
+    state.scheduler.shutdown().await;
+}
