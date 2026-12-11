@@ -1024,7 +1024,9 @@ impl SourceView {
     /// holding a number, or nothing; and *Save* and *Test* each a source
     /// action of `declared`, the descriptor's
     /// [`source_actions`](crate::SourceDescriptor::source_actions), since the
-    /// shell queues no other. Battery clause 46.
+    /// shell queues no other. A field's id is not `id`, nor one that starts
+    /// with `knobas:`: the shell hands a source action's own id and a page's
+    /// address under those. Battery clause 46.
     ///
     /// # Errors
     ///
@@ -1059,6 +1061,12 @@ impl SourceView {
                     return Err(format!(
                         "two fields of form {form} share the id {id:?}: a save hands each value on by its \
                          field's id"
+                    ));
+                }
+                if id == crate::SOURCE_ACTION_ID || id.starts_with("knobas:") {
+                    return Err(format!(
+                        "field {id:?} of form {form} has an id knobas keeps for itself: a source action \
+                         carries its own id as `id`, and `knobas:` names what knobas adds; name it otherwise"
                     ));
                 }
                 seen.push(id);
@@ -3110,8 +3118,8 @@ impl ChoiceOption {
 #[ts(export_to = "entity.ts")]
 pub struct FormField {
     /// The name *Save* hands the field's value on under, in the source's own
-    /// words. Not blank, and apart from the form's other fields' (battery
-    /// clause 46).
+    /// words. Not blank, apart from the form's other fields', and neither `id`
+    /// nor one that starts with `knobas:` (battery clause 46).
     pub id: String,
     /// What the reader sees, in their language. Not blank (clause 46).
     pub label: String,
@@ -4160,7 +4168,7 @@ mod tests {
             main: Box::new(a_form()),
         };
         assert_eq!(view(side).check_forms(&declared), Ok(()));
-        let cases: [(&dyn Fn(&mut serde_json::Value), &str); 8] = [
+        let cases: [(&dyn Fn(&mut serde_json::Value), &str); 10] = [
             (&|f| f["fields"][1]["id"] = " ".into(), "field 2 (\"Note\") of form \"Reefer lane\" has a blank id"),
             (&|f| f["fields"][1]["id"] = "name".into(), "two fields of form \"Reefer lane\" share the id \"name\""),
             (&|f| f["fields"][0]["label"] = "".into(), "field \"name\" of form \"Reefer lane\" has a blank label"),
@@ -4169,6 +4177,8 @@ mod tests {
             (&|f| f["save"]["id"] = "store".into(), "the save of form \"Reefer lane\" is source action \"store\", which the descriptor does not declare"),
             (&|f| f["test"] = serde_json::json!({ "id": "check" }), "the test of form \"Reefer lane\" is source action \"check\", which the descriptor does not declare"),
             (&|f| f["title"] = serde_json::Value::Null, "two fields of form 1 share the id \"name\""),
+            (&|f| f["fields"][1]["id"] = "id".into(), "field \"id\" of form \"Reefer lane\" has an id knobas keeps for itself"),
+            (&|f| f["fields"][1]["id"] = "knobas:address".into(), "field \"knobas:address\" of form \"Reefer lane\" has an id knobas keeps for itself"),
         ];
         for (n, (change, words)) in cases.iter().enumerate() {
             let broken = with(&|f| {
