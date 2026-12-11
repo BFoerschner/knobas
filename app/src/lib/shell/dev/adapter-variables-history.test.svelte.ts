@@ -1,0 +1,248 @@
+/**
+ * A name's history in a *values by step* block over the fake (#2864): a press on it in any view opens every write of it
+ * beside the view, from the block's own data, and `Esc`, a second press and nothing a read brings close it.
+ */
+import { afterEach, expect, test, vi } from "vitest";
+
+import type { SourceView, ValueWrite } from "../../ipc/entity";
+import { LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
+import { advanceWatch, atStep, button, changes, fakeClock, key, NOON, openPage, press, reads, shown, text, until, usePageHarness, valueHistory, valuesGrid, valuesViews, YARD, type Handlers } from "./page-harness";
+
+usePageHarness();
+afterEach(() => {
+  getSelection()?.removeAllRanges();
+  vi.restoreAllMocks();
+});
+
+/** A done *Load*, which keeps a start state, and a running *Discharge*, which keeps none. */
+const [LOAD, RUNNING] = ["feeder-89806315", "reefer-89806319"] as const;
+
+async function openVariables(id: string, view: string): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?tab=variables`, (handlers) => ({ ...handlers, page_values_view: () => view }));
+  await until(() => valuesViews().length === 3, "the values never drew");
+}
+/** The name's button in `box`, which opens its history. */
+const nameIn = (box: Element | null | undefined, name: string): HTMLButtonElement => {
+  const found = [...(box?.querySelectorAll("button") ?? [])].find((b) => text(b) === name);
+  if (!found) throw new Error(`no name ${name}`);
+  return found;
+};
+/** The steps of the open history, the one it was opened at marked `*`. */
+const steps = () => valueHistory()?.writes.map(([step]) => step) ?? null;
+
+test("a cell of the grid opens its name's history beside it, at the write that stands there, and nothing is read", async () => {
+  await openVariables(LOAD, "grid");
+  valuesGrid.scroller().scrollLeft = 40;
+  reads.length = 0;
+  press(valuesGrid.cell("status", "Lift"));
+  const time = expect.stringMatching(/^\d\d:\d\d:\d\d\.\d{3}$/);
+  expect(valueHistory()).toEqual({
+    name: "status",
+    writes: [
+      ["Start", "booked"],
+      ["Pick", time, "booked → picking"],
+      ["Lift*", time, "picking → lifting"],
+      ["Lash", time, "lifting → lashing"],
+      ["Seal", time, "lashing → sealing"],
+      ["Sail", time, "sealing → sailing"],
+      ["Sail", time, "sailing → done"],
+    ],
+  });
+  // Where a value only holds, the write that set it; before the first column, what stood there.
+  press(valuesGrid.cell("crane", "Lift"));
+  expect(valueHistory()).toEqual({ name: "crane", writes: [["Lift*", time, "STS-05"], ["Lash", time, "STS-05 → gone"]] });
+  press(valuesGrid.cell("carrier", "Seal"));
+  expect(steps()).toEqual(["Start*"]);
+  press(valuesGrid.cell("status", "Start"));
+  expect(steps()![0]).toBe("Start*");
+  expect(valuesGrid.scroller().scrollLeft, "the grid stays where it is").toBe(40);
+  expect(reads).toEqual([]);
+});
+
+test("a name opens its history in every view, whose own place stays", async () => {
+  await openVariables(LOAD, "at_step");
+  press(atStep.step("Lash"));
+  reads.length = 0;
+  press(nameIn(atStep.element(), "bay"));
+  // Lash left it alone: the write that stands is Lift's.
+  expect(steps()).toEqual(["Lift*"]);
+  expect(atStep.picked()).toBe("Lash");
+  press([...atStep.element()!.querySelectorAll("tbody tr")].find((row) => text(row).startsWith("status"))!.children[1]!);
+  expect(steps()).toEqual(["Start", "Pick", "Lift", "Lash*", "Seal", "Sail", "Sail"]);
+  // The steps walk on beside it.
+  key("ArrowUp");
+  expect(atStep.picked()).toBe("Lift");
+  expect(valueHistory()?.name).toBe("status");
+
+  valuesViews.show("Changes");
+  expect(valueHistory()?.name, "a switch leaves it open").toBe("status");
+  changes.filter("statusIn");
+  press(nameIn(changes.element(), "statusIn"));
+  expect(valueHistory()?.name).toBe("statusIn");
+  expect(steps()).toEqual(["Pick*", "Sail"]);
+  expect(changes()).toHaveLength(2);
+  valuesViews.show("Grid");
+  press(nameIn(valuesGrid.element(), "ordersOut"));
+  expect(steps()).toEqual(["Lift"]);
+  expect(reads).toEqual([]);
+});
+
+test("a second press closes it, and so does Esc, before it leaves the page", async () => {
+  await openVariables(LOAD, "grid");
+  press(valuesGrid.cell("status", "Lift"));
+  press(valuesGrid.cell("status", "Lash"));
+  expect(steps()![3], "another cell of the name moves the mark").toBe("Lash*");
+  press(valuesGrid.cell("status", "Lash"));
+  expect(valueHistory()).toBeNull();
+  press(nameIn(valuesGrid.element(), "bay"));
+  expect(nameIn(valuesGrid.element(), "bay").getAttribute("aria-expanded")).toBe("true");
+  press(nameIn(valuesGrid.element(), "bay"));
+  expect(valueHistory()).toBeNull();
+
+  press(nameIn(valuesGrid.element(), "bay"));
+  const at = location.hash;
+  key("Escape");
+  expect(valueHistory()).toBeNull();
+  expect(location.hash).toBe(at);
+  press(nameIn(valuesGrid.element(), "bay"));
+  press(shown()!.querySelector('button[aria-label="Close the history"]')!);
+  expect(valueHistory()).toBeNull();
+});
+
+test("a press that selects a value's words, or follows its chip, opens nothing", async () => {
+  await openVariables(LOAD, "grid");
+  const cell = valuesGrid.cell("status", "Lift");
+  getSelection()!.selectAllChildren(cell);
+  press(cell);
+  expect(valueHistory()).toBeNull();
+  getSelection()!.removeAllRanges();
+  press(valuesGrid.cell("ordersOut", "Lift").querySelector("a")!);
+  await until(() => location.hash.includes("tab=messages"), "the chip opened nothing");
+});
+
+test("a message in the history opens Messages at that version, where one written again offers the comparison", async () => {
+  await openVariables(LOAD, "grid");
+  press(nameIn(valuesGrid.element(), "statusIn"));
+  expect(valueHistory()!.writes.map((row) => row.at(-1))).toEqual(["statusIn", "statusIn → statusIn · written again"]);
+  const again = [...valueHistory.element()!.querySelectorAll("a")].find((a) => text(a) === "statusIn · written again")!;
+  press(again);
+  await until(() => location.hash === `${YARD}/transfer/${LOAD}?message=${LOAD}-m5&tab=messages`, "the message's address never opened");
+  await until(() => shown()?.textContent?.includes("Compare with before") === true, "the comparison is not offered");
+  expect(button("Compare with before").disabled).toBe(false);
+});
+
+test("a watch read keeps it open and adds what was written since", async () => {
+  fakeClock();
+  await openVariables(RUNNING, "grid");
+  press(valuesGrid.cell("status", "Berth"));
+  const before = steps()!;
+  const first = valueHistory.element()!.querySelector("li");
+  walkOn(1);
+  await advanceWatch(2_000);
+  await until(() => (steps()?.length ?? 0) > before.length, "no write joined");
+  expect(steps()!.slice(0, before.length)).toEqual(before);
+  expect(valueHistory.element()!.querySelector("li") === first, "the drawn writes stay").toBe(true);
+});
+
+test("a name set and gone in every pass says each, and a value longer than its room is drawn whole on a press", async () => {
+  await openVariables(STOPPED_COUNT, "grid");
+  press(nameIn(valuesGrid.element(), "reader"));
+  expect(valueHistory()!.writes.map(([step, , words]) => [step, words!.replace(/RDR-\d/g, "RDR")])).toEqual(
+    ["B01", "B02", "B03"].flatMap((pass) => [[pass, "RDR"], [pass, "RDR → gone"]]),
+  );
+  press(nameIn(valuesGrid.element(), "packingList"));
+  const drawn = () => text(valueHistory.element()!.querySelector("li")).length;
+  expect(drawn()).toBeLessThan(600);
+  press(button("Show all"));
+  expect(drawn()).toBeGreaterThan(50_000);
+  expect(text(valueHistory.element())).toContain("The source cut it.");
+  press(button("Show less"));
+  expect(drawn()).toBeLessThan(600);
+});
+
+test("in a windowed block it begins with what stood before the window", async () => {
+  await openVariables(LONG, "at_step");
+  press(nameIn(atStep.element(), "box"));
+  expect(valueHistory()!.writes[0]).toEqual(["Before entry 27", "6"]);
+  expect(steps()!.at(-1)).toBe("130*");
+});
+
+/** A running item over a window of `many` passes of two entries, the newest `last`: each lets go of `box` and sets it anew, and `once` was set in pass 495. */
+function sliding(last: number, many: number): SourceView {
+  const passes = Array.from({ length: many }, (_, n) => last - many + 1 + n);
+  const [first, end] = [passes[0]! * 2, last * 2 + 1];
+  const value = (n: number) => ({ type: "text" as const, text: `box ${n}` });
+  const write = (name: string, entry: number, rest: Partial<ValueWrite>): ValueWrite => ({ name, entry, at: new Date(NOON + entry * 1_000).toISOString(), ...rest });
+  return {
+    actions: [],
+    sections: [
+      {
+        id: "page",
+        title: "Yard",
+        count: null,
+        deferred: false,
+        blocks: [
+          { type: "page_head", crumbs: [], title: "A long one", chip: "running", tone: "info", sub: null, facts: [], actions: [], pace: "2s" },
+          {
+            type: "values_by_step",
+            columns: passes.map((n) => ({ label: String(n), tone: n === last ? "info" : "ok", first: n * 2, last: n * 2 + 1 })),
+            writes: passes.flatMap((n) => [
+              write("box", n * 2, { before: value(n - 1) }),
+              write("box", n * 2 + 1, { after: value(n) }),
+              // Set and let go in one pass, so no later window holds it.
+              ...(n === 495 ? [write("once", n * 2 + 1, { after: value(1) }), write("once", n * 2 + 1, { before: value(1) })] : []),
+            ]),
+            before: { label: `Before entry ${first}`, values: [{ name: "box", value: value(passes[0]! - 1) }] },
+            focus: end,
+            window: { first, last: end, total: end + 1 },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+test("as its window slides on, the history stays open at its write, and a name that left the window says so", async () => {
+  fakeClock();
+  let last = 500;
+  await openPage(`${YARD}/sliding`, (handlers: Handlers) => ({
+    ...handlers,
+    page_values_view: () => "grid",
+    page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? sliding(last, 6) : handlers["page_view"]!(args)),
+  }));
+  await until(() => valuesViews().length === 3, "the values never drew");
+  press(valuesGrid.cell("box", "498"));
+  expect(steps()).toEqual(["Before entry 990", "495", "495", "496", "496", "497", "497", "498", "498*", "499", "499", "500", "500"]);
+  const stood = valueHistory.element()!.querySelector('li[aria-current="true"]');
+  const slide = async (to: number) => {
+    last = to;
+    await advanceWatch(2_000);
+    await until(() => valuesGrid().columns.at(-1) === `${to}*`, "the next read never landed");
+  };
+  await slide(502);
+  expect(steps()!.slice(0, 5)).toEqual(["Before entry 994", "497", "497", "498", "498*"]);
+  expect(valueHistory.element()!.querySelector('li[aria-current="true"]') === stood).toBe(true);
+  await slide(505);
+  expect(steps()!.some((step) => step!.endsWith("*")), "the write it was opened at is gone").toBe(false);
+
+  await slide(500);
+  press(nameIn(valuesGrid.element(), "once"));
+  expect(valueHistory()!.writes.map((row) => row.at(-1))).toEqual(["box 1", "box 1 → gone"]);
+  await slide(502);
+  expect(valueHistory()).toEqual({ name: "once", writes: [] });
+  expect(text(valueHistory.element())).toContain("Nothing of it");
+});
+
+test("a history that takes room from the grid leaves the pressed cell in view", async () => {
+  // The box is 900 px wide, and 540 with the history beside it.
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => (valueHistory.element() === null ? 900 : 540));
+  await openVariables(LONG, "grid");
+  const scroller = valuesGrid.scroller();
+  // The names' 230 px, the column before's 148 and 125 passes of 104: scrolled to the end.
+  const end = 230 + 148 + 125 * 104 - 900;
+  expect(scroller.scrollLeft).toBe(end);
+  // A press 10 px from the box's right edge: the last pass.
+  valuesGrid.cell("weight", "130").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 890 }));
+  await until(() => valueHistory() !== null && scroller.scrollLeft !== end, "the pressed column is out of view");
+  expect(scroller.scrollLeft).toBe(end + 360);
+});

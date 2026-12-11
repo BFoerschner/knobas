@@ -4,7 +4,8 @@
   first, each with what the name held before, then each name it left alone with the column that last wrote it.
 
   - **The pick is the block's own** (`TfValuesByStep.svelte`), so a press and `↑` `↓` ask nobody. The two keys work
-    wherever the focus is on the page but in a field, a dialog, a menu or the page's rail, and stop at the ends.
+    wherever the focus is on the page but in a field, a dialog, a menu, the page's rail or a name's history, and stop at
+    the ends.
   - **The side scrolls on its own**, just far enough for a column the reader picks. A read that moves the pick on to the
     newest column takes the side along only where the one before it was in view, and one whose window slid on leaves the
     columns in view where they are.
@@ -19,7 +20,7 @@
   import { layers } from "../layers.svelte";
   import { held, wasHeld } from "./TfHeldValue.svelte";
   import { columnWords, DRAWN, type ValueRow } from "./values-by-step";
-  import { atColumn, slidBy, type Change, type KeptValue } from "./values-views";
+  import { atColumn, BEFORE, rowPressed, slidBy, type Change, type KeptValue, type OpenHistory } from "./values-views";
 
   let {
     columns,
@@ -28,6 +29,8 @@
     changes,
     at,
     onpick,
+    open,
+    onopen,
     hrefOf,
     hrefAt,
   }: {
@@ -39,6 +42,9 @@
     /** The place of the picked column, `-1` for the one before the first. */
     at: number;
     onpick: (at: number) => void;
+    /** The key of the name whose history stands beside the view. */
+    open: string | null;
+    onopen: OpenHistory;
     hrefOf: (opens: PageLink) => string | null;
     hrefAt: ((state: Record<string, string[]>) => string) | null;
   } = $props();
@@ -109,7 +115,7 @@
     const onkey = (event: KeyboardEvent) => {
       if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented || !shown()) return;
       const focused = document.activeElement;
-      if (focused instanceof HTMLElement && (inTextField(focused) || focused.closest(".tf-dialog, select, [role='menu'], .tf-pl-list") !== null)) return;
+      if (focused instanceof HTMLElement && (inTextField(focused) || focused.closest(".tf-dialog, select, [role='menu'], .tf-pl-list, .tf-vbs-hist") !== null)) return;
       if (layers.open.some((layer) => layer.kind !== "panel")) return;
       event.preventDefault();
       pick(at + (event.key === "ArrowDown" ? 1 : -1));
@@ -149,9 +155,10 @@
       <tbody>
         {#if left.wrote.length > 0}
           <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">Changed here</th></tr>
-          {#each left.wrote as { key, write } (key)}
-            <tr class={{ "tf-vbs-local": write.local !== undefined }}>
-              <td class="tf-vbs-chg">{@render name(write.name, write.local)}</td>
+          {#each left.wrote as { key, row, write } (key)}
+            <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
+            <tr class={{ "tf-vbs-local": write.local !== undefined, "tf-vbs-open": row === open }} onclick={(event) => rowPressed(event) && onopen({ key: row, name: write.name, local: write.local }, write)}>
+              <td class="tf-vbs-chg">{@render name(row, write.name, write.local)}</td>
               <td>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
               <td class="tf-dim">{#if write.before !== undefined}was {@render wasHeld(write.before, hrefOf, DRAWN)}{:else}new{/if}</td>
             </tr>
@@ -165,14 +172,15 @@
   </div>
 </div>
 
-{#snippet name(own: string, local: string | undefined)}<b class="tf-mono">{own}</b>{#if local !== undefined}{" "}<span class="tf-dim">{local}</span>{/if}{/snippet}
+{#snippet name(key: string, own: string, local: string | undefined)}<button type="button" class="tf-vbs-name tf-mono" aria-expanded={key === open}>{own}</button>{#if local !== undefined}{" "}<span class="tf-dim">{local}</span>{/if}{/snippet}
 
 {#snippet kept(title: string, values: KeptValue[])}
   {#if values.length > 0}
     <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">{at < 0 ? title : `${title}, left alone`}</th></tr>
     {#each values as { row, value, by } (row.key)}
-      <tr class={{ "tf-vbs-local": row.local !== undefined }}>
-        <td>{@render name(row.name, row.local)}</td>
+      <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
+      <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => rowPressed(event) && onopen(row, by?.write ?? BEFORE)}>
+        <td>{@render name(row.key, row.name, row.local)}</td>
         <td>{@render held(value, hrefOf, DRAWN)}</td>
         <!-- What stood before the first column says so in the block's own words: *Start*, *Before entry 27*. -->
         <td class="tf-dim">{#if by !== undefined && by.column >= 0}since {columns[by.column]!.label}{:else if at >= 0}{columnWords({ columns, before }, -1)}{/if}</td>

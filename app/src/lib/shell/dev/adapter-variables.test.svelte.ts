@@ -47,7 +47,7 @@ test("a local name is gone with its step: its line ends in a mark, and a flow wi
   expect(valuesGrid().columns).toEqual(["Name", "Berth", "Unlash", "Lift", "Stack*"]);
   expect(valuesGrid.row("crane")).toEqual(["", "", "STS-04", "gone"]);
   expect(valuesGrid.cell("crane", "Stack").title).toBe("Gone here. It was STS-04.");
-  const dashed = [...valuesGrid.element()!.querySelectorAll("tbody.tf-vbs-local th[scope=row] b")].map(text);
+  const dashed = [...valuesGrid.element()!.querySelectorAll("tbody.tf-vbs-local th[scope=row] button")].map(text);
   expect(dashed, "the rows drawn dashed").toEqual(["crane", "gang"]);
 });
 

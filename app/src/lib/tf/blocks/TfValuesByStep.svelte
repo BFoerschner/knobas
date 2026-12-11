@@ -10,6 +10,8 @@
     draws, so a read that brings a tenth column changes no view.
   - **The picked column** of *At a step* and the name filter of *Changes* are kept here, through a read and while
     another view stands. Until the reader picks a column it's the one the block opens on, wherever a read moves that.
+  - **A name's history** (#2864, `TfValueHistory.svelte`) opens beside the view, from a press on the name or a value of it
+    in any of them, and stays through a read and a switch. `Esc`, its *Close* and a press on what opened it close it.
 
   A block over part of a longer whole says which entries it covers.
 -->
@@ -19,12 +21,15 @@
   import type { ValuesView } from "../../ipc/sources";
   import { thousands } from "../counted";
   import { filterKeys } from "../filter-keys";
+  import { pageVisible } from "../kept-pages.svelte";
+  import { layers } from "../layers.svelte";
   import type { ValuesViewHost } from "./TfBlocks.svelte";
   import TfValuesAtStep from "./TfValuesAtStep.svelte";
   import TfValuesChanges from "./TfValuesChanges.svelte";
   import TfValuesGrid from "./TfValuesGrid.svelte";
-  import { focusColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
-  import { changesOf, firstView, narrowed, pickedColumn, VIEWS } from "./values-views";
+  import TfValueHistory from "./TfValueHistory.svelte";
+  import { focusColumn, valueRows, windowWords, type ValueRow, type ValuesBlock } from "./values-by-step";
+  import { BEFORE, changesOf, firstView, narrowed, pickedColumn, VIEWS, type OpenHistory } from "./values-views";
 
   let {
     block,
@@ -64,10 +69,38 @@
 
   let filter = $state("");
   const narrow = $derived(narrowed(changes, filter));
+
+  /**
+   * The name whose history is open, and the key of the write it was opened at. The name and not its row: a window that
+   * slides on may leave the block without it, and the panel stays and says so.
+   */
+  let history = $state.raw<(Pick<ValueRow, "key" | "name" | "local"> & { at: string | null }) | null>(null);
+  const historyOf: OpenHistory = ({ key, name, local }, write) => {
+    const at = write === undefined ? null : write === BEFORE ? BEFORE : (changes.find((change) => change.write === write)?.key ?? null);
+    history = history?.key === key && (at === null || history.at === null || history.at === at) ? null : { key, name, local, at };
+  };
+  const past = $derived(history === null ? [] : changes.filter((change) => change.row === history!.key));
+  /** What stood before the first column, but where a write of the block's before it says so itself. */
+  const stood = $derived(history === null || (past[0]?.column ?? 0) < 0 ? undefined : rows.find((row) => row.key === history!.key)?.start);
+  const shown = pageVisible();
+  const open = $derived(history !== null && view !== undefined && rows.length > 0);
+  $effect(() => {
+    if (!open || !shown()) return;
+    return untrack(() => layers.add({ kind: "panel", close: closeHistory }));
+  });
+  let root = $state<HTMLElement>();
+  /** Closes it; focus that stood in it goes back to the name in the view. */
+  function closeHistory() {
+    const inside = root?.querySelector(".tf-vbs-hist")?.contains(document.activeElement) === true;
+    const name = root?.querySelector<HTMLElement>('.tf-vbs-name[aria-expanded="true"]');
+    history = null;
+    if (inside) name?.focus({ preventScroll: true });
+  }
+
   const writes = (n: number) => `${thousands(n)} ${n === 1 ? "write" : "writes"}`;
 </script>
 
-<div class="tf-vbs">
+<div class="tf-vbs" bind:this={root}>
   {#if rows.length === 0}
     <p class="tf-item-meta">No values are recorded.</p>
   {:else if view !== undefined}
@@ -89,14 +122,24 @@
       </span>
       {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
     </div>
-    {#if view === "grid"}
-      <TfValuesGrid columns={block.columns} {before} {rows} {focus} {hrefOf} {hrefAt} />
-    {:else if view === "at_step"}
-      <TfValuesAtStep columns={block.columns} {before} {rows} {changes} {at} onpick={(n) => (picked = block.columns[n]?.last ?? -1)} {hrefOf} {hrefAt} />
-    {:else if narrow.length > 0}
-      <TfValuesChanges columns={block.columns} {before} changes={narrow} {hrefOf} />
-    {:else}
-      <p class="tf-item-meta">{changes.length === 0 ? "Nothing was written yet." : `No name holds “${filter.trim()}”.`}</p>
-    {/if}
+    <div class={["tf-vbs-body", { "tf-vbs-beside": history !== null }]}>
+      <div class="tf-vbs-view">
+        {#if view === "grid"}
+          <TfValuesGrid columns={block.columns} {before} {rows} {focus} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
+        {:else if view === "at_step"}
+          <TfValuesAtStep columns={block.columns} {before} {rows} {changes} {at} onpick={(n) => (picked = block.columns[n]?.last ?? -1)} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
+        {:else if narrow.length > 0}
+          <TfValuesChanges columns={block.columns} {before} changes={narrow} open={history?.key ?? null} onopen={historyOf} {hrefOf} />
+        {:else}
+          <p class="tf-item-meta">{changes.length === 0 ? "Nothing was written yet." : `No name holds “${filter.trim()}”.`}</p>
+        {/if}
+      </div>
+      {#if history !== null}
+        <!-- Another name is another history: it opens at its own top, with nothing unfolded. -->
+        {#key history.key}
+          <TfValueHistory name={history.name} local={history.local} start={stood} writes={past} at={history.at} columns={block.columns} {before} {hrefOf} onclose={closeHistory} />
+        {/key}
+      {/if}
+    </div>
   {/if}
 </div>

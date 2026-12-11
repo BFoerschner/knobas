@@ -2,7 +2,7 @@
  * What the *At a step* and *Changes* views of a *values by step* block draw (#2863), and which view comes first. All of
  * it is the block's own data, as the grid's is (`values-by-step.ts`, `values-grid.ts`).
  */
-import type { HeldValue, ValueColumn } from "../../ipc/entity";
+import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import type { ValuesView } from "../../ipc/sources";
 import { columnAt, heldAt, placedWrites, rowKey, type PlacedWrite, type ValueRow, type ValuesBlock } from "./values-by-step";
 
@@ -107,4 +107,30 @@ export function slidBy(was: readonly ValueColumn[], now: readonly ValueColumn[])
   const begins = now[0]?.first ?? Infinity;
   const at = was.findIndex(({ last }) => last >= begins);
   return at < 0 || was[at]!.first > now.at(-1)!.last ? 0 : at - columnAt(now, was[at]!.last);
+}
+
+/** In place of a write, what stood before the first column: where a history is opened at no write of the block's. */
+export const BEFORE = "before";
+
+/**
+ * Opens the history of the name `of` beside the view (#2864), at `write`, {@link BEFORE} or neither, or closes it where
+ * that is what it shows.
+ */
+export type OpenHistory = (of: Pick<ValueRow, "key" | "name" | "local">, write: ValueWrite | typeof BEFORE | undefined) => void;
+
+/** Where a history of `row` opens from column `at`: the write whose value stands there. */
+export function writeAt(row: ValueRow, at: number): ValueWrite | typeof BEFORE | undefined {
+  const { by, value } = heldAt(row, at);
+  return by?.write ?? (value === undefined ? undefined : BEFORE);
+}
+
+/**
+ * Whether a click on a row is the row's press: not one on a link in it, one that ended a selection of its words, which
+ * stay selectable, or one with a modifier.
+ */
+export function rowPressed(event: MouseEvent): boolean {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+  if (event.target instanceof Element && event.target.closest("a") !== null) return false;
+  const selection = getSelection();
+  return selection === null || selection.isCollapsed || !(event.currentTarget as HTMLElement).contains(selection.anchorNode);
 }

@@ -10,18 +10,23 @@
   import { held, wasHeld } from "./TfHeldValue.svelte";
   import { entryClock } from "./timeline";
   import { columnWords, DRAWN } from "./values-by-step";
-  import type { Change } from "./values-views";
+  import { rowPressed, type Change, type OpenHistory } from "./values-views";
 
   let {
     columns,
     before,
     changes,
+    open,
+    onopen,
     hrefOf,
   }: {
     columns: ValueColumn[];
     /** The label of what stood before the first column. */
     before: string | undefined;
     changes: readonly Change[];
+    /** The key of the name whose history stands beside the view. */
+    open: string | null;
+    onopen: OpenHistory;
     hrefOf: (opens: PageLink) => string | null;
   } = $props();
 
@@ -33,12 +38,13 @@
   <colgroup><col class="tf-vbs-c-when" /><col class="tf-vbs-c-step" /><col class="tf-vbs-c-name" /><col /><col /></colgroup>
   <thead><tr><th scope="col">When</th><th scope="col">Step</th><th scope="col">Name</th><th scope="col">Was</th><th scope="col">Now</th></tr></thead>
   <TfWindowedRows rows={changes} key={(change) => change.key} estimate={ROW} colspan={5}>
-    {#snippet row({ write, column }, attach)}
+    {#snippet row({ row: key, write, column }, attach)}
       {@const when = entryClock(write.at)}
-      <tr class={{ "tf-vbs-local": write.local !== undefined }} {@attach attach}>
+      <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
+      <tr class={{ "tf-vbs-local": write.local !== undefined, "tf-vbs-open": key === open }} onclick={(event) => rowPressed(event) && onopen({ key, name: write.name, local: write.local }, write)} {@attach attach}>
         <td class="tf-num"><time datetime={write.at}>{when.clock}<span class="tf-vbs-ms">{when.ms}</span></time></td>
         <td>{columnWords({ columns, before }, column)}</td>
-        <td><b class="tf-mono">{write.name}</b>{#if write.local !== undefined}{" "}<span class="tf-dim">{write.local}</span>{/if}</td>
+        <td><button type="button" class="tf-vbs-name tf-mono" aria-expanded={key === open}>{write.name}</button>{#if write.local !== undefined}{" "}<span class="tf-dim">{write.local}</span>{/if}</td>
         <td class="tf-dim">{#if write.before !== undefined}{@render wasHeld(write.before, hrefOf, DRAWN)}{/if}</td>
         <td>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
       </tr>

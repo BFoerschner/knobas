@@ -369,6 +369,22 @@ export const changes = Object.assign((): string[][] => tableRows(changes.element
   },
 });
 
+/**
+ * The history open beside a values by step view (#2864), `null` where none is: its name with its line, and each write in
+ * order, its step, its time and what it was and became, the one it was opened at marked `*`.
+ */
+export const valueHistory = Object.assign(
+  (): { name: string; writes: string[][] } | null => {
+    const panel = valueHistory.element();
+    if (panel === null) return null;
+    return {
+      name: text(panel.querySelector("h3")),
+      writes: [...panel.querySelectorAll("li")].map((row) => [...row.children].map((part, n) => `${text(part)}${n === 0 && row.getAttribute("aria-current") === "true" ? "*" : ""}`)),
+    };
+  },
+  { element: (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=region][aria-label^="History of"]') ?? null },
+);
+
 /** The segments of the shown page's steps bar (#2792), each its tip and whether a press reaches it (a link, or a step drawn with none). */
 export const steps = Object.assign(
   (): { tip: string; pressable: boolean }[] =>
