@@ -53,7 +53,7 @@ pub(super) enum Axis {
     Parent,
     Preceding,
     PrecedingSibling,
-    SelfAxis,
+    Itself,
 }
 
 impl Axis {
@@ -71,7 +71,7 @@ impl Axis {
             "parent" => Self::Parent,
             "preceding" => Self::Preceding,
             "preceding-sibling" => Self::PrecedingSibling,
-            "self" => Self::SelfAxis,
+            "self" => Self::Itself,
             _ => return None,
         })
     }
@@ -91,8 +91,15 @@ pub(super) enum Test {
     Comment,
     Any,
     Pi(Option<String>),
-    NsAny { prefix: String, at: usize },
-    Name { prefix: Option<String>, local: String, at: usize },
+    NsAny {
+        prefix: String,
+        at: usize,
+    },
+    Name {
+        prefix: Option<String>,
+        local: String,
+        at: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,9 +178,16 @@ fn lex(src: &[char]) -> Result<Vec<(Tok, usize)>, XPathError> {
         }
         let at = i;
         if ch == '"' || ch == '\'' {
-            let Some(e) = src[i + 1..].iter().position(|c| *c == ch).map(|e| e + i + 1) else {
+            let Some(e) = src[i + 1..]
+                .iter()
+                .position(|c| *c == ch)
+                .map(|e| e + i + 1)
+            else {
                 return Err(XPathError::new(
-                    format!("The text that starts at character {} is not closed: a {ch} is missing.", i + 1),
+                    format!(
+                        "The text that starts at character {} is not closed: a {ch} is missing.",
+                        i + 1
+                    ),
                     i,
                 ));
             };
@@ -246,7 +260,8 @@ fn lex(src: &[char]) -> Result<Vec<(Tok, usize)>, XPathError> {
             continue;
         }
         if ch == '$' {
-            let named = name_at(src, i + 1).map_or_else(|| "a variable".to_owned(), |m| format!("${m}"));
+            let named =
+                name_at(src, i + 1).map_or_else(|| "a variable".to_owned(), |m| format!("${m}"));
             return Err(XPathError::new(
                 format!("knobas has no value for {named}: a query stands by itself."),
                 i,
@@ -254,7 +269,11 @@ fn lex(src: &[char]) -> Result<Vec<(Tok, usize)>, XPathError> {
         }
         let Some(mut name) = name_at(src, i) else {
             return Err(XPathError::new(
-                format!("{} at character {} is not part of XPath.", quoted(&ch.to_string()), i + 1),
+                format!(
+                    "{} at character {} is not part of XPath.",
+                    quoted(&ch.to_string()),
+                    i + 1
+                ),
                 i,
             ));
         };
@@ -302,7 +321,9 @@ fn lex(src: &[char]) -> Result<Vec<(Tok, usize)>, XPathError> {
         } else if src.get(j) == Some(&':') && src.get(j + 1) == Some(&':') && prefix.is_none() {
             let Some(axis) = Axis::named(&name) else {
                 return Err(XPathError::new(
-                    format!("{name} is no axis. The axes are child, descendant, parent, ancestor, following-sibling, preceding-sibling, following, preceding, attribute and self."),
+                    format!(
+                        "{name} is no axis. The axes are child, descendant, parent, ancestor, following-sibling, preceding-sibling, following, preceding, attribute and self."
+                    ),
                     at,
                 ));
             };
@@ -348,12 +369,18 @@ fn later(name: &str) -> Option<&'static str> {
 fn check_fn(name: &str, args: usize, at: usize) -> Result<(), XPathError> {
     let Some((least, most)) = arity(name) else {
         if name == "id" {
-            return Err(XPathError::new("id() needs a DTD, which knobas does not read.", at));
+            return Err(XPathError::new(
+                "id() needs a DTD, which knobas does not read.",
+                at,
+            ));
         }
         let hint = later(name).map_or_else(String::new, |l| {
             format!(" It came with XPath 2.0; here, {l} does it.")
         });
-        return Err(XPathError::new(format!("XPath 1.0 has no {name}().{hint}"), at));
+        return Err(XPathError::new(
+            format!("XPath 1.0 has no {name}().{hint}"),
+            at,
+        ));
     };
     if args < least || args > most {
         let takes = if least == most {
@@ -363,7 +390,11 @@ fn check_fn(name: &str, args: usize, at: usize) -> Result<(), XPathError> {
         } else {
             format!("{least} to {most}")
         };
-        let values = if least == 1 && most == 1 { "value" } else { "values" };
+        let values = if least == 1 && most == 1 {
+            "value"
+        } else {
+            "values"
+        };
         return Err(XPathError::new(
             format!("{name}() takes {takes} {values}; it was given {args}."),
             at,
@@ -414,18 +445,26 @@ impl Parser<'_> {
         }
         let here = self.peek().map(|(_, at)| *at);
         let message = match (opened, here) {
-            (Some(o), _) => format!("{what} is missing: what opens at character {} is not closed.", o + 1),
+            (Some(o), _) => format!(
+                "{what} is missing: what opens at character {} is not closed.",
+                o + 1
+            ),
             (None, Some(h)) => format!("{what} is missing before character {}.", h + 1),
             (None, None) => format!("{what} is missing at the end."),
         };
-        Err(XPathError::new(message, here.unwrap_or_else(|| self.end_at())))
+        Err(XPathError::new(
+            message,
+            here.unwrap_or_else(|| self.end_at()),
+        ))
     }
     fn deeper(&mut self) -> Result<(), XPathError> {
         self.depth += 1;
         if self.depth > DEEPEST {
             let at = self.peek().map_or_else(|| self.end_at(), |(_, at)| *at);
             return Err(XPathError::new(
-                format!("The expression nests deeper than {DEEPEST} levels, more than knobas reads."),
+                format!(
+                    "The expression nests deeper than {DEEPEST} levels, more than knobas reads."
+                ),
                 at,
             ));
         }
@@ -461,7 +500,10 @@ impl Parser<'_> {
             };
             self.p += 1;
             if self.p >= self.toks.len() {
-                return Err(XPathError::new(format!("Something is missing after {op}."), self.end_at()));
+                return Err(XPathError::new(
+                    format!("Something is missing after {op}."),
+                    self.end_at(),
+                ));
             }
             let b = Box::new(self.binary(level + 1)?);
             let a0 = Box::new(a);
@@ -509,7 +551,10 @@ impl Parser<'_> {
     fn starts_step(&self) -> bool {
         matches!(
             self.peek(),
-            Some((Tok::Name(..) | Tok::Axis(_) | Tok::Type(_) | Tok::P("@" | "." | ".."), _))
+            Some((
+                Tok::Name(..) | Tok::Axis(_) | Tok::Type(_) | Tok::P("@" | "." | ".."),
+                _
+            ))
         )
     }
 
@@ -520,7 +565,7 @@ impl Parser<'_> {
             preds: Vec::new(),
         };
         if self.take(&Tok::P(".")).is_some() {
-            return Ok(bare(Axis::SelfAxis));
+            return Ok(bare(Axis::Itself));
         }
         if self.take(&Tok::P("..")).is_some() {
             return Ok(bare(Axis::Parent));
@@ -536,7 +581,10 @@ impl Parser<'_> {
             axis = Axis::Attribute;
         }
         if axis == Axis::Namespace {
-            return Err(XPathError::new("knobas does not read the namespace axis.", axis_at));
+            return Err(XPathError::new(
+                "knobas does not read the namespace axis.",
+                axis_at,
+            ));
         }
         let test = if let Some((Tok::Type(ty), at)) = self.peek().cloned() {
             self.p += 1;
@@ -600,7 +648,11 @@ impl Parser<'_> {
             steps,
         };
         if self.take(&Tok::P("/")).is_some() {
-            let steps = if self.starts_step() { self.steps(Vec::new())? } else { Vec::new() };
+            let steps = if self.starts_step() {
+                self.steps(Vec::new())?
+            } else {
+                Vec::new()
+            };
             return Ok(rooted(steps));
         }
         if self.take(&Tok::P("//")).is_some() {

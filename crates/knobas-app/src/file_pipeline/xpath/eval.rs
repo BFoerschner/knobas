@@ -59,7 +59,11 @@ pub(super) fn num_str(x: f64) -> String {
         // most twenty decimals.
         let s = format!("{r:.20}");
         let s = s.trim_end_matches('0').trim_end_matches('.');
-        return if s == "-0" { "-0".to_owned() } else { s.to_owned() };
+        return if s == "-0" {
+            "-0".to_owned()
+        } else {
+            s.to_owned()
+        };
     }
     format!("{r}")
 }
@@ -68,13 +72,19 @@ pub(super) fn num_str(x: f64) -> String {
 fn to_num(s: &str) -> f64 {
     let t = s.trim();
     let body = t.strip_prefix('-').unwrap_or(t);
-    let (whole, frac) = body.split_once('.').map_or((body, None), |(w, f)| (w, Some(f)));
+    let (whole, frac) = body
+        .split_once('.')
+        .map_or((body, None), |(w, f)| (w, Some(f)));
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
     let ok = match frac {
         None => !whole.is_empty() && digits(whole),
         Some(f) => digits(whole) && digits(f) && (!whole.is_empty() || !f.is_empty()),
     };
-    if ok { t.parse().unwrap_or(f64::NAN) } else { f64::NAN }
+    if ok {
+        t.parse().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    }
 }
 
 /// JavaScript's `Math.round`: halves up, toward positive infinity.
@@ -153,14 +163,18 @@ impl Run<'_, '_> {
             }));
         }
         self.ticks += 1;
-        if self.ticks % 4096 == 0 && self.stop.load(Ordering::Relaxed) {
+        if self.ticks.is_multiple_of(4096) && self.stop.load(Ordering::Relaxed) {
             return Err(Halt::Stopped);
         }
         Ok(())
     }
 
     fn name_id(&self, s: &str) -> Option<u32> {
-        self.o.names.iter().position(|n| n == s).and_then(|i| u32::try_from(i).ok())
+        self.o
+            .names
+            .iter()
+            .position(|n| n == s)
+            .and_then(|i| u32::try_from(i).ok())
     }
 
     fn uri_id(&self, prefix: &str, at: usize) -> Got<Option<u32>> {
@@ -170,8 +184,13 @@ impl Run<'_, '_> {
             match self.prefixes.iter().find(|(p, _)| p == prefix) {
                 Some((_, uri)) => uri.as_str(),
                 None => {
-                    let bound: Vec<String> = self.prefixes.iter().map(|(p, _)| format!("{p}:")).collect();
-                    let bound = if bound.is_empty() { "none".to_owned() } else { bound.join(", ") };
+                    let bound: Vec<String> =
+                        self.prefixes.iter().map(|(p, _)| format!("{p}:")).collect();
+                    let bound = if bound.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        bound.join(", ")
+                    };
                     return Err(Halt::Said(XPathError::new(
                         format!("The document binds no prefix {prefix}:. It binds {bound}."),
                         at,
@@ -179,7 +198,12 @@ impl Run<'_, '_> {
                 }
             }
         };
-        Ok(self.o.uris.iter().position(|u| u == uri).and_then(|i| u32::try_from(i).ok()))
+        Ok(self
+            .o
+            .uris
+            .iter()
+            .position(|u| u == uri)
+            .and_then(|i| u32::try_from(i).ok()))
     }
 
     fn is_ns_decl(&self, a: u32) -> bool {
@@ -209,14 +233,30 @@ impl Run<'_, '_> {
             Test::Any => Tester::AnyEl,
             Test::NsAny { prefix, at } => {
                 let u = self.uri_id(prefix, *at)?;
-                if on_attr { Tester::NsAttr(u) } else { Tester::NsEl(u) }
+                if on_attr {
+                    Tester::NsAttr(u)
+                } else {
+                    Tester::NsEl(u)
+                }
             }
-            Test::Name { prefix: Some(prefix), local, at } => {
+            Test::Name {
+                prefix: Some(prefix),
+                local,
+                at,
+            } => {
                 let u = self.uri_id(prefix, *at)?;
                 let local = self.name_id(local);
-                if on_attr { Tester::NamedAttr(local, u) } else { Tester::NamedEl(local, u) }
+                if on_attr {
+                    Tester::NamedAttr(local, u)
+                } else {
+                    Tester::NamedEl(local, u)
+                }
             }
-            Test::Name { prefix: None, local, .. } => {
+            Test::Name {
+                prefix: None,
+                local,
+                ..
+            } => {
                 let local = self.name_id(local);
                 if on_attr {
                     Tester::AttrByName(local)
@@ -263,7 +303,11 @@ impl Run<'_, '_> {
     fn along(&mut self, axis: Axis, id: u32, t: &Tester, out: &mut Vec<u32>) -> Got<()> {
         let n = self.n;
         let attr = id >= n;
-        let el = if attr { self.o.attrs[(id - n) as usize].owner } else { id };
+        let el = if attr {
+            self.o.attrs[(id - n) as usize].owner
+        } else {
+            id
+        };
         let o = self.o;
         let rows = &o.rows;
         match axis {
@@ -290,7 +334,7 @@ impl Run<'_, '_> {
                     }
                 }
             }
-            Axis::SelfAxis => {
+            Axis::Itself => {
                 if self.passes(t, id) {
                     out.push(id);
                 }
@@ -362,7 +406,11 @@ impl Run<'_, '_> {
                 }
             }
             Axis::Following => {
-                let from = if attr { el + 1 } else { rows[id as usize].sub + 1 };
+                let from = if attr {
+                    el + 1
+                } else {
+                    rows[id as usize].sub + 1
+                };
                 self.spend(u64::from(n.saturating_sub(from)))?;
                 for k in from..n {
                     if self.passes(t, k) {
@@ -419,7 +467,14 @@ impl Run<'_, '_> {
             let size = list.len();
             let mut kept = Vec::new();
             for (i, node) in list.iter().enumerate() {
-                let v = self.ev(pred, &Ctx { node: *node, pos: i + 1, size })?;
+                let v = self.ev(
+                    pred,
+                    &Ctx {
+                        node: *node,
+                        pos: i + 1,
+                        size,
+                    },
+                )?;
                 #[allow(clippy::cast_precision_loss)]
                 let keep = match v {
                     Value::Num(x) => x == (i + 1) as f64,
@@ -497,7 +552,15 @@ fn positional(e: &Expr) -> bool {
         Expr::Fn { name, args, .. } => {
             matches!(
                 name.as_str(),
-                "position" | "last" | "count" | "string-length" | "number" | "sum" | "floor" | "ceiling" | "round"
+                "position"
+                    | "last"
+                    | "count"
+                    | "string-length"
+                    | "number"
+                    | "sum"
+                    | "floor"
+                    | "ceiling"
+                    | "round"
             ) || args.iter().any(positional)
         }
         Expr::And(a, b) | Expr::Or(a, b) | Expr::Cmp(_, a, b) => positional(a) || positional(b),
@@ -569,7 +632,9 @@ impl Run<'_, '_> {
                 if op == "=" {
                     return Ok(a.iter().any(|x| seen.contains(&self.str(*x))));
                 }
-                return Ok(a.iter().any(|x| seen.len() > 1 || !seen.contains(&self.str(*x))));
+                return Ok(a
+                    .iter()
+                    .any(|x| seen.len() > 1 || !seen.contains(&self.str(*x))));
             }
             let bs: Vec<f64> = b.iter().map(|x| to_num(&self.str(*x))).collect();
             return Ok(a.iter().any(|x| {
@@ -585,13 +650,21 @@ impl Run<'_, '_> {
             if let Value::Bool(o) = other {
                 let s = !set.is_empty();
                 let (x, y) = if flip { (*o, s) } else { (s, *o) };
-                return Ok(if rel { cmp_num(op, b01(x), b01(y)) } else { cmp_eq(op, &x, &y) });
+                return Ok(if rel {
+                    cmp_num(op, b01(x), b01(y))
+                } else {
+                    cmp_eq(op, &x, &y)
+                });
             }
             if matches!(other, Value::Num(_)) || rel {
                 let n = self.number(other);
                 return Ok(set.iter().any(|x| {
                     let m = to_num(&self.str(*x));
-                    if flip { cmp_num(op, n, m) } else { cmp_num(op, m, n) }
+                    if flip {
+                        cmp_num(op, n, m)
+                    } else {
+                        cmp_num(op, m, n)
+                    }
                 }));
             }
             let o = self.string(other);
@@ -615,17 +688,21 @@ impl Run<'_, '_> {
             Expr::Lit(v) => Value::Str(v.clone()),
             Expr::Or(a, b) => {
                 let a = self.ev(a, ctx)?;
-                Value::Bool(self.bool(&a) || {
-                    let b = self.ev(b, ctx)?;
-                    self.bool(&b)
-                })
+                Value::Bool(
+                    self.bool(&a) || {
+                        let b = self.ev(b, ctx)?;
+                        self.bool(&b)
+                    },
+                )
             }
             Expr::And(a, b) => {
                 let a = self.ev(a, ctx)?;
-                Value::Bool(self.bool(&a) && {
-                    let b = self.ev(b, ctx)?;
-                    self.bool(&b)
-                })
+                Value::Bool(
+                    self.bool(&a) && {
+                        let b = self.ev(b, ctx)?;
+                        self.bool(&b)
+                    },
+                )
             }
             Expr::Cmp(op, a, b) => {
                 let (a, b) = (self.ev(a, ctx)?, self.ev(b, ctx)?);
@@ -648,7 +725,8 @@ impl Run<'_, '_> {
                 })
             }
             Expr::Union(a, b) => {
-                let (Value::Nodes(mut a), Value::Nodes(b)) = (self.ev(a, ctx)?, self.ev(b, ctx)?) else {
+                let (Value::Nodes(mut a), Value::Nodes(b)) = (self.ev(a, ctx)?, self.ev(b, ctx)?)
+                else {
                     return Err(Halt::Said(XPathError::new(
                         "| joins two sets of nodes; one side here is a value.",
                         0,
@@ -720,9 +798,12 @@ impl Run<'_, '_> {
                     Some(ctx.node)
                 } else {
                     let v = self.ev(&args[0], ctx)?;
-                    nodes_of(v, &format!("{name}() asks for nodes and was given a value."))?
-                        .first()
-                        .copied()
+                    nodes_of(
+                        v,
+                        &format!("{name}() asks for nodes and was given a value."),
+                    )?
+                    .first()
+                    .copied()
                 }
             };
         }
@@ -747,7 +828,9 @@ impl Run<'_, '_> {
             "namespace-uri" => Value::Str(match first!() {
                 None => String::new(),
                 Some(id) if id >= n => o.uris[o.attrs[(id - n) as usize].ns as usize].clone(),
-                Some(id) if o.rows[id as usize].kind == EL => o.uris[o.rows[id as usize].ns as usize].clone(),
+                Some(id) if o.rows[id as usize].kind == EL => {
+                    o.uris[o.rows[id as usize].ns as usize].clone()
+                }
                 Some(_) => String::new(),
             }),
             "string" => Value::Str(s!(0)),
@@ -772,12 +855,19 @@ impl Run<'_, '_> {
             }
             "substring-after" => {
                 let (a, b) = (s!(0), s!(1));
-                Value::Str(a.find(&b).map_or_else(String::new, |i| a[i + b.len()..].to_owned()))
+                Value::Str(
+                    a.find(&b)
+                        .map_or_else(String::new, |i| a[i + b.len()..].to_owned()),
+                )
             }
             "substring" => {
                 let a = s!(0);
                 let from = js_round(num!(1));
-                let len = if args.len() > 2 { js_round(num!(2)) } else { f64::INFINITY };
+                let len = if args.len() > 2 {
+                    js_round(num!(2))
+                } else {
+                    f64::INFINITY
+                };
                 if from.is_nan() || len.is_nan() {
                     Value::Str(String::new())
                 } else {
@@ -827,7 +917,11 @@ impl Run<'_, '_> {
             "true" => Value::Bool(true),
             "false" => Value::Bool(false),
             "lang" => Value::Bool(self.lang(&args[0], ctx)?),
-            "number" => Value::Num(if args.is_empty() { to_num(&self.str(ctx.node)) } else { num!(0) }),
+            "number" => Value::Num(if args.is_empty() {
+                to_num(&self.str(ctx.node))
+            } else {
+                num!(0)
+            }),
             "sum" => {
                 let v = self.ev(&args[0], ctx)?;
                 let set = nodes_of(v, "sum() adds up nodes and was given a value.")?;
@@ -841,7 +935,10 @@ impl Run<'_, '_> {
                 Value::Num(if x.is_finite() { (x + 0.5).floor() } else { x })
             }
             _ => {
-                return Err(Halt::Said(XPathError::new(format!("XPath 1.0 has no {name}()."), at)));
+                return Err(Halt::Said(XPathError::new(
+                    format!("XPath 1.0 has no {name}()."),
+                    at,
+                )));
             }
         })
     }
@@ -850,7 +947,11 @@ impl Run<'_, '_> {
         let v = self.ev(arg, ctx)?;
         let want = self.string(&v).to_lowercase();
         let (o, n) = (self.o, self.n);
-        let mut a = if ctx.node >= n { o.attrs[(ctx.node - n) as usize].owner } else { ctx.node };
+        let mut a = if ctx.node >= n {
+            o.attrs[(ctx.node - n) as usize].owner
+        } else {
+            ctx.node
+        };
         while a != NONE {
             let row = &o.rows[a as usize];
             if row.kind == EL {

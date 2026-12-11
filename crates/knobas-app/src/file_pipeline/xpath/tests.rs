@@ -31,7 +31,9 @@ fn written(o: &Outline<'_>, id: u32) -> String {
 fn answered(text: &str, xpath: &str) -> serde_json::Value {
     let o = read(text).expect("the table's document reads");
     let stop = AtomicBool::new(false);
-    let got = compile(xpath).map_err(Halt::Said).and_then(|e| answer(&o, &e, 2_000_000, &stop));
+    let got = compile(xpath)
+        .map_err(Halt::Said)
+        .and_then(|e| answer(&o, &e, 2_000_000, &stop));
     match got {
         Ok(Value::Nodes(ids)) => {
             serde_json::json!({ "nodes": ids.iter().map(|id| written(&o, *id)).collect::<Vec<_>>() })
@@ -114,7 +116,10 @@ fn several_results_are_a_line_each_and_one_has_nothing_added() {
         ran("//Attachment[@kind='pdf']/Content/text()", ENVELOPE).expect("ran"),
         "SGVsbG8="
     );
-    assert_eq!(ran("//Attachment/@kind", ENVELOPE).expect("ran"), "pdf\ntxt");
+    assert_eq!(
+        ran("//Attachment/@kind", ENVELOPE).expect("ran"),
+        "pdf\ntxt"
+    );
     assert_eq!(ran("count(//Attachment)", ENVELOPE).expect("ran"), "2");
     assert_eq!(ran("boolean(//Message)", ENVELOPE).expect("ran"), "true");
     assert_eq!(ran("string(//Message/@id)", ENVELOPE).expect("ran"), "m-7");
@@ -123,7 +128,7 @@ fn several_results_are_a_line_each_and_one_has_nothing_added() {
 #[tokio::test]
 async fn a_base64_value_and_then_base64_decode_give_the_attachment_byte_for_byte() {
     use base64::Engine as _;
-    let attachment: Vec<u8> = (0u8..=255).chain([b'%', b'P', b'D', b'F']).collect();
+    let attachment: Vec<u8> = (0u8..=255).chain(*b"%PDF").collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(&attachment);
     let file = format!(
         "<Envelope xmlns=\"urn:msg\"><Attachment><Content>{encoded}</Content></Attachment></Envelope>"
@@ -161,7 +166,14 @@ async fn an_element_goes_by_an_xml_name_and_text_by_none() {
             expression: expression.to_owned(),
         }];
         async move {
-            match super::super::run_bytes(&steps, ENVELOPE.as_bytes().to_vec(), "m/in.xml", super::super::Limits::default()).await {
+            match super::super::run_bytes(
+                &steps,
+                ENVELOPE.as_bytes().to_vec(),
+                "m/in.xml",
+                super::super::Limits::default(),
+            )
+            .await
+            {
                 super::super::PipeRun::Done { name, .. } => name,
                 other => panic!("ran: {other:?}"),
             }
@@ -183,7 +195,8 @@ fn an_element_comes_out_as_written_with_the_declarations_from_above_that_it_need
     // It parses on its own, and its names stand in the namespaces they stood in.
     let alone = read(&message).expect("the element reads on its own");
     let stop = AtomicBool::new(false);
-    let ask = |xpath: &str| match answer(&alone, &compile(xpath).expect("reads"), 1_000_000, &stop) {
+    let ask = |xpath: &str| match answer(&alone, &compile(xpath).expect("reads"), 1_000_000, &stop)
+    {
         Ok(Value::Str(s)) => s,
         other => panic!("{xpath}: {other:?}"),
     };
@@ -193,20 +206,35 @@ fn an_element_comes_out_as_written_with_the_declarations_from_above_that_it_need
 
     // A prefix only an element further down uses, and one the element declares itself, are not declared again.
     let body = ran("/soap:Envelope/soap:Body", ENVELOPE).expect("ran");
-    assert!(body.starts_with("<soap:Body xmlns:soap=\"urn:soap\" xmlns=\"urn:msg\">"), "{body}");
+    assert!(
+        body.starts_with("<soap:Body xmlns:soap=\"urn:soap\" xmlns=\"urn:msg\">"),
+        "{body}"
+    );
     assert!(!body.contains("urn:unused"), "{body}");
     let own = ran("/*", ENVELOPE).expect("ran");
-    assert!(own.starts_with("<soap:Envelope xmlns:soap=\"urn:soap\" xmlns=\"urn:msg\" xmlns:x"), "{own}");
+    assert!(
+        own.starts_with("<soap:Envelope xmlns:soap=\"urn:soap\" xmlns=\"urn:msg\" xmlns:x"),
+        "{own}"
+    );
     // No default namespace above: none is declared.
-    assert_eq!(ran("//b", "<a><b x='1'>t</b></a>").expect("ran"), "<b x='1'>t</b>");
+    assert_eq!(
+        ran("//b", "<a><b x='1'>t</b></a>").expect("ran"),
+        "<b x='1'>t</b>"
+    );
 }
 
 #[test]
 fn no_result_a_bad_expression_and_a_file_that_is_not_xml_each_say_which() {
     let none = ran("//Invoice", ENVELOPE).expect_err("no node");
-    assert!(none.starts_with("nothing in the document answers //Invoice"), "{none}");
+    assert!(
+        none.starts_with("nothing in the document answers //Invoice"),
+        "{none}"
+    );
     let empty = ran("string(//Missing)", ENVELOPE).expect_err("an empty answer");
-    assert!(empty.contains("is empty, so there is nothing to hand on"), "{empty}");
+    assert!(
+        empty.contains("is empty, so there is nothing to hand on"),
+        "{empty}"
+    );
     let empty_attr = ran("//b/@x", "<a><b x=''/></a>").expect_err("an empty value");
     assert!(empty_attr.contains("is empty"), "{empty_attr}");
 
@@ -224,12 +252,17 @@ fn no_result_a_bad_expression_and_a_file_that_is_not_xml_each_say_which() {
         "the input is not XML: `</a>` closes nothing open here: `<b>` is open. (line 3)"
     );
     let json = ran("//a", "{\"a\": 1}").expect_err("JSON");
-    assert!(json.starts_with("the input is not XML: Text stands before the first element."), "{json}");
+    assert!(
+        json.starts_with("the input is not XML: Text stands before the first element."),
+        "{json}"
+    );
     let binary = ran("//a", "\u{0}").expect_err("bytes");
     assert!(binary.starts_with("the input is not XML"), "{binary}");
     let stop = AtomicBool::new(false);
     let latin1 = steps::run(
-        &PipeStep::Xpath { expression: "//a".to_owned() },
+        &PipeStep::Xpath {
+            expression: "//a".to_owned(),
+        },
         b"<a>M\xfcller</a>",
         1024,
         &stop,
@@ -239,17 +272,29 @@ fn no_result_a_bad_expression_and_a_file_that_is_not_xml_each_say_which() {
 
 #[test]
 fn nested_entities_never_expand_and_an_external_one_is_never_read() {
-    let mut laughs = String::from("<?xml version=\"1.0\"?>\n<!DOCTYPE lolz [\n <!ENTITY lol \"lol\">\n");
+    let mut laughs =
+        String::from("<?xml version=\"1.0\"?>\n<!DOCTYPE lolz [\n <!ENTITY lol \"lol\">\n");
     for k in 1..=9 {
-        let prev = if k == 1 { "lol".to_owned() } else { format!("lol{}", k - 1) };
-        laughs.push_str(&format!(" <!ENTITY lol{k} \"{}\">\n", format!("&{prev};").repeat(10)));
+        let prev = if k == 1 {
+            "lol".to_owned()
+        } else {
+            format!("lol{}", k - 1)
+        };
+        laughs.push_str(&format!(
+            " <!ENTITY lol{k} \"{}\">\n",
+            format!("&{prev};").repeat(10)
+        ));
     }
     laughs.push_str(" <!ENTITY secret SYSTEM \"file:///etc/passwd\">\n]>\n<lolz><a>&lol9;</a><b>&secret;</b></lolz>");
     let started = Instant::now();
     assert_eq!(ran("string(//a)", &laughs).expect("ran"), "&lol9;");
     assert_eq!(ran("//b/text()", &laughs).expect("ran"), "&secret;");
     assert_eq!(ran("string-length(/lolz)", &laughs).expect("ran"), "14");
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
@@ -265,7 +310,11 @@ fn an_expression_that_looks_at_too_much_is_stopped_at_the_field_s_budget() {
         said,
         "Stopped: the query looked at more of the document than knobas lets one query look at."
     );
-    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

@@ -1006,10 +1006,15 @@ async fn an_xpath_step_on_the_xml_message_takes_its_attachment_out() {
     else {
         panic!("the chain ran, and the fixture's PDF is ASCII: {run:?}");
     };
-    assert!(text.starts_with("%PDF-1.4") && text.ends_with("%%EOF\n"), "{text}");
+    assert!(
+        text.starts_with("%PDF-1.4") && text.ends_with("%%EOF\n"),
+        "{text}"
+    );
     assert_eq!(name, message.path);
 
-    let run = y.piped(&at, &message, &[xpath("/invoice/attachment")]).await;
+    let run = y
+        .piped(&at, &message, &[xpath("/invoice/attachment")])
+        .await;
     let PipeRun::Done {
         name,
         output: PipeOutput::Text { text },

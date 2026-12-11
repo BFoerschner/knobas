@@ -70,7 +70,10 @@ pub(super) fn run(
         )
     })?;
     let o = read::read(text).map_err(|not| {
-        Failure::Error(format!("the input is not XML: {} (line {})", not.message, not.line))
+        Failure::Error(format!(
+            "the input is not XML: {} (line {})",
+            not.message, not.line
+        ))
     })?;
     let found = eval::answer(&o, &expr, budget(&o), stop).map_err(|halt| match halt {
         Halt::Stopped => Failure::Stopped,
@@ -130,7 +133,11 @@ fn element(o: &Outline<'_>, id: u32) -> String {
     let declares = |prefix: &str| {
         (row.a0..row.a0 + row.an).any(|a| {
             let name = &o.names[o.attrs[a as usize].name as usize];
-            if prefix.is_empty() { name == "xmlns" } else { name.strip_prefix("xmlns:") == Some(prefix) }
+            if prefix.is_empty() {
+                name == "xmlns"
+            } else {
+                name.strip_prefix("xmlns:") == Some(prefix)
+            }
         })
     };
     let mut used: Vec<&str> = Vec::new();
@@ -144,7 +151,11 @@ fn element(o: &Outline<'_>, id: u32) -> String {
         for (i, name) in names.into_iter().enumerate() {
             let prefix = prefix_of(name);
             // An attribute with no prefix is in no namespace; `xmlns` and `xml:` need no declaration.
-            if (i > 0 && prefix.is_empty()) || prefix == "xmlns" || name == "xmlns" || prefix == "xml" {
+            if (i > 0 && prefix.is_empty())
+                || prefix == "xmlns"
+                || name == "xmlns"
+                || prefix == "xml"
+            {
                 continue;
             }
             if !used.contains(&prefix) {
@@ -152,19 +163,29 @@ fn element(o: &Outline<'_>, id: u32) -> String {
             }
         }
     }
-    let outer = if row.parent == NONE { 0 } else { o.rows[row.parent as usize].scope };
+    let outer = if row.parent == NONE {
+        0
+    } else {
+        o.rows[row.parent as usize].scope
+    };
     let mut declarations = String::new();
     for prefix in used {
         if declares(prefix) {
             continue;
         }
-        let Some(uri) = o.lookup(outer, prefix).filter(|uri| !uri.is_empty() || !prefix.is_empty()) else {
+        let Some(uri) = o
+            .lookup(outer, prefix)
+            .filter(|uri| !uri.is_empty() || !prefix.is_empty())
+        else {
             continue;
         };
         if prefix.is_empty() && uri.is_empty() {
             continue;
         }
-        let uri = uri.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+        let uri = uri
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;");
         if prefix.is_empty() {
             declarations.push_str(&format!(" xmlns=\"{uri}\""));
         } else {
@@ -173,5 +194,9 @@ fn element(o: &Outline<'_>, id: u32) -> String {
     }
     let (start, end) = (row.start as usize, row.end as usize);
     let name_end = start + 1 + o.name_of(id).len();
-    format!("{}{declarations}{}", &o.text[start..name_end], &o.text[name_end..end])
+    format!(
+        "{}{declarations}{}",
+        &o.text[start..name_end],
+        &o.text[name_end..end]
+    )
 }

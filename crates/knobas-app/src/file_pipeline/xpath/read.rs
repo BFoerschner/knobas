@@ -4,8 +4,8 @@
 //! it holds, this one stops: the step hands nothing on from it.
 
 use super::outline::{
-    Attr, CDATA, COMMENT, DOC, EL, Interner, NONE, NotXml, Outline, PI, Row, Scope, TEXT,
-    XML_NS, decode,
+    Attr, CDATA, COMMENT, DOC, EL, Interner, NONE, NotXml, Outline, PI, Row, Scope, TEXT, XML_NS,
+    decode,
 };
 
 struct Reader<'t> {
@@ -26,7 +26,11 @@ fn not_xml(text: &str, message: impl Into<String>, pos: usize) -> NotXml {
     let pos = pos.min(text.len());
     NotXml {
         message: message.into(),
-        line: text.as_bytes()[..pos].iter().filter(|b| **b == b'\n').count() + 1,
+        line: text.as_bytes()[..pos]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count()
+            + 1,
     }
 }
 
@@ -79,7 +83,15 @@ impl<'t> Reader<'t> {
 
     /// A leaf of `kind` from `lt`, its content `open..close`, its markup
     /// ending at `end`.
-    fn leaf(&mut self, kind: u8, lt: usize, cur: u32, open: usize, close: usize, end: usize) -> u32 {
+    fn leaf(
+        &mut self,
+        kind: u8,
+        lt: usize,
+        cur: u32,
+        open: usize,
+        close: usize,
+        end: usize,
+    ) -> u32 {
         let t = self.add(kind, lt, cur);
         let row = &mut self.rows[t as usize];
         row.open = at(open);
@@ -130,7 +142,9 @@ impl<'t> Reader<'t> {
                 } else {
                     "Text stands after the root element."
                 };
-                let off = text[i..stop].find(|c: char| !c.is_whitespace()).unwrap_or(0);
+                let off = text[i..stop]
+                    .find(|c: char| !c.is_whitespace())
+                    .unwrap_or(0);
                 return Err(not_xml(text, said, i + off));
             }
             let Some(lt) = lt else { break };
@@ -143,7 +157,11 @@ impl<'t> Reader<'t> {
                         i = e + 3;
                     } else if text[lt..].starts_with("<![CDATA[") {
                         if *cur == doc {
-                            return Err(not_xml(text, "A CDATA section stands outside the root element.", lt));
+                            return Err(not_xml(
+                                text,
+                                "A CDATA section stands outside the root element.",
+                                lt,
+                            ));
                         }
                         let e = find(text, "]]>", lt + 9)
                             .ok_or_else(|| not_xml(text, "A CDATA section is not closed.", lt))?;
@@ -177,8 +195,9 @@ impl<'t> Reader<'t> {
                     }
                 }
                 Some(b'?') => {
-                    let e = find(text, "?>", lt + 2)
-                        .ok_or_else(|| not_xml(text, "A processing instruction is not closed.", lt))?;
+                    let e = find(text, "?>", lt + 2).ok_or_else(|| {
+                        not_xml(text, "A processing instruction is not closed.", lt)
+                    })?;
                     // The declaration is no node; an instruction is.
                     if !(text[lt..].starts_with("<?xml") && lt == first_thing) {
                         let mut k = lt + 2;
@@ -202,11 +221,16 @@ impl<'t> Reader<'t> {
                     }
                     let q = &text[lt + 2..e];
                     if *cur == doc {
-                        return Err(not_xml(text, format!("`</{q}>` closes nothing open here."), lt));
+                        return Err(not_xml(
+                            text,
+                            format!("`</{q}>` closes nothing open here."),
+                            lt,
+                        ));
                     }
                     let open = &self.names.list[self.rows[*cur as usize].name as usize];
                     if open != q {
-                        let said = format!("`</{q}>` closes nothing open here: `<{open}>` is open.");
+                        let said =
+                            format!("`</{q}>` closes nothing open here: `<{open}>` is open.");
                         return Err(not_xml(text, said, lt));
                     }
                     let last = at(self.rows.len() - 1);
@@ -222,7 +246,11 @@ impl<'t> Reader<'t> {
         }
         if *cur != doc {
             let open = &self.names.list[self.rows[*cur as usize].name as usize];
-            return Err(not_xml(text, format!("`<{open}>` is never closed."), len.saturating_sub(1)));
+            return Err(not_xml(
+                text,
+                format!("`<{open}>` is never closed."),
+                len.saturating_sub(1),
+            ));
         }
         Ok(())
     }
@@ -268,7 +296,11 @@ impl Reader<'_> {
             let mut s = self.rows[0].first;
             while s != NONE {
                 if self.rows[s as usize].kind == EL {
-                    return Err(not_xml(text, "A second root element: a document has one.", lt));
+                    return Err(not_xml(
+                        text,
+                        "A second root element: a document has one.",
+                        lt,
+                    ));
                 }
                 s = self.rows[s as usize].next;
             }
@@ -296,7 +328,11 @@ impl Reader<'_> {
                 k += 1;
             }
             if bytes.get(k) != Some(&b'=') {
-                return Err(not_xml(text, format!("The attribute `{aq}` has no value."), n0));
+                return Err(not_xml(
+                    text,
+                    format!("The attribute `{aq}` has no value."),
+                    n0,
+                ));
             }
             k += 1;
             while k < tag_end && bytes[k] <= 32 {
@@ -304,12 +340,20 @@ impl Reader<'_> {
             }
             let qc = bytes.get(k).copied().unwrap_or(0);
             if qc != b'"' && qc != b'\'' {
-                return Err(not_xml(text, format!("The value of `{aq}` is not quoted."), k));
+                return Err(not_xml(
+                    text,
+                    format!("The value of `{aq}` is not quoted."),
+                    k,
+                ));
             }
             let v0 = k + 1;
             let v1 = find(text, if qc == b'"' { "\"" } else { "'" }, v0);
             let Some(v1) = v1.filter(|v1| *v1 <= tag_end) else {
-                return Err(not_xml(text, format!("The value of `{aq}` is not closed."), k));
+                return Err(not_xml(
+                    text,
+                    format!("The value of `{aq}` is not closed."),
+                    k,
+                ));
             };
             k = v1 + 1;
             if aq == "xmlns" || aq.starts_with("xmlns:") {
