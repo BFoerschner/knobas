@@ -372,7 +372,7 @@ async fn a_save_that_changes_the_gate_code_is_sent_directly_and_keeps_only_that_
     const ID: &str = "yard-gate-2875";
     let lines = crate::limits::logged();
     let (address, received, _) = stand_in(Answers::Fine).await;
-    let source = asking(&address, ID, json!({}));
+    let source = asking(&address, ID, json!({ "now": "2026-12-01T12:00:00Z" }));
     let settings = |lane: &str| {
         let mut at = PageAddress::new("wasm-fixture:survey-desk", "");
         at.state.insert("scope".into(), vec![lane.into()]);
