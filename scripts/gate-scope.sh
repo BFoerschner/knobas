@@ -55,10 +55,37 @@
 # `scripts` runs the other's half. Live recipes run in no gate at all, so a
 # script only they use earns nothing from the full one.
 #
+# `comments` and `doc-comments` (Björn, 2026-12-12: a change that touches only
+# comments inside Rust files should not cost the full gate) when every
+# `crates/**/*.rs` and `.wit` path changed only in comments, as
+# `scripts/comment-scope.py` decides on tokens, not lines: a `//` line inside
+# a raw string literal is a test's expected text, and changing it is code. A
+# plain comment reaches nothing, so `comments` runs `check-comments` (the docs
+# checks and rustfmt, no build). A doc comment does reach something here:
+# rustdoc runs its code blocks, clippy's doc lints read it, and ts-rs copies a
+# type's into the IPC mirror. So `doc-comments` runs `check-doc-comments`:
+# that, plus `just clippy`, `cargo test --doc` and, beside a `TS` derive, the
+# mirror check, for the crates whose doc comments changed. Still `full`:
+# - a file something reads as text (`include_str!`, `read_to_string`, a
+#   `read_dir` walk from `CARGO_MANIFEST_DIR`, a JS test's path; the guide's
+#   code blocks are held to the fixture's source line for line), unless the
+#   change is confined to `//` comments and the reader strips them first;
+# - a frozen `wit-1.*` copy, or the `wit/` world once a release tag declares
+#   its version: CI's freeze check holds those byte for byte;
+# - any other path under `crates/` (a manifest, a fixture, a migration).
+# Beside app files or scripts it combines: `front+comments`,
+# `scripts+doc-comments` and so on run both narrow gates, since neither half
+# can fail on the other's paths. Beside both it is `full`, as before.
+#
+# A prose file a crate opens is not prose (found beside the ruling above):
+# `knobas-wasm-host` tests `include_str!` `docs/adapters/pages.md`,
+# `testing.md` and `checklist.md`, which `docs/*` let change under `front`.
+#
 # Usage: scripts/gate-scope.sh [BASE]   (default origin/main)
 set -euo pipefail
 base=${1:-origin/main}
 root=$(git rev-parse --show-toplevel)
+here=$(cd "$(dirname "$0")" && pwd)
 mb=$(git -C "$root" merge-base "$base" HEAD)
 changed=$(git -C "$root" diff --name-only "$mb" HEAD)
 if [ -z "$changed" ]; then echo "gate-scope: nothing changed since $mb" >&2; echo full; exit 0; fi
@@ -100,8 +127,10 @@ named=$(grep -rhE --include='*.rs' --include='*.toml' --include='*.json' --inclu
         | grep -vE '^[[:space:]]*(//|#[^[!]|\*|/\*)' \
         | grep -oE '(^|[^A-Za-z0-9_-])(scripts|testenv|extension)/[A-Za-z0-9_.@+/-]*' \
         | sed -E 's#^[^a-z]*##; s#[/.]+$##' | grep / | sort -u || true)
-run_in_place=" scripts/bash-guard.py scripts/gate-slot.sh scripts/ipc-mirror-check.sh scripts/changed-crates.sh scripts/gate-scope.sh "
-saw_app='' saw_script=''
+run_in_place=" scripts/bash-guard.py scripts/gate-slot.sh scripts/ipc-mirror-check.sh scripts/changed-crates.sh scripts/gate-scope.sh scripts/comment-scope.py "
+# A prose file is inert unless a crate opens it (`include_str!("…/docs/adapters/pages.md")`).
+opened() { grep -rqE --include='*.rs' "(include_str!|join|Path::new|read_to_string)\(\"[^\"]*$1\"" "$root/crates" 2>/dev/null; }
+saw_app='' saw_script='' commented=()
 while IFS= read -r f; do
   case $f in
     app/src/lib/ipc/generated/*)
@@ -128,7 +157,9 @@ while IFS= read -r f; do
           echo "gate-scope: full: testenv/ pins $f (via $pin)" >&2; echo full; exit 0
         fi
       done <<< "$pinned" ;;
-    docs/*|mockups/*) ;;
+    crates/*.rs|crates/*.wit) commented+=("$f") ;;
+    docs/*|mockups/*|*.md)
+      if opened "$f"; then echo "gate-scope: full: crates/ opens $f" >&2; echo full; exit 0; fi ;;
     scripts/*|testenv/*|extension/*)
       if [ "${run_in_place#* "$f" }" != "$run_in_place" ]; then
         echo "gate-scope: full: the full gate runs $f" >&2; echo full; exit 0
@@ -136,7 +167,7 @@ while IFS= read -r f; do
       case $f in
         *.md)
           # Opened, not just named: a panic message citing a README reads nothing.
-          if grep -rqE --include='*.rs' "(include_str!|join|Path::new|read_to_string)\(\"[^\"]*$f\"" "$root/crates" 2>/dev/null; then
+          if opened "$f"; then
             echo "gate-scope: full: crates/ opens $f" >&2; echo full; exit 0
           fi
           continue ;;
@@ -148,14 +179,28 @@ while IFS= read -r f; do
         fi
       done <<< "$named"
       saw_script=$f ;;
-    *.md) ;;
     *) echo "gate-scope: full: $f is outside app/, scripts/, testenv/ and the prose dirs" >&2; echo full; exit 0 ;;
   esac
 done <<< "$changed"
 if [ -n "$saw_script" ] && [ -n "$saw_app" ]; then
   echo "gate-scope: full: $saw_script is a script and $saw_app is frontend; no narrower gate runs both" >&2; echo full; exit 0
 fi
-if [ -n "$saw_script" ]; then
+rest=
+if [ -n "$saw_script" ]; then rest=scripts; elif [ -n "$saw_app" ]; then rest=front; fi
+if [ ${#commented[@]} -gt 0 ]; then
+  verdicts=$(cd "$root" && python3 -I "$here/comment-scope.py" "$mb" "${commented[@]}")
+  while IFS=$'\t' read -r verdict f why; do
+    case $verdict in
+      plain|doc|doc-ts) ;;
+      *) echo "gate-scope: full: $f: $why" >&2; echo full; exit 0 ;;
+    esac
+  done <<< "$verdicts"
+  comments=comments
+  if grep -qE '^doc' <<< "$verdicts"; then comments=doc-comments; fi
+  echo "gate-scope: ${rest:+$rest+}$comments: ${#commented[@]} Rust or WIT files changed only in comments, $(grep -c '^doc' <<< "$verdicts" || true) of them in doc comments; the rest ${rest:-prose}" >&2
+  echo "${rest:+$rest+}$comments"; exit 0
+fi
+if [ "$rest" = scripts ]; then
   echo "gate-scope: scripts: $(wc -l <<< "$changed" | tr -d ' ') files, all scripts or prose, none read by crates/ or app/src or run by the full gate" >&2
   echo scripts; exit 0
 fi
