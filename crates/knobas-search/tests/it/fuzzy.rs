@@ -311,17 +311,7 @@ async fn every_filter_is_obeyed() {
         at(0),
     )
     .await;
-    let elsewhere = row(
-        &pool,
-        &other,
-        "repo",
-        "3",
-        "acme/ADProxy",
-        "",
-        None,
-        at(0),
-    )
-    .await;
+    let elsewhere = row(&pool, &other, "repo", "3", "acme/ADProxy", "", None, at(0)).await;
     let picker = picker(&pool).await;
 
     let all = ask(&pool, &picker, query(&s, "proxy", false)).await;
