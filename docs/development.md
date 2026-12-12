@@ -259,6 +259,20 @@ and a source of it: the way an adapter's page is shown (`testenv/README.md`,
 *The fixture as a source*). `just live-demo` does the same with the live
 products as sources.
 
+`just orchestra-demo` starts the demo profile with Orchestra drawn from the
+Orchestra adapter's mirror sample, the UI's data for Orchestra (#2930): the
+sample and the adapter release that wrote it are fetched once into
+`target/orchestra-sample/`, the component is installed, and the source
+`orchestra-sample` is filled from the sample as one run of it, drawn as the
+component declares. The pin is the one line `ORCHESTRA_SAMPLE_COMMIT` in
+`testenv/orchestra-sample.sh`; a newer sample is a new commit of the adapter
+repository, and moving the pin is changing that line. The sample has no
+server, so what only a server's read can say is not drawn. It is demo data and
+a witness for nothing (ADR-0013): it shows lengths, nesting and volume, and
+certifies no behaviour of Orchestra or of the adapter. `testenv/README.md`,
+*Orchestra from its mirror sample*, has the fetch, the screenshots and the way
+off again.
+
 `KNOBAS_SECRET_STORE=memory` keeps credentials out of the OS keychain for a
 throwaway run. They then last as long as the process, and a source's page
 says *Stored for this session only* instead of naming the keychain.

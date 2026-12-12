@@ -739,6 +739,58 @@ the sources through `crud::add` or `crud::update`, as `just live-sources`'s do.
 - Off again: `target/debug/knobas-app live-sources remove --demo fixture-yard
   fixture-quay`. The install stays; Settings uninstalls it.
 
+## Orchestra from its mirror sample (`just orchestra-demo`, #2930)
+
+The UI's data for Orchestra (Björn, 2026-12-12): the mirror sample that
+`BFoerschner/knobas-adapter-orchestra` ships under `fixtures/mirror/`, a real
+mirror with every name, text and id replaced by one of the same length and
+form (its README says what was replaced and what was kept). 26 scenarios, 119
+channels, 15 timers, 21 health checks, 26 scenario files, 255 processes in
+every state, 245 traces and 651 messages up to about 1 MB; 17.3 MB in all.
+
+```sh
+just orchestra-demo                                   # fetch once, install, fill orchestra-sample, then `just demo`
+testenv/orchestra-sample.sh --data-dir <scratch dir>  # the same into a scratch profile, for a windowless backend
+testenv/orchestra-sample.sh --fetch                   # fetch only; prints the sample's folder
+```
+
+- **The pin** is `ORCHESTRA_SAMPLE_COMMIT` in `testenv/orchestra-sample.sh`,
+  one commit of the adapter repository, and the only place it is written. A
+  newer sample comes as a new commit there; moving the pin is changing that
+  line. The component is the release the pin's `Cargo.toml` version names
+  (`v0.9.0` at the pin), and the fetch fails when the pin's code differs from
+  that release's, so the sample and the component that wrote it stay one pair.
+  The sample's files are never edited in knobas.
+- **Fetched, not vendored.** The repository is private and knobas is public,
+  and 17.3 MB a pin would sit in every clone's history. The fetch goes through
+  `gh` and its sign-in into `target/orchestra-sample/` (gitignored), once per
+  pin; after that nothing needs the network. Nothing in a build, `just check`
+  or CI reads it: the loader's tests write their own lines
+  (`crates/knobas-app/tests/it/sample_mirror.rs`).
+- **Drawn as the adapter declares.** The component is installed through the
+  app's own install path, and the sample goes through `knobas-app live-sources
+  apply --demo --sample orchestra-sample <dir>` as one run of the source
+  `orchestra-sample`, under the component's own descriptor: its kinds, state
+  chips, parents and expiry. knobas holds no rule of its own for this data.
+- **No server.** The source's address, `https://orchestra-sample.invalid`,
+  never answers: its credential test fails, it syncs only by hand, and every
+  read the component makes of a server fails as it would with the server down.
+  What the component draws from the mirror is drawn: the page's rail, each
+  scenario's processes, channels and timers, a process's head and *Overview*,
+  a message's facts and content. What only a server's read can say is not: a
+  process's *Trace*, *Messages*, *Variables* and *Diagram*, and a message's
+  bytes as a loose file.
+- **A witness for nothing** (ADR-0013). It shows lengths, nesting and volume.
+  It certifies no behaviour of Orchestra or of the adapter, and only the demo
+  profile takes it (P13).
+- **Screenshots** draw it through the windowless backend: load the sample into
+  a scratch profile, start `cargo run -p knobas-app --features test-util
+  --example headless_ipc -- --data-dir <scratch dir> --port <port>`, then
+  `just shot <slot> <out> '?fake-real=<port>#/orchestra.server + wait:6000'`
+  (the wait lets the boot and the page's first reads land).
+- Off again: `target/debug/knobas-app live-sources remove --demo
+  orchestra-sample`. The install stays; Settings uninstalls it.
+
 ## The live recipes
 
 Every live suite has a `just` recipe, and the recipe is how it is run — a suite
@@ -3049,6 +3101,7 @@ Retina to points), `press <label> [n]`, `focus <label> [n]`, `click-at
 | `./check-ports.sh` | Assert the compose file against the §5 port table, default profile, opt-in profiles and the capped overlay. Starts nothing. |
 | `./desktop-witness.sh` | The desktop witness (#500): builds and signs the debug bundle, launches the copy Launch Services registered, runs one driver from `desktop-witness/drivers/` against the real accessibility tree, quits. Takes the screen; one at a time; not part of `just check`. See *The desktop witness (macOS)*. |
 | `./fixture-sources.sh` | The fixture adapter installed on the demo profile from a manifest it writes beside the build, once, and the `fixture-yard` source of it (`--second`: `fixture-quay` too). `just fixture-demo` runs it, then `just demo`. See *The fixture as a source*. |
+| `./orchestra-sample.sh` | The Orchestra adapter's mirror sample fetched once per pin (the pin is in it) with the release that wrote it, the component installed on the demo profile and the source `orchestra-sample` filled from the sample (`--data-dir`: a scratch profile; `--fetch`: fetch only). `just orchestra-demo` runs it, then `just demo`. See *Orchestra from its mirror sample*. |
 | `./live-shot.sh` | Screenshots of the real app against live products (#1483): `just demo` with in-memory secrets, a steps file of `shot`/`press`/`focus`/`click-at`/`type`/`key`, the knobas window only. Takes the screen and the witness's lock; not part of `just check`. See *Screenshots of the real app*. |
 | `./desktop-witness-test.sh` | The witness's own unit tests, over `desktop-witness-lib.sh` -- the Launch Services path comparison, the accessibility probe's reading, and the pure halves of the `open-in-editor` and `capture` drivers, and that every driver's landing has its DOM replay in `App.test.svelte.ts` (#1968). No screen, no bundle, no macOS. `just witness-unit`, and part of `just check`. |
 | `./reset` | `down -v` every profile, and delete the seed's outputs. |
