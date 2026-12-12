@@ -631,8 +631,10 @@ async fn the_canary_falls_the_alert_reaches_the_inbox_is_acked_and_recovery_clos
     // alert reaches the inbox by *what it is about*, and nobody is working on
     // this.
     let key = format!("{}:{monitor}", Category::Alert.as_str());
-    // The instant the inbox is asked at: it reads it only against a snooze,
-    // and this profile snoozes nothing, so a fixed one serves (#2924).
+    // The instant the inbox is asked at, fixed and in the past (#2924): its
+    // windows (mentions, watched changes, credential expiry) count back from
+    // it or forward to it, every stamp this run makes is after it, and this
+    // profile snoozes nothing, so the alert rule, which reads no clock, decides.
     let now: chrono::DateTime<chrono::Utc> = "2026-12-01T12:00:00Z".parse().unwrap();
     let before = stream_keys(&state, now).await;
     assert!(

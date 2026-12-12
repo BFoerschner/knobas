@@ -168,7 +168,7 @@ pub(crate) struct Synthetic {
     pub(crate) descriptor: SourceDescriptor,
     pub(crate) kind: &'static str,
     pub(crate) count: u64,
-    /// When its newest item changed: [`SEEDED_AT`] for a seed. A re-sync
+    /// When its newest item changed: [`seeded_at`] for a seed. A re-sync
     /// given the date the seed stored emits every item exactly as stored
     /// (#2189).
     pub(crate) newest_updated_at: chrono::DateTime<chrono::Utc>,

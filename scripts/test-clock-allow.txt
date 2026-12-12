@@ -16,7 +16,7 @@
 # Live suites: the product's clock decides.
 crates/knobas-app/tests/alert_chain_live.rs 1 live an ack sorts between the database's and the sync's stamps
 crates/knobas-app/tests/atlassian_live.rs 3 live Confluence's 14-day mention window counts back from the inbox's now, against Confluence's stamps
-crates/knobas-app/tests/slow_sources_live.rs 1 wait shapes a timed workload, never asserted on
+crates/knobas-app/tests/slow_sources_live.rs 1 live the inbox and the day it times read the live products' own stamps; nothing asserts on them
 crates/knobas-source-gitea/tests/live_gitea.rs 21 token unique branch, label and title tokens
 crates/knobas-source-jira/tests/live_jira_seeded.rs 3 wait waits for Jira's own second to turn
 crates/knobas-source-jira/tests/live_jira_seeded.rs 1 token one unique filter name
