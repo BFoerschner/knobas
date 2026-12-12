@@ -572,7 +572,13 @@ pub(crate) fn write(
             "version {asked} is lane {lane}'s settings already"
         )));
     }
-    keep(lane, version.settings.clone(), at, Some(version.number), false)
+    keep(
+        lane,
+        version.settings.clone(),
+        at,
+        Some(version.number),
+        false,
+    )
 }
 
 /// Ask the yard at `asks` about lane `lane` before a direct action

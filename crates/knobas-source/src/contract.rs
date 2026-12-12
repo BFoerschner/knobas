@@ -5237,9 +5237,8 @@ mod tests {
                 Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
                     Some(("name", "day", "save_thing"))
                 }
-                Behavior::DrawsAFormTestedByAQueuedAction | Behavior::DrawsASecretSavedByAQueuedAction => {
-                    Some(("mode", "day", "save_thing"))
-                }
+                Behavior::DrawsAFormTestedByAQueuedAction
+                | Behavior::DrawsASecretSavedByAQueuedAction => Some(("mode", "day", "save_thing")),
                 _ => None,
             };
             let test = if self.behavior == Behavior::DrawsAFormTestedByAQueuedAction {

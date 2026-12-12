@@ -683,9 +683,11 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
             knobas_adapter_sdk::spi::direct::DirectDecl::new(crate::lane_settings::TEST).checking(),
         );
         // Its *Save*, sent directly where the gate code changed (#2875).
-        descriptor.direct_actions.push(
-            knobas_adapter_sdk::spi::direct::DirectDecl::new(crate::lane_settings::SAVE),
-        );
+        descriptor
+            .direct_actions
+            .push(knobas_adapter_sdk::spi::direct::DirectDecl::new(
+                crate::lane_settings::SAVE,
+            ));
     }
 }
 

@@ -503,7 +503,14 @@ async fn a_test_the_yard_hung_up_on_is_unanswered_and_never_sent_again() {
 /// The reefer lane's *Save* as the shell sends it where the gate code was
 /// typed (#2875): every field of the form, `speed` and `name` edited, the
 /// gate code `code`.
-fn saved_with_code(item: &str, fields: &[FormField], id: &str, speed: &str, name: &str, code: &str) -> DirectAction {
+fn saved_with_code(
+    item: &str,
+    fields: &[FormField],
+    id: &str,
+    speed: &str,
+    name: &str,
+    code: &str,
+) -> DirectAction {
     let mut action = tested(item, fields, id, speed);
     for field in &mut action.fields {
         match field {
@@ -546,7 +553,11 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
     .await;
     synced(&state).await;
     let (item, fields, save_id) = form_of(&state, "feeder").await;
-    assert_eq!(value(&fields, "gate"), "false", "no code set on the feeder lane");
+    assert_eq!(
+        value(&fields, "gate"),
+        "false",
+        "no code set on the feeder lane"
+    );
     let (_, activity) = rows(&state).await;
     let direct = |action: DirectAction| {
         knobas_app::sources::crud::direct_action(
@@ -559,11 +570,22 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
         )
     };
 
-    let reply = direct(saved_with_code(&item, &fields, &save_id, "35", "Feeder lane", CODE))
-        .await
-        .expect("answered");
+    let reply = direct(saved_with_code(
+        &item,
+        &fields,
+        &save_id,
+        "35",
+        "Feeder lane",
+        CODE,
+    ))
+    .await
+    .expect("answered");
     assert_eq!(reply, DirectReply::Done { line: None });
-    assert_eq!(rows(&state).await, (0, activity), "no queue row, no activity line");
+    assert_eq!(
+        rows(&state).await,
+        (0, activity),
+        "no queue row, no activity line"
+    );
     assert_eq!(
         mirrored(&state, &item).await["speed"],
         "35",
@@ -582,9 +604,16 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
         ["35", "true"]
     );
 
-    let refused = direct(saved_with_code(&item, &fields, &save_id, "35", " ", "Quay-Other"))
-        .await
-        .expect("a refusal is an answer");
+    let refused = direct(saved_with_code(
+        &item,
+        &fields,
+        &save_id,
+        "35",
+        " ",
+        "Quay-Other",
+    ))
+    .await
+    .expect("a refusal is an answer");
     assert_eq!(
         refused,
         DirectReply::Refused {
@@ -617,7 +646,10 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
         .await
         .expect("take a backup");
     let sql = knobas_db::backup::archive_sql(&archive).await.unwrap();
-    assert!(sql.contains("2026-12-01T12:00:00Z"), "the backup holds the source's config");
+    assert!(
+        sql.contains("2026-12-01T12:00:00Z"),
+        "the backup holds the source's config"
+    );
     assert!(!sql.contains(CODE), "the backup holds the gate code");
     state.scheduler.shutdown().await;
 }

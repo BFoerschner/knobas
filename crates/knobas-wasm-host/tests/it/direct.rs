@@ -316,10 +316,19 @@ async fn a_1_14_component_declares_no_direct_action() {
 fn saved(source: &str, lane: &str, changed: &[(&str, &str)], typed: Option<&str>) -> DirectAction {
     let read = [
         ("key", format!("lane-{lane}")),
-        ("name", format!("{}{} lane", lane[..1].to_uppercase(), &lane[1..])),
+        (
+            "name",
+            format!("{}{} lane", lane[..1].to_uppercase(), &lane[1..]),
+        ),
         ("note", String::new()),
-        ("speed", if lane == "feeder" { "40" } else { "25" }.to_owned()),
-        ("mode", if lane == "feeder" { "rush" } else { "steady" }.to_owned()),
+        (
+            "speed",
+            if lane == "feeder" { "40" } else { "25" }.to_owned(),
+        ),
+        (
+            "mode",
+            if lane == "feeder" { "rush" } else { "steady" }.to_owned(),
+        ),
         ("night", "false".to_owned()),
     ];
     let mut fields: Vec<DirectField> = read
@@ -377,7 +386,11 @@ async fn a_save_that_changes_the_gate_code_is_sent_directly_and_keeps_only_that_
             .map(|field| field.kind.clone()),
         other => panic!("a form: {other:?}"),
     };
-    let before = source.page_view(&settings("feeder")).await.unwrap().unwrap();
+    let before = source
+        .page_view(&settings("feeder"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(gate_of(&before), Some(FormKind::Secret { set: false }));
 
     let answer = source
@@ -393,10 +406,17 @@ async fn a_save_that_changes_the_gate_code_is_sent_directly_and_keeps_only_that_
         "the yard is handed the gate code as typed: {sent:?}"
     );
 
-    let after = source.page_view(&settings("feeder")).await.unwrap().unwrap();
+    let after = source
+        .page_view(&settings("feeder"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(gate_of(&after), Some(FormKind::Secret { set: true }));
     let drawn = serde_json::to_string(&after).unwrap();
-    assert!(!drawn.contains(GATE), "the page holds the gate code: {drawn}");
+    assert!(
+        !drawn.contains(GATE),
+        "the page holds the gate code: {drawn}"
+    );
     assert!(
         drawn.contains(r#"{"type":"text","text":"Speed limit 35; Gate code changed"}"#),
         "the newest version notes the change: {drawn}"
