@@ -21,7 +21,7 @@
  * are on, until a save or a revert lands in that time. A save keeps what the form drew with its changed fields set. The
  * inspection is drawn on the form only: it is no version of the lane's history.
  */
-import type { DirectAction, FormField, TableRow, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { DirectAction, DirectField, FormField, TableRow, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { DirectReply } from "../../../../ipc/sources";
 import { keyOf } from "../../../../time/format";
 import { keepSeed } from "../../fake-seed";
@@ -367,11 +367,41 @@ export function fakeLaneDirect(action: DirectAction): DirectReply {
   return { kind: "done", line: { tone: "ok", text: "The yard would take these settings." } };
 }
 
-/** A lane's *Save* sent directly (#2875): the changed fields set as a queued save sets them, and the gate code kept. */
+/** Each setting's field, by id: its label, and its value as the form holds it, as text. */
+const SETTING: Readonly<Record<string, [string, (settings: Settings) => string]>> = {
+  name: ["Name", (settings) => settings.name],
+  note: ["Note", (settings) => settings.note],
+  speed: ["Speed limit", (settings) => settings.speed],
+  mode: ["Mode", (settings) => settings.mode],
+  night: ["Night shifts", (settings) => String(settings.night)],
+};
+
+/**
+ * Why a direct *Save* whose `fields` were read before `settings` changed is refused, as the fixture's `moved` says it:
+ * the first setting whose value as read is no longer the lane's (spec #2870: knobas compares nothing for it, the adapter
+ * checks inside the action that its target hasn't moved); `null` where none moved.
+ */
+function moved(settings: Settings, fields: readonly DirectField[]): string | null {
+  for (const field of fields) {
+    const setting = field.kind === "plain" ? SETTING[field.id] : undefined;
+    if (field.kind !== "plain" || setting === undefined) continue;
+    const [label, valueOf] = setting;
+    const now = valueOf(settings);
+    if (field.read !== now) return `${label} changed on the yard since the form was read: it is ${JSON.stringify(now)} now`;
+  }
+  return null;
+}
+
+/**
+ * A lane's *Save* sent directly (#2875): refused where the lane moved since the form was read, else the changed fields
+ * set as a queued save sets them, and the gate code kept.
+ */
 function fakeDirectSave(source: string, action: DirectAction): DirectReply {
   const lane = keyOf(action.entity).replace(/^lane-/, "");
   const settings = settingsOf(lane);
   if (settings === undefined) throw { code: "internal", message: `source: the yard has no lane "${keyOf(action.entity)}"`, source_id: source };
+  const stale = moved(settings, action.fields);
+  if (stale !== null) return { kind: "refused", reason: stale };
   const changed: Record<string, string> = {};
   let code: string | null = null;
   for (const field of action.fields) {

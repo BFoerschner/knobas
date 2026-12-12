@@ -173,7 +173,7 @@ fn protected_in(write: &Write) -> Needles {
 /// text once decoded (ADR-0056). `protected`, the values the argument
 /// carries, is redacted from the component's error and the decoder's words.
 /// A source action sent directly is called this way too
-/// (`pages::direct_action`, #2874).
+/// (`pages::direct_action`, #2874), which also redacts the answer it decodes.
 pub(crate) async fn secret_call<T: serde::de::DeserializeOwned>(
     source: &WasmSource,
     index: ComponentExportIndex,

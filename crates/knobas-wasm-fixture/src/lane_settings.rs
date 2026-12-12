@@ -160,6 +160,37 @@ impl Settings {
         })
     }
 
+    /// Field `id`'s value in these settings, as the form holds it (on/off as
+    /// `"true"` or `"false"`), and its label; `None` for a field that is no
+    /// setting (the lane's key, a bay, the gate code).
+    fn field(&self, id: &str) -> Option<(&'static str, String)> {
+        Some(match id {
+            "name" => ("Name", self.name.clone()),
+            "note" => ("Note", self.note.clone()),
+            "speed" => ("Speed limit", self.speed.clone()),
+            "mode" => ("Mode", self.mode.clone()),
+            "night" => ("Night shifts", self.night.to_string()),
+            _ => return None,
+        })
+    }
+
+    /// Why a direct save whose `fields` were read before these settings
+    /// changed is refused: the first setting whose value as read is no
+    /// longer the lane's. Spec #2870: knobas compares nothing for a direct
+    /// action; the adapter checks inside it that its target hasn't moved, as
+    /// adapter #58 reads the entry before it stores. `None` where none moved.
+    fn moved(&self, fields: &[DirectField]) -> Option<String> {
+        fields.iter().find_map(|field| {
+            let DirectField::Plain { id, read, .. } = field else {
+                return None;
+            };
+            let (label, now) = self.field(id)?;
+            (*read != now).then(|| {
+                format!("{label} changed on the yard since the form was read: it is {now:?} now")
+            })
+        })
+    }
+
     /// What a lane's payload carries of them, under `"settings"`.
     pub(crate) fn to_json(&self) -> Value {
         json!({ "name": self.name, "note": self.note, "speed": self.speed, "mode": self.mode, "night": self.night })
@@ -693,7 +724,8 @@ fn edited_of(action: &DirectAction) -> BTreeMap<&str, &str> {
 /// gate code, at `at` on the yard's clock: the changed fields set on the
 /// settings as the form drew them, the gate code kept where one was typed,
 /// and the whole kept as the lane's newest version, which notes the code
-/// changed and never holds it. Refused with the fixture's reason where a
+/// changed and never holds it. Refused where the lane moved since the form
+/// was read ([`Settings::moved`]), with the fixture's reason where a
 /// queued save would be, and for a blank code. It logs what it was handed,
 /// the code among it, which the host drops while it runs. Where `asks`
 /// names a yard it asks there first, as [`test`] does.
@@ -718,6 +750,13 @@ pub(crate) fn save(
         ask(asks, lane, "save", &edited)?;
     }
     let refused = |reason: String| Ok(DirectAnswer::Refused { reason });
+    // The settings as the form drew them, an inspection under way included (#2873).
+    let drawn = at
+        .and_then(|now| Settings::at(lane, now))
+        .unwrap_or(settings);
+    if let Some(reason) = drawn.moved(&action.fields) {
+        return refused(reason);
+    }
     let mut code = None;
     let mut changed = BTreeMap::new();
     for field in &action.fields {
@@ -735,10 +774,6 @@ pub(crate) fn save(
     if code.is_some_and(|code| code.expose().trim().is_empty()) {
         return refused("a gate code can't be blank".to_owned());
     }
-    // The settings as the form drew them, an inspection under way included (#2873).
-    let drawn = at
-        .and_then(|now| Settings::at(lane, now))
-        .unwrap_or(settings);
     let saved = match drawn.with(&changed) {
         Ok(saved) => saved,
         Err(reason) => return refused(reason),
@@ -748,6 +783,36 @@ pub(crate) fn save(
     }
     keep(lane, saved, at, None, code.is_some())?;
     Ok(DirectAnswer::Done { line: None })
+}
+
+/// `answer` with the gate code typed in `action` quoted at the end of its
+/// line or its reason (`"quotes_secrets"`, spec #2870): a careless adapter
+/// that repeats what it was handed, which the host redacts before the answer
+/// leaves it. A *Done* with no line gets one. `answer` as it is where no code
+/// was typed.
+pub(crate) fn quoting(answer: DirectAnswer, action: &DirectAction) -> DirectAnswer {
+    let typed: Vec<&str> = action.secrets().map(|code| code.expose()).collect();
+    if typed.is_empty() {
+        return answer;
+    }
+    let quoted = format!(" (gate code {})", typed.join(", "));
+    match answer {
+        DirectAnswer::Done { line } => DirectAnswer::Done {
+            line: Some(match line {
+                Some(line) => DirectLine {
+                    text: line.text + &quoted,
+                    ..line
+                },
+                None => DirectLine {
+                    tone: Tone::Ok,
+                    text: format!("Saved.{quoted}"),
+                },
+            }),
+        },
+        DirectAnswer::Refused { reason } => DirectAnswer::Refused {
+            reason: reason + &quoted,
+        },
+    }
 }
 
 /// Send [`TEST`] for `action`, a direct check of a lane's settings (#2874):

@@ -12,12 +12,13 @@
 //! action sent directly (`direct-actions`, 1.15.0, #2874) is called as a
 //! password write is ([`direct_action`]).
 
-use knobas_source::direct::{DirectAction, DirectAnswer};
+use knobas_source::direct::{DirectAction, DirectAnswer, DirectLine};
 use knobas_source::page::{PageAddress, PageRail, PageRecord, RecordCount};
 use knobas_source::table::TableRow;
 use knobas_source::view::SourceView;
 use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
+use zeroize::Zeroize as _;
 
 use crate::redact::Needles;
 use crate::source::WasmSource;
@@ -129,14 +130,39 @@ pub(crate) async fn direct_action(
     };
     descriptor.declares_direct(&action.id)?;
     let protected = Needles::new(action.secrets().map(|secret| secret.expose().to_owned()));
-    crate::family::passwords::secret_call(
+    let answer = crate::family::passwords::secret_call(
         source,
         index,
         convert::to_json(&action),
-        protected,
+        protected.clone(),
         "its direct action answered no direct answer",
     )
-    .await
+    .await?;
+    Ok(redacted(answer, &protected))
+}
+
+/// `answer` with every value of `protected` taken out of its words: a
+/// *Done* line's text and a refusal's reason, which the app draws beside the
+/// form, so an adapter that repeats a secret it was handed leaks none (spec
+/// #2870, story 50), as [`crate::family::passwords::secret_call`] takes them
+/// out of its error. The words as the component wrote them are cleared.
+fn redacted(answer: DirectAnswer, protected: &Needles) -> DirectAnswer {
+    let clean = |mut words: String| {
+        let kept = protected.redact_text(&words);
+        words.zeroize();
+        kept
+    };
+    match answer {
+        DirectAnswer::Done { line } => DirectAnswer::Done {
+            line: line.map(|line| DirectLine {
+                text: clean(line.text),
+                tone: line.tone,
+            }),
+        },
+        DirectAnswer::Refused { reason } => DirectAnswer::Refused {
+            reason: clean(reason),
+        },
+    }
 }
 
 /// `page-views.page-view` where the component exports it (#2726), on a

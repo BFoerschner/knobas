@@ -4,8 +4,9 @@
  */
 import { expect, test, vi } from "vitest";
 
-import type { FormField } from "../../../../ipc/entity";
-import { fakeLaneSave, laneForm, laneSettingsPace, SAVE_LANE, widenLaneForms } from "./lane-settings";
+import type { DirectField, FormField } from "../../../../ipc/entity";
+import { directFields } from "../../../../tf/blocks/form";
+import { fakeLaneDirect, fakeLaneSave, laneForm, laneSettingsPace, SAVE_LANE, widenLaneForms } from "./lane-settings";
 
 const save = (speed: string) => fakeLaneSave({ entity: "yard:lane-reefer", id: SAVE_LANE, fields: { speed } });
 
@@ -51,8 +52,34 @@ test("a widened form holds forty fields whose bays move on every two seconds, re
   expect(fakeLaneSave({ entity: "yard:lane-reefer", id: SAVE_LANE, fields: { "bay-3": "crane 9" } })).toEqual({ refused: 'a lane\'s settings have no field "bay-3"' });
 });
 
-function fieldsOf(): FormField[] {
-  const form = laneForm("yard", "reefer");
+/**
+ * A direct *Save* (#2875) checks its target hasn't moved, as the fixture does (spec #2870: knobas compares nothing for
+ * it): one whose form was read before another save changed the lane is refused with the field that moved, and keeps
+ * nothing, its gate code included.
+ */
+test("a direct save over a lane that moved since its form was read is refused and keeps nothing", () => {
+  vi.useFakeTimers({ now: new Date("2026-12-01T12:00:00Z") });
+  try {
+    const read = fieldsOf("feeder");
+    const other = fakeLaneSave({ entity: "yard:lane-feeder", id: SAVE_LANE, fields: { speed: "35" } });
+    if (other === null || !("apply" in other)) throw new Error(`the other save was refused: ${JSON.stringify(other)}`);
+    other.apply();
+    const fields: DirectField[] = directFields(read, new Map([["mode", "quiet"], ["gate", "Quay-Lantern"]]));
+    expect(fakeLaneDirect({ id: SAVE_LANE, entity: "yard:lane-feeder", fields })).toEqual({
+      kind: "refused",
+      reason: 'Speed limit changed on the yard since the form was read: it is "35" now',
+    });
+    const now = fieldsOf("feeder");
+    expect(now.find((field) => field.id === "mode")!.kind).toMatchObject({ value: "rush" });
+    expect(now.find((field) => field.id === "gate")!.kind).toEqual({ type: "secret", set: false });
+    expect(fakeLaneDirect({ id: SAVE_LANE, entity: "yard:lane-feeder", fields: directFields(now, new Map([["gate", "Quay-Lantern"]])) }), "read afresh, it lands").toEqual({ kind: "done", line: null });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function fieldsOf(lane = "reefer"): FormField[] {
+  const form = laneForm("yard", lane);
   if (form?.type !== "form") throw new Error("no form");
   return form.fields;
 }

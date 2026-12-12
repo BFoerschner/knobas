@@ -456,3 +456,93 @@ async fn a_save_that_changes_the_gate_code_is_sent_directly_and_keeps_only_that_
         "the values reached the log: {ours:?}"
     );
 }
+
+/// **The adapter checks that its target hasn't moved** (spec #2870, *The
+/// direct action*): knobas compares nothing for a direct *Save*, so the
+/// fixture reads the lane inside the action, as adapter #58 reads the entry
+/// before it stores. A save whose form was read before another save changed
+/// the speed limit is refused with the field that moved and what it holds
+/// now, and keeps nothing: not its mode, not its gate code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_save_over_a_lane_that_moved_since_its_read_is_refused() {
+    use knobas_source::page::PageAddress;
+    use knobas_source::view::{Block, FormKind};
+    const ID: &str = "yard-moved-2870";
+    let source = yard(ID, json!({ "now": "2026-12-01T12:00:00Z" }));
+    let mut at = PageAddress::new("wasm-fixture:survey-desk", "");
+    at.state.insert("scope".into(), vec!["feeder".into()]);
+    at.state.insert("tab".into(), vec!["settings".into()]);
+
+    let other = source
+        .direct_action(saved(ID, "feeder", &[("speed", "35")], None))
+        .await
+        .expect("the other save answers");
+    assert_eq!(other, DirectAnswer::Done { line: None });
+
+    let stale = source
+        .direct_action(saved(ID, "feeder", &[("mode", "quiet")], Some(GATE)))
+        .await
+        .expect("a refusal is an answer");
+    assert_eq!(
+        stale,
+        DirectAnswer::Refused {
+            reason: "Speed limit changed on the yard since the form was read: it is \"35\" now"
+                .into()
+        }
+    );
+    let view = source.page_view(&at).await.unwrap().unwrap();
+    let Some(Block::Form { fields, .. }) = view.every_block().last() else {
+        panic!("a form: {view:?}");
+    };
+    let kind = |id: &str| {
+        fields
+            .iter()
+            .find(|field| field.id == id)
+            .map(|field| field.kind.clone())
+    };
+    assert_eq!(kind("gate"), Some(FormKind::Secret { set: false }));
+    assert!(
+        matches!(kind("mode"), Some(FormKind::Choice { ref value, .. }) if value == "rush"),
+        "{:?}",
+        kind("mode")
+    );
+}
+
+/// **A secret quoted in a direct answer is redacted** (spec #2870, story 50:
+/// "so that a mistake of mine can't leak one"): an adapter that repeats the
+/// gate code it was handed in its *Done* line or its refusal's reason
+/// (`"quotes_secrets"`) has the code taken out of the words before the
+/// answer leaves the host, as it is from an error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_quoted_in_a_direct_answer_s_line_or_reason_is_redacted() {
+    const ID: &str = "yard-quotes-2870";
+    let source = yard(
+        ID,
+        json!({ "quotes_secrets": true, "now": "2026-12-01T12:00:00Z" }),
+    );
+    assert_eq!(
+        source.direct_action(tested(ID, "35")).await.unwrap(),
+        DirectAnswer::Done {
+            line: Some(DirectLine {
+                tone: Tone::Ok,
+                text: "The yard would take these settings. (gate code [redacted])".into()
+            })
+        }
+    );
+    assert_eq!(
+        source.direct_action(tested(ID, "45")).await.unwrap(),
+        DirectAnswer::Refused {
+            reason: "Reefer lane can't be set faster than 40 km/h: 45 km/h is over it (gate code [redacted])"
+                .into()
+        }
+    );
+    assert_eq!(
+        source
+            .direct_action(saved(ID, "reefer", &[("name", " ")], Some("Quay-4")))
+            .await
+            .unwrap(),
+        DirectAnswer::Refused {
+            reason: "a lane's name can't be blank (gate code [redacted])".into()
+        }
+    );
+}

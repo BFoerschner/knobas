@@ -129,6 +129,10 @@
 //! * **`"test_asks": "<url>"`** (1.15.0, #2874) makes a lane's *Test* ask
 //!   `GET <url>/yard/<lane>` and then `PUT <url>/yard/<lane>/test` with the
 //!   values first, each once: a stand-in yard a host test watches.
+//! * **`"quotes_secrets": true`** (1.15.0, spec #2870) is a careless guest:
+//!   a lane's direct *Test* and *Save* repeat the gate code typed at the end
+//!   of their *Done* line and their refusal's reason, which the host redacts
+//!   before the answer leaves it.
 //! * **The tickets** (ADR-0054, [`tickets`]): with `"tickets": true` two berth
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
@@ -383,6 +387,9 @@ pub struct Fixture {
     /// Where a lane's *Test* asks the yard first (#2874); empty asks none.
     #[cfg_attr(not(since_1_15), allow(dead_code))]
     test_asks: String,
+    /// Whether a lane's direct answers quote the gate code typed (spec #2870).
+    #[cfg_attr(not(since_1_15), allow(dead_code))]
+    quotes_secrets: bool,
     /// The survey deleted at the source, which no read answers (#2101).
     deleted: Option<String>,
     /// What a sync tells the sink beside its items (#2653).
@@ -540,6 +547,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "descriptor_dwell_ms",
                 "performs_undeclared",
                 "test_asks",
+                "quotes_secrets",
                 "deleted",
                 "walk_whole",
                 "left_out",
@@ -1040,6 +1048,10 @@ impl Adapter for Fixture {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            quotes_secrets: config
+                .get("quotes_secrets")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             declares_refresh: config
                 .get("declares_refresh")
                 .and_then(serde_json::Value::as_bool)
@@ -1289,6 +1301,7 @@ impl Adapter for Fixture {
                     "descriptor_dwell_ms": { "type": "integer" },
                     "performs_undeclared": { "type": "boolean" },
                     "test_asks": { "type": "string" },
+                    "quotes_secrets": { "type": "boolean" },
                     "deleted": { "type": "string" },
                     "declares_refresh": { "type": "boolean" },
                     "docs_breach": { "type": "string" },
@@ -1810,12 +1823,18 @@ impl Adapter for Fixture {
         action: knobas_adapter_sdk::spi::direct::DirectAction,
     ) -> Result<knobas_adapter_sdk::spi::direct::DirectAnswer, SourceError> {
         self.healthy()?;
-        if action.id == lane_settings::TEST {
-            return lane_settings::test(&self.test_asks, &action);
-        }
-        // A *Save* that changes the gate code (#2875).
-        if action.id == lane_settings::SAVE {
-            return lane_settings::save(&self.test_asks, &action, self.lanes);
+        if action.id == lane_settings::TEST || action.id == lane_settings::SAVE {
+            let answer = if action.id == lane_settings::TEST {
+                lane_settings::test(&self.test_asks, &action)?
+            } else {
+                // A *Save* that changes the gate code (#2875).
+                lane_settings::save(&self.test_asks, &action, self.lanes)?
+            };
+            return Ok(if self.quotes_secrets {
+                lane_settings::quoting(answer, &action)
+            } else {
+                answer
+            });
         }
         if self.performs_undeclared {
             if !self.test_asks.is_empty() {
