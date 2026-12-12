@@ -1012,3 +1012,46 @@ test("Remove, keeping or deleting what it synced, takes the source out of the he
   }
 });
 
+
+/** An adapter with numbers and a switch, as Orchestra's (#2909): a field the form fills with its default when the config leaves it out. */
+const ORCHESTRA = {
+  ...SURVEYS,
+  id: "orchestra",
+  adapter_kind: "orchestra",
+  name: "Orchestra",
+  roles: [],
+  entity_kinds: [ticket],
+  config_schema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      parallel_connections: { type: "integer", minimum: 1, default: 4, title: "Parallel connections" },
+      timeout_secs: { type: "integer", minimum: 1, default: 30, title: "Timeout" },
+      follow_redirects: { type: "boolean", default: true, title: "Follow redirects" },
+    },
+  },
+};
+
+const STORED = summary("orchestra", "Orchestra", "ok", {
+  auth_kind: "Pat",
+  config: { parallel_connections: 8, timeout_secs: 120, follow_redirects: false },
+});
+
+for (const late of [false, true]) {
+  test(`a source's page shows its stored config and marks nothing changed, the adapter answering ${late ? "after" : "before"} the first draw (#2909)`, async () => {
+    let answer: (rows: (typeof ORCHESTRA)[]) => void = () => {};
+    const listAdapters = late
+      ? vi.fn(() => new Promise<(typeof ORCHESTRA)[]>((resolve) => (answer = resolve)))
+      : vi.fn(() => Promise.resolve([ORCHESTRA]));
+    await open(["source", "orchestra"], ports({ listSources: vi.fn(() => Promise.resolve([STORED])), listAdapters: listAdapters as never }));
+    if (late) {
+      answer([ORCHESTRA]);
+      await settle();
+    }
+    expect(field("parallel_connections").value).toBe("8");
+    expect(field("timeout_secs").value).toBe("120");
+    expect((field("follow_redirects") as HTMLInputElement).checked).toBe(false);
+    expect(sectionButton("What it syncs", "Save sync settings").disabled).toBe(true);
+    expect(section("What it syncs").textContent).not.toContain("Not saved");
+  });
+}
