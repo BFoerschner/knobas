@@ -1050,11 +1050,42 @@ for (const late of [false, true]) {
     }
     expect(field("parallel_connections").value).toBe("8");
     expect(field("timeout_secs").value).toBe("120");
-    expect((field("follow_redirects") as HTMLInputElement).checked).toBe(false);
+    expect(field("follow_redirects").getAttribute("aria-checked")).toBe("false");
     expect(sectionButton("What it syncs", "Save sync settings").disabled).toBe(true);
     expect(section("What it syncs").textContent).not.toContain("Not saved");
   });
 }
+
+test("a schema's on/off on a source's page is the settings switch, named by its row's label, and a flip waits for Save sync settings (#2910)", async () => {
+  const updateSource = vi.fn();
+  await open(
+    ["source", "orchestra"],
+    ports({ listSources: vi.fn(() => Promise.resolve([STORED])), listAdapters: vi.fn(() => Promise.resolve([ORCHESTRA])) as never, updateSource: updateSource as never }),
+  );
+  const flip = field("follow_redirects");
+  expect(flip.tagName).toBe("BUTTON");
+  expect(flip.matches('.tf-stg-sw[role="switch"]')).toBe(true);
+  expect(flip.getAttribute("aria-checked")).toBe("false");
+  // One name, the row's label: a press on the label flips it, and no `aria-label` stands beside it.
+  const label = section("What it syncs").querySelector<HTMLLabelElement>('label[for="tf-src-cfg-follow_redirects"]')!;
+  expect(label.textContent).toBe("Follow redirects");
+  expect(flip.hasAttribute("aria-label")).toBe(false);
+  expect(section("What it syncs").querySelector('input[type="checkbox"]')).toBeNull();
+
+  flip.click();
+  flushSync();
+  expect(flip.getAttribute("aria-checked")).toBe("true");
+  expect(sectionButton("What it syncs", "Save sync settings").disabled).toBe(false);
+  expect(section("What it syncs").textContent).toContain("Not saved");
+  expect(updateSource).not.toHaveBeenCalled();
+
+  // Back to what is stored is no change.
+  label.click();
+  flushSync();
+  expect(flip.getAttribute("aria-checked")).toBe("false");
+  expect(sectionButton("What it syncs", "Save sync settings").disabled).toBe(true);
+  expect(section("What it syncs").textContent).not.toContain("Not saved");
+});
 
 test("a value the address added and the reader took out stays out when the stored config is read again under their edits (#1404, #2909)", async () => {
   // The source's row comes back changed while the form is the reader's: Save connection answers with it.

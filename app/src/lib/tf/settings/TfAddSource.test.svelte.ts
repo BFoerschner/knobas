@@ -68,12 +68,12 @@ async function settle() {
   }
 }
 
-async function open() {
+async function open(adapters: SourceDescriptor[] = [adapter("gitea"), adapter("jira")]) {
   app = mount(TfAddSource, {
     target,
     props: {
       ports: {
-        listAdapters: () => Promise.resolve([adapter("gitea"), adapter("jira")]),
+        listAdapters: () => Promise.resolve(adapters),
         testSource,
         addSource,
         previewInstallAdapter: vi.fn(),
@@ -213,4 +213,36 @@ test("another kind picked after Change takes the token, the account and its pass
   expect(field("tf-add-account-pass")!.value).toBe("");
   expect(target.innerHTML).not.toContain(TOKEN);
   expect(JSON.stringify(newSourceDraft.held())).not.toContain(TOKEN);
+});
+
+test("a schema's on/off in the dialog is a tick with the field's name as its words and its description under it (#2910)", async () => {
+  const schema = {
+    type: "object",
+    properties: {
+      owners: { type: "array", items: { type: "string" }, title: "Owners" },
+      include_pr_comments: { type: "boolean", default: true, title: "Search pull-request comments", description: "Fold review discussion into the searchable text." },
+    },
+  };
+  await open([adapter("gitea", { config_schema: schema } as never)]);
+  await pick("Gitea");
+  const box = field("tf-add-cfg-include_pr_comments")!;
+  expect(box.type).toBe("checkbox");
+  expect(box.checked).toBe(true);
+  // The words stand beside the box, in the tick's own label, and the label column has no second copy of them.
+  const tick = box.closest("label")!;
+  expect(tick.classList.contains("tf-ck")).toBe(true);
+  expect(tick.textContent?.trim()).toBe("Search pull-request comments");
+  expect(target.querySelector('label[for="tf-add-cfg-include_pr_comments"]')).toBeNull();
+  expect(target.querySelector(".tf-stg-sw")).toBeNull();
+  const row = tick.parentElement!;
+  expect(row.classList.contains("tf-fwide")).toBe(true);
+  const help = document.getElementById(box.getAttribute("aria-describedby")!)!;
+  expect(row.contains(help)).toBe(true);
+  expect(help.textContent).toBe("Fold review discussion into the searchable text.");
+  // A text field keeps its label on the label column.
+  expect(target.querySelector('label[for="tf-add-cfg-owners"]')?.textContent?.trim()).toBe("Owners");
+
+  box.click();
+  flushSync();
+  expect(box.checked).toBe(false);
 });
