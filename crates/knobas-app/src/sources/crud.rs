@@ -1828,9 +1828,14 @@ pub const NO_ANSWER: &str = "No answer from the source: it may have been stored"
 /// changes a secret. Only an action the source's descriptor declares direct
 /// is sent; any other is refused by name with nothing sent. Nothing of it
 /// rests: no queue row, no activity line, no log line with a value, no read
-/// cache. Nothing is read after it here: a check changes nothing, and a
-/// direct write's read-back is its caller's. It runs in the interactive
-/// lane, the default, as a person's.
+/// cache. Nothing is read after a check, which changes nothing. A **direct
+/// write** (a declaration that is no check, #2875) that answers done has its
+/// target item refreshed before the answer, waiting behind a run in flight,
+/// as `passwords_write` writes its answer into the mirror, with no run after
+/// it; the shell then reads its view again. A form that targets its page
+/// address names no item, so nothing is refreshed for it. A refresh that
+/// fails leaves the answer done: the write landed. It runs in the
+/// interactive lane, the default, as a person's.
 ///
 /// # Errors
 ///
@@ -1842,13 +1847,33 @@ pub async fn direct_action(
     secrets: &Arc<dyn SecretStore>,
     registry: &Arc<dyn AdapterRegistry>,
     live: &LiveSources,
+    scheduler: &knobas_sync::scheduler::Scheduler,
     action: knobas_source::direct::DirectAction,
 ) -> Result<DirectReply, SourcesError> {
     use knobas_source::direct::DirectAnswer;
     let lent = live.source(pool, secrets, registry, &action.entity).await?;
-    lent.source.descriptor().declares_direct(&action.id)?;
-    match lent.source.direct_action(action).await {
-        Ok(DirectAnswer::Done { line }) => Ok(DirectReply::Done { line }),
+    let writes = !lent.source.descriptor().declares_direct(&action.id)?.check;
+    // The item a direct write is read back from: none for a check, nor for a
+    // form on its page address.
+    let read_back = (writes && action.address.is_none()).then(|| action.entity.clone());
+    let answer = lent.source.direct_action(action).await;
+    drop(lent);
+    match answer {
+        Ok(DirectAnswer::Done { line }) => {
+            if let Some(entity) = read_back {
+                let read = super::refresh::refresh(
+                    scheduler,
+                    &entity,
+                    None,
+                    knobas_sync::refresh::Lock::Wait,
+                )
+                .await;
+                if let Err(error) = read {
+                    tracing::warn!(entity = %entity, %error, "the direct write's target was not read back");
+                }
+            }
+            Ok(DirectReply::Done { line })
+        }
         Ok(DirectAnswer::Refused { reason }) => Ok(DirectReply::Refused { reason }),
         Err(knobas_source::SourceError::Unconfirmed { .. }) => Ok(DirectReply::Unanswered {
             message: NO_ANSWER.to_owned(),

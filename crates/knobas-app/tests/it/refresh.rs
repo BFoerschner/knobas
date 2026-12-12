@@ -1106,6 +1106,17 @@ pub(crate) async fn scheduled(
     sources: &[(&str, serde_json::Value)],
 ) -> (SourcesState, Heard) {
     let connector = knobas_db::test_util::scratch_database(name).await;
+    scheduled_on(connector, registry, kind, sources).await
+}
+
+/// [`scheduled`] over the database `connector` reaches, for a test that
+/// reads it whole too (a backup, #2875).
+pub(crate) async fn scheduled_on(
+    connector: knobas_db::embedded::Connector,
+    registry: knobas_app::sources::Registry,
+    kind: &str,
+    sources: &[(&str, serde_json::Value)],
+) -> (SourcesState, Heard) {
     let pool = connector.pool(4).await.expect("a pool");
     for (id, config) in sources {
         knobas_sync::config::insert(

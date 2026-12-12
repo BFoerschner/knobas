@@ -4,7 +4,10 @@
 //! settings as a form; its *Save* is queued as the page queues it, one
 //! source action on the lane's item carrying the changed fields' new values
 //! by field id, and goes through the write queue like every other write.
-//! Its *Test* is a direct call (#2874), answered at once, queued nowhere.
+//! Its *Test* is a direct call (#2874), answered at once, queued nowhere,
+//! and a *Save* that changes the gate code, a secret, is a direct write
+//! (#2875): answered at once, the lane read back, and the code kept nowhere
+//! in the database.
 
 use std::collections::BTreeMap;
 
@@ -52,6 +55,8 @@ fn value(fields: &[FormField], id: &str) -> String {
         | FormKind::Number { value }
         | FormKind::Choice { value, .. } => value.clone(),
         FormKind::OnOff { value } => value.to_string(),
+        // A secret holds no value, only whether one is set (#2875).
+        FormKind::Secret { set } => set.to_string(),
     }
 }
 
@@ -305,6 +310,14 @@ fn tested(item: &str, fields: &[FormField], id: &str, speed: &str) -> DirectActi
                 } else {
                     read.clone()
                 };
+                if let FormKind::Secret { set } = field.kind {
+                    // Left empty: unchanged, and never sent.
+                    return DirectField::Secret {
+                        id: field.id.clone(),
+                        set,
+                        edited: None,
+                    };
+                }
                 DirectField::Plain {
                     id: field.id.clone(),
                     read,
@@ -341,13 +354,13 @@ async fn rows(state: &SourcesState) -> (i64, i64) {
 /// 40, at once. It changes nothing on the source, reads nothing after it
 /// (the lane changed on the source before it, and the mirror still holds
 /// what it held), and leaves no row in the write queue and no activity
-/// line. The lane's *Save*, which is queued, sent directly is refused by
-/// name with nothing sent.
+/// line. A version's *Revert…*, which is queued, sent directly is refused
+/// by name with nothing sent.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_test_answers_at_once_and_changes_and_reads_nothing() {
     let state = movable("page_forms_test").await;
     synced(&state).await;
-    let (item, fields, save_id) = form_of(&state, "reefer").await;
+    let (item, fields, _) = form_of(&state, "reefer").await;
     let test_id = test_of(&state, "reefer").await;
     let (_, activity) = rows(&state).await;
 
@@ -369,6 +382,7 @@ async fn a_test_answers_at_once_and_changes_and_reads_nothing() {
             &state.secrets,
             &state.registry,
             &state.live,
+            &state.scheduler,
             action,
         )
     };
@@ -391,12 +405,12 @@ async fn a_test_answers_at_once_and_changes_and_reads_nothing() {
             reason: "Reefer lane can't be set faster than 40 km/h: 45 km/h is over it".into()
         }
     );
-    let refused = direct(tested(&item, &fields, &save_id, "35"))
+    let refused = direct(tested(&item, &fields, "revert_lane_settings", "35"))
         .await
         .expect_err("a queued action is not sent directly")
         .to_string();
     assert!(
-        refused.contains("\"save_lane_settings\"") && refused.contains("nothing was sent"),
+        refused.contains("\"revert_lane_settings\"") && refused.contains("nothing was sent"),
         "{refused}"
     );
 
@@ -470,6 +484,7 @@ async fn a_test_the_yard_hung_up_on_is_unanswered_and_never_sent_again() {
         &state.secrets,
         &state.registry,
         &state.live,
+        &state.scheduler,
         action,
     )
     .await
@@ -482,5 +497,127 @@ async fn a_test_the_yard_hung_up_on_is_unanswered_and_never_sent_again() {
     );
     assert_eq!(connections.load(Ordering::SeqCst), 1, "sent once");
     assert_eq!(rows(&state).await.0, 0, "nothing queued");
+    state.scheduler.shutdown().await;
+}
+
+/// The reefer lane's *Save* as the shell sends it where the gate code was
+/// typed (#2875): every field of the form, `speed` and `name` edited, the
+/// gate code `code`.
+fn saved_with_code(item: &str, fields: &[FormField], id: &str, speed: &str, name: &str, code: &str) -> DirectAction {
+    let mut action = tested(item, fields, id, speed);
+    for field in &mut action.fields {
+        match field {
+            DirectField::Plain { id, edited, .. } if id == "name" => name.clone_into(edited),
+            DirectField::Secret { edited, .. } => {
+                *edited = Some(knobas_source::passwords::SecretText::new(code));
+            }
+            DirectField::Plain { .. } => {}
+        }
+    }
+    action
+}
+
+/// **A Save that changes the gate code is a direct write** (#2875): the
+/// reefer lane's *Save* with a new gate code and a new speed limit is
+/// answered at once, leaves no row in the write queue and no activity line,
+/// and the lane is read back before the answer, so the mirror and the next
+/// read of the tab hold the new speed limit and say a code is set. Then no
+/// table of the database and no backup of it holds the code. A save the
+/// fixture refuses answers its reason, and nothing is queued for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere() {
+    const CODE: &str = "Quay-Lantern-2875";
+    let connector = knobas_db::test_util::scratch_database("page_forms_gate").await;
+    let registry = knobas_app::sources::Registry::default();
+    registry
+        .add(knobas_wasm_host::load_fixture_at(
+            &knobas_wasm_host::fixture_component(),
+        ))
+        .expect("the fixture's kind is free");
+    let (state, _heard) = crate::refresh::scheduled_on(
+        connector.clone(),
+        registry,
+        "wasm-fixture",
+        &[(
+            "yard",
+            json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        )],
+    )
+    .await;
+    synced(&state).await;
+    let (item, fields, save_id) = form_of(&state, "feeder").await;
+    assert_eq!(value(&fields, "gate"), "false", "no code set on the feeder lane");
+    let (_, activity) = rows(&state).await;
+    let direct = |action: DirectAction| {
+        knobas_app::sources::crud::direct_action(
+            &state.pool,
+            &state.secrets,
+            &state.registry,
+            &state.live,
+            &state.scheduler,
+            action,
+        )
+    };
+
+    let reply = direct(saved_with_code(&item, &fields, &save_id, "35", "Feeder lane", CODE))
+        .await
+        .expect("answered");
+    assert_eq!(reply, DirectReply::Done { line: None });
+    assert_eq!(rows(&state).await, (0, activity), "no queue row, no activity line");
+    assert_eq!(
+        mirrored(&state, &item).await["speed"],
+        "35",
+        "the lane was read back before the answer"
+    );
+    let gate: serde_json::Value =
+        sqlx::query_scalar("select payload->'gate' from sync.live_item where entity_id = $1")
+            .bind(&item)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap();
+    assert_eq!(gate, json!(true), "the mirror says a code is set");
+    let (_, fields, _) = form_of(&state, "feeder").await;
+    assert_eq!(
+        [value(&fields, "speed"), value(&fields, "gate")],
+        ["35", "true"]
+    );
+
+    let refused = direct(saved_with_code(&item, &fields, &save_id, "35", " ", "Quay-Other"))
+        .await
+        .expect("a refusal is an answer");
+    assert_eq!(
+        refused,
+        DirectReply::Refused {
+            reason: "a lane's name can't be blank".into()
+        }
+    );
+    assert_eq!(rows(&state).await, (0, activity), "nothing queued for it");
+
+    let tables: Vec<String> = sqlx::query_scalar(
+        "select format('%I.%I', table_schema, table_name) from information_schema.tables
+          where table_schema in ('knobas', 'sync') and table_type = 'BASE TABLE'",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap();
+    assert!(tables.len() > 10, "{tables:?}");
+    for table in &tables {
+        let holds: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select exists (select 1 from {table} t where t::text like $1)"
+        )))
+        .bind(format!("%{CODE}%"))
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+        assert!(!holds, "{table} holds the gate code");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("gate.knobas");
+    knobas_db::backup::dump(&connector, &archive)
+        .await
+        .expect("take a backup");
+    let sql = knobas_db::backup::archive_sql(&archive).await.unwrap();
+    assert!(sql.contains("2026-12-01T12:00:00Z"), "the backup holds the source's config");
+    assert!(!sql.contains(CODE), "the backup holds the gate code");
     state.scheduler.shutdown().await;
 }
