@@ -154,6 +154,8 @@ const ATTACHED = "#/ticket/mock%3APAY-228";
 const TICKET = "#/ticket/mock%3APAY-231";
 /** The fixture's yard, an adapter page, on the dev fake's source `yard` (`?fake-page`, #2755). */
 const YARD = "#/wasm-fixture.survey-desk/yard";
+/** The reefer lane's *Settings* tab: the fixture's yard, or the `perf-yard` source on the saved scale database. */
+const SETTINGS_TAB = `#/wasm-fixture.survey-desk/${real ? "perf-yard" : "yard"}?scope=reefer&tab=settings`;
 const PLACES = [
   { name: "tickets", start: "#/time", nav: "tickets", hash: "#/tickets", away: "time", tabs: true },
   { name: "tickets-list", start: "#/tickets", press: `${shown} button, ${shown} [role=tab]`, text: "List", hash: "#/tickets", away: "time", returnBy: { nav: "tickets" } },
@@ -195,8 +197,10 @@ const PLACES = [
   { name: "adapter-diagram", fixture: true, fake: "fake-page", late: "loose_bytes:300", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=diagram"]`, hash: `${YARD}/`, ready: `${shown} .tf-picture`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
   // A lane's form with two fields edited (#2907): the speed limit set first, then a letter typed into the name. Each
   // field's mark stands on its own row, in room held for it, so nothing of the form, its foot or its buttons moves from
-  // where it stood before the first edit (`still` with no `changes`: held to its boxes for the whole record).
-  { name: "adapter-form-marks", fixture: true, fake: "fake-page", once: true, start: `${YARD}?scope=reefer&tab=settings`, fill: { into: `${shown} .tf-bform input[inputmode=decimal]`, text: "35" }, type: { into: `${shown} .tf-bform .tf-bform-f > input[type=text]:not([readonly]):not([inputmode])`, key: "x" }, still: `${shown} .tf-bform-grid > *, ${shown} .tf-bform-foot button`, hash: `${YARD}?scope=reefer&tab=settings`, away: "clear" },
+  // where it stood before the first edit (`still` with no `changes`: held to its boxes for the whole record). On the
+  // saved scale database the form is the `perf-yard` source's (`fixture-page.mjs`, which the keys and open budgets
+  // stage), so a backend nobody staged it on notes it rather than failing.
+  { name: "adapter-form-marks", optional: "real", fake: real ? undefined : "fake-page", once: true, start: SETTINGS_TAB, fill: { into: `${shown} .tf-bform input[inputmode=decimal]`, text: "35" }, type: { into: `${shown} .tf-bform .tf-bform-f > input[type=text]:not([readonly]):not([inputmode])`, key: "x" }, still: `${shown} .tf-bform-grid > *, ${shown} .tf-bform-foot button`, hash: SETTINGS_TAB, away: "clear" },
   // A row's box ticked (#2799, #2800): the bulk bar lands over the table's header, from the pick column on, and nothing
   // under it moves. `Esc` clears the pick.
   { name: "adapter-picked", fixture: true, fake: "fake-page", start: YARD, press: `${shown} .tf-vt-body [role=row] input[type=checkbox]`, hash: null, ready: `${shown} [role=toolbar][aria-label="Picked rows"]`, away: "Escape" },
