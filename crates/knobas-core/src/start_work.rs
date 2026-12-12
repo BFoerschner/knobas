@@ -463,7 +463,9 @@ mod tests {
             payload: serde_json::json!({}),
             write_id: None,
             detail: None,
-            updated_at: chrono::Utc::now(),
+            updated_at: "2026-12-01T12:00:00Z"
+                .parse::<chrono::DateTime<chrono::Utc>>()
+                .unwrap(),
         }
     }
 

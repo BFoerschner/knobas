@@ -470,7 +470,7 @@ async fn a_test_the_yard_hung_up_on_is_unanswered_and_never_sent_again() {
         "wasm-fixture",
         &[(
             "yard",
-            json!({ "lanes": true, "test_asks": format!("http://{address}") }),
+            json!({ "lanes": true, "now": "2026-12-01T12:00:00Z", "test_asks": format!("http://{address}") }),
         )],
     )
     .await;

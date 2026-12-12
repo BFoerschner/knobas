@@ -377,9 +377,17 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1, "create");
 
         let (http, hits) = busy();
-        super::log_work(&http, "PAY-231", chrono::Utc::now(), 1800, "")
-            .await
-            .unwrap_err();
+        super::log_work(
+            &http,
+            "PAY-231",
+            "2026-12-01T12:00:00Z"
+                .parse::<chrono::DateTime<chrono::Utc>>()
+                .unwrap(),
+            1800,
+            "",
+        )
+        .await
+        .unwrap_err();
         assert_eq!(hits.load(Ordering::SeqCst), 1, "worklog");
     }
 

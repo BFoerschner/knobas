@@ -492,7 +492,9 @@ mod tests {
             state: WriteState::Held,
             wait_reason: None,
             detail: Some("somebody moved it to Done".to_owned()),
-            queued_at: chrono::Utc::now(),
+            queued_at: "2026-12-01T12:00:00Z"
+                .parse::<chrono::DateTime<chrono::Utc>>()
+                .unwrap(),
             attempted_at: None,
             attempts: 1,
             held_snapshot,

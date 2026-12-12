@@ -1863,7 +1863,11 @@ mod tests {
         let renamed = Target {
             title: "a payout fails, differently".to_owned(),
             body_text: "it still does".to_owned(),
-            item_updated_at: Some(chrono::Utc::now()),
+            item_updated_at: Some(
+                "2026-12-01T12:00:00Z"
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .unwrap(),
+            ),
             ..before.clone()
         };
         // The creates, the build triggers (`"run_build"` among them, #669),

@@ -191,7 +191,7 @@ async fn a_rebuilt_fixture_from_another_checkout_updates_the_install_and_keeps_i
         &pool,
         &registry,
         "fixture-yard",
-        serde_json::json!({ "lanes": true }),
+        serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
     )
     .await;
 

@@ -819,7 +819,9 @@ mod tests {
     /// comparison say something about the field this test was extended for.
     #[test]
     fn the_two_entity_rows_are_one_wire_shape() {
-        let at = chrono::Utc::now();
+        let at = "2026-12-01T12:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
         let path = Some("Engineering \u{203a} Payments".to_owned());
         // #666: a value, for `path`'s reason below.
         let state = Some(knobas_core::payload::StateChip {
