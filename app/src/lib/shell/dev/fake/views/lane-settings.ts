@@ -21,7 +21,7 @@
  * are on, until a save or a revert lands in that time. A save keeps what the form drew with its changed fields set. The
  * inspection is drawn on the form only: it is no version of the lane's history.
  */
-import type { DirectAction, TableRow, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { DirectAction, FormField, TableRow, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { DirectReply } from "../../../../ipc/sources";
 import { keyOf } from "../../../../time/format";
 import { keepSeed } from "../../fake-seed";
@@ -229,8 +229,49 @@ export function laneSettings(sourceId: string, lane: string): ViewBlock | null {
   return { type: "side_panel", width: { type: "wrap", px: 440 }, panel: historyTable(sourceId, lane, versions), main: form } as ViewBlock;
 }
 
+/** How many fields each lane's form is widened to (`?fake-form=<n>`, #2878); 0 for its own. */
+let formFields = 0;
+
+/**
+ * `?fake-form=<n>` (#2878): each lane's form widened to `fields` fields for the frame budget, as the fixture's
+ * `"form_fields"` (`lane_settings::widen`): after its own, a text field a bay naming the crane that works it, which moves
+ * on every two seconds, so each read lands on every bay. The tab then reads at that pace ({@link laneSettingsPace}), so
+ * reads land while the reader types; the fixture's tab keeps its minute, since the keys budget wants no read. 0 puts
+ * the form back as it was.
+ */
+export function widenLaneForms(fields: number): void {
+  formFields = fields;
+}
+
+/** The pace a lane's *Settings* tab names: a minute, or two seconds while its form is widened. */
+export function laneSettingsPace(): "1m" | "2s" {
+  return formFields > 0 ? "2s" : "1m";
+}
+
+/** The bays a form of `own` fields is widened by, from 1, with the crane each names at `now`. */
+function bays(own: number, now: number): FormField[] {
+  const turn = Math.floor(now / 2_000) % 12;
+  return Array.from({ length: Math.max(0, formFields - own) }, (_, n) => ({
+    id: `bay-${n + 1}`,
+    label: `Bay ${n + 1}`,
+    kind: { type: "text", value: `crane ${((n + 1 + turn) % 12) + 1}` },
+  }));
+}
+
+/** The bays of the widened form, by id: a save takes their values and keeps nothing of them. */
+function bayIds(): Set<string> {
+  const own = laneFormOwn("", "reefer")?.fields.length ?? 0;
+  return new Set(bays(own, 0).map((bay) => bay.id));
+}
+
 /** The *form* of lane `lane`'s settings on source `sourceId`; `null` for no lane of the yard. */
 export function laneForm(sourceId: string, lane: string): ViewBlock | null {
+  const form = laneFormOwn(sourceId, lane);
+  return form === null ? null : { ...form, fields: [...form.fields, ...bays(form.fields.length, Date.now())] };
+}
+
+/** The *form* of lane `lane`'s settings with its own fields alone. */
+function laneFormOwn(sourceId: string, lane: string): Extract<ViewBlock, { type: "form" }> | null {
   const settings = settingsOf(lane);
   if (settings === undefined) return null;
   return {
@@ -254,7 +295,10 @@ export function laneForm(sourceId: string, lane: string): ViewBlock | null {
 /** The fixture's reason for refusing `fields` over `settings`, or the settings they make. */
 function saved(settings: Settings, fields: Record<string, string>): Settings | string {
   const next = { ...settings };
+  const widened = bayIds();
   for (const [id, value] of Object.entries(fields)) {
+    // The yard moves its cranes itself (#2878).
+    if (widened.has(id)) continue;
     if (id === "name") {
       if (value.trim() === "") return "a lane's name can't be blank";
       next.name = value;
