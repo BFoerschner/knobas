@@ -99,6 +99,9 @@ pub(crate) enum Bind {
     Reals(Vec<f32>),
     /// `make_interval(days => ...)`, which takes an `int4`.
     I32(i32),
+    /// The instant a window counts back from ([`EffectiveFilters::now`]),
+    /// a `timestamptz`.
+    Time(chrono::DateTime<chrono::Utc>),
     /// Row counts: `row_number()` yields `bigint`, and so does `limit`.
     I64(i64),
     /// The declarations `under:` reads the parent through, bound as one
@@ -1829,7 +1832,9 @@ pub fn ids_counts_sql(queries: &[(&[WordAlternative], &EffectiveFilters)]) -> Op
 struct BoundFilters {
     sources: Option<String>,
     kinds: Option<String>,
-    days: Option<String>,
+    /// The `updated:` window: the instant it counts back from
+    /// ([`window_end`]) and its days.
+    days: Option<(String, String)>,
     authors: Option<String>,
     /// The declarations and the values, in that order: `under:` needs both.
     under: Option<(String, String)>,
@@ -1867,6 +1872,9 @@ struct BoundField {
     values: String,
     /// `assigned:`'s window, or `null`.
     days: String,
+    /// The instant that window counts back from ([`window_end`]), or
+    /// `now()` with no window.
+    now: String,
     /// `has:`'s user (#815), or `null`.
     me: String,
 }
@@ -1936,15 +1944,23 @@ fn bind_filters(builder: &mut Builder, filters: &EffectiveFilters) -> BoundFilte
         } else {
             "null".to_owned()
         };
-        let days = filter.within_days.map_or_else(
-            || "null".to_owned(),
-            |days| builder.param(Bind::I32(clamp_days(days))),
+        // With no window the statement reads as before #2924: `now()`
+        // beside a `null` day count, binding no instant nothing reads.
+        let (now, days) = filter.within_days.map_or_else(
+            || ("now()".to_owned(), "null".to_owned()),
+            |days| {
+                (
+                    window_end(builder, filters),
+                    builder.param(Bind::I32(clamp_days(days))),
+                )
+            },
         );
         bound.fields.push(BoundField {
             key: filter.key,
             negated: filter.negated,
             values,
             days,
+            now,
             me,
         });
     }
@@ -1974,9 +1990,12 @@ fn bind_dimensions(
         sources: (!filters.sources.is_empty())
             .then(|| builder.param(Bind::Texts(filters.sources.clone()))),
         kinds: (!kinds.is_empty()).then(|| builder.param(Bind::Texts(kinds))),
-        days: filters
-            .updated_within_days
-            .map(|days| builder.param(Bind::I32(clamp_days(days)))),
+        days: filters.updated_within_days.map(|days| {
+            (
+                window_end(builder, filters),
+                builder.param(Bind::I32(clamp_days(days))),
+            )
+        }),
         // `mine` with an empty author list is not "no filter": it is knobas not
         // knowing who the user is. Binding the empty array matches nothing,
         // which is the honest answer; dropping the predicate would return
@@ -2088,9 +2107,9 @@ fn corpus_predicates(corpus: &Corpus, fts: Option<&str>, bound: &BoundFilters) -
     if let Some(kinds) = &bound.kinds {
         predicates.push(format!("{} = any({kinds})", corpus.kind));
     }
-    if let Some(days) = &bound.days {
+    if let Some((now, days)) = &bound.days {
         predicates.push(format!(
-            "{} >= now() - make_interval(days => {days})",
+            "{} >= {now} - make_interval(days => {days})",
             corpus.updated_at
         ));
     }
@@ -2179,14 +2198,16 @@ fn field_predicates(corpus: &Corpus, bound: &BoundFilters) -> Vec<String> {
             // its values as a set (`in (select ...)`) that must be read once
             // per statement, and a reference to a relation `fd` carrying the
             // binds made it a subplan run once per row. A fragment's only
-            // `fd.` references are these three, by construction
+            // `fd.` references are these four, by construction
             // (`crate::corpus::LIVE_ITEM_FIELDS`); `fd.n` is a key's window
-            // in days where it has one, `null` where it has none.
+            // in days where it has one, `null` where it has none, and `fd.t`
+            // the instant it counts back from (#2924).
             Some((_, fragment)) => format!(
                 "coalesce({}, false)",
                 fragment
                     .replace("fd.v", &field.values)
                     .replace("fd.u", &field.me)
+                    .replace("fd.t", &field.now)
                     .replace("fd.n", &format!("{}::int", field.days))
             ),
             // A corpus whose rows have no such field matches no value of it.
@@ -2443,6 +2464,7 @@ where
             Bind::Texts(value) => query.bind(value),
             Bind::Reals(value) => query.bind(value),
             Bind::I32(value) => query.bind(value),
+            Bind::Time(value) => query.bind(value),
             Bind::I64(value) => query.bind(value),
             Bind::Json(value) => query.bind(value),
             Bind::MaybeText(value) => query.bind(value),
@@ -3090,6 +3112,7 @@ async fn explain_on(
             Bind::Texts(value) => query.bind(value),
             Bind::Reals(value) => query.bind(value),
             Bind::I32(value) => query.bind(value),
+            Bind::Time(value) => query.bind(value),
             Bind::I64(value) => query.bind(value),
             Bind::Json(value) => query.bind(value),
             Bind::MaybeText(value) => query.bind(value),
@@ -3164,6 +3187,17 @@ pub(crate) async fn explain_prepared(
         .map(|(line,)| line)
         .collect::<Vec<_>>()
         .join("\n"))
+}
+
+/// The instant a window counts back from: [`EffectiveFilters::now`] bound
+/// where a test handed one (#2924), the database's `now()` where the app
+/// asks. Bound once a window, just before its days, so the placeholders stay
+/// in the order the statement reads them.
+fn window_end(builder: &mut Builder, filters: &EffectiveFilters) -> String {
+    filters.now.map_or_else(
+        || "now()".to_owned(),
+        |now| format!("{}::timestamptz", builder.param(Bind::Time(now))),
+    )
 }
 
 /// The largest `updated:` window the statement may ask Postgres for.
@@ -3542,6 +3576,10 @@ mod tests {
                 fields,
                 // `under:` beside them reads the same declarations bind.
                 under: vec![evil.to_owned()],
+                // A window of each sort, counted back from a handed instant
+                // (#2924): each binds it beside its days, in order.
+                updated_within_days: Some(7),
+                now: Some("2026-03-02T12:00:00Z".parse().unwrap()),
                 ..EffectiveFilters::default()
             },
             10,
@@ -3564,10 +3602,64 @@ mod tests {
                 .count(),
             1
         );
+        // The handed instant, once for `updated:` and once for `assigned:`.
+        assert_eq!(
+            built
+                .binds
+                .iter()
+                .filter(|b| matches!(b, Bind::Time(_)))
+                .count(),
+            2
+        );
+        assert!(!built.sql.contains("now()"), "{}", built.sql);
         assert_eq!(
             placeholders(&built.sql),
             (1..=built.bind_count()).collect::<Vec<_>>()
         );
+    }
+
+    /// The app hands no instant (#2924): its windows count back from the
+    /// database's `now()` as they did before the seam, no instant is bound,
+    /// and an `assigned:` key with no window still reads `now()`, not a
+    /// `null` the server cannot subtract an interval from.
+    #[test]
+    fn the_app_s_windows_count_back_from_the_database_s_now() {
+        use crate::query::{FieldFilter, FieldKey};
+        let assigned = |within_days| FieldFilter {
+            key: FieldKey::Assigned,
+            negated: false,
+            values: vec!["mara".to_owned()],
+            within_days,
+            me: Vec::new(),
+        };
+        for (within_days, updated, window) in [
+            (Some(7), Some(7), "now() - make_interval(days => $"),
+            (None, None, "now() - make_interval(days => null::int)"),
+        ] {
+            let built = search_sql(
+                &[&LIVE_ITEM],
+                None,
+                false,
+                &EffectiveFilters {
+                    fields: vec![assigned(within_days)],
+                    updated_within_days: updated,
+                    ..EffectiveFilters::default()
+                },
+                10,
+                50,
+            );
+            assert!(
+                !built.binds.iter().any(|b| matches!(b, Bind::Time(_))),
+                "the app bound an instant: {}",
+                built.sql
+            );
+            assert!(built.sql.contains(window), "{}", built.sql);
+            assert!(!built.sql.contains("null - make_interval"), "{}", built.sql);
+            assert_eq!(
+                placeholders(&built.sql),
+                (1..=built.bind_count()).collect::<Vec<_>>()
+            );
+        }
     }
 
     /// The statement of a word's first characters ([`letter_sql`]) is held

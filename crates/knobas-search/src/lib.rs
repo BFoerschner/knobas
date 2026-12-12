@@ -192,6 +192,10 @@ pub struct Searcher {
     /// ([`Self::with_files`]). `None`, and an index that holds no file,
     /// answer exactly as before it.
     files: Option<knobas_files::FileIndex>,
+    /// The instant the `updated:` and `assigned:` windows count back from
+    /// ([`query::EffectiveFilters::now`]): `None`, the database's `now()`,
+    /// but for a test that hands its own ([`Self::as_of`], #2924).
+    now: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Searcher {
@@ -213,6 +217,7 @@ impl Searcher {
             picker: None,
             everything: EverythingMatches::default(),
             files: None,
+            now: None,
         }
     }
 
@@ -311,6 +316,17 @@ impl Searcher {
         self
     }
 
+    /// The same searcher, answering as at `now`: the `updated:` and
+    /// `assigned:` windows of [`Self::search`], [`Self::page_search`] and
+    /// [`Self::readings`] count back from it and not from the database's
+    /// `now()`, so a test says how old its rows are (#2924).
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn as_of(mut self, now: chrono::DateTime<chrono::Utc>) -> Self {
+        self.now = Some(now);
+        self
+    }
+
     /// The same searcher, ranking a query whole while no more than
     /// `ranked_whole` rows hold it and looking for a broader one's text in
     /// `walk` of a kind's newest rows: the two bounds of
@@ -346,6 +362,7 @@ impl Searcher {
             picker: None,
             everything: EverythingMatches::default(),
             files: None,
+            now: None,
         }
     }
 
@@ -594,6 +611,7 @@ impl Searcher {
             hidden_kinds: frames.left_out,
             names_only_kinds: everything.names_only_kinds(),
             no_logs: !everything.build_logs,
+            now: self.now,
             ..query::merge(&parsed, &query.filters)
         };
         let mut interpreted = ParsedQuery {
@@ -1278,6 +1296,7 @@ impl Searcher {
         let mut parsed = query::parse(&query.raw, &vocab);
         under::report_unknown(&self.pool, &mut parsed, &[]).await?;
         let mut filters = query::merge(&parsed, &query.filters);
+        filters.now = self.now;
         let text = (!parsed.query.text.trim().is_empty()).then_some(parsed.query.text.as_str());
         if text.is_none() && filters.is_empty() {
             return Ok(None);
@@ -1533,6 +1552,7 @@ impl Searcher {
                 continue;
             }
             let mut filters = query::merge(&parsed, &SearchFilters::default());
+            filters.now = self.now;
             if !filters.kinds.is_empty() && !filters.kinds.iter().any(|k| k == kind) {
                 out.push(Some(Reading::Count(0)));
                 continue;

@@ -168,9 +168,18 @@ pub(crate) struct Synthetic {
     pub(crate) descriptor: SourceDescriptor,
     pub(crate) kind: &'static str,
     pub(crate) count: u64,
-    /// When its newest item changed: `None` is now. A re-sync given the
-    /// date the seed stored emits every item exactly as stored (#2189).
-    pub(crate) newest_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When its newest item changed: [`seeded_at`] for a seed. A re-sync
+    /// given the date the seed stored emits every item exactly as stored
+    /// (#2189).
+    pub(crate) newest_updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The instant a seed's newest item changed, and the instant the inbox is
+/// asked at (#2924): one fixed instant, so a snapshot restored at any age
+/// holds the rows the inbox's 14-day window keeps, and the timed workload
+/// is the same on every run.
+pub(crate) fn seeded_at() -> chrono::DateTime<chrono::Utc> {
+    "2026-12-01T12:00:00Z".parse().unwrap()
 }
 
 #[async_trait::async_trait]
@@ -205,7 +214,7 @@ impl Source for Synthetic {
         let id = &self.descriptor.id;
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ id.len() as u64 ^ self.count);
         let prefix = id.to_uppercase().replace('-', "");
-        let now = self.newest_updated_at.unwrap_or_else(chrono::Utc::now);
+        let now = self.newest_updated_at;
         // A build source's configurations (#2185), TeamCity-shaped: the
         // pipelines its builds run under, in one project.
         if self.kind == "build" {
@@ -543,7 +552,7 @@ async fn seed(
             },
             kind: "ticket",
             count: tickets,
-            newest_updated_at: None,
+            newest_updated_at: seeded_at(),
         });
     }
     synthetic.push(Synthetic {
@@ -553,7 +562,7 @@ async fn seed(
         },
         kind: "page",
         count: pages,
-        newest_updated_at: None,
+        newest_updated_at: seeded_at(),
     });
     synthetic.push(Synthetic {
         descriptor: SourceDescriptor {
@@ -562,7 +571,7 @@ async fn seed(
         },
         kind: "build",
         count: builds,
-        newest_updated_at: None,
+        newest_updated_at: seeded_at(),
     });
     synthetic.push(Synthetic {
         descriptor: SourceDescriptor {
@@ -571,7 +580,7 @@ async fn seed(
         },
         kind: "pr",
         count: prs,
-        newest_updated_at: None,
+        newest_updated_at: seeded_at(),
     });
     synthetic.push(Synthetic {
         descriptor: SourceDescriptor {
@@ -580,7 +589,7 @@ async fn seed(
         },
         kind: "monitor",
         count: monitors(),
-        newest_updated_at: None,
+        newest_updated_at: seeded_at(),
     });
     for source in &synthetic {
         knobas_app::sources::demo::load_mirror_of(pool, source)
@@ -901,6 +910,8 @@ async fn what_the_reader_waits_on() {
         ("pipelines", format!("{}-{QUIET_PIPELINES}", pipelines())),
         ("monitors", format!("{}x{}", monitors(), samples())),
         ("link_set", "2185".to_owned()),
+        // Stamped at one fixed instant (#2924), not as of the seed's run.
+        ("seeded_at", seeded_at().to_rfc3339()),
         (
             "gitea",
             gitea_env
@@ -1018,7 +1029,7 @@ async fn what_the_reader_waits_on() {
     let registry = Registry::for_process();
     let secrets: std::sync::Arc<dyn knobas_secrets::SecretStore> =
         std::sync::Arc::new(knobas_secrets::MemoryStore::new());
-    let now = chrono::Utc::now();
+    let now = seeded_at();
     let boot = "open app";
     time(boot, "list_sources", runs, || {
         knobas_app::sources::crud::list(pool, &secrets, &registry)
@@ -1504,7 +1515,7 @@ async fn what_the_reader_waits_on() {
     // seed: every item emitted as stored, dated as stored (#2189), as a
     // scheduled full sync of a quiet Jira finds it. Then the launcher's smart
     // lists, cold, on what it left.
-    let (newest_updated_at,): (Option<chrono::DateTime<chrono::Utc>>,) =
+    let (newest_updated_at,): (chrono::DateTime<chrono::Utc>,) =
         sqlx::query_as("select max(item_updated_at) from sync.item where source_id = 'jira0'")
             .fetch_one(pool)
             .await
@@ -1854,7 +1865,7 @@ async fn writes(
 
     // -- the inbox: an answer and the re-read it used to wait on
     let registry_builtin = Registry::for_process();
-    let now = chrono::Utc::now();
+    let now = seeded_at();
     let reread = || async {
         inbox_items_inner(
             pool,

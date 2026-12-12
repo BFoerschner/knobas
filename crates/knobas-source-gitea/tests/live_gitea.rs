@@ -2868,7 +2868,8 @@ async fn an_op_gitea_does_not_declare_never_reaches_the_real_server() {
     let refused = source
         .write(knobas_source::WriteOp::LogWork {
             entity: format!("gitea:{}/issues/1", env.full_name()),
-            started: chrono::Utc::now(),
+            // Refused before it is sent, so any instant serves.
+            started: "2026-12-01T09:00:00Z".parse().unwrap(),
             seconds: 60,
             comment: String::new(),
         })
@@ -6711,7 +6712,12 @@ async fn a_commit_catch_up_reads_past_a_page_cap_of_commits_the_server_lists_abo
         None,
     );
     let head = git(&["rev-parse", "HEAD"], None);
-    let start = chrono::Utc::now().timestamp() + 60;
+    // A minute after the first commit's own second, as Gitea stamped it
+    // (#2924): no clock of the test's.
+    let start: i64 = git(&["log", "-1", "--format=%ct", "HEAD"], None)
+        .parse::<i64>()
+        .expect("HEAD's commit time")
+        + 60;
     let mut stream = String::new();
     for k in 1..=PUSHED {
         let message = format!("knobas live: deep catch-up {k}\n");

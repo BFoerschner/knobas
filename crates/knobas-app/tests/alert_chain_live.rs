@@ -631,7 +631,11 @@ async fn the_canary_falls_the_alert_reaches_the_inbox_is_acked_and_recovery_clos
     // alert reaches the inbox by *what it is about*, and nobody is working on
     // this.
     let key = format!("{}:{monitor}", Category::Alert.as_str());
-    let now = chrono::Utc::now();
+    // The instant the inbox is asked at, fixed and in the past (#2924): its
+    // windows (mentions, watched changes, credential expiry) count back from
+    // it or forward to it, every stamp this run makes is after it, and this
+    // profile snoozes nothing, so the alert rule, which reads no clock, decides.
+    let now: chrono::DateTime<chrono::Utc> = "2026-12-01T12:00:00Z".parse().unwrap();
     let before = stream_keys(&state, now).await;
     assert!(
         !before.contains(&key),
@@ -646,7 +650,6 @@ async fn the_canary_falls_the_alert_reaches_the_inbox_is_acked_and_recovery_clos
     // nothing else. An absence on its own could be a reader that answers
     // nothing at all; a difference of exactly one cannot.
     context_holding(pool, CONTEXT_CANARY, &canary_asset).await;
-    let now = chrono::Utc::now();
     let entries = inbox_items_inner(&state.pool, state.registry.as_ref(), now, Shelf::Stream)
         .await
         .expect("the inbox reads");
@@ -700,8 +703,7 @@ async fn the_canary_falls_the_alert_reaches_the_inbox_is_acked_and_recovery_clos
     );
 
     // ---- ack: seen, not fixed ---------------------------------------------
-    let now = chrono::Utc::now();
-    let acked = assets::ack_alert(pool, &monitor, now)
+    let acked = assets::ack_alert(pool, &monitor, chrono::Utc::now())
         .await
         .expect("the ack")
         .value;
@@ -767,7 +769,6 @@ async fn the_canary_falls_the_alert_reaches_the_inbox_is_acked_and_recovery_clos
             .any(|alert| alert.monitor_id == monitor),
         "and the Assets view stops saying it"
     );
-    let now = chrono::Utc::now();
     let at_the_end = stream_keys(&state, now).await;
     assert!(
         !at_the_end.contains(&key),

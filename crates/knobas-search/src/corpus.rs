@@ -248,7 +248,7 @@ pub struct Corpus {
     /// What each ticket key matches (#811), as a predicate over a row, the
     /// statement's [`FIELD_PATHS`] CTEs (`fp`, `lp`) and a relation `fd`
     /// carrying the values (`fd.v`, folded by the server, #1843) and `assigned:`'s window in
-    /// days (`fd.n`). A key with no entry here is a field this corpus's rows
+    /// days (`fd.n`), counted back from `fd.t` (#2924). A key with no entry here is a field this corpus's rows
     /// do not have: the condition fails on every row, and its negation holds
     /// on every row.
     ///
@@ -646,7 +646,7 @@ pub(crate) const LIVE_ITEM_FIELDS: &[(crate::query::FieldKey, &str)] = {
                     "assignee",
                     "((select fdecl.d from fdecl)::jsonb #> array[i.source_id, i.kind, 'assignee'])"
                 ),
-                " and i.item_updated_at >= now() - make_interval(days => fd.n))"
+                " and i.item_updated_at >= fd.t - make_interval(days => fd.n))"
             ),
         ),
         // The cards' own reader (#815), so `has:` admits exactly the tickets
@@ -773,7 +773,7 @@ pub(crate) const LIVE_ITEM_FIELDS_CARDED: &[(crate::query::FieldKey, &str)] = {
                         "((select fdecl.d from fdecl)::jsonb #> array[i.source_id, i.kind, 'assignee'])"
                     )
                 ),
-                " and i.item_updated_at >= now() - make_interval(days => fd.n))"
+                " and i.item_updated_at >= fd.t - make_interval(days => fd.n))"
             ),
         ),
     ]
@@ -816,7 +816,7 @@ pub(crate) const LIVE_ITEM_FIELDS_CARD_ONLY: &[(crate::query::FieldKey, &str)] =
         (
             FieldKey::Assigned,
             "(lower(crd.assignee) = any(fd.v) \
-              and i.item_updated_at >= now() - make_interval(days => fd.n))",
+              and i.item_updated_at >= fd.t - make_interval(days => fd.n))",
         ),
         (
             FieldKey::Has,
@@ -897,7 +897,7 @@ pub(crate) const LIVE_ITEM_FIELDS_PROBED: &[(crate::query::FieldKey, &str)] = {
             concat!(
                 "(lower(",
                 stored_field_of!("assignee"),
-                ") = any(fd.v) and i.item_updated_at >= now() - make_interval(days => fd.n))"
+                ") = any(fd.v) and i.item_updated_at >= fd.t - make_interval(days => fd.n))"
             ),
         ),
     ]

@@ -240,6 +240,8 @@ fn page_item(key: &str, title: &str, ancestors: &str) -> SyncItem {
     }
 }
 
+/// One mirrored ticket, last changed at a fixed instant: a test whose
+/// answer turns on when the ticket changed sets its own `updated_at`.
 fn ticket_item(key: &str, title: &str) -> SyncItem {
     SyncItem {
         entity: knobas_core::entity::EntityRef::new(TRACKER, key),
@@ -247,7 +249,7 @@ fn ticket_item(key: &str, title: &str) -> SyncItem {
         title: title.to_owned(),
         body_text: String::new(),
         author: None,
-        updated_at: Some(chrono::Utc::now()),
+        updated_at: Some("2026-09-03T10:00:00Z".parse().unwrap()),
         payload: serde_json::json!({ "key": key }),
         web_url: None,
         deleted: false,
@@ -1198,7 +1200,16 @@ async fn an_action_item_whose_create_named_no_key_is_not_linked_to_an_older_tick
         "the protocol was linked to an older ticket of its title"
     );
 
-    harness.mirror(ticket_item("PAY-999", "Ask Ines about the SEPA retry"));
+    // The create's own ticket: the source stamps it once the write is
+    // queued, a minute after the queue's own stamp of it.
+    let queued_at = knobas_core::write_queue::get(harness.pool(), filed.write_id)
+        .await
+        .unwrap()
+        .expect("the create is queued")
+        .queued_at;
+    let mut own = ticket_item("PAY-999", "Ask Ines about the SEPA retry");
+    own.updated_at = Some(queued_at + chrono::Duration::minutes(1));
+    harness.mirror(own);
     harness.sync(TRACKER).await;
     let asked = action_item_ticket_inner(harness.pool(), &opened.note_id, filed.write_id)
         .await

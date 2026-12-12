@@ -1470,7 +1470,9 @@ async fn teamcity_s_builds_are_its_runs_on_the_inbox_the_signals_and_the_proposa
     let stream = knobas_app::commands::entity::inbox_items_inner(
         pool,
         state.registry.as_ref(),
-        chrono::Utc::now(),
+        // Fixed and in the past (#2924): the failed-build rule reads no
+        // clock, and nothing here is snoozed.
+        "2026-12-01T12:00:00Z".parse().unwrap(),
         knobas_core::inbox::Shelf::Stream,
     )
     .await

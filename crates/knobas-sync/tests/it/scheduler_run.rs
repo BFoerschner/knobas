@@ -744,11 +744,13 @@ async fn a_backed_off_source_counts_down_to_the_backoff_not_the_interval() {
     );
 }
 
-/// A source with no run at all is due now, and says so.
+/// A source with no run at all is due now, and says so: at the instant the
+/// status is asked at, which the test hands (#2924).
 #[tokio::test]
 async fn a_never_synced_source_is_due_immediately() {
     let h = harness(AuthKind::None, false).await;
-    let status = knobas_sync::scheduler::status_for(&h.deps.pool, &h.id)
+    let now: chrono::DateTime<chrono::Utc> = "2026-03-02T12:00:00Z".parse().unwrap();
+    let status = knobas_sync::scheduler::status_for_at(&h.deps.pool, &h.id, now)
         .await
         .unwrap()
         .unwrap();
@@ -759,9 +761,19 @@ async fn a_never_synced_source_is_due_immediately() {
     );
     assert!(status.last_finished_at.is_none());
     let next = status.next_run_at.expect("a new source runs at once");
+    assert_eq!(
+        next, now,
+        "a never-synced source is due now, not in an interval"
+    );
+    // The app hands no instant: the database's `now()` stands in, so the
+    // source still has a next run, at whatever minute this runs.
+    let app = knobas_sync::scheduler::status_for(&h.deps.pool, &h.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
-        next <= chrono::Utc::now() + chrono::Duration::seconds(1),
-        "a never-synced source is due now, not in an interval: {next}"
+        app.next_run_at.is_some(),
+        "the app's status has no next run for a never-synced source"
     );
 }
 

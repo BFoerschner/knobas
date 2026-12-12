@@ -1,37 +1,35 @@
-# Wall-clock reads kept in test code, each with its reason (`scripts/test-clock.py`).
-# `<path> <count> <reason>`: the count is a ceiling, so a new read in a listed
-# file fails the guard too. A test uses only times it supplies itself (Björn,
-# 2026-12-12); a read stays here only where the code under test stamps or
-# judges with the clock itself and takes none, so the test has to agree with
-# that clock, or where the reading never reaches an assertion.
+# Wall-clock reads kept in test code, each with its kind and reason
+# (`scripts/test-clock.py`). `<path> <count> <kind> <reason>`: the count is a
+# ceiling, so a new read in a listed file fails the guard too; a file listed
+# under two kinds has the sum. A test uses only times it supplies itself
+# (Björn, 2026-12-12); a read stays here only for one of the kinds:
+#
+#   production  the code under test reads the clock and takes no time. The
+#               reason starts with the evidence, `<path>: <fragment>`, where
+#               production reads it; the guard fails once that read is gone.
+#   live        a live suite against a real product, which stamps with its
+#               own clock.
+#   token       a unique name; no assertion reads it.
+#   wait        no result depends on it: it bounds a wait, times an
+#               operation, or ages a cache.
 
-# Live suites: not pinned without a live run; #2924 lists the reads a constant would serve.
-crates/knobas-app/tests/alert_chain_live.rs 4 an ack sorts between the database's and the sync's stamps; three snooze checks a constant would serve (#2924)
-crates/knobas-app/tests/atlassian_live.rs 10 Confluence's 14-day mention window and the digest's day; several a constant would serve (#2924)
-crates/knobas-app/tests/slow_sources_live.rs 1 shapes a timed workload, never asserted on
-crates/knobas-app/tests/teamcity_seeded_live.rs 1 the inbox's snooze shelf; a constant would serve (#2924)
-crates/knobas-source-gitea/tests/live_gitea.rs 23 21 unique branch, label and title tokens; pushed commits dated after the repo's; one refused LogWork start (#2924)
-crates/knobas-source-jira/tests/live_jira_seeded.rs 5 waits for Jira's own second to turn; one unique filter name; one tie stamp a constant would serve (#2924)
+# Live suites: the product's clock decides.
+crates/knobas-app/tests/alert_chain_live.rs 1 live an ack sorts between the database's and the sync's stamps
+crates/knobas-app/tests/atlassian_live.rs 3 live Confluence's 14-day mention window counts back from the inbox's now, against Confluence's stamps
+crates/knobas-app/tests/slow_sources_live.rs 1 live the inbox and the day it times read the live products' own stamps; nothing asserts on them
+crates/knobas-source-gitea/tests/live_gitea.rs 21 token unique branch, label and title tokens
+crates/knobas-source-jira/tests/live_jira_seeded.rs 3 wait waits for Jira's own second to turn
+crates/knobas-source-jira/tests/live_jira_seeded.rs 1 token one unique filter name
 
 # Unique names only: the reading makes a token, and no assertion sees it.
-crates/knobas-app/tests/it/checkout_ipc.rs 1 unique token, never asserted on
-crates/knobas-app/tests/it/contexts_ipc.rs 1 unique token, never asserted on
-crates/knobas-app/tests/it/entity.rs 1 unique token, never asserted on
-crates/knobas-app/tests/it/entity_role.rs 1 unique token, never asserted on
-crates/knobas-db/tests/backup.rs 1 unique token, never asserted on
-crates/knobas-site/tests/mac_forget.rs 1 unique token, never asserted on
+crates/knobas-app/tests/it/checkout_ipc.rs 1 token unique token, never asserted on
+crates/knobas-app/tests/it/contexts_ipc.rs 1 token unique token, never asserted on
+crates/knobas-app/tests/it/entity.rs 1 token unique token, never asserted on
+crates/knobas-app/tests/it/entity_role.rs 1 token unique token, never asserted on
+crates/knobas-db/tests/backup.rs 1 token unique token, never asserted on
+crates/knobas-site/tests/mac_forget.rs 1 token unique token, never asserted on
 
 # Timing and waits: a monotonic reading bounds a wait; no result depends on it.
-app/src/lib/shell/test-wait.ts 5 bounds and reports the wait helper's polls
-app/src/lib/shell/dev/page-harness.ts 2 bounds a wait under the harness's fake clock
-crates/knobas-app/tests/it/responsiveness_probe.rs 5 timing probe: ages and sweeps its snapshot cache by file mtime, and seeds a corpus as of the run (#2924)
-crates/knobas-app/tests/it/ui_pool_probe.rs 1 timing probe: items stamped while reads use the database's now()
-
-# The code under test reads the clock itself and takes none, so the test has
-# to agree with it. The outcome is the same at any instant.
-crates/knobas-app/tests/it/loose_files.rs 1 compares file mtimes the host wrote
-crates/knobas-app/tests/it/passwords.rs 1 a copied password's answer carries no read_at; its hold ends at the wall clock plus the hold
-crates/knobas-app/tests/it/protocol_ipc.rs 1 a filed ticket must be updated after queued_at, which is the database's now()
-crates/knobas-search/tests/it/fuzzy.rs 1 the updated: window is now() - N days in SQL, and the search takes no clock
-crates/knobas-search/tests/it/sql_shape.rs 1 the updated: window is now() - N days in SQL, and the search takes no clock
-crates/knobas-sync/tests/it/scheduler_run.rs 1 a source with no runs is due at the database's now()
+app/src/lib/shell/test-wait.ts 5 wait bounds and reports the wait helper's polls
+app/src/lib/shell/dev/page-harness.ts 2 wait bounds a wait under the harness's fake clock
+crates/knobas-app/tests/it/responsiveness_probe.rs 2 wait timing probe: ages and sweeps its snapshot cache by file mtime

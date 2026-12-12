@@ -25,10 +25,26 @@ What counts as a wall-clock read:
   `test-clock.test.ts` fails if the pin goes.
 
 A comment line is skipped. A file that keeps reads on purpose is listed in
-`scripts/test-clock-allow.txt` as `<path> <count> <reason>`: the count is a
-ceiling, so a new read in a listed file fails too. An entry whose file is
-gone or reads fewer times than listed fails as well, so the list only
-shrinks with the reads.
+`scripts/test-clock-allow.txt` as `<path> <count> <kind> <reason>`: the
+count is a ceiling, so a new read in a listed file fails too (a file listed
+under two kinds has the sum). An entry whose file is gone or reads fewer
+times than listed fails as well, so the list only shrinks with the reads.
+
+The kind says why the read is kept (#2924), one of `KINDS`:
+
+* `production`: the code under test reads the clock itself and takes no
+  time, so the test has to agree with it. The reason starts with the
+  evidence, `` `<path>: <fragment>` ``, a production file and a fragment of
+  the line that reads the clock there (a fragment, not a line number, which
+  drifts). The guard fails when the file is gone, the fragment is not in its
+  production code, or no line holding it reads a clock (`now()`,
+  `Utc::now`, `SystemTime::now`, `Date.now`, ...). So once the read moves
+  behind a seam, the entry fails and the test passes its own time.
+* `live`: a live suite against a real product, which stamps with its own
+  clock.
+* `token`: a unique name; no assertion reads it.
+* `wait`: no result depends on it: it bounds a wait, times an operation, or
+  ages a cache.
 
 `python3 -I scripts/test-clock.py` checks the tree; `--list` prints every
 read it finds, as `<path>:<line>: <text>`. Run by `just test-clock`, in
@@ -46,6 +62,19 @@ from pathlib import Path
 RUST_READ = re.compile(r"\b(?:Utc|Local|SystemTime)::now\b|\bOffsetDateTime::now_")
 TEST_MOD = re.compile(r"\s*(?:pub(?:\([\w:]+\))?\s+)?mod\s+\w+\s*\{")
 FRONT_READ = re.compile(r"\bperformance\.now\(")
+# What a `production` entry's cited line must hold: a clock read in Rust,
+# SQL or TypeScript.
+CITED_READ = re.compile(
+    r"\b(?:Utc|Local|SystemTime)::now\b|\bOffsetDateTime::now_"
+    # SQL's own clock: `now()` called as a function, not a method or a path
+    # (`clock.now()`, `Clock::now()` is an injected clock, the seam itself).
+    r"|(?<![\w.:])(?:now|clock_timestamp|statement_timestamp|transaction_timestamp)\(\)"
+    r"|\b(?:current_timestamp|current_date|localtimestamp)\b"
+    r"|\bDate\.now\(|\bnew Date\(\)|\bperformance\.now\(",
+    re.IGNORECASE,
+)
+KINDS = ("production", "live", "token", "wait")
+EVIDENCE = re.compile(r"`([^`:]+): ([^`]+)`")
 FRONT_HARNESS = ("app/src/lib/shell/dev/page-harness.ts",)
 
 
@@ -97,6 +126,16 @@ def code(line: str) -> str:
     return line.split(" // ", 1)[0]
 
 
+def test_start(lines: list[str]) -> int | None:
+    """The line a source file's tests start at: its first `#[cfg(test)]`
+    that opens an inline `mod … {`, `None` with none."""
+    marks = [
+        n for n, line in enumerate(lines[:-1])
+        if line.strip() == "#[cfg(test)]" and TEST_MOD.match(lines[n + 1])
+    ]
+    return marks[0] if marks else None
+
+
 def reads(top: Path, path: str) -> list[tuple[int, str]]:
     try:
         text = (top / path).read_text(encoding="utf-8")
@@ -108,13 +147,10 @@ def reads(top: Path, path: str) -> list[tuple[int, str]]:
     if kind is not None:
         start = 0
         if kind == "tail":
-            marks = [
-                n for n, line in enumerate(lines[:-1])
-                if line.strip() == "#[cfg(test)]" and TEST_MOD.match(lines[n + 1])
-            ]
-            if not marks:
+            mark = test_start(lines)
+            if mark is None:
                 return []
-            start = marks[0]
+            start = mark
         for n in range(start, len(lines)):
             if RUST_READ.search(code(lines[n])):
                 found.append((n + 1, lines[n].strip()))
@@ -126,6 +162,30 @@ def reads(top: Path, path: str) -> list[tuple[int, str]]:
     return found
 
 
+def evidence(top: Path, cited: str, fragment: str) -> str | None:
+    """What is wrong with a `production` entry's evidence, `None` if the
+    production code of `cited` reads a clock on a line holding `fragment`."""
+    try:
+        lines = (top / cited).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return f"cites {cited}, which is not there"
+    if rust_kind(cited) == "whole" or front_test(cited):
+        return f"cites {cited}, which is test code"
+    end = len(lines)
+    if rust_kind(cited) == "tail":
+        mark = test_start(lines)
+        end = len(lines) if mark is None else mark
+    holding = [line for line in lines[:end] if fragment in line]
+    if not holding:
+        return f"cites `{fragment}`, which {cited}'s production code does not hold"
+    if not any(CITED_READ.search(code(line)) for line in holding):
+        return (
+            f"cites `{fragment}` in {cited}, and no line holding it reads a clock: "
+            "if the read moved behind a seam, the test passes its own time now"
+        )
+    return None
+
+
 def allowed(top: Path) -> tuple[dict[str, int], list[str]]:
     listed: dict[str, int] = {}
     errors: list[str] = []
@@ -134,11 +194,27 @@ def allowed(top: Path) -> tuple[dict[str, int], list[str]]:
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
-        parts = line.split(None, 2)
-        if len(parts) < 3 or not parts[1].isdigit():
-            errors.append(f"test-clock-allow.txt:{n}: want `<path> <count> <reason>`: {raw}")
+        parts = line.split(None, 3)
+        if len(parts) < 4 or not parts[1].isdigit():
+            errors.append(
+                f"test-clock-allow.txt:{n}: want `<path> <count> <kind> <reason>`: {raw}"
+            )
             continue
-        listed[parts[0]] = int(parts[1])
+        listed[parts[0]] = listed.get(parts[0], 0) + int(parts[1])
+        kind, reason = parts[2], parts[3]
+        if kind not in KINDS:
+            errors.append(
+                f"test-clock-allow.txt:{n}: kind `{kind}` is not one of {', '.join(KINDS)}: {raw}"
+            )
+        elif kind == "production":
+            cite = EVIDENCE.match(reason)
+            if cite is None:
+                errors.append(
+                    f"test-clock-allow.txt:{n}: a `production` entry starts its reason with "
+                    f"where production reads the clock, `<path>: <fragment>`: {raw}"
+                )
+            elif (wrong := evidence(top, cite.group(1), cite.group(2))) is not None:
+                errors.append(f"test-clock-allow.txt:{n}: {parts[0]} {wrong}")
     return listed, errors
 
 
@@ -173,7 +249,8 @@ def main() -> int:
         print(
             "test-clock: a test uses only times it supplies itself. Pin the instant "
             "(a constant, `vi.setSystemTime`), hand the code a clock, or list a kept "
-            "read with its reason in scripts/test-clock-allow.txt.",
+            "read with its kind and reason in scripts/test-clock-allow.txt (a "
+            "`production` one with where production reads the clock).",
             file=sys.stderr,
         )
         return 1

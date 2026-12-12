@@ -679,37 +679,53 @@ fn downloads() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }
 
-/// Every file under `dir`, to `depth` folders down, written since `since`.
-fn written_since(
+/// Every file under `dir`, to `depth` folders down, with when it was last
+/// written, as the file system says.
+fn files_in(
     dir: &std::path::Path,
-    since: std::time::SystemTime,
     depth: u8,
-) -> Vec<std::path::PathBuf> {
+) -> std::collections::HashMap<std::path::PathBuf, Option<std::time::SystemTime>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return std::collections::HashMap::new();
     };
-    let mut found = Vec::new();
+    let mut found = std::collections::HashMap::new();
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() && depth > 0 {
-            found.extend(written_since(&entry.path(), since, depth - 1));
-        } else if meta.is_file() && meta.modified().is_ok_and(|at| at >= since) {
-            found.push(entry.path());
+            found.extend(files_in(&entry.path(), depth - 1));
+        } else if meta.is_file() {
+            found.insert(entry.path(), meta.modified().ok());
         }
     }
     found
+}
+
+/// Every file under `dir`, to `depth` folders down, that `before` did not
+/// hold as it is now: new since, or written again. Two listings compared, so
+/// no clock is read (#2924).
+fn written_since(
+    before: &std::collections::HashMap<std::path::PathBuf, Option<std::time::SystemTime>>,
+    dir: &std::path::Path,
+    depth: u8,
+) -> Vec<std::path::PathBuf> {
+    files_in(dir, depth)
+        .into_iter()
+        .filter(|(path, written)| before.get(path) != Some(written))
+        .map(|(path, _)| path)
+        .collect()
 }
 
 /// **Nothing decoded rests** (ADR-0069, #2844): after the gzip message is
 /// read and decoded (gunzip, then jq), no file written under the profile's
 /// store or the temp folder since holds its bytes or what they decode to,
 /// nor does the page's held read. The scan reads files written since the
-/// test started, four folders deep, but for components (`.wasm`, `.cwasm`,
+/// test started (new, or changed from the listing it took first), four
+/// folders deep, but for components (`.wasm`, `.cwasm`,
 /// or anything that starts as one): the fixture's own build carries its
 /// messages' bytes, and every test that installs it writes one.
 #[tokio::test]
 async fn after_a_decode_nothing_of_the_message_is_on_disk() {
-    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+    let before = files_in(&std::env::temp_dir(), 4);
     let y = yard("loose-files-nothing-rests").await;
     let key = y.transfer().await;
     let at = LooseAt::Page(messages_tab(&key));
@@ -731,7 +747,7 @@ async fn after_a_decode_nothing_of_the_message_is_on_disk() {
 
     let marks: [&[u8]; 3] = [&gzip[..64], b"SHP-20261201-0042", b"Nordhafen Feeder"];
     for dir in [y.store.path(), std::env::temp_dir().as_path()] {
-        for path in written_since(dir, since, 4) {
+        for path in written_since(&before, dir, 4) {
             let component = path
                 .extension()
                 .is_some_and(|ending| ending == "wasm" || ending == "cwasm");

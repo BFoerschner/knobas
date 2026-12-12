@@ -48,10 +48,18 @@ async fn pool() -> sqlx::PgPool {
     pool
 }
 
+/// The instant these searches are asked at, and every [`store`]d ticket's
+/// age counts back from: `assigned:`'s window is the test's to say, not the
+/// minute it runs at (#2924).
+fn now() -> chrono::DateTime<chrono::Utc> {
+    "2026-03-02T12:00:00Z".parse().unwrap()
+}
+
 async fn searcher(pool: &sqlx::PgPool) -> Searcher {
     Searcher::declaring(pool.clone(), [knobas_source_jira::descriptor_template()])
         .await
         .unwrap()
+        .as_of(now())
 }
 
 /// One ticket's fields, as Jira sends them.
@@ -63,7 +71,7 @@ struct Ticket {
     assignee: Option<&'static str>,
     labels: &'static [&'static str],
     sprints: &'static [&'static str],
-    /// Days since Jira last changed it.
+    /// Days before [`now`] Jira last changed it.
     age_days: i32,
 }
 
@@ -107,12 +115,13 @@ async fn store(pool: &sqlx::PgPool, project: &str, n: u32, ticket: Ticket) -> St
     sqlx::query(
         "insert into sync.item (entity_id, source_id, kind, title, body_text, payload,
                                 item_updated_at)
-         values ($1,'jira','ticket',$2,$2,$3, now() - make_interval(days => $4))",
+         values ($1,'jira','ticket',$2,$2,$3, $5 - make_interval(days => $4))",
     )
     .bind(&id)
     .bind(&key)
     .bind(payload)
     .bind(ticket.age_days)
+    .bind(now())
     .execute(pool)
     .await
     .unwrap();
