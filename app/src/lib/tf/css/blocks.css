@@ -405,14 +405,14 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-bform-grid.tf-formgrid > span.tf-bform-desc { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
 .tf-bform-grid.tf-formgrid > .tf-bform-f > input[aria-invalid="true"] { border-color: var(--err); }
-/* The foot: what the form says (`.tf-bform-say`), why *Save* is off just left of the buttons, the buttons, each a
-   control gap from the next, as a dialog's footer has them. A line that runs long wraps under itself; the buttons stay
-   at the top. */
+/* The foot: what the form says (`.tf-bform-say`), why *Save* is off just left of the buttons, a control gap from them as
+   a dialog's footer has it, then the buttons. What the form says keeps 12 px from what follows it. A line that runs long
+   wraps under itself; the buttons stay at the top. */
 .tf-bform > .tf-bform-foot {
   display: flex; align-items: flex-start; gap: 6px var(--control-gap); padding: 10px 16px; border-top: 1px solid var(--rule);
   background: var(--sheet-2); border-radius: 0 0 5px 5px;
 }
-.tf-bform-say { flex: 1 1 0; min-width: 0; min-height: var(--control-h-sm); display: flex; align-items: flex-start; }
+.tf-bform-say { flex: 1 1 0; min-width: 0; min-height: var(--control-h-sm); display: flex; align-items: flex-start; margin-right: calc(12px - var(--control-gap)); }
 .tf-bform-say > .tf-queued-mark { align-self: center; }
 .tf-bform-say > p, .tf-bform-foot > .tf-dwhy { margin: calc((var(--control-h-sm) - 1.3em) / 2) 0 0; font-size: calc(var(--t-xs) * var(--fs)); line-height: 1.3; }
 .tf-bform-foot > .tf-dwhy { flex: 0 1 auto; min-width: 0; text-align: right; }
@@ -434,5 +434,5 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
   .tf-bform > .tf-bform-foot { flex-wrap: wrap; row-gap: 0; }
   .tf-bform-foot > .tf-trail { order: -2; }
   .tf-bform-foot > .tf-dwhy { order: -1; flex: 1 0 100%; }
-  .tf-bform-say { flex: 1 0 100%; min-height: 0; }
+  .tf-bform-say { flex: 1 0 100%; min-height: 0; margin-right: 0; }
 }
