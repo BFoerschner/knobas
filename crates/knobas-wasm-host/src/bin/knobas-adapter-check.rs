@@ -11,7 +11,8 @@
 //! Exit 0 with one line naming the adapter when install would take it, a line
 //! for each page a custom role declares, which install's page rules held
 //! (#2754), and a line for each kind a write is followed on, with the end it
-//! is followed to, its resting states or a run's finish (#2805); exit 1 naming the adapter (or the
+//! is followed to, its resting states or a run's finish (#2805), and a line
+//! for each source action sent directly, a check or a write (#2877); exit 1 naming the adapter (or the
 //! manifest's path, before the manifest is read) and install's reason when it
 //! would refuse, then, when the descriptor breaks a static rule install did
 //! not name, every rule it breaks in install's words; exit 2 on a wrong call.
@@ -59,6 +60,9 @@ fn main() -> ExitCode {
                 }
             }
             for line in manifest::followed_kinds(&checked.adapter.template()) {
+                println!("{line}");
+            }
+            for line in manifest::direct_lines(&checked.adapter.template()) {
                 println!("{line}");
             }
             ExitCode::SUCCESS
