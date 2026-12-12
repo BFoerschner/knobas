@@ -3332,8 +3332,12 @@ pub trait Source: Send + Sync {
     /// [too large](view::LooseBytes::TooLarge), for a file longer than `cap`
     /// or than the adapter's own limit or its server's, its size where known
     /// (the adapter stops reading past the cap and never answers a cut
-    /// file); or [no longer there](view::LooseBytes::Gone). A key the view
-    /// did not name is a [`SourceError::Protocol`].
+    /// file); or [no longer there](view::LooseBytes::Gone).
+    ///
+    /// The adapter may refuse a key no view of `at` named as a
+    /// [`SourceError::Protocol`], where it can tell. Once its server dropped
+    /// the item it cannot say what its view once named, and answers `Kept`
+    /// or `Gone`. The contract battery asks no such key.
     ///
     /// `Ok(None)`, the default, is **this adapter reads no loose files**:
     /// such an adapter names none in its views.
