@@ -48,6 +48,11 @@ describe("a source whose last run failed (#2929)", () => {
     }
   });
 
+  it("names the memory cap it was stopped at", () => {
+    const [bar] = sourceReadings([source(run(7, "error", 'the external adapter "orchestra" was stopped at its memory cap of 64 MiB'))], [leftOut], [status(7, "error")], NOW);
+    expect(bar!.text).toBe("Orchestra failed 3 min ago, stopped at its memory cap of 64 MiB");
+  });
+
   it("names no limit while the listed run is the one before the run that failed", () => {
     const [bar] = sourceReadings([source(run(6, "error", DEADLINE))], [leftOut], [status(7, "error")], NOW);
     expect(bar!.text).toBe("Orchestra failed 3 min ago");
@@ -59,11 +64,24 @@ describe("a source whose last run failed (#2929)", () => {
     expect(bar!.text).toBe("Orchestra synced 3 min ago, 1 message left out");
   });
 
-  it("gives way to a sign-in failure and to a running sync", () => {
+  it("gives way to a hold, a sign-in failure, a running sync and an unreachable server", () => {
+    const held: CredentialHealth = { ...leftOut, hold: { kind: "message", plural: "messages", tombstones: 90, live: 100, accepted: false } };
+    const [hold] = sourceReadings([source(run(7, "error", DEADLINE))], [held], [status(7, "error")], NOW);
+    expect(hold!.text).toBe("Orchestra: sync held, would remove 90 of 100 messages");
+    const away: CredentialHealth = { ...leftOut, state: "unreachable", detail: "connection refused" };
+    const [unreachable] = sourceReadings([source(run(7, "error", DEADLINE))], [away], [status(7, "error")], NOW);
+    expect(unreachable!.text).toBe("Orchestra unreachable, synced 3 min ago");
     const rejected: CredentialHealth = { ...leftOut, state: "unauthorized", detail: "401", checked_at: FINISHED };
     const [signIn] = sourceReadings([source(run(7, "error", DEADLINE))], [rejected], [status(7, "error")], NOW);
     expect(signIn!.text).toBe("Orchestra: sign-in failed 3 min ago (401)");
     const [going] = sourceReadings([source(run(7, "error", DEADLINE))], [leftOut], [{ ...status(7, "error"), running: true }], NOW);
     expect(going!.text).toBe("Orchestra syncing…");
+  });
+
+  it("leaves *synced* to the next source's reading, so that one does not read as failed too", () => {
+    const other = (id: string) => ({ ...source(run(3, "ok", null)), id, display_name: id }) as SourceSummary;
+    const synced = (id: string) => ({ ...status(3, "ok"), source_id: id });
+    const readings = sourceReadings([source(run(7, "error", DEADLINE)), other("Wiki"), other("Docs")], [leftOut], [status(7, "error"), synced("Wiki"), synced("Docs")], NOW);
+    expect(readings.map((reading) => reading.text)).toEqual(["Orchestra failed 3 min ago, stopped at its deadline of 600 s", "Wiki synced 3 min ago", "Docs 3 min ago"]);
   });
 });
