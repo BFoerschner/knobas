@@ -19,9 +19,9 @@
 //                              [--check budget.json --lines real]
 //
 // Each case is set up, then its key is pressed as real input over the DevTools protocol (`Input.dispatchKeyEvent`).
-// A case may say when its answer is drawn (`ready`, a predicate run every frame): then `rows` is the first frame after
-// the key in which it holds, whatever reads drew it (`J` and `K`: the next transfer's title, from the held read, the
-// mirror's draw or the source's answer, whichever lands first).
+// A case may say when its answer is drawn (`ready`, a predicate run every frame): then `rows` is when the first frame
+// after the key in which it holds runs its callbacks, whatever reads drew it (`J` and `K`: the next transfer's title,
+// from the held read, the mirror's draw or the source's answer, whichever lands first).
 // In the page it records, from the key's own event time:
 //   rows     the first frame drawn after the reads the key sent at once have answered and their rows are in the DOM:
 //            what a person sees as the answer to the key. A read sent after the first of them answered is the page's
@@ -81,7 +81,8 @@ const PAGE = `
   let run = null;
   addEventListener("keydown", (e) => { if (run && run.key === null && e.key === run.expect) run.key = e.timeStamp; }, true);
   const frames = [];
-  const ROWS = "[data-entity], [role=option], .tf-vt-body > [role=row]";
+  // A form's fields count as rows (#2878), so \`moved\` holds a form's key too.
+  const ROWS = "[data-entity], [role=option], .tf-vt-body > [role=row], .tf-bform-f";
   const onScreen = (e) => { const b = e.getBoundingClientRect(); return b.height > 0 && b.bottom > 0 && b.top < innerHeight && b.right > 0 && b.left < innerWidth; };
   /** The reads the key sent at once: every one sent before the first of them answered (rows, in the header). */
   const atOnce = (mine) => { const ends = mine.filter((x) => x.end !== null).map((x) => x.end); if (!ends.length) return mine; const first = Math.min(...ends); return mine.filter((x) => x.start <= first); };
@@ -111,9 +112,11 @@ const PAGE = `
     frames.push(t);
     const r = run;
     // A case that says when its answer is drawn (\`ready\`): the first frame after the key in which it holds.
-    if (r.ready && r.readyAt === null && r.key !== null) { try { if (r.ready()) r.readyAt = t; } catch {} }
+    // Timed when this frame's callbacks run, not to its rAF time (\`t\`): that is the frame's begin time, stamped before a
+    // key whose handler held the main thread had run, so a key that took 300 ms there read 0 to 15 ms (#2878).
+    if (r.ready && r.readyAt === null && r.key !== null) { try { if (r.ready()) { r.readyAt = now(); r.readyFrame = t; } } catch {} }
     if (r.snap === null) {
-      const at = r.ready ? r.readyAt : answeredAt(r);
+      const at = r.ready ? r.readyFrame : answeredAt(r);
       if (at !== null && r.changes.some((c) => c >= at)) r.snap = [...r.el.querySelectorAll(ROWS)].filter(onScreen).map(place);
     } else {
       const moved = r.snap.filter((s) => !s[0].isConnected || Math.abs(s[0].getBoundingClientRect().top - s[1]) > 1 || Math.abs(s[0].getBoundingClientRect().left - s[2]) > 1);
@@ -129,7 +132,7 @@ const PAGE = `
       calls.length = 0;
       frames.length = 0;
       const el = root.split(", ").map((sel) => document.querySelector(sel)).find(Boolean);
-      run = { expect, key: null, changes: [], done: false, reads, el: el ?? document.body, snap: null, movedFrames: 0, ready: ready ? new Function("return (" + ready + ")") : null, readyAt: null, joins };
+      run = { expect, key: null, changes: [], done: false, reads, el: el ?? document.body, snap: null, movedFrames: 0, ready: ready ? new Function("return (" + ready + ")") : null, readyAt: null, readyFrame: null, joins };
       const r = run;
       const name = (n) => { const e = n.nodeType === 1 ? n : n.parentElement; return e ? e.tagName.toLowerCase() + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\s+/).join(".") : "") : "?"; };
       r.what = [];
