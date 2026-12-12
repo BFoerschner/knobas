@@ -21,7 +21,7 @@ use knobas_source::view::{Block, FormField, FormKind};
 use serde_json::json;
 
 use crate::page_channels::synced;
-use crate::page_writes::{PAGE, movable, read, yard};
+use crate::page_writes::{PAGE, movable, read, read_on, yard};
 use crate::refresh::{settled, until};
 
 /// A lane's *Settings* tab.
@@ -35,7 +35,12 @@ fn settings_of(lane: &str) -> PageAddress {
 /// The form a lane's *Settings* tab draws: its target, its fields and its
 /// save's source action.
 async fn form_of(state: &SourcesState, lane: &str) -> (String, Vec<FormField>, String) {
-    let view = read(state, &settings_of(lane)).await;
+    form_on(state, "yard", lane).await
+}
+
+/// [`form_of`] on source `id`.
+async fn form_on(state: &SourcesState, id: &str, lane: &str) -> (String, Vec<FormField>, String) {
+    let view = read_on(state, id, &settings_of(lane)).await;
     match view.every_block().last() {
         Some(Block::Form {
             item: Some(item),
@@ -526,7 +531,10 @@ fn saved_with_code(
 
 /// The folder the app's own log (`logging::subscriber`, the file the app
 /// writes) is written to for this binary: set once as the global default, so
-/// it holds every line any test's call writes, from any thread.
+/// it holds every line any test's call writes, from any thread. It is the
+/// one global subscriber of knobas-app's one `it` binary (ADR-0017): a test
+/// that sets another panics here, and a line read from it is matched to the
+/// test's own source, since every other test writes to it too.
 fn app_log() -> &'static std::path::Path {
     static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -570,6 +578,9 @@ fn app_log_lines() -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere() {
     const CODE: &str = "Quay-Lantern-2875";
+    // A source of its own: other tests here send direct actions to a "yard"
+    // too, and their dropped lines land in the same log.
+    const SOURCE: &str = "yard-gate-2875";
     app_log();
     let connector = knobas_db::test_util::scratch_database("page_forms_gate").await;
     let registry = knobas_app::sources::Registry::default();
@@ -583,13 +594,13 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
         registry,
         "wasm-fixture",
         &[(
-            "yard",
+            SOURCE,
             json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
         )],
     )
     .await;
-    synced(&state).await;
-    let (item, fields, save_id) = form_of(&state, "feeder").await;
+    crate::page_channels::synced_source(&state, SOURCE).await;
+    let (item, fields, save_id) = form_on(&state, SOURCE, "feeder").await;
     assert_eq!(
         value(&fields, "gate"),
         "false",
@@ -635,7 +646,7 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
             .await
             .unwrap();
     assert_eq!(gate, json!(true), "the mirror says a code is set");
-    let (_, fields, _) = form_of(&state, "feeder").await;
+    let (_, fields, _) = form_on(&state, SOURCE, "feeder").await;
     assert_eq!(
         [value(&fields, "speed"), value(&fields, "gate")],
         ["35", "true"]
@@ -697,7 +708,8 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
         );
     }
     assert!(
-        log.contains("while it read or wrote a protected value; they were dropped"),
+        log.lines().any(|line| line.contains(SOURCE)
+            && line.contains("while it read or wrote a protected value; they were dropped")),
         "the app's log holds no line of the save: {log}"
     );
     state.scheduler.shutdown().await;
