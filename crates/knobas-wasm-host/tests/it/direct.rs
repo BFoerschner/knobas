@@ -495,11 +495,11 @@ async fn a_direct_save_over_a_lane_that_moved_since_its_read_is_refused() {
                 .into()
         }
     );
+    let sent = received.lock().unwrap().clone();
     assert_eq!(
-        received.lock().unwrap().len(),
+        sent.len(),
         asked,
-        "a save over a lane that moved went to the yard: {:?}",
-        received.lock().unwrap()
+        "a save over a lane that moved went to the yard: {sent:?}"
     );
     let view = source.page_view(&at).await.unwrap().unwrap();
     let Some(Block::Form { fields, .. }) = view.every_block().last() else {
