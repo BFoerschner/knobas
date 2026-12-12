@@ -2,7 +2,8 @@
  * A form's secret field over the fake (spec #2870, #2875): a lane's gate code says *set* or *not set*, is empty, shows
  * what was typed on *Show*, is marked *changed* with neither value, and left empty is unchanged. A *Save* that changes it
  * is sent directly, never queued: *Saving…* while it is out, the input kept as typed; done, the code is dropped and the
- * view read again; a refusal keeps the input with the fixture's reason; no answer says it may have been stored. With the
+ * view read again; a refusal keeps the input with the fixture's reason; no answer says it may have been stored. Either
+ * reads the view again too, so a save refused because the lane moved can be sent again at once. With the
  * source silent it fails at once and keeps the input; held behind the source's four reads in flight, it is dropped by
  * *Discard* and checks the silence again when its turn comes. Under a watch read, a typed code says *Changed on the source*
  * where whether one is set changed.
@@ -70,16 +71,19 @@ const sent: DirectAction[] = [];
 /** How the page's source answers a direct action now: the fake's own answer, unless a test holds it or answers for it. */
 let answer: ((action: DirectAction, fake: () => unknown) => unknown) | null = null;
 
-/** `view` with every form's gate code read as `set`, as the source answers once someone else set or cleared it. */
-function withGate(view: unknown, set: boolean): unknown {
-  if (Array.isArray(view)) return view.map((one) => withGate(one, set));
+/** `view` with every form's field `id` read as `kind`, as the source answers once someone else changed it. */
+function withField(view: unknown, id: string, kind: unknown): unknown {
+  if (Array.isArray(view)) return view.map((one) => withField(one, id, kind));
   if (view === null || typeof view !== "object") return view;
-  const one = Object.fromEntries(Object.entries(view).map(([name, value]) => [name, withGate(value, set)]));
+  const one = Object.fromEntries(Object.entries(view).map(([name, value]) => [name, withField(value, id, kind)]));
   if (one["type"] === "form" && Array.isArray(one["fields"])) {
-    one["fields"] = (one["fields"] as { id: string }[]).map((field) => (field.id === "gate" ? { ...field, kind: { type: "secret", set } } : field));
+    one["fields"] = (one["fields"] as { id: string }[]).map((field) => (field.id === id ? { ...field, kind } : field));
   }
   return one;
 }
+
+/** `view` with every form's gate code read as `set`, as the source answers once someone else set or cleared it. */
+const withGate = (view: unknown, set: boolean): unknown => withField(view, "gate", { type: "secret", set });
 
 const watching =
   (down: () => boolean, gateSet: () => boolean | null) =>
@@ -276,18 +280,22 @@ test("a refused save keeps the input and says the fixture's reason; one with no 
   await openSettings("reefer");
   type(field("Name"), " ");
   type(gate(), "Quay-Lantern");
+  const opened = reads.length;
   press(button("Save"));
   await until(() => said() !== null && said()?.text !== "Saving…", "the save never answered");
   expect(said()).toEqual({ text: "Not saved: a lane's name can't be blank", tone: "err" });
   expect([field("Name").value, gate().value], "the input kept").toEqual([" ", "Quay-Lantern"]);
   expect(marks()).toEqual(["was Reefer lane → is", "changed"]);
+  await until(() => reads.length > opened, "the view was not read again after the refusal");
 
   answer = () => ({ kind: "unanswered", message: "No answer from the source: it may have been stored" }) satisfies DirectReply;
   type(field("Name"), "Reefer lane north");
+  const refused = reads.length;
   press(button("Save"));
   await until(() => said() !== null && said()?.text !== "Saving…", "the save never answered");
   expect(said()).toEqual({ text: "No answer from the source: it may have been stored", tone: "warn" });
   expect(gate().value, "the input kept").toBe("Quay-Lantern");
+  await until(() => reads.length > refused, "the view was not read again to show whether it was stored");
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(sent, "sent once each, never again").toHaveLength(2);
   expect(writes).toEqual([]);
@@ -323,4 +331,31 @@ test("a typed code says Changed on the source where a read finds whether one is 
   expect(text(form()?.querySelector(".tf-bform-now"))).toBe("Changed on the source");
   expect(marks()).toEqual(["Changed on the source · changed"]);
   expect(gate().value, "the typed code kept").toBe("Quay-Lantern");
+});
+
+test("a refused save reads the view again at once, so the next Save sends what the source holds now", async () => {
+  let speed: string | null = null;
+  sent.length = 0;
+  answer = null;
+  await openPage(settingsOf("reefer"), (handlers) => {
+    const seen = watching(() => false, () => null)(handlers);
+    return { ...seen, page_view: (args) => Promise.resolve(seen["page_view"]!(args)).then((view) => (speed === null ? view : withField(view, "speed", { type: "number", value: speed }))) };
+  });
+  await until(() => form() !== null, "the lane's form never drew");
+  type(gate(), "Quay-Lantern");
+  speed = "35";
+  const moved = 'Speed limit changed on the yard since the form was read: it is "35" now';
+  answer = () => ({ kind: "refused", reason: moved }) satisfies DirectReply;
+  const before = reads.length;
+  press(button("Save"));
+  await until(() => said()?.text === `Not saved: ${moved}`, "the save was never refused");
+  await until(() => reads.length > before, "the view was not read again after the refusal");
+  await until(() => field("Speed limit").value === "35", "the read never landed in the form");
+  expect(said(), "the reason stays").toEqual({ text: `Not saved: ${moved}`, tone: "err" });
+  expect(gate().value, "the input kept").toBe("Quay-Lantern");
+
+  answer = () => ({ kind: "done", line: null }) satisfies DirectReply;
+  press(button("Save"));
+  await until(() => sent.length === 2, "Save was never sent again");
+  expect(sent[1]!.fields.find((one) => one.id === "speed")).toEqual({ kind: "plain", id: "speed", read: "35", edited: "35" });
 });

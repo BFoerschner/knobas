@@ -494,7 +494,9 @@
    * source is silent (its last read of the address, or of its rail, failed) it is refused with the reason, and nothing is
    * sent: at once, or when its turn comes where it waited behind the four. One that waits is dropped, never sent, when
    * the form aborts `call.signal` (*Discard*, or the form gone). A direct write that is done has had its item read back
-   * by the backend; the page reads its view again now, as a press does.
+   * by the backend; the page reads its view again now, as a press does. It does so after any answer to a direct write:
+   * one refused because the source moved since the form was read must show what it holds now, so the reader can save
+   * again at once rather than after the next minute's read, and one with no answer may have been stored.
    */
   async function sendDirect(call: DirectCall): Promise<DirectReply> {
     const [one, at] = [source, here];
@@ -506,7 +508,7 @@
       return ports.directAction(action);
     };
     const reply = await heldInFlight(one.id, send, call.signal);
-    if (call.writes === true && reply.kind === "done") watch.press();
+    if (call.writes === true) watch.press();
     return reply;
   }
 
