@@ -16,9 +16,9 @@
   *sent*, as a page head's write is. A read that lands keeps each edit that still differs from the value read, so once a
   saved value is read back its mark goes.
 
-  **Under the watch** (#2873, ADR-0067) a read lands field by field, while the reader types too: its fields hold their own
-  words (`data-own-words`), so the page keeps no part of the form as drawn for them. A field the reader hasn't touched
-  takes the value read; one holding an edit keeps it, and where the source's value under it changed since the edit
+  **Under the watch** (#2873, ADR-0067) a read lands field by field, while the reader types or picks too: the form holds its
+  fields' words itself (`data-own-words` on its box, so every control it draws, #2913), and the page keeps no part of
+  it as drawn for them. A field the reader hasn't touched takes the value read; one holding an edit keeps it, and where the source's value under it changed since the edit
   began, says *Now <value> on the source* at the head of its mark's line, its mark's *was* the new value. Drawn from the mirror, the fields are
   read-only and *Save* is off with the reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
   another lane.
@@ -254,7 +254,7 @@
   >
 {/snippet}
 
-<section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"}>
+<section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"} data-own-words>
   {#if block.title !== undefined}<header><h3>{block.title}</h3></header>{/if}
   <div class="tf-formgrid tf-bform-grid">
     {#each block.fields as field (field.id)}
@@ -278,7 +278,7 @@
       {:else if kind.type === "long_text"}
         <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render fieldSaid(field, problem)}</div>
         <div class="tf-bform-f tf-fwide">
-          <textarea id={fid} rows="3" readonly={readOnly || saving} {value} data-own-words oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
+          <textarea id={fid} rows="3" readonly={readOnly || saving} {value} oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
           {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
         </div>
       {:else}
@@ -295,7 +295,6 @@
               placeholder="Unchanged. Type a new one to replace it."
               readonly={readOnly || saving}
               value={typed}
-              data-own-words
               oninput={(e) => edit(field, e.currentTarget.value)}
             />
             <span class="tf-bform-hint">{kind.set ? "set" : "not set"}</span>
@@ -317,7 +316,6 @@
               readonly={readOnly || saving}
               aria-invalid={problem !== null ? "true" : undefined}
               {value}
-              data-own-words
               oninput={(e) => edit(field, e.currentTarget.value)}
             />
           {/if}

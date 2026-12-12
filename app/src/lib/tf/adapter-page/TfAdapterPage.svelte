@@ -158,8 +158,10 @@
   function typed(event: Event) {
     // Not a field whose block holds its words itself (`data-own-words`): a filter that narrows what its block draws
     // (#2863), whose words are no input of the page, or a form's field (#2873), whose edit the form keeps over every read.
-    // A read lands under either and takes none of their words away.
-    if (event.target instanceof HTMLElement && inTextField(event.target) && !event.target.hasAttribute("data-own-words")) typing.add(event.target);
+    // A read lands under either and takes none of their words away. The mark may stand on the block's box, for every
+    // control it draws (#2913). Nor a choice: a pick is whole once made, and holds no half-typed words for a read to take.
+    const field = event.target;
+    if (field instanceof HTMLElement && inTextField(field) && !(field instanceof HTMLSelectElement) && field.closest("[data-own-words]") === null) typing.add(field);
   }
   function left(event: FocusEvent) {
     if (event.target instanceof HTMLElement) typing.delete(event.target);
