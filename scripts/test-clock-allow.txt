@@ -1,0 +1,68 @@
+# Wall-clock reads kept in test code, each with its reason (`scripts/test-clock.py`).
+# `<path> <count> <reason>`: the count is a ceiling, so a new read in a listed
+# file fails the guard too. A test uses only times it supplies itself (Björn,
+# 2026-12-12); a read stays here only where the code under test stamps or
+# judges with the clock itself and takes none, so the test has to agree with
+# that clock, or where the reading never reaches an assertion.
+
+# Live suites: the product stamps with its own clock, and the test compares.
+crates/knobas-app/tests/alert_chain_live.rs 4 live product stamps with the wall clock
+crates/knobas-app/tests/atlassian_live.rs 10 live product stamps with the wall clock
+crates/knobas-app/tests/slow_sources_live.rs 1 live product stamps with the wall clock
+crates/knobas-app/tests/teamcity_seeded_live.rs 1 live product stamps with the wall clock
+crates/knobas-source-gitea/tests/live_gitea.rs 23 live product stamps with the wall clock
+crates/knobas-source-jira/tests/live_jira_seeded.rs 5 live product stamps with the wall clock
+
+# Unique names only: the reading makes a token, and no assertion sees it.
+crates/knobas-app/tests/it/checkout_ipc.rs 1 unique token, never asserted on
+crates/knobas-app/tests/it/contexts_ipc.rs 1 unique token, never asserted on
+crates/knobas-app/tests/it/entity.rs 1 unique token, never asserted on
+crates/knobas-app/tests/it/entity_role.rs 1 unique token, never asserted on
+crates/knobas-db/tests/backup.rs 1 unique token, never asserted on
+crates/knobas-site/tests/mac_forget.rs 1 unique token, never asserted on
+
+# Timing and waits: a monotonic reading bounds a wait or hands a frame its
+# timestamp; no result depends on it.
+app/src/lib/shell/test-wait.ts 5 bounds and reports the wait helper's polls
+app/src/lib/shell/test-setup.ts 2 moves the suite's pinned Date on by the time the file has run, never to the machine's date
+app/src/lib/shell/dev/page-harness.ts 2 bounds a wait under the harness's fake clock
+app/src/lib/tf/builds/TfBuilds.test.svelte.ts 1 a requestAnimationFrame stub's timestamp, unread
+app/src/lib/tf/builds/TfRecent.test.svelte.ts 1 a requestAnimationFrame stub's timestamp, unread
+crates/knobas-app/tests/it/responsiveness_probe.rs 5 timing probe: snapshot ages by file mtime and a corpus seeded as of the run
+crates/knobas-app/tests/it/ui_pool_probe.rs 1 timing probe: a corpus seeded as of the run
+
+# The code under test stamps rows or files with the clock (the database's
+# `now()`, a file's mtime) and takes none, so a seed or bound relative to it
+# has to read the same clock. The outcome is the same at any instant.
+crates/knobas-app/src/folder_render/store.rs 1 the render store sweeps by file mtime against SystemTime::now
+crates/knobas-app/src/update/tests.rs 2 the updater's schedule judges started_at and an attempt against its own Utc::now
+crates/knobas-app/tests/it/estate_exit.rs 1 the time block is stamped by the database's now()
+crates/knobas-app/tests/it/external_adapter.rs 1 the inbox's rows are stamped by the database's now()
+crates/knobas-app/tests/it/external_passwords.rs 1 a shown password's hold ends at the wall clock plus its hold
+crates/knobas-app/tests/it/held_page_bound.rs 1 held reads age against the database's now()
+crates/knobas-app/tests/it/inbox_ipc.rs 1 the inbox's rows are stamped by the database's now()
+crates/knobas-app/tests/it/job_lifecycle_ipc.rs 1 the inbox's rows are stamped by the database's now()
+crates/knobas-app/tests/it/loose_files.rs 1 compares file mtimes the host wrote
+crates/knobas-app/tests/it/passwords.rs 1 a shown password's hold ends at the wall clock plus its hold
+crates/knobas-app/tests/it/protocol_ipc.rs 5 a create is queued at the database's now(); siblings sort either side of it
+crates/knobas-app/tests/it/run_read_ipc.rs 2 the inbox's rows are stamped by the database's now()
+crates/knobas-app/tests/it/sources_crud.rs 2 a source's backoff is judged against the scheduler's own clock
+crates/knobas-app/tests/it/state_colours_ipc.rs 1 the inbox's rows are stamped by the database's now()
+crates/knobas-app/tests/it/time_ipc.rs 2 time blocks are closed and extended at the database's now()
+crates/knobas-search/tests/it/ancestor_path.rs 1 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/bare_name.rs 1 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/everything.rs 3 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/fuzzy.rs 3 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/home.rs 1 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/launcher_kinds.rs 6 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/path_line.rs 1 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/pr_by_number.rs 1 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/ranking.rs 2 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/search.rs 12 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/sql_shape.rs 3 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/ticket_by_key.rs 1 the search's date filters and recency read the database's now()
+crates/knobas-search/tests/it/typed_key.rs 1 the search's date filters and recency read the database's now()
+crates/knobas-sync/tests/it/config.rs 5 a source's backoff is judged against the scheduler's own clock
+crates/knobas-sync/tests/it/samples.rs 2 a run stamps its samples at the database's now()
+crates/knobas-sync/tests/it/scheduler_run.rs 5 the scheduler plans its next run and backoff from its own clock
+crates/knobas-sync/tests/scheduler_loop.rs 1 the scheduler plans its next run and backoff from its own clock
