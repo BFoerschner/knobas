@@ -537,6 +537,67 @@ async fn a_direct_save_over_a_lane_that_moved_since_its_read_is_refused() {
     );
 }
 
+/// **A direct Save takes a bay as the queued one does** (#2878, the final
+/// review's L1): on a form widened to 40 fields, a bay typed into beside a
+/// new gate code is saved as the queued *Save* and the fake save it, its
+/// value taken and nothing of it kept. A direct save the fixture refuses (a
+/// blank gate code, a field the form doesn't draw) is refused before the
+/// yard is asked, so the yard is handed nothing, as for a lane that moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_save_takes_a_bay_and_refuses_before_the_yard_is_asked() {
+    const ID: &str = "yard-bays-2870";
+    let (address, received, _) = stand_in(Answers::Fine).await;
+    let source = asking(
+        &address,
+        ID,
+        json!({ "now": "2026-12-01T12:00:00Z", "form_fields": 40 }),
+    );
+    let with_bay = |lane: &str, bay: &str, typed: Option<&str>| {
+        let mut action = saved(ID, lane, &[], typed);
+        action.fields.push(DirectField::Plain {
+            id: bay.into(),
+            read: "crane 3".into(),
+            edited: "crane 9".into(),
+        });
+        action
+    };
+
+    let answer = source
+        .direct_action(with_bay("feeder", "bay-20", Some(GATE)))
+        .await
+        .expect("the save answers");
+    assert_eq!(answer, DirectAnswer::Done { line: None });
+    let asked = received.lock().unwrap().len();
+    assert_eq!(asked, 2, "a read and a hand-over");
+
+    let blank = source
+        .direct_action(saved(ID, "reefer", &[], Some("  ")))
+        .await
+        .expect("a refusal is an answer");
+    assert_eq!(
+        blank,
+        DirectAnswer::Refused {
+            reason: "a gate code can't be blank".into()
+        }
+    );
+    let undrawn = source
+        .direct_action(with_bay("reefer", "bay-99", Some("Quay-4")))
+        .await
+        .expect("a refusal is an answer");
+    assert_eq!(
+        undrawn,
+        DirectAnswer::Refused {
+            reason: "a lane's settings have no field \"bay-99\"".into()
+        }
+    );
+    let sent = received.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        asked,
+        "a save the fixture refuses went to the yard: {sent:?}"
+    );
+}
+
 /// **A secret quoted in a direct answer is redacted** (spec #2870, story 50:
 /// "so that a mistake of mine can't leak one"): an adapter that repeats the
 /// gate code it was handed in its *Done* line or its refusal's reason

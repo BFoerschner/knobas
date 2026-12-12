@@ -611,7 +611,7 @@ pub(crate) fn widen(tab: &mut Value, fields: usize, now: i64) {
 /// A save's `fields` with the bays of a form widened to `form_fields`
 /// ([`widen`]) left out: the yard moves its cranes itself, so a save takes a
 /// bay's value and keeps nothing of it. A bay the form doesn't draw stays,
-/// for [`write`] to refuse as any field the form doesn't draw.
+/// for [`write`] or [`save`] to refuse as any field the form doesn't draw.
 pub(crate) fn without_bays(
     fields: &BTreeMap<String, String>,
     form_fields: usize,
@@ -733,14 +733,17 @@ fn edited_of(action: &DirectAction) -> BTreeMap<&str, &str> {
 /// and the whole kept as the lane's newest version, which notes the code
 /// changed and never holds it. Refused where the lane moved since the form
 /// was read ([`Settings::moved`]), with the fixture's reason where a
-/// queued save would be, and for a blank code. It logs what it was handed,
-/// the code among it, which the host drops while it runs. Where `asks`
-/// names a yard it asks there once the lane is found unmoved, as [`test`]
-/// does.
+/// queued save would be, and for a blank code. The bays of a form widened
+/// to `form_fields` are taken and kept nothing of, as a queued save's are
+/// ([`without_bays`]). It logs what it was handed, the code among it, which
+/// the host drops while it runs. Where `asks` names a yard it asks there
+/// once nothing is refused, as [`test`] does: a refused save hands the yard
+/// nothing.
 pub(crate) fn save(
     asks: &str,
     action: &DirectAction,
     at: Option<i64>,
+    form_fields: usize,
 ) -> Result<DirectAnswer, SourceError> {
     let lane = lane_of(action);
     let Some(settings) = Settings::of(lane) else {
@@ -763,9 +766,6 @@ pub(crate) fn save(
     if let Some(reason) = drawn.moved(&action.fields, gate_set(lane)) {
         return refused(reason);
     }
-    if !asks.is_empty() {
-        ask(asks, lane, "save", &edited)?;
-    }
     let mut code = None;
     let mut changed = BTreeMap::new();
     for field in &action.fields {
@@ -783,10 +783,13 @@ pub(crate) fn save(
     if code.is_some_and(|code| code.expose().trim().is_empty()) {
         return refused("a gate code can't be blank".to_owned());
     }
-    let saved = match drawn.with(&changed) {
+    let saved = match drawn.with(&without_bays(&changed, form_fields)) {
         Ok(saved) => saved,
         Err(reason) => return refused(reason),
     };
+    if !asks.is_empty() {
+        ask(asks, lane, "save", &edited)?;
+    }
     if let Some(code) = code {
         memory::set_text(&format!("{GATE}{lane}"), code.expose()).map_err(SourceError::protocol)?;
     }

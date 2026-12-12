@@ -1828,7 +1828,7 @@ impl Adapter for Fixture {
                 lane_settings::test(&self.test_asks, &action)?
             } else {
                 // A *Save* that changes the gate code (#2875).
-                lane_settings::save(&self.test_asks, &action, self.lanes)?
+                lane_settings::save(&self.test_asks, &action, self.lanes, self.form_fields)?
             };
             return Ok(if self.quotes_secrets {
                 lane_settings::quoting(answer, &action)
