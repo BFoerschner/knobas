@@ -37,6 +37,8 @@ test.skipIf(process.env.KNOBAS_TEST_CLOCK)("the suite's instant is a Wednesday a
 });
 
 test("KNOBAS_TEST_CLOCK names a time on the suite's day, or a whole local instant", () => {
+  // On the suite's day, whatever day `Date` says: the setup reads it before any pin.
+  vi.setSystemTime(new Date(2027, 5, 1, 9, 0));
   expect(new Date(suiteClock("00:10")).toISOString()).toBe("2026-12-15T23:10:00.000Z");
   // A DST change in the pinned zone: 03:30 on the morning the clocks went forward is UTC+2.
   expect(new Date(suiteClock("2026-03-29T03:30")).toISOString()).toBe("2026-03-29T01:30:00.000Z");
