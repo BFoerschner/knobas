@@ -53,4 +53,5 @@ test("a range chosen with the focus left on its select: the filter bar counts th
   await until(() => reads.at(-1) === "a-yard ?range=5m", `a read of the range: ${JSON.stringify(reads.slice(-2))}`);
   await until(() => drawnRows().length < 39, "the narrowed table never drew");
   expect(counted(), "a read lands under a choice, which holds no half-typed words").toBe(drawnRows().length);
+  expect(document.activeElement?.getAttribute("aria-label"), "and the reader is still on it").toBe("Started");
 });
