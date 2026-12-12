@@ -1670,21 +1670,24 @@ impl SyncEvents for Refreshes {
     fn source_health(&self, _health: knobas_sync::CredentialHealth) {}
     fn activity_new(&self, _row: knobas_core::activity::ActivityRow) {}
     fn refresh_ended(&self, ended: &knobas_sync::scheduler::RefreshEnded) {
-        let at = chrono::Utc::now();
+        // No write goes before the test hands the pool over.
+        let Some(pool) = self.pool.get() else {
+            return;
+        };
         // Blocking the task that tells: `after_landing`'s, which asks for the
-        // run once this returns.
-        let payload = self.pool.get().and_then(|pool| {
-            tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(
-                    sqlx::query_scalar::<_, serde_json::Value>(
-                        "select payload from sync.live_item where entity_id = $1",
-                    )
-                    .bind(&ended.entity_id)
-                    .fetch_optional(pool),
+        // run once this returns. The database's clock, as the run's
+        // `started_at` is, and read now, as the refresh ends: not the test's.
+        let (at, payload) = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(
+                sqlx::query_as::<_, (chrono::DateTime<chrono::Utc>, Option<serde_json::Value>)>(
+                    "select clock_timestamp(),
+                            (select payload from sync.live_item where entity_id = $1)",
                 )
-            })
-            .expect("the mirror is readable")
-        });
+                .bind(&ended.entity_id)
+                .fetch_one(pool),
+            )
+        })
+        .expect("the mirror is readable");
         self.seen.lock().unwrap().push(Refreshed {
             entity_id: ended.entity_id.clone(),
             write_id: ended.write_id,
@@ -1843,11 +1846,8 @@ async fn each_landed_write_is_in_the_mirror_as_jira_holds_it_before_its_run() {
     );
 
     // -- a worklog -----------------------------------------------------------
-    let started = (chrono::Utc::now() - chrono::Duration::days(1))
-        .date_naive()
-        .and_hms_opt(9, 0, 0)
-        .expect("09:00")
-        .and_utc();
+    // A fixed day in the past: which day is not what this reads back.
+    let started: chrono::DateTime<chrono::Utc> = "2026-12-01T09:00:00Z".parse().unwrap();
     let row = write(
         &state,
         json!({ "LogWork": {
@@ -2550,16 +2550,10 @@ async fn a_days_work_is_logged_to_pay_231_and_comes_back_in_the_mirror() {
          the mirror before a write against it can go"
     );
 
-    // A day whose whole 09:00--13:30 window is in the **past**, wherever in the
-    // day this suite happens to run: before 14:00 UTC that is yesterday. A
-    // worklog dated in the future is not what this is testing, and a run at
-    // 08:00 would otherwise file one.
-    let now = chrono::Utc::now();
-    let day = if now.time() < chrono::NaiveTime::from_hms_opt(14, 0, 0).expect("14:00") {
-        now.date_naive().pred_opt().expect("yesterday exists")
-    } else {
-        now.date_naive()
-    };
+    // A fixed day whose whole 09:00--13:30 window is in the **past**: a
+    // worklog dated in the future is not what this is testing, and which past
+    // day it is does not matter (#2924).
+    let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).expect("a day");
     let at = |hour: u32, minute: u32| {
         day.and_hms_opt(hour, minute, 0)
             .expect("a time of day")
@@ -2982,59 +2976,7 @@ async fn a_seeded_days_work_is_what_the_digest_lists_under_yesterday() {
         assert!(held.contains(id), "{id} is not in the mirror: {held:?}");
     }
 
-    // -- the day, and the work on it ----------------------------------------
-    //
-    // The window is bounded below by this morning's own midnight, so the
-    // worklog is never dated before the day it is being logged on, and above
-    // by `now`, so it is never dated in the future -- a run at 00:30 and a run
-    // at 23:30 both file an hour that is inside today and already past.
-    let now = chrono::Utc::now();
-    let day = now.date_naive();
-    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
-    let ended = now - Duration::from_secs(60);
-    let started = std::cmp::max(ended - Duration::from_secs(3600), midnight);
-    assert!(
-        started < ended,
-        "this run is inside the first minute of the day; there is no past hour to log"
-    );
-
-    // 1. An afternoon on PAY-240, through the write queue.
-    sqlx::query(
-        "insert into knobas.block (started_at, ended_at, entity_id, kind)
-         values ($1, $2, $3, 'manual')",
-    )
-    .bind(started)
-    .bind(ended)
-    .bind(&borrowed)
-    .execute(&state.pool)
-    .await
-    .expect("a block is written");
-
-    let draft =
-        knobas_app::time::worklog::draft(&state.pool, state.registry.as_ref(), &borrowed, day, 0)
-            .await
-            .expect("the draft is readable")
-            .expect("a Jira ticket with an unlogged block has a draft");
-    let note = format!(
-        "{LITTER_LABEL}: the digest suite logged this (pid {})",
-        std::process::id()
-    );
-    let logged = knobas_app::time::worklog::log(
-        &state,
-        &borrowed,
-        day,
-        0,
-        draft.started_at,
-        draft.seconds,
-        &note,
-    )
-    .await
-    .expect("the day is logged");
-    if let Some(id) = logged.remote_id.clone() {
-        litter.worklog = Some((TRANSITIONED.to_owned(), id));
-    }
-
-    // 2. A comment on the same ticket, through the same queue.
+    // 1. A comment on the borrowed ticket, through the write queue.
     let body = format!(
         "{LITTER_LABEL}: the digest suite commented (pid {})",
         std::process::id()
@@ -3044,6 +2986,7 @@ async fn a_seeded_days_work_is_what_the_digest_lists_under_yesterday() {
         json!({ "Comment": { "entity": borrowed, "body": body } }),
     )
     .await;
+    let commented = row.queued_at;
     let comments = env.issue(TRANSITIONED, "comment").await["fields"]["comment"].clone();
     if let Some(id) = comments["comments"]
         .as_array()
@@ -3054,7 +2997,7 @@ async fn a_seeded_days_work_is_what_the_digest_lists_under_yesterday() {
     }
     assert_eq!(row.state, WriteState::Sent, "{:?}", row.detail);
 
-    // 3. The ticket becomes *mine* at the source, which is what the mirror
+    // 2. The ticket becomes *mine* at the source, which is what the mirror
     //    half reads. Owned before the assertion, so a failure below still
     //    gives it back.
     let was = env.issue(TRANSITIONED, "assignee").await["fields"]["assignee"]["name"]
@@ -3136,11 +3079,75 @@ async fn a_seeded_days_work_is_what_the_digest_lists_under_yesterday() {
          the record #345's cursor fingerprint exists to tell apart."
     );
 
+    // -- the day, and the work on it ----------------------------------------
+    //
+    // The day is the one the work at the source landed on, read off the
+    // mirror's own stamp of the assignment (#2924): the comment and the
+    // assignment are stamped by the database and by Jira as they land, so a
+    // day read before them is the wrong one on a run that crosses midnight.
+    // The comment's queued line is the database's stamp, a moment before.
+    let landed: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "select coalesce(item_updated_at, synced_at) from sync.live_item where entity_id = $1",
+    )
+    .bind(&borrowed)
+    .fetch_one(&state.pool)
+    .await
+    .expect("the borrowed ticket is mirrored");
+    let day = landed.date_naive();
+    assert_eq!(
+        commented.date_naive(),
+        day,
+        "the comment ({commented}) and the assignment ({landed}) straddle midnight: \
+         no one day holds both"
+    );
+    // The hour before the assignment landed, bounded below by that day's own
+    // midnight so the worklog is dated on it, and a minute long at least.
+    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight").and_utc();
+    let started = std::cmp::max(landed - Duration::from_secs(3600), midnight);
+    let ended = std::cmp::max(landed, started + Duration::from_secs(60));
+
+    // 3. An afternoon on PAY-240, through the write queue.
+    sqlx::query(
+        "insert into knobas.block (started_at, ended_at, entity_id, kind)
+         values ($1, $2, $3, 'manual')",
+    )
+    .bind(started)
+    .bind(ended)
+    .bind(&borrowed)
+    .execute(&state.pool)
+    .await
+    .expect("a block is written");
+
+    let draft =
+        knobas_app::time::worklog::draft(&state.pool, state.registry.as_ref(), &borrowed, day, 0)
+            .await
+            .expect("the draft is readable")
+            .expect("a Jira ticket with an unlogged block has a draft");
+    let note = format!(
+        "{LITTER_LABEL}: the digest suite logged this (pid {})",
+        std::process::id()
+    );
+    let logged = knobas_app::time::worklog::log(
+        &state,
+        &borrowed,
+        day,
+        0,
+        draft.started_at,
+        draft.seconds,
+        &note,
+    )
+    .await
+    .expect("the day is logged");
+    if let Some(id) = logged.remote_id.clone() {
+        litter.worklog = Some((TRANSITIONED.to_owned(), id));
+    }
+
     // -- and what the digest makes of it ------------------------------------
     let digest = knobas_app::commands::entity::standup_digest_inner(
         &state.pool,
         state.registry.as_ref(),
-        chrono::Utc::now(),
+        // On the day, so not in tomorrow's window: no running timer joins.
+        landed,
         day_window(day.succ_opt().expect("tomorrow exists")),
         &[day_window(day)],
     )
@@ -4984,17 +4991,19 @@ async fn a_page_edited_through_knobas_is_on_the_digest_under_yesterday() {
     );
 
     // -- and what the digest makes of it ------------------------------------
-    let day = chrono::Utc::now().date_naive();
+    //
+    // The day the edit was queued on, off the queue's own stamp (#2924): the
+    // digest lists the edit by the `queued` line written with it, so a day
+    // read after the write lands on the next one for an edit at 23:59:59.
+    let day = row.queued_at.date_naive();
     let digest = knobas_app::commands::entity::standup_digest_inner(
         &state.pool,
         state.registry.as_ref(),
-        // The real clock, as
-        // `a_seeded_days_work_is_what_the_digest_lists_under_yesterday` passes
-        // it: `now` is what a *running timer* would be measured against, and
-        // this scratch database has none. The sibling above pins a clock
-        // outside the day it asks about because its day may be long past; the
-        // day here is today, so the two devices are the same statement.
-        chrono::Utc::now(),
+        // On the day, so not in tomorrow's window: `now` is what a *running
+        // timer* would be measured against, and this scratch database has
+        // none, as in
+        // `a_seeded_days_work_is_what_the_digest_lists_under_yesterday`.
+        row.queued_at,
         day_window(day.succ_opt().expect("tomorrow exists")),
         &[day_window(day)],
     )

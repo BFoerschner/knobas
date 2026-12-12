@@ -241,7 +241,14 @@ impl Source for Slow {
                 title: format!("{} {}", rng.words(6), run),
                 body_text: format!("{} see {other} {}", rng.words(30), rng.words(20)),
                 author: Some("mara".into()),
-                updated_at: Some(chrono::Utc::now()),
+                // Each run a minute after the last, from a fixed instant: no
+                // read this times counts back from now (#2924).
+                updated_at: Some(
+                    "2026-12-01T12:00:00Z"
+                        .parse::<chrono::DateTime<chrono::Utc>>()
+                        .unwrap()
+                        + chrono::Duration::minutes(i64::try_from(run).unwrap_or(0)),
+                ),
                 payload: serde_json::json!({
                     "key": key,
                     "fields": {

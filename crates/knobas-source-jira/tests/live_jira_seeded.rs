@@ -4244,7 +4244,8 @@ impl Tied {
         assert_eq!(guard.filed.len(), count, "{body}");
         guard.filed.sort();
 
-        let stamp = chrono::Utc::now().format("%Y-%m-%d %H:%M:00+00");
+        // One fixed minute: what ties them is that they share it (#2924).
+        let stamp = "2026-12-01 09:00:00+00";
         let ids: Vec<String> = guard.filed.iter().map(|(id, _)| id.to_string()).collect();
         let sql = format!(
             "UPDATE jiraissue SET created = '{stamp}' WHERE id IN ({})",
