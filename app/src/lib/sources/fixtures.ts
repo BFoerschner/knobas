@@ -41,8 +41,9 @@
  * The absences are named rather than counted, because a name is checkable and
  * a count is one more thing to keep right. They are absent because putting all
  * of them in would make this a second copy of three adapters, with three times
- * the surface to keep verbatim — and all but one draw a control this corpus
- * already exercises: the rest are integers like `builds_per_config`.
+ * the surface to keep verbatim — and each draws a control this corpus
+ * already exercises: integers like `builds_per_config`, and Gitea's
+ * `clone_urls`, a list like `owners`.
  *
  * `epic_link_field` was on this list until #297 and is now transcribed: it is
  * the one property *Test connection* fills from the report's `discovered` map,
@@ -60,9 +61,10 @@
  * - TeamCity: `rate_limit_per_sec`, `concurrent_configs`.
  *
  * Gitea's `include_pr_comments` and `concurrent_repos` were on this list
- * until #2909. The switch is the only boolean any M1 adapter declares, and a
- * source's page that held one drew blank and marked changed: transcribed, the
- * fake's Gitea page shows it.
+ * until #2909. The switch is the only boolean on an M1 adapter's page form
+ * (Jira's `favourite_filters` is drawn in *Boards and filters*), and a page
+ * form that held one drew blank, marked changed. Transcribed, it puts a switch
+ * on the fake's Gitea page.
  *
  * Not test-only. `Diagnostics`/`AddSource` never read them, but a QA fixture
  * does, and a `.test.ts` module cannot be imported from a `.svelte` one.
