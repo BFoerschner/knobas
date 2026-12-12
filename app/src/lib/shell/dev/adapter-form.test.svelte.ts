@@ -7,7 +7,7 @@
  * field, keeping an edit and naming the source's change beside it, and leaving with unsaved input asks first.
  */
 import { flushSync } from "svelte";
-import { expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 
 import { FROM_SYNC } from "../../tf/adapter-page/from-sync";
 import { arrivalAt } from "../../tf/opener";
@@ -15,6 +15,12 @@ import { startWalk } from "../../tf/adapter-page/walk.svelte";
 import { advanceWatch, dialog, dialogButton, fakeClock, key, NOON, openPage, PAGE, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
+// The fake puts each lane under inspection from minute 40 to 45 of every hour (`lane-settings.ts`, `INSPECTION`), so a
+// test on the real clock would read the inspected settings in that window. Every test's date is noon, its timers real;
+// one that needs the watch calls `fakeClock`.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOON });
+});
 
 /** The reefer lane's *Settings* tab. */
 const SETTINGS = `${YARD}?scope=reefer&tab=settings`;
