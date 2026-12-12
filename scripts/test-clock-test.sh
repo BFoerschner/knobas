@@ -4,7 +4,8 @@
 #
 # Each check builds a scratch git repository holding the guard, an allow-list
 # and a few test files, runs the guard there, and asserts on its exit status.
-# Every check that expects green has a sibling that expects red.
+# Every check that expects green has a sibling that expects red. The kinds
+# and a `production` entry's evidence (#2924) have their own.
 
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -72,21 +73,78 @@ check "performance.now in a front test" fail guard "$root"
 
 root=$(new_root)
 printf '%s\n' 'fn t() { let now = chrono::Utc::now(); }' >> "$root/crates/a/tests/it/pinned.rs"
-printf '%s\n' 'crates/a/tests/it/pinned.rs 1 the code under test stamps with the clock' > "$root/scripts/test-clock-allow.txt"
+printf '%s\n' 'crates/a/tests/it/pinned.rs 1 wait bounds a wait' > "$root/scripts/test-clock-allow.txt"
 check "a listed read within its count" pass guard "$root"
 
 root=$(new_root)
 printf '%s\n' 'fn t() { let a = chrono::Utc::now(); let b = chrono::Utc::now(); }' 'fn u() { let c = chrono::Utc::now(); }' >> "$root/crates/a/tests/it/pinned.rs"
-printf '%s\n' 'crates/a/tests/it/pinned.rs 1 the code under test stamps with the clock' > "$root/scripts/test-clock-allow.txt"
+printf '%s\n' 'crates/a/tests/it/pinned.rs 1 wait bounds a wait' > "$root/scripts/test-clock-allow.txt"
 check "a listed file past its count" fail guard "$root"
 
 root=$(new_root)
-printf '%s\n' 'crates/a/tests/it/pinned.rs 1 a read that is gone' > "$root/scripts/test-clock-allow.txt"
+printf '%s\n' 'crates/a/tests/it/pinned.rs 1 token a read that is gone' > "$root/scripts/test-clock-allow.txt"
 check "an entry whose reads are gone" fail guard "$root"
 
 root=$(new_root)
 printf '%s\n' 'crates/a/tests/it/pinned.rs one' > "$root/scripts/test-clock-allow.txt"
 check "an entry with no count or reason" fail guard "$root"
+
+# -- kinds, and a `production` entry's evidence (#2924) ----------------------
+
+# listed <entry> -- a root whose integration test reads the clock once,
+# listed by <entry>.
+listed() {
+    local root
+    root=$(new_root)
+    printf '%s\n' 'fn t() { let now = chrono::Utc::now(); }' >> "$root/crates/a/tests/it/pinned.rs"
+    printf '%s\n' "$1" > "$root/scripts/test-clock-allow.txt"
+    printf '%s\n' "$root"
+}
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 the code under test stamps with the clock')
+check "an entry with no kind" fail guard "$root"
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 clock the code under test stamps with it')
+check "an entry of a kind not on the list" fail guard "$root"
+
+for kind in live token wait; do
+    root=$(listed "crates/a/tests/it/pinned.rs 1 $kind a reason")
+    check "a $kind entry" pass guard "$root"
+done
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production the code under test stamps with the clock')
+check "a production entry with no evidence" fail guard "$root"
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/lib.rs: pub fn stamp()` stamps with the clock')
+check "a production entry citing a Rust clock read" pass guard "$root"
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/q.rs: coalesce(seen_at` due at the database'"'"'s now')
+printf '%s\n' 'pub const DUE: &str = "select coalesce(seen_at, now()) from t";' > "$root/crates/a/src/q.rs"
+check "a production entry citing an SQL clock read" pass guard "$root"
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/gone.rs: pub fn stamp()` stamps with the clock')
+check "a production entry citing a file that is not there" fail guard "$root"
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/lib.rs: pub fn stamped()` stamps with the clock')
+check "a production entry citing a fragment the file does not hold" fail guard "$root"
+
+# The read moved behind a seam: the cited line is there and reads no clock.
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/lib.rs: pub fn stamp(` stamps with the clock')
+printf '%s\n' 'pub fn stamp(now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> { now }' > "$root/crates/a/src/lib.rs"
+check "a production entry whose cited line reads no clock" fail guard "$root"
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/lib.rs: fn at()` the test module')
+printf '%s\n' '#[cfg(test)]' 'mod more {' '    fn at() -> u64 { std::time::SystemTime::now(); 1 }' '}' >> "$root/crates/a/src/lib.rs"
+printf '%s\n' 'crates/a/src/lib.rs 1 wait bounds a wait' >> "$root/scripts/test-clock-allow.txt"
+check "a production entry citing a read in a test module" fail guard "$root"
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/tests/it/pinned.rs: let now` the test itself')
+check "a production entry citing a test file" fail guard "$root"
+
+root=$(listed 'crates/a/tests/it/pinned.rs 1 token a unique name')
+printf '%s\n' 'fn u() { let b = chrono::Utc::now(); }' >> "$root/crates/a/tests/it/pinned.rs"
+printf '%s\n' 'crates/a/tests/it/pinned.rs 1 wait bounds a wait' >> "$root/scripts/test-clock-allow.txt"
+check "one file under two kinds, counted together" pass guard "$root"
 
 if [ "$failures" -gt 0 ]; then
     echo "test-clock-test: $failures of $checks checks failed" >&2

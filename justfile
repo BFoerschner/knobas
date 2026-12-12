@@ -688,8 +688,9 @@ conflict-markers:
 # `SystemTime::now` and `OffsetDateTime::now_*` in a crate's tests or an inline
 # test module, and `performance.now()` in a front test (`Date` is pinned for
 # every front test by `app/src/lib/shell/test-setup.ts`). Kept reads, each with
-# its count and reason, in `scripts/test-clock-allow.txt`. In `check`'s script
-# half, `check-scripts` and `check-front`.
+# its count, kind and reason, in `scripts/test-clock-allow.txt`; a `production`
+# one cites where production reads the clock, and fails once that read is gone
+# (#2924). In `check`'s script half, `check-scripts` and `check-front`.
 test-clock:
     python3 -I scripts/test-clock.py
 
