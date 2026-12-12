@@ -16,7 +16,13 @@
 # the head also touches the justfile or an app file. A Markdown file there is
 # prose unless a crate opens it (`join("…/README.md")`): naming it in a panic
 # message reads nothing. `extension/` (#2545) answers `scripts` the same way, and
-# `full` beside an app file or when `crates/` reads it.
+# `full` beside an app file or when `crates/` reads it. The comment scopes
+# (Björn, 2026-12-12): a Rust or WIT file changed only in plain comments
+# answers `comments`, in a doc comment `doc-comments`, and either combines with
+# prose, app files or scripts; a `//` line inside a raw string, code after a
+# nested block comment, a file a test reads as text and a frozen or released
+# WIT world answer `full`. A doc comment beside a ts-rs `TS` derive is `doc-ts`
+# to `comment-scope.py`, which sends `check-doc-comments` to the IPC mirror.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 scope=$here/gate-scope.sh
@@ -71,6 +77,46 @@ EOS
 echo 'const drivers = import.meta.glob("../../../../testenv/drivers/*.sh");' > "$scratch/app/src/lib/shell/witness.ts"
 echo '{}' > "$scratch/.claude/settings.json"
 echo a > "$scratch/.claude/commands/loop.md"
+# The comment scopes (Björn, 2026-12-12): a crate whose comments the cases edit.
+mkdir -p "$scratch/crates/knobas-k/src" "$scratch/crates/knobas-k/tests/it" "$scratch/crates/knobas-site/src" \
+  "$scratch/crates/knobas-site/tests" "$scratch/crates/knobas-wasm-host/wit" "$scratch/crates/knobas-adapter-sdk/wit-1.0.0" \
+  "$scratch/docs/adapters" "$scratch/extension/firefox/test"
+cat > "$scratch/crates/knobas-k/src/lib.rs" <<'EOS'
+//! The crate.
+
+// A plain comment.
+/* outer /* inner */ still outer */
+
+/// A type the IPC mirror copies.
+#[derive(Debug, TS)]
+pub struct Mirrored {
+    pub field: u32,
+}
+
+/// A plain function.
+pub fn plain() -> &'static str {
+    let _quote = '"'; // a char literal holding a quote
+    r#"
+// a line of a raw string, which a test can pin
+"#
+}
+EOS
+echo '// a file a test reads as text' > "$scratch/crates/knobas-k/src/read.rs"
+echo '// a file the extension test reads as text' > "$scratch/crates/knobas-k/src/proto.rs"
+echo 'const OWN: &str = include_str!("../../src/read.rs");' > "$scratch/crates/knobas-k/tests/it/guard.rs"
+echo 'const rust = readFileSync(join(repo, "crates/knobas-k/src/proto.rs"), "utf8");' > "$scratch/extension/firefox/test/wiring.test.js"
+printf '// a file a source scan walks\n/* a block comment it does not strip */\n' > "$scratch/crates/knobas-site/src/view.rs"
+cat > "$scratch/crates/knobas-site/tests/scan.rs" <<'EOS'
+fn site_src() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("src") }
+fn walk(dir: &Path) { for entry in fs::read_dir(dir) {} }
+fn code(line: &str) -> &str { line.split("//").next().unwrap() }
+EOS
+for d in crates/knobas-wasm-host/wit crates/knobas-adapter-sdk/wit-1.0.0; do
+  printf '/// The interface.\n// A plain note.\npackage knobas:adapter@%s;\n' "$([ "$d" = crates/knobas-wasm-host/wit ] && echo 1.15.0 || echo 1.0.0)" > "$scratch/$d/adapter.wit"
+done
+echo a > "$scratch/docs/adapters/pages.md"
+echo 'const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");' > "$scratch/crates/knobas-k/tests/it/guide.rs"
+echo '[package]' > "$scratch/crates/knobas-k/Cargo.toml"
 cat > "$scratch/testenv/w-test.sh" <<'EOS'
 query_box=../app/src/lib/launcher.svelte
 tf=../app/src/lib/tf
@@ -91,8 +137,8 @@ failures=0
 check() { # check <front|scripts|full> <label>: commit the worktree and ask gate-scope
     local want=$1 label=$2 got
     g commit -q -am change
-    got=$(cd "$scratch" && "$scope" "$base" 2>/dev/null)
-    if [ "$got" != "$want" ]; then echo "FAIL: $label (wanted $want, got $got)" >&2; failures=$((failures + 1)); fi
+    got=$(cd "$scratch" && "$scope" "$base" 2>"$scratch/.why") || true
+    if [ "$got" != "$want" ]; then echo "FAIL: $label (wanted $want, got $got: $(cat "$scratch/.why"))" >&2; failures=$((failures + 1)); fi
 }
 expect() { # expect <front|scripts|full> <label> <path>...: append a line to each path
     local want=$1 label=$2 p
@@ -148,6 +194,45 @@ edit_package full "a new Tauri plugin, which wiring.rs forbids for global-shortc
 # shellcheck disable=SC2016
 edit_package full "a removed Tauri plugin (#2301)" \
     '$_ = "" if /plugin-notification/'
+
+
+edit() { # edit <scope> <label> <path> <perl -pi expression> [<path> <expression>]...: edit files, ask gate-scope
+    local want=$1 label=$2
+    shift 2
+    g checkout -q -B work "$base"
+    while [ $# -gt 0 ]; do perl -0pi -e "$2" "$scratch/$1"; shift 2; done
+    check "$want" "$label"
+}
+lib=crates/knobas-k/src/lib.rs
+edit comments "a plain comment reworded" $lib 's/A plain comment\./A plain comment, reworded./'
+# shellcheck disable=SC2016 # `$1` is perl's
+edit comments "a comment added on a line of its own" $lib 's/(pub fn plain)/\/\/ Added.\n$1/'
+edit comments "a nested block comment, inner part reworded" $lib 's/inner \*\//inner, reworded *\//'
+edit full "the code after a nested block comment's inner end" $lib 's/still outer \*\//still outer *\/\nfn more() {}/'
+edit full "a // line inside a raw string literal" $lib 's/a line of a raw string/a line of a raw string, changed/'
+edit full "a code change beside a comment" $lib 's/pub field: u32/pub field: u64/'
+edit comments "a comment after a char literal holding a quote" $lib 's/holding a quote/holding a double quote/'
+edit doc-comments "a doc comment reworded" $lib 's/A plain function\./A plain function, reworded./'
+edit doc-comments "an inner doc comment reworded" $lib 's/The crate\./The crate, reworded./'
+edit doc-comments "a doc comment on a ts-rs type" $lib 's/the IPC mirror copies/the IPC mirror copies, reworded/'
+verdict=$(cd "$scratch" && python3 -I "$here/comment-scope.py" "$base" $lib 2>/dev/null || true)
+[ "${verdict%%$'\t'*}" = doc-ts ] || { echo "FAIL: a doc comment on a ts-rs type answers doc-ts (got: $verdict)" >&2; failures=$((failures + 1)); }
+edit doc-comments "a plain comment becoming a doc comment" $lib 's/\/\/ A plain comment\./\/\/\/ A plain comment./'
+edit full "a comment in a file a crate test reads as text" crates/knobas-k/src/read.rs 's/reads as text/reads as text, reworded/'
+edit full "a comment in a file the extension test reads as text" crates/knobas-k/src/proto.rs 's/reads as text/reads as text, reworded/'
+edit comments "a // comment under a directory a scan walks after stripping // comments" crates/knobas-site/src/view.rs 's/walks/walks, reworded/'
+edit full "a block comment under a directory a scan walks after stripping // comments" crates/knobas-site/src/view.rs 's/does not strip/does not strip, reworded/'
+edit comments "a plain comment and a prose file" $lib 's/A plain comment\./A plain note./' docs/x.md 's/$/b/'
+edit front+comments "a plain comment and an app file" $lib 's/A plain comment\./A plain note./' app/src/lib/other/Plain.svelte 's/$/b/'
+edit scripts+doc-comments "a doc comment and a script" $lib 's/The crate\./The crate, reworded./' scripts/shot-test.sh 's/$/b/'
+edit full "a plain comment and a crate manifest" $lib 's/A plain comment\./A plain note./' crates/knobas-k/Cargo.toml 's/$/\nname = "k"/'
+edit full "a plain comment and a script the full gate runs" $lib 's/A plain comment\./A plain note./' scripts/gate-slot.sh 's/$/b/'
+edit comments "a plain comment in the unreleased WIT world" crates/knobas-wasm-host/wit/adapter.wit 's/A plain note/A plain note, reworded/'
+edit doc-comments "a doc comment in the unreleased WIT world" crates/knobas-wasm-host/wit/adapter.wit 's/The interface\./The interface, reworded./'
+edit full "a plain comment in a frozen WIT copy" crates/knobas-adapter-sdk/wit-1.0.0/adapter.wit 's/A plain note/A plain note, reworded/'
+edit full "a prose file a crate opens (docs/adapters/)" docs/adapters/pages.md 's/$/b/'
+g tag v0.0.1 "$base"
+edit full "a plain comment in a WIT world a release tag declares" crates/knobas-wasm-host/wit/adapter.wit 's/A plain note/A plain note, reworded/'
 
 [ "$failures" -eq 0 ] && echo "gate-scope-test: ok"
 exit "$failures"

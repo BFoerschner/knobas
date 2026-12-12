@@ -204,6 +204,52 @@ check-scripts:
     just docs-check {{script_recipes}}
     @echo "check-scripts: ok"
 
+# Enough for a head whose Rust and WIT changed only in plain comments
+# (`scripts/gate-scope.sh` says `comments`; Björn, 2026-12-12): the docs
+# checks and rustfmt, no build. A plain comment reaches no compiler output and
+# no test; a file a test reads as text puts the head under the full gate
+# instead (`scripts/comment-scope.py`). rustfmt still holds a comment's indent
+# and the blank lines around it, as light CI does.
+check-comments:
+    just docs-check fmt
+    @echo "check-comments: ok"
+
+# Enough for a head that changed a doc comment too (`doc-comments`). A doc
+# comment is not inert here: rustdoc runs its code blocks, clippy's doc lints
+# read it under `-D warnings`, and ts-rs copies a type's into the IPC mirror.
+# So `check-comments`, then `just clippy` and the doc tests of the crates whose
+# doc comments changed (the current WIT world's bind into knobas-wasm-host and
+# knobas-adapter-sdk), and the mirror check when such a file derives `TS`. A
+# mirror that changes fails here: commit it, and the head, which then changes
+# `app/src/lib/ipc/generated/`, takes the full gate.
+check-doc-comments base="origin/main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just check-comments
+    mb=$(git merge-base "{{base}}" HEAD)
+    paths=$(git diff --name-only "$mb" HEAD -- 'crates/*.rs' 'crates/*.wit')
+    verdicts=$([ -z "$paths" ] || python3 -I scripts/comment-scope.py "$mb" $paths)
+    pkgs= mirror=
+    while IFS=$'\t' read -r verdict f _; do
+        case $verdict in doc|doc-ts) ;; *) continue ;; esac
+        [ "$verdict" = doc ] || mirror=1
+        case $f in
+            crates/knobas-wasm-host/wit/*) crates="knobas-wasm-host knobas-adapter-sdk" ;;
+            *) c=${f#crates/}; crates=${c%%/*} ;;
+        esac
+        for c in $crates; do case "$pkgs " in *" -p $c "*) ;; *) pkgs="$pkgs -p $c" ;; esac; done
+    done <<< "$verdicts"
+    if [ -n "$pkgs" ]; then
+        echo "check-doc-comments: clippy and doc tests on$pkgs"
+        just clippy $pkgs
+        env -u RUSTUP_TOOLCHAIN cargo test --doc $pkgs
+    fi
+    if [ -n "$mirror" ]; then
+        scripts/ipc-mirror-check.sh app/src/lib/ipc/generated \
+          env -u RUSTUP_TOOLCHAIN cargo test -q -p knobas-app --lib ipc_mirror
+    fi
+    echo "check-doc-comments: ok"
+
 # The two checks that guard a docs-only change, nothing else: the doc-list
 # check (#1919: a crate, `app/src/lib/` directory, live-suite recipe or live
 # product a hand-written table lists, or misses) and the conflict-marker
@@ -325,7 +371,12 @@ keep-alive-budget slot:
 
 # The merge gate: `check-front` when `scripts/gate-scope.sh BASE` says the head
 # is frontend-only against BASE, `check-scripts` when it says the head changes
-# only scripts and prose (#2334), the full `check` otherwise.
+# only scripts and prose (#2334), the full `check` otherwise. A head whose
+# Rust and WIT changed only in comments (Björn, 2026-12-12) adds
+# `check-comments`, or `check-doc-comments` when a doc comment changed, to
+# whichever of those the rest of it needs: `comments` alone beside prose,
+# `front+comments` beside app files, `scripts+doc-comments` beside scripts,
+# and so on. Its fixer is `cargo fmt --all`, run first.
 #
 # A full gate runs `pre-gate` first. Of 112 failed gate runs in Oct 10-19,
 # 32 full gates failed on rustfmt (12) or clippy (20), both of which pre-gate
@@ -341,18 +392,23 @@ gate base="origin/main":
     set -euo pipefail
     scope=$(scripts/gate-scope.sh "{{base}}")
     echo "gate: $scope"
-    if [ "$scope" = front ]; then
-        just check-front "{{base}}"
-    elif [ "$scope" = scripts ]; then
-        just check-scripts
-    else
-        just pre-gate
-        just check
+    case $scope in
+        front) just check-front "{{base}}" ;;
+        scripts) just check-scripts ;;
+        *comments)
+            env -u RUSTUP_TOOLCHAIN cargo fmt --all
+            case $scope in front+*) just check-front "{{base}}" ;; scripts+*) just check-scripts ;; esac
+            case $scope in *doc-comments) just check-doc-comments "{{base}}" ;; *) just check-comments ;; esac ;;
+        *)
+            just pre-gate
+            just check ;;
+    esac
+    case $scope in front|scripts) ;; *)
         if [ -n "$(git status --short)" ]; then
-            echo "gate: green, and pre-gate changed files; commit them before merging:"
+            echo "gate: green, and pre-gate or rustfmt changed files; commit them before merging:"
             git status --short
-        fi
-    fi
+        fi ;;
+    esac
 
 # The gate's test build. Until 2026-10-29 this slot was `inventory`, which
 # also diffed every test's name against a committed `test-inventory.txt`;
