@@ -99,11 +99,17 @@ export function fieldProblem(field: FormField, edits: Edits): string | null {
   return field.kind.type === "number" && !isNumber(shownValue(field, edits)) ? "Not a number." : null;
 }
 
+/** Why the form's values can't be sent, *Speed limit is not a number.*, by the first field whose number doesn't parse. */
+function numberProblem(block: FormBlock, edits: Edits): string | null {
+  const bad = block.fields.find((field) => fieldProblem(field, edits) !== null);
+  return bad === undefined ? null : `${bad.label} is not a number.`;
+}
+
 /** Why *Save* can't be pressed now, in a line beside it; `null` while it can. */
 export function saveBlocked(block: FormBlock, edits: Edits): string | null {
   if (block.save.disabled !== undefined) return block.save.disabled;
-  const bad = block.fields.find((field) => fieldProblem(field, edits) !== null);
-  if (bad !== undefined) return `${bad.label} is not a number.`;
+  const bad = numberProblem(block, edits);
+  if (bad !== null) return bad;
   if (changedValues(block.fields, edits).length === 0 && !secretChanged(block.fields, edits)) return "Change a field to save.";
   return null;
 }
@@ -173,8 +179,7 @@ export function directShape(fields: readonly FormField[], edits: Edits): string 
 export function testBlocked(block: FormBlock, edits: Edits): string | null {
   if (block.test === undefined) return null;
   if (block.test.disabled !== undefined) return block.test.disabled;
-  const bad = block.fields.find((field) => fieldProblem(field, edits) !== null);
-  return bad === undefined ? null : `${bad.label} is not a number.`;
+  return numberProblem(block, edits);
 }
 
 /** What a form draws beside itself, in its tone: what *Test* answered. */
@@ -186,17 +191,36 @@ export interface Said {
 /** What the form says while *Test* is out (#2874), where its answer will stand. */
 export const TESTING: Said = { tone: "muted", text: "Testing…" };
 
+/** What the form says while a *Save* that changes a secret is out (#2875), where *Test*'s answer stands. */
+export const SAVING: Said = { tone: "muted", text: "Saving…" };
+
 /**
- * What *Test* answered, as the form says it (#2874), where the mockup's status line stands: the source's line, or that
- * it passed where it has none; a refusal's reason, as a failed test, in the error's tone; and that no answer came,
- * which may have been stored.
+ * The words a direct call's answer is said in, *Test*'s or a direct *Save*'s: what a done one with no line of the
+ * source's says, what heads a refusal's reason, and what heads an error.
  */
-export function saidOf(reply: DirectReply): Said {
+export interface DirectWords {
+  done: string;
+  refused: string;
+  failed: string;
+}
+
+/** *Test*'s words (#2874): it passed, *The test failed: <reason>*, *Could not test: <error>*. */
+export const TEST_WORDS: DirectWords = { done: "The test passed. Nothing was saved.", refused: "The test failed", failed: "Could not test" };
+
+/** A direct *Save*'s words (#2875): *Saved.*, *Not saved: <reason>*, *Could not save: <error>*. */
+export const SAVE_WORDS: DirectWords = { done: "Saved.", refused: "Not saved", failed: "Could not save" };
+
+/**
+ * What a direct call answered, as the form says it in `words`, where the mockup's status line stands: the source's line,
+ * or `words.done` where it has none; a refusal's reason, in the error's tone; and that no answer came, which may have
+ * been stored and is not sent again.
+ */
+export function saidOfReply(reply: DirectReply, words: DirectWords): Said {
   switch (reply.kind) {
     case "done":
-      return reply.line ?? { tone: "ok", text: "The test passed. Nothing was saved." };
+      return reply.line ?? { tone: "ok", text: words.done };
     case "refused":
-      return { tone: "err", text: `The test failed: ${reply.reason}` };
+      return { tone: "err", text: `${words.refused}: ${reply.reason}` };
     case "unanswered":
       return { tone: "warn", text: reply.message };
   }
@@ -207,30 +231,7 @@ export class NotSent extends Error {
   override name = "NotSent";
 }
 
-/** What the form says while a *Save* that changes a secret is out (#2875), where *Test*'s answer stands. */
-export const SAVING: Said = { tone: "muted", text: "Saving…" };
-
-/**
- * What a *Save* sent directly answered (#2875): the source's line, or *Saved.*; a refusal's reason, in the error's tone;
- * and that no answer came, which may have been stored and is not sent again.
- */
-export function saidOfSave(reply: DirectReply): Said {
-  switch (reply.kind) {
-    case "done":
-      return reply.line ?? { tone: "ok", text: "Saved." };
-    case "refused":
-      return { tone: "err", text: `Not saved: ${reply.reason}` };
-    case "unanswered":
-      return { tone: "warn", text: reply.message };
-  }
-}
-
-/** What the form says when a direct *Save* was not sent ({@link NotSent}, its words whole) or failed (its error). */
-export function saidOfSaveError(error: unknown): Said {
-  return { tone: "err", text: error instanceof NotSent ? error.message : `Could not save: ${ipcErrorMessage(error)}` };
-}
-
-/** What the form says when *Test* was not sent ({@link NotSent}, its words whole) or failed (its error, in its words). */
-export function saidOfError(error: unknown): Said {
-  return { tone: "err", text: error instanceof NotSent ? error.message : `Could not test: ${ipcErrorMessage(error)}` };
+/** What the form says, in `words`, when a direct call was not sent ({@link NotSent}, its words whole) or failed (its error). */
+export function saidOfFailure(error: unknown, words: DirectWords): Said {
+  return { tone: "err", text: error instanceof NotSent ? error.message : `${words.failed}: ${ipcErrorMessage(error)}` };
 }

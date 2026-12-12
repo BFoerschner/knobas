@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "vitest";
 
-import { changedValues, directFields, keptBegan, keptEdits, markOf, saidOfSave, saidOfSaveError, NotSent, saveBlocked, secretChanged, sourceChange, type FormBlock } from "./form";
+import { changedValues, directFields, keptBegan, keptEdits, markOf, NotSent, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, secretChanged, sourceChange, type FormBlock } from "./form";
 
 const gate = { id: "gate", label: "Gate code", kind: { type: "secret" as const, set: true } };
 const form: FormBlock = {
@@ -52,9 +52,9 @@ describe("a secret field", () => {
 
 describe("what a direct Save says", () => {
   test("done, refused with the source's reason, unanswered, and not sent", () => {
-    expect(saidOfSave({ kind: "done", line: null })).toEqual({ tone: "ok", text: "Saved." });
-    expect(saidOfSave({ kind: "refused", reason: "a lane's name can't be blank" })).toEqual({ tone: "err", text: "Not saved: a lane's name can't be blank" });
-    expect(saidOfSave({ kind: "unanswered", message: "No answer from the source: it may have been stored" })).toEqual({ tone: "warn", text: "No answer from the source: it may have been stored" });
-    expect(saidOfSaveError(new NotSent("Harbour yard did not answer, so nothing was saved: down"))).toEqual({ tone: "err", text: "Harbour yard did not answer, so nothing was saved: down" });
+    expect(saidOfReply({ kind: "done", line: null }, SAVE_WORDS)).toEqual({ tone: "ok", text: "Saved." });
+    expect(saidOfReply({ kind: "refused", reason: "a lane's name can't be blank" }, SAVE_WORDS)).toEqual({ tone: "err", text: "Not saved: a lane's name can't be blank" });
+    expect(saidOfReply({ kind: "unanswered", message: "No answer from the source: it may have been stored" }, SAVE_WORDS)).toEqual({ tone: "warn", text: "No answer from the source: it may have been stored" });
+    expect(saidOfFailure(new NotSent("Harbour yard did not answer, so nothing was saved: down"), SAVE_WORDS)).toEqual({ tone: "err", text: "Harbour yard did not answer, so nothing was saved: down" });
   });
 });

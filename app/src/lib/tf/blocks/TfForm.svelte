@@ -41,10 +41,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { FormField, ViewAction } from "../../ipc/entity";
+  import type { DirectReply } from "../../ipc/sources";
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
-  import type { ActOn, BlockHost } from "./TfBlocks.svelte";
-  import { changedLine, changedValues, directFields, directShape, fieldProblem, keptBegan, keptEdits, markOf, markSides, saidOf, saidOfError, saidOfSave, saidOfSaveError, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, testBlocked, TESTING, type FormBlock, type Said } from "./form";
+  import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
+  import { changedLine, changedValues, directFields, directShape, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -143,6 +144,19 @@
     shown = next;
   }
 
+  /**
+   * Send source action `id` directly with every field as it stands (`writes`: a *Save* that changes a secret), through
+   * `direct`; what the form says of its answer in `words`, and whether it was done.
+   */
+  async function callDirect(direct: (call: DirectCall) => Promise<DirectReply>, id: string, words: DirectWords, writes: boolean): Promise<{ answer: Said; done: boolean }> {
+    try {
+      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits), writes, signal: calls.signal });
+      return { answer: saidOfReply(reply, words), done: reply.kind === "done" };
+    } catch (error) {
+      return { answer: saidOfFailure(error, words), done: false };
+    }
+  }
+
   async function test(): Promise<void> {
     const direct = host.direct;
     if (block.test === undefined || direct === undefined || testOff !== null || testing || saving) return;
@@ -150,12 +164,7 @@
     const mine = asked;
     testing = true;
     said = TESTING;
-    let answer: Said;
-    try {
-      answer = saidOf(await direct({ id: block.test.id, item: block.item ?? null, fields: directFields(block.fields, edits), signal: calls.signal }));
-    } catch (error) {
-      answer = saidOfError(error);
-    }
+    const { answer } = await callDirect(direct, block.test.id, TEST_WORDS, false);
     if (mine !== asked) return;
     said = answer;
     saidFor = "test";
@@ -211,15 +220,7 @@
     saving = true;
     said = SAVING;
     saidFor = "save";
-    let answer: Said;
-    let done = false;
-    try {
-      const reply = await direct({ id: block.save.id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: true, signal: calls.signal });
-      answer = saidOfSave(reply);
-      done = reply.kind === "done";
-    } catch (error) {
-      answer = saidOfSaveError(error);
-    }
+    const { answer, done } = await callDirect(direct, block.save.id, SAVE_WORDS, true);
     // Discarded while it was out: nothing of the edit is left to keep or drop, the form was freed then, and nobody waits
     // for the answer.
     if (round !== discards) return;

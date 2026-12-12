@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "vitest";
 
-import { directFields, NotSent, saidOf, saidOfError, testBlocked, type FormBlock } from "./form";
+import { directFields, NotSent, saidOfFailure, saidOfReply, TEST_WORDS, testBlocked, type FormBlock } from "./form";
 
 const form: FormBlock = {
   type: "form",
@@ -43,18 +43,18 @@ describe("testBlocked", () => {
   });
 });
 
-describe("saidOf", () => {
+describe("saidOfReply", () => {
   test("the source's line in its tone, passed where it has none, a refusal's reason as a failed test, and no answer as a warning", () => {
-    expect(saidOf({ kind: "done", line: { tone: "info", text: "Fine by the yard." } })).toEqual({ tone: "info", text: "Fine by the yard." });
-    expect(saidOf({ kind: "done", line: null })).toEqual({ tone: "ok", text: "The test passed. Nothing was saved." });
-    expect(saidOf({ kind: "refused", reason: "over 40 km/h" })).toEqual({ tone: "err", text: "The test failed: over 40 km/h" });
-    expect(saidOf({ kind: "unanswered", message: "No answer from the source: it may have been stored" })).toEqual({ tone: "warn", text: "No answer from the source: it may have been stored" });
+    expect(saidOfReply({ kind: "done", line: { tone: "info", text: "Fine by the yard." } }, TEST_WORDS)).toEqual({ tone: "info", text: "Fine by the yard." });
+    expect(saidOfReply({ kind: "done", line: null }, TEST_WORDS)).toEqual({ tone: "ok", text: "The test passed. Nothing was saved." });
+    expect(saidOfReply({ kind: "refused", reason: "over 40 km/h" }, TEST_WORDS)).toEqual({ tone: "err", text: "The test failed: over 40 km/h" });
+    expect(saidOfReply({ kind: "unanswered", message: "No answer from the source: it may have been stored" }, TEST_WORDS)).toEqual({ tone: "warn", text: "No answer from the source: it may have been stored" });
   });
 
   test("an error says it could not test, and a silent source's words stand as they are", () => {
-    expect(saidOfError({ code: "unreachable", message: "the yard is down" })).toEqual({ tone: "err", text: "Could not test: the yard is down" });
-    expect(saidOfError(new NotSent("Yard did not answer, so nothing was tested: down"))).toEqual({ tone: "err", text: "Yard did not answer, so nothing was tested: down" });
-    expect(saidOfError(new Error("Yard did not answer, so nothing was tested: down")), "the words alone are no refusal").toEqual({
+    expect(saidOfFailure({ code: "unreachable", message: "the yard is down" }, TEST_WORDS)).toEqual({ tone: "err", text: "Could not test: the yard is down" });
+    expect(saidOfFailure(new NotSent("Yard did not answer, so nothing was tested: down"), TEST_WORDS)).toEqual({ tone: "err", text: "Yard did not answer, so nothing was tested: down" });
+    expect(saidOfFailure(new Error("Yard did not answer, so nothing was tested: down"), TEST_WORDS), "the words alone are no refusal").toEqual({
       tone: "err",
       text: "Could not test: Yard did not answer, so nothing was tested: down",
     });
