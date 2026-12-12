@@ -1492,10 +1492,12 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
     let mut last: Option<serde_json::Value> = None;
     for example in section.split("```json\n").skip(1) {
         let example = example.split("\n```").next().unwrap_or_default();
-        let json: serde_json::Value = serde_json::from_str(example)
-            .unwrap_or_else(|error| panic!("{error}: {example}"));
+        let json: serde_json::Value =
+            serde_json::from_str(example).unwrap_or_else(|error| panic!("{error}: {example}"));
         if json.get("answer").is_some() {
-            let sent = last.take().expect("an answer follows the action it answers");
+            let sent = last
+                .take()
+                .expect("an answer follows the action it answers");
             assert!(
                 shortens(&json, &sent),
                 "the fixture answers {sent:#}, not {json:#}"
@@ -1517,7 +1519,10 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
     }
     // The form, the history beside it; Test and a Save sent directly.
     assert!(blocks >= 2, "{blocks} examples of a block");
-    assert!(actions >= 2 && answered >= 2, "{actions} actions, {answered} answers");
+    assert!(
+        actions >= 2 && answered >= 2,
+        "{actions} actions, {answered} answers"
+    );
 }
 
 /// The kinds of block `address` answers, by their wire `type`.

@@ -1149,7 +1149,9 @@ mod rule_tests {
                 "payload_paths": [{ "kind": "berth", "nav_counts": ["warn"], "state": [
                     { "at": ["state"], "values": [{ "value": "failed", "tone": "err" }] }] }]
             }),
-            Rule::DirectActions => serde_json::json!({ "direct_actions": [{ "id": "test_berth" }] }),
+            Rule::DirectActions => {
+                serde_json::json!({ "direct_actions": [{ "id": "test_berth" }] })
+            }
         })
     }
 
