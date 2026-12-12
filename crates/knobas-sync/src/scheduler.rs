@@ -614,7 +614,8 @@ impl Default for SchedulerTiming {
 ///
 /// One statement: the open run, the newest finished run, and the derived next
 /// time. `case` rather than a `where`, because a disabled source still appears
-/// in the sources view -- it just has no next run.
+/// in the sources view -- it just has no next run. A source that never ran is
+/// due at `$2`, the instant the caller asks at ([`status_for_at`]).
 const STATUS: &str = r"
 select c.id as source_id,
        r.id is not null as running,
@@ -648,7 +649,7 @@ select c.id as source_id,
                   f.finished_at + make_interval(secs => c.sync_interval_secs::double precision),
                   c.backoff_until
                 ),
-                now())
+                $2)
        end as next_run_at
   from knobas.source_config c
   left join lateral (
@@ -699,16 +700,34 @@ impl From<StatusRow> for SourceSyncStatus {
 pub async fn status_all(pool: &PgPool) -> Result<Vec<SourceSyncStatus>, sqlx::Error> {
     let rows: Vec<StatusRow> = sqlx::query_as(STATUS)
         .bind(Option::<&str>::None)
+        .bind(Utc::now())
         .fetch_all(pool)
         .await?;
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
+/// [`status_for_at`] the wall clock's now.
+///
 /// # Errors
 /// [`sqlx::Error`] if the query fails.
 pub async fn status_for(pool: &PgPool, id: &str) -> Result<Option<SourceSyncStatus>, sqlx::Error> {
+    status_for_at(pool, id, Utc::now()).await
+}
+
+/// Source `id`'s status as at `now`: a source that never ran is due at
+/// `now`, the one instant the status reads (#2924). The app passes the wall
+/// clock ([`status_for`]); a test passes its own.
+///
+/// # Errors
+/// [`sqlx::Error`] if the query fails.
+pub async fn status_for_at(
+    pool: &PgPool,
+    id: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<SourceSyncStatus>, sqlx::Error> {
     let row: Option<StatusRow> = sqlx::query_as(STATUS)
         .bind(Some(id))
+        .bind(now)
         .fetch_optional(pool)
         .await?;
     Ok(row.map(Into::into))

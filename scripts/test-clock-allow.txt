@@ -32,4 +32,3 @@ crates/knobas-app/tests/it/ui_pool_probe.rs 1 timing probe: items stamped while 
 crates/knobas-app/tests/it/loose_files.rs 1 compares file mtimes the host wrote
 crates/knobas-app/tests/it/passwords.rs 1 a copied password's answer carries no read_at; its hold ends at the wall clock plus the hold
 crates/knobas-app/tests/it/protocol_ipc.rs 1 a filed ticket must be updated after queued_at, which is the database's now()
-crates/knobas-sync/tests/it/scheduler_run.rs 1 a source with no runs is due at the database's now()
