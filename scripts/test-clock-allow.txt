@@ -29,4 +29,3 @@ crates/knobas-app/tests/it/ui_pool_probe.rs 1 timing probe: items stamped while 
 
 # The code under test reads the clock itself and takes none, so the test has
 # to agree with it. The outcome is the same at any instant.
-crates/knobas-app/tests/it/loose_files.rs 1 compares file mtimes the host wrote
