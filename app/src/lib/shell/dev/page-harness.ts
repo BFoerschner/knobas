@@ -185,7 +185,8 @@ export async function until(
   whatWasWaitedFor: string,
   { timeout = 3_000, interval = 5 }: { timeout?: number; interval?: number } = {},
 ): Promise<void> {
-  if (!vi.isFakeTimers()) return waitUntil(condition, whatWasWaitedFor, { timeout, interval });
+  // The timeouts faked, not only `Date`: `test-setup.ts` pins `Date` for every test, so `vi.isFakeTimers()` always says yes.
+  if (globalThis.setTimeout === realSetTimeout) return waitUntil(condition, whatWasWaitedFor, { timeout, interval });
   const start = performance.now();
   for (;;) {
     vi.advanceTimersByTime(0);

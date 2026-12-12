@@ -1,26 +1,44 @@
 /**
- * `KNOBAS_TEST_CLOCK` is a fact, not an intention: `just test-midnight` passes
- * `00:10`, and this is the one test that fails if `test-setup.ts` stopped
- * pinning `Date` to it. Without the variable the pin is off and `Date` is the
- * machine's, which the second test states so that a run can tell the two
- * apart in its own output.
+ * The suite's clock is a fact, not an intention (#2921): every test starts with
+ * `Date` at the instant `test-clock.ts` supplies, never the machine's, and this
+ * is the test that fails if `test-setup.ts` stopped pinning it. Under
+ * `KNOBAS_TEST_CLOCK` (`just test-midnight` passes `00:10`) the pin is that
+ * instant instead.
  */
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
-const CLOCK = process.env.KNOBAS_TEST_CLOCK;
+import { SUITE_NOW, suiteClock } from "./test-clock";
 
-test.runIf(CLOCK)(`the clock is pinned to ${CLOCK} today, and keeps running`, async () => {
-  const [hours, minutes] = CLOCK!.split(":").map(Number);
-  const before = new Date();
-  expect([before.getHours(), before.getMinutes()]).toEqual([hours, minutes]);
-  expect(before.toDateString()).toBe(new Date(Date.now()).toDateString());
-  // Only `Date` is faked, and it advances with real time: a timer still
-  // fires, and the clock has moved when it does (the fake advances every
-  // 20 ms, so the wait is longer than one tick).
+test("every test starts at the suite's instant, and the clock keeps running", async () => {
+  const before = Date.now();
+  // The pin moves on by the real time the file has run (its imports, the tests
+  // before), so a few seconds past the instant; never the machine's day.
+  expect(before - suiteClock()).toBeGreaterThanOrEqual(0);
+  expect(before - suiteClock()).toBeLessThan(120_000);
+  expect(new Date().getTime()).toBeGreaterThanOrEqual(before);
+  // Only `Date` is faked, and it advances with real time: a timer still fires,
+  // and the clock has moved when it does (the fake advances every 20 ms).
   await new Promise((resolve) => setTimeout(resolve, 60));
-  expect(Date.now()).toBeGreaterThan(before.getTime());
+  expect(Date.now()).toBeGreaterThan(before);
 });
 
-test.skipIf(CLOCK)("the clock is the machine's (KNOBAS_TEST_CLOCK is unset)", () => {
-  expect(Math.abs(Date.now() - new Date().getTime())).toBeLessThan(1000);
+test("a test's own fake timers start from the suite's instant", () => {
+  vi.useFakeTimers();
+  const at = Date.now();
+  // Its own timers are faked too: handed back before the hooks run, which wait on real ones.
+  vi.useRealTimers();
+  expect(at - suiteClock()).toBeLessThan(120_000);
+  expect(at - suiteClock()).toBeGreaterThanOrEqual(0);
+});
+
+test.skipIf(process.env.KNOBAS_TEST_CLOCK)("the suite's instant is a Wednesday afternoon in Berlin, 12:15 UTC", () => {
+  expect(suiteClock()).toBe(SUITE_NOW);
+  expect(new Date(SUITE_NOW).toISOString()).toBe("2026-12-16T12:15:00.000Z");
+});
+
+test("KNOBAS_TEST_CLOCK names a time on the suite's day, or a whole local instant", () => {
+  expect(new Date(suiteClock("00:10")).toISOString()).toBe("2026-12-15T23:10:00.000Z");
+  // A DST change in the pinned zone: 03:30 on the morning the clocks went forward is UTC+2.
+  expect(new Date(suiteClock("2026-03-29T03:30")).toISOString()).toBe("2026-03-29T01:30:00.000Z");
+  expect(() => suiteClock("noon")).toThrow("KNOBAS_TEST_CLOCK=noon");
 });
