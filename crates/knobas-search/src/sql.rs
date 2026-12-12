@@ -1873,7 +1873,7 @@ struct BoundField {
     /// `assigned:`'s window, or `null`.
     days: String,
     /// The instant that window counts back from ([`window_end`]), or
-    /// `null` with no window.
+    /// `now()` with no window.
     now: String,
     /// `has:`'s user (#815), or `null`.
     me: String,
@@ -1944,8 +1944,10 @@ fn bind_filters(builder: &mut Builder, filters: &EffectiveFilters) -> BoundFilte
         } else {
             "null".to_owned()
         };
+        // With no window the statement reads as before #2924: `now()`
+        // beside a `null` day count, binding no instant nothing reads.
         let (now, days) = filter.within_days.map_or_else(
-            || ("null".to_owned(), "null".to_owned()),
+            || ("now()".to_owned(), "null".to_owned()),
             |days| {
                 (
                     window_end(builder, filters),
@@ -3614,6 +3616,50 @@ mod tests {
             placeholders(&built.sql),
             (1..=built.bind_count()).collect::<Vec<_>>()
         );
+    }
+
+    /// The app hands no instant (#2924): its windows count back from the
+    /// database's `now()` as they did before the seam, no instant is bound,
+    /// and an `assigned:` key with no window still reads `now()`, not a
+    /// `null` the server cannot subtract an interval from.
+    #[test]
+    fn the_app_s_windows_count_back_from_the_database_s_now() {
+        use crate::query::{FieldFilter, FieldKey};
+        let assigned = |within_days| FieldFilter {
+            key: FieldKey::Assigned,
+            negated: false,
+            values: vec!["mara".to_owned()],
+            within_days,
+            me: Vec::new(),
+        };
+        for (within_days, updated, window) in [
+            (Some(7), Some(7), "now() - make_interval(days => $"),
+            (None, None, "now() - make_interval(days => null::int)"),
+        ] {
+            let built = search_sql(
+                &[&LIVE_ITEM],
+                None,
+                false,
+                &EffectiveFilters {
+                    fields: vec![assigned(within_days)],
+                    updated_within_days: updated,
+                    ..EffectiveFilters::default()
+                },
+                10,
+                50,
+            );
+            assert!(
+                !built.binds.iter().any(|b| matches!(b, Bind::Time(_))),
+                "the app bound an instant: {}",
+                built.sql
+            );
+            assert!(built.sql.contains(window), "{}", built.sql);
+            assert!(!built.sql.contains("null - make_interval"), "{}", built.sql);
+            assert_eq!(
+                placeholders(&built.sql),
+                (1..=built.bind_count()).collect::<Vec<_>>()
+            );
+        }
     }
 
     /// The statement of a word's first characters ([`letter_sql`]) is held
