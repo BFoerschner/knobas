@@ -998,6 +998,84 @@ where
     if let Err(error) = check_nav_counts(&d) {
         panic!("descriptor.payload_paths: {error}");
     }
+    // 33, 35 to 39, 41 and 43 to 46. The views a walk of the pages reads
+    //     keep the view clauses -- see `walk_page_views`, which the local
+    //     check runs too (`knobas-adapter-check --views`).
+    if let Some(fault) = walk_page_views(&*s, &d, &sink.0)
+        .await
+        .faults
+        .into_iter()
+        .next()
+    {
+        panic!("{fault}");
+    }
+    // 34. The views handed the payload (#2808): what knobas asks once the
+    //     mirror holds an item live. Handed the payload the sync emitted,
+    //     every live item's view, with and without its standing, and the
+    //     address clause 31 opens for it answer without failing and draw
+    //     what the source still has as the reads without the payload draw
+    //     it: a view where they draw one, with the same sections, and the
+    //     same standing.
+    check_payload_views(&*s, &d, &sink.0).await;
+    // 35. Only a table row's action is bulk-able (spec #2784, #2799): a
+    //     bulk-able action makes its table draw a box on every row, so on
+    //     the toolbar, an actions block, a page head, a note or a problem
+    //     block (#2793) it means nothing -- see `SourceView::check_bulk`. Held on the addresses
+    //     `walk_page_views` reads, and on every item's detail
+    //     (`check_views`).
+    // 39. An action that names its items is no row action (spec #2784,
+    //     #2801): pressed, it writes once to each item it names, so it stands
+    //     off a table row, is not bulk-able, names no `entity`, and names
+    //     each item once, none blank -- see `SourceView::check_named_items`.
+    //     Held where 35 is: in `walk_page_views`, the tabs it reads
+    //     included, and on every item's detail (`check_views`).
+    // 40. The backfill's walk (#2821): what a backfill asks once a position
+    //     is stored. Handed the position the full sync returned, on a source
+    //     nothing changed, `sync_anew` succeeds and hands again every item
+    //     the full sync emitted live, none of them tombstoned: it is a walk
+    //     from the top, not a run from the position. A run from the position
+    //     it returns then hands nothing, as clause 2's does.
+    check_sync_anew(&*s, &sink.0, &cursor).await;
+    // 41. A search's choice of field works (#2824, interface 1.12.0): on a
+    //     key the page names in `state_keys`, not the search's own, with at
+    //     least one option, each worded, no two setting the same value and
+    //     none a blank one -- see `SourceView::check_search_fields`. Held in
+    //     `walk_page_views`, the tabs it reads included. Not on a
+    //     detail: a detail has no view state, and its filters draw nothing.
+    // 42. The rail drawn handed the mirror's counts (#2826, interface
+    //     1.12.0): for each page that `draws` kinds, handed the full sync's
+    //     live records of them and the counts of exactly those records
+    //     (`RecordCount::of`), `rail_draw_with_counts` draws what
+    //     `rail_draw` draws from the records alone. The counts add only what
+    //     the records cannot say: every item past the newest 1,000 of a kind.
+    check_rail_counts(&*s, &d, &sink.0);
+}
+
+/// What a walk of a source's pages read ([`walk_page_views`]): every address
+/// whose view it read, and each way a view it read broke a view clause, in
+/// the battery's words, in the order the walk met them. A read that failed
+/// is a fault too.
+#[derive(Debug, Default)]
+pub struct ViewWalk {
+    pub read: Vec<crate::page::PageAddress>,
+    pub faults: Vec<String>,
+}
+
+/// Walk `s`'s pages as the battery reads them and hold each view to the
+/// view clauses (33, 35 to 39, 41 and 43 to 46): the first address of each
+/// page `d` declares, the address each row of its rail opens, every tab a
+/// page head of those names, and, for each kind that opens at an address,
+/// that address for the first of `items` of it (clause 31). The battery
+/// hands its full sync's items and fails on the first fault; the local
+/// check (`knobas-adapter-check --views`) runs no sync, hands none, and
+/// names every fault (spec #2870, Björn's ruling of 2026-12-12).
+pub async fn walk_page_views(
+    s: &dyn crate::Source,
+    d: &crate::SourceDescriptor,
+    items: &[crate::SyncItem],
+) -> ViewWalk {
+    let mut read = Vec::new();
+    let mut faults = Vec::new();
     // 33. The tables of a page's view name themselves apart (#2773): a read
     //     by key or past the mirror names the table it is of, so at most one
     //     table of a view names no `id` and no two share one -- see
@@ -1017,7 +1095,7 @@ where
     for paths in &d.payload_paths {
         let (Some(opens), Some(item)) = (
             &paths.opens_at,
-            sink.0.iter().find(|item| item.kind == paths.kind),
+            items.iter().find(|item| item.kind == paths.kind),
         ) else {
             continue;
         };
@@ -1120,23 +1198,30 @@ where
         seen.push(address.clone());
         match s.page_view(&address).await {
             Ok(Some(view)) => {
+                read.push(address.clone());
                 for block in view.every_block() {
                     let crate::view::Block::PageHead { tabs, .. } = block else {
                         continue;
                     };
+                    // A tab opens on the address it stands on, its state
+                    // kept and the tab's key set, or dropped for the tab
+                    // that sets none, as the shell's tab does: a lane's
+                    // *Settings* stands on the address its rail row opens.
                     for tab in tabs {
-                        let mut open = crate::page::PageAddress::new(
-                            address.page.clone(),
-                            address.path.clone(),
-                        );
-                        if let Some(value) = &tab.value {
-                            open.state.insert(tab.key.clone(), vec![value.clone()]);
+                        let mut open = address.clone();
+                        match &tab.value {
+                            Some(value) => {
+                                open.state.insert(tab.key.clone(), vec![value.clone()]);
+                            }
+                            None => {
+                                open.state.remove(&tab.key);
+                            }
                         }
                         addresses.push(open);
                     }
                 }
                 if let Err(error) = view.check_tables() {
-                    panic!("page_view of {address:?}: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 33: {error}"));
                 }
                 let keys = d
                     .roles
@@ -1146,87 +1231,48 @@ where
                     .map(|page| page.state_keys.as_slice())
                     .unwrap_or_default();
                 if let Err(error) = view.check_steps(keys) {
-                    panic!("page_view of {address:?}: clause 36: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 36: {error}"));
                 }
                 if let Err(error) = view.check_problems() {
-                    panic!("page_view of {address:?}: clause 37: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 37: {error}"));
                 }
                 if let Err(error) = view.check_problem_links(keys) {
-                    panic!("page_view of {address:?}: clause 37: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 37: {error}"));
                 }
                 if let Err(error) = view.check_bulk() {
-                    panic!("page_view of {address:?}: clause 35: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 35: {error}"));
                 }
                 if let Err(error) = view.check_timelines(keys) {
-                    panic!("page_view of {address:?}: clause 38: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 38: {error}"));
                 }
                 if let Err(error) = view.check_named_items() {
-                    panic!("page_view of {address:?}: clause 39: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 39: {error}"));
                 }
                 if let Err(error) = view.check_search_fields(keys) {
-                    panic!("page_view of {address:?}: clause 41: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 41: {error}"));
                 }
                 if let Err(error) = view.check_file_lists(keys) {
-                    panic!("page_view of {address:?}: clause 43: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 43: {error}"));
                 }
                 if let Err(error) = view.check_values_by_step(keys) {
-                    panic!("page_view of {address:?}: clause 44: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 44: {error}"));
                 }
                 if let Err(error) = view.check_pictures(keys) {
-                    panic!("page_view of {address:?}: clause 45: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 45: {error}"));
                 }
                 if let Err(error) = view.check_forms(&d.source_actions, &d.direct_actions) {
-                    panic!("page_view of {address:?}: clause 46: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 46: {error}"));
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
-                    panic!("page_view of {address:?}: clause 43: {error}");
+                    faults.push(format!("page_view of {address:?}: clause 43: {error}"));
                 }
             }
             Ok(None) => {}
-            Err(error) => panic!("page_view of {address:?} fails: {error}"),
+            Err(error) => faults.push(format!("page_view of {address:?} fails: {error}")),
         }
     }
-    // 34. The views handed the payload (#2808): what knobas asks once the
-    //     mirror holds an item live. Handed the payload the sync emitted,
-    //     every live item's view, with and without its standing, and the
-    //     address clause 31 opens for it answer without failing and draw
-    //     what the source still has as the reads without the payload draw
-    //     it: a view where they draw one, with the same sections, and the
-    //     same standing.
-    check_payload_views(&*s, &d, &sink.0).await;
-    // 35. Only a table row's action is bulk-able (spec #2784, #2799): a
-    //     bulk-able action makes its table draw a box on every row, so on
-    //     the toolbar, an actions block, a page head, a note or a problem
-    //     block (#2793) it means nothing -- see `SourceView::check_bulk`. Held on the addresses
-    //     clause 33 reads, in its loop above, and on every item's detail
-    //     (`check_views`).
-    // 39. An action that names its items is no row action (spec #2784,
-    //     #2801): pressed, it writes once to each item it names, so it stands
-    //     off a table row, is not bulk-able, names no `entity`, and names
-    //     each item once, none blank -- see `SourceView::check_named_items`.
-    //     Held where 35 is: in clause 33's loop above, the tabs it reads
-    //     included, and on every item's detail (`check_views`).
-    // 40. The backfill's walk (#2821): what a backfill asks once a position
-    //     is stored. Handed the position the full sync returned, on a source
-    //     nothing changed, `sync_anew` succeeds and hands again every item
-    //     the full sync emitted live, none of them tombstoned: it is a walk
-    //     from the top, not a run from the position. A run from the position
-    //     it returns then hands nothing, as clause 2's does.
-    check_sync_anew(&*s, &sink.0, &cursor).await;
-    // 41. A search's choice of field works (#2824, interface 1.12.0): on a
-    //     key the page names in `state_keys`, not the search's own, with at
-    //     least one option, each worded, no two setting the same value and
-    //     none a blank one -- see `SourceView::check_search_fields`. Held in
-    //     clause 33's loop above, the tabs it reads included. Not on a
-    //     detail: a detail has no view state, and its filters draw nothing.
-    // 42. The rail drawn handed the mirror's counts (#2826, interface
-    //     1.12.0): for each page that `draws` kinds, handed the full sync's
-    //     live records of them and the counts of exactly those records
-    //     (`RecordCount::of`), `rail_draw_with_counts` draws what
-    //     `rail_draw` draws from the records alone. The counts add only what
-    //     the records cannot say: every item past the newest 1,000 of a kind.
-    check_rail_counts(&*s, &d, &sink.0);
+    ViewWalk { read, faults }
 }
 
 /// Clause 42: handed the counts of the records it is handed, the rail drawn
@@ -4057,6 +4103,13 @@ mod tests {
         /// under its rail's top row opens (`tab=settings`), which clause 33's
         /// loop reaches through the rail alone (clause 46, #2872).
         DrawsAFormNamedAlikeWhereItsRailLeads,
+        /// The same as `DrawsAFormNamedAlikeWhereItsRailLeads`, but its rail's
+        /// row opens `scope=a`, whose head names the *Settings* tab, and only
+        /// that tab on that address (`scope=a&tab=settings`) draws the form:
+        /// the walk opens a tab on the address it stands on, keeping its
+        /// state, as the shell's tab does (a lane's *Settings*; spec #2870,
+        /// the final review's M1). Clause 46.
+        DrawsAFormNamedAlikeOnARailRowsTab,
         /// The same as `DrawsAFormOnATab`, its *Test* `save_thing`, which
         /// the descriptor declares but not as a direct check (clause 46,
         /// #2874).
@@ -4201,6 +4254,7 @@ mod tests {
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                    | Behavior::DrawsAFormNamedAlikeOnARailRowsTab
                     | Behavior::DrawsAFormTestedByAQueuedAction
                     | Behavior::DrawsASecretSavedByAQueuedAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
@@ -4329,6 +4383,12 @@ mod tests {
                                     .with_page_state_keys("Things", &["tab"]),
                             ]
                         }
+                        Behavior::DrawsAFormNamedAlikeOnARailRowsTab => {
+                            vec![
+                                RoleClaim::new("test:thing", [])
+                                    .with_page_state_keys("Things", &["tab", "scope"]),
+                            ]
+                        }
                         Behavior::DrawsASearchFieldOnItsKeys
                         | Behavior::DrawsASearchFieldOnAKeyItsPageLacks
                         | Behavior::DrawsASearchFieldOnItsSearchKey
@@ -4386,6 +4446,7 @@ mod tests {
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                    | Behavior::DrawsAFormNamedAlikeOnARailRowsTab
                     | Behavior::DrawsAFormTestedByAQueuedAction
                     | Behavior::DrawsASecretSavedByAQueuedAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
@@ -4409,6 +4470,7 @@ mod tests {
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                    | Behavior::DrawsAFormNamedAlikeOnARailRowsTab
                     | Behavior::DrawsAFormTestedByAQueuedAction
                     | Behavior::DrawsASecretSavedByAQueuedAction => {
                         vec!["save_thing".into(), "check_thing".into()]
@@ -4421,6 +4483,7 @@ mod tests {
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                    | Behavior::DrawsAFormNamedAlikeOnARailRowsTab
                     | Behavior::DrawsAFormTestedByAQueuedAction => {
                         // A save that changes the form's secret is sent
                         // directly (#2875).
@@ -5234,7 +5297,8 @@ mod tests {
                 Behavior::DrawsAFormSavingAnUndeclaredAction => {
                     Some(("mode", "day", "store_thing"))
                 }
-                Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
+                Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                | Behavior::DrawsAFormNamedAlikeOnARailRowsTab => {
                     Some(("name", "day", "save_thing"))
                 }
                 Behavior::DrawsAFormTestedByAQueuedAction
@@ -5253,7 +5317,12 @@ mod tests {
                 let on_settings = address
                     .state
                     .get("tab")
-                    .is_some_and(|tab| tab == &["settings"]);
+                    .is_some_and(|tab| tab == &["settings"])
+                    && (self.behavior != Behavior::DrawsAFormNamedAlikeOnARailRowsTab
+                        || address
+                            .state
+                            .get("scope")
+                            .is_some_and(|scope| scope == &["a"]));
                 let block = if on_settings {
                     serde_json::json!({ "type": "form", "item": "test:1", "title": "A thing",
                         "fields": [
@@ -5744,7 +5813,8 @@ mod tests {
             &self,
             page: &str,
         ) -> Result<Option<crate::page::PageRail>, SourceError> {
-            if self.behavior != Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+            let scoped = self.behavior == Behavior::DrawsAFormNamedAlikeOnARailRowsTab;
+            if !(scoped || self.behavior == Behavior::DrawsAFormNamedAlikeWhereItsRailLeads)
                 || page != "test:thing"
             {
                 return Ok(None);
@@ -5760,11 +5830,19 @@ mod tests {
                 counts: Vec::new(),
                 entity: None,
             };
-            let settings = row(
-                "settings",
-                [("tab".to_owned(), vec!["settings".to_owned()])].into(),
-                Vec::new(),
-            );
+            let settings = if scoped {
+                row(
+                    "a",
+                    [("scope".to_owned(), vec!["a".to_owned()])].into(),
+                    Vec::new(),
+                )
+            } else {
+                row(
+                    "settings",
+                    [("tab".to_owned(), vec!["settings".to_owned()])].into(),
+                    Vec::new(),
+                )
+            };
             Ok(Some(crate::page::PageRail {
                 rows: vec![row("all", crate::page::ViewState::new(), vec![settings])],
                 counts: Vec::new(),
@@ -6747,6 +6825,19 @@ mod tests {
     async fn rejects_a_form_whose_fields_share_an_id_where_only_the_rail_leads() {
         rejects(
             Behavior::DrawsAFormNamedAlikeWhereItsRailLeads,
+            "clause 46: two fields of form \"A thing\" share the id \"name\"",
+        )
+        .await;
+    }
+
+    /// A tab opens on the address it stands on: the form a lane's *Settings*
+    /// tab draws stands on the lane's address, which its rail row opens, so
+    /// the battery reads the tab there, keeping the address's state, as the
+    /// shell does (spec #2870, the final review's M1).
+    #[tokio::test]
+    async fn rejects_a_form_whose_fields_share_an_id_on_a_tab_of_a_rail_rows_address() {
+        rejects(
+            Behavior::DrawsAFormNamedAlikeOnARailRowsTab,
             "clause 46: two fields of form \"A thing\" share the id \"name\"",
         )
         .await;
