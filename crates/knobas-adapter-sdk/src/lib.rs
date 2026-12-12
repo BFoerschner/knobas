@@ -1398,7 +1398,8 @@ pub trait Adapter: Sized + 'static {
     /// [`SourceError::Unconfirmed`]. Check inside the action that its target
     /// has not moved: knobas compares nothing for it. Answer *done*, with an
     /// optional line, or *refused*, with your reason. While it runs the host
-    /// drops your log lines and redacts every secret value from your error.
+    /// drops your log lines and redacts every secret value from your error
+    /// and from your answer's line and reason.
     ///
     /// The default refuses every action by name, which is what knobas does
     /// for a component built against 1.14.0 or earlier, without a call.
