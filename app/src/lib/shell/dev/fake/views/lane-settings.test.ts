@@ -6,7 +6,7 @@ import { expect, test, vi } from "vitest";
 
 import type { DirectField, FormField } from "../../../../ipc/entity";
 import { directFields } from "../../../../tf/blocks/form";
-import { fakeLaneDirect, fakeLaneSave, laneForm, laneSettingsPace, SAVE_LANE, widenLaneForms } from "./lane-settings";
+import { fakeLaneDirect, fakeLaneSave, laneForm, laneSettings, laneSettingsPace, SAVE_LANE, widenLaneForms } from "./lane-settings";
 
 const save = (speed: string) => fakeLaneSave({ entity: "yard:lane-reefer", id: SAVE_LANE, fields: { speed } });
 
@@ -78,6 +78,32 @@ test("a direct save over a lane that moved since its form was read is refused an
       kind: "refused",
       reason: "Gate code changed on the yard since the form was read: it is set now",
     });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+/**
+ * A label is written once (spec #2870's final review, L5): each field the form draws is named by the label it draws,
+ * both in the refusal of a direct save over a lane where it moved and in the history's *Changed*, as the fixture's.
+ */
+test("a moved save and the history name each field by the label the form draws", () => {
+  vi.useFakeTimers({ now: new Date("2026-12-01T12:00:00Z") });
+  try {
+    const read = fieldsOf("rail");
+    const fresh = directFields(read, new Map());
+    const settings = read.filter((field) => field.id !== "key");
+    expect(settings.map((field) => field.id)).toEqual(["name", "note", "speed", "mode", "night", "gate"]);
+    for (const field of settings) {
+      const stale = fresh.map((one): DirectField => (one.id !== field.id ? one : one.kind === "secret" ? { ...one, set: !one.set } : { ...one, read: `${one.read} before` }));
+      const reply = fakeLaneDirect({ id: SAVE_LANE, entity: "yard:lane-rail", fields: stale });
+      expect(reply.kind === "refused" && reply.reason.startsWith(`${field.label} changed on the yard`), `${field.id}: ${JSON.stringify(reply)}`).toBe(true);
+    }
+    const edits = new Map([["name", "Rail north"], ["note", "Mind the crane"], ["speed", "20"], ["mode", "rush"], ["night", "false"], ["gate", "Quay-Lantern"]]);
+    expect(fakeLaneDirect({ id: SAVE_LANE, entity: "yard:lane-rail", fields: directFields(read, edits) })).toEqual({ kind: "done", line: null });
+    const tab = laneSettings("yard", "rail") as { panel: { rows: { cells: ({ text?: string } | null)[] }[] } };
+    const changed = tab.panel.rows[0]!.cells[2]!.text ?? "";
+    for (const field of settings) expect(changed.split("; ").some((part) => part.startsWith(`${field.label} `)), `${field.id}: ${changed}`).toBe(true);
   } finally {
     vi.useRealTimers();
   }

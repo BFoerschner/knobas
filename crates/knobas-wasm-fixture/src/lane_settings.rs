@@ -164,14 +164,8 @@ impl Settings {
     /// `"true"` or `"false"`), and its label; `None` for a field that is no
     /// setting (the lane's key, a bay, the gate code).
     fn field(&self, id: &str) -> Option<(&'static str, String)> {
-        Some(match id {
-            "name" => ("Name", self.name.clone()),
-            "note" => ("Note", self.note.clone()),
-            "speed" => ("Speed limit", self.speed.clone()),
-            "mode" => ("Mode", self.mode.clone()),
-            "night" => ("Night shifts", self.night.to_string()),
-            _ => return None,
-        })
+        let (_, label, held, _) = SETTINGS.iter().find(|(one, ..)| *one == id)?;
+        Some((label, held(self)))
     }
 
     /// Why a direct save whose `fields` were read before these settings, or
@@ -192,7 +186,7 @@ impl Settings {
             }
             DirectField::Secret { id, set, .. } if id == GATE_FIELD => (*set != gate).then(|| {
                 let now = if gate { "set" } else { "not set" };
-                format!("Gate code {SINCE}: it is {now} now")
+                format!("{GATE_LABEL} {SINCE}: it is {now} now")
             }),
             DirectField::Secret { .. } => None,
         })
@@ -243,24 +237,53 @@ impl Settings {
     }
 }
 
-/// A field's value in a lane's settings, in words, as the form says it.
+/// A field's value in a lane's settings: as the form holds it, or in words.
 type Say = fn(&Settings) -> String;
 
-/// Field by field, in the form's order: its label, and its value in words.
-const SAID: [(&str, Say); 5] = [
-    ("Name", |s| s.name.clone()),
-    ("Note", |s| s.note.clone()),
-    ("Speed limit", |s| s.speed.clone()),
-    ("Mode", |s| {
-        MODES
-            .iter()
-            .find(|(mode, _)| *mode == s.mode)
-            .map_or_else(|| s.mode.clone(), |(_, label)| (*label).to_owned())
-    }),
-    ("Night shifts", |s| {
-        if s.night { "on" } else { "off" }.to_owned()
-    }),
+/// Setting by setting, in the form's order: its field id, its label, its
+/// value as the form holds it (on/off as `"true"` or `"false"`), and its
+/// value in words, as the history says it. The one place a label is
+/// written: the form, the history and a moved save's refusal all read it
+/// here, so a renamed label is renamed in all three.
+const SETTINGS: [(&str, &str, Say, Say); 5] = [
+    ("name", "Name", |s| s.name.clone(), |s| s.name.clone()),
+    ("note", "Note", |s| s.note.clone(), |s| s.note.clone()),
+    (
+        "speed",
+        "Speed limit",
+        |s| s.speed.clone(),
+        |s| s.speed.clone(),
+    ),
+    (
+        "mode",
+        "Mode",
+        |s| s.mode.clone(),
+        |s| {
+            MODES
+                .iter()
+                .find(|(mode, _)| *mode == s.mode)
+                .map_or_else(|| s.mode.clone(), |(_, label)| (*label).to_owned())
+        },
+    ),
+    (
+        "night",
+        "Night shifts",
+        |s| s.night.to_string(),
+        |s| if s.night { "on" } else { "off" }.to_owned(),
+    ),
 ];
+
+/// The gate code's label (#2875), which no [`SETTINGS`] row holds: it has
+/// no value to show.
+const GATE_LABEL: &str = "Gate code";
+
+/// Setting `id`'s label, from [`SETTINGS`].
+fn label(id: &str) -> &'static str {
+    SETTINGS
+        .iter()
+        .find(|(one, ..)| *one == id)
+        .map_or("", |(_, label, ..)| label)
+}
 
 /// What changed from `before` to `after`: each changed field as `Label
 /// value`, the value it took (the version before holds what it was, and a
@@ -271,9 +294,9 @@ fn changes(before: Option<&Settings>, after: &Settings, gate: bool) -> String {
     let Some(before) = before else {
         return "First settings".to_owned();
     };
-    let mut said: Vec<String> = SAID
+    let mut said: Vec<String> = SETTINGS
         .iter()
-        .filter_map(|(label, say)| {
+        .filter_map(|(_, label, _, say)| {
             let (was, is) = (say(before), say(after));
             let changed = was != is;
             let word = |value: String| {
@@ -287,7 +310,7 @@ fn changes(before: Option<&Settings>, after: &Settings, gate: bool) -> String {
         })
         .collect();
     if gate {
-        said.push("Gate code changed".to_owned());
+        said.push(format!("{GATE_LABEL} changed"));
     }
     if said.is_empty() {
         "Nothing changed".to_owned()
@@ -540,15 +563,15 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings, gate: bool) -> 
         "fields": [
             { "id": "key", "label": "Key", "read_only": true, "description": "What the yard calls the lane; it never changes.",
               "kind": { "type": "text", "value": format!("lane-{key}") } },
-            { "id": "name", "label": "Name", "kind": { "type": "text", "value": settings.name } },
-            { "id": "note", "label": "Note", "description": "Shown to whoever works the lane.",
+            { "id": "name", "label": label("name"), "kind": { "type": "text", "value": settings.name } },
+            { "id": "note", "label": label("note"), "description": "Shown to whoever works the lane.",
               "kind": { "type": "long_text", "value": settings.note } },
-            { "id": "speed", "label": "Speed limit", "hint": "km/h",
+            { "id": "speed", "label": label("speed"), "hint": "km/h",
               "kind": { "type": "number", "value": settings.speed } },
-            { "id": "mode", "label": "Mode", "kind": { "type": "choice", "value": settings.mode, "options": options } },
-            { "id": "night", "label": "Night shifts", "description": "The lane runs between 22:00 and 06:00 too.",
+            { "id": "mode", "label": label("mode"), "kind": { "type": "choice", "value": settings.mode, "options": options } },
+            { "id": "night", "label": label("night"), "description": "The lane runs between 22:00 and 06:00 too.",
               "kind": { "type": "on_off", "value": settings.night } },
-            { "id": GATE_FIELD, "label": "Gate code", "description": "What opens the lane's gate. The yard never sends it back.",
+            { "id": GATE_FIELD, "label": GATE_LABEL, "description": "What opens the lane's gate. The yard never sends it back.",
               "kind": { "type": "secret", "set": gate } },
         ],
         "save": { "id": SAVE },
@@ -873,4 +896,65 @@ pub(crate) fn test(asks: &str, action: &DirectAction) -> Result<DirectAnswer, So
             text: "The yard would take these settings.".to_owned(),
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// **A label is written once** (spec #2870's final review, L5): each
+    /// field the form draws is named by the label it draws, both in the
+    /// refusal of a save over a lane where it moved and in the history's
+    /// *Changed*, so a renamed label can't leave either naming the old one.
+    #[test]
+    fn a_moved_save_and_the_history_name_each_field_by_the_label_the_form_draws() {
+        let settings = |json: Value| Settings::from_json(&json).expect("settings");
+        let before = settings(
+            json!({ "name": "Reefer lane", "note": "", "speed": "25", "mode": "steady", "night": false }),
+        );
+        let after = settings(
+            json!({ "name": "Reefer north", "note": "Mind the crane", "speed": "30", "mode": "rush", "night": true }),
+        );
+        let changed = changes(Some(&before), &after, true);
+        let drawn = form("yard", "reefer", &before, false);
+        let mut named = 0;
+        for field in drawn["fields"].as_array().expect("fields") {
+            let (id, label) = (
+                field["id"].as_str().expect("an id"),
+                field["label"].as_str().expect("a label"),
+            );
+            let moved = if id == GATE_FIELD {
+                let gate = DirectField::Secret {
+                    id: id.into(),
+                    set: true,
+                    edited: None,
+                };
+                before.moved(&[gate], false)
+            } else {
+                // The lane's key is no setting: nothing compares it.
+                let Some((_, now)) = before.field(id) else {
+                    continue;
+                };
+                let plain = DirectField::Plain {
+                    id: id.into(),
+                    read: format!("{now} before"),
+                    edited: now,
+                };
+                before.moved(&[plain], false)
+            };
+            let moved = moved.unwrap_or_else(|| panic!("{id} moved"));
+            assert!(
+                moved.starts_with(&format!("{label} changed on the yard")),
+                "{id}: {moved}"
+            );
+            assert!(
+                changed
+                    .split("; ")
+                    .any(|part| part.starts_with(&format!("{label} "))),
+                "{id}: {changed}"
+            );
+            named += 1;
+        }
+        assert_eq!(named, 6, "five settings and the gate code");
+    }
 }

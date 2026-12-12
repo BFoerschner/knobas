@@ -144,14 +144,24 @@ function keep(lane: string, settings: Settings, from: number | null, gate = fals
   VERSIONS.set(lane, [...versions, { number, at: new Date().toISOString(), from, settings, ...(gate ? { gate } : {}) }]);
 }
 
-/** Field by field, the label of each and its value in words, as the form says them. */
-const SAID: [keyof Settings, string, (settings: Settings) => string][] = [
-  ["name", "Name", (one) => one.name],
-  ["note", "Note", (one) => one.note],
-  ["speed", "Speed limit", (one) => one.speed],
-  ["mode", "Mode", (one) => MODES.find(([mode]) => mode === one.mode)?.[1] ?? one.mode],
-  ["night", "Night shifts", (one) => (one.night ? "on" : "off")],
+/**
+ * Setting by setting, in the form's order: its field id, its label, its value as the form holds it (on/off as `"true"` or
+ * `"false"`), and its value in words, as the history says it, as the fixture's `SETTINGS`. The one place a label is
+ * written: the form, the history and a moved save's refusal all read it here.
+ */
+const SETTINGS: [keyof Settings, string, (settings: Settings) => string, (settings: Settings) => string][] = [
+  ["name", "Name", (one) => one.name, (one) => one.name],
+  ["note", "Note", (one) => one.note, (one) => one.note],
+  ["speed", "Speed limit", (one) => one.speed, (one) => one.speed],
+  ["mode", "Mode", (one) => one.mode, (one) => MODES.find(([mode]) => mode === one.mode)?.[1] ?? one.mode],
+  ["night", "Night shifts", (one) => String(one.night), (one) => (one.night ? "on" : "off")],
 ];
+
+/** The gate code's label (#2875), which no {@link SETTINGS} row holds: it has no value to show. */
+const GATE_LABEL = "Gate code";
+
+/** Setting `id`'s label, from {@link SETTINGS}. */
+const label = (id: keyof Settings): string => SETTINGS.find(([one]) => one === id)?.[1] ?? "";
 
 /**
  * What changed from `before` to `after`, each changed field as *Label value*, the value it took, and *Gate code changed*
@@ -159,8 +169,8 @@ const SAID: [keyof Settings, string, (settings: Settings) => string][] = [
  */
 function changes(before: Settings | undefined, after: Settings, gate = false): string {
   if (before === undefined) return "First settings";
-  const said = SAID.filter(([id]) => before[id] !== after[id]).map(([, label, say]) => `${label} ${say(after) || "nothing"}`);
-  if (gate) said.push("Gate code changed");
+  const said = SETTINGS.filter(([id]) => before[id] !== after[id]).map(([, label, , say]) => `${label} ${say(after) || "nothing"}`);
+  if (gate) said.push(`${GATE_LABEL} changed`);
   return said.length === 0 ? "Nothing changed" : said.join("; ");
 }
 
@@ -280,12 +290,12 @@ function laneFormOwn(sourceId: string, lane: string): Extract<ViewBlock, { type:
     title: "Lane settings",
     fields: [
       { id: "key", label: "Key", read_only: true, description: "What the yard calls the lane; it never changes.", kind: { type: "text", value: `lane-${lane}` } },
-      { id: "name", label: "Name", kind: { type: "text", value: settings.name } },
-      { id: "note", label: "Note", description: "Shown to whoever works the lane.", kind: { type: "long_text", value: settings.note } },
-      { id: "speed", label: "Speed limit", hint: "km/h", kind: { type: "number", value: settings.speed } },
-      { id: "mode", label: "Mode", kind: { type: "choice", value: settings.mode, options: MODES.map(([value, label]) => ({ value, label })) } },
-      { id: "night", label: "Night shifts", description: "The lane runs between 22:00 and 06:00 too.", kind: { type: "on_off", value: settings.night } },
-      { id: "gate", label: "Gate code", description: "What opens the lane's gate. The yard never sends it back.", kind: { type: "secret", set: gateSet(lane) } },
+      { id: "name", label: label("name"), kind: { type: "text", value: settings.name } },
+      { id: "note", label: label("note"), description: "Shown to whoever works the lane.", kind: { type: "long_text", value: settings.note } },
+      { id: "speed", label: label("speed"), hint: "km/h", kind: { type: "number", value: settings.speed } },
+      { id: "mode", label: label("mode"), kind: { type: "choice", value: settings.mode, options: MODES.map(([value, label]) => ({ value, label })) } },
+      { id: "night", label: label("night"), description: "The lane runs between 22:00 and 06:00 too.", kind: { type: "on_off", value: settings.night } },
+      { id: "gate", label: GATE_LABEL, description: "What opens the lane's gate. The yard never sends it back.", kind: { type: "secret", set: gateSet(lane) } },
     ],
     save: { id: SAVE_LANE },
     test: { id: TEST_LANE },
@@ -367,15 +377,6 @@ export function fakeLaneDirect(action: DirectAction): DirectReply {
   return { kind: "done", line: { tone: "ok", text: "The yard would take these settings." } };
 }
 
-/** Each setting's field, by id: its label, and its value as the form holds it, as text. */
-const SETTING: Readonly<Record<string, [string, (settings: Settings) => string]>> = {
-  name: ["Name", (settings) => settings.name],
-  note: ["Note", (settings) => settings.note],
-  speed: ["Speed limit", (settings) => settings.speed],
-  mode: ["Mode", (settings) => settings.mode],
-  night: ["Night shifts", (settings) => String(settings.night)],
-};
-
 /**
  * Why a direct *Save* whose `fields` were read before `settings`, or the lane's gate code (`gate`: whether one is set
  * now), changed is refused, as the fixture's `moved` says it: the first field whose value as read is no longer the
@@ -387,12 +388,12 @@ function moved(settings: Settings, fields: readonly DirectField[], gate: boolean
   const since = "changed on the yard since the form was read";
   for (const field of fields) {
     if (field.kind === "secret") {
-      if (field.id === "gate" && field.set !== gate) return `Gate code ${since}: it is ${gate ? "set" : "not set"} now`;
+      if (field.id === "gate" && field.set !== gate) return `${GATE_LABEL} ${since}: it is ${gate ? "set" : "not set"} now`;
       continue;
     }
-    const setting = SETTING[field.id];
+    const setting = SETTINGS.find(([id]) => id === field.id);
     if (setting === undefined) continue;
-    const [label, valueOf] = setting;
+    const [, label, valueOf] = setting;
     const now = valueOf(settings);
     if (field.read !== now) return `${label} ${since}: it is ${JSON.stringify(now)} now`;
   }
