@@ -15,7 +15,7 @@ import type { AuthState, CredentialHealth, QueuedWrite, SourceSummary, SourceSyn
 import { ago } from "../shell/time";
 import { clockLabel } from "../time/format";
 
-import { credentialFix, holdWords, secretNoun } from "./settings/settings";
+import { credentialFix, failedWords, holdWords, secretNoun } from "./settings/settings";
 
 /** A reading's state, which draws its dot. */
 export type ReadingTone = "ok" | "info" | "warn" | "err" | "muted";
@@ -45,7 +45,7 @@ const FAILURE: Partial<Record<AuthState, (when: string, noun: string) => string>
 };
 
 /** What a reading needs of a source: its name, and what its credential is called. */
-type Named = Pick<SourceSummary, "id" | "display_name"> & Partial<Pick<SourceSummary, "auth_kind" | "sync_by_hand">>;
+type Named = Pick<SourceSummary, "id" | "display_name"> & Partial<Pick<SourceSummary, "auth_kind" | "sync_by_hand" | "last_run">>;
 
 export function sourceReadings(
   sources: Named[] | null,
@@ -85,6 +85,11 @@ export function sourceReadings(
     }
     if (state?.state === "unreachable") {
       return { id: source.id, text: `${name} unreachable, synced ${ago(run.last_finished_at, now)}`, tone: "warn", syncedAt, fix: null };
+    }
+    // A run that failed (#2929) writes no health, so an `ok` one still holds the last good run's left-out line: the
+    // run's outcome is read first, in its Settings row's words, so the two agree.
+    if (run.last_outcome === "error") {
+      return { id: source.id, text: `${name} ${failedWords(source.last_run, run, run.last_finished_at, now)}`, tone: "warn", syncedAt, fix: null };
     }
     const verb = index === 0 ? " synced" : "";
     // A source by hand says when it was last pressed, as a clock reading: *Team passwords 10:22, by hand* (ADR-0056).

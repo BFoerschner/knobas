@@ -214,6 +214,25 @@ export function holdWords(hold: NonNullable<CredentialHealth["hold"]>): string {
     : `sync held, would remove ${hold.tombstones} of ${hold.live} ${hold.plural}`;
 }
 
+/**
+ * A run that ended in `error`, in a row's or the status bar's words (#2929): *failed 3 min ago*, and where the host
+ * stopped an external adapter, the limit it was stopped at (ADR-0028). No health is written for such a run, so the
+ * health still holds the last good run's left-out line; neither place shows it. The error is the listed run's only
+ * while that run is the one `status` describes: until the source list is read again after a run, it holds the run
+ * before.
+ */
+export function failedWords(
+  lastRun: SyncRunRow | null | undefined,
+  status: Pick<SourceSyncStatus, "run_id"> | null,
+  finished: string,
+  now: Date,
+): string {
+  const same = lastRun != null && (status?.run_id == null || status.run_id === lastRun.id);
+  const limit = stoppedAt(same ? lastRun.error : null);
+  const text = `failed ${ago(finished, now)}`;
+  return limit ? `${text}, stopped at ${limit}` : text;
+}
+
 /** The role word an expiring kind's miss comes under (`knobas_sync::expiry::MISS_ROLE`, #2751). */
 const EXPIRY_MISS = "expiry";
 
@@ -249,9 +268,8 @@ export function sourceState(
   }
   const outcome = status?.last_outcome ?? source.last_run?.outcome ?? null;
   if (outcome === "error") {
-    const limit = stoppedAt(source.last_run?.error);
-    const text = `Failed ${ago(finished, now)}`;
-    return { tone: "warn", text: limit ? `${text}, stopped at ${limit}` : text, failed: false };
+    const words = failedWords(source.last_run, status, finished, now);
+    return { tone: "warn", text: words.charAt(0).toUpperCase() + words.slice(1), failed: false };
   }
   if (silent !== null) return silent;
   // A sync on a good credential that left part of the source out says what
