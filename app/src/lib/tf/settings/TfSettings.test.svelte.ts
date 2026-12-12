@@ -1055,3 +1055,18 @@ for (const late of [false, true]) {
     expect(section("What it syncs").textContent).not.toContain("Not saved");
   });
 }
+
+test("a value the address added and the reader took out stays out when the stored config is read again under their edits (#1404, #2909)", async () => {
+  // The source's row comes back changed while the form is the reader's: Save connection answers with it.
+  await open(["source", "jira", "add", "projects", "WEB"]);
+  expect(field("projects").value).toBe("TW\nOPS\nWEB");
+
+  type("#tf-src-cfg-projects", "TW\nOPS");
+  type("#tf-src-cfg-jql_filter", "project = TW");
+  type("#tf-src-user", "mlindqvist");
+  sectionButton("Connection", "Save connection").click();
+  await settle();
+
+  expect(field("projects").value).toBe("TW\nOPS");
+  expect(field("jql_filter").value).toBe("project = TW");
+});
