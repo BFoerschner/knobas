@@ -79,16 +79,25 @@ fetch() {
     done
     ls "$next/mirror"/*.jsonl >/dev/null 2>&1 || die "no .jsonl file under fixtures/mirror at $ORCHESTRA_SAMPLE_COMMIT"
 
-    local version tag tagged changed
+    local version tag tagged files changed
     version=$(raw Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)
     [ -n "$version" ] || die "no version in the Cargo.toml at $ORCHESTRA_SAMPLE_COMMIT"
     tag=v$version
     tagged=$(gh api "repos/$adapter_repo/commits/$tag" --jq .sha) ||
         die "no release tag $tag for the version $version the pin's Cargo.toml names"
-    # The release's component is the pin's only where the code between them is the same.
-    changed=$(gh api "repos/$adapter_repo/compare/$tagged...$ORCHESTRA_SAMPLE_COMMIT" --jq '.files[].filename' |
-        grep -Ev '^(fixtures|tools|docs)/|\.md$' || true)
-    [ -z "$changed" ] || die "the pin's code differs from release $tag's ($(echo "$changed" | tr '\n' ' ')): pin a commit a release was cut from"
+    # The release's component is the pin's only where the code between them is
+    # the same. A three-dot compare lists what changed since the merge base on
+    # one side only, so both sides are asked: a pin behind the tag, or beside
+    # it, shows the release's own changes on the second. A compare lists at
+    # most 300 files; one that full is refused rather than read in part.
+    files=$({
+        gh api "repos/$adapter_repo/compare/$tagged...$ORCHESTRA_SAMPLE_COMMIT" --jq '.files | length, .[].filename' &&
+            gh api "repos/$adapter_repo/compare/$ORCHESTRA_SAMPLE_COMMIT...$tagged" --jq '.files | length, .[].filename'
+    }) || die "could not compare the pin with release $tag"
+    ! grep -qx '300' <<<"$(grep -E '^[0-9]+$' <<<"$files")" ||
+        die "the pin and release $tag differ in 300 files or more: pin a commit a release was cut from"
+    changed=$(grep -Ev '^[0-9]+$|^(fixtures|tools|docs)/|\.md$' <<<"$files" || true)
+    [ -z "$changed" ] || die "the pin's code differs from release $tag's ($(echo "$changed" | sort -u | tr '\n' ' ')): pin a commit a release was cut from"
     say "the component: release $tag ($tagged)"
     gh release download "$tag" --repo "$adapter_repo" --dir "$next/release" \
         --pattern knobas-adapter.json --pattern '*.wasm'
