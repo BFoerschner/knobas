@@ -144,7 +144,10 @@
 //!   pins. Its sync keeps what is running or asks for a person and the newest
 //!   few of each lane, and a run from a cursor (`<items>@<seconds>`) reads
 //!   the running ones again until they have ended. The older builds have
-//!   neither.
+//!   neither. From the 1.15.0 build, **`"form_fields"`** widens each lane's
+//!   *Settings* form to that many fields with a bay a field
+//!   ([`lane_settings::widen`], #2878): the form of 40 fields the speed
+//!   budgets type into.
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an
@@ -399,6 +402,10 @@ pub struct Fixture {
     /// (#2724, [`lanes`]); `None` without the yard.
     #[cfg_attr(not(since_1_8), allow(dead_code))]
     lanes: Option<i64>,
+    /// How many fields a lane's *Settings* form holds when the config's
+    /// `"form_fields"` asks for more than its own (#2878); 0 for its own.
+    #[cfg_attr(not(since_1_15), allow(dead_code))]
+    form_fields: usize,
     /// Whether the corpus holds the code host's records (#2671).
     #[cfg_attr(not(since_1_8), allow(dead_code))]
     code: bool,
@@ -541,6 +548,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "tickets",
                 "monitor",
                 "lanes",
+                "form_fields",
                 "now",
                 "harbours",
                 "refusal_standing",
@@ -1005,6 +1013,9 @@ impl Adapter for Fixture {
             fault: read_fault(&instance.config)
                 .and_then(|fault| yard.as_ref().map(|_| fault).map_err(Clone::clone)),
             lanes: yard.ok().flatten(),
+            form_fields: read("form_fields")
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0),
             fetch,
             fetch_options,
             fetch_times: read("fetch_times").unwrap_or(1).max(1),
@@ -1465,7 +1476,7 @@ impl Adapter for Fixture {
             return lane_settings::write(
                 id,
                 self.key(entity).unwrap_or_default(),
-                fields,
+                &lane_settings::without_bays(fields, self.form_fields),
                 self.lanes,
             );
         }
