@@ -32,6 +32,9 @@ use crate::sources::live::LiveSources;
 use crate::sources::remote::{Endpoints, Origin};
 use crate::sources::{NewSource, SecretInput, SourcePatch, SourcesError, crud};
 
+mod sample;
+pub use sample::load_sample;
+
 /// The first argument that selects this subcommand.
 pub const ARG: &str = "live-sources";
 
