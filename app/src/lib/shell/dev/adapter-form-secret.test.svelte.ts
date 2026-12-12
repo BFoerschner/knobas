@@ -11,7 +11,7 @@ import { expect, test } from "vitest";
 
 import type { DirectAction } from "../../ipc/entity";
 import type { DirectReply } from "../../ipc/sources";
-import { key, openPage, press, reads, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
+import { dialog, dialogButton, key, openPage, press, reads, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -34,7 +34,7 @@ const gateWord = (): string => text(gate().parentElement?.querySelector(".tf-bfo
 
 /** The button `words` the form offers, `null` where it offers none: one kept hidden for its room is not offered. */
 const formButton = (words: string): HTMLButtonElement | null =>
-  [...(form()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => text(one) === words && one.style.visibility !== "hidden") ?? null;
+  [...(form()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => text(one) === words && !one.classList.contains("tf-bform-unshown")) ?? null;
 
 function button(words: string): HTMLButtonElement {
   const found = formButton(words);
@@ -174,6 +174,34 @@ test("a Save that changes the gate code goes directly: Saving… holds every fie
   await until(() => marks().length === 0, "the saved speed limit kept its mark");
   expect(field("Speed limit").value).toBe("35");
   expect(writes, "nothing queued").toEqual([]);
+});
+
+/** The top bar's nav entry called `name`. */
+function navEntry(name: string): HTMLAnchorElement {
+  const found = [...document.querySelectorAll<HTMLAnchorElement>(".tf-nav a")].find((a) => a.firstChild?.textContent?.trim() === name);
+  if (!found) throw new Error(`no nav entry "${name}"`);
+  return found;
+}
+
+test("Discard while Saving… is out drops the typed code from the page kept for the way back, and a late refusal brings none back", async () => {
+  await openSettings("feeder");
+  let land: (() => void) | null = null;
+  answer = () => new Promise((resolve) => (land = () => resolve({ kind: "refused", reason: "the yard is closed" } satisfies DirectReply)));
+  type(gate(), "Quay-Lantern");
+  press(button("Save"));
+  await until(() => said()?.text === "Saving…", "the save never went");
+
+  press(navEntry("Inbox"));
+  await until(() => dialog() !== null, "leaving asked nothing while the save was out");
+  press(dialogButton("Discard"));
+  await until(() => location.hash.startsWith("#/inbox"), "Discard never went to the Inbox");
+  land!();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  press(navEntry("Survey desk"));
+  await until(() => form() !== null, "the page never came back");
+  expect(gate().value, "nothing of the typed code kept").toBe("");
+  expect(marks()).toEqual([]);
 });
 
 test("a refused save keeps the input and says the fixture's reason; one with no answer says it may have been stored", async () => {

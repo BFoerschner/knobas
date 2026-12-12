@@ -376,6 +376,8 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-bform-f > :is(input, select, textarea) { flex: 1; min-width: 0; }
 .tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > select:disabled { background: transparent; color: var(--ink-2); }
 .tf-bform-hint { flex: none; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+/* A secret's *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key (#2875). */
+.tf-bform-f > .tf-bform-unshown { visibility: hidden; }
 .tf-bform-grid.tf-formgrid > span:is(.tf-bform-desc, .tf-bform-bad, .tf-bform-mark) { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
 .tf-bform-grid.tf-formgrid > span.tf-bform-bad { color: var(--err); }

@@ -154,6 +154,18 @@
 
   function reset(): void {
     if (saving) return;
+    discard();
+  }
+
+  /** Each *Discard* counts: a direct *Save*'s answer that comes after one lands nowhere. */
+  let discards = 0;
+
+  /**
+   * Every field back to its value as read, the typed secrets gone, also while a direct *Save* is out: *Discard* on the
+   * way out keeps nothing of the edit, and the page may stay mounted for the way back.
+   */
+  function discard(): void {
+    discards += 1;
     edits = new Map();
     began = new Map();
     shown = new Set();
@@ -161,7 +173,7 @@
   }
 
   // While a field holds unsaved input, a change of address asks *Discard your changes?* first; *Discard* drops it here.
-  onMount(() => holdLeaving({ unsaved: () => edits.size > 0, discard: reset }));
+  onMount(() => holdLeaving({ unsaved: () => edits.size > 0, discard }));
 
   function save(): void {
     if (blocked !== null || saving) return;
@@ -177,6 +189,7 @@
     const direct = host.direct;
     if (direct === undefined) return;
     forgetSaid();
+    const round = discards;
     saving = true;
     said = SAVING;
     saidFor = "save";
@@ -188,6 +201,11 @@
       done = reply.kind === "done";
     } catch (error) {
       answer = saidOfSaveError(error);
+    }
+    if (round !== discards) {
+      // Discarded while it was out: nothing of the edit is left to keep or drop, and nobody waits for the answer.
+      saving = false;
+      return;
     }
     if (done) {
       const secret = new Set(block.fields.filter((field) => field.kind.type === "secret").map((field) => field.id));
@@ -244,7 +262,7 @@
           />
           <span class="tf-bform-hint">{kind.set ? "set" : "not set"}</span>
           <!-- *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key. -->
-          <button type="button" class="tf-btn tf-sm tf-ghost" aria-controls={fid} style:visibility={typed === "" ? "hidden" : null} onclick={() => toggleShown(field)}
+          <button type="button" class="tf-btn tf-sm" class:tf-bform-unshown={typed === ""} aria-controls={fid} onclick={() => toggleShown(field)}
             >{shown.has(field.id) ? "Hide" : "Show"}</button
           >
         {:else if kind.type === "choice"}
