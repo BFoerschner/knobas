@@ -426,10 +426,11 @@ function scan(root: string): Violation[] {
       if (file !== MENU_COMPONENT && /\brole=["']menu["']/.test(markup)) {
         add({ rule: "l", file, key: 'role="menu"', detail: "draws a menu by hand; a menu is `TfMenu`, which draws in the float host" });
       }
-      for (const role of markup.matchAll(/\brole=["']switch["']/g)) {
-        const start = markup.lastIndexOf("<", role.index);
-        const tag = markup.slice(start, tagEnd(markup, start));
-        if (!/\bclass="[^"]*(?<![\w-])tf-stg-sw(?![\w-])/.test(tag)) {
+      // Forward from each tag's start, as the scans below read a tag: a `<` inside an attribute's `{…}` is no tag.
+      for (const open of markup.matchAll(/<[A-Za-z][\w.:-]*/g)) {
+        const tag = markup.slice(open.index, tagEnd(markup, open.index));
+        if (!/\brole=["']switch["']/.test(tag)) continue;
+        if (!/\bclass=(["'])(?:(?!\1).)*(?<![\w-])tf-stg-sw(?![\w-])/s.test(tag)) {
           add({ rule: "r", file, key: tag.replace(/\s+/g, " ").slice(0, 60), detail: "draws a switch of its own; an on/off switch is `.tf-stg-sw`" });
         }
       }
@@ -584,6 +585,9 @@ test("(r) a switch that is not the settings switch, or one sized outside setting
   expect(rulesFor("lib/x/Y.svelte", "<div role='switch' onclick={() => flip()}></div>")).toEqual(["r"]);
   expect(rulesFor("lib/x/Y.svelte", '<button\n  class="tf-stg-sw"\n  role="switch"\n  onclick={() => (on = !on)}><i></i></button>')).toEqual([]);
   expect(rulesFor("lib/x/Y.svelte", '<!-- a `role="switch"` is the settings switch -->\n<button role="tab">x</button>')).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", '<button class="tf-stg-sw" disabled={n < 1} role="switch"><i></i></button>')).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", "<button class='tf-stg-sw' role='switch'><i></i></button>")).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", '<button disabled={n < 1} class="toggle" role="switch"></button>')).toEqual(["r"]);
   const rule = (file: string, css: string) => rulesFor(file, css);
   expect(rule("lib/tf/css/view.css", ".tf-x .tf-stg-sw { width: 28px; }")).toEqual(["r"]);
   expect(rule("lib/tf/css/view.css", ".tf-stg-sw[aria-checked] { border-radius: 4px; height: 16px; }")).toEqual(["r"]);
