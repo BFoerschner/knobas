@@ -45,6 +45,22 @@ In order: the manifest is well formed, its interface version is hosted, the arti
 
 The same call is a binary in `knobas-wasm-host`, so you can run it without a check crate of your own: `cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json` from a knobas checkout. It exits 0 with a line naming your adapter when install would take it, a line for each page a custom role declares, which the page rules held ([pages.md](pages.md#what-knobas-checks)), and a line for each kind a write is followed on until it rests, with the end it is followed to: `kind transfer is followed after a write until it rests in done, failed, removed or aborted` ([writes.md](writes.md#followed-until-it-rests)), and a line for each source action you declare in `direct_actions`, as the host loads your component: `source action test_lane_settings may be sent directly, as a check that changes nothing` ([pages.md](pages.md#form)). These lines are what the descriptor alone can tell; a block, a bulk-able action, an action that names its items, a loose file and a form are in your views, which the battery's clauses 35 to 39, 41 and 43 to 46 hold against a running source, and which a unit test of yours can hold without one ([pages.md](pages.md#what-knobas-checks)). It exits 1 with install's reason when install would refuse it, followed, when the descriptor breaks a static rule install did not name, by every rule it breaks in install's words. A rule names its first fault, so run it again after each fix.
 
+#### Reading your views: `--views`
+
+Hand it an instance as well, and it reads your pages too:
+
+```sh
+cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json --views instance.json
+```
+
+`instance.json` describes one instance of your adapter, as the sources view stores it: `base_url` is required. `config` holds your `config_schema`'s keys, and `{}` is taken where you leave it out. `auth` is one of your `auth_methods` (`"UserPassword"`, `"Pat"`, `"ApiToken"`), `secret` its secret, and `account` an `{"username", "password"}` where you take one. `id` and `display_name` default to your kind. Any other key is refused. The secret is read from the file and from nowhere else, so keep the file out of your repository.
+
+```json
+{"base_url": "https://wiki.example", "auth": "UserPassword", "secret": "…", "config": {"space": "DOCS"}}
+```
+
+After install's checks pass, it builds your component on that instance and walks your pages as the battery's view clauses do, with the battery's own walk (`knobas_source::contract::walk_page_views`). It reads each page's first address, the address each row of its rail opens, a row under another too, and every tab a page head names, on the address that head stands on. It holds every view it reads to clauses 33, 35 to 39, 41 and 43 to 46: tables named apart, bulk-able and naming actions, steps, problem blocks, timelines, a search's fields, file lists, values by step, pictures and forms. A form's `save` that is no direct write while the form holds a secret is caught here too. It runs no sync, so it reads no item's address (clause 31's) and no item's detail; the battery reads those. It prints `view of PageAddress { … } keeps the view clauses` for each address and exits 0. Otherwise it exits 1 with every fault, each naming the address and the clause in the battery's words: `page_view of PageAddress { page: "acme:board", path: "", state: {"tab": ["settings"]} }: clause 46: two fields of form "Settings" share the id "name": …`. A read that fails is a fault too, so an instance it can't reach or sign in to fails the check rather than passing with nothing read. Without `--views` it reads nothing at run time, as before.
+
 ### knobas holds the XWiki adapter to these checks
 
 knobas' CI builds the [XWiki adapter](https://github.com/BFoerschner/knobas-adapter-xwiki) at a pinned release, with its own build script and its own SDK pin, and runs `knobas-adapter-check` over the result, and over the release's own two assets, under the host at the commit under test (the `xwiki-adapter` workflow; `just xwiki-adapter` runs it locally, and the pin is at the top of `scripts/xwiki-adapter-check.sh`). It runs whenever a change touches the host, the crates the host depends on, the lockfile or the toolchain.

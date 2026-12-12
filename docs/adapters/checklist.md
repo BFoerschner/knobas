@@ -71,7 +71,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] A `picture` block (1.14.0) names an `unchanging` image by a key no other picture in your source has, `loose_bytes` answers its bytes, its width and height go out together or not at all, each mark lies within it and names its item's `shape` where you know it, and a picture your marks don't fit goes out without them under a note; the battery's clause 45 passes ([pages.md](pages.md#picture)).
 - [ ] A unit test holds each of these blocks on the items that carry its unusual cases, which the battery does not open ([pages.md](pages.md#what-knobas-checks)).
 - [ ] If your cursor follows items, `sync_anew` (1.12.0) hands each one the walk from the top no longer lists, as it stands now; it walks from the top whatever cursor it is handed, and one it cannot read is no failure. The battery's clause 40 passes.
-- [ ] `knobas-adapter-check` passes, names the page, and prints a line for each kind you expect a write to be followed on ([testing.md](testing.md#static-what-install-checks)).
+- [ ] `knobas-adapter-check` passes, names the page, and prints a line for each kind you expect a write to be followed on ([testing.md](testing.md#static-what-install-checks)); `knobas-adapter-check … --views instance.json` over a test instance passes too, which holds every view your pages draw, forms included, to the view clauses ([testing.md](testing.md#reading-your-views---views)).
 
 ## The gate
 
