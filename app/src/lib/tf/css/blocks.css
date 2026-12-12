@@ -400,7 +400,7 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-bform-row.tf-bform-above { margin-bottom: -4px; }
 .tf-bform-row > .tf-bform-slot { flex: 1 1 0; -webkit-line-clamp: 1; }
 /* A secret's mark is only *changed*: its box keeps the row's room. */
-.tf-bform-secret > .tf-bform-slot { flex: 0 1 8em; }
+.tf-bform-secret > .tf-bform-slot { flex: 0 1 5em; }
 .tf-bform-row > .tf-ck > .tf-bform-hint { align-self: center; }
 .tf-bform-grid.tf-formgrid > span.tf-bform-desc { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
