@@ -846,8 +846,9 @@ never kept and never runs out. Their lines are the yard's keys'.
 **A form's key** (spec #2870, #2878): `adapter-form-letter` types a letter into *Bay 20* of a lane's *Settings* form of
 40 fields on the fixture's yard (`fixture-page.mjs` sets `"form_fields": 40`, so the form holds the lane's six fields
 and a text field for each of 34 bays). Each press starts from a field holding an edit, and is ready once the field's
-mark says what it now holds (`was crane … → is …`). The key reads nothing. Its lines are Björn's key targets, 100, 200
-and 200 ms. The watch read landing under the edit is the frame budget's `adapter-form`.
+mark says what it now holds (`was crane … → is …`). The key reads nothing, and the mark is drawn in the first frame
+after it: a `ready` case is timed to that frame's start (its rAF time), which can come before the key's own event
+time, so a single press may read a few ms below zero. Its lines are Björn's key targets, 100, 200 and 200 ms. The watch read landing under the edit is the frame budget's `adapter-form`.
 
 `everything-letter` has lines of its own since the one-letter pass (2026-11-15,
 `docs/decisions/2026-11-15-one-letter-is-answered-by-names.md`): 70, 100 and 130 ms at 1x, 4x and 6x, where it measured
