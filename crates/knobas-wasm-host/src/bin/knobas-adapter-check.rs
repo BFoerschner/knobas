@@ -25,7 +25,8 @@
 //! it reads to the view clauses (33, 35 to 39, 41 and 43 to 46: a form's
 //! shape among them). Exit 0 with a line for each address it read; exit 1
 //! with every fault, each naming the clause and the address, where a view
-//! breaks one or a read fails, an instance it can't reach included.
+//! breaks one or a read fails, an instance it can't reach included, and
+//! exit 1 where it read no view at all.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -186,11 +187,18 @@ fn read_views(name: &str, kind: &str, adapter: &WasmAdapter, path: &Path) -> Exi
             println!("view of {address:?} keeps the view clauses");
         }
     }
-    if walk.faults.is_empty() {
-        println!(
-            "{name}'s views keep the view clauses on {} addresses it read",
-            walk.read.len()
+    // A walk that read no view held none: asked to read views, it does not
+    // pass on nothing (an adapter with no page, or none that answers one).
+    if walk.read.is_empty() && walk.faults.is_empty() {
+        eprintln!(
+            "knobas-adapter-check: {name} answered no view to hold: its descriptor declares no page, or no address the walk opened draws one"
         );
+        return ExitCode::FAILURE;
+    }
+    if walk.faults.is_empty() {
+        let read = walk.read.len();
+        let addresses = if read == 1 { "address" } else { "addresses" };
+        println!("{name}'s views keep the view clauses on {read} {addresses} it read");
         return ExitCode::SUCCESS;
     }
     eprintln!(

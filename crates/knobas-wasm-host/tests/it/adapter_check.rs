@@ -247,6 +247,24 @@ fn the_view_mode_fails_an_instance_it_cannot_read() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A walk that read no view held none, so it doesn't pass: the 1.5.0
+/// fixture, built before pages, declares none (the merger's review of the
+/// final review's fixes, spec #2870).
+#[test]
+fn the_view_mode_fails_an_adapter_that_answers_no_view() {
+    let dir = release("views-none", None);
+    std::fs::write(
+        dir.join("instance.json"),
+        serde_json::json!({ "base_url": "https://yard.example" }).to_string(),
+    )
+    .unwrap();
+    let out = run_views(&dir);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("answered no view to hold"), "{stderr}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// `--views` names a file: without one, or beside an unknown flag, the call
 /// is wrong.
 #[test]
