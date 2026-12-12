@@ -24,6 +24,13 @@ fn at(minutes: i64) -> DateTime<Utc> {
         + Duration::minutes(minutes)
 }
 
+/// The instant every search here is asked at (`Searcher::as_of`): thirty
+/// days after [`at`]`(0)`, so an `updated:` window counts back from it and
+/// not from the minute the test runs.
+fn now() -> DateTime<Utc> {
+    at(30 * 24 * 60)
+}
+
 /// One mirror row of `source`, its id `<source>:<key>`.
 #[allow(clippy::too_many_arguments)]
 async fn row(
@@ -83,6 +90,7 @@ async fn picker(pool: &sqlx::PgPool) -> Picker {
 async fn ask(pool: &sqlx::PgPool, picker: &Picker, q: SearchQuery) -> SearchResponse {
     Searcher::new(pool.clone())
         .with_picker(picker.clone())
+        .as_of(now())
         .search(q)
         .await
         .unwrap()
@@ -296,8 +304,8 @@ async fn every_filter_is_obeyed() {
         "acme/ADProxy",
         "",
         Some("mara"),
-        // The window below is counted from the database's now().
-        Utc::now(),
+        // The window below counts back from the searcher's `now()`.
+        now(),
     )
     .await;
     let old = row(

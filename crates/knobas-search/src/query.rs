@@ -280,6 +280,12 @@ pub struct EffectiveFilters {
     /// and a pipeline's excerpt reads its body. Set by the launcher's search
     /// alone.
     pub no_logs: bool,
+    /// The instant the `updated:` and `assigned:` windows count back from
+    /// (#2924): `None` is the database's `now()`, which is what the app asks
+    /// with. A test hands its own instant here, or through
+    /// `Searcher::as_of`, so a row's age is the test's to say and not the
+    /// minute it runs at.
+    pub now: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl EffectiveFilters {
@@ -531,6 +537,8 @@ pub fn merge(parsed: &Parsed, chips: &SearchFilters) -> EffectiveFilters {
         // So does Settings › Search (D13).
         names_only_kinds: Vec::new(),
         no_logs: false,
+        // The searcher's to say (`Searcher::as_of`); the database's `now()`.
+        now: None,
     }
 }
 

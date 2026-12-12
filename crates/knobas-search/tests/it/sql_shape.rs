@@ -65,13 +65,20 @@ async fn pool() -> sqlx::PgPool {
     pool
 }
 
-/// A timestamp `n` days back.
+/// The instant these tests stand at: an `updated:` window counts back from
+/// it ([`EffectiveFilters::now`]), so a row's age is the test's to say and
+/// not the minute it runs at.
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 3, 2, 12, 0, 0).unwrap()
+}
+
+/// A timestamp `n` days before [`now`].
 ///
 /// Seeds pass this rather than a day count, so that a test which needs several
 /// rows to share one `item_updated_at` -- and they must share it *exactly*, or
 /// the tie it is pinning is not a tie -- can compute it once.
 fn days_ago(days: i64) -> DateTime<Utc> {
-    Utc::now() - Duration::days(days)
+    now() - Duration::days(days)
 }
 
 fn token(tag: &str) -> String {
@@ -343,6 +350,7 @@ async fn an_absurd_updated_window_answers_instead_of_erroring() {
                 false,
                 &EffectiveFilters {
                     updated_within_days: Some(days),
+                    now: Some(now()),
                     ..EffectiveFilters::default()
                 },
                 10,
@@ -527,6 +535,7 @@ async fn every_filter_narrows_the_match_and_none_of_them_is_a_literal() {
     assert_eq!(
         only(EffectiveFilters {
             updated_within_days: Some(7),
+            now: Some(now()),
             ..EffectiveFilters::default()
         })
         .await,
@@ -588,6 +597,7 @@ async fn every_filter_narrows_the_match_and_none_of_them_is_a_literal() {
             sources: vec!["sq-jira".to_owned()],
             kinds: vec!["ticket".to_owned()],
             updated_within_days: Some(7),
+            now: Some(now()),
             mine: true,
             identity_authors: vec!["mara".to_owned()],
             named_authors: Vec::new(),
