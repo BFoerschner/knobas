@@ -55,14 +55,14 @@
  *
  * - Jira: `page_size`, `rate_per_sec`, `rate_burst`, `connect_timeout_secs`,
  *   `request_timeout_secs`.
- * - Gitea: `commits_per_repo`, `prs_per_repo`, `include_pr_comments`,
- *   `rate_limit_per_sec`, `concurrent_repos`.
+ * - Gitea: `commits_per_repo`, `prs_per_repo`, `rate_limit_per_sec`,
+ *   `clone_urls`.
  * - TeamCity: `rate_limit_per_sec`, `concurrent_configs`.
  *
- * The one that does cost coverage is Gitea's `include_pr_comments`: it is the
- * only boolean any M1 adapter declares, so with it absent every `toggle` test
- * in the suite runs on a schema written for the test rather than on one an
- * adapter ships. That is a gap, not a licensed absence.
+ * Gitea's `include_pr_comments` and `concurrent_repos` were on this list
+ * until #2909. The switch is the only boolean any M1 adapter declares, and a
+ * source's page that held one drew blank and marked changed: transcribed, the
+ * fake's Gitea page shows it.
  *
  * Not test-only. `Diagnostics`/`AddSource` never read them, but a QA fixture
  * does, and a `.test.ts` module cannot be imported from a `.svelte` one.
@@ -160,6 +160,22 @@ export const GITEA_SCHEMA = {
       default: null,
       title: "Username",
       description: "Your Gitea account. Filled in by Test connection; used for @me filters.",
+    },
+    include_pr_comments: {
+      type: "boolean",
+      default: true,
+      title: "Search pull-request comments",
+      description: "Fold review discussion into the searchable text. One extra request per pull request that has comments.",
+    },
+    // `maximum` is the adapter's `MAX_CONCURRENT_REPOS`.
+    concurrent_repos: {
+      type: "integer",
+      minimum: 1,
+      maximum: 32,
+      default: 8,
+      title: "Repositories at once",
+      description:
+        "How many repositories a sync walks at the same time. Set 1 for an instance that struggles with parallel requests.",
     },
   },
 } as const;
