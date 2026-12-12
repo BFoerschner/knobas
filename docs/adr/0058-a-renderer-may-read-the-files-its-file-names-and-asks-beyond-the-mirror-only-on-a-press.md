@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended 2026-12-12 (#2906)
 ---
 
 # A renderer may read the files its file names, and asks beyond the mirror only on a press
@@ -12,7 +12,7 @@ Stands beside [ADR-0029](0029-the-shell-draws-a-role-never-a-source.md), [ADR-00
 - **Never fetched by itself; fetched on a press.** Opening a file opens no connection. An address a file names (a schema's location, an image) is offered where nothing in the mirror answers, and one press sends one `GET` through ADR-0057's client: no secret, no cookie, no retry, a redirect followed on the same origin only, a bound on its size. A schema fetched this way is kept as a file in the profile with its address, its hash and its day, used from then on, and listed in Settings with *Download again* and *Forget*. An image fetched this way is a live read in memory (ADR-0032), dropped at quit. A host a person chose to trust for images is asked again without the offer, and still only on the press that opens the image.
 - **The repository is indexed on demand.** Which `.xsd` declares which namespace is read only when a reference is not found beside its file, from at most 300 files, kept in the page's memory by content, and read again when a file's content changes. Nothing of it is in the database.
 - **What knobas makes is labelled.** An XML example made from a schema says so in its own text, with the seed that makes it again. Nothing made is saved unless the person saves it.
-- **A file of somebody else's is never trusted with the engine's unbounded parts.** Its entities expand under a budget and its external ones are never read. Its patterns are matched by knobas's own matcher under a step budget, not by `RegExp`. A query typed against it is read by knobas's own XPath under a budget. The check is libxml2 compiled to WebAssembly in the worker, given the set's texts from memory, and a test holds that it asks for nothing else.
+- **A file of somebody else's is never trusted with the engine's unbounded parts.** No external entity is ever read. An entity a document declares in its DTD is never expanded, in the XML view's query field and in the XPath step alike: it stays as written (amended 2026-12-12, below). The schema explorer's reader expands a schema's internal entities under a budget. Its patterns are matched by knobas's own matcher under a step budget, not by `RegExp`. A query typed against it is read by knobas's own XPath under a budget. The check is libxml2 compiled to WebAssembly in the worker, given the set's texts from memory, and a test holds that it asks for nothing else.
 
 ## Rejected
 
@@ -31,3 +31,15 @@ Stands beside [ADR-0029](0029-the-shell-draws-a-role-never-a-source.md), [ADR-00
 - The same commit always draws the same set, except where a file comes from another repository, whose head moves, or from an address, which was downloaded on a day. Each such row says so.
 - knobas now asks servers that are neither sources nor a request a person composed: an address a mirrored file names. The guard is the press, the one `GET`, and the row that says what was kept.
 - The witnesses are `xsd-locate.test.ts` (the order, the namespace rule, one other repository taken and two asked, no address joined as a path), `xsd-index.test.ts` (no read when every reference is beside its file), `xsd-check.test.ts` (the checker asked only for files of the set), `xsd-witness.test.ts` (every example of every element of the fixtures passes libxml2), and `tests/it/` for `xsd_fetch` and `image_fetch` (nothing sent when a file opens, one request on the press, no cookie, the bounds).
+
+## Amendment (2026-12-12, #2906)
+
+Björn ruled that knobas never expands an entity a document declares in its DTD, in the XML view's query field and in the XPath step alike, and that no external entity is ever read. This replaces "its entities expand under a budget" for a document's declared entities. The five predefined entities and character references are not DTD entities; both engines read them as before.
+
+He chose this over expanding a DTD's internal entities under a budget in both engines, for three reasons:
+
+- Integration messages rarely declare entities, so expanding them would buy little.
+- The field and the step must find the same. The step (`crates/knobas-app/src/file_pipeline/xpath/`) is a port of the field's reader (`app/src/lib/render/xml-outline.ts`), which expands no declared entity. Expanding in one would mean a size pre-scan in both, and a shared table case to hold them together.
+- An entity that is never expanded cannot amplify. The entity-expansion attack is gone outright, not held under a limit: a document of nested entities is answered at once, with `&lol9;` as written.
+
+Outside the ruling: the schema explorer's reader (`app/src/lib/render/xsd-xml.ts`) still expands the internal subset's general entities of a schema, up to 1 MiB of expanded text, because xmldsig's schema declares `&dsig;` and its model needs the text. The libxml2 check is unchanged.
