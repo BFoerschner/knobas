@@ -5,7 +5,8 @@
 
   `rows` draws prototype-6's settings rows (`.tf-stg-row`: the label with its
   help under it, then the control), for a source's page. `grid` draws the
-  dialog's two-column `.tf-formgrid`, for *Add a source*.
+  dialog's two-column `.tf-formgrid`, for *Add a source*. An on/off is the
+  settings switch in a row and a tick with its words in the grid (#2910).
 
   Values are the caller's and are written in place, so the caller
   validates the whole draft on every keystroke. An empty text field says *None set*: a field the sync fills (a Jira field id, #1021) then
@@ -32,6 +33,7 @@
   } = $props();
 
   const controlId = (key: string) => `${idPrefix}-${key}`;
+  const labelId = (key: string) => `${idPrefix}-${key}-label`;
   const helpId = (key: string) => `${idPrefix}-${key}-help`;
   const errorId = (key: string) => `${idPrefix}-${key}-err`;
 
@@ -93,14 +95,18 @@
       {/each}
     </select>
   {:else if field.control.kind === "toggle"}
-    <input
-      type="checkbox"
+    <!-- The settings switch (Controls, #2910), named by the row's `<label for>`. It writes the draft, as every field here does. -->
+    <button
+      type="button"
+      class="tf-stg-sw"
+      role="switch"
       id={controlId(field.key)}
       {disabled}
+      aria-checked={values[field.key] === true}
+      aria-labelledby={labelId(field.key)}
       aria-describedby={describedBy(field)}
-      checked={values[field.key] === true}
-      onchange={(event) => (values[field.key] = event.currentTarget.checked)}
-    />
+      onclick={() => (values[field.key] = values[field.key] !== true)}><i></i></button
+    >
   {:else if field.control.kind === "number"}
     <input
       class="{cls} {layout === 'rows' ? 'tf-stg-n90' : ''}"
@@ -160,7 +166,7 @@
   {#each fields as field (field.key)}
     <div class="tf-stg-row tf-sf-row">
       <div class="tf-stg-l">
-        <label for={controlId(field.key)}>{field.label}</label>
+        <label id={labelId(field.key)} for={controlId(field.key)}>{field.label}</label>
         {#if field.help}<small id={helpId(field.key)}>{field.help}</small>{/if}
       </div>
       <div class="tf-stg-c tf-sf-c">
@@ -174,11 +180,29 @@
 {:else}
   <div class="tf-formgrid tf-sf-grid">
     {#each fields as field (field.key)}
-      <label for={controlId(field.key)}>{field.label}{#if field.required}{" "}<small class="tf-req">required</small>{/if}</label>
-      <div class="tf-sf-c">
-        {@render control(field)}
-        {@render notes(field, true)}
-      </div>
+      {#if field.control.kind === "toggle"}
+        <!-- In a form an on/off is a tick with its words, on a whole row (Forms, #2910). -->
+        <div class="tf-sf-c tf-fwide">
+          <label class="tf-ck"
+            ><input
+              type="checkbox"
+              id={controlId(field.key)}
+              {disabled}
+              aria-describedby={describedBy(field)}
+              checked={values[field.key] === true}
+              onchange={(event) => (values[field.key] = event.currentTarget.checked)}
+            />
+            {field.label}</label
+          >
+          {@render notes(field, true)}
+        </div>
+      {:else}
+        <label for={controlId(field.key)}>{field.label}{#if field.required}{" "}<small class="tf-req">required</small>{/if}</label>
+        <div class="tf-sf-c">
+          {@render control(field)}
+          {@render notes(field, true)}
+        </div>
+      {/if}
     {/each}
   </div>
 {/if}

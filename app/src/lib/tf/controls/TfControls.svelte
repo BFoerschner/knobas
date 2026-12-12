@@ -20,6 +20,9 @@
   let layout = $state<"board" | "list">("board");
   let mine = $state(true);
   let failing = $state(false);
+  let switchOn = $state(true);
+  let switchOff = $state(false);
+  let ticked = $state(true);
   let menuOpen = $state(false);
   let menuFace = $state<HTMLButtonElement | null>(null);
 
@@ -156,6 +159,29 @@
       </div>
     </section>
 
+    <section aria-labelledby="tf-ctl-switch">
+      <h2 id="tf-ctl-switch" class="tf-pane-h">A settings row's on/off</h2>
+      <div class="tf-stg-row">
+        <div class="tf-stg-l">
+          <label id="tf-ctl-sw-on-l" for="tf-ctl-sw-on">The settings switch, on</label>
+          <small>At the start of the control column, its top on the label's first line, no word beside it.</small>
+        </div>
+        <div class="tf-stg-c">
+          <button id="tf-ctl-sw-on" type="button" class="tf-stg-sw" role="switch" aria-checked={switchOn} aria-labelledby="tf-ctl-sw-on-l" onclick={() => (switchOn = !switchOn)}
+            ><i></i></button
+          >
+        </div>
+      </div>
+      <div class="tf-stg-row">
+        <div class="tf-stg-l"><label id="tf-ctl-sw-off-l" for="tf-ctl-sw-off">The settings switch, off</label></div>
+        <div class="tf-stg-c">
+          <button id="tf-ctl-sw-off" type="button" class="tf-stg-sw" role="switch" aria-checked={switchOff} aria-labelledby="tf-ctl-sw-off-l" onclick={() => (switchOff = !switchOff)}
+            ><i></i></button
+          >
+        </div>
+      </div>
+    </section>
+
     <section class="tf-panel tf-headed" aria-labelledby="tf-ctl-panel">
       <header><h3 id="tf-ctl-panel">A panel's heading, above its box</h3></header>
       <div class="tf-rows">
@@ -249,6 +275,7 @@
           <select id="tf-ctl-pick"><option>main</option></select>
           <label for="tf-ctl-wide">A wide field, its label above it</label>
           <textarea id="tf-ctl-wide" rows="2"></textarea>
+          <label class="tf-ck"><input type="checkbox" bind:checked={ticked} /> A tick takes the whole row, its words beside it</label>
           <p class="tf-dlg-note">A sentence takes the whole row. A disabled primary says what is missing here, in words.</p>
         </div>
       </div>
