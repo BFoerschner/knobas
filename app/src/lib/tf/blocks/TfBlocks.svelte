@@ -58,12 +58,14 @@
 
   /**
    * A form's *Test* as the form hands it to the page (#2874): the source action's id, the item it targets (`null`: the
-   * address the form stands on), and every field as read and as edited.
+   * address the form stands on), and every field as read and as edited. `writes` is a *Save* that changes a secret
+   * (#2875), a direct write: the page reads its view again once it is done.
    */
   export interface DirectCall {
     id: string;
     item: string | null;
     fields: DirectField[];
+    writes?: boolean;
   }
 
   /** One item of a bulk (#2800): the row's own action, and where it was pressed. */
@@ -170,9 +172,9 @@
     /** The view a *values by step* block opens in (#2863). Absent on a detail, which keeps none. */
     valuesView?: ValuesViewHost | undefined;
     /**
-     * Send a form's *Test* directly to the source the page stands on (#2874): at once, never queued, one of the source's
-     * four in flight, and refused at once, saying why, while the source is silent. Absent on a detail, which draws no
-     * *Test*.
+     * Send a form's *Test*, or its *Save* where a secret changed (#2875), directly to the source the page stands on
+     * (#2874): at once, never queued, one of the source's four in flight, and refused at once, saying why, while the
+     * source is silent. Absent on a detail, which draws no *Test* and saves no secret.
      */
     direct?: ((call: DirectCall) => Promise<DirectReply>) | undefined;
   }

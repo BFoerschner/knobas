@@ -73,7 +73,7 @@ async function openSettings(change?: Parameters<typeof openPage>[1]): Promise<vo
 test("each kind draws as the source holds it, a read-only field can't be edited, and a hint stands beside its field", async () => {
   await openSettings();
   expect(text(form()?.querySelector("h3"))).toBe("Lane settings");
-  expect([...form()!.querySelectorAll("label")].map(text)).toEqual(["Key", "Name", "Note", "Speed limit", "Mode", "Night shifts"]);
+  expect([...form()!.querySelectorAll("label")].map(text)).toEqual(["Key", "Name", "Note", "Speed limit", "Mode", "Night shifts", "Gate code"]);
   expect(field("Key").value).toBe("lane-reefer");
   expect(field("Key").readOnly, "the key is read-only").toBe(true);
   expect(field("Name").value).toBe("Reefer lane");
