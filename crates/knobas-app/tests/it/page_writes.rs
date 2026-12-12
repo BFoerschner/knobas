@@ -124,14 +124,25 @@ async fn a_row_s_action_is_queued_against_its_item_and_the_next_read_shows_it() 
     state.scheduler.shutdown().await;
 }
 
-/// One source of the fixture, `yard`, its yard on at the wall clock's second
-/// and its clock movable (#2790): a transfer that comes to rest is kept, as
-/// the mirror's expiry reads the wall clock.
+/// Where [`movable`]'s yard starts (#2921): a quarter past noon, a fixed
+/// instant, never the wall clock. Which transfer has failed there, and
+/// whether its retry rests within a test's walk, follow from the instant:
+/// started at the wall clock, a retry walked into the scheduled channel's
+/// stop or a lane's inspection at some minutes of each hour and stayed
+/// `waiting`. From here the scheduled channel runs until 12:20 and no lane
+/// is under inspection until 12:40.
+const MOVABLE_AT: &str = "2026-12-01T12:15:00Z";
+
+/// One source of the fixture, `yard`, its yard on at [`MOVABLE_AT`] and its
+/// clock movable (#2790). The mirror's expiry reads the wall clock, which
+/// stands days past that instant, so the source keeps every finished
+/// transfer forever: a transfer that comes to rest is kept, whatever the
+/// day the test runs.
 pub(crate) async fn movable(name: &str) -> SourcesState {
     let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
     let registry = knobas_app::sources::Registry::default();
     registry.add(adapter).expect("the fixture's kind is free");
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let now = MOVABLE_AT;
     let (state, _heard) = scheduled(
         name,
         registry,
@@ -142,6 +153,18 @@ pub(crate) async fn movable(name: &str) -> SourcesState {
         )],
     )
     .await;
+    for rest in ["done", "failed", "removed", "aborted"] {
+        knobas_sync::expiry::set_keep(
+            &state.pool,
+            "yard",
+            "transfer",
+            &knobas_sync::expiry::KeepScope::Source,
+            rest,
+            Some(knobas_source::expiry::Keep::Forever),
+        )
+        .await
+        .expect("a keep time is set");
+    }
     state
 }
 
