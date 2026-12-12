@@ -691,7 +691,10 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
 
     let log = app_log_lines();
     for typed in [CODE, "Quay-Other"] {
-        assert!(!log.contains(typed), "a log line holds the gate code {typed}");
+        assert!(
+            !log.contains(typed),
+            "a log line holds the gate code {typed}"
+        );
     }
     assert!(
         log.contains("while it read or wrote a protected value; they were dropped"),
