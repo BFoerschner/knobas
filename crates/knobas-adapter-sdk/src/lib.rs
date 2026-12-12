@@ -821,12 +821,17 @@ pub trait Adapter: Sized + 'static {
     /// large, so return its error with `?`. A file you know is longer than
     /// the cap, or than your server's own limit, is
     /// [`LooseAnswer::TooLarge`], with nothing written: never answer part of
-    /// a file. A key your view did not name is [`SourceError::Protocol`].
+    /// a file.
     ///
     /// Once your server no longer has the file: where `payload` holds it
     /// (an item you keep messages as, which the loose file names by its
     /// `item`), write its bytes from there and answer [`LooseAnswer::Kept`]
     /// with when it was kept; else answer [`LooseAnswer::Gone`].
+    ///
+    /// You may refuse a key no view of `at` named as
+    /// [`SourceError::Protocol`], where you can tell. Once your server
+    /// dropped the item you cannot say what your view once named, so answer
+    /// `Kept` or `Gone` then. The contract battery asks no such key.
     ///
     /// The default reads none (`None`): name no loose file without it.
     /// Built against 1.12.0 or earlier, it does not exist, and knobas reads

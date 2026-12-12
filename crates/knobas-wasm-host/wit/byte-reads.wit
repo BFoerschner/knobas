@@ -86,13 +86,20 @@ interface loose-files {
     /// component's page, `{"item": "<source>:<key>"}` for an item's detail.
     /// `payload` is the payload the mirror holds live of the item the loose
     /// file names, where it names one; knobas never reads it itself. Answers
-    /// JSON: `{"answer": "read" | {"too_large": {"size": N | null}} | null}`.
+    /// JSON: `{"answer": "read" | {"kept": {"at": RFC 3339}} |
+    /// {"too_large": {"size": N | null}} | "gone" | null}`.
     /// `"read"` is: what it wrote is the whole file, read from the server
-    /// now. `too_large` is a file longer than the cap, with nothing written,
-    /// its size where known. `null` is "this adapter reads no loose files",
-    /// as the trait's default. Asked on a person's press, never by the watch:
-    /// it has the adapter's HTTP allowance. A key the view did not name is a
-    /// `protocol` error; a failed read is an error.
+    /// now. `kept` is: what it wrote is the whole file, taken from `payload`
+    /// once the server no longer has it, and `at` is when that payload was
+    /// written (#2843). `too_large` is a file longer than the cap, with
+    /// nothing written, its size where known. `"gone"` is a file the server
+    /// no longer has and no `payload` holds, with nothing written (#2843).
+    /// `null` is "this adapter reads no loose files", as the trait's default.
+    /// Asked on a person's press, never by the watch: it has the adapter's
+    /// HTTP allowance. A failed read is an error. The adapter may refuse a
+    /// key no view of `at` named as a `protocol` error, where it can tell:
+    /// once its server dropped the item it cannot, and answers `kept` or
+    /// `"gone"`. The contract battery asks no such key.
     loose-bytes: func(instance: instance, at: json, key: string, payload: option<json>, cap: u64) -> result<json, source-error>;
 }
 

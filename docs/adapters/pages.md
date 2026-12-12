@@ -627,7 +627,7 @@ It answers one of four outcomes, and knobas says each in its own words in the fi
 | `TooLarge { size }` | the file is past `sink.cap()` or your server's own limit | nothing | its size where you know it, and whose limit refused it |
 | `Gone` | your server no longer has it, and no payload you were handed holds it | nothing | that the server no longer has it |
 
-Never answer part of a file: knobas reads a loose file whole or not at all. A write past the cap fails, and knobas answers the read as too large whatever you then return, so pass the sink's error on with `?`. A key no view of that address named is `SourceError::Protocol`, and so is an address that names no loose file. A failure to read is an error like any other read's. `Ok(None)`, the default, says your adapter reads no loose files at all: then name none.
+Never answer part of a file: knobas reads a loose file whole or not at all. A write past the cap fails, and knobas answers the read as too large whatever you then return, so pass the sink's error on with `?`. You may refuse a key no view of that address named, or an address that names no loose file, as `SourceError::Protocol`, where you can tell, as the fixture does. Once your server dropped the item you cannot say what its view once named, and that is when you answer `Kept` or `Gone` ([The payload](#the-payload)). The battery asks no such key. A failure to read is an error like any other read's. `Ok(None)`, the default, says your adapter reads no loose files at all: then name none.
 
 The fixture's read answers the three outcomes of a failed transfer's extra messages by their keys, and reads a message from its table up to its own limit, 1 MiB:
 
