@@ -357,7 +357,7 @@ direct-action: func(instance: instance, action: json) -> result<json, source-err
 
 **Declare it.** The descriptor's `direct_actions` lists each source action that may be sent this way, `{"id": "test_lane_settings", "check": true}`, each one of your `source_actions`, named once; a form's `test` must be one declared as a check, and on a form with a `secret` field its `save` one declared without `check` (clauses 46 and 47; install refuses a list that is not your source actions, each once). knobas calls `direct-action` only for one declared, and refuses any other by name without a call; refuse one yourself by name too (clause 47 sends you every source action you do not declare direct, and expects `protocol` with no status).
 
-**How the host holds it.** As it holds `passwords-write`, with no permission: every log line you write during the call is dropped, none of its requests is sent a second time, and every secret value the action carried is redacted from the error you answer. A check is followed by no read; after a direct write that is done, knobas reads the target again (#2875).
+**How the host holds it.** As it holds `passwords-write`, with no permission: every log line you write during the call is dropped, none of its requests is sent a second time, and every secret value the action carried is redacted from the error you answer and from a `done` answer's `line` and a `refused` answer's `reason`. A check is followed by no read; after a direct write that is done, knobas reads the target again (#2875).
 
 A component that does not export it, any built against 1.14.0 or earlier, has its `direct_actions` dropped, so it declares none. The Rust SDK's `Adapter::direct_action` refuses every action by name.
 
