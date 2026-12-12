@@ -888,6 +888,13 @@ export function seed(params: URLSearchParams): void {
     };
     if (wiki.last_run) wiki.last_run = { ...wiki.last_run, outcome: "unauthorized", error: wiki.health.detail };
   }
+  // `?fake-failed-run` (#2929): Jira's last run ended in `error`, while its health still holds the boards line an earlier
+  // good run left out. Only Jira and Confluence stay, so the status bar names each source rather than a rollup.
+  if (params.has("fake-failed-run")) {
+    FIXTURE_SOURCES.splice(0, FIXTURE_SOURCES.length, ...FIXTURE_SOURCES.filter((source) => source.id === "jira" || source.id === "confluence"));
+    const jira = FIXTURE_SOURCES.find((source) => source.id === "jira")!;
+    if (jira.last_run) jira.last_run = { ...jira.last_run, outcome: "error", error: "the search answered 502 Bad Gateway" };
+  }
   if (params.has("pw-second") && !FIXTURE_SOURCES.some((source) => source.id === VAULT_SOURCE)) {
     FIXTURE_SOURCES.push({
       ...fixtureSource(VAULT_SOURCE, "harbour-vault", "Harbour vault", "https://vault.harbour.example", "ok", 2, 99, "Pat"),

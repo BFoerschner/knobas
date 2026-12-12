@@ -28,7 +28,7 @@
   /** The reads the status bar needs, injectable so a test needs no bridge. */
   export interface TfShellPorts {
     /** The source list: the status bar's names, and each source's role claims (#1196) and misses (#1199). */
-    listSources: () => Promise<(Pick<Summary, "id" | "display_name" | "roles" | "role_misses"> & Partial<Pick<Summary, "enabled">>)[]>;
+    listSources: () => Promise<(Pick<Summary, "id" | "display_name" | "roles" | "role_misses"> & Partial<Pick<Summary, "enabled" | "auth_kind" | "sync_by_hand" | "last_run">>)[]>;
     syncStatus: () => Promise<SyncRow[]>;
     listen: (event: string, handler: (event: { payload: unknown }) => void) => Promise<() => void>;
     /** *Pages kept open* as stored (#2247), read once the database answers; the default stands without it. */
@@ -636,7 +636,8 @@
   });
 
   // ---- the status bar's reads, once the database can answer ----
-  let sources = $state<Pick<SourceSummary, "id" | "display_name">[] | null>(null);
+  // `last_run` is what a failed run's reading names as its error (#2929).
+  let sources = $state<(Pick<SourceSummary, "id" | "display_name"> & Partial<Pick<SourceSummary, "auth_kind" | "sync_by_hand" | "last_run">>)[] | null>(null);
   let sync = $state<SourceSyncStatus[]>([]);
   /** Moves on each set or clear of a state colour (spec #2463): the page host drops its hidden pages then. */
   let recoloured = $state(0);
