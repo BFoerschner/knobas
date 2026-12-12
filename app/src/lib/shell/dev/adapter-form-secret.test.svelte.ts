@@ -3,7 +3,8 @@
  * what was typed on *Show*, is marked *changed* with neither value, and left empty is unchanged. A *Save* that changes it
  * is sent directly, never queued: *Saving…* while it is out, the input kept as typed; done, the code is dropped and the
  * view read again; a refusal keeps the input with the fixture's reason; no answer says it may have been stored. With the
- * source silent it fails at once and keeps the input. Under a watch read, a typed code says *Changed on the source*
+ * source silent it fails at once and keeps the input; held behind the source's four reads in flight, it is dropped by
+ * *Discard* and checks the silence again when its turn comes. Under a watch read, a typed code says *Changed on the source*
  * where whether one is set changed.
  */
 import { flushSync } from "svelte";
@@ -11,6 +12,7 @@ import { expect, test } from "vitest";
 
 import type { DirectAction } from "../../ipc/entity";
 import type { DirectReply } from "../../ipc/sources";
+import { heldInFlight, IN_FLIGHT_MOST, unanswered } from "../../tf/adapter-page/watch.svelte";
 import { dialog, dialogButton, key, openPage, press, reads, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
@@ -202,6 +204,72 @@ test("Discard while Saving… is out drops the typed code from the page kept for
   await until(() => form() !== null, "the page never came back");
   expect(gate().value, "nothing of the typed code kept").toBe("");
   expect(marks()).toEqual([]);
+});
+
+/** Four of the yard's page reads out, each landing when its function is called: a fifth call waits for one. */
+function fourOut(): { landed: (() => void)[]; out: Promise<void>[] } {
+  const landed: (() => void)[] = [];
+  const out = Array.from({ length: IN_FLIGHT_MOST }, () => heldInFlight("a-yard", () => new Promise<void>((resolve) => landed.push(resolve))));
+  return { landed, out };
+}
+
+test("a Save held behind the yard's four reads and discarded on the way out is never sent", async () => {
+  await openSettings("feeder");
+  const { landed, out } = fourOut();
+  type(gate(), "Quay-Lantern");
+  press(button("Save"));
+  await until(() => said()?.text === "Saving…", "the save never went");
+
+  press(navEntry("Inbox"));
+  await until(() => dialog() !== null, "leaving asked nothing while the save was held");
+  press(dialogButton("Discard"));
+  await until(() => location.hash.startsWith("#/inbox"), "Discard never went to the Inbox");
+  for (const land of landed) land();
+  await Promise.all(out);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(sent, "the discarded code was sent once a read landed").toEqual([]);
+});
+
+test("a Save held behind the yard's four reads checks the silence again when its turn comes, and sends nothing to a silent yard", async () => {
+  await openSettings("reefer");
+  const { landed, out } = fourOut();
+  type(gate(), "Quay-Lantern");
+  press(button("Save"));
+  await until(() => said()?.text === "Saving…", "the save never went");
+  unanswered.set("a-yard", "the yard did not answer within 30 s");
+  landed.shift()!();
+  await until(() => said()?.text !== "Saving…", "the held save never answered");
+  expect(said()).toEqual({ text: "Harbour yard did not answer, so nothing was saved: the yard did not answer within 30 s", tone: "err" });
+  expect(sent, "nothing sent to a silent yard").toEqual([]);
+  expect(gate().value, "the input kept").toBe("Quay-Lantern");
+  for (const land of landed) land();
+  await Promise.all(out);
+});
+
+test("Discard while Saving… frees the form on the page kept for the way back, and the late answer says nothing", async () => {
+  await openSettings("feeder");
+  let land: (() => void) | null = null;
+  answer = () => new Promise((resolve) => (land = () => resolve({ kind: "refused", reason: "the yard is closed" } satisfies DirectReply)));
+  type(gate(), "Quay-Lantern");
+  press(button("Save"));
+  await until(() => sent.length === 1, "the save never went");
+
+  press(navEntry("Inbox"));
+  await until(() => dialog() !== null, "leaving asked nothing while the save was out");
+  press(dialogButton("Discard"));
+  await until(() => location.hash.startsWith("#/inbox"), "Discard never went to the Inbox");
+  press(navEntry("Survey desk"));
+  await until(() => form() !== null, "the page never came back");
+  expect(said(), "nothing said of a save that was discarded").toBeNull();
+  expect(gate().readOnly, "the form is held as if the save were still out").toBe(false);
+  type(field("Speed limit"), "30");
+  expect(marks()).toEqual(["was 40 → is 30"]);
+  expect(button("Save").getAttribute("aria-disabled")).toBeNull();
+
+  land!();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(said(), "the late answer says nothing").toBeNull();
+  expect(field("Speed limit").value, "the new edit kept").toBe("30");
 });
 
 test("a refused save keeps the input and says the fixture's reason; one with no answer says it may have been stored", async () => {

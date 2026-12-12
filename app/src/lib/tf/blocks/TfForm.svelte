@@ -34,7 +34,9 @@
   field is held as typed until the answer, and no read prunes an edit meanwhile. Done says *Saved.* (or the source's
   line) and drops the typed secret; the page reads the view again, which takes the other marks away. A refusal keeps the
   input and says the source's reason; no answer says it may have been stored, and it is not sent again. What was typed
-  lives in this component alone and goes with it.
+  lives in this component alone and goes with it: *Discard*, or the form gone, drops a *Save* or *Test* still waiting
+  behind the source's four reads in flight, never sent, and frees the form at once; the answer of one already out lands
+  nowhere.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -150,7 +152,7 @@
     said = TESTING;
     let answer: Said;
     try {
-      answer = saidOf(await direct({ id: block.test.id, item: block.item ?? null, fields: directFields(block.fields, edits) }));
+      answer = saidOf(await direct({ id: block.test.id, item: block.item ?? null, fields: directFields(block.fields, edits), signal: calls.signal }));
     } catch (error) {
       answer = saidOfError(error);
     }
@@ -167,13 +169,20 @@
 
   /** Each *Discard* counts: a direct *Save*'s answer that comes after one lands nowhere. */
   let discards = 0;
+  /** Aborted on *Discard* and when the form goes: a direct call still waiting behind the source's four is never sent. */
+  let calls = new AbortController();
 
   /**
    * Every field back to its value as read, the typed secrets gone, also while a direct *Save* is out: *Discard* on the
-   * way out keeps nothing of the edit, and the page may stay mounted for the way back.
+   * way out keeps nothing of the edit, and the page may stay mounted for the way back. A direct call still waiting to go
+   * is dropped with what was typed; one already out can't be called back, and its answer lands nowhere, so the form is
+   * free at once rather than held until it comes.
    */
   function discard(): void {
     discards += 1;
+    calls.abort();
+    calls = new AbortController();
+    saving = false;
     edits = new Map();
     began = new Map();
     shown = new Set();
@@ -182,6 +191,7 @@
 
   // While a field holds unsaved input, a change of address asks *Discard your changes?* first; *Discard* drops it here.
   onMount(() => holdLeaving({ unsaved: () => edits.size > 0, discard }));
+  onMount(() => () => calls.abort());
 
   function save(): void {
     if (blocked !== null || saving) return;
@@ -204,17 +214,15 @@
     let answer: Said;
     let done = false;
     try {
-      const reply = await direct({ id: block.save.id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: true });
+      const reply = await direct({ id: block.save.id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: true, signal: calls.signal });
       answer = saidOfSave(reply);
       done = reply.kind === "done";
     } catch (error) {
       answer = saidOfSaveError(error);
     }
-    if (round !== discards) {
-      // Discarded while it was out: nothing of the edit is left to keep or drop, and nobody waits for the answer.
-      saving = false;
-      return;
-    }
+    // Discarded while it was out: nothing of the edit is left to keep or drop, the form was freed then, and nobody waits
+    // for the answer.
+    if (round !== discards) return;
     if (done) {
       const secret = new Set(block.fields.filter((field) => field.kind.type === "secret").map((field) => field.id));
       edits = new Map([...edits].filter(([field]) => !secret.has(field)));

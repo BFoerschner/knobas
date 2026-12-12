@@ -59,13 +59,15 @@
   /**
    * A form's *Test* as the form hands it to the page (#2874): the source action's id, the item it targets (`null`: the
    * address the form stands on), and every field as read and as edited. `writes` is a *Save* that changes a secret
-   * (#2875), a direct write: the page reads its view again once it is done.
+   * (#2875), a direct write: the page reads its view again once it is done. `signal` aborted drops a call still waiting
+   * behind the source's four in flight, never sent (spec #2870: a typed secret waits nowhere once the edit is gone).
    */
   export interface DirectCall {
     id: string;
     item: string | null;
     fields: DirectField[];
     writes?: boolean;
+    signal?: AbortSignal;
   }
 
   /** One item of a bulk (#2800): the row's own action, and where it was pressed. */
