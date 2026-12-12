@@ -145,12 +145,12 @@
   }
 
   /**
-   * Send source action `id` directly with every field as it stands (`writes`: a *Save* that changes a secret), through
-   * `direct`; what the form says of its answer in `words`, and whether it was done.
+   * Send source action `id` directly with every field as it stands, through `direct`, as a write where `words` says so (a
+   * *Save* that changes a secret); what the form says of its answer in `words`, and whether it was done.
    */
-  async function callDirect(direct: (call: DirectCall) => Promise<DirectReply>, id: string, words: DirectWords, writes: boolean): Promise<{ answer: Said; done: boolean }> {
+  async function callDirect(direct: (call: DirectCall) => Promise<DirectReply>, id: string, words: DirectWords): Promise<{ answer: Said; done: boolean }> {
     try {
-      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits), writes, signal: calls.signal });
+      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: words.writes, signal: waiting.signal });
       return { answer: saidOfReply(reply, words), done: reply.kind === "done" };
     } catch (error) {
       return { answer: saidOfFailure(error, words), done: false };
@@ -164,7 +164,7 @@
     const mine = asked;
     testing = true;
     said = TESTING;
-    const { answer } = await callDirect(direct, block.test.id, TEST_WORDS, false);
+    const { answer } = await callDirect(direct, block.test.id, TEST_WORDS);
     if (mine !== asked) return;
     said = answer;
     saidFor = "test";
@@ -179,7 +179,7 @@
   /** Each *Discard* counts: a direct *Save*'s answer that comes after one lands nowhere. */
   let discards = 0;
   /** Aborted on *Discard* and when the form goes: a direct call still waiting behind the source's four is never sent. */
-  let calls = new AbortController();
+  let waiting = new AbortController();
 
   /**
    * Every field back to its value as read, the typed secrets gone, also while a direct *Save* is out: *Discard* on the
@@ -189,8 +189,8 @@
    */
   function discard(): void {
     discards += 1;
-    calls.abort();
-    calls = new AbortController();
+    waiting.abort();
+    waiting = new AbortController();
     saving = false;
     edits = new Map();
     began = new Map();
@@ -200,7 +200,7 @@
 
   // While a field holds unsaved input, a change of address asks *Discard your changes?* first; *Discard* drops it here.
   onMount(() => holdLeaving({ unsaved: () => edits.size > 0, discard }));
-  onMount(() => () => calls.abort());
+  onMount(() => () => waiting.abort());
 
   function save(): void {
     if (blocked !== null || saving) return;
@@ -220,7 +220,7 @@
     saving = true;
     said = SAVING;
     saidFor = "save";
-    const { answer, done } = await callDirect(direct, block.save.id, SAVE_WORDS, true);
+    const { answer, done } = await callDirect(direct, block.save.id, SAVE_WORDS);
     // Discarded while it was out: nothing of the edit is left to keep or drop, the form was freed then, and nobody waits
     // for the answer.
     if (round !== discards) return;

@@ -196,19 +196,21 @@ export const SAVING: Said = { tone: "muted", text: "Saving…" };
 
 /**
  * The words a direct call's answer is said in, *Test*'s or a direct *Save*'s: what a done one with no line of the
- * source's says, what heads a refusal's reason, and what heads an error.
+ * source's says, what heads a refusal's reason, and what heads an error; and whether the call writes (a *Save* that
+ * changes a secret, after which the page is read again) or only checks.
  */
 export interface DirectWords {
+  writes: boolean;
   done: string;
   refused: string;
   failed: string;
 }
 
 /** *Test*'s words (#2874): it passed, *The test failed: <reason>*, *Could not test: <error>*. */
-export const TEST_WORDS: DirectWords = { done: "The test passed. Nothing was saved.", refused: "The test failed", failed: "Could not test" };
+export const TEST_WORDS: DirectWords = { writes: false, done: "The test passed. Nothing was saved.", refused: "The test failed", failed: "Could not test" };
 
 /** A direct *Save*'s words (#2875): *Saved.*, *Not saved: <reason>*, *Could not save: <error>*. */
-export const SAVE_WORDS: DirectWords = { done: "Saved.", refused: "Not saved", failed: "Could not save" };
+export const SAVE_WORDS: DirectWords = { writes: true, done: "Saved.", refused: "Not saved", failed: "Could not save" };
 
 /**
  * What a direct call answered, as the form says it in `words`, where the mockup's status line stands: the source's line,
