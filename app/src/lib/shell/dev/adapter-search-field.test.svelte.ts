@@ -7,7 +7,7 @@ import { expect, test } from "vitest";
 
 import { SEARCH_PAUSE_MS } from "../../tf/blocks/TfBlockFilters.svelte";
 
-import { advanceWatch, choice, choose, cells, drawnRows, lines, openYard, reads, searchField, table, text, typeSearch, until, usePageHarness } from "./page-harness";
+import { advanceWatch, choice, choose, cells, drawnRows, lines, openYard, pills, reads, searchField, table, text, typeSearch, until, usePageHarness } from "./page-harness";
 
 usePageHarness();
 
@@ -39,4 +39,18 @@ test("the search's choice of field reads the address again and narrows by the fi
   expect(location.hash).not.toContain("in=");
   expect(choice("Search in")).toEqual(["Key*", "Container"]);
   expect(table()).toBe(drawn);
+});
+
+/** How many transfers the filter bar's pills count, together: one pill each state. */
+const counted = (): number => pills().reduce((sum, one) => sum + Number(one.replace(/\*$/, "").split(" ").at(-1)), 0);
+
+test("a range chosen with the focus left on its select: the filter bar counts the narrowed table (#2913)", async () => {
+  await openYard();
+  expect(counted(), "the pills count every transfer the table lists").toBe(drawnRows().length);
+
+  choose("Started", "Last 5 minutes");
+  expect(document.activeElement?.getAttribute("aria-label"), "the reader is still on the choice").toBe("Started");
+  await until(() => reads.at(-1) === "a-yard ?range=5m", `a read of the range: ${JSON.stringify(reads.slice(-2))}`);
+  await until(() => drawnRows().length < 39, "the narrowed table never drew");
+  expect(counted(), "a read lands under a choice, which holds no half-typed words").toBe(drawnRows().length);
 });

@@ -579,12 +579,17 @@ export function choice(name: string): string[] {
   return [...select.options].map((option) => `${text(option)}${option.selected ? "*" : ""}`);
 }
 
-/** Picks the option with exactly the words `option` in the shown page's select named `name`, as a reader does (#2824). */
+/**
+ * Picks the option with exactly the words `option` in the shown page's select named `name`, as a reader does (#2824):
+ * the select keeps the focus, and fires `input` then `change`, as a browser's does (#2913).
+ */
 export function choose(name: string, option: string): void {
   const select = selectNamed(name);
   const found = [...select.options].find((one) => text(one) === option);
   if (!found) throw new Error(`no option "${option}" in "${name}": ${JSON.stringify(choice(name))}`);
+  select.focus();
   select.value = found.value;
+  select.dispatchEvent(new Event("input", { bubbles: true }));
   select.dispatchEvent(new Event("change", { bubbles: true }));
   flushSync();
 }

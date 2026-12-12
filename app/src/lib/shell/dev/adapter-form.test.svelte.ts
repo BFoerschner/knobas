@@ -58,9 +58,12 @@ function type(label: string, value: string): void {
   flushSync();
 }
 
+/** Picks `value` in a choice, as a reader does: it keeps the focus, and fires `input` then `change`, as a select does. */
 function pick(label: string, value: string): void {
   const select = field<HTMLSelectElement>(label);
+  select.focus();
   select.value = value;
+  select.dispatchEvent(new Event("input", { bubbles: true }));
   select.dispatchEvent(new Event("change", { bubbles: true }));
   flushSync();
 }
@@ -220,6 +223,39 @@ test("under the watch an edited field keeps its input and names the source's cha
   expect(sourceChanges()).toEqual([]);
   expect(marks()).toEqual(["was nothing → is Mind the reefer plugs."]);
   expect(field("Night shifts").checked).toBe(false);
+});
+
+test("a read lands under a choice that holds the focus: the pick stays and an untouched field takes the new value (#2913)", async () => {
+  fakeClock(BEFORE_INSPECTION);
+  await openSettings();
+  pick("Mode", "rush");
+  expect(document.activeElement, "the reader is still on the choice").toBe(field("Mode"));
+  expect(field("Night shifts").checked).toBe(false);
+
+  // The next read, a minute on, lands inside the inspection: the source's note and night shifts changed.
+  await advanceWatch(60_000);
+  expect(field<HTMLSelectElement>("Mode").value, "the pick stays").toBe("rush");
+  expect(document.activeElement, "and the reader stays on it").toBe(field("Mode"));
+  expect(marks()).toEqual(["was Steady → is Rush hours"]);
+  expect(field("Night shifts").checked, "the untouched field takes the new value").toBe(true);
+  expect(field("Note").value).toBe("Under inspection");
+});
+
+test("Save pressed with the focus left on a choice, as a click does in WebKit: once it lands the marks are gone (#2913)", async () => {
+  fakeClock();
+  await openSettings();
+  type("Speed limit", "30");
+  pick("Mode", "rush");
+  press(formButton("Save"));
+  expect(document.activeElement, "the focus stays on the choice").toBe(field("Mode"));
+  await advanceWatch(0);
+  expect(echo()).toBe("Save queued");
+
+  await advanceWatch(2_800);
+  expect(echo(), "a read asked after it was sent shows the values themselves").toBe("");
+  expect(marks()).toEqual([]);
+  expect([field("Speed limit").value, field<HTMLSelectElement>("Mode").value]).toEqual(["30", "rush"]);
+  expect(text(shown()?.querySelector(".tf-bside-panel")), "the history beside the form lands too").toContain("Version 2");
 });
 
 /** The lane's head tab called `name`: a link to the same address with one key changed. */
