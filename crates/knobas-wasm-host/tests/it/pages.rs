@@ -1300,6 +1300,81 @@ async fn a_lane_s_settings_change_by_the_clock_under_inspection() {
     );
 }
 
+/// The inspection (#2873) beside the history (#2876): drawn on the form
+/// only, it is no version of the lane, and a revert that lands during it
+/// stamps its time as a save does, so the inspection draws over it no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inspection_is_no_version_and_a_revert_during_it_is_not_drawn_over() {
+    use knobas_source::WriteOp;
+    use knobas_source::view::FormKind;
+
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("scope".into(), vec!["reefer".into()]);
+    address.state.insert("tab".into(), vec!["settings".into()]);
+    // The note as the form draws it, and the history's versions, newest first.
+    let drawn = async |source: &dyn Source| -> (String, Vec<String>) {
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        let blocks = view.every_block();
+        let Some(Block::Form { fields, .. }) = blocks.last().copied() else {
+            panic!("the tab ends in its form: {view:?}");
+        };
+        let FormKind::LongText { value: note } =
+            &fields.iter().find(|f| f.id == "note").unwrap().kind
+        else {
+            panic!("the note is a long text");
+        };
+        let Some(Block::Table { rows, .. }) =
+            blocks.iter().find(|b| matches!(b, Block::Table { .. }))
+        else {
+            panic!("the history is a table: {view:?}");
+        };
+        (note.clone(), rows.iter().map(|r| r.key.clone()).collect())
+    };
+    let write = |id: &str, fields: &[(&str, &str)]| WriteOp::SourceAction {
+        entity: "yard:lane-reefer".to_owned(),
+        id: id.to_owned(),
+        fields: fields
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+    };
+
+    let source = yard(
+        &knobas_wasm_host::load_fixture(),
+        json!({ "lanes": true, "kept_script": true, "now": "2026-12-01T12:30:00Z" }),
+    );
+    source
+        .write(write("save_lane_settings", &[("speed", "30")]))
+        .await
+        .expect("the save lands");
+    ahead(source.as_ref(), 11 * 60).await;
+    assert_eq!(
+        drawn(source.as_ref()).await,
+        (
+            "Under inspection".to_owned(),
+            vec!["Version 2".to_owned(), "Version 1".to_owned()]
+        ),
+        "at 12:41 the form is under inspection, and the history holds no version of it"
+    );
+
+    source
+        .write(write("revert_lane_settings", &[("version", "1")]))
+        .await
+        .expect("the revert lands");
+    assert_eq!(
+        drawn(source.as_ref()).await,
+        (
+            String::new(),
+            vec![
+                "Version 3".to_owned(),
+                "Version 2".to_owned(),
+                "Version 1".to_owned()
+            ]
+        ),
+        "the revert landed since the inspection began: version 1's note, not the inspection's"
+    );
+}
+
 /// Whether `example` is `answer`, shortened: an object may leave fields out,
 /// a list entries, in their order, and a text its end, where it ends in `…`.
 fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {
