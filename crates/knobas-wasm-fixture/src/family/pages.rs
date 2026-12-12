@@ -668,11 +668,21 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     descriptor
         .source_actions
         .extend([CLOSE_GATE, OPEN_GATE].map(str::to_owned));
-    // A lane's *Save* (#2872).
+    // A lane's *Save* (#2872), and a version's *Revert…* (#2876).
     #[cfg(since_1_15)]
     descriptor
         .source_actions
-        .push(crate::lane_settings::SAVE.to_owned());
+        .extend([crate::lane_settings::SAVE, crate::lane_settings::REVERT].map(str::to_owned));
+    // A lane's *Test*, a direct check (#2874).
+    #[cfg(since_1_15)]
+    {
+        descriptor
+            .source_actions
+            .push(crate::lane_settings::TEST.to_owned());
+        descriptor.direct_actions.push(
+            knobas_adapter_sdk::spi::direct::DirectDecl::new(crate::lane_settings::TEST).checking(),
+        );
+    }
 }
 
 /// Perform source action `id` on `entity` (#2748): `None` for an action
@@ -826,25 +836,35 @@ fn tabs(scoped: bool) -> Value {
     tabs
 }
 
-/// Lane `lane`'s settings (#2872): as the source holds them at `now`, or,
-/// where `records` is the mirror's the page is drawn from, as its lane's
-/// record holds them. `None` for no lane of the yard, and for a lane the
-/// records don't hold.
+/// Lane `lane`'s settings (#2872) and its versions (#2876): as the source
+/// holds them at `now` (an inspection under way drawn over the settings,
+/// #2873), or, where `records` is the mirror's the page is drawn
+/// from, as its lane's record holds them. `None` for no lane of the yard,
+/// and for a lane the records don't hold.
 #[cfg(since_1_15)]
 fn lane_settings(
     lane: &str,
     records: Option<&[PageRecord]>,
     now: i64,
-) -> Option<crate::lane_settings::Settings> {
+) -> Option<(
+    crate::lane_settings::Settings,
+    crate::lane_settings::History,
+)> {
+    use crate::lane_settings::{History, Settings};
     match records {
-        None => crate::lane_settings::Settings::at(lane, now),
+        None => Some((Settings::at(lane, now)?, History::of(lane)?)),
         Some(records) => records
             .iter()
             .find(|record| {
                 record.kind == lanes::LANE && record.payload["key"] == format!("lane-{lane}")
             })
             .and_then(|record| {
-                crate::lane_settings::Settings::from_json(&record.payload["settings"])
+                let settings = Settings::from_json(&record.payload["settings"])?;
+                // A record mirrored before its payload carried versions has
+                // its settings alone.
+                let history = History::from_json(&record.payload["versions"])
+                    .unwrap_or_else(|| History::only(settings.clone()));
+                Some((settings, history))
             }),
     }
 }
@@ -1051,14 +1071,17 @@ fn yard(
         "actions": head_actions,
         "tabs": tabs(Narrow::of(state).scope.is_some()),
     })];
-    // A lane's settings, read at a pace of a minute (#2872).
+    // A lane's settings, read at a pace of a minute (#2872), its history
+    // beside them (#2876).
     #[cfg(since_1_15)]
     if tab == Some(crate::lane_settings::TAB)
         && let Some(lane) = Narrow::of(state).scope
     {
         blocks[0]["pace"] = json!("1m");
         blocks.push(match lane_settings(lane, records, now) {
-            Some(settings) => crate::lane_settings::form(source, lane, &settings),
+            Some((settings, history)) => {
+                crate::lane_settings::tab(source, lane, &settings, &history)
+            }
             None => json!({ "type": "text", "markdown": false, "text": format!("The yard has no lane {lane:?}.") }),
         });
         return page(blocks);

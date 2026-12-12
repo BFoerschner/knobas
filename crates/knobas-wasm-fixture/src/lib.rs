@@ -124,7 +124,11 @@
 //! * **`"performs_undeclared": true`** is a guest that declares fewer
 //!   writes than it implements: `write` performs every op it is handed,
 //!   declared or not, and answers a receipt naming it. What the host's own
-//!   refusal of an undeclared op is witnessed with (#1950).
+//!   refusal of an undeclared op is witnessed with (#1950). From the 1.15.0
+//!   build, `direct_action` answers every action too.
+//! * **`"test_asks": "<url>"`** (1.15.0, #2874) makes a lane's *Test* ask
+//!   `GET <url>/yard/<lane>` and then `PUT <url>/yard/<lane>/test` with the
+//!   values first, each once: a stand-in yard a host test watches.
 //! * **The tickets** (ADR-0054, [`tickets`]): with `"tickets": true` two berth
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
@@ -373,6 +377,9 @@ pub struct Fixture {
     descriptor_dwell_ms: u64,
     /// Whether `write` performs every op, declared or not (#1950).
     performs_undeclared: bool,
+    /// Where a lane's *Test* asks the yard first (#2874); empty asks none.
+    #[cfg_attr(not(since_1_15), allow(dead_code))]
+    test_asks: String,
     /// The survey deleted at the source, which no read answers (#2101).
     deleted: Option<String>,
     /// What a sync tells the sink beside its items (#2653).
@@ -525,6 +532,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "log_flood",
                 "descriptor_dwell_ms",
                 "performs_undeclared",
+                "test_asks",
                 "deleted",
                 "walk_whole",
                 "left_out",
@@ -1016,6 +1024,11 @@ impl Adapter for Fixture {
                 .get("performs_undeclared")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
+            test_asks: config
+                .get("test_asks")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             declares_refresh: config
                 .get("declares_refresh")
                 .and_then(serde_json::Value::as_bool)
@@ -1264,6 +1277,7 @@ impl Adapter for Fixture {
                     "log_flood": { "type": "integer" },
                     "descriptor_dwell_ms": { "type": "integer" },
                     "performs_undeclared": { "type": "boolean" },
+                    "test_asks": { "type": "string" },
                     "deleted": { "type": "string" },
                     "declares_refresh": { "type": "boolean" },
                     "docs_breach": { "type": "string" },
@@ -1321,6 +1335,7 @@ impl Adapter for Fixture {
             tree_shape: None,
             tree_sections: None,
             held_shape: None,
+            direct_actions: Vec::new(),
             credential_spelling: self.credential_spelling.clone(),
             undeclared_reasons: Default::default(),
         };
@@ -1440,14 +1455,19 @@ impl Adapter for Fixture {
         {
             return written;
         }
-        // A lane's *Save* on its *Settings* tab (#2872).
+        // A lane's *Save* on its *Settings* tab (#2872), and a version's
+        // *Revert…* beside it (#2876).
         #[cfg(since_1_15)]
         if let WriteOp::SourceAction { entity, id, fields } = &op
-            && id == lane_settings::SAVE
+            && (id == lane_settings::SAVE || id == lane_settings::REVERT)
         {
             self.healthy()?;
-            let now = self.lanes.unwrap_or_default();
-            return lane_settings::save(self.key(entity).unwrap_or_default(), fields, now);
+            return lane_settings::write(
+                id,
+                self.key(entity).unwrap_or_default(),
+                fields,
+                self.lanes,
+            );
         }
         // A transfer's row actions and the yard's gate on the page (#2748, #2749).
         #[cfg(since_1_9)]
@@ -1767,6 +1787,30 @@ impl Adapter for Fixture {
         write: knobas_adapter_sdk::spi::passwords::Write,
     ) -> Result<knobas_adapter_sdk::spi::passwords::Written, SourceError> {
         family::passwords::passwords_write(self, write)
+    }
+
+    /// A lane's *Test* (#2874), the one source action it sends directly;
+    /// any other is refused by name, unless `"performs_undeclared"` makes it
+    /// answer every one, so a test sees the host refuse it first.
+    #[cfg(since_1_15)]
+    fn direct_action(
+        &self,
+        action: knobas_adapter_sdk::spi::direct::DirectAction,
+    ) -> Result<knobas_adapter_sdk::spi::direct::DirectAnswer, SourceError> {
+        self.healthy()?;
+        if action.id == lane_settings::TEST {
+            return lane_settings::test(&self.test_asks, &action);
+        }
+        if self.performs_undeclared {
+            if !self.test_asks.is_empty() {
+                let url = format!("{}/undeclared/{}", self.test_asks, action.id);
+                fetch::send(knobas_adapter_sdk::http::Method::Put, &url, b"")?;
+            }
+            return Ok(knobas_adapter_sdk::spi::direct::DirectAnswer::Done { line: None });
+        }
+        Err(knobas_adapter_sdk::spi::direct::undeclared(
+            &self.id, &action.id,
+        ))
     }
 
     #[cfg(since_1_8)]

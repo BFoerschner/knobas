@@ -805,6 +805,14 @@ where
     // 11. Source actions (#1194, ADR-0029): declared exactly when
     //     `source_action` is, each id once, and one not declared is refused.
     check_source_actions(&*s, &d).await;
+    // 47. Direct actions (spec #2870, #2874, interface 1.15.0): each one the
+    //     descriptor declares direct is a source action it declares, named
+    //     once -- see `direct::check`; and `direct_action` refuses by name,
+    //     with nothing sent (`SourceError::Protocol` with no status), every
+    //     declared source action not declared direct and one nobody declares.
+    //     A declared one is never sent: a direct write would change the
+    //     source.
+    check_direct_actions(&*s, &d).await;
     // 12. Web-address forms (#1475): each names a declared kind and reads as
     //     the paste resolver needs it to -- see `url_forms::check`.
     if let Err(error) = crate::url_forms::check(&d) {
@@ -1165,7 +1173,7 @@ where
                 if let Err(error) = view.check_pictures(keys) {
                     panic!("page_view of {address:?}: clause 45: {error}");
                 }
-                if let Err(error) = view.check_forms(&d.source_actions) {
+                if let Err(error) = view.check_forms(&d.source_actions, &d.direct_actions) {
                     panic!("page_view of {address:?}: clause 46: {error}");
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
@@ -2373,6 +2381,39 @@ async fn check_source_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
         "{UNDECLARED_SOURCE_ACTION:?}, a source action descriptor.source_actions does not declare \
          must be refused with SourceError::Protocol, got {refused:?}"
     );
+}
+
+/// Clause 47: the direct actions declared are source actions, each once, and
+/// `direct_action` refuses by name any it does not declare direct.
+async fn check_direct_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor) {
+    if let Err(error) = crate::direct::check(d) {
+        panic!("descriptor.direct_actions: clause 47: {error}");
+    }
+    let undeclared = d
+        .source_actions
+        .iter()
+        .map(String::as_str)
+        .chain([UNDECLARED_SOURCE_ACTION])
+        .filter(|id| !d.direct_actions.iter().any(|decl| decl.id == *id));
+    for id in undeclared {
+        let refused = s
+            .direct_action(crate::direct::DirectAction {
+                id: id.to_owned(),
+                entity: format!("{}:contract-battery", d.id),
+                address: None,
+                fields: Vec::new(),
+            })
+            .await;
+        assert!(
+            matches!(
+                refused,
+                Err(crate::SourceError::Protocol { status: None, .. })
+            ),
+            "clause 47: direct_action of {id:?}, which descriptor.direct_actions does not declare, \
+             must be refused by name with nothing sent (SourceError::Protocol with no status), got \
+             {refused:?}"
+        );
+    }
 }
 
 /// The data half of the role check (#1199, ADR-0028), held to a corpus that
@@ -4014,6 +4055,17 @@ mod tests {
         /// under its rail's top row opens (`tab=settings`), which clause 33's
         /// loop reaches through the rail alone (clause 46, #2872).
         DrawsAFormNamedAlikeWhereItsRailLeads,
+        /// The same as `DrawsAFormOnATab`, its *Test* `save_thing`, which
+        /// the descriptor declares but not as a direct check (clause 46,
+        /// #2874).
+        DrawsAFormTestedByAQueuedAction,
+        /// Declares the source action `add_label` and `ship_label` as a
+        /// direct action, which `source_actions` does not list (clause 47,
+        /// #2874).
+        DeclaresADirectActionItDoesNotPerform,
+        /// Declares the source action `add_label`, none of them direct, and
+        /// answers *done* to every direct action (clause 47, #2874).
+        PerformsAnUndeclaredDirectAction,
         /// Claims `test:thing` with a page that names the keys `q` and `in`,
         /// whose first address draws a filters block, its search on `q`
         /// with a choice of field on `in`: conforming (clause 41, #2824).
@@ -4144,6 +4196,9 @@ mod tests {
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                    | Behavior::DrawsAFormTestedByAQueuedAction
+                    | Behavior::DeclaresADirectActionItDoesNotPerform
+                    | Behavior::PerformsAnUndeclaredDirectAction
                     | Behavior::PerformsAnUndeclaredSourceAction
                     | Behavior::SourceActionsWithoutTheOp
                     | Behavior::SourceActionOpWithoutActions
@@ -4260,7 +4315,8 @@ mod tests {
                         | Behavior::DrawsAFormWithFieldsNamedAlike
                         | Behavior::DrawsAFormWithAChoiceOffItsOptions
                         | Behavior::DrawsAFormSavingAnUndeclaredAction
-                        | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
+                        | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                        | Behavior::DrawsAFormTestedByAQueuedAction => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4322,7 +4378,10 @@ mod tests {
                     | Behavior::DrawsAFormWithFieldsNamedAlike
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
-                    | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
+                    | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                    | Behavior::DrawsAFormTestedByAQueuedAction
+                    | Behavior::DeclaresADirectActionItDoesNotPerform
+                    | Behavior::PerformsAnUndeclaredDirectAction => {
                         vec!["source_action".into()]
                     }
                     // Something to write, so the capability clause passes and
@@ -4333,13 +4392,32 @@ mod tests {
                 source_actions: match self.behavior {
                     Behavior::DeclaresASourceAction
                     | Behavior::PerformsAnUndeclaredSourceAction
+                    | Behavior::DeclaresADirectActionItDoesNotPerform
+                    | Behavior::PerformsAnUndeclaredDirectAction
                     | Behavior::SourceActionsWithoutTheOp => vec!["add_label".into()],
                     Behavior::RepeatsASourceAction => vec!["add_label".into(), "add_label".into()],
                     Behavior::DrawsAFormOnATab
                     | Behavior::DrawsAFormWithFieldsNamedAlike
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
-                    | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => vec!["save_thing".into()],
+                    | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                    | Behavior::DrawsAFormTestedByAQueuedAction => {
+                        vec!["save_thing".into(), "check_thing".into()]
+                    }
+                    _ => Vec::new(),
+                },
+                direct_actions: match self.behavior {
+                    Behavior::DrawsAFormOnATab
+                    | Behavior::DrawsAFormWithFieldsNamedAlike
+                    | Behavior::DrawsAFormWithAChoiceOffItsOptions
+                    | Behavior::DrawsAFormSavingAnUndeclaredAction
+                    | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
+                    | Behavior::DrawsAFormTestedByAQueuedAction => {
+                        vec![crate::direct::DirectDecl::new("check_thing").checking()]
+                    }
+                    Behavior::DeclaresADirectActionItDoesNotPerform => {
+                        vec![crate::direct::DirectDecl::new("ship_label")]
+                    }
                     _ => Vec::new(),
                 },
                 clone_from: match self.behavior {
@@ -5142,7 +5220,13 @@ mod tests {
                 Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
                     Some(("name", "day", "save_thing"))
                 }
+                Behavior::DrawsAFormTestedByAQueuedAction => Some(("mode", "day", "save_thing")),
                 _ => None,
+            };
+            let test = if self.behavior == Behavior::DrawsAFormTestedByAQueuedAction {
+                "save_thing"
+            } else {
+                "check_thing"
             };
             if let Some((second, value, save)) = form
                 && address.page == "test:thing"
@@ -5159,7 +5243,7 @@ mod tests {
                             { "id": second, "label": "Mode", "kind": { "type": "choice", "value": value,
                               "options": [{ "value": "day", "label": "Day" }, { "value": "night", "label": "Night" }] } },
                         ],
-                        "save": { "id": save } })
+                        "save": { "id": save }, "test": { "id": test } })
                 } else {
                     // Where only the rail leads to the form, the head names
                     // no tab of it.
@@ -5958,6 +6042,16 @@ mod tests {
             }))
         }
 
+        async fn direct_action(
+            &self,
+            action: crate::direct::DirectAction,
+        ) -> Result<crate::direct::DirectAnswer, SourceError> {
+            if self.behavior != Behavior::PerformsAnUndeclaredDirectAction {
+                self.descriptor().declares_direct(&action.id)?;
+            }
+            Ok(crate::direct::DirectAnswer::Done { line: None })
+        }
+
         async fn reachable_transitions(&self, _entity: &str) -> Result<Vec<String>, SourceError> {
             match self.behavior {
                 // A real adapter with a workflow would ask its source here.
@@ -6645,6 +6739,47 @@ mod tests {
         rejects(
             Behavior::DrawsAFormSavingAnUndeclaredAction,
             "clause 46: the save of form \"A thing\" is source action \"store_thing\", which the descriptor does not declare",
+        )
+        .await;
+    }
+
+    /// A form's *Test* is sent directly and nothing is read after it, so its
+    /// action is declared as a direct check (#2874).
+    #[tokio::test]
+    async fn rejects_a_form_tested_by_an_action_not_declared_as_a_direct_check() {
+        rejects(
+            Behavior::DrawsAFormTestedByAQueuedAction,
+            "clause 46: the test of form \"A thing\" is source action \"save_thing\", which the descriptor \
+             does not declare as a direct check",
+        )
+        .await;
+    }
+
+    // -- clause 47: direct actions (#2874) ----------------------------------
+
+    /// The conforming form's *Test* is a declared direct check, and the
+    /// battery never sends it: the mock would answer it.
+    #[tokio::test]
+    async fn accepts_a_direct_check_it_declares_and_refuses_every_other() {
+        run(Behavior::DrawsAFormOnATab)
+            .await
+            .expect("a direct check that is a declared source action, the others refused");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_direct_action_that_is_no_declared_source_action() {
+        rejects(
+            Behavior::DeclaresADirectActionItDoesNotPerform,
+            "descriptor.direct_actions: clause 47: direct action \"ship_label\" is no source action",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_an_adapter_that_sends_a_source_action_it_does_not_declare_direct() {
+        rejects(
+            Behavior::PerformsAnUndeclaredDirectAction,
+            "clause 47: direct_action of \"add_label\", which descriptor.direct_actions does not declare",
         )
         .await;
     }
@@ -8206,6 +8341,7 @@ mod password_tests {
                 tree_shape: None,
                 tree_sections: None,
                 held_shape: None,
+                direct_actions: Vec::new(),
                 credential_spelling: None,
                 undeclared_reasons: Default::default(),
                 by_hand_by_default: true,

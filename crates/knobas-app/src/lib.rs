@@ -1252,6 +1252,9 @@ pub fn invoke_handler<R: tauri::Runtime>()
         // #2863), appended at the foot (§10.8).
         commands::sources::page_values_view,
         commands::sources::set_page_values_view,
+        // A source action sent directly, a form's *Test* (spec #2870, #2874),
+        // appended at the foot (§10.8).
+        commands::sources::direct_action,
     ]
 }
 

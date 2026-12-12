@@ -172,7 +172,9 @@ fn protected_in(write: &Write) -> Needles {
 /// key for a write, and clears it after the call, as it clears the answer's
 /// text once decoded (ADR-0056). `protected`, the values the argument
 /// carries, is redacted from the component's error and the decoder's words.
-async fn secret_call<T: serde::de::DeserializeOwned>(
+/// A source action sent directly is called this way too
+/// (`pages::direct_action`, #2874).
+pub(crate) async fn secret_call<T: serde::de::DeserializeOwned>(
     source: &WasmSource,
     index: ComponentExportIndex,
     mut argument: String,

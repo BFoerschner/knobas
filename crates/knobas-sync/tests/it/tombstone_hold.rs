@@ -100,6 +100,7 @@ impl Source for Wiki {
             passwords: None,
             write_ops: Vec::new(),
             held_shape: None,
+            direct_actions: Vec::new(),
             entity_kinds: vec![KindInfo {
                 id: "page".into(),
                 label: "page".into(),

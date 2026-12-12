@@ -386,3 +386,6 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-bform-acts { display: flex; gap: var(--control-gap); align-items: center; justify-content: flex-end; margin-top: 12px; }
 .tf-bform-grid.tf-formgrid > .tf-bform-f > :is(input, textarea)[readonly] { border-color: transparent; }
 .tf-bform-grid.tf-formgrid > .tf-bform-f > input[aria-invalid="true"] { border-color: var(--err); }
+/* What a form's *Test* answered (#2874): a line at the start of its buttons' row, in the answer's tone. */
+.tf-bform-said { margin: 0 auto 0 0; min-width: 0; font-size: calc(var(--t-xs) * var(--fs)); line-height: 1.3; font-weight: 600; color: var(--ink-2); }
+.tf-bform-said.tf-ok { color: var(--ok); } .tf-bform-said.tf-warn { color: var(--warn); } .tf-bform-said.tf-err { color: var(--err); } .tf-bform-said.tf-info { color: var(--info); }

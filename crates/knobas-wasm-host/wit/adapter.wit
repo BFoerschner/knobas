@@ -28,7 +28,9 @@
 /// `loose-files` to `byte-reads.wit` (#2842) and a block and its loose files
 /// that cross inside a view's JSON (spec #2838). 1.14.0 adds no file
 /// and no function, only blocks and fields that cross inside a view's
-/// JSON (spec #2857). 1.15.0 opens empty (#2871). Each
+/// JSON (spec #2857). 1.15.0 adds no file, only `direct-actions` to
+/// `pages.wit` (#2874) and a block that crosses inside a view's JSON
+/// (#2872). Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the

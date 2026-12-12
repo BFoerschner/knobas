@@ -220,6 +220,9 @@ fn export_roots(cfg: &Config) -> Result<(), ExportError> {
     knobas_source::page::PageAddress::export_all(cfg)?;
     knobas_source::view::LooseAt::export_all(cfg)?;
     crate::commands::sources::LooseRead::export_all(cfg)?;
+    // A source action sent directly (#2874): what the shell sends, and what it answers.
+    knobas_source::direct::DirectAction::export_all(cfg)?;
+    crate::sources::crud::DirectReply::export_all(cfg)?;
     knobas_source::page::PageRail::export_all(cfg)?;
     knobas_source::view::Crumb::export_all(cfg)?;
     knobas_source::view::EntryKind::export_all(cfg)?;

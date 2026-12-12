@@ -15,15 +15,36 @@
 //! is no number (an empty one is none), a mode it has no option for, a blank
 //! name and a field the form doesn't draw, with the fixture's reason.
 //!
+//! *Test* (#2874) is the source action [`TEST`], declared as a direct check:
+//! sent at once with every field of the form, it refuses a speed limit over
+//! [`FASTEST`] km/h with a reason, accepts anything else with a line, and
+//! changes nothing. Where its config's `test_asks` names a yard it asks
+//! there first, reading the lane (`GET <test_asks>/yard/<lane>`) and then
+//! handing it the values (`PUT <test_asks>/yard/<lane>/test`), so a host test
+//! can see each request sent once and its refusal's words redacted.
+//!
+//! Beside the form stands the lane's history (#2876, [`tab`]): a *table* of
+//! its versions in a *side panel*, one row a version, newest first, the
+//! newest marked current. Each earlier version offers *Revert…*, the source
+//! action [`REVERT`] on the lane's item, which asks in the fixture's
+//! sentence and is queued. A landed save or revert keeps its settings as a
+//! new version ([`keep`]); the lane's item carries the versions in its
+//! payload too, so a draw from the mirror shows the history the source
+//! last handed.
+//!
 //! **The settings change by the clock now and then** (#2873), so a test can
 //! see a field change under an edit: from each hour's 40th minute to its
 //! 45th by the yard's clock ([`INSPECTION`]) a lane is under inspection, its
-//! note says so and its night shifts are on, unless a save landed since the
-//! inspection began. A save keeps the settings as the form drew them, with
-//! its changed fields set, and when it landed. The lane's payload carries the
-//! settings as saved, with no inspection.
+//! note says so and its night shifts are on, unless a save or a revert
+//! landed since the inspection began ([`Settings::at`]). A save keeps the
+//! settings as the form drew them, with its changed fields set. The
+//! inspection is drawn on the form only: the kept settings, the versions
+//! and the lane's payload don't change with it.
 
 use crate::lanes;
+use knobas_adapter_sdk::log::{Level, log};
+use knobas_adapter_sdk::spi::Tone;
+use knobas_adapter_sdk::spi::direct::{DirectAction, DirectAnswer, DirectLine};
 use knobas_adapter_sdk::{SourceError, WriteReceipt, memory};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -34,11 +55,26 @@ pub(crate) const TAB: &str = "settings";
 /// The source action a lane's *Save* queues, declared in the descriptor.
 pub(crate) const SAVE: &str = "save_lane_settings";
 
+/// The source action an earlier version's *Revert…* queues (#2876),
+/// declared in the descriptor, with the version's number as `version`.
+pub(crate) const REVERT: &str = "revert_lane_settings";
+
+/// The source action a lane's *Test* sends directly, declared a check
+/// (#2874).
+pub(crate) const TEST: &str = "test_lane_settings";
+
+/// The fastest a lane may be set to, in km/h: *Test* refuses a speed limit
+/// over it.
+const FASTEST: f64 = 40.0;
+
 /// What the kept memory holds a lane's settings under, before its key.
 const KEPT: &str = "lane-settings-";
 
-/// When a save of a lane's settings landed, in the yard's seconds, under
-/// this before its key.
+/// What the kept memory holds a lane's versions under, before its key.
+const VERSIONS: &str = "lane-versions-";
+
+/// When a save or a revert of a lane's settings landed, in the yard's
+/// seconds, under this before its key (#2873).
 const SAVED_AT: &str = "lane-settings-at-";
 
 /// The inspection's note, and the seconds of each hour it lasts, from and to.
@@ -75,13 +111,15 @@ impl Settings {
         )
     }
 
-    /// Lane `key`'s settings as the source holds them at `now`, the yard's
-    /// clock: an inspection under way since no save lands on them.
+    /// Lane `key`'s settings as the form draws them at `now`, the yard's
+    /// clock (#2873): an inspection under way since no save or revert lands
+    /// on them.
     pub(crate) fn at(key: &str, now: i64) -> Option<Self> {
         let mut settings = Self::of(key)?;
         let into = now.rem_euclid(3_600);
         let began = now - into + INSPECTION.1;
-        let saved = memory::get_text(&format!("{SAVED_AT}{key}")).and_then(|at| at.trim().parse::<i64>().ok());
+        let saved = memory::get_text(&format!("{SAVED_AT}{key}"))
+            .and_then(|at| at.trim().parse::<i64>().ok());
         if (INSPECTION.1..INSPECTION.2).contains(&into) && saved.is_none_or(|at| at < began) {
             INSPECTION.0.clone_into(&mut settings.note);
             settings.night = true;
@@ -145,6 +183,245 @@ impl Settings {
     }
 }
 
+/// A field's value in a lane's settings, in words, as the form says it.
+type Say = fn(&Settings) -> String;
+
+/// Field by field, in the form's order: its label, and its value in words.
+const SAID: [(&str, Say); 5] = [
+    ("Name", |s| s.name.clone()),
+    ("Note", |s| s.note.clone()),
+    ("Speed limit", |s| s.speed.clone()),
+    ("Mode", |s| {
+        MODES
+            .iter()
+            .find(|(mode, _)| *mode == s.mode)
+            .map_or_else(|| s.mode.clone(), |(_, label)| (*label).to_owned())
+    }),
+    ("Night shifts", |s| {
+        if s.night { "on" } else { "off" }.to_owned()
+    }),
+];
+
+/// What changed from `before` to `after`: each changed field as `Label
+/// value`, the value it took (the version before holds what it was, and a
+/// table cell is cut, not wrapped); `First settings` where there is no
+/// version before.
+fn changes(before: Option<&Settings>, after: &Settings) -> String {
+    let Some(before) = before else {
+        return "First settings".to_owned();
+    };
+    let said: Vec<String> = SAID
+        .iter()
+        .filter_map(|(label, say)| {
+            let (was, is) = (say(before), say(after));
+            let changed = was != is;
+            let word = |value: String| {
+                if value.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    value
+                }
+            };
+            changed.then(|| format!("{label} {}", word(is)))
+        })
+        .collect();
+    if said.is_empty() {
+        "Nothing changed".to_owned()
+    } else {
+        said.join("; ")
+    }
+}
+
+/// One version of a lane's settings (#2876).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Version {
+    /// From 1, the lane's first settings.
+    number: u32,
+    /// When it was kept, on the yard's clock; `None` for the first settings
+    /// and for a change the fixture didn't make.
+    at: Option<i64>,
+    /// The version a revert went back to.
+    from: Option<u32>,
+    settings: Settings,
+}
+
+/// A lane's versions, oldest first, never empty (#2876).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct History(Vec<Version>);
+
+impl History {
+    /// Lane `key`'s versions: those kept, else its first settings as
+    /// version 1; and where its kept settings changed past the newest kept
+    /// version outside the fixture's writes (a test's `kept:set`, standing
+    /// in for a change another client saved, which a source keeps as a
+    /// version), those as the newest version, so the newest is always the
+    /// settings the lane holds. The next landed write keeps it under that
+    /// number. `None` for no lane of the yard.
+    pub(crate) fn of(key: &str) -> Option<Self> {
+        let settings = Settings::of(key)?;
+        let mut versions = memory::get_text(&format!("{VERSIONS}{key}"))
+            .and_then(|kept| serde_json::from_str::<Value>(&kept).ok())
+            .and_then(|kept| Self::from_json(&kept))
+            .unwrap_or_else(|| {
+                Self(vec![Version {
+                    number: 1,
+                    at: None,
+                    from: None,
+                    settings: first(key).unwrap_or_else(|| settings.clone()),
+                }])
+            });
+        if versions.newest().settings != settings {
+            let number = versions.newest().number + 1;
+            versions.0.push(Version {
+                number,
+                at: None,
+                from: None,
+                settings,
+            });
+        }
+        Some(versions)
+    }
+
+    /// `settings` alone, as version 1: the history of a lane whose record
+    /// was mirrored before its payload carried versions.
+    pub(crate) fn only(settings: Settings) -> Self {
+        Self(vec![Version {
+            number: 1,
+            at: None,
+            from: None,
+            settings,
+        }])
+    }
+
+    /// The versions a lane's payload carries, as [`Self::to_json`] wrote
+    /// them; `None` for none.
+    pub(crate) fn from_json(json: &Value) -> Option<Self> {
+        let versions = json
+            .as_array()?
+            .iter()
+            .map(|one| {
+                Some(Version {
+                    number: u32::try_from(one.get("number")?.as_u64()?).ok()?,
+                    at: one.get("at").and_then(Value::as_i64),
+                    from: one
+                        .get("from")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok()),
+                    settings: Settings::from_json(one.get("settings")?)?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!versions.is_empty()).then_some(Self(versions))
+    }
+
+    /// What a lane's payload carries of them, under `"versions"`.
+    pub(crate) fn to_json(&self) -> Value {
+        self.0
+            .iter()
+            .map(|v| json!({ "number": v.number, "at": v.at, "from": v.from, "settings": v.settings.to_json() }))
+            .collect()
+    }
+
+    fn newest(&self) -> &Version {
+        // Never empty: `of` and `from_json` hold at least one.
+        &self.0[self.0.len() - 1]
+    }
+
+    /// The table of these versions of lane `key` on `source`, newest first.
+    fn table(&self, source: &str, key: &str) -> Value {
+        let newest = self.newest();
+        let rows: Vec<Value> = self
+            .0
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(n, version)| {
+                let current = version.number == newest.number;
+                let back = version.from.map(|from| format!("back to version {from}"));
+                let second = match (current, back) {
+                    (true, Some(back)) => Some(format!("current, {back}")),
+                    (true, None) => Some("current".to_owned()),
+                    (false, back) => back,
+                };
+                let actions = if current {
+                    json!([])
+                } else {
+                    let mut revert = json!({
+                        "write_op": "source_action", "label": "Revert…", "fields": [],
+                        "confirm": format!(
+                            "Revert {} to version {}? Its settings are set as they were then and kept as version {}. Version {} stays in the history.",
+                            newest.settings.name, version.number, newest.number + 1, newest.number
+                        ),
+                        "values": { "id": REVERT, "version": version.number.to_string() },
+                    });
+                    // A version the lane holds again (a revert went back to
+                    // it) has nothing to put back.
+                    if version.settings == newest.settings {
+                        revert["disabled"] = json!("The lane holds these settings now.");
+                    }
+                    json!([revert])
+                };
+                json!({
+                    "key": format!("Version {}", version.number),
+                    "entity": format!("{source}:lane-{key}"),
+                    "actions": actions,
+                    "cells": [
+                        { "type": "key", "key": format!("Version {}", version.number), "second": second },
+                        version.at.map(|at| json!({ "type": "instant", "at": lanes::spelled(at) })),
+                        { "type": "text", "text": changes(n.checked_sub(1).map(|before| &self.0[before].settings), &version.settings) },
+                    ],
+                })
+            })
+            .collect();
+        json!({
+            "type": "table",
+            "columns": [
+                { "label": "Version", "kind": "key", "width": { "type": "pixels", "px": 92 } },
+                { "label": "Saved", "kind": "instant", "width": { "type": "pixels", "px": 64 } },
+                { "label": "Changed", "kind": "text", "width": { "type": "wrap", "px": 120 } },
+            ],
+            "rows": rows,
+            "empty": "No version kept.",
+            "no_match": null,
+        })
+    }
+}
+
+/// Keeps `settings` as lane `lane`'s settings and its newest version, at
+/// `at` on the yard's clock, reverting to version `from` where one is named.
+fn keep(
+    lane: &str,
+    settings: Settings,
+    at: Option<i64>,
+    from: Option<u32>,
+) -> Result<WriteReceipt, SourceError> {
+    let Some(History(mut versions)) = History::of(lane) else {
+        return Err(SourceError::protocol(format!(
+            "the yard has no lane {lane:?}"
+        )));
+    };
+    let number = versions.last().map_or(1, |v| v.number + 1);
+    memory::set_text(&format!("{KEPT}{lane}"), &settings.to_json().to_string())
+        .map_err(SourceError::protocol)?;
+    // An inspection under way draws over it no more (#2873).
+    if let Some(at) = at {
+        memory::set_text(&format!("{SAVED_AT}{lane}"), &at.to_string())
+            .map_err(SourceError::protocol)?;
+    }
+    versions.push(Version {
+        number,
+        at,
+        from,
+        settings,
+    });
+    memory::set_text(
+        &format!("{VERSIONS}{lane}"),
+        &History(versions).to_json().to_string(),
+    )
+    .map_err(SourceError::protocol)?;
+    Ok(WriteReceipt { remote_id: None })
+}
+
 /// Lane `key`'s first settings, before any save: each lane its own.
 fn first(key: &str) -> Option<Settings> {
     let (_, name, _) = lanes::LANES.iter().find(|lane| lane.0 == key)?;
@@ -186,28 +463,135 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
               "kind": { "type": "on_off", "value": settings.night } },
         ],
         "save": { "id": SAVE },
+        "test": { "id": TEST },
     })
 }
 
-/// Perform [`SAVE`] on `key`, the lane's key in the source (`lane-reefer`),
-/// with `fields`, at `now`, the yard's clock: the settings as the form drew
-/// them with `fields` set, kept in the kept memory with when, or the
-/// fixture's reason for refusing them.
-pub(crate) fn save(
+/// What lane `key`'s *Settings* tab draws after its head (#2876): its
+/// `history` in a side panel beside the form of its `settings`. The panel
+/// holds every column's least and the row actions' 156 px, and shares
+/// the rest of the room with the form, so a narrower window narrows both.
+pub(crate) fn tab(source: &str, key: &str, settings: &Settings, history: &History) -> Value {
+    json!({
+        "type": "side_panel",
+        "width": { "type": "wrap", "px": 440 },
+        "panel": history.table(source, key),
+        "main": form(source, key, settings),
+    })
+}
+
+/// Perform [`SAVE`] or [`REVERT`] (`id`) on `key`, the lane's key in the
+/// source (`lane-reefer`), with `fields`, at `at` on the yard's clock: the
+/// new settings kept in the kept memory as the lane's newest version, or
+/// the fixture's reason for refusing them.
+pub(crate) fn write(
+    id: &str,
     key: &str,
     fields: &BTreeMap<String, String>,
-    now: i64,
+    at: Option<i64>,
 ) -> Result<WriteReceipt, SourceError> {
     let lane = key.strip_prefix("lane-").unwrap_or(key);
-    let Some(settings) = Settings::at(lane, now) else {
+    let (Some(settings), Some(History(versions))) = (Settings::of(lane), History::of(lane)) else {
         return Err(SourceError::protocol(format!(
             "the yard has no lane {key:?}"
         )));
     };
-    let saved = settings.with(fields).map_err(SourceError::protocol)?;
-    memory::set_text(&format!("{KEPT}{lane}"), &saved.to_json().to_string())
-        .map_err(SourceError::protocol)?;
-    memory::set_text(&format!("{SAVED_AT}{lane}"), &now.to_string())
-        .map_err(SourceError::protocol)?;
-    Ok(WriteReceipt { remote_id: None })
+    if id != REVERT {
+        // The settings as the form drew them, an inspection under way included (#2873).
+        let drawn = at.and_then(|now| Settings::at(lane, now)).unwrap_or(settings);
+        let saved = drawn.with(fields).map_err(SourceError::protocol)?;
+        return keep(lane, saved, at, None);
+    }
+    let asked = fields.get("version").map_or("", String::as_str);
+    let Some(version) = versions.iter().find(|v| v.number.to_string() == asked) else {
+        return Err(SourceError::protocol(format!(
+            "lane {lane} keeps no version {asked:?}"
+        )));
+    };
+    if version.settings == settings {
+        return Err(SourceError::protocol(format!(
+            "version {asked} is lane {lane}'s settings already"
+        )));
+    }
+    keep(lane, version.settings.clone(), at, Some(version.number))
+}
+
+/// Send [`TEST`] for `action`, a direct check of a lane's settings (#2874):
+/// a speed limit over [`FASTEST`] (or no number) is refused with a reason,
+/// anything else accepted with a line; nothing is kept. It logs the values it
+/// was handed, which the host drops while it runs. Where `asks` names a
+/// yard, it asks there first: it reads the lane, then hands the yard every
+/// edited value, each request once; a status the yard refuses with fails it
+/// with the yard's words.
+pub(crate) fn test(asks: &str, action: &DirectAction) -> Result<DirectAnswer, SourceError> {
+    let key = action
+        .entity
+        .split_once(':')
+        .map_or(action.entity.as_str(), |(_, key)| key);
+    let lane = key.strip_prefix("lane-").unwrap_or(key);
+    let Some(settings) = Settings::of(lane) else {
+        return Err(SourceError::protocol(format!(
+            "the yard has no lane {key:?}"
+        )));
+    };
+    let edited: BTreeMap<&str, &str> = action
+        .fields
+        .iter()
+        .map(|field| {
+            let value = field
+                .edited()
+                .or_else(|| field.secret().map(|s| s.expose()))
+                .unwrap_or_default();
+            (field.id(), value)
+        })
+        .collect();
+    log(
+        Level::Info,
+        &format!("testing the settings of lane {lane}: {edited:?}"),
+    );
+    if !asks.is_empty() {
+        // First the lane as the yard holds it now, as an adapter checks
+        // inside the action that its target has not moved: a read the host
+        // sends once, and the SDK reads so (a hang-up is unconfirmed).
+        let client = knobas_adapter_sdk::http::Client::new("");
+        let now = client.exchange(client.get(&format!("{asks}/yard/{lane}")).sent_once())?;
+        if !(200..300).contains(&now.status) {
+            return Err(SourceError::Protocol {
+                status: Some(now.status),
+                message: now.text(),
+            });
+        }
+        let url = format!("{asks}/yard/{lane}/test");
+        let body = serde_json::to_vec(&edited).expect("the values serialize");
+        let hop = crate::fetch::send(knobas_adapter_sdk::http::Method::Put, &url, &body)?;
+        if !(200..300).contains(&hop.status) {
+            return Err(SourceError::Protocol {
+                status: Some(hop.status),
+                message: hop.body,
+            });
+        }
+    }
+    let speed = edited
+        .get("speed")
+        .copied()
+        .unwrap_or(settings.speed.as_str())
+        .trim();
+    let refused = |reason: String| Ok(DirectAnswer::Refused { reason });
+    match speed.parse::<f64>() {
+        _ if speed.is_empty() => {}
+        Ok(limit) if limit.is_finite() && limit > FASTEST => {
+            return refused(format!(
+                "{} can't be set faster than {FASTEST} km/h: {speed} km/h is over it",
+                settings.name
+            ));
+        }
+        Ok(limit) if limit.is_finite() => {}
+        _ => return refused(format!("the speed limit {speed:?} is no number")),
+    }
+    Ok(DirectAnswer::Done {
+        line: Some(DirectLine {
+            tone: Tone::Ok,
+            text: "The yard would take these settings.".to_owned(),
+        }),
+    })
 }

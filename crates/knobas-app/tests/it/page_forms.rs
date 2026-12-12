@@ -4,11 +4,15 @@
 //! settings as a form; its *Save* is queued as the page queues it, one
 //! source action on the lane's item carrying the changed fields' new values
 //! by field id, and goes through the write queue like every other write.
+//! Its *Test* is a direct call (#2874), answered at once, queued nowhere.
 
 use std::collections::BTreeMap;
 
+use knobas_app::sources::crud::DirectReply;
 use knobas_app::sources::{SourcesState, write_queue};
 use knobas_core::write_queue::WriteState;
+use knobas_source::Tone;
+use knobas_source::direct::{DirectAction, DirectField, DirectLine};
 use knobas_source::page::PageAddress;
 use knobas_source::view::{Block, FormField, FormKind};
 use serde_json::json;
@@ -162,5 +166,321 @@ async fn a_save_whose_lane_changed_since_it_was_read_is_held() {
     assert_eq!(settled(&state, queued[0].id).await, WriteState::Held);
     let (_, fields, _) = form_of(&state, "reefer").await;
     assert_eq!(value(&fields, "speed"), "20", "nothing written over it");
+    // The change someone else made is the lane's newest version (#2876), so
+    // the version marked current is the one the form shows.
+    let history: Vec<(String, Option<String>, bool)> = history_of(&state, "reefer")
+        .await
+        .into_iter()
+        .map(|(key, second, revert)| (key, second, revert.is_some()))
+        .collect();
+    assert_eq!(
+        history,
+        [
+            ("Version 2".to_owned(), Some("current".to_owned()), false),
+            ("Version 1".to_owned(), None, true)
+        ]
+    );
+    state.scheduler.shutdown().await;
+}
+
+/// The history beside a lane's form (#2876): each version's key, newest
+/// first, with what stands under it, and the write its *Revert…* queues as
+/// the shell builds it from the row, `None` on a version that offers none.
+async fn history_of(
+    state: &SourcesState,
+    lane: &str,
+) -> Vec<(String, Option<String>, Option<serde_json::Value>)> {
+    use knobas_source::table::ViewValue;
+    let view = read(state, &settings_of(lane)).await;
+    let Some(Block::Table { rows, .. }) = view
+        .every_block()
+        .into_iter()
+        .find(|block| matches!(block, Block::Table { .. }))
+    else {
+        panic!("a history beside {lane}'s form: {view:?}");
+    };
+    rows.iter()
+        .map(|row| {
+            let second = match row.cells.first() {
+                Some(Some(ViewValue::Key { second, .. })) => second.clone(),
+                other => panic!("a version's key first: {other:?}"),
+            };
+            let revert = row.actions.first().map(|action| {
+                assert_eq!(action.label, "Revert…");
+                assert!(action.confirm.is_some(), "a revert asks");
+                let mut fields = action.values.clone();
+                let id = fields.remove("id").expect("the action's id");
+                json!({ "SourceAction": { "entity": row.entity, "id": id, "fields": fields } })
+            });
+            (row.key.clone(), second, revert)
+        })
+        .collect()
+}
+
+/// **A landed revert puts that version's values back** (#2876): a save of
+/// the reefer lane's speed limit lands as version 2, and the history offers
+/// *Revert…* on version 1 alone. Queued and sent, it sets the lane's
+/// settings as version 1 had them, the mirror reads them back, the form
+/// shows them, and the history keeps them as version 3, the current one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_landed_revert_puts_that_version_s_values_back() {
+    let state = yard("page_forms_revert").await;
+    synced(&state).await;
+    let (item, _, action) = form_of(&state, "reefer").await;
+    assert_eq!(
+        history_of(&state, "reefer").await,
+        [("Version 1".to_owned(), Some("current".to_owned()), None)],
+        "before any save, the first settings alone"
+    );
+    let saved = write_queue::submit_in_background(&state, save(&item, &action, &[("speed", "30")]))
+        .await
+        .expect("queued");
+    assert_eq!(settled(&state, saved.id).await, WriteState::Sent);
+    until("the save read back into the mirror", || async {
+        mirrored(&state, &item).await["speed"] == "30"
+    })
+    .await;
+
+    let history = history_of(&state, "reefer").await;
+    let keys: Vec<(&str, Option<&str>, bool)> = history
+        .iter()
+        .map(|(key, second, revert)| (key.as_str(), second.as_deref(), revert.is_some()))
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            ("Version 2", Some("current"), false),
+            ("Version 1", None, true)
+        ],
+        "newest first, the newest current and offering no Revert…"
+    );
+    let revert = history[1].2.clone().expect("Revert… on version 1");
+    assert_eq!(
+        revert,
+        json!({ "SourceAction": { "entity": item, "id": "revert_lane_settings", "fields": { "version": "1" } } })
+    );
+
+    let queued = write_queue::submit_in_background(&state, revert)
+        .await
+        .expect("queued");
+    assert_eq!(settled(&state, queued.id).await, WriteState::Sent);
+    until("the revert read back into the mirror", || async {
+        mirrored(&state, &item).await["speed"] == "25"
+    })
+    .await;
+    let (_, fields, _) = form_of(&state, "reefer").await;
+    assert_eq!(
+        value(&fields, "speed"),
+        "25",
+        "the form shows version 1's values"
+    );
+    let keys: Vec<(String, Option<String>)> = history_of(&state, "reefer")
+        .await
+        .into_iter()
+        .map(|(key, second, _)| (key, second))
+        .collect();
+    assert_eq!(
+        keys.first(),
+        Some(&(
+            "Version 3".to_owned(),
+            Some("current, back to version 1".to_owned())
+        ))
+    );
+    state.scheduler.shutdown().await;
+}
+
+/// A lane's *Test* as the shell sends it (#2874): the form's test action
+/// on its item, with every field as read and `speed` edited.
+fn tested(item: &str, fields: &[FormField], id: &str, speed: &str) -> DirectAction {
+    DirectAction {
+        id: id.to_owned(),
+        entity: item.to_owned(),
+        address: None,
+        fields: fields
+            .iter()
+            .map(|field| {
+                let read = value(fields, &field.id);
+                let edited = if field.id == "speed" {
+                    speed.to_owned()
+                } else {
+                    read.clone()
+                };
+                DirectField::Plain {
+                    id: field.id.clone(),
+                    read,
+                    edited,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The form's *Test* action's id.
+async fn test_of(state: &SourcesState, lane: &str) -> String {
+    let view = read(state, &settings_of(lane)).await;
+    match view.every_block().last() {
+        Some(Block::Form {
+            test: Some(test), ..
+        }) => test.id.clone(),
+        other => panic!("a form with Test on {lane}'s Settings tab: {other:?}"),
+    }
+}
+
+/// How many writes the queue holds, and how many activity lines there are.
+async fn rows(state: &SourcesState) -> (i64, i64) {
+    sqlx::query_as(
+        "select (select count(*) from knobas.write_queue), (select count(*) from knobas.activity)",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap()
+}
+
+/// **Test is a direct call** (#2874): the reefer lane's *Test* answers the
+/// fixture's line for a speed limit it takes and its reason for one over
+/// 40, at once. It changes nothing on the source, reads nothing after it
+/// (the lane changed on the source before it, and the mirror still holds
+/// what it held), and leaves no row in the write queue and no activity
+/// line. The lane's *Save*, which is queued, sent directly is refused by
+/// name with nothing sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_answers_at_once_and_changes_and_reads_nothing() {
+    let state = movable("page_forms_test").await;
+    synced(&state).await;
+    let (item, fields, save_id) = form_of(&state, "reefer").await;
+    let test_id = test_of(&state, "reefer").await;
+    let (_, activity) = rows(&state).await;
+
+    // Someone else changes the lane's speed limit on the source.
+    let kept = knobas_app::sources::crud::reachable_transitions(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        r#"yard:kept:set lane-settings-reefer {"name":"Reefer lane","note":"","speed":"20","mode":"steady","night":false}"#,
+    )
+    .await
+    .expect("the script runs");
+    assert_eq!(kept, ["ok"]);
+
+    let direct = |action: DirectAction| {
+        knobas_app::sources::crud::direct_action(
+            &state.pool,
+            &state.secrets,
+            &state.registry,
+            &state.live,
+            action,
+        )
+    };
+    assert_eq!(
+        direct(tested(&item, &fields, &test_id, "35"))
+            .await
+            .unwrap(),
+        DirectReply::Done {
+            line: Some(DirectLine {
+                tone: Tone::Ok,
+                text: "The yard would take these settings.".into()
+            })
+        }
+    );
+    assert_eq!(
+        direct(tested(&item, &fields, &test_id, "45"))
+            .await
+            .unwrap(),
+        DirectReply::Refused {
+            reason: "Reefer lane can't be set faster than 40 km/h: 45 km/h is over it".into()
+        }
+    );
+    let refused = direct(tested(&item, &fields, &save_id, "35"))
+        .await
+        .expect_err("a queued action is not sent directly")
+        .to_string();
+    assert!(
+        refused.contains("\"save_lane_settings\"") && refused.contains("nothing was sent"),
+        "{refused}"
+    );
+
+    assert_eq!(
+        mirrored(&state, &item).await["speed"],
+        "25",
+        "nothing read after it"
+    );
+    let (_, fields, _) = form_of(&state, "reefer").await;
+    assert_eq!(
+        value(&fields, "speed"),
+        "20",
+        "nothing changed on the source"
+    );
+    assert_eq!(
+        rows(&state).await,
+        (0, activity),
+        "no queue row, no activity line"
+    );
+    state.scheduler.shutdown().await;
+}
+
+/// **A Test that went out and got no answer** (#2874): the yard the lane's
+/// *Test* asks hangs up on it, and the app answers *No answer from the
+/// source: it may have been stored*, as a reply and not an error, after one
+/// request on one connection: it is never sent again, and nothing is queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_the_yard_hung_up_on_is_unanswered_and_never_sent_again() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            drop(socket);
+        }
+    });
+    let registry = knobas_app::sources::Registry::default();
+    registry
+        .add(
+            knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component()).with_hosts(
+                vec![knobas_wasm_host::allow::HostPattern::parse(&address).unwrap()],
+            ),
+        )
+        .expect("the fixture's kind is free");
+    let (state, _heard) = crate::refresh::scheduled(
+        "page_forms_unanswered",
+        registry,
+        "wasm-fixture",
+        &[(
+            "yard",
+            json!({ "lanes": true, "test_asks": format!("http://{address}") }),
+        )],
+    )
+    .await;
+    let action = DirectAction {
+        id: "test_lane_settings".into(),
+        entity: "yard:lane-reefer".into(),
+        address: None,
+        fields: vec![DirectField::Plain {
+            id: "speed".into(),
+            read: "25".into(),
+            edited: "35".into(),
+        }],
+    };
+    let reply = knobas_app::sources::crud::direct_action(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        action,
+    )
+    .await
+    .expect("no answer is a reply, not an error");
+    assert_eq!(
+        reply,
+        DirectReply::Unanswered {
+            message: knobas_app::sources::crud::NO_ANSWER.into()
+        }
+    );
+    assert_eq!(connections.load(Ordering::SeqCst), 1, "sent once");
+    assert_eq!(rows(&state).await.0, 0, "nothing queued");
     state.scheduler.shutdown().await;
 }

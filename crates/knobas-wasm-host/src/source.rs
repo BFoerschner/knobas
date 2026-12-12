@@ -836,6 +836,9 @@ pub(crate) async fn descriptor(
         // And each 1.8.0 family's keys, declared path and descriptor
         // constant from a component built before it.
         crate::family::trim(adapter.version(), &mut descriptor);
+        // And the direct actions of a component that exports no
+        // `direct-action` (1.15.0, #2874).
+        crate::family::pages::trim_direct(&adapter.inner.families.pages, &mut descriptor);
         Ok(descriptor)
     })
     .await
@@ -1571,6 +1574,17 @@ impl Source for WasmSource {
         write: knobas_source::passwords::Write,
     ) -> Result<knobas_source::passwords::Written, SourceError> {
         crate::family::passwords::passwords_write(self, write).await
+    }
+
+    /// `direct-actions.direct-action` (1.15.0, #2874): one source action
+    /// sent directly, once and never queued, under a password write's
+    /// treatment, for an action the descriptor declares direct; refused by
+    /// name, with nothing sent, for any other.
+    async fn direct_action(
+        &self,
+        action: knobas_source::direct::DirectAction,
+    ) -> Result<knobas_source::direct::DirectAnswer, SourceError> {
+        crate::family::pages::direct_action(self, action).await
     }
 
     /// `refusals.refused-writes`' answer without its standing (#2652).

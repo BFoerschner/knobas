@@ -21,6 +21,7 @@ import { onFakeReset } from "../../fake-seed";
 import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock, ViewWindow } from "../../../../ipc/entity";
 import { frameLoose } from "../../../../ipc/sources";
 import { nameAfter } from "../../../../render/pipeline";
+import { fakeXpath, nameAfterXpath } from "./xpath";
 
 /** The view-state key of the *Messages* tab's pick, and the tab's value of `tab`. */
 export const MESSAGE_PICK = "message";
@@ -282,6 +283,12 @@ export function fakeLoosePiped(path: string, file: LooseFile, steps: readonly Pi
       bytes = bytes.slice(step.from, step.to);
     } else if (step.step === "base64_decode") {
       bytes = Uint8Array.from(atob(new TextDecoder().decode(bytes).replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+    } else if (step.step === "xpath") {
+      // XPath (#2901): the query field's engine, as the backend's port answers.
+      const got = fakeXpath(new TextDecoder().decode(bytes), step.expression);
+      if ("error" in got) return { outcome: "failed", failure: { index, name: "XPath", why: "error", error: got.error, input: { size: bytes.length, head: new TextDecoder().decode(bytes.subarray(0, 4096)), binary: false } } };
+      bytes = new TextEncoder().encode(got.text);
+      named = nameAfterXpath(named, got.text);
     } else if (step.step === "charset") {
       let text = "";
       for (const b of bytes) text += String.fromCharCode(b);

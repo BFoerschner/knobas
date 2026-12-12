@@ -60,6 +60,8 @@ export const STEP_CHOICES: readonly StepChoice[] = [
   { id: "base64_decode", label: "base64 decode", io: "text → bytes", make: () => ({ step: "base64_decode" }) },
   { id: "decompress", label: "gzip · zstd · bzip2 · xz decompress", io: "bytes → bytes", make: (name) => ({ step: decompressorFor(name) }) },
   { id: "jq", label: "jq", io: "JSON → JSON", make: () => ({ step: "jq", filter: "." }) },
+  // XPath 1.0 (#2901): `/` hands on the whole document until an expression is typed, as jq's `.` does.
+  { id: "xpath", label: "XPath", io: "XML → XML or text", make: () => ({ step: "xpath", expression: "/" }) },
   { id: "pretty", label: "Pretty-print JSON · YAML · TOML", io: "text → text", make: (name) => ({ step: "pretty", format: formatOf(name) ?? "json" }) },
   {
     id: "convert",
@@ -116,6 +118,8 @@ export function stepName(step: PipeStep, commands: readonly CommandStep[] = []):
       return "xz decompress";
     case "jq":
       return "jq";
+    case "xpath":
+      return "XPath";
     case "pretty":
       return `pretty-print ${LABEL[step.format]}`;
     case "convert":
@@ -155,11 +159,46 @@ export function withStep(steps: readonly PipeStep[], index: number, step: PipeSt
   return steps.map((old, i) => (i === index ? step : old));
 }
 
+type Done = Extract<PipeRun, { outcome: "done" }>;
+
+/** What a run's bytes are known as by how they start, where a renderer reads them so (#2901). */
+const NAMED_BY_HEAD = new Set<Sniffed["kind"]>(["pdf", "image", "zip", "gzip", "zstd"]);
+
+/** Base64's bytes. */
+function decoded(base64: string): Uint8Array {
+  const raw = atob(base64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+/** The bytes a finished run gave: its text's, or its base64's. */
+export function pipedBytes(run: Done): Uint8Array {
+  return run.output.kind === "text" ? new TextEncoder().encode(run.output.text) : decoded(run.output.base64);
+}
+
+/** A finished run's first 16 bytes, without decoding the rest. */
+function headOf(run: Done): Uint8Array {
+  const head = run.output.kind === "text" ? new TextEncoder().encode(run.output.text.slice(0, 16)) : decoded(run.output.base64.slice(0, 24));
+  return head.subarray(0, 16);
+}
+
+/**
+ * The name a finished run goes by: the backend's, and where that has no ending, the ending its first bytes show
+ * (#2901): a PDF an XPath step and base64 decode took out of a message is `invoiceOut.pdf`, and opens as a PDF.
+ */
+function pipedName(run: Done): string {
+  if (extension(run.name) !== "") return run.name;
+  const sniffed = sniffBytes(headOf(run));
+  return sniffed !== null && NAMED_BY_HEAD.has(sniffed.kind) && sniffed.mime !== "image/svg+xml" ? `${run.name}.${sniffed.ext}` : run.name;
+}
+
 /** What a finished run draws as: a file of its name, its text, or its bytes' size when they are not text. */
-export function pipedFile(run: Extract<PipeRun, { outcome: "done" }>): { path: string; text: string; binary: boolean; size: number } {
+export function pipedFile(run: Done): { path: string; text: string; binary: boolean; size: number } {
+  const path = pipedName(run);
   return run.output.kind === "text"
-    ? { path: run.name, text: run.output.text, binary: false, size: new TextEncoder().encode(run.output.text).length }
-    : { path: run.name, text: "", binary: true, size: run.output.size };
+    ? { path, text: run.output.text, binary: false, size: new TextEncoder().encode(run.output.text).length }
+    : { path, text: "", binary: true, size: run.output.size };
 }
 
 /** A size as the failure's *Its input* line says it. */

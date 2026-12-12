@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { nameAfter, suggestion } from "./pipeline";
+import { STEP_CHOICES, nameAfter, pipedBytes, pipedFile, stepName, suggestion } from "./pipeline";
 
 test("an unwrap step takes its extension off the name, as the backend renames the output", () => {
   expect(nameAfter("fixtures/events.json.gz", [{ step: "gunzip" }])).toBe("fixtures/events.json");
@@ -58,5 +58,31 @@ describe("the Windows-1252 offer (#2841)", () => {
     expect(suggestion(lossy(zst), zst)).toBeNull();
     // A binary file (a NUL seen in its head) never offers a character set.
     expect(suggestion({ binary: true, text: "" }, latin1("Müller"))).toBeNull();
+  });
+});
+
+describe("the XPath step (#2901)", () => {
+  test("is offered beside jq, with an expression that hands on the whole document until one is typed", () => {
+    const choice = STEP_CHOICES.find((c) => c.id === "xpath");
+    expect(choice?.label).toBe("XPath");
+    expect(choice?.make("order.xml")).toEqual({ step: "xpath", expression: "/" });
+    expect(STEP_CHOICES.findIndex((c) => c.id === "xpath")).toBe(STEP_CHOICES.findIndex((c) => c.id === "jq") + 1);
+    expect(stepName({ step: "xpath", expression: "//a" })).toBe("XPath");
+  });
+
+  test("what a chain gave under a name with no ending is named by its first bytes, so a PDF opens as one", () => {
+    const pdf = "%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n";
+    const asText = pipedFile({ outcome: "done", name: "Shipping/invoiceOut", output: { kind: "text", text: pdf } });
+    expect(asText.path).toBe("Shipping/invoiceOut.pdf");
+    const png = btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0));
+    expect(pipedFile({ outcome: "done", name: "orders/order-4711", output: { kind: "bytes", base64: png, size: 10 } }).path).toBe("orders/order-4711.png");
+    // A name with an ending keeps it, and text that is no known format keeps its name.
+    expect(pipedFile({ outcome: "done", name: "a.txt", output: { kind: "text", text: pdf } }).path).toBe("a.txt");
+    expect(pipedFile({ outcome: "done", name: "a", output: { kind: "text", text: "SGVsbG8=" } }).path).toBe("a");
+  });
+
+  test("a chain's bytes are its text's or its base64's", () => {
+    expect([...pipedBytes({ outcome: "done", name: "a", output: { kind: "text", text: "é" } })]).toEqual([0xc3, 0xa9]);
+    expect([...pipedBytes({ outcome: "done", name: "a", output: { kind: "bytes", base64: btoa("\u0000\u00ff"), size: 2 } })]).toEqual([0, 255]);
   });
 });

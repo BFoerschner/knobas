@@ -13,9 +13,14 @@
   **Under the watch** (#2873, ADR-0067) a read lands field by field, while the reader types too: its fields hold their own
   words (`data-own-words`), so the page keeps no part of the form as drawn for them. A field the reader hasn't touched
   takes the value read; one holding an edit keeps it, and where the source's value under it changed since the edit
-  began, says *Now <value> on the source* at the head of its mark's line, its mark's *was* the new value. Drawn from the mirror, the fields are read-only and *Save* is off with the
-  reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
+  began, says *Now <value> on the source* at the head of its mark's line, its mark's *was* the new value. Drawn from the mirror, the fields are
+  read-only and *Save* is off with the reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
   another lane.
+
+  *Test* (#2874), where the form has one and the host sends it (`host.direct`), stands first of the buttons, as the
+  mockup draws it, and sends its action directly with every field as read and as edited: nothing is queued and nothing
+  read after it. *Testing…*, then its answer, stand at the start of the buttons' row in its tone, until a field changes
+  or *Test* is pressed again; an answer to values since edited is dropped.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -23,7 +28,7 @@
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
-  import { changedValues, fieldProblem, keptBegan, keptEdits, markOf, saveBlocked, shownValue, sourceChange, type FormBlock } from "./form";
+  import { changedValues, directFields, fieldProblem, keptBegan, keptEdits, markOf, saidOf, saidOfError, saveBlocked, shownValue, sourceChange, testBlocked, TESTING, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -61,7 +66,31 @@
     line_comments: "none",
   });
   const on = $derived<ActOn>({ entity: null, title: block.title ?? "", place: "form" });
+  const testLabel = $derived(block.test?.label ?? "Test");
+  const testOff = $derived(testBlocked(block, edits));
+  /** What *Test* answered, beside the buttons; `null` once a field changes. */
+  let said = $state<Said | null>(null);
+  /** Whether a *Test* is out. */
+  let testing = $state(false);
+  /** Each *Test* and each edit counts: an answer to an earlier one lands nowhere. */
+  let asked = 0;
   const echo = $derived(host.echo?.([action], on) ?? null);
+
+  /** A field changed: what *Test* said, or will say, is of other values. */
+  function forgetTest(): void {
+    asked += 1;
+    said = null;
+    testing = false;
+  }
+
+  /** The values *Test* sends now. A read that changes one, as an edit does, leaves its answer behind. */
+  const testValues = $derived(JSON.stringify(directFields(block.fields, edits)));
+  let testedValues: string | undefined;
+  $effect.pre(() => {
+    const now = testValues;
+    if (testedValues !== undefined && now !== testedValues) forgetTest();
+    testedValues = now;
+  });
 
   function edit(field: FormField, value: string): void {
     if (field.read_only === true) return;
@@ -69,11 +98,31 @@
     next.set(field.id, value);
     edits = keptEdits(block.fields, next);
     began = keptBegan(block.fields, edits, began);
+    forgetTest();
+  }
+
+  async function test(): Promise<void> {
+    const direct = host.direct;
+    if (block.test === undefined || direct === undefined || testOff !== null || testing) return;
+    forgetTest();
+    const mine = asked;
+    testing = true;
+    said = TESTING;
+    let answer: Said;
+    try {
+      answer = saidOf(await direct({ id: block.test.id, item: block.item ?? null, fields: directFields(block.fields, edits) }));
+    } catch (error) {
+      answer = saidOfError(error);
+    }
+    if (mine !== asked) return;
+    said = answer;
+    testing = false;
   }
 
   function reset(): void {
     edits = new Map();
     began = new Map();
+    forgetTest();
   }
 
   // While a field holds unsaved input, a change of address asks *Discard your changes?* first; *Discard* drops it here.
@@ -137,8 +186,18 @@
     {/each}
   </div>
   <div class="tf-bform-acts">
+    {#if said !== null}<p class="tf-bform-said tf-{said.tone}" role="status">{said.text}</p>{/if}
     {#if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}
     {#if blocked !== null}<p class="tf-dwhy" role="status">{blocked}</p>{/if}
+    {#if block.test !== undefined && host.direct !== undefined}
+      <button
+        type="button"
+        class="tf-btn tf-sm"
+        aria-disabled={testOff !== null || testing ? "true" : undefined}
+        title={testOff ?? undefined}
+        onclick={() => void test()}>{testLabel}</button
+      >
+    {/if}
     <button
       type="button"
       class="tf-btn tf-sm"

@@ -2,9 +2,12 @@
  * What a *form* block (spec #2870, #2872; CONTEXT.md *form*) asks of the reader's edit, with no drawing: each field's
  * value as read and as edited, its mark, a number that doesn't parse, why *Save* can't be pressed, and the values a
  * queued *Save* carries. An edit is the reader's text for a field, by its id; a field edited back to its value as read
- * holds no edit. Every value is text, as *Save* hands it on: on/off as `"true"` or `"false"`.
+ * holds no edit. Every value is text, as *Save* hands it on: on/off as `"true"` or `"false"`. *Test* (#2874) is sent
+ * directly with every field, as read and as edited, and its answer is drawn beside the form in its tone.
  */
-import type { FormField, FormKind, ViewBlock } from "../../ipc/entity";
+import type { DirectField, FormField, FormKind, Tone, ViewBlock } from "../../ipc/entity";
+import type { DirectReply } from "../../ipc/sources";
+import { ipcErrorMessage } from "../../ipc";
 
 export type FormBlock = Extract<ViewBlock, { type: "form" }>;
 
@@ -97,4 +100,58 @@ export function keptEdits(fields: readonly FormField[], edits: Edits): Map<strin
     if (edit !== undefined && edit !== readValue(field.kind)) kept.set(field.id, edit);
   }
   return kept;
+}
+
+/**
+ * Every field of the form as a direct action carries it (#2874): its id, its value as read, and its value as edited,
+ * the value as read where the reader left it or can't edit it.
+ */
+export function directFields(fields: readonly FormField[], edits: Edits): DirectField[] {
+  return fields.map((field) => {
+    const read = readValue(field.kind);
+    return { kind: "plain", id: field.id, read, edited: field.read_only === true ? read : shownValue(field, edits) };
+  });
+}
+
+/** Why *Test* can't be pressed now, as its title says; `null` while it can, or where the form has no *Test*. */
+export function testBlocked(block: FormBlock, edits: Edits): string | null {
+  if (block.test === undefined) return null;
+  if (block.test.disabled !== undefined) return block.test.disabled;
+  const bad = block.fields.find((field) => fieldProblem(field, edits) !== null);
+  return bad === undefined ? null : `${bad.label} is not a number.`;
+}
+
+/** What a form draws beside itself, in its tone: what *Test* answered. */
+export interface Said {
+  tone: Tone;
+  text: string;
+}
+
+/** What the form says while *Test* is out (#2874), where its answer will stand. */
+export const TESTING: Said = { tone: "muted", text: "Testing…" };
+
+/**
+ * What *Test* answered, as the form says it (#2874), where the mockup's status line stands: the source's line, or that
+ * it passed where it has none; a refusal's reason, as a failed test, in the error's tone; and that no answer came,
+ * which may have been stored.
+ */
+export function saidOf(reply: DirectReply): Said {
+  switch (reply.kind) {
+    case "done":
+      return reply.line ?? { tone: "ok", text: "The test passed. Nothing was saved." };
+    case "refused":
+      return { tone: "err", text: `The test failed: ${reply.reason}` };
+    case "unanswered":
+      return { tone: "warn", text: reply.message };
+  }
+}
+
+/** A direct call the page refused before sending it (#2874), the source silent: its message says so and why, whole. */
+export class NotSent extends Error {
+  override name = "NotSent";
+}
+
+/** What the form says when *Test* was not sent ({@link NotSent}, its words whole) or failed (its error, in its words). */
+export function saidOfError(error: unknown): Said {
+  return { tone: "err", text: error instanceof NotSent ? error.message : `Could not test: ${ipcErrorMessage(error)}` };
 }

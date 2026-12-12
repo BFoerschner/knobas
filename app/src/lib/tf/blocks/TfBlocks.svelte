@@ -25,7 +25,8 @@
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
-  import type { ValuesView } from "../../ipc/sources";
+  import type { DirectReply, ValuesView } from "../../ipc/sources";
+  import type { DirectField } from "../../ipc/entity";
   import type { ValuesPlace } from "./values-views";
 
   /**
@@ -53,6 +54,16 @@
     entity: string | null;
     title: string;
     place: string;
+  }
+
+  /**
+   * A form's *Test* as the form hands it to the page (#2874): the source action's id, the item it targets (`null`: the
+   * address the form stands on), and every field as read and as edited.
+   */
+  export interface DirectCall {
+    id: string;
+    item: string | null;
+    fields: DirectField[];
   }
 
   /** One item of a bulk (#2800): the row's own action, and where it was pressed. */
@@ -158,6 +169,12 @@
     files?: FilesHost | undefined;
     /** The view a *values by step* block opens in (#2863). Absent on a detail, which keeps none. */
     valuesView?: ValuesViewHost | undefined;
+    /**
+     * Send a form's *Test* directly to the source the page stands on (#2874): at once, never queued, one of the source's
+     * four in flight, and refused at once, saying why, while the source is silent. Absent on a detail, which draws no
+     * *Test*.
+     */
+    direct?: ((call: DirectCall) => Promise<DirectReply>) | undefined;
   }
 
   /** What the page keeps of a *values by step* block: the view the reader picked (#2863), for every item of it, and where they stood, per address. */

@@ -414,6 +414,7 @@ export type { HeldValue, NamedValue, ValueColumn, ValuesBefore, ValueWrite, View
 export type { MarkShape, PictureMark } from "./generated/entity";
 // A form block's fields and its source actions (spec #2870, #2872).
 export type { FormAction, FormField, FormKind } from "./generated/entity";
+export type { DirectAction, DirectField, DirectLine } from "./generated/entity";
 
 /**
  * The most rows `list_entities` and `room_suggestions` answer in one read:
