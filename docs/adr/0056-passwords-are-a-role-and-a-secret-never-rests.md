@@ -101,6 +101,17 @@ keep a secret from resting are unchanged and hold for it: no queue row, no activ
 read cache, and the host holds an external adapter's call as it holds a password write. It needs no permission
 (ADR-0065, amended the same day).
 
+## Amended 2026-12-12 (spec #2870, #2875): a form's direct write is built
+
+The direct write leaves the passwords role, as the note above says, and its rules are unchanged. A form whose *secret*
+field the reader typed into sends its *Save* as a direct write: the source action declared in `direct_actions` with no
+`check` (battery clause 46 holds a form with a secret to that), every field as read and as edited, the typed value a
+`SecretText`. Once it answers *done*, its item is refreshed before the answer, waiting behind a run in flight, and the
+shell reads the view again; no run follows, as none follows `passwords_write`. The typed value rests nowhere: no queue
+row, no activity line, no log line, no read cache, no table and no backup (pinned by
+`page_forms::a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere`); the form holds it alone and
+drops it once the source has it, or when the form goes. A source's item says only whether a secret is set.
+
 ## Consequences
 
 - The knobas-source SPI gains `passwords`, `Source::read_secret`, `Source::passwords_write`, `Sink::otp_key`,
