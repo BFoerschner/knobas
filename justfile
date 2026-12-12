@@ -1631,6 +1631,17 @@ fixture-demo *args: wasm-fixture
     testenv/fixture-sources.sh {{ args }}
     just demo
 
+# Orchestra drawn from the Orchestra adapter's mirror sample (#2930): the
+# sample and the adapter's release fetched once per pin with `gh` (the
+# repository is private) into target/orchestra-sample/, the component
+# installed on the demo profile, and the source `orchestra-sample` filled
+# from the sample as one run of it. No server: what only a read can say is not
+# drawn. Quit any demo knobas first. The pin is in testenv/orchestra-sample.sh;
+# docs/development.md *Profiles* has the rest.
+orchestra-demo *args:
+    testenv/orchestra-sample.sh {{ args }}
+    just demo
+
 # testenv/README.md, *Björn's scale*: `just seed-scale jira`, `... confluence`,
 # `... teamcity`, `... gitea`, `... forgejo`, `... kuma`, each with `--count N`
 # for another size or `--plan-only` for the plan's numbers without a server.
