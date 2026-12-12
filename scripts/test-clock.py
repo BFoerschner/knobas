@@ -66,7 +66,9 @@ FRONT_READ = re.compile(r"\bperformance\.now\(")
 # SQL or TypeScript.
 CITED_READ = re.compile(
     r"\b(?:Utc|Local|SystemTime)::now\b|\bOffsetDateTime::now_"
-    r"|\b(?:now|clock_timestamp|statement_timestamp|transaction_timestamp)\(\)"
+    # SQL's own clock: `now()` called as a function, not a method or a path
+    # (`clock.now()`, `Clock::now()` is an injected clock, the seam itself).
+    r"|(?<![\w.:])(?:now|clock_timestamp|statement_timestamp|transaction_timestamp)\(\)"
     r"|\b(?:current_timestamp|current_date|localtimestamp)\b"
     r"|\bDate\.now\(|\bnew Date\(\)|\bperformance\.now\(",
     re.IGNORECASE,

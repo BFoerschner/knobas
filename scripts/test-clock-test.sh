@@ -133,6 +133,11 @@ root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/lib.rs: pu
 printf '%s\n' 'pub fn stamp(now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> { now }' > "$root/crates/a/src/lib.rs"
 check "a production entry whose cited line reads no clock" fail guard "$root"
 
+# Behind a seam that is a clock of its own: `clock.now()` is not SQL's `now()`.
+root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/lib.rs: pub fn stamp(` stamps with the clock')
+printf '%s\n' 'pub fn stamp(clock: &dyn Clock) -> chrono::DateTime<chrono::Utc> { clock.now() }' > "$root/crates/a/src/lib.rs"
+check "a production entry whose cited line reads an injected clock" fail guard "$root"
+
 root=$(listed 'crates/a/tests/it/pinned.rs 1 production `crates/a/src/lib.rs: fn at()` the test module')
 printf '%s\n' '#[cfg(test)]' 'mod more {' '    fn at() -> u64 { std::time::SystemTime::now(); 1 }' '}' >> "$root/crates/a/src/lib.rs"
 printf '%s\n' 'crates/a/src/lib.rs 1 wait bounds a wait' >> "$root/scripts/test-clock-allow.txt"
