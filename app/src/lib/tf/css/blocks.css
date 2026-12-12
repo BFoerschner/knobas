@@ -364,3 +364,75 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-picture-count { font-weight: 400; }
 a.tf-picture-frame:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
 a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
+
+/* A form block (#2872), drawn as the mockup's landscape entry (#2907): a panel, its title above it (Heading steps), its
+   fields on the one form grid (Controls, *Forms*) and a foot band under them, what the form says at its start and the
+   buttons at its end. A short field has its label beside it, then its hint, then the room where it says what changed
+   (`.tf-bform-slot`, two lines at most, whole in its title), held while it says nothing, so a mark moves nothing below
+   it. A number is short, its unit right after it. A long text takes the whole row under its label, and an on/off is a
+   tick on a row of its own: either says what changed at the end of its label's row, on one line. A read-only value is a
+   greyed box where the others stand. On a narrow form the room is a line held under each field it can change, and the
+   foot puts its buttons first, then why *Save* is off under them, then what the form says. */
+.tf-bform { margin: 12px 0; container: bform / inline-size; }
+.tf-bform-grid { --tf-label: calc(150px * var(--size-ui)); padding: 14px 16px; }
+.tf-bform-f { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.tf-bform-f > :is(input, select) { flex: 3 1 0; min-width: 0; max-width: 420px; }
+.tf-bform-f > textarea { flex: 1; min-width: 0; }
+.tf-bform-grid .tf-bform-f > input.tf-bform-num { flex: none; width: 110px; font-variant-numeric: tabular-nums; }
+.tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > select:disabled { background: var(--sheet-2); color: var(--ink-2); }
+.tf-bform-hint { flex: none; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+/* A secret's *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key (#2875). */
+.tf-bform-f > .tf-bform-unshown { visibility: hidden; }
+.tf-bform-slot {
+  flex: 2 1 0; min-width: 0; align-self: center; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; font-size: calc(var(--t-xs) * var(--fs)); line-height: 1.2;
+}
+.tf-bform-slot > .tf-bform-bad { color: var(--err); font-weight: 600; }
+.tf-bform-slot > .tf-bform-mark { color: var(--info); font-weight: 600; }
+/* The old value dimmed, as the mockup's history draws it; the new one is what the box holds. */
+.tf-bform-mark > .tf-bform-was { color: var(--ink-2); font-weight: 400; }
+/* What changed on the source under the reader's edit (#2873): their save would write over it. */
+.tf-bform-mark > .tf-bform-now { color: var(--warn); }
+/* A long text's and a tick's row: the label (or the tick), then from the field column on, what changed, on one line. */
+.tf-bform-grid.tf-formgrid > .tf-bform-row { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; min-width: 0; }
+.tf-bform-row > :first-child { flex: none; min-width: var(--tf-label); }
+.tf-bform-row > label:not(.tf-ck) { font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); }
+.tf-bform-row.tf-bform-above { margin-bottom: -4px; }
+.tf-bform-row > .tf-bform-slot { flex: 1 1 0; -webkit-line-clamp: 1; }
+/* A secret's mark is only *changed*: its box keeps the row's room. */
+.tf-bform-secret > .tf-bform-slot { flex: 0 1 5em; }
+.tf-bform-row > .tf-ck > .tf-bform-hint { align-self: center; }
+.tf-bform-grid.tf-formgrid > span.tf-bform-desc { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
+.tf-bform-grid.tf-formgrid > .tf-bform-f > input[aria-invalid="true"] { border-color: var(--err); }
+/* The foot: what the form says (`.tf-bform-say`), why *Save* is off just left of the buttons, a control gap from them as
+   a dialog's footer has it, then the buttons. What the form says keeps 12 px from what follows it. A line that runs long
+   wraps under itself; the buttons stay at the top. */
+.tf-bform > .tf-bform-foot {
+  display: flex; align-items: flex-start; gap: 6px var(--control-gap); padding: 10px 16px; border-top: 1px solid var(--rule);
+  background: var(--sheet-2); border-radius: 0 0 5px 5px;
+}
+.tf-bform-say { flex: 1 1 0; min-width: 0; min-height: var(--control-h-sm); display: flex; align-items: flex-start; margin-right: calc(12px - var(--control-gap)); }
+.tf-bform-say > .tf-queued-mark { align-self: center; }
+.tf-bform-say > p, .tf-bform-foot > .tf-dwhy { margin: calc((var(--control-h-sm) - 1.3em) / 2) 0 0; font-size: calc(var(--t-xs) * var(--fs)); line-height: 1.3; }
+.tf-bform-foot > .tf-dwhy { flex: 0 1 auto; min-width: 0; text-align: right; }
+.tf-bform-foot > .tf-trail { flex: none; }
+.tf-bform-count { color: var(--ink-2); }
+/* What a form's *Test* or a direct *Save* answered (#2874, #2875), in the answer's tone. */
+.tf-bform-said { font-weight: 600; color: var(--ink-2); }
+.tf-bform-said.tf-ok { color: var(--ok); } .tf-bform-said.tf-warn { color: var(--warn); } .tf-bform-said.tf-err { color: var(--err); } .tf-bform-said.tf-info { color: var(--info); }
+@container bform (max-width: 440px) {
+  .tf-bform-f { flex-wrap: wrap; row-gap: 2px; }
+  .tf-bform-f > :is(input, select) { max-width: none; }
+  .tf-bform-f > .tf-bform-slot { flex: 1 0 100%; -webkit-line-clamp: 1; min-height: 1.2em; }
+  .tf-bform-f > .tf-bform-slot.tf-bform-fixed { display: none; }
+  /* A label lines up with its box, not with the box and the line held under it. */
+  .tf-bform-grid.tf-formgrid > label { align-self: start; min-height: var(--control-h); display: flex; align-items: center; }
+  /* A secret's box takes the row, its *set*, *Show* and mark the line under it. */
+  .tf-bform-secret > input { flex: 1 0 100%; }
+  .tf-bform-secret > .tf-bform-slot { flex: 1 1 0; }
+  .tf-bform > .tf-bform-foot { flex-wrap: wrap; row-gap: 0; }
+  .tf-bform-foot > .tf-trail { order: -2; }
+  .tf-bform-foot > .tf-dwhy { order: -1; flex: 1 0 100%; }
+  .tf-bform-say { flex: 1 0 100%; min-height: 0; margin-right: 0; }
+}

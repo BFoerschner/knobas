@@ -949,6 +949,542 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
     );
 }
 
+/// The yard's own addresses, outside its transfers: the yard, every row of
+/// its rail (the *Lanes* group and each lane), and every tab each one's head
+/// offers there, with what each draws (#2871).
+async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceView)> {
+    let read = async |address: &PageAddress| {
+        let view = source.page_view(address).await;
+        view.expect("the read crosses")
+            .unwrap_or_else(|| panic!("a view of {address:?}"))
+    };
+    let rail = source.page_rail(PAGE).await.expect("the read crosses");
+    let rail = rail.expect("the fixture has a rail");
+    let mut firsts = vec![PageAddress::new(PAGE, "")];
+    let mut rows: Vec<&knobas_source::page::RailRow> = rail.rows.iter().collect();
+    while let Some(row) = rows.pop() {
+        let mut address = PageAddress::new(PAGE, row.path.clone());
+        address.state = row.state.clone();
+        firsts.push(address);
+        rows.extend(&row.rows);
+    }
+    let mut all: Vec<(PageAddress, SourceView)> = Vec::new();
+    for first in firsts {
+        let view = read(&first).await;
+        let mut addresses = vec![first.clone()];
+        if let Block::PageHead { tabs, .. } = head(&view) {
+            for tab in tabs {
+                let Some(value) = &tab.value else { continue };
+                let mut address = first.clone();
+                address.state.insert(tab.key.clone(), vec![value.clone()]);
+                addresses.push(address);
+            }
+        }
+        for address in addresses {
+            if all.iter().all(|(seen, _)| *seen != address) {
+                let view = read(&address).await;
+                all.push((address, view));
+            }
+        }
+    }
+    all
+}
+
+/// The fixture built against the frozen 1.14.0 world draws its page as the
+/// current build does (#2871): the same rail, and the same view on every
+/// address of the yard and every tab of every transfer, but for what 1.15.0
+/// adds. That is a lane's *Settings* tab with its form (#2872), in the
+/// current build alone, so the comparison leaves the tab out of each lane's
+/// head and its addresses out of the list;
+/// `a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none` holds that
+/// the 1.14.0 build draws none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
+    let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14()),
+        at_noon(),
+    );
+    let rail = async |source: &dyn Source| source.page_rail(PAGE).await.expect("the read crosses");
+    assert_eq!(rail(older.as_ref()).await, rail(current.as_ref()).await);
+    let mut now = the_yard_s_own_tabs(current.as_ref()).await;
+    let mut then = the_yard_s_own_tabs(older.as_ref()).await;
+    assert!(
+        now.iter().any(|(a, _)| a.state.contains_key("scope")),
+        "a lane among the yard's addresses: {:?}",
+        now.iter().map(|(a, _)| a).collect::<Vec<_>>()
+    );
+    let settings = |address: &PageAddress| {
+        address.state.get("tab").map(Vec::as_slice) == Some(&["settings".to_owned()])
+    };
+    let lanes = now.iter().filter(|(a, _)| settings(a)).count();
+    assert_eq!(lanes, 3, "a Settings tab on each lane");
+    now.retain(|(address, _)| !settings(address));
+    for (_, view) in &mut now {
+        if let Block::PageHead { tabs, .. } = &mut view.sections[0].blocks[0] {
+            tabs.retain(|tab| tab.name != "Settings");
+        }
+    }
+    now.extend(every_transfer_s_tabs(current.as_ref()).await);
+    then.extend(every_transfer_s_tabs(older.as_ref()).await);
+    assert!(now.len() > 20, "the yard's tabs: {}", now.len());
+    let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
+        all.iter().map(|(address, _)| address.clone()).collect()
+    };
+    assert_eq!(addresses(&then), addresses(&now));
+    for ((address, view), (_, before)) in now.iter().zip(&then) {
+        assert_eq!(before, view, "{address:?}");
+    }
+}
+
+/// A lane's *Settings* tab (spec #2870, #2872, 1.15.0) draws its settings
+/// as a *form* block that crosses typed: on each lane's own address, the
+/// head read at a minute's pace, and a form that targets the lane's item,
+/// with one field of each kind but secret, the lane's key read-only, the
+/// speed limit's hint, each lane's first settings, saved by the source
+/// action the descriptor declares (clause 46). The yard's own address has
+/// no such tab. A component built against 1.14.0 draws no *Settings* tab
+/// and no form on the same addresses.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
+    use knobas_source::view::{ChoiceOption, FormAction, FormKind};
+
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let declared = source.descriptor().source_actions;
+    assert!(
+        declared.contains(&"save_lane_settings".to_owned()),
+        "{declared:?}"
+    );
+    let settings_of = |lane: &str| {
+        let mut address = PageAddress::new(PAGE, "");
+        address.state.insert("scope".into(), vec![lane.into()]);
+        address.state.insert("tab".into(), vec!["settings".into()]);
+        address
+    };
+    let first = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .unwrap()
+        .unwrap();
+    let Block::PageHead { tabs, .. } = head(&first) else {
+        panic!("a head")
+    };
+    assert!(
+        tabs.iter().all(|tab| tab.name != "Settings"),
+        "the yard's own head: {tabs:?}"
+    );
+    for (lane, name, speed, mode, night, gate) in [
+        ("reefer", "Reefer lane", "25", "steady", false, true),
+        ("feeder", "Feeder lane", "40", "rush", false, false),
+        ("rail", "Rail lane", "15", "quiet", true, false),
+    ] {
+        let view = source.page_view(&settings_of(lane)).await.unwrap().unwrap();
+        assert_eq!(
+            view.check_forms(&declared, &source.descriptor().direct_actions),
+            Ok(()),
+            "{lane}"
+        );
+        let Block::PageHead { tabs, pace, .. } = head(&view) else {
+            panic!("a head")
+        };
+        assert_eq!(*pace, Some(knobas_source::page::Pace::Minute), "{lane}");
+        assert_eq!(
+            tabs.last().map(|t| (t.name.as_str(), t.value.as_deref())),
+            Some(("Settings", Some("settings")))
+        );
+        let Some(Block::Form {
+            item,
+            title,
+            fields,
+            save,
+            test,
+        }) = view.every_block().last().copied().cloned()
+        else {
+            panic!("{lane}'s tab ends in its form: {view:?}");
+        };
+        assert_eq!(item.as_deref(), Some(format!("yard:lane-{lane}").as_str()));
+        assert_eq!(title.as_deref(), Some("Lane settings"));
+        assert_eq!(
+            save,
+            FormAction {
+                id: "save_lane_settings".into(),
+                label: None,
+                disabled: None
+            }
+        );
+        assert_eq!(
+            test,
+            Some(FormAction {
+                id: "test_lane_settings".into(),
+                label: None,
+                disabled: None
+            }),
+            "Test, a direct check (#2874)"
+        );
+        let kinds: Vec<(&str, bool, &FormKind)> = fields
+            .iter()
+            .map(|f| (f.id.as_str(), f.read_only, &f.kind))
+            .collect();
+        let modes = vec![
+            ChoiceOption::new("steady", "Steady"),
+            ChoiceOption::new("rush", "Rush hours"),
+            ChoiceOption::new("quiet", "Quiet"),
+        ];
+        assert_eq!(
+            kinds,
+            [
+                (
+                    "key",
+                    true,
+                    &FormKind::Text {
+                        value: format!("lane-{lane}")
+                    }
+                ),
+                ("name", false, &FormKind::Text { value: name.into() }),
+                (
+                    "note",
+                    false,
+                    &FormKind::LongText {
+                        value: String::new()
+                    }
+                ),
+                (
+                    "speed",
+                    false,
+                    &FormKind::Number {
+                        value: speed.into()
+                    }
+                ),
+                (
+                    "mode",
+                    false,
+                    &FormKind::Choice {
+                        value: mode.into(),
+                        options: modes
+                    }
+                ),
+                ("night", false, &FormKind::OnOff { value: night }),
+                // Whether a gate code is set, never the code (#2875).
+                ("gate", false, &FormKind::Secret { set: gate }),
+            ]
+        );
+        assert_eq!(fields[3].hint.as_deref(), Some("km/h"));
+    }
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14()),
+        at_noon(),
+    );
+    for lane in ["reefer", "feeder", "rail"] {
+        let view = older.page_view(&settings_of(lane)).await.unwrap().unwrap();
+        let Block::PageHead { tabs, .. } = head(&view) else {
+            panic!("a head")
+        };
+        assert!(
+            tabs.iter().all(|tab| tab.name != "Settings"),
+            "1.14.0, {lane}: {tabs:?}"
+        );
+        assert!(
+            view.every_block()
+                .iter()
+                .all(|b| !matches!(b, Block::Form { .. })),
+            "1.14.0 draws no form on {lane}: {view:?}"
+        );
+    }
+}
+
+/// A lane's *Save* (#2872) keeps what it is handed, and the next read of its
+/// *Settings* draws it. A speed limit left empty is none, as a form's number
+/// may hold (clause 46), so the shell's *Save* of a cleared field is kept,
+/// not refused; one that is no number is refused with the fixture's reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lane_s_save_keeps_an_empty_speed_limit_as_none() {
+    use knobas_source::WriteOp;
+    use knobas_source::view::FormKind;
+
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let save = |speed: &str| WriteOp::SourceAction {
+        entity: "yard:lane-reefer".to_owned(),
+        id: "save_lane_settings".to_owned(),
+        fields: [("speed".to_owned(), speed.to_owned())].into(),
+    };
+    let refused = source.write(save("fast")).await.map_err(|e| e.to_string());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("the speed limit \"fast\" is no number")),
+        "{refused:?}"
+    );
+    source
+        .write(save(""))
+        .await
+        .expect("an empty speed limit is kept");
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("scope".into(), vec!["reefer".into()]);
+    address.state.insert("tab".into(), vec!["settings".into()]);
+    let view = source.page_view(&address).await.unwrap().unwrap();
+    let d = source.descriptor();
+    assert_eq!(
+        view.check_forms(&d.source_actions, &d.direct_actions),
+        Ok(())
+    );
+    let Some(Block::Form { fields, .. }) = view.every_block().last().copied() else {
+        panic!("the tab ends in its form: {view:?}");
+    };
+    let speed = fields.iter().find(|f| f.id == "speed").map(|f| &f.kind);
+    assert_eq!(
+        speed,
+        Some(&FormKind::Number {
+            value: String::new()
+        })
+    );
+}
+
+/// A form of 40 fields for the speed budgets (#2878): with `"form_fields":
+/// 40` a lane's form holds its own fields and then a text field a bay,
+/// `Bay 1` on, each naming the crane that works it, which moves on every
+/// two seconds of the yard's clock, so a read lands on every bay.
+/// Clause 46 holds it. A *Save* takes a bay's value and keeps nothing of
+/// it (the yard moves its cranes itself) beside the lane's own fields.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lane_s_form_holds_forty_fields_where_the_config_asks() {
+    use knobas_source::WriteOp;
+    use knobas_source::view::FormKind;
+
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("scope".into(), vec!["reefer".into()]);
+    address.state.insert("tab".into(), vec!["settings".into()]);
+    let at = |time: &str| json!({ "lanes": true, "now": format!("2026-12-01T{time}Z"), "form_fields": 40 });
+    let fields = async |source: &dyn Source| {
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        let descriptor = source.descriptor();
+        assert_eq!(
+            view.check_forms(&descriptor.source_actions, &descriptor.direct_actions),
+            Ok(())
+        );
+        let Some(Block::Form { fields, .. }) = view.every_block().last().copied() else {
+            panic!("the tab ends in its form: {view:?}");
+        };
+        fields.clone()
+    };
+    let text = |kind: &FormKind| match kind {
+        FormKind::Text { value } => value.clone(),
+        other => panic!("a bay is a text field: {other:?}"),
+    };
+
+    let noon = yard(&knobas_wasm_host::load_fixture(), at("12:00:00"));
+    let drawn = fields(noon.as_ref()).await;
+    // By id, so a field the lane gains of its own leaves the test standing.
+    let by_id = |fields: &[knobas_source::view::FormField], id: &str| {
+        fields.iter().find(|f| f.id == id).expect(id).clone()
+    };
+    let own = drawn
+        .iter()
+        .take_while(|f| !f.id.starts_with("bay-"))
+        .count();
+    assert_eq!(drawn.len(), 40);
+    assert_eq!(
+        drawn
+            .iter()
+            .take(6)
+            .map(|f| f.id.as_str())
+            .collect::<Vec<_>>(),
+        ["key", "name", "note", "speed", "mode", "night"]
+    );
+    let bays: Vec<_> = drawn.iter().skip(own).collect();
+    assert_eq!(bays.len(), 40 - own);
+    assert_eq!(bays[0].id, "bay-1");
+    assert_eq!(bays[0].label, "Bay 1");
+    assert_eq!(bays.last().unwrap().id, format!("bay-{}", 40 - own));
+    assert!(bays.iter().all(|f| !f.read_only));
+
+    let later = yard(&knobas_wasm_host::load_fixture(), at("12:00:02"));
+    let moved = fields(later.as_ref()).await;
+    assert!(
+        drawn
+            .iter()
+            .zip(&moved)
+            .skip(own)
+            .all(|(a, b)| text(&a.kind) != text(&b.kind)),
+        "every bay's crane moves on in two seconds"
+    );
+
+    noon.write(WriteOp::SourceAction {
+        entity: "yard:lane-reefer".to_owned(),
+        id: "save_lane_settings".to_owned(),
+        fields: [
+            ("name".to_owned(), "Cold lane".to_owned()),
+            ("bay-3".to_owned(), "crane 9".to_owned()),
+        ]
+        .into(),
+    })
+    .await
+    .expect("a save with a bay lands");
+    let saved = fields(noon.as_ref()).await;
+    assert_eq!(
+        by_id(&saved, "name").kind,
+        FormKind::Text {
+            value: "Cold lane".into()
+        }
+    );
+    assert_eq!(
+        text(&by_id(&saved, "bay-3").kind),
+        text(&by_id(&drawn, "bay-3").kind),
+        "the yard keeps its own crane"
+    );
+
+    let plain = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    assert_eq!(fields(plain.as_ref()).await.len(), own, "no bays unasked");
+    let refused = plain
+        .write(WriteOp::SourceAction {
+            entity: "yard:lane-reefer".to_owned(),
+            id: "save_lane_settings".to_owned(),
+            fields: [("bay-3".to_owned(), "crane 9".to_owned())].into(),
+        })
+        .await;
+    assert!(
+        refused.is_err(),
+        "a form with no bays takes none: {refused:?}"
+    );
+}
+
+/// A lane's settings change by the clock now and then (#2873): from each
+/// hour's 40th minute to its 45th the lane is under inspection, its note
+/// says so and its night shifts are on, and outside it they are as kept. A
+/// save in that time keeps the settings as the form drew them, with its
+/// changed fields set, so its read draws what it sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lane_s_settings_change_by_the_clock_under_inspection() {
+    use knobas_source::WriteOp;
+    use knobas_source::view::FormKind;
+
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("scope".into(), vec!["reefer".into()]);
+    address.state.insert("tab".into(), vec!["settings".into()]);
+    let drawn = async |source: &dyn Source| -> Vec<FormKind> {
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        let Some(Block::Form { fields, .. }) = view.every_block().last().copied() else {
+            panic!("the tab ends in its form: {view:?}");
+        };
+        ["note", "speed", "night"]
+            .map(|id| fields.iter().find(|f| f.id == id).expect(id).kind.clone())
+            .into()
+    };
+    let at = |time: &str| json!({ "lanes": true, "now": format!("2026-12-01T{time}Z") });
+    let kind = |note: &str, speed: &str, night: bool| {
+        vec![
+            FormKind::LongText { value: note.into() },
+            FormKind::Number {
+                value: speed.into(),
+            },
+            FormKind::OnOff { value: night },
+        ]
+    };
+
+    let before = yard(&knobas_wasm_host::load_fixture(), at("12:39:59"));
+    assert_eq!(drawn(before.as_ref()).await, kind("", "25", false));
+    let after = yard(&knobas_wasm_host::load_fixture(), at("12:45:00"));
+    assert_eq!(drawn(after.as_ref()).await, kind("", "25", false));
+
+    let under = yard(&knobas_wasm_host::load_fixture(), at("12:41:00"));
+    assert_eq!(
+        drawn(under.as_ref()).await,
+        kind("Under inspection", "25", true)
+    );
+    under
+        .write(WriteOp::SourceAction {
+            entity: "yard:lane-reefer".to_owned(),
+            id: "save_lane_settings".to_owned(),
+            fields: [
+                ("note".to_owned(), "Plugs checked".to_owned()),
+                ("speed".to_owned(), "30".to_owned()),
+            ]
+            .into(),
+        })
+        .await
+        .expect("the save lands");
+    assert_eq!(
+        drawn(under.as_ref()).await,
+        kind("Plugs checked", "30", true),
+        "the save keeps what the form drew, with its change"
+    );
+}
+
+/// The inspection (#2873) beside the history (#2876): drawn on the form
+/// only, it is no version of the lane, and a revert that lands during it
+/// stamps its time as a save does, so the inspection draws over it no more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inspection_is_no_version_and_a_revert_during_it_is_not_drawn_over() {
+    use knobas_source::WriteOp;
+    use knobas_source::view::FormKind;
+
+    let mut address = PageAddress::new(PAGE, "");
+    address.state.insert("scope".into(), vec!["reefer".into()]);
+    address.state.insert("tab".into(), vec!["settings".into()]);
+    // The note as the form draws it, and the history's versions, newest first.
+    let drawn = async |source: &dyn Source| -> (String, Vec<String>) {
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        let blocks = view.every_block();
+        let Some(Block::Form { fields, .. }) = blocks.last().copied() else {
+            panic!("the tab ends in its form: {view:?}");
+        };
+        let FormKind::LongText { value: note } =
+            &fields.iter().find(|f| f.id == "note").unwrap().kind
+        else {
+            panic!("the note is a long text");
+        };
+        let Some(Block::Table { rows, .. }) =
+            blocks.iter().find(|b| matches!(b, Block::Table { .. }))
+        else {
+            panic!("the history is a table: {view:?}");
+        };
+        (note.clone(), rows.iter().map(|r| r.key.clone()).collect())
+    };
+    let write = |id: &str, fields: &[(&str, &str)]| WriteOp::SourceAction {
+        entity: "yard:lane-reefer".to_owned(),
+        id: id.to_owned(),
+        fields: fields
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect(),
+    };
+
+    let source = yard(
+        &knobas_wasm_host::load_fixture(),
+        json!({ "lanes": true, "kept_script": true, "now": "2026-12-01T12:30:00Z" }),
+    );
+    source
+        .write(write("save_lane_settings", &[("speed", "30")]))
+        .await
+        .expect("the save lands");
+    ahead(source.as_ref(), 11 * 60).await;
+    assert_eq!(
+        drawn(source.as_ref()).await,
+        (
+            "Under inspection".to_owned(),
+            vec!["Version 2".to_owned(), "Version 1".to_owned()]
+        ),
+        "at 12:41 the form is under inspection, and the history holds no version of it"
+    );
+
+    source
+        .write(write("revert_lane_settings", &[("version", "1")]))
+        .await
+        .expect("the revert lands");
+    assert_eq!(
+        drawn(source.as_ref()).await,
+        (
+            String::new(),
+            vec![
+                "Version 3".to_owned(),
+                "Version 2".to_owned(),
+                "Version 1".to_owned()
+            ]
+        ),
+        "the revert landed since the inspection began: version 1's note, not the inspection's"
+    );
+}
+
 /// Whether `example` is `answer`, shortened: an object may leave fields out,
 /// a list entries, in their order, and a text its end, where it ends in `…`.
 fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {
@@ -1024,6 +1560,121 @@ async fn the_guide_s_examples_of_a_transfer_s_blocks_are_the_fixture_s_answers()
             );
         }
     }
+}
+
+/// Each JSON example of the guide's section on the form is the fixture's
+/// (#2877), so an author can read the fixture beside it and nothing in it
+/// drifts. A block, shortened as the transfers' examples are, is what a
+/// lane's *Settings* tab answers. A direct action is one knobas can send
+/// (every key known), and the answer that follows it is what the fixture
+/// answers it, shortened. The feeder lane's queued *Save*, the guide's own,
+/// lands first, so its history holds a version to revert to; all the views
+/// are read before any action is sent, since a direct *Save* changes the
+/// lane.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
+    use knobas_source::WriteOp;
+    use knobas_source::direct::DirectAction;
+    const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let queued = WriteOp::SourceAction {
+        entity: "yard:lane-feeder".into(),
+        id: "save_lane_settings".into(),
+        fields: [("speed".into(), "30".into())].into(),
+    };
+    source.write(queued).await.expect("the save lands");
+    let mut answers = Vec::new();
+    for lane in ["reefer", "feeder", "rail"] {
+        let mut address = PageAddress::new(PAGE, "");
+        address.state.insert("scope".into(), vec![lane.into()]);
+        address.state.insert("tab".into(), vec!["settings".into()]);
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        answers.push(serde_json::to_value(view).expect("a view"));
+    }
+    let parts: Vec<&serde_json::Value> = answers.iter().flat_map(each_within).collect();
+    let section = GUIDE
+        .split("\n### ")
+        .find(|part| part.starts_with("Form\n"))
+        .expect("pages.md has a section `### Form`");
+    let (mut blocks, mut actions, mut answered) = (0, 0, 0);
+    let mut last: Option<serde_json::Value> = None;
+    for example in section.split("```json\n").skip(1) {
+        let example = example.split("\n```").next().unwrap_or_default();
+        let json: serde_json::Value =
+            serde_json::from_str(example).unwrap_or_else(|error| panic!("{error}: {example}"));
+        if json.get("answer").is_some() {
+            let sent = last
+                .take()
+                .expect("an answer follows the action it answers");
+            assert!(
+                shortens(&json, &sent),
+                "the fixture answers {sent:#}, not {json:#}"
+            );
+            answered += 1;
+        } else if json.get("fields").is_some() && json.get("entity").is_some() {
+            let action: DirectAction = serde_json::from_value(json.clone())
+                .unwrap_or_else(|error| panic!("{error}: {json:#}"));
+            assert_eq!(
+                json["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|field| {
+                        let read = field.get("read").or_else(|| field.get("set"));
+                        (field["id"].to_string(), read.map(as_text))
+                    })
+                    .collect::<Vec<_>>(),
+                form_as_read(&parts, &json["entity"]),
+                "the shell sends every field of the form, in its order, as read"
+            );
+            let answer = source.direct_action(action).await.expect("an answer");
+            last = Some(serde_json::to_value(answer).unwrap());
+            actions += 1;
+        } else {
+            assert!(
+                parts.iter().any(|part| shortens(&json, part)),
+                "no lane's Settings tab answers this example: {json:#}"
+            );
+            blocks += 1;
+        }
+    }
+    // The form, the history beside it; Test and a Save sent directly.
+    assert!(blocks >= 2, "{blocks} examples of a block");
+    assert!(
+        actions >= 2 && answered >= 2,
+        "{actions} actions, {answered} answers"
+    );
+}
+
+/// The fields of the form among `parts` whose `item` is `entity`, each its
+/// id and its value as text, as a direct action sends it as read; a
+/// secret's whether one is set.
+fn form_as_read(
+    parts: &[&serde_json::Value],
+    entity: &serde_json::Value,
+) -> Vec<(String, Option<String>)> {
+    let form = parts
+        .iter()
+        .find(|part| part["type"] == "form" && part["item"] == *entity)
+        .unwrap_or_else(|| panic!("no Settings tab draws a form on {entity}"));
+    form["fields"]
+        .as_array()
+        .expect("a form's fields")
+        .iter()
+        .map(|field| {
+            let kind = &field["kind"];
+            let read = kind.get("value").or_else(|| kind.get("set"));
+            (field["id"].to_string(), read.map(as_text))
+        })
+        .collect()
+}
+
+/// `value` as a form's field hands it on: a string as it is, any other as
+/// its JSON (`true`, `false`).
+fn as_text(value: &serde_json::Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
 /// The kinds of block `address` answers, by their wire `type`.

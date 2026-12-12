@@ -75,6 +75,7 @@ impl Source for Vault {
             tree_shape: None,
             tree_sections: None,
             held_shape: None,
+            direct_actions: Vec::new(),
             credential_spelling: None,
             undeclared_reasons: Default::default(),
             by_hand_by_default: true,

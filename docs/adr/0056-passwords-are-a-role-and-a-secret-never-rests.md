@@ -91,6 +91,27 @@ kind ids `password_entry` and `password_folder`, and `Source::read_secret` stay 
 - **The rules above hold unchanged.** An external `read_secret` (the `passwords` export, `knobas:adapter@1.8.0`) is one call of the app's one caller, so a press is still one call. The interface asks the component to send at most one request for the value (a sign-in before it is its own), and the host sends none of the call's requests a second time, not even a read the server hung up on. The host does not count the component's requests: an adapter that sends more is the adapter's, which the install dialog says knobas cannot check. While the read runs, the host drops every log line the component writes, and every string of an answer that does not decode is redacted from the error. The value is then held, shown and copied as a built-in's is.
 - **The direct writes and the code keys (#2669).** An external `passwords_write` (the `passwords-write` export) is called only for a write the descriptor lists, from a source that fills the role under its permission, and is held as the read is: its log lines dropped, none of its requests sent twice, the new password and code key redacted from the error it answers; any other write is refused by name with nothing sent. It is still sent once on *Save* and never queued. A code key crosses only through `sink.otp-key`, beside its entry; the host drops a key from a source that may not keep one, writes none to a log, and the engine keeps them in the keychain once the run commits, as a built-in's.
 
+## Amended 2026-12-11 (spec #2870, #2874): a direct action is any source's
+
+The direct write leaves the passwords role. Any source may declare a source action as one sent directly
+(`SourceDescriptor.direct_actions`), and as a **check** where it changes nothing; it goes through
+`Source::direct_action`, at once and never queued, with every field of its form and a secret's value a `SecretText`.
+A form's *Test* sends its check that way (#2874), and its *Save* where a secret field changed (#2875). The rules that
+keep a secret from resting are unchanged and hold for it: no queue row, no activity line, no log line with a value, no
+read cache, and the host holds an external adapter's call as it holds a password write. It needs no permission
+(ADR-0065, amended the same day).
+
+## Amended 2026-12-12 (spec #2870, #2875): a form's direct write is built
+
+The direct write leaves the passwords role, as the note above says, and its rules are unchanged. A form whose *secret*
+field the reader typed into sends its *Save* as a direct write: the source action declared in `direct_actions` with no
+`check` (battery clause 46 holds a form with a secret to that), every field as read and as edited, the typed value a
+`SecretText`. Once it answers *done*, its item is refreshed before the answer, waiting behind a run in flight, and the
+shell reads the view again; no run follows, as none follows `passwords_write`. The typed value rests nowhere: no queue
+row, no activity line, no log line, no read cache, no table and no backup (pinned by
+`page_forms::a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere`); the form holds it alone and
+drops it once the source has it, or when the form goes. A source's item says only whether a secret is set.
+
 ## Consequences
 
 - The knobas-source SPI gains `passwords`, `Source::read_secret`, `Source::passwords_write`, `Sink::otp_key`,

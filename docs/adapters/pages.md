@@ -328,6 +328,142 @@ Where your boxes don't fit the picture you have, send no marks and say why in a 
 
 The battery's clause 45 holds the file, the sizes and the marks. `SourceView::check_pictures(&state_keys)` is the same check for a unit test ([What knobas checks](#what-knobas-checks)). The battery reads only the first item of each kind, so call it on the items whose marks are unusual: one in a loop, one with no marks.
 
+### Form
+
+```json
+{"type": "form", "item": "yard:lane-reefer", "title": "Lane settings",
+ "fields": [
+   {"id": "key", "label": "Key", "read_only": true, "kind": {"type": "text", "value": "lane-reefer"}},
+   {"id": "note", "label": "Note", "description": "Shown to whoever works the lane.",
+    "kind": {"type": "long_text", "value": ""}},
+   {"id": "speed", "label": "Speed limit", "hint": "km/h", "kind": {"type": "number", "value": "25"}},
+   {"id": "mode", "label": "Mode", "kind": {"type": "choice", "value": "steady",
+    "options": [{"value": "steady", "label": "Steady"}, {"value": "rush", "label": "Rush hours"}]}},
+   {"id": "night", "label": "Night shifts", "kind": {"type": "on_off", "value": false}},
+   {"id": "gate", "label": "Gate code", "kind": {"type": "secret", "set": true}}],
+ "save": {"id": "save_lane_settings"}, "test": {"id": "test_lane_settings"}}
+```
+
+An entry's fields and one *Save* (1.15.0, #2872), such as the settings of something your server keeps. The fixture draws one on each lane's *Settings* tab (`src/lane_settings.rs`); the example above is the reefer lane's, shortened. Each field has an `id`, the name its value is handed on under, a `label`, and its `kind` with the value your server holds:
+
+| `kind` | It holds | knobas draws |
+|---|---|---|
+| `text` | `value`, one line | a field of one line |
+| `long_text` | `value`, several lines | a field of several lines |
+| `number` | `value`, as text: a number, or empty for none | a field; *Save* and *Test* stay off while it doesn't parse as a number |
+| `choice` | `value`, one of its `options`, each a `value` and a `label` | a choice of the labels |
+| `on_off` | `value`, `true` or `false` | a checkbox |
+| `secret` | `set`, whether a value is set, and never the value (#2875) | an empty field that says *set* or *not set* ([below](#a-secret-and-a-save-sent-directly)) |
+
+A `description` and a `hint`, such as a unit, are drawn with the field. A `read_only` field is drawn and never edited, and *Test* and a direct *Save* send it as read. `title` names the form. `item` is the entity id the form writes to; leave it out and the form targets the address it stands on, as a page head's action does, and its writes carry the address ([Writes](#writes)).
+
+knobas marks each field the reader changed with what it was and what it is, offers *Reset*, and keeps *Save* off while nothing changed or a number doesn't parse, saying why. A draw from the mirror draws every field read-only, with *Save* and *Test* off, until your answer lands.
+
+#### *Save*, queued
+
+`save` names a source action your descriptor declares in `source_actions`, with an optional `label` (*Save* where none is given) and `disabled`, your reason it can't be pressed now. While the reader typed no secret, *Save* goes through knobas' write queue as any source action does, on `item`. It carries only the changed fields, each new value as text under its `id`, an `on_off` as `"true"` or `"false"`. The fixture's feeder lane, its speed limit set to 30, reaches your `write` as:
+
+```rust
+WriteOp::SourceAction {
+    entity: "yard:lane-feeder".into(),
+    id: "save_lane_settings".into(),
+    fields: [("speed".into(), "30".into())].into(),
+}
+```
+
+A field that is not in `fields` keeps the value your server holds, so read only what is there. The queue holds the write where the item changed after the reader read it. knobas echoes it on the form, *Save queued* and then *Save sent*, and once it lands reads the page again: draw the values your server now holds.
+
+#### *Test*, a direct call
+
+`test`, where you give one, draws *Test* beside *Save* (#2874). It names a source action your descriptor declares in `source_actions` and in `direct_actions` as a check, `{"id": "test_lane_settings", "check": true}`, with an optional `label` and `disabled`. A check changes nothing at the source. knobas sends it directly through [`direct-action`](reference/interface.md#interface-direct-actions-exported-optional-since-1150), never queued, with every field of the form in its order, each as read and as edited, whether or not the reader changed any. Your `disabled` or a number that doesn't parse holds it off, as do a draw from the mirror and a *Test* or direct *Save* still out. The fixture's *Test* refuses a speed limit over 40 km/h. Pressed on the reefer lane with 45 typed, it sends:
+
+```json
+{"id": "test_lane_settings", "entity": "yard:lane-reefer",
+ "fields": [
+   {"kind": "plain", "id": "key", "read": "lane-reefer", "edited": "lane-reefer"},
+   {"kind": "plain", "id": "name", "read": "Reefer lane", "edited": "Reefer lane"},
+   {"kind": "plain", "id": "note", "read": "", "edited": ""},
+   {"kind": "plain", "id": "speed", "read": "25", "edited": "45"},
+   {"kind": "plain", "id": "mode", "read": "steady", "edited": "steady"},
+   {"kind": "plain", "id": "night", "read": "false", "edited": "false"},
+   {"kind": "secret", "id": "gate", "set": true, "edited": null}]}
+```
+
+and the fixture answers:
+
+```json
+{"answer": "refused", "reason": "Reefer lane can't be set faster than 40 km/h: 45 km/h is over it"}
+```
+
+A plain field is `{"kind": "plain", "id", "read", "edited"}`, both text and the same where the reader left the field alone. A secret is `{"kind": "secret", "id", "set", "edited"}`, its `edited` null unless the reader typed one, so *Test* gets a secret only where it was typed. A form that names no `item` sends its address beside `entity` as `address`.
+
+Answer `done`, with a `line` (a `tone` and a `text`) where you have one to say, or `refused` with your reason. knobas draws the answer in the form's foot, before its buttons: your line, *The test passed. Nothing was saved.* where you send none, or *The test failed:* and your reason. It stays until a field changes, a read changes a value it sent, or *Test* is pressed again. A failure is an error, as a write's is, said after *Could not test:*. One that went out and got no answer, `unconfirmed`, is said as *No answer from the source: it may have been stored*, and knobas never sends it again. knobas reads nothing after a check, so change nothing in one. While the source did not answer its last read, *Test* fails at once, saying so, and nothing is sent.
+
+#### A secret, and a *Save* sent directly
+
+A `secret` field (#2875) carries no value, only whether one is `set`. Never hand the secret back, in the view, the item's payload or a log line. knobas draws the field empty, says *set* or *not set* with it, and lets the reader show what they typed. Left empty, it is unchanged.
+
+A *Save* while the reader typed a secret is a [direct write](../../CONTEXT.md#direct-write): no queue may hold a secret, so knobas sends your `save` action directly through `direct-action`, with every field as read and as edited and the secret as typed. Declare it in `direct_actions` too, without `check`: `{"id": "save_lane_settings"}`. It stays in `source_actions`, and a *Save* with no secret typed is still queued, with the changed fields alone and never a secret. The fixture's reefer lane, its gate code typed and its speed limit set to 30, sends:
+
+```json
+{"id": "save_lane_settings", "entity": "yard:lane-reefer",
+ "fields": [
+   {"kind": "plain", "id": "key", "read": "lane-reefer", "edited": "lane-reefer"},
+   {"kind": "plain", "id": "name", "read": "Reefer lane", "edited": "Reefer lane"},
+   {"kind": "plain", "id": "note", "read": "", "edited": ""},
+   {"kind": "plain", "id": "speed", "read": "25", "edited": "30"},
+   {"kind": "plain", "id": "mode", "read": "steady", "edited": "steady"},
+   {"kind": "plain", "id": "night", "read": "false", "edited": "false"},
+   {"kind": "secret", "id": "gate", "set": true, "edited": "7421"}]}
+```
+
+and the fixture answers:
+
+```json
+{"answer": "done"}
+```
+
+Find what changed yourself, where `read` and `edited` differ, and check inside the action that the item hasn't moved since it was read, before you send anything: knobas compares nothing for a direct write. A secret's value as read is its `set`. The fixture compares each setting's `read` and the gate code's `set` with the lane as it is now, and refuses with the first that moved. Answer `done`, with a `line` where you have one to say (knobas says *Saved.* where you have none), or `refused` with your reason, which knobas says after *Not saved:* while the form keeps the reader's input; a failure is said after *Could not save:*. While the source did not answer its last read, a direct *Save* fails at once, saying so, and nothing is sent, as *Test* does. While the call is out the form says *Saving…* and none of its fields can be changed. After `done` knobas drops the typed secret, reads the form's `item` back as a refresh does, with no run after it, and reads the page again (a form that names no `item`: the page alone). After a refusal or no answer it reads the page again too, so a *Save* refused because the item moved shows what the item holds now and can be sent again at once. So let the item's payload say whether a secret is set, as the fixture's lane says `"gate": true`, and never what it is. A call that went out and got no answer is said as one that may have been stored, and knobas never sends it again.
+
+The host holds a direct call as it holds a password write ([interface.md](reference/interface.md#interface-direct-actions-exported-optional-since-1150)): every log line you write during it is dropped, none of its requests is sent a second time, and every secret value it carried is redacted from your error and from your answer's `line` and `reason`. The fixture logs the code it was handed, and the host drops that line.
+
+#### Under the watch
+
+Set the page head's `pace` to `1m` on the address that draws a form, so the watch reads it once a minute. A read lands field by field: a field the reader hasn't touched takes your new value, and one they edited keeps their input and says *Now 30 on the source* where your value under it changed (a secret says *Changed on the source* where whether one is set changed). While a field holds unsaved input, leaving the page asks the reader first. *Discard* drops a *Test* or direct *Save* still waiting behind the source's reads in flight, never sent; one already out can't be called back, so a direct *Save* already sent still lands at your source, and its answer is drawn nowhere. You draw nothing for either: send the values your server holds on every read. The fixture's lanes are under inspection from each hour's 40th minute to its 45th, which changes their note and night shifts, so you can watch a read land under an edit.
+
+#### The history beside a form
+
+There is no history block (#2876). To show the versions an entry went through, as the fixture does for a lane, draw one `side_panel` after the head: its `panel` a [table](#table) of the versions, its `main` the form. The feeder lane after the save above:
+
+```json
+{"type": "side_panel", "width": {"type": "wrap", "px": 440},
+ "panel": {"type": "table",
+   "columns": [{"label": "Version", "kind": "key"}, {"label": "Saved", "kind": "instant"},
+               {"label": "Changed", "kind": "text"}],
+   "rows": [
+     {"key": "Version 2", "entity": "yard:lane-feeder",
+      "cells": [{"type": "key", "key": "Version 2", "second": "current"},
+                {"type": "instant", "at": "2026-12-01T12:00:00Z"},
+                {"type": "text", "text": "Speed limit 30"}]},
+     {"key": "Version 1", "entity": "yard:lane-feeder",
+      "actions": [{"write_op": "source_action", "label": "Revert…",
+                   "values": {"id": "revert_lane_settings", "version": "1"},
+                   "confirm": "Revert Feeder lane to version 1? Its settings are set as they were then and kept as version 3. Version 2 stays in the history."}],
+      "cells": [{"type": "key", "key": "Version 1", "second": null}, null,
+                {"type": "text", "text": "First settings"}]}]},
+ "main": {"type": "form", "item": "yard:lane-feeder", "title": "Lane settings"}}
+```
+
+- One row per version, newest first. Its `key` and its key cell say `Version N`, its `entity` is the form's `item`, so a row's action writes to the entry, and it has no `path`, since a version opens nothing.
+- The newest says `current` in its key cell's `second`, or `current, back to version N` after a revert; an older revert says `back to version N`. Say it in words: a table's state cell draws only a glyph.
+- *Changed* names each field that changed as its label and the value it took, such as `Speed limit 30`; the row below holds what it was. Say `nothing` for an empty value, a choice by its option's label, an on/off as `on` or `off`, `First settings` for the first version and `Nothing changed` where a save changed nothing. A secret that changed is `Gate code changed`, never the code. A table cell is cut at its end, never wrapped, so keep it short.
+- *Revert…* is a row action on every version but the newest: a source action you declare, the version in its `values`, and a `confirm` sentence, which knobas asks before it queues the write. It is queued like every row action, echoed on its row, and the page is read again once it lands, so the form and the history change together. Keep a revert as a new version, so the version in use stays in the history. Where the entry holds a version's values again, draw its *Revert…* disabled with your reason (the fixture's: *The lane holds these settings now.*) and refuse it in `write` too.
+- Give the panel a `wrap` width of at least what the table needs: every column's least and the row actions' 156 px. A table wider than its panel is cut at its right edge. A `between` width takes its most before the form gets any of the rest, which squeezed the form to 260 px on a 1,100 px window.
+
+#### What holds a form
+
+The battery's clause 46 holds every field's `id` not blank, apart from the form's others, and neither `id` nor one that starts with `knobas:`, which knobas uses itself; each label not blank; a choice's value among its options; a number's value a number or empty; `save` (and `test`) a source action you declare; `test` one you declare in `direct_actions` as a check; and, on a form with a `secret` field, `save` one you declare in `direct_actions` with no `check`. `SourceView::check_forms(&source_actions, &direct_actions)` is the same check for a unit test. Clause 47 holds `direct_actions` themselves: each one of your source actions, named once, and every source action you don't declare there refused by `direct_action` by name. Install holds the first half too (the **direct actions** rule), and the local check names each action you send directly; handed an instance (`--views`), it holds every form your pages draw to clause 46 as well ([What knobas checks](#what-knobas-checks)). The battery never sends an action you declare direct, so send *Test* and a direct *Save* yourself, against a test instance ([testing.md](testing.md#writes)), and read the item back after the save.
+
 ### A long item
 
 A [steps](#steps) bar, a [timeline](#timeline), [values by step](#values-by-step) and a [file list](#file-list) may all be drawn from one trace. Where that trace is longer than the 500 entries a timeline takes, read it from its newest end and cut all four at the same window, so that a step, an entry, a value and a file agree (1.14.0, #2861). The fixture has a transfer whose trace has 527 entries and sends this of it:
@@ -613,11 +749,11 @@ The contract battery's clause 43 holds every `file_list` block of the views it r
 | ``a file list's `total` is … beside … files: it is set only where the source holds more than it sent`` | send `total` only past the files you send, or leave it out |
 | `a file list's window is … to … of …: …` | send the first and the last entry your files come from, counted from 0 in the whole, and leave `window` out where they come from all of it |
 
-These rules live in your views, which `knobas-adapter-check` does not read: it has no instance to ask, so it names the page and says nothing of its blocks. You do not need an instance either: call `check_file_lists(&state_keys)` and `check_loose_items(&kinds)` in a unit test, as [What knobas checks](#what-knobas-checks) shows. They are clause 43's own functions, and each answers the first fault in the words above.
+These rules live in your views, which `knobas-adapter-check` reads only when you hand it an instance (`--views`, below). Without one it names the page and says nothing of its blocks. You do not need an instance to check them, though: call `check_file_lists(&state_keys)` and `check_loose_items(&kinds)` in a unit test, as [What knobas checks](#what-knobas-checks) shows. They are clause 43's own functions, and each answers the first fault in the words above.
 
 ## What knobas checks
 
-Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**. The contract battery holds the same four as clauses 29 to 32, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone.
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**, and the **direct actions** rule (each of `direct_actions` one of your `source_actions`, named once). The contract battery holds the same four as clauses 29 to 32, and the last as the first half of clause 47, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone.
 
 What your blocks say is in your views, which no install check reads. The battery holds them against a running source, and each rule is also a function of `view::SourceView` that you can call in a unit test. [testing.md](testing.md#the-batterys-clauses) says what each clause wants.
 
@@ -635,14 +771,16 @@ What your blocks say is in your views, which no install check reads. The battery
 | the `item` a loose file names, in whichever block | 43 | `check_loose_items(&kinds)` | no |
 | a `values_by_step` block | 44 | `check_values_by_step(&state_keys)` | yes |
 | a `picture` and its `marks` | 45 | `check_pictures(&state_keys)` | no |
+| a `form`, its fields and its `save` and `test` actions | 46 | `check_forms(&source_actions, &direct_actions)` | no |
 
 Each answers the first fault in words. `state_keys` are your page's, and an item's detail has none: hand `&[]` for one, so a step, a chip or a column that sets a key fails there.
 
-The battery reads each page's first address, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the page of a kind's second item, nor follows a link that sets any key but a tab's. So a loop, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the JSON of each address as your `page_view` does, from a recorded answer, read it into the SDK's `SourceView`, and call the functions of the blocks you draw.
+The battery reads each page's first address, the address each row of its rail opens, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the page of a kind's second item, nor follows a link that sets any key but a tab's. So a loop, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the JSON of each address as your `page_view` does, from a recorded answer, read it into the SDK's `SourceView`, and call the functions of the blocks you draw.
 
 ```rust
 use knobas_adapter_sdk::spi::view::SourceView;
 
+let descriptor = MyAdapter.descriptor();
 let json = my_page_view(&address, &recorded);
 let view: SourceView = serde_json::from_value(json).expect("a view knobas can read");
 for held in [
@@ -652,6 +790,7 @@ for held in [
     view.check_loose_items(&["transfer", "message"]),
     view.check_values_by_step(&state_keys),
     view.check_pictures(&state_keys),
+    view.check_forms(&descriptor.source_actions, &descriptor.direct_actions),
 ] {
     assert_eq!(held, Ok(()), "{address:?}");
 }
@@ -662,10 +801,10 @@ The fixture is held so on every tab of every transfer of its yard, and on every 
 Run the local check over your release before you publish it ([testing.md](testing.md#static-what-install-checks)):
 
 ```sh
-cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json
+cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json --views instance.json
 ```
 
-It runs install's own checks. On success it names each page it held to the page rules, and each kind a write is followed on until it rests, with the end it is followed to ([writes.md](writes.md#followed-until-it-rests)). On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, where install names only the first. A rule names its first fault, so fix and run it again until it passes.
+It runs install's own checks. On success it names each page it held to the page rules, each kind a write is followed on until it rests, with the end it is followed to ([writes.md](writes.md#followed-until-it-rests)), and each source action you send directly: `source action test_lane_settings may be sent directly, as a check that changes nothing`, or `source action save_lane_settings may be sent directly, as a write` (a write you declare direct is still queued where the reader typed no secret). It reads your descriptor as knobas loads it, so a component that exports no `direct-action` names none: its `direct_actions` are dropped, and a form's *Test* then fails clause 46. On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, where install names only the first. With `--views` and an instance of your adapter ([testing.md](testing.md#reading-your-views---views)), it then reads your pages as the battery does: each page's first address, each address your rail's rows open and every tab a head names, on its own address. It holds each view to the view clauses, 46 among them, and names every fault with its clause and address. Leave `--views` out and it reads nothing at run time. A rule names its first fault, so fix and run it again until it passes.
 
 ## Checklist for a page
 
@@ -690,4 +829,8 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] Each loose file has a key of your own and a path that is the same on every read and every item, marks `unchanging` only a file that never changes, names an `item` only of a kind you declare and `follows` only a file of the same list, and `loose_bytes` answers it whole or not at all; clause 43 passes ([Loose files](#loose-files)).
 - [ ] A `values_by_step` block counts its entries in the item's whole record, gives every write of a local name the same `local` line, cuts a text past 64 KiB and says `cut`, and names its `focus` and where the item `stands`; clause 44 passes.
 - [ ] A `picture` block's file has a key that names one picture in your whole source and says `unchanging`, its width and height go out together or not at all, each mark's box lies within them and its `radius` is on a `box` alone, and a picture your marks don't fit goes out without them under a note; clause 45 passes.
-- [ ] The local check passes, names your page and names each kind you expect a write to be followed on.
+- [ ] A `form`'s fields each have an `id` of your own, apart from the others and never `id` or `knobas:…`, a label, and the value your server holds; a `secret` field says only whether one is `set`, and no view, payload or log line holds the secret ([Form](#form)).
+- [ ] A queued *Save* reads only the fields it is handed; a form's `test` is declared in `direct_actions` as a check and changes nothing; a form with a `secret` field has its `save` declared there too, without `check`, and checks inside the action that the item hasn't moved; clauses 46 and 47 pass.
+- [ ] `direct_action` answers each action you declare direct and refuses every other by name, `protocol` with no status; after a direct *Save*, a refresh of the item says whether a secret is set and never what it is.
+- [ ] A form's history, where you draw one, is a table in a side panel, a row per version, newest first and marked current in words, with *Revert…* a queued row action that asks.
+- [ ] The local check passes, names your page, each kind you expect a write to be followed on, and each action you send directly; with `--views` and a test instance, it names each address it read and no fault.

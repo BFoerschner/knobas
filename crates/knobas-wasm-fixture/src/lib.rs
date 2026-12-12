@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.14.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.15.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -124,7 +124,15 @@
 //! * **`"performs_undeclared": true`** is a guest that declares fewer
 //!   writes than it implements: `write` performs every op it is handed,
 //!   declared or not, and answers a receipt naming it. What the host's own
-//!   refusal of an undeclared op is witnessed with (#1950).
+//!   refusal of an undeclared op is witnessed with (#1950). From the 1.15.0
+//!   build, `direct_action` answers every action too.
+//! * **`"test_asks": "<url>"`** (1.15.0, #2874) makes a lane's *Test* ask
+//!   `GET <url>/yard/<lane>` and then `PUT <url>/yard/<lane>/test` with the
+//!   values first, each once: a stand-in yard a host test watches.
+//! * **`"quotes_secrets": true`** (1.15.0, spec #2870) is a careless guest:
+//!   a lane's direct *Test* and *Save* repeat the gate code typed at the end
+//!   of their *Done* line and their refusal's reason, which the host redacts
+//!   before the answer leaves it.
 //! * **The tickets** (ADR-0054, [`tickets`]): with `"tickets": true` two berth
 //!   tickets follow the pages. The 1.5.0 build (`--features v1_5`) moves them
 //!   and offers no edits; the 1.6.0 build edits them too. Neither the 1.0.0
@@ -140,7 +148,11 @@
 //!   pins. Its sync keeps what is running or asks for a person and the newest
 //!   few of each lane, and a run from a cursor (`<items>@<seconds>`) reads
 //!   the running ones again until they have ended. The older builds have
-//!   neither.
+//!   neither. From the 1.15.0 build, **`"form_fields"`** widens each lane's
+//!   *Settings* form to that many fields with a bay a field
+//!   ([`lane_settings::widen`], #2878): the form of 40 fields the speed
+//!   budgets type into. **`"breaks_view"`** breaks the *Settings* tab for
+//!   the local check's view mode to fail ([`lane_settings::broken`]).
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an
@@ -223,6 +235,8 @@ mod code;
 mod docs;
 mod family;
 mod fetch;
+#[cfg(since_1_15)]
+mod lane_settings;
 #[cfg(since_1_8)]
 mod lanes;
 #[cfg(since_1_8)]
@@ -371,6 +385,12 @@ pub struct Fixture {
     descriptor_dwell_ms: u64,
     /// Whether `write` performs every op, declared or not (#1950).
     performs_undeclared: bool,
+    /// Where a lane's *Test* asks the yard first (#2874); empty asks none.
+    #[cfg_attr(not(since_1_15), allow(dead_code))]
+    test_asks: String,
+    /// Whether a lane's direct answers quote the gate code typed (spec #2870).
+    #[cfg_attr(not(since_1_15), allow(dead_code))]
+    quotes_secrets: bool,
     /// The survey deleted at the source, which no read answers (#2101).
     deleted: Option<String>,
     /// What a sync tells the sink beside its items (#2653).
@@ -390,6 +410,15 @@ pub struct Fixture {
     /// (#2724, [`lanes`]); `None` without the yard.
     #[cfg_attr(not(since_1_8), allow(dead_code))]
     lanes: Option<i64>,
+    /// How many fields a lane's *Settings* form holds when the config's
+    /// `"form_fields"` asks for more than its own (#2878); 0 for its own.
+    #[cfg_attr(not(since_1_15), allow(dead_code))]
+    form_fields: usize,
+    /// What the config's `"breaks_view"` breaks on a lane's *Settings* tab,
+    /// for the local check's tests ([`lane_settings::broken`]); `None` for
+    /// nothing.
+    #[cfg_attr(not(since_1_15), allow(dead_code))]
+    breaks_view: Option<String>,
     /// Whether the corpus holds the code host's records (#2671).
     #[cfg_attr(not(since_1_8), allow(dead_code))]
     code: bool,
@@ -523,6 +552,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "log_flood",
                 "descriptor_dwell_ms",
                 "performs_undeclared",
+                "test_asks",
+                "quotes_secrets",
                 "deleted",
                 "walk_whole",
                 "left_out",
@@ -531,6 +562,8 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "tickets",
                 "monitor",
                 "lanes",
+                "form_fields",
+                "breaks_view",
                 "now",
                 "harbours",
                 "refusal_standing",
@@ -995,6 +1028,13 @@ impl Adapter for Fixture {
             fault: read_fault(&instance.config)
                 .and_then(|fault| yard.as_ref().map(|_| fault).map_err(Clone::clone)),
             lanes: yard.ok().flatten(),
+            form_fields: read("form_fields")
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0),
+            breaks_view: config
+                .get("breaks_view")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             fetch,
             fetch_options,
             fetch_times: read("fetch_times").unwrap_or(1).max(1),
@@ -1012,6 +1052,15 @@ impl Adapter for Fixture {
             descriptor_dwell_ms: read("descriptor_dwell_ms").unwrap_or(0),
             performs_undeclared: config
                 .get("performs_undeclared")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            test_asks: config
+                .get("test_asks")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            quotes_secrets: config
+                .get("quotes_secrets")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             declares_refresh: config
@@ -1199,6 +1248,15 @@ impl Adapter for Fixture {
                 .clone()
                 .with_page_draws(&[lanes::TRANSFER, channels::CHANNEL]);
         }
+        // A lane's *Settings* tab drawn from its record (#2872).
+        #[cfg(since_1_15)]
+        {
+            roles[0] = roles[0].clone().with_page_draws(&[
+                lanes::TRANSFER,
+                channels::CHANNEL,
+                lanes::LANE,
+            ]);
+        }
         // The messages it keeps once gone from it (#2843).
         #[cfg(since_1_13)]
         entity_kinds.push(messages::kind());
@@ -1253,6 +1311,8 @@ impl Adapter for Fixture {
                     "log_flood": { "type": "integer" },
                     "descriptor_dwell_ms": { "type": "integer" },
                     "performs_undeclared": { "type": "boolean" },
+                    "test_asks": { "type": "string" },
+                    "quotes_secrets": { "type": "boolean" },
                     "deleted": { "type": "string" },
                     "declares_refresh": { "type": "boolean" },
                     "docs_breach": { "type": "string" },
@@ -1310,6 +1370,7 @@ impl Adapter for Fixture {
             tree_shape: None,
             tree_sections: None,
             held_shape: None,
+            direct_actions: Vec::new(),
             credential_spelling: self.credential_spelling.clone(),
             undeclared_reasons: Default::default(),
         };
@@ -1428,6 +1489,20 @@ impl Adapter for Fixture {
             && let Some(written) = channels::write(self, entity, id)
         {
             return written;
+        }
+        // A lane's *Save* on its *Settings* tab (#2872), and a version's
+        // *Revert…* beside it (#2876).
+        #[cfg(since_1_15)]
+        if let WriteOp::SourceAction { entity, id, fields } = &op
+            && (id == lane_settings::SAVE || id == lane_settings::REVERT)
+        {
+            self.healthy()?;
+            return lane_settings::write(
+                id,
+                self.key(entity).unwrap_or_default(),
+                &lane_settings::without_bays(fields, self.form_fields),
+                self.lanes,
+            );
         }
         // A transfer's row actions and the yard's gate on the page (#2748, #2749).
         #[cfg(since_1_9)]
@@ -1747,6 +1822,41 @@ impl Adapter for Fixture {
         write: knobas_adapter_sdk::spi::passwords::Write,
     ) -> Result<knobas_adapter_sdk::spi::passwords::Written, SourceError> {
         family::passwords::passwords_write(self, write)
+    }
+
+    /// A lane's *Test* (#2874) and its *Save* where the gate code changed
+    /// (#2875), the source actions it sends directly;
+    /// any other is refused by name, unless `"performs_undeclared"` makes it
+    /// answer every one, so a test sees the host refuse it first.
+    #[cfg(since_1_15)]
+    fn direct_action(
+        &self,
+        action: knobas_adapter_sdk::spi::direct::DirectAction,
+    ) -> Result<knobas_adapter_sdk::spi::direct::DirectAnswer, SourceError> {
+        self.healthy()?;
+        if action.id == lane_settings::TEST || action.id == lane_settings::SAVE {
+            let answer = if action.id == lane_settings::TEST {
+                lane_settings::test(&self.test_asks, &action)?
+            } else {
+                // A *Save* that changes the gate code (#2875).
+                lane_settings::save(&self.test_asks, &action, self.lanes, self.form_fields)?
+            };
+            return Ok(if self.quotes_secrets {
+                lane_settings::quoting(answer, &action)
+            } else {
+                answer
+            });
+        }
+        if self.performs_undeclared {
+            if !self.test_asks.is_empty() {
+                let url = format!("{}/undeclared/{}", self.test_asks, action.id);
+                fetch::send(knobas_adapter_sdk::http::Method::Put, &url, b"")?;
+            }
+            return Ok(knobas_adapter_sdk::spi::direct::DirectAnswer::Done { line: None });
+        }
+        Err(knobas_adapter_sdk::spi::direct::undeclared(
+            &self.id, &action.id,
+        ))
     }
 
     #[cfg(since_1_8)]

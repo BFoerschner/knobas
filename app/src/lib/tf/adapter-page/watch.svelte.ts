@@ -307,11 +307,25 @@ const queued = new Map<string, (() => void)[]>();
 
 /**
  * Run `call`, a read of `sourceId`'s page, once fewer than {@link IN_FLIGHT_MOST} of that source's are out: a fifth
- * waits for one to land, and goes in the order it was asked.
+ * waits for one to land, and goes in the order it was asked. One whose `signal` aborts while it waits is dropped, never
+ * called, and rejects with the signal's reason (a form's direct call on *Discard*, spec #2870: a typed secret waits
+ * nowhere); one already out runs on. `call` runs when its turn comes, so what it checks first is checked then.
  */
-export function heldInFlight<T>(sourceId: string, call: () => Promise<T>): Promise<T> {
+export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(signal.reason);
+      return;
+    }
+    const drop = () => {
+      const waiting = queued.get(sourceId) ?? [];
+      const at = waiting.indexOf(go);
+      if (at < 0) return;
+      waiting.splice(at, 1);
+      reject(signal?.reason);
+    };
     const go = () => {
+      signal?.removeEventListener("abort", drop);
       going.set(sourceId, (going.get(sourceId) ?? 0) + 1);
       call()
         .then(resolve, reject)
@@ -322,7 +336,10 @@ export function heldInFlight<T>(sourceId: string, call: () => Promise<T>): Promi
         });
     };
     if ((going.get(sourceId) ?? 0) < IN_FLIGHT_MOST) go();
-    else queued.set(sourceId, [...(queued.get(sourceId) ?? []), go]);
+    else {
+      queued.set(sourceId, [...(queued.get(sourceId) ?? []), go]);
+      signal?.addEventListener("abort", drop, { once: true });
+    }
   });
 }
 

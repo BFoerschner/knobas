@@ -1,0 +1,239 @@
+/**
+ * What a *form* block (spec #2870, #2872; CONTEXT.md *form*) asks of the reader's edit, with no drawing: each field's
+ * value as read and as edited, its mark, a number that doesn't parse, why *Save* can't be pressed, and the values a
+ * queued *Save* carries. An edit is the reader's text for a field, by its id; a field edited back to its value as read
+ * holds no edit. Every value is text, as *Save* hands it on: on/off as `"true"` or `"false"`. *Test* (#2874) is sent
+ * directly with every field, as read and as edited, and its answer is drawn beside the form in its tone.
+ *
+ * A **secret** field (#2875) holds no value as read, only whether one is set: its value as read is empty, so a secret
+ * left empty holds no edit and is unchanged. A typed one is marked *changed*, never with a value; it is no value of a
+ * queued *Save*, and while one is typed *Save* goes directly ({@link secretChanged}), as a direct write.
+ */
+import type { DirectField, FormField, FormKind, Tone, ViewBlock } from "../../ipc/entity";
+import type { DirectReply } from "../../ipc/sources";
+import { ipcErrorMessage } from "../../ipc";
+
+export type FormBlock = Extract<ViewBlock, { type: "form" }>;
+
+/** The reader's edits, by field id. */
+export type Edits = ReadonlyMap<string, string>;
+
+/** Field `kind`'s value as the source holds it, as text; a secret's is empty, as it carries none (#2875). */
+export function readValue(kind: FormKind): string {
+  if (kind.type === "secret") return "";
+  return kind.type === "on_off" ? String(kind.value) : kind.value;
+}
+
+/** What field `kind` reads as on the source, which a change under an edit is told by: a secret's is whether it is set. */
+function readState(kind: FormKind): string {
+  return kind.type === "secret" ? String(kind.set) : readValue(kind);
+}
+
+/** Whether the reader typed a secret into a field they may change (#2875): a *Save* then goes as a direct write. */
+export function secretChanged(fields: readonly FormField[], edits: Edits): boolean {
+  return fields.some((field) => field.kind.type === "secret" && field.read_only !== true && (edits.get(field.id) ?? "") !== "");
+}
+
+/** The value field `field` shows: the reader's edit, else its value as read. */
+export function shownValue(field: FormField, edits: Edits): string {
+  return edits.get(field.id) ?? readValue(field.kind);
+}
+
+/** Whether `text` is a number, as the source's check reads one: blank is none, and that is no error. */
+export function isNumber(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed === "" || /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(trimmed);
+}
+
+/** What the reader sees for `value` of `kind`: a choice's label, *on* or *off*, *nothing* for an empty text. */
+export function sayValue(kind: FormKind, value: string): string {
+  if (kind.type === "on_off") return value === "true" ? "on" : "off";
+  if (kind.type === "choice") return kind.options.find((option) => option.value === value)?.label ?? value;
+  return value === "" ? "nothing" : value;
+}
+
+/**
+ * The fields the reader changed, with their new values, in the form's order: what a queued *Save* carries by id. A
+ * secret is never among them: one typed is sent directly ({@link directFields}).
+ */
+export function changedValues(fields: readonly FormField[], edits: Edits): [string, string][] {
+  return fields.flatMap((field) => {
+    const edit = edits.get(field.id);
+    return field.read_only !== true && field.kind.type !== "secret" && edit !== undefined && edit !== readValue(field.kind) ? [[field.id, edit] as [string, string]] : [];
+  });
+}
+
+/**
+ * Field `field`'s mark, *was 25 → is 30*, while the reader changed it, and a secret's *changed*, with neither value;
+ * `null` while it holds its value as read.
+ */
+export function markOf(field: FormField, edits: Edits): string | null {
+  const edit = edits.get(field.id);
+  if (edit === undefined || edit === readValue(field.kind)) return null;
+  const sides = markSides(field, edits);
+  return sides === null ? "changed" : `${sides.was} → ${sides.is}`;
+}
+
+/**
+ * {@link markOf}'s two sides, *was 25* and *is 30*, which the form draws apart, the old one dimmed (#2907); `null` while
+ * the field holds its value as read, and for a secret, whose mark names neither value.
+ */
+export function markSides(field: FormField, edits: Edits): { was: string; is: string } | null {
+  const edit = edits.get(field.id);
+  const read = readValue(field.kind);
+  if (edit === undefined || edit === read || field.kind.type === "secret") return null;
+  return { was: `was ${sayValue(field.kind, read)}`, is: `is ${sayValue(field.kind, edit)}` };
+}
+
+/**
+ * What the form's foot says of the reader's edit (#2907), as the mockup's status line does: how many values changed, and
+ * that nothing is sent until *Save*; `null` while none did.
+ */
+export function changedLine(changed: number): string | null {
+  if (changed === 0) return null;
+  return `${changed} ${changed === 1 ? "value" : "values"} changed. Nothing is sent until you save.`;
+}
+
+/** Why field `field` holds what can't be saved, said under it: a number that doesn't parse. `null` for none. */
+export function fieldProblem(field: FormField, edits: Edits): string | null {
+  return field.kind.type === "number" && !isNumber(shownValue(field, edits)) ? "Not a number." : null;
+}
+
+/** Why the form's values can't be sent, *Speed limit is not a number.*, by the first field whose number doesn't parse. */
+function numberProblem(block: FormBlock, edits: Edits): string | null {
+  const bad = block.fields.find((field) => fieldProblem(field, edits) !== null);
+  return bad === undefined ? null : `${bad.label} is not a number.`;
+}
+
+/** Why *Save* can't be pressed now, in a line beside it; `null` while it can. */
+export function saveBlocked(block: FormBlock, edits: Edits): string | null {
+  if (block.save.disabled !== undefined) return block.save.disabled;
+  const bad = numberProblem(block, edits);
+  if (bad !== null) return bad;
+  if (changedValues(block.fields, edits).length === 0 && !secretChanged(block.fields, edits)) return "Change a field to save.";
+  return null;
+}
+
+/**
+ * What field `field` says changed on the source under the reader's edit (#2873): *Now 30 on the source*, where the
+ * value read now is no longer `began`, the value read when the edit began; a secret says *Changed on the source*, with
+ * no value, where whether one is set changed (#2875). `null` while it holds no edit, and while the source still holds
+ * what the edit began from.
+ */
+export function sourceChange(field: FormField, edits: Edits, began: Edits): string | null {
+  const from = began.get(field.id);
+  const read = readState(field.kind);
+  if (!edits.has(field.id) || from === undefined || from === read) return null;
+  if (field.kind.type === "secret") return "Changed on the source";
+  return `Now ${sayValue(field.kind, read)} on the source`;
+}
+
+/**
+ * `began` kept for the edits `edits` holds, with the value `fields` read now for an edit that has none yet: what each
+ * edit began from, which {@link sourceChange} reads.
+ */
+export function keptBegan(fields: readonly FormField[], edits: Edits, began: Edits): Map<string, string> {
+  const kept = new Map<string, string>();
+  for (const field of fields) if (edits.has(field.id)) kept.set(field.id, began.get(field.id) ?? readState(field.kind));
+  return kept;
+}
+
+/**
+ * `edits` with each that holds its field's value as read dropped, and each of a field the form no longer draws: what a
+ * read that lands leaves of the reader's edit, so a field a save brought to the value typed loses its mark.
+ */
+export function keptEdits(fields: readonly FormField[], edits: Edits): Map<string, string> {
+  const kept = new Map<string, string>();
+  for (const field of fields) {
+    const edit = edits.get(field.id);
+    if (edit !== undefined && edit !== readValue(field.kind)) kept.set(field.id, edit);
+  }
+  return kept;
+}
+
+/**
+ * Every field of the form as a direct action carries it (#2874): its id, its value as read, and its value as edited,
+ * the value as read where the reader left it or can't edit it. A secret (#2875) carries whether one is set and the
+ * value the reader typed, `null` where they typed none: one they didn't type is never sent.
+ */
+export function directFields(fields: readonly FormField[], edits: Edits): DirectField[] {
+  return fields.map((field): DirectField => {
+    if (field.kind.type === "secret") {
+      const typed = field.read_only === true ? "" : (edits.get(field.id) ?? "");
+      return { kind: "secret", id: field.id, set: field.kind.set, edited: typed === "" ? null : typed };
+    }
+    const read = readValue(field.kind);
+    return { kind: "plain", id: field.id, read, edited: field.read_only === true ? read : shownValue(field, edits) };
+  });
+}
+
+/**
+ * {@link directFields} with each secret's value left out, only whether one was typed: what tells that the values *Test*
+ * sends changed, kept as a string with no secret in it.
+ */
+export function directShape(fields: readonly FormField[], edits: Edits): string {
+  return JSON.stringify(directFields(fields, edits).map((field) => (field.kind === "secret" ? { ...field, edited: field.edited !== null } : field)));
+}
+
+/** Why *Test* can't be pressed now, as its title says; `null` while it can, or where the form has no *Test*. */
+export function testBlocked(block: FormBlock, edits: Edits): string | null {
+  if (block.test === undefined) return null;
+  if (block.test.disabled !== undefined) return block.test.disabled;
+  return numberProblem(block, edits);
+}
+
+/** What a form draws beside itself, in its tone: what *Test* answered. */
+export interface Said {
+  tone: Tone;
+  text: string;
+}
+
+/** What the form says while *Test* is out (#2874), where its answer will stand. */
+export const TESTING: Said = { tone: "muted", text: "Testing…" };
+
+/** What the form says while a *Save* that changes a secret is out (#2875), where *Test*'s answer stands. */
+export const SAVING: Said = { tone: "muted", text: "Saving…" };
+
+/**
+ * The words a direct call's answer is said in, *Test*'s or a direct *Save*'s: what a done one with no line of the
+ * source's says, what heads a refusal's reason, and what heads an error; and whether the call writes (a *Save* that
+ * changes a secret, after which the page is read again) or only checks.
+ */
+export interface DirectWords {
+  writes: boolean;
+  done: string;
+  refused: string;
+  failed: string;
+}
+
+/** *Test*'s words (#2874): it passed, *The test failed: <reason>*, *Could not test: <error>*. */
+export const TEST_WORDS: DirectWords = { writes: false, done: "The test passed. Nothing was saved.", refused: "The test failed", failed: "Could not test" };
+
+/** A direct *Save*'s words (#2875): *Saved.*, *Not saved: <reason>*, *Could not save: <error>*. */
+export const SAVE_WORDS: DirectWords = { writes: true, done: "Saved.", refused: "Not saved", failed: "Could not save" };
+
+/**
+ * What a direct call answered, as the form says it in `words`, where the mockup's status line stands: the source's line,
+ * or `words.done` where it has none; a refusal's reason, in the error's tone; and that no answer came, which may have
+ * been stored and is not sent again.
+ */
+export function saidOfReply(reply: DirectReply, words: DirectWords): Said {
+  switch (reply.kind) {
+    case "done":
+      return reply.line ?? { tone: "ok", text: words.done };
+    case "refused":
+      return { tone: "err", text: `${words.refused}: ${reply.reason}` };
+    case "unanswered":
+      return { tone: "warn", text: reply.message };
+  }
+}
+
+/** A direct call the page refused before sending it (#2874), the source silent: its message says so and why, whole. */
+export class NotSent extends Error {
+  override name = "NotSent";
+}
+
+/** What the form says, in `words`, when a direct call was not sent ({@link NotSent}, its words whole) or failed (its error). */
+export function saidOfFailure(error: unknown, words: DirectWords): Said {
+  return { tone: "err", text: error instanceof NotSent ? error.message : `${words.failed}: ${ipcErrorMessage(error)}` };
+}

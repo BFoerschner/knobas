@@ -125,7 +125,15 @@ pub(crate) fn page_view(
     #[cfg(not(since_1_11))]
     let channels: Channels = ();
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
-        ("", _) => yard(&fixture.id, held, &address.state, &channels),
+        ("", _) => yard(
+            &fixture.id,
+            held,
+            &address.state,
+            &channels,
+            None,
+            fixture.form_fields,
+            fixture.breaks_view.as_deref(),
+        ),
         (_, Some(key)) => {
             // One the yard no longer holds opens from its log (#2747), as a row read past the mirror does.
             let found = held.and_then(|(now, held)| {
@@ -399,6 +407,9 @@ pub(crate) fn page_draw(
             now.map(|now| (now, held.as_slice())),
             &address.state,
             &channels,
+            Some(records),
+            fixture.form_fields,
+            fixture.breaks_view.as_deref(),
         ),
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
             let tab = address.state.get("tab").and_then(|tab| tab.first());
@@ -667,6 +678,27 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
     descriptor
         .source_actions
         .extend([CLOSE_GATE, OPEN_GATE].map(str::to_owned));
+    // A lane's *Save* (#2872), and a version's *Revert…* (#2876).
+    #[cfg(since_1_15)]
+    descriptor
+        .source_actions
+        .extend([crate::lane_settings::SAVE, crate::lane_settings::REVERT].map(str::to_owned));
+    // A lane's *Test*, a direct check (#2874).
+    #[cfg(since_1_15)]
+    {
+        descriptor
+            .source_actions
+            .push(crate::lane_settings::TEST.to_owned());
+        descriptor.direct_actions.push(
+            knobas_adapter_sdk::spi::direct::DirectDecl::new(crate::lane_settings::TEST).checking(),
+        );
+        // Its *Save*, sent directly where the gate code changed (#2875).
+        descriptor
+            .direct_actions
+            .push(knobas_adapter_sdk::spi::direct::DirectDecl::new(
+                crate::lane_settings::SAVE,
+            ));
+    }
 }
 
 /// Perform source action `id` on `entity` (#2748): `None` for an action
@@ -797,8 +829,9 @@ fn tone(state: &str) -> &'static str {
 }
 
 /// The yard's tabs: addresses on the key `tab`. The 1.11.0 build adds
-/// *Channels* (#2796).
-fn tabs() -> Value {
+/// *Channels* (#2796), and the 1.15.0 build *Settings* on a lane's own
+/// address, which `scoped` says this is (#2872).
+fn tabs(scoped: bool) -> Value {
     #[cfg_attr(not(since_1_11), allow(unused_mut))]
     let mut tabs = json!([
         { "name": "Transfers", "key": "tab", "value": null },
@@ -808,7 +841,51 @@ fn tabs() -> Value {
     if let Some(all) = tabs.as_array_mut() {
         all.push(json!({ "name": "Channels", "key": "tab", "value": crate::channels::TAB }));
     }
+    #[cfg(since_1_15)]
+    if let Some(all) = tabs.as_array_mut()
+        && scoped
+    {
+        all.push(json!({ "name": "Settings", "key": "tab", "value": crate::lane_settings::TAB }));
+    }
+    #[cfg(not(since_1_15))]
+    let _ = scoped;
     tabs
+}
+
+/// Lane `lane`'s settings (#2872) and its versions (#2876): as the source
+/// holds them at `now` (an inspection under way drawn over the settings,
+/// #2873), or, where `records` is the mirror's the page is drawn
+/// from, as its lane's record holds them. `None` for no lane of the yard,
+/// and for a lane the records don't hold.
+#[cfg(since_1_15)]
+fn lane_settings(
+    lane: &str,
+    records: Option<&[PageRecord]>,
+    now: i64,
+) -> Option<(
+    crate::lane_settings::Settings,
+    crate::lane_settings::History,
+    bool,
+)> {
+    use crate::lane_settings::{History, Settings, gate_set};
+    match records {
+        None => Some((Settings::at(lane, now)?, History::of(lane)?, gate_set(lane))),
+        Some(records) => records
+            .iter()
+            .find(|record| {
+                record.kind == lanes::LANE && record.payload["key"] == format!("lane-{lane}")
+            })
+            .and_then(|record| {
+                let settings = Settings::from_json(&record.payload["settings"])?;
+                // A record mirrored before its payload carried versions has
+                // its settings alone.
+                let history = History::from_json(&record.payload["versions"])
+                    .unwrap_or_else(|| History::only(settings.clone()));
+                // Whether a gate code is set, never the code (#2875).
+                let gate = record.payload["gate"].as_bool().unwrap_or(false);
+                Some((settings, history, gate))
+            }),
+    }
 }
 
 /// The yard's ranges (#2734): the value of key `range`, `None` for the
@@ -937,12 +1014,19 @@ fn filters(counted: &[&lanes::Held]) -> Value {
 /// The yard as a whole at `now`, listing `transfers` (what it holds, or
 /// what the mirror keeps of it), as the view state `state` narrows it; or
 /// the line that this source has none. Its *Channels* tab lists `channels`
-/// (#2796), in the lane the rail scoped or the whole yard.
+/// (#2796), in the lane the rail scoped or the whole yard. A lane's
+/// *Settings* tab (#2872, 1.15.0) draws its form, from `records` where the
+/// page is drawn from the mirror's, else as the source holds it, widened to
+/// `form_fields` fields where the config asks (#2878), and broken as
+/// `breaks_view` says.
 fn yard(
     source: &str,
     yard: Option<(i64, &[lanes::Held])>,
     state: &ViewState,
     channels: &Channels,
+    records: Option<&[PageRecord]>,
+    form_fields: usize,
+    breaks_view: Option<&str>,
 ) -> Value {
     let tab = state
         .get("tab")
@@ -1008,8 +1092,28 @@ fn yard(
         "sub": format!("{held_count} transfers in {} lanes over the last {} minutes", lanes::LANES.len(), lanes::HELD_SECS / 60),
         "facts": facts,
         "actions": head_actions,
-        "tabs": tabs(),
+        "tabs": tabs(Narrow::of(state).scope.is_some()),
     })];
+    // A lane's settings, read at a pace of a minute (#2872), its history
+    // beside them (#2876).
+    #[cfg(since_1_15)]
+    if tab == Some(crate::lane_settings::TAB)
+        && let Some(lane) = Narrow::of(state).scope
+    {
+        blocks[0]["pace"] = json!("1m");
+        blocks.push(match lane_settings(lane, records, now) {
+            Some((settings, history, gate)) => {
+                let mut tab = crate::lane_settings::tab(source, lane, &settings, &history, gate);
+                crate::lane_settings::widen(&mut tab, form_fields, now);
+                tab
+            }
+            None => json!({ "type": "text", "markdown": false, "text": format!("The yard has no lane {lane:?}.") }),
+        });
+        crate::lane_settings::broken(&mut blocks, breaks_view);
+        return page(blocks);
+    }
+    #[cfg(not(since_1_15))]
+    let _ = (records, form_fields, breaks_view);
     #[cfg(since_1_11)]
     if tab == Some(crate::channels::TAB) {
         let scope = Narrow::of(state).scope;

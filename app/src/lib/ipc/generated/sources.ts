@@ -1,5 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
-import type { KindInfo, Pace, TableRow, Tone } from "./entity";
+import type { DirectLine, KindInfo, Pace, TableRow, Tone } from "./entity";
 import type { Offers } from "./passwords";
 
 /**
@@ -409,6 +409,13 @@ hold?: TombstoneHold, };
  * The diagnostics view's numbers.
  */
 export type DbStats = { db_bytes: number, entity_count: number, item_count: number, per_source: Array<SourceCount>, oldest_synced_at: string | null, newest_synced_at: string | null, };
+
+/**
+ * What a source action sent directly came to (spec #2870, #2874): the
+ * source's answer, or that it went out and none came. A failure is an
+ * error, as any write's.
+ */
+export type DirectReply = { "kind": "done", line: DirectLine | null, } | { "kind": "refused", reason: string, } | { "kind": "unanswered", message: string, };
 
 /**
  * How the reader's *Refresh* on an item's detail ended (#2107): what

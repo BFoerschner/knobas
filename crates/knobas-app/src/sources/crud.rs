@@ -1801,6 +1801,87 @@ pub async fn page_view(
         .map(|(view, _)| Some(view))
 }
 
+/// What a source action sent directly came to (spec #2870, #2874): the
+/// source's answer, or that it went out and none came. A failure is an
+/// error, as any write's.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export_to = "sources.ts")]
+pub enum DirectReply {
+    /// Done, with the source's line where it has one.
+    Done {
+        line: Option<knobas_source::direct::DirectLine>,
+    },
+    /// The source would not, and why, in its words.
+    Refused { reason: String },
+    /// It went out and no answer came ([`NO_ANSWER`]): it may have been
+    /// stored, and knobas never sends it again.
+    Unanswered { message: String },
+}
+
+/// What a source action sent directly says when it went out and got no
+/// answer (#2874).
+pub const NO_ANSWER: &str = "No answer from the source: it may have been stored";
+
+/// Send `action` directly to the source its target names (spec #2870,
+/// #2874, ADR-0065): at once, never queued, a form's *Test* or a *Save* that
+/// changes a secret. Only an action the source's descriptor declares direct
+/// is sent; any other is refused by name with nothing sent. Nothing of it
+/// rests: no queue row, no activity line, no log line with a value, no read
+/// cache. Nothing is read after a check, which changes nothing. A **direct
+/// write** (a declaration that is no check, #2875) that answers done has its
+/// target item refreshed before the answer, waiting behind a run in flight,
+/// as `passwords_write` writes its answer into the mirror, with no run after
+/// it; the shell then reads its view again. A form that targets its page
+/// address names no item, so nothing is refreshed for it. A refresh that
+/// fails leaves the answer done: the write landed. It runs in the
+/// interactive lane, the default, as a person's.
+///
+/// # Errors
+///
+/// [`SourcesError::Invalid`] for a target that is no entity id,
+/// [`SourcesError::NotFound`] for a source no longer configured, and the
+/// source's own refusal of an undeclared action or failure, as any write's.
+pub async fn direct_action(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    scheduler: &knobas_sync::scheduler::Scheduler,
+    action: knobas_source::direct::DirectAction,
+) -> Result<DirectReply, SourcesError> {
+    use knobas_source::direct::DirectAnswer;
+    let lent = live.source(pool, secrets, registry, &action.entity).await?;
+    let writes = !lent.source.descriptor().declares_direct(&action.id)?.check;
+    // The item a direct write is read back from: none for a check, nor for a
+    // form on its page address.
+    let read_back = (writes && action.address.is_none()).then(|| action.entity.clone());
+    let answer = lent.source.direct_action(action).await;
+    drop(lent);
+    match answer {
+        Ok(DirectAnswer::Done { line }) => {
+            if let Some(entity) = read_back {
+                let read = super::refresh::refresh(
+                    scheduler,
+                    &entity,
+                    None,
+                    knobas_sync::refresh::Lock::Wait,
+                )
+                .await;
+                if let Err(error) = read {
+                    tracing::warn!(entity = %entity, %error, "the direct write's target was not read back");
+                }
+            }
+            Ok(DirectReply::Done { line })
+        }
+        Ok(DirectAnswer::Refused { reason }) => Ok(DirectReply::Refused { reason }),
+        Err(knobas_source::SourceError::Unconfirmed { .. }) => Ok(DirectReply::Unanswered {
+            message: NO_ANSWER.to_owned(),
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// A loose file as a read asks for it (#2843): the source whose view named
 /// it, the address or item that view answered for, and the loose file as
 /// it named it.

@@ -8,7 +8,7 @@
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
   its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
-  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), a picture with its marks (#2866), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), a picture with its marks (#2866), a form with its *Save* (#2872), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
   stays in view. An arrangement draws what it holds with this same renderer and the same host, each
   block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
   (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
@@ -25,7 +25,8 @@
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
-  import type { ValuesView } from "../../ipc/sources";
+  import type { DirectReply, ValuesView } from "../../ipc/sources";
+  import type { DirectField } from "../../ipc/entity";
   import type { ValuesPlace } from "./values-views";
 
   /**
@@ -53,6 +54,20 @@
     entity: string | null;
     title: string;
     place: string;
+  }
+
+  /**
+   * A form's *Test* as the form hands it to the page (#2874): the source action's id, the item it targets (`null`: the
+   * address the form stands on), and every field as read and as edited. `writes` is a *Save* that changes a secret
+   * (#2875), a direct write: the page reads its view again once it is done. `signal` aborted drops a call still waiting
+   * behind the source's four in flight, never sent (spec #2870: a typed secret waits nowhere once the edit is gone).
+   */
+  export interface DirectCall {
+    id: string;
+    item: string | null;
+    fields: DirectField[];
+    writes?: boolean;
+    signal?: AbortSignal;
   }
 
   /** One item of a bulk (#2800): the row's own action, and where it was pressed. */
@@ -158,6 +173,12 @@
     files?: FilesHost | undefined;
     /** The view a *values by step* block opens in (#2863). Absent on a detail, which keeps none. */
     valuesView?: ValuesViewHost | undefined;
+    /**
+     * Send a form's *Test*, or its *Save* where a secret changed (#2875), directly to the source the page stands on
+     * (#2874): at once, never queued, one of the source's four in flight, and refused at once, saying why, while the
+     * source is silent. Absent on a detail, which draws no *Test* and saves no secret.
+     */
+    direct?: ((call: DirectCall) => Promise<DirectReply>) | undefined;
   }
 
   /** What the page keeps of a *values by step* block: the view the reader picked (#2863), for every item of it, and where they stood, per address. */
@@ -234,6 +255,7 @@
   import TfFileList from "./TfFileList.svelte";
   import TfValuesByStep from "./TfValuesByStep.svelte";
   import TfPicture from "./TfPicture.svelte";
+  import TfForm from "./TfForm.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
@@ -397,6 +419,11 @@
     {:else}
       <p class="tf-item-meta">A picture block is drawn on an adapter's page, not here.</p>
     {/if}
+  {:else if block.type === "form"}
+    <!-- An entry's fields and one *Save* (#2872): the reader's edit lives in the form, made anew for another address or item. -->
+    {#key `${host.drawn?.() ?? ""}\u0000${block.item ?? ""}`}
+      <TfForm {block} {host} />
+    {/key}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

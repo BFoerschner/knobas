@@ -136,6 +136,29 @@ mod rail_counts {
     }
 }
 
+/// `direct-actions.direct-action` (1.15.0, #2874): the action decoded, the
+/// adapter's answer encoded as `DirectAnswer`'s JSON.
+#[cfg(since_1_15)]
+mod direct_actions {
+    use crate::Adapter;
+    use crate::bindings::exports::knobas::adapter::direct_actions::Guest;
+    use crate::bindings::knobas::adapter::types as wit;
+    use crate::convert::{self, error_to_wit, from_json, to_json};
+
+    impl<A: Adapter> Guest for A {
+        fn direct_action(
+            instance: wit::Instance,
+            action: String,
+        ) -> Result<String, wit::SourceError> {
+            let action: knobas_source::direct::DirectAction =
+                from_json(&action, "direct action").map_err(error_to_wit)?;
+            Adapter::direct_action(&A::new(convert::instance(instance)), action)
+                .map(|answer| to_json(&answer))
+                .map_err(error_to_wit)
+        }
+    }
+}
+
 /// The mirror's records a draw is handed, each `PageRecord`'s JSON: none
 /// where one does not decode, which draws nothing.
 fn page_records(records: &[String]) -> Option<Vec<knobas_source::page::PageRecord>> {

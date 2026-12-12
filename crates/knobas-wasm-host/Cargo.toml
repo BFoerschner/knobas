@@ -48,7 +48,9 @@ thiserror.workspace = true
 # sink at once, one item at a time, so a sink failure reaches the
 # component as the answer to the item it refused.
 # `net`: the external adapters' name lookup, guarded (#1244).
-tokio = { workspace = true, features = ["net", "sync"] }
+# `rt`: the local check's view mode runs the source's reads on a runtime of
+# its own (`knobas-adapter-check --views`).
+tokio = { workspace = true, features = ["net", "rt", "sync"] }
 tracing = "0.1"
 # Pinned exactly: 49.0.2 is the newest release older than two weeks
 # (2026-10-02). Without its defaults: the component model, a compiler, and

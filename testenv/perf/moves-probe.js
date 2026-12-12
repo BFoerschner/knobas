@@ -102,6 +102,9 @@
     if (r.press === null) return;
     if (r.hash !== null && ![].concat(r.hash).some((h) => location.hash.startsWith(h))) return;
     const list = sample(r);
+    // `still` with no `changes` (#2907): what the key, and the words put in before it, must not move at all, the
+    // key's own frame included, held to its boxes at arm for the whole record.
+    if (r.still !== null && r.changes === null) hold(r, t, "the edit moved it");
     if (r.drawn === null && r.changes !== null) {
       // A key whose answer is what draws: until its words change, what it must leave as it was is held to its boxes.
       const now = words(r.changes);
@@ -218,9 +221,14 @@
     });
   /** A frame between a key and its answer: anything of `still` that came, went, moved or changed size is a move. */
   function held(r, t) {
+    hold(r, t, "before its answer drew");
+    if (t - r.press > 15000) r.done = true;
+  }
+  /** Anything of `still` that came, went, moved or changed size since arm is a move, said to be for `cause`. */
+  function hold(r, t, cause) {
     const now = inView(r.still);
     const seen = new Set();
-    const at = (m) => ({ t: t - r.press, sinceDrawn: 0, focus: false, redrawn: false, inner: false, scrolled: false, cause: "before its answer drew", ...m });
+    const at = (m) => ({ t: t - r.press, sinceDrawn: 0, focus: false, redrawn: false, inner: false, scrolled: false, cause, ...m });
     for (const x of now) {
       seen.add(x.e);
       const was = r.stillBoxes.get(x.e);
@@ -229,7 +237,6 @@
       if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dw), Math.abs(dh)) > r.px) { r.moves.push(at({ what: describe(x.e), dx: Math.round(dx), dy: Math.round(dy), dw: Math.round(dw), dh: Math.round(dh) })); r.stillBoxes.set(x.e, x); }
     }
     for (const [e, was] of r.stillBoxes) if (!seen.has(e) && !was.gone) { was.gone = true; r.moves.push(at({ what: `${describe(e)} went`, dx: 0, dy: 0, dw: -Math.round(was.w), dh: -Math.round(was.h) })); }
-    if (t - r.press > 15000) r.done = true;
   }
 
   window.__moves = {

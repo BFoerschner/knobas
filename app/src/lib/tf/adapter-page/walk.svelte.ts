@@ -43,22 +43,33 @@ export interface Walk {
 let walk = $state.raw<Walk | null>(null);
 /** The address the walk's own step went to, until the page arrives there. */
 let going: string | null = null;
+/** The walk as it stood before that step, which *Stay* puts back (#2873): the step never came. */
+let before: Walk | null = null;
 
 /** The walk, or `null` while no row was opened from a list. */
 export function currentWalk(): Walk | null {
   return walk;
 }
 
-/** The walk's own step: to `hash`, an address on it. */
-function go(hash: string): void {
+/** The walk's own step from `from`: to `hash`, an address on it. */
+function go(hash: string, from: Walk | null): void {
+  before = from;
   location.hash = hash;
   going = location.hash;
 }
 
+/** *Discard your changes?* was answered *Stay* (`leave-guard.svelte.ts`): a step under way never came, so it is undone. */
+export function stayWalk(): void {
+  if (going === null || going === location.hash) return;
+  walk = before;
+  going = before = null;
+}
+
 /** A row of a list is opened: the walk is that list, at that row, and the page goes to `hash`, the row's address. */
 export function startWalk(next: Walk, hash: string): void {
+  const from = walk;
   walk = next;
-  go(hash);
+  go(hash, from);
 }
 
 /**
@@ -87,7 +98,7 @@ export function walkOn(section: string, source: string, path: string): Walk | nu
 export function settleWalk(section: string, source: string, path: string, hash: string): void {
   const at = walk;
   const own = going === hash;
-  going = null;
+  going = before = null;
   if (at === null) return;
   const arrival = arrivalAt(hash);
   const returned = arrival !== null && (arrival.returning || arrival.how === "back");
@@ -130,12 +141,12 @@ export function stepWalk(by: 1 | -1, hashOf: (row: WalkRow) => string, carry: st
   if (row === undefined) return false;
   const { carried: _left, ...rest } = at;
   walk = carry === null ? { ...rest, at: to } : { ...rest, at: to, carried: { at: to, path: carry } };
-  go(hashOf(row));
+  go(hashOf(row), at);
   return true;
 }
 
 /** For tests: no walk. */
 export function forgetWalk(): void {
   walk = null;
-  going = null;
+  going = before = null;
 }

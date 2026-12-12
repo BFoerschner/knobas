@@ -35,12 +35,17 @@ pub(crate) async fn yard(name: &str) -> SourcesState {
 }
 
 pub(crate) async fn read(state: &SourcesState, address: &PageAddress) -> SourceView {
+    read_on(state, "yard", address).await
+}
+
+/// [`read`] on source `id`.
+pub(crate) async fn read_on(state: &SourcesState, id: &str, address: &PageAddress) -> SourceView {
     knobas_app::sources::crud::page_view(
         &state.pool,
         &state.secrets,
         &state.registry,
         &state.live,
-        "yard",
+        id,
         address,
     )
     .await

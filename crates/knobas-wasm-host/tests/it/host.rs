@@ -242,13 +242,13 @@ fn a_component_built_against_another_major_version_is_refused_at_load() {
     assert_eq!(
         error.to_string(),
         "the component is built against knobas:adapter@2.0.0, and this knobas hosts \
-         knobas:adapter@1.x up to 1.14.0"
+         knobas:adapter@1.x up to 1.15.0"
     );
 }
 
 #[test]
 fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
-    let error = load_error(&exporting("1.15.0"));
+    let error = load_error(&exporting("1.16.0"));
     assert!(matches!(error, LoadError::Unsupported { .. }), "{error:?}");
 }
 
@@ -259,7 +259,8 @@ fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
 /// views without it. The 1.12.0 build on exports `backfill` and
 /// `rail-counts` (#2821, #2826, frozen in 1.12.0 by #2839). The
 /// 1.13.0 build on reads loose files (#2842, frozen in 1.13.0 by #2858):
-/// one built against an older world names none.
+/// one built against an older world names none. The 1.14.0 build is
+/// frozen by #2871.
 #[test]
 fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
     for (path, version) in [
@@ -274,29 +275,30 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
         (knobas_wasm_host::fixture_component_v1_11(), "1.11.0"),
         (knobas_wasm_host::fixture_component_v1_12(), "1.12.0"),
         (knobas_wasm_host::fixture_component_v1_13(), "1.13.0"),
-        (knobas_wasm_host::fixture_component(), "1.14.0"),
+        (knobas_wasm_host::fixture_component_v1_14(), "1.14.0"),
+        (knobas_wasm_host::fixture_component(), "1.15.0"),
     ] {
         let adapter = knobas_wasm_host::load_fixture_at(&path);
         assert_eq!(adapter.version().to_string(), version);
         assert_eq!(adapter.kind(), "wasm-fixture", "{version}");
         assert_eq!(
             adapter.views_with_payload(),
-            ["1.11.0", "1.12.0", "1.13.0", "1.14.0"].contains(&version),
+            ["1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0"].contains(&version),
             "{version} exports payload-views"
         );
         assert_eq!(
             adapter.syncs_anew(),
-            ["1.12.0", "1.13.0", "1.14.0"].contains(&version),
+            ["1.12.0", "1.13.0", "1.14.0", "1.15.0"].contains(&version),
             "{version} exports backfill"
         );
         assert_eq!(
             adapter.draws_rail_with_counts(),
-            ["1.12.0", "1.13.0", "1.14.0"].contains(&version),
+            ["1.12.0", "1.13.0", "1.14.0", "1.15.0"].contains(&version),
             "{version} exports rail-counts"
         );
         assert_eq!(
             adapter.reads_loose_files(),
-            ["1.13.0", "1.14.0"].contains(&version),
+            ["1.13.0", "1.14.0", "1.15.0"].contains(&version),
             "{version} exports loose-files"
         );
     }

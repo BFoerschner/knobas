@@ -1,4 +1,5 @@
 // Generated from the Rust types by ts-rs; do not edit. Regenerate with `cargo test -p knobas-app --lib ipc_mirror` (crates/knobas-app/src/ipc_mirror.rs).
+import type { SecretText } from "./passwords";
 import type { BuildParameter, Markup, ReviewSide, Trigger, WriteState } from "./sources";
 
 /**
@@ -1246,6 +1247,42 @@ reason: string,
 at: string, };
 
 /**
+ * A source action sent directly: what
+ * [`Source::direct_action`](crate::Source::direct_action) is handed.
+ */
+export type DirectAction = { 
+/**
+ * The source action's id, one the descriptor declares direct.
+ */
+id: string, 
+/**
+ * Its target, an entity id in this source's namespace: the form's item,
+ * or, for a form that names none, the address's
+ * [`target`](PageAddress::target).
+ */
+entity: string, 
+/**
+ * The page address the form was drawn on, where it targets that rather
+ * than an item. Left out when `None`.
+ */
+address?: PageAddress, 
+/**
+ * Every field of the form, in its order.
+ */
+fields: Array<DirectField>, };
+
+/**
+ * One field of the form a direct action is sent from: every field, changed
+ * or not, by its id.
+ */
+export type DirectField = { "kind": "plain", id: string, read: string, edited: string, } | { "kind": "secret", id: string, set: boolean, edited: SecretText | null, };
+
+/**
+ * A line a direct action answers with: drawn beside the form in its tone.
+ */
+export type DirectLine = { tone: Tone, text: string, };
+
+/**
  * One step of a page's parent chain.
  */
 export type DocAncestor = { title: string, entity_id: string | null, };
@@ -2379,6 +2416,84 @@ label: string,
  * search with no choice. Left out on the wire when `None`.
  */
 field?: SearchField, };
+
+/**
+ * A source action a [`Block::Form`] sends (spec #2870): *Save*, which is
+ * queued on the form's target, and *Test* (#2874).
+ */
+export type FormAction = { 
+/**
+ * The source action's id, one the descriptor declares in
+ * [`SourceDescriptor::source_actions`](crate::SourceDescriptor::source_actions)
+ * (battery clause 46).
+ */
+id: string, 
+/**
+ * The button's words. `None` is the shell's *Save* or *Test*. Left out
+ * when `None`.
+ */
+label?: string, 
+/**
+ * Why it can't be pressed now, as a [`ViewAction`]'s `disabled` says:
+ * the source's answer, drawn as the button's tooltip. Left out when
+ * `None`.
+ */
+disabled?: string, };
+
+/**
+ * One field of a [`Block::Form`] (spec #2870, #2872): an id, a label, what it
+ * says under and beside itself, whether the reader may change it, and its
+ * kind with its value as the source holds it. A queued *Save* carries the
+ * changed fields' new values by `id`.
+ */
+export type FormField = { 
+/**
+ * The name *Save* hands the field's value on under, in the source's own
+ * words. Not blank, apart from the form's other fields', and neither `id`
+ * nor one that starts with `knobas:` (battery clause 46).
+ */
+id: string, 
+/**
+ * What the reader sees, in their language. Not blank (clause 46).
+ */
+label: string, 
+/**
+ * A line under the field, what it is for. Left out when `None`.
+ */
+description?: string, 
+/**
+ * A short word beside the field, such as its unit (`km/h`). Left out
+ * when `None`.
+ */
+hint?: string, 
+/**
+ * The reader can't change it: drawn as its value, never edited. Left out
+ * when `false`.
+ */
+read_only?: boolean, 
+/**
+ * How it asks, and the value the source holds.
+ */
+kind: FormKind, };
+
+/**
+ * A [`FormField`]'s kind and its value as the source holds it, internally
+ * tagged (`{"type": "number", "value": "40"}`), a union on `type` in the
+ * TypeScript mirror as [`FieldKind`] is. *Save* hands every value on as
+ * text: on/off as `"true"` or `"false"`.
+ *
+ * - `text`: one line.
+ * - `long_text`: several lines, drawn as a plain text area.
+ * - `number`: text the shell checks as a number before *Save* sends it; the
+ *   value as read is a number, or empty for none (battery clause 46).
+ * - `choice`: one of `options`, by its value, which is among them (clause
+ *   46).
+ * - `on_off`: a switch.
+ * - `secret` (#2875): no value, only whether one is set. A form that holds
+ *   one saves by a source action the descriptor declares direct and no
+ *   check (clause 46), since a *Save* that changes it is sent directly.
+ */
+export type FormKind = { "type": "text", value: string, } | { "type": "long_text", value: string, } | { "type": "number", value: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, } | { "type": "on_off", value: boolean, } | { "type": "secret", set: boolean, };
 
 /**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
@@ -4186,7 +4301,7 @@ export type PipeRun = { "outcome": "done", name: string, output: PipeOutput, } |
 /**
  * One step of a pipeline.
  */
-export type PipeStep = { "step": "base64_decode" } | { "step": "base64_encode" } | { "step": "gunzip" } | { "step": "unzstd" } | { "step": "bunzip2" } | { "step": "unxz" } | { "step": "jq", filter: string, } | { "step": "pretty", format: PipeFormat, } | { "step": "convert", from: PipeFormat, to: PipeFormat, } | { "step": "hex_dump" } | { "step": "command", id: string, } | { "step": "take", from: number, to: number, read: TakeAs, } | { "step": "hex_decode" } | { "step": "inflate" } | { "step": "url_decode" } | { "step": "unescape" } | { "step": "json_string" } | { "step": "jwt" } | { "step": "charset", charset: Charset, };
+export type PipeStep = { "step": "base64_decode" } | { "step": "base64_encode" } | { "step": "gunzip" } | { "step": "unzstd" } | { "step": "bunzip2" } | { "step": "unxz" } | { "step": "jq", filter: string, } | { "step": "xpath", expression: string, } | { "step": "pretty", format: PipeFormat, } | { "step": "convert", from: PipeFormat, to: PipeFormat, } | { "step": "hex_dump" } | { "step": "command", id: string, } | { "step": "take", from: number, to: number, read: TakeAs, } | { "step": "hex_decode" } | { "step": "inflate" } | { "step": "url_decode" } | { "step": "unescape" } | { "step": "json_string" } | { "step": "jwt" } | { "step": "charset", charset: Charset, };
 
 /**
  * Why a step stopped.
@@ -6543,6 +6658,19 @@ items?: Array<string>, };
  *   that can't place its marks hands none, and says so in a `note` of its
  *   own. For an adapter's page: an item's detail reads no bytes and says so
  *   in its place. Battery clause 45. `knobas:adapter@1.14.0` and later.
+ * - `form`: An entry's fields to change and one *Save* (spec #2870, #2872;
+ *   CONTEXT.md *form*): an optional `title`, [`FormField`]s in order, each
+ *   with its [`FormKind`] and the value the source holds, and the
+ *   [`FormAction`] *Save* queues. The shell marks each field the reader
+ *   changed with what it was and what it is, offers *Reset*, and disables
+ *   *Save* while nothing changed or a number doesn't parse. *Save* queues
+ *   its source action on `item`, or on the page address where the form names
+ *   none, with the changed fields' new values by field id, and echoes on the
+ *   form as a page head's write does; the queue holds it where the item
+ *   changed since it was read. After it lands the view is read again. Over a
+ *   draw from the mirror the fields are read-only and *Save* is disabled.
+ *   `test` is a source action sent at once for *Test* (#2874). Battery clause
+ *   46. `knobas:adapter@1.15.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -6905,7 +7033,31 @@ height?: number,
  * Drawn in order, a later one over an earlier. Absent on the wire
  * reads as empty; left out when empty: the picture alone.
  */
-marks?: Array<PictureMark>, };
+marks?: Array<PictureMark>, } | { "type": "form", 
+/**
+ * The item *Save* targets, as an entity id. `None`, the default, is
+ * the page address the form is drawn on, as a source action pressed
+ * there targets it. Left out when `None`.
+ */
+item?: string, 
+/**
+ * Drawn over the fields. Left out when `None`.
+ */
+title?: string, 
+/**
+ * In the order drawn, each id apart (battery clause 46).
+ */
+fields: Array<FormField>, 
+/**
+ * The source action *Save* queues, one the descriptor declares
+ * (battery clause 46).
+ */
+save: FormAction, 
+/**
+ * The source action *Test* sends (#2874). `None`, the default, draws
+ * no *Test*. Left out when `None`.
+ */
+test?: FormAction, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

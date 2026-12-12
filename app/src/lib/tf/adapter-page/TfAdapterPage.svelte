@@ -32,7 +32,7 @@
 -->
 <script module lang="ts">
   import { submitWrite, submitWrites } from "../../ipc/entity";
-  import { looseBytes, loosePiped, loosePipedSave, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
+  import { directAction, looseBytes, loosePiped, loosePipedSave, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
   import type { LeftOutPorts } from "./left-out.svelte";
   import type { OlderPorts } from "./older.svelte";
@@ -41,7 +41,12 @@
   import type { WritePorts } from "./writes.svelte";
 
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts;
+  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts & DirectPorts;
+
+  /** A form's *Test*, sent directly (#2874). */
+  interface DirectPorts {
+    directAction: typeof directAction;
+  }
 
   /** A file list's reads of a loose file (#2842): its bytes and a pipeline over them, on a press. */
   interface LoosePorts {
@@ -50,14 +55,17 @@
     loosePipedSave: typeof loosePipedSave;
   }
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, looseBytes, loosePiped, loosePipedSave, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, looseBytes, loosePiped, loosePipedSave, directAction, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
 </script>
 
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import type { LooseAt, PageAddress } from "../../ipc/entity";
   import { everyBlock } from "../blocks/arrange";
-  import TfBlocks, { type BlockHost, type FileListKeys } from "../blocks/TfBlocks.svelte";
+  import { NotSent } from "../blocks/form";
+  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys } from "../blocks/TfBlocks.svelte";
+  import type { DirectAction } from "../../ipc/entity";
+  import type { DirectReply } from "../../ipc/sources";
   import TfEntityAction from "../TfEntityAction.svelte";
   import { actionName } from "../../detail/view/actions";
   import { PageWrites } from "./writes.svelte";
@@ -65,7 +73,7 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { addressTarget, pageHash, readPagePlace, withState, type ViewState } from "./address";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { ipcErrorMessage } from "../../ipc";
@@ -85,8 +93,9 @@
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
-  import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources } from "./watch.svelte";
+  import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
+  import { whenStayed } from "../leave-guard.svelte";
+  import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
@@ -147,8 +156,9 @@
     return ids;
   }
   function typed(event: Event) {
-    // Not a field that narrows what its block draws (`data-own-words`, #2863): its words are no input of the page, and a
-    // read that lands under it takes none of them away.
+    // Not a field whose block holds its words itself (`data-own-words`): a filter that narrows what its block draws
+    // (#2863), whose words are no input of the page, or a form's field (#2873), whose edit the form keeps over every read.
+    // A read lands under either and takes none of their words away.
     if (event.target instanceof HTMLElement && inTextField(event.target) && !event.target.hasAttribute("data-own-words")) typing.add(event.target);
   }
   function left(event: FocusEvent) {
@@ -324,6 +334,8 @@
     void made;
     return helpers.get(table);
   }
+  // `J` or `K` asked *Discard your changes?* and the reader stayed: the walk stands at the row it stood at (#2873).
+  onMount(() => whenStayed(stayWalk));
   onMount(() => () => {
     watch.stop();
     reads.stop();
@@ -476,6 +488,30 @@
     return heldInFlight(id, () => read(id, { page: at }));
   }
 
+  /**
+   * A form's *Test* (#2874), or its *Save* where a secret changed (#2875), sent directly to the page's source: on its
+   * item, or on the address in front where it names none. A person's call, one of the source's four in flight. While the
+   * source is silent (its last read of the address, or of its rail, failed) it is refused with the reason, and nothing is
+   * sent: at once, or when its turn comes where it waited behind the four. One that waits is dropped, never sent, when
+   * the form aborts `call.signal` (*Discard*, or the form gone). A direct write that is done has had its item read back
+   * by the backend; the page reads its view again now, as a press does. It does so after any answer to a direct write:
+   * one refused because the source moved since the form was read must show what it holds now, so the reader can save
+   * again at once rather than after the next minute's read, and one with no answer may have been stored.
+   */
+  async function sendDirect(call: DirectCall): Promise<DirectReply> {
+    const [one, at] = [source, here];
+    if (one === undefined || at === null) throw new Error("the page names no source");
+    const action: DirectAction = call.item === null ? { id: call.id, entity: addressTarget(one.id, at), address: at, fields: call.fields } : { id: call.id, entity: call.item, fields: call.fields };
+    const send = async (): Promise<DirectReply> => {
+      const why = reads.failed ?? unanswered.get(one.id) ?? null;
+      if (why !== null) throw new NotSent(`${one.display_name || one.id} did not answer, so nothing was ${call.writes === true ? "saved" : "tested"}: ${why}`);
+      return ports.directAction(action);
+    };
+    const reply = await heldInFlight(one.id, send, call.signal);
+    if (call.writes === true) watch.press();
+    return reply;
+  }
+
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path, state = {}) => (source === undefined ? null : pageHash(section, source.id, path, state)),
@@ -501,6 +537,7 @@
     },
     act: (action, on) => writes.act(action, on),
     echo: (actions, on) => writes.echoAt(actions, on),
+    direct: sendDirect,
     bulk: (action, items, picked, queued) => writes.actAll(action, items, picked, queued),
     openRow: (rows, at, table, state = {}) => {
       const row = rows[at];

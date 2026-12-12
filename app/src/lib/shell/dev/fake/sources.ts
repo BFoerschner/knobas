@@ -11,7 +11,8 @@ import { fills } from "../../../tf/roles.svelte";
 import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./corpus";
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
-import type { LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
+import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
+import { fakeLaneDirect, widenLaneForms } from "./views/lane-settings";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
@@ -908,6 +909,10 @@ export function seed(params: URLSearchParams): void {
   // `?fake-page-message=<n>` (#2853): each transfer's invoice holds n lines of goods, a message to scroll.
   const invoiceLines = Number(params.get("fake-page-message"));
   if (Number.isFinite(invoiceLines) && invoiceLines > 0) lengthenInvoices(invoiceLines);
+  // `?fake-form=<n>` (#2878): each lane's *Settings* form widened to n fields, its bays moving on every two seconds and
+  // the tab read at that pace: the form of 40 fields the frame budget types into while reads land.
+  const formFields = Number(params.get("fake-form"));
+  if (Number.isFinite(formFields) && formFields > 0) widenLaneForms(formFields);
   // `?fake-page-picture=large|gone|refused|shapes` (#2866, #2902): how the read of every transfer's picture ends, for a
   // shot of its line, or a picture with a mark of each shape in its place.
   drawPicturesAs(params.get("fake-page-picture"));
@@ -1006,6 +1011,8 @@ export function handlers(): Handlers {
       if (view !== null) heldPages.set(heldPageKey(id, args["address"] as PageAddress), { ...view, held_at: new Date().toISOString() });
       return view;
     },
+    // A form's *Test* (#2874): sent directly, answered at once, kept nowhere, as the fixture answers it.
+    direct_action: (args) => fakeLaneDirect(args["action"] as DirectAction),
     // A transfer's message (#2842): its bytes, and the steps the fake knows run on them, as the fixture's.
     loose_bytes: (args) => {
       const at = args["at"] as LooseAt;

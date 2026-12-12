@@ -1,0 +1,197 @@
+package knobas:adapter@1.14.0;
+
+/// Code reads, a family of `knobas:adapter@1.8.0` (spec #2638): a code
+/// host's and a CI server's reads and their drawing calls: the stored tree,
+/// the blob, the view at a tip, the refresh under a parent, the mirror
+/// views and listings, the tree ask and the tip branch.
+///
+/// Its interfaces are declared in this file, and its functions join the
+/// two worlds below.
+///
+/// What a component of this family calls, which `world hosted` includes, so
+/// the host binds it statically; a component that does not call it never
+/// imports it.
+world code-reads-imports {
+    import held-trees;
+}
+
+/// Which trees knobas already holds (#2675), asked during `trees.read-tree`:
+/// what stands in for the `HeldTrees` a built-in's read is handed, so a read
+/// fetches only the levels knobas does not hold. Outside a tree read both
+/// answer none.
+interface held-trees {
+    /// The entries of the tree `sha` and of every level below it, where
+    /// knobas holds its level; none where it does not.
+    held: func(sha: string) -> option<u64>;
+    /// How many entries a tree of this repository held last, where knobas
+    /// holds any of its levels yet: what to weigh a level-by-level walk
+    /// against reading the whole tree by.
+    estimate: func() -> option<u64>;
+}
+
+/// What a component of this family implements, which `world adapter`
+/// includes and the host looks up as optional, so a component built against
+/// 1.0 to 1.7 still loads.
+world code-reads-exports {
+    export mirrors;
+    export views;
+    export trees;
+    export tree-views;
+    export walks;
+}
+
+/// Drawing from a stored tree (#2676): `knobas_source::Source::tree_ask` and
+/// `tree_view`, guest calls with no network and a short deadline, as the
+/// docs projection is: each runs in a fresh instance whose requests are all
+/// refused, within the adapter's deadline held to five seconds of wall time.
+/// A failure, a trap or an answer that does not decode is logged and answers
+/// none, and the page then waits on the source's view as before.
+interface tree-views {
+    use types.{json, instance};
+
+    /// What `section` of `entity`'s view draws from a stored tree, where it
+    /// draws one: `{"branch": entity id, "commit": sha | null, "place":
+    /// {"dir": path} | "every" | {"file": path}}`, or none. `payload` is the
+    /// entity's mirror record (a repository's names its default branch).
+    /// The branch it names is also the one whose tip `views.view-at-tip`
+    /// reads at, for a section that names no commit: knobas'
+    /// `Source::tip_branch` is that branch, so a component answers both with
+    /// this one call.
+    tree-ask: func(instance: instance, entity: string, section: option<string>, payload: json) -> option<json>;
+
+    /// `section` of `entity`'s view drawn from `tree`, the stored levels
+    /// `tree-ask` named (`knobas_source::tree::StoredTree`'s JSON: `commit`,
+    /// `root`, `levels` by sha, `repository_url`, `blobs` by sha as arrays
+    /// of bytes), as the source's own read at the same commit draws it: a
+    /// `SourceView`, or none where the levels do not hold the place.
+    tree-view: func(instance: instance, entity: string, section: option<string>, payload: json, tree: json) -> option<json>;
+}
+
+/// The stored tree's read (#2675): `knobas_source::Source::read_tree`.
+interface trees {
+    use types.{json, instance, source-error};
+
+    /// The levels of the tree at `commit` of `repository` (an entity id of
+    /// the descriptor's `tree_shape.repository` kind) that knobas does not
+    /// hold (`held-trees`), its answer JSON:
+    /// `{"read": {"root": sha, "levels": [{"sha", "entries": [{"name", "mode", "size", "sha"}]}]}}`,
+    /// each level in git's order, or `{"too_large": {"entries": N}}` for a
+    /// tree of more than `cap` entries in all, read no further, or `null`
+    /// for "this adapter reads no tree". Called by the sync's tree pass
+    /// after a run, on the background lane; the host counts the requests it
+    /// sends and refuses those past the pass's cap.
+    read-tree: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>;
+
+    /// `knobas_source::Source::read_blob` (#2680): the bytes of the file at
+    /// `path` of `repository`'s tree at `commit` (a full sha), written into
+    /// `byte-sink` as they are read, at most `cap` of them, for the store
+    /// (a default branch's README) and for *Everything* where there is no
+    /// archive. Its answer JSON is a byte read's: `{"answer": "read" |
+    /// {"too_large": {"size": N}} | null}`; a file past the cap, and
+    /// `null`, store nothing. A path that is no file is a `protocol` error.
+    read-blob: func(instance: instance, repository: string, commit: string, path: string, cap: u64) -> result<json, source-error>;
+
+    /// `knobas_source::Source::read_archive` (#2680): `repository`'s tree at
+    /// `commit` as one archive, a tar, gzipped or not, each entry under one
+    /// top folder as a forge's archive names it, streamed into `byte-sink`
+    /// as it is read, at most `cap` bytes. The component never holds it
+    /// whole and gets no disk: the host keeps it, unpacks it and picks the
+    /// files the files pass wants. Its answer JSON: `{"answer": "read"}`,
+    /// or `{"answer": null}` for "this source has no archive", and the pass
+    /// then reads the files one at a time through `read-blob`. An archive
+    /// past the cap fails the read, and the pass reads file by file.
+    read-archive: func(instance: instance, repository: string, commit: string, cap: u64) -> result<json, source-error>;
+}
+
+/// A view and what it stands at, said with it (#2674):
+/// `knobas_source::Source::view` and `view_standing` in one answer, so the
+/// host asks the component nothing before the read (ADR-0065 *How a pure
+/// answer crosses*).
+interface views {
+    use types.{json, instance, source-error};
+
+    /// `source.view`'s read, its answer JSON:
+    /// `{"answer": SourceView | null, "standing": "live" | "fixed" | "moving"}`,
+    /// `standing` optional; one that is left out is `live`. `fixed` is a view
+    /// that cannot change (a file at a full commit sha, nothing on it a
+    /// credential narrows): knobas keeps it for the session. `moving` is
+    /// answered from memory and read again behind. Where a component exports
+    /// it, knobas' kept reads read a view here; `source.view` answers the
+    /// same view without its standing.
+    view-with-standing: func(instance: instance, entity: string, section: option<string>) -> result<json, source-error>;
+
+    /// `knobas_source::Source::view_at_tip` (#2678): `section` of `entity`'s
+    /// view read at `tip`, the commit the mirror holds at the head of the
+    /// branch `tree-views.tree-ask` named for a section that names no
+    /// commit, without the reads that learn the tip. `payload` is the
+    /// entity's mirror record. Its answer JSON: a `SourceView`, or `null`
+    /// for a section this source does not read so. knobas draws it as of
+    /// the sync that read the tip and reads `source.view` behind it.
+    view-at-tip: func(instance: instance, entity: string, section: option<string>, payload: json, tip: string) -> result<json, source-error>;
+}
+
+/// A page drawn from the mirror before the source answers (#2677, ADR-0042):
+/// `knobas_source::Source::mirror_view` and `mirror_listing`. Both are pure
+/// drawing calls: the host grants them no HTTP (a request is refused before
+/// it leaves) and the docs projection's deadline, keeps no memory for them
+/// and drops the notes they leave. A call that fails draws nothing, and the
+/// page waits for the source.
+interface mirrors {
+    use types.{json, instance};
+
+    /// The view of `entity` at `section` as far as `payload`, the record
+    /// the mirror holds for it as the sync wrote it, can draw it: a
+    /// `SourceView` JSON, said to be from the last sync until the source's
+    /// read lands over it. Draw only what the record holds; a section it
+    /// cannot fill says so in a muted line, and offers no action. None
+    /// draws nothing.
+    mirror-view: func(instance: instance, entity: string, section: option<string>, payload: json) -> option<json>;
+    /// The view of `entity` at `section` drawn from `payload` and `under`,
+    /// the records of every entity of the kind the descriptor's
+    /// `mirror_listings` names for the section that the mirror holds under
+    /// `entity`, in no order: a `SourceView` JSON, with the rows the
+    /// source's read draws, so where nothing moved since the sync its
+    /// answer lands on the same view. None draws nothing; so should an
+    /// entity whose kind lists no such section, since the host tells a
+    /// listing by its section alone.
+    mirror-listing: func(instance: instance, entity: string, section: option<string>, payload: json, under: list<json>) -> option<json>;
+}
+
+/// What sits under a parent, walked (#2681, ADR-0047):
+/// `knobas_source::Source::refresh_under`. After a write lands, knobas reads
+/// the item the write touched back; where `refresh.refresh` answers
+/// `not-offered` for it, knobas asks this, under the source's run lock, so
+/// the page shows what the write moved before the next run.
+interface walks {
+    use types.{instance, sync-item, source-error};
+
+    /// The items a run would have emitted for one parent, and its position.
+    record walked {
+        /// What the walk emitted, in the order it emitted them, each in the
+        /// shape `sync` hands it to `sink.item`: the asked item's tombstone
+        /// among them when the source no longer has it.
+        items: list<sync-item>,
+        /// The whole stored position with this parent's part moved where
+        /// the run would have left it, or none to leave it as it is (a walk
+        /// that emitted nothing leaves it).
+        cursor: option<string>,
+    }
+
+    /// `knobas_source::UnderAnswer`, variant for variant.
+    variant under-answer {
+        walked(walked),
+        /// This adapter does not walk this item's kind, or `cursor` holds
+        /// no position to walk from: knobas runs the source.
+        not-offered,
+    }
+
+    /// `entity` (an `EntityRef` in string form) and what stands under it,
+    /// walked from `cursor`, the position the source's last run left. A
+    /// read and nothing else: a failed read is an error with `sync`'s fault
+    /// classification. Walked from the position a run just left on a source
+    /// nothing changed since, it emits nothing and leaves the position
+    /// (contract battery clause 13). A kind answered here counts as
+    /// refreshed: the descriptor declares `Capability::Refresh` and the
+    /// kind's `refreshes`. Left out, every parent is `not-offered`.
+    refresh-under: func(instance: instance, entity: string, cursor: option<string>) -> result<under-answer, source-error>;
+}

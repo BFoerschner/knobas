@@ -15,6 +15,8 @@ A role lists the writes it may offer. The wiki's are `create_page`, `update_page
 
 A write outside every role's vocabulary is a **source action**: declare `source_action` in `write_ops`, your action ids in `source_actions`, and offer them from your `view` with the dialog fields they need. knobas queues it without knowing what it does and hands `WriteOp::SourceAction { entity, id, fields }` back to you. The fixture component's `book_repair` is the example (`crates/knobas-wasm-fixture/src/lib.rs`).
 
+From 1.15.0 a source action you also declare in `direct_actions` can be sent directly, at once and never queued, through `direct_action`: a form's *Test*, a check that changes nothing, and a form's *Save* while the reader typed a secret, which no queue may hold. Nothing on this page about the queue applies to it: it is not retried, held or undone, and you check inside the action that its target hasn't moved ([pages.md](pages.md#form)).
+
 ## What the login may not write
 
 `write_ops` says what the adapter can write, not what the reader's login may. A page your login may only read still draws *Edit section…* enabled, and the write fails when it is sent. From 1.8.0 say so first: `Adapter::refused_writes` gets the writes a surface would offer and answers the ones the login cannot make, each with a reason, and knobas draws those disabled with it.

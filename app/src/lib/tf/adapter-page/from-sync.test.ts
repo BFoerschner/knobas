@@ -4,7 +4,7 @@
  */
 import { expect, test } from "vitest";
 
-import type { SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
+import type { FormAction, SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
 import { BLOCKS_WITH_WRITES, FROM_SYNC, fromSync } from "./from-sync";
 
 const PRESS: ViewAction = {
@@ -75,6 +75,16 @@ const ONE_OF_EACH: { [T in ViewBlock["type"]]: Extract<ViewBlock, { type: T }> }
   },
   steps: { type: "steps", steps: [{ name: "Load", tone: "err", tip: "Load failed", state: { tab: ["trace"] } }] },
   problem: { type: "problem", heading: "Lift", detail: "The crane did not answer.", context: null, actions: [PRESS, REFUSED] },
+  form: {
+    type: "form",
+    item: "yard:lane-reefer",
+    fields: [
+      { id: "key", label: "Key", read_only: true, kind: { type: "text", value: "lane-reefer" } },
+      { id: "speed", label: "Speed limit", hint: "km/h", kind: { type: "number", value: "25" } },
+    ],
+    save: { id: "save_lane_settings" },
+    test: { id: "test_lane_settings", disabled: "The adapter's own reason" },
+  },
 };
 
 const held = { ...PRESS, disabled: FROM_SYNC };
@@ -95,6 +105,15 @@ const HELD: { [T in (typeof BLOCKS_WITH_WRITES)[number]]: ViewBlock } = {
   },
   settings: { ...ONE_OF_EACH.settings, values: [{ ...ONE_OF_EACH.settings.values[0]!, editable: false }] },
   diff: { ...ONE_OF_EACH.diff, commentable: null },
+  form: {
+    ...ONE_OF_EACH.form,
+    fields: [
+      { id: "key", label: "Key", read_only: true, kind: { type: "text", value: "lane-reefer" } },
+      { id: "speed", label: "Speed limit", hint: "km/h", read_only: true, kind: { type: "number", value: "25" } },
+    ],
+    save: { id: "save_lane_settings", disabled: FROM_SYNC },
+    test: { id: "test_lane_settings", disabled: "The adapter's own reason" },
+  },
 };
 
 const view = (blocks: ViewBlock[]): SourceView => ({
@@ -125,7 +144,8 @@ test("a block an arrangement holds has its write held too, at any depth", () => 
 
 // The blocks the generated types (made from the source crate's `Block`) give a write. A write is whatever names a
 // `write_op`, as `refuse_writes` asks `refused` once for each `write_op` a view offers: an action wherever it sits (a
-// list, a row, a single field, optional or not), a settings block's write, a diff's line comments. It is looked for
+// list, a row, a single field, optional or not), a settings block's write, a diff's line comments; and a form's *Save*
+// or *Test* (#2872), a source action named by its id, which `refuse_writes` asks about as `source_action`. It is looked for
 // anywhere within the block, but not inside a block it arranges, which `mapBlocks` holds on its own. The source crate's
 // `refuse_writes` holds exactly these, by name, with no wildcard arm; the shell's list must be the same set, or this file
 // fails the type check.
@@ -142,9 +162,11 @@ type NamesWrite<T, D extends Depth = []> = D["length"] extends 6
           ? NamesWrite<T[string], [...D, 0]>
           : "write_op" extends keyof T
             ? true
-            : true extends { [K in keyof T]-?: NamesWrite<T[K], [...D, 0]> }[keyof T]
+            : T extends FormAction
               ? true
-              : false
+              : true extends { [K in keyof T]-?: NamesWrite<T[K], [...D, 0]> }[keyof T]
+                ? true
+                : false
         : false;
 // The block's own fields, so it is not taken for a block it arranges.
 type CarriesWrite<B> = NamesWrite<Omit<B, "type">>;
@@ -154,5 +176,5 @@ const agree: Same<(typeof BLOCKS_WITH_WRITES)[number], WithWrites> = true;
 
 test("the shell and the source crate agree on which blocks carry a write", () => {
   expect(agree).toBe(true);
-  expect([...BLOCKS_WITH_WRITES].sort()).toEqual(["actions", "diff", "note", "page_head", "problem", "settings", "table"]);
+  expect([...BLOCKS_WITH_WRITES].sort()).toEqual(["actions", "diff", "form", "note", "page_head", "problem", "settings", "table"]);
 });

@@ -90,3 +90,198 @@ fn a_passing_adapter_names_each_kind_a_write_is_followed_on_and_its_end() {
     assert!(!stdout.contains("kind channel"), "{stdout}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// What the local check says of a direct action (#2877): each the
+/// descriptor declares, a check or a write, as the host loads it. A
+/// component built before 1.15.0 has its `direct_actions` dropped, so the
+/// same declaration names none: the line is how an author sees that theirs
+/// survived the load.
+#[test]
+fn a_passing_adapter_names_each_action_it_sends_directly() {
+    let dir = release_of(
+        "direct",
+        None,
+        &knobas_wasm_host::fixture_component(),
+        &knobas_wasm_host::INTERFACE_VERSION.to_string(),
+    );
+    let out = run(&dir.join("knobas-adapter.json"));
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for line in [
+        "source action test_lane_settings may be sent directly, as a check that changes nothing",
+        "source action save_lane_settings may be sent directly, as a write",
+    ] {
+        assert!(stdout.lines().any(|said| said == line), "{line}: {stdout}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let older = release_of(
+        "direct-1-14",
+        None,
+        &knobas_wasm_host::fixture_component_v1_14(),
+        "1.14.0",
+    );
+    let out = run(&older.join("knobas-adapter.json"));
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!stdout.contains("directly"), "{stdout}");
+    std::fs::remove_dir_all(older).unwrap();
+}
+
+/// The newest fixture as a release, and an instance of it, written as
+/// `instance.json` beside the manifest: the yard's lanes on at noon, with
+/// `config`'s keys added.
+fn yard_release(name: &str, config: serde_json::Value) -> PathBuf {
+    let dir = release_of(
+        name,
+        None,
+        &knobas_wasm_host::fixture_component(),
+        &knobas_wasm_host::INTERFACE_VERSION.to_string(),
+    );
+    let mut all = serde_json::json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    for (key, value) in config.as_object().expect("an object") {
+        all[key] = value.clone();
+    }
+    let instance = serde_json::json!({ "base_url": "https://yard.example", "config": all });
+    std::fs::write(dir.join("instance.json"), instance.to_string()).unwrap();
+    dir
+}
+
+/// `knobas-adapter-check <manifest> --views <instance>`.
+fn run_views(dir: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_knobas-adapter-check"))
+        .arg(dir.join("knobas-adapter.json"))
+        .arg("--views")
+        .arg(dir.join("instance.json"))
+        .output()
+        .expect("the binary runs")
+}
+
+/// **The local check reads the views** (spec #2870, Björn's ruling of
+/// 2026-12-12 on the final review's M1): handed an instance, it walks the
+/// component's pages as the battery's view clauses do, the rail's rows and
+/// every tab a page head names, and holds each view it reads to them. The
+/// fixture keeps them all: a lane's *Settings* tab, which stands only on the
+/// address its rail row opens, is among the addresses it names.
+#[test]
+fn the_view_mode_passes_the_fixture_and_names_each_address_it_read() {
+    let dir = yard_release("views", serde_json::json!({}));
+    let out = run_views(&dir);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        stdout.contains("on knobas:adapter@"),
+        "the static checks still run first: {stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line.starts_with("view of ")
+            && line.contains(r#""scope": ["reefer"]"#)
+            && line.contains(r#""tab": ["settings"]"#)
+            && line.ends_with("keeps the view clauses")),
+        "{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("wasm-fixture 0.1.0's views keep the view clauses on ")),
+        "{stdout}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A view that breaks a view clause fails the check, which names the clause,
+/// the address and the fault: a form whose two fields share an id and one
+/// whose secret is saved by an action not declared direct (clause 46), and a
+/// problem block with no heading (clause 37, one of the clauses #2805 and
+/// #2852 left to the battery).
+#[test]
+fn the_view_mode_fails_a_view_that_breaks_a_clause_naming_the_clause_and_the_address() {
+    for (breaks, said) in [
+        ("form_ids", "clause 46: two fields of form "),
+        (
+            "secret_save_queued",
+            "which the descriptor does not declare as a direct write",
+        ),
+        (
+            "problem_heading",
+            "clause 37: a problem block's heading is blank",
+        ),
+    ] {
+        let dir = yard_release(
+            &format!("views-{breaks}"),
+            serde_json::json!({ "breaks_view": breaks }),
+        );
+        let out = run_views(&dir);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{breaks}: {stderr}");
+        assert!(
+            stderr.lines().any(|line| line.contains(said)
+                && line.contains(r#""tab": ["settings"]"#)
+                && line.contains("page_view of ")),
+            "{breaks}: {stderr}"
+        );
+        if breaks == "secret_save_queued" {
+            assert!(stderr.contains("clause 46: "), "{stderr}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// An instance the check can't read fails it, naming the address it
+/// couldn't read: a check that read no view passed none.
+#[test]
+fn the_view_mode_fails_an_instance_it_cannot_read() {
+    let dir = yard_release(
+        "views-unreachable",
+        serde_json::json!({ "fault": "unreachable" }),
+    );
+    let out = run_views(&dir);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("page_view of ") && line.contains(" fails: ")),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A walk that read no view held none, so it doesn't pass: the 1.5.0
+/// fixture, built before pages, declares none (the merger's review of the
+/// final review's fixes, spec #2870).
+#[test]
+fn the_view_mode_fails_an_adapter_that_answers_no_view() {
+    let dir = release("views-none", None);
+    std::fs::write(
+        dir.join("instance.json"),
+        serde_json::json!({ "base_url": "https://yard.example" }).to_string(),
+    )
+    .unwrap();
+    let out = run_views(&dir);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("answered no view to hold"), "{stderr}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `--views` names a file: without one, or beside an unknown flag, the call
+/// is wrong.
+#[test]
+fn the_view_mode_without_an_instance_is_a_wrong_call() {
+    let dir = yard_release("views-usage", serde_json::json!({}));
+    for args in [vec!["--views"], vec!["--view", "instance.json"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_knobas-adapter-check"))
+            .arg(dir.join("knobas-adapter.json"))
+            .args(&args)
+            .output()
+            .expect("the binary runs");
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            text(&out.stderr)
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

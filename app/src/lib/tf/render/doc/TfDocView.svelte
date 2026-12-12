@@ -108,7 +108,7 @@
     kind?: DocKind;
     /** jq for a JSON document (section 26): opens the document's session, kept running while the view lives. */
     jq?: { open: () => Promise<number> } | null;
-    /** *Use as this file's pipeline*: the filter as a jq step on the file. */
+    /** *Use as this file's pipeline*: the query as a step on the file, jq's or XPath's (#2901). */
     onpipeline?: ((filter: string) => void) | null;
     /**
      * The miniature form (step E1): the document alone, in its box's height, with no rail, no query and no side column.
@@ -1201,7 +1201,7 @@
       <button type="button" role="menuitem" onclick={() => void copyResults("lines")}>Copy the lines</button>
     {/if}
     <button type="button" role="menuitem" onclick={() => void copyResults("xpath")}>{kind === "xml" ? "Copy the XPath" : "Copy the filter"}</button>
-    {#if kind !== "xml" && onpipeline !== null}
+    {#if onpipeline !== null}
       <button type="button" role="menuitem" onclick={() => ((copyOpen = false), st !== null && onpipeline?.(st.source.trim()))}>Use as this file's pipeline</button>
     {/if}
   </TfMenu>

@@ -1,0 +1,362 @@
+<!--
+  A *form* block (spec #2870, #2872; CONTEXT.md *form*): an entry's fields, each drawn by its kind with its label, its
+  hint beside it and its description under it, and one *Save*. A field the reader changed is marked *was → is*; one
+  edited back to its value as read loses its mark. A number that doesn't parse says so and holds *Save* off with that
+  reason. *Reset* puts every field back. *Save* is off while nothing changed, and its reason stands in words just left
+  of the buttons, as the Controls section's enabled rule asks of a form block.
+
+  **Drawn as the mockup's landscape entry** (#2907): a panel, its title above it and a foot band under the fields, what
+  the form says at the foot's start (*2 values changed. Nothing is sent until you save.*, or what *Test* or *Save*
+  answered) and the buttons at its end. A field's mark, and why its value can't be saved, stand on the field's own row,
+  in room held for them, so marking a field moves nothing below it (on a narrow form, on a line under the field held
+  the same way). A number is short, its unit after it; a read-only field is a greyed box where the others stand.
+
+  *Save* is a source action pressed as any other is (`host.act`): queued on the form's item, or on the address it
+  stands on where it names none, with the changed fields' new values by field id, and echoed beside it, *queued* then
+  *sent*, as a page head's write is. A read that lands keeps each edit that still differs from the value read, so once a
+  saved value is read back its mark goes.
+
+  **Under the watch** (#2873, ADR-0067) a read lands field by field, while the reader types too: its fields hold their own
+  words (`data-own-words`), so the page keeps no part of the form as drawn for them. A field the reader hasn't touched
+  takes the value read; one holding an edit keeps it, and where the source's value under it changed since the edit
+  began, says *Now <value> on the source* at the head of its mark's line, its mark's *was* the new value. Drawn from the mirror, the fields are
+  read-only and *Save* is off with the reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
+  another lane.
+
+  *Test* (#2874), where the form has one and the host sends it (`host.direct`), stands first of the buttons, as the
+  mockup draws it, and sends its action directly with every field as read and as edited: nothing is queued and nothing
+  read after it. *Testing…*, then its answer, stand at the start of the buttons' row in its tone, until a field changes
+  or *Test* is pressed again; an answer to values since edited is dropped.
+
+  A **secret** field (#2875) is a short password box, empty until typed in, saying *set* or *not set* beside it, with
+  *Show* while it holds what the reader typed; left empty it is unchanged. Typed, it is marked *changed*, never with a
+  value, and *Save* goes **directly** (`host.direct`), never queued: *Saving…* stands where *Test*'s answer does, every
+  field is held as typed until the answer, and no read prunes an edit meanwhile. Done says *Saved.* (or the source's
+  line) and drops the typed secret; the page reads the view again, which takes the other marks away. A refusal keeps the
+  input and says the source's reason; no answer says it may have been stored, and it is not sent again. What was typed
+  lives in this component alone and goes with it: *Discard*, or the form gone, drops a *Save* or *Test* still waiting
+  behind the source's four reads in flight, never sent, and frees the form at once; the answer of one already out lands
+  nowhere.
+-->
+<script lang="ts">
+  import { onMount } from "svelte";
+  import type { FormField, ViewAction } from "../../ipc/entity";
+  import type { DirectReply } from "../../ipc/sources";
+  import { holdLeaving } from "../leave-guard.svelte";
+  import TfStateChip from "../TfStateChip.svelte";
+  import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
+  import { changedLine, changedValues, directFields, directShape, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+
+  let { block, host }: { block: FormBlock; host: BlockHost } = $props();
+
+  /** The reader's edits by field id: only those that differ from the value read. */
+  let edits = $state(new Map<string, string>());
+  /** The value each edit began from, as read when the reader first changed its field: what *Now … on the source* reads. */
+  let began = $state.raw(new Map<string, string>());
+
+  /** Whether a *Save* that changes a secret is out (#2875): every field holds as typed until it answers. */
+  let saving = $state(false);
+  /** The secret fields whose typed value is shown, by id (#2875). */
+  let shown = $state(new Set<string>());
+
+  // A read that lands keeps only the edits that still differ from what it read; none is dropped while a save is out.
+  $effect.pre(() => {
+    const fields = block.fields;
+    if (saving) return;
+    const kept = keptEdits(fields, edits);
+    if (kept.size !== edits.size) {
+      edits = kept;
+      began = keptBegan(fields, kept, began);
+    }
+  });
+
+  const id = $props.id();
+  const saveLabel = $derived(block.save.label ?? "Save");
+  /** A secret is typed: *Save* is a direct write (#2875). */
+  const writesDirect = $derived(secretChanged(block.fields, edits));
+  const blocked = $derived(saveBlocked(block, edits) ?? (writesDirect && host.direct === undefined ? "A secret is saved from its page." : null));
+  const changed = $derived(changedValues(block.fields, edits));
+  /** How many values the reader changed, as the foot says it; a typed secret counts. */
+  const countLine = $derived(changedLine(edits.size));
+  /** *Save* as the source action it queues, with the changed values; where it is pressed, for its echo. */
+  const action = $derived<ViewAction>({
+    write_op: "source_action",
+    label: saveLabel,
+    fields: [],
+    confirm: null,
+    primary: true,
+    danger: false,
+    entity: block.item ?? null,
+    values: { ...Object.fromEntries(changed), id: block.save.id },
+    disabled: blocked,
+    with_settings: false,
+    line_comments: "none",
+  });
+  const on = $derived<ActOn>({ entity: null, title: block.title ?? "", place: "form" });
+  const testLabel = $derived(block.test?.label ?? "Test");
+  const testOff = $derived(testBlocked(block, edits));
+  /** What *Test* or a direct *Save* answered, beside the buttons; `null` once a field changes. */
+  let said = $state<Said | null>(null);
+  /** Whose answer {@link said} is: *Test*'s goes when the values it sent change, a direct *Save*'s on the next edit. */
+  let saidFor: "test" | "save" | null = null;
+  /** Whether a *Test* is out. */
+  let testing = $state(false);
+  /** Each *Test* and each edit counts: an answer to an earlier one lands nowhere. */
+  let asked = 0;
+  const echo = $derived(host.echo?.([action], on) ?? null);
+
+  /** A field changed: what *Test* said, or will say, is of other values. */
+  function forgetTest(): void {
+    asked += 1;
+    testing = false;
+    if (saidFor !== "save") said = null;
+  }
+
+  /** The reader edited or reset: what was said is of other values, a save's answer too. */
+  function forgetSaid(): void {
+    forgetTest();
+    said = null;
+    saidFor = null;
+  }
+
+  /** The values *Test* sends now, a secret's only as typed or not. A read that changes one, as an edit does, leaves its answer behind. */
+  const testValues = $derived(directShape(block.fields, edits));
+  let testedValues: string | undefined;
+  $effect.pre(() => {
+    const now = testValues;
+    if (testedValues !== undefined && now !== testedValues) forgetTest();
+    testedValues = now;
+  });
+
+  function edit(field: FormField, value: string): void {
+    if (field.read_only === true || saving) return;
+    const next = new Map(edits);
+    next.set(field.id, value);
+    edits = keptEdits(block.fields, next);
+    began = keptBegan(block.fields, edits, began);
+    if (!edits.has(field.id) && shown.has(field.id)) shown = new Set([...shown].filter((one) => one !== field.id));
+    forgetSaid();
+  }
+
+  function toggleShown(field: FormField): void {
+    const next = new Set(shown);
+    if (!next.delete(field.id)) next.add(field.id);
+    shown = next;
+  }
+
+  /**
+   * Send source action `id` directly with every field as it stands, through `direct`, as a write where `words` says so (a
+   * *Save* that changes a secret); what the form says of its answer in `words`, and whether it was done.
+   */
+  async function callDirect(direct: (call: DirectCall) => Promise<DirectReply>, id: string, words: DirectWords): Promise<{ answer: Said; done: boolean }> {
+    try {
+      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: words.writes, signal: waiting.signal });
+      return { answer: saidOfReply(reply, words), done: reply.kind === "done" };
+    } catch (error) {
+      return { answer: saidOfFailure(error, words), done: false };
+    }
+  }
+
+  async function test(): Promise<void> {
+    const direct = host.direct;
+    if (block.test === undefined || direct === undefined || testOff !== null || testing || saving) return;
+    forgetSaid();
+    const mine = asked;
+    testing = true;
+    said = TESTING;
+    const { answer } = await callDirect(direct, block.test.id, TEST_WORDS);
+    if (mine !== asked) return;
+    said = answer;
+    saidFor = "test";
+    testing = false;
+  }
+
+  function reset(): void {
+    if (saving) return;
+    discard();
+  }
+
+  /** Each *Discard* counts: a direct *Save*'s answer that comes after one lands nowhere. */
+  let discards = 0;
+  /** Aborted on *Discard* and when the form goes: a direct call still waiting behind the source's four is never sent. */
+  let waiting = new AbortController();
+
+  /**
+   * Every field back to its value as read, the typed secrets gone, also while a direct *Save* is out: *Discard* on the
+   * way out keeps nothing of the edit, and the page may stay mounted for the way back. A direct call still waiting to go
+   * is dropped with what was typed; one already out can't be called back, and its answer lands nowhere, so the form is
+   * free at once rather than held until it comes.
+   */
+  function discard(): void {
+    discards += 1;
+    waiting.abort();
+    waiting = new AbortController();
+    saving = false;
+    edits = new Map();
+    began = new Map();
+    shown = new Set();
+    forgetSaid();
+  }
+
+  // While a field holds unsaved input, a change of address asks *Discard your changes?* first; *Discard* drops it here.
+  onMount(() => holdLeaving({ unsaved: () => edits.size > 0, discard }));
+  onMount(() => () => waiting.abort());
+
+  function save(): void {
+    if (blocked !== null || saving) return;
+    if (writesDirect) void saveDirect();
+    else host.act(action, on);
+  }
+
+  /**
+   * *Save* while a secret is typed (#2875): sent directly with every field, as *Test* is, never queued. Done drops the
+   * typed secrets, which the source now holds; the read that follows takes the other edits it brought to their value.
+   */
+  async function saveDirect(): Promise<void> {
+    const direct = host.direct;
+    if (direct === undefined) return;
+    forgetSaid();
+    const round = discards;
+    saving = true;
+    said = SAVING;
+    saidFor = "save";
+    const { answer, done } = await callDirect(direct, block.save.id, SAVE_WORDS);
+    // Discarded while it was out: nothing of the edit is left to keep or drop, the form was freed then, and nobody waits
+    // for the answer.
+    if (round !== discards) return;
+    if (done) {
+      const secret = new Set(block.fields.filter((field) => field.kind.type === "secret").map((field) => field.id));
+      edits = new Map([...edits].filter(([field]) => !secret.has(field)));
+      began = keptBegan(block.fields, edits, began);
+      shown = new Set();
+    }
+    // What *Test* would send now, so dropping the secret doesn't take the save's answer with it.
+    testedValues = directShape(block.fields, edits);
+    saving = false;
+    said = answer;
+    saidFor = "save";
+  }
+</script>
+
+
+<!-- What a field says of the reader's edit, on its own row (#2907): why its value can't be saved, and its mark, *Now … on
+     the source* first. Its room is held while it says nothing, so marking a field moves nothing. -->
+{#snippet fieldSaid(field: FormField, problem: string | null)}
+  {@const mark = markOf(field, edits)}
+  {@const sides = markSides(field, edits)}
+  {@const moved = sourceChange(field, edits, began)}
+  <span class="tf-bform-slot" class:tf-bform-fixed={field.read_only === true}
+    >{#if problem !== null}<span class="tf-bform-bad" role="status">{problem}</span>{" "}{/if}{#if mark !== null}<span
+        class="tf-chg tf-bform-mark"
+        title={moved === null ? mark : `${moved} · ${mark}`}
+        >{#if moved !== null}<span class="tf-bform-now" role="status">{moved}</span>{" · "}{/if}{#if sides !== null}<span class="tf-bform-was">{sides.was}</span>{" → "}{sides.is}{:else}{mark}{/if}</span
+      >{/if}</span
+  >
+{/snippet}
+
+<section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"}>
+  {#if block.title !== undefined}<header><h3>{block.title}</h3></header>{/if}
+  <div class="tf-formgrid tf-bform-grid">
+    {#each block.fields as field (field.id)}
+      {@const kind = field.kind}
+      {@const value = shownValue(field, edits)}
+      {@const problem = fieldProblem(field, edits)}
+      {@const fid = `${id}-${field.id}`}
+      {@const readOnly = field.read_only === true}
+      {@const wide = kind.type === "long_text" || kind.type === "on_off"}
+      <!-- A wide field and a tick take the whole row (Controls, *Forms*): a long text under its label, and an on/off a
+           tick with its label beside it, as a source action's dialog draws one. Each says what changed at the end of
+           its label's row; what stands under either takes the whole row too. -->
+      {#if kind.type === "on_off"}
+        <div class="tf-bform-row">
+          <label class="tf-ck" for={fid}
+            ><input id={fid} type="checkbox" disabled={readOnly || saving} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
+            {field.label}{#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}</label
+          >
+          {@render fieldSaid(field, problem)}
+        </div>
+      {:else if kind.type === "long_text"}
+        <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render fieldSaid(field, problem)}</div>
+        <div class="tf-bform-f tf-fwide">
+          <textarea id={fid} rows="3" readonly={readOnly || saving} {value} data-own-words oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
+          {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
+        </div>
+      {:else}
+        <label for={fid}>{field.label}</label>
+        <div class="tf-bform-f" class:tf-bform-secret={kind.type === "secret"}>
+          {#if kind.type === "secret"}
+            {@const typed = edits.get(field.id) ?? ""}
+            <!-- Empty until typed in: the source never hands its value. Left empty, it is unchanged. -->
+            <input
+              id={fid}
+              type={shown.has(field.id) ? "text" : "password"}
+              autocomplete="new-password"
+              spellcheck="false"
+              placeholder="Unchanged. Type a new one to replace it."
+              readonly={readOnly || saving}
+              value={typed}
+              data-own-words
+              oninput={(e) => edit(field, e.currentTarget.value)}
+            />
+            <span class="tf-bform-hint">{kind.set ? "set" : "not set"}</span>
+            <!-- *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key. -->
+            <button type="button" class="tf-btn tf-sm" class:tf-bform-unshown={typed === ""} aria-controls={fid} onclick={() => toggleShown(field)}
+              >{shown.has(field.id) ? "Hide" : "Show"}</button
+            >
+          {:else if kind.type === "choice"}
+            <select id={fid} disabled={readOnly || saving} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
+              {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+            </select>
+          {:else}
+            <!-- A number is short, its unit right after it (#2907). -->
+            <input
+              id={fid}
+              type="text"
+              class:tf-bform-num={kind.type === "number"}
+              inputmode={kind.type === "number" ? "decimal" : undefined}
+              readonly={readOnly || saving}
+              aria-invalid={problem !== null ? "true" : undefined}
+              {value}
+              data-own-words
+              oninput={(e) => edit(field, e.currentTarget.value)}
+            />
+          {/if}
+          {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
+          {@render fieldSaid(field, problem)}
+        </div>
+      {/if}
+      {#if field.description !== undefined}<span class="tf-bform-desc" class:tf-bform-wide={wide}>{field.description}</span>{/if}
+    {/each}
+  </div>
+  <!-- The foot (#2907), as the mockup's form draws it: what the form says at its start, the buttons at its end, and why
+       *Save* is off just left of them, as a dialog's footer has it (Controls, *The enabled rule*). -->
+  <div class="tf-bform-foot">
+    <div class="tf-bform-say">
+      {#if said !== null}<p class="tf-bform-said tf-{said.tone}" role="status">{said.text}</p>
+      {:else if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />
+      {:else if countLine !== null && blocked === null}<p class="tf-bform-count" role="status">{countLine}</p>{/if}
+    </div>
+    {#if blocked !== null}<p class="tf-dwhy" role="status">{blocked}</p>{/if}
+    <span class="tf-trail">
+      {#if block.test !== undefined && host.direct !== undefined}
+        <button
+          type="button"
+          class="tf-btn tf-sm"
+          aria-disabled={testOff !== null || testing || saving ? "true" : undefined}
+          title={testOff ?? undefined}
+          onclick={() => void test()}>{testLabel}</button
+        >
+      {/if}
+      <button
+        type="button"
+        class="tf-btn tf-sm tf-ghost"
+        aria-disabled={edits.size === 0 || saving ? "true" : undefined}
+        title={edits.size === 0 ? "Nothing to reset." : saving ? "Saving…" : undefined}
+        onclick={() => {
+          if (edits.size > 0) reset();
+        }}>Reset</button
+      >
+      <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null || saving ? "true" : undefined} title={blocked ?? (saving ? "Saving…" : undefined)} onclick={save}>{saveLabel}</button>
+    </span>
+  </div>
+</section>

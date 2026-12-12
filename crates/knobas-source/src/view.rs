@@ -229,6 +229,15 @@ impl SourceView {
                 | Block::ValuesByStep { .. }
                 // A mark opens a view state; it writes nothing.
                 | Block::Picture { .. } => {}
+                // *Save* and *Test* are source actions (#2872): each is
+                // disabled with the reason, as a toolbar's action is.
+                Block::Form { save, test, .. } => {
+                    for action in std::iter::once(save).chain(test.as_mut()) {
+                        if let Some(reason) = refused(crate::SOURCE_ACTION) {
+                            action.disabled = Some(reason);
+                        }
+                    }
+                }
             }
         });
     }
@@ -1008,6 +1017,133 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether every form of the view keeps its shape (spec #2870, #2872,
+    /// `knobas:adapter@1.15.0`): each field labelled and named by an id that
+    /// is not blank and apart from the form's others, since *Save* hands the
+    /// values on by it; a choice holding a value among its options; a number
+    /// holding a number, or nothing; and *Save* and *Test* each a source
+    /// action of `declared`, the descriptor's
+    /// [`source_actions`](crate::SourceDescriptor::source_actions), since the
+    /// shell queues no other. A field's id is not `id`, nor one that starts
+    /// with `knobas:`: the shell hands a source action's own id and a page's
+    /// address under those. *Test* is also one that `direct`, the
+    /// descriptor's [`direct_actions`](crate::SourceDescriptor::direct_actions),
+    /// declares as a check (#2874): the shell sends it directly and reads
+    /// nothing after it. A form that holds a secret field saves by an action
+    /// `direct` declares and no check (#2875): a *Save* that changes the
+    /// secret is a direct write. Battery clause 46.
+    ///
+    /// # Errors
+    ///
+    /// The first form or field that breaks it, in words.
+    pub fn check_forms(
+        &self,
+        declared: &[String],
+        direct: &[crate::direct::DirectDecl],
+    ) -> Result<(), String> {
+        let mut n = 0;
+        for block in self.every_block() {
+            let Block::Form {
+                title,
+                fields,
+                save,
+                test,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            n += 1;
+            let form = title
+                .as_ref()
+                .map_or_else(|| n.to_string(), |t| format!("{t:?}"));
+            let mut seen: Vec<&str> = Vec::new();
+            for (at, field) in fields.iter().enumerate() {
+                let id = field.id.as_str();
+                if id.trim().is_empty() {
+                    return Err(format!(
+                        "field {} ({:?}) of form {form} has a blank id: give it the name your save action \
+                         reads its value under",
+                        at + 1,
+                        field.label
+                    ));
+                }
+                if seen.contains(&id) {
+                    return Err(format!(
+                        "two fields of form {form} share the id {id:?}: a save hands each value on by its \
+                         field's id"
+                    ));
+                }
+                if id == crate::SOURCE_ACTION_ID || id.starts_with("knobas:") {
+                    return Err(format!(
+                        "field {id:?} of form {form} has an id knobas keeps for itself: a source action \
+                         carries its own id as `id`, and `knobas:` names what knobas adds; name it otherwise"
+                    ));
+                }
+                seen.push(id);
+                if field.label.trim().is_empty() {
+                    return Err(format!("field {id:?} of form {form} has a blank label"));
+                }
+                match &field.kind {
+                    FormKind::Choice { value, options } => {
+                        if !options.iter().any(|option| option.value == *value) {
+                            return Err(format!(
+                                "choice {id:?} of form {form} holds {value:?}, which is none of its options' \
+                                 values"
+                            ));
+                        }
+                    }
+                    FormKind::Number { value } => {
+                        let number = value.trim();
+                        if !number.is_empty() && !number.parse::<f64>().is_ok_and(f64::is_finite) {
+                            return Err(format!(
+                                "number {id:?} of form {form} holds {value:?}, which is no number: hand an \
+                                 empty value for none"
+                            ));
+                        }
+                    }
+                    FormKind::Text { .. }
+                    | FormKind::LongText { .. }
+                    | FormKind::OnOff { .. }
+                    | FormKind::Secret { .. } => {}
+                }
+            }
+            for (what, action) in [("save", Some(save)), ("test", test.as_ref())] {
+                if let Some(action) = action
+                    && !declared.contains(&action.id)
+                {
+                    return Err(format!(
+                        "the {what} of form {form} is source action {:?}, which the descriptor does not \
+                         declare in `source_actions` ({declared:?})",
+                        action.id
+                    ));
+                }
+            }
+            if let Some(secret) = fields
+                .iter()
+                .find(|field| matches!(field.kind, FormKind::Secret { .. }))
+                && !direct.iter().any(|decl| decl.id == save.id && !decl.check)
+            {
+                return Err(format!(
+                    "form {form} holds the secret {:?} and is saved by source action {:?}, which the \
+                     descriptor does not declare as a direct write: a save that changes a secret is sent \
+                     directly, so add {{\"id\": {:?}}} to `direct_actions`, with no `check`",
+                    secret.id, save.id, save.id
+                ));
+            }
+            if let Some(test) = test
+                && !direct.iter().any(|decl| decl.id == test.id && decl.check)
+            {
+                return Err(format!(
+                    "the test of form {form} is source action {:?}, which the descriptor does not declare \
+                     as a direct check: add {{\"id\": {:?}, \"check\": true}} to `direct_actions`",
+                    test.id, test.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether only the view's table rows carry a bulk-able action (spec
     /// #2784, #2799): [`ViewAction::bulk`] picks rows to act on together, so
     /// on the toolbar, an actions block, a page head, a note or a problem
@@ -1053,7 +1189,9 @@ impl SourceView {
                 | Block::Timeline { .. }
                 | Block::FileList { .. }
                 | Block::ValuesByStep { .. }
-                | Block::Picture { .. } => None,
+                | Block::Picture { .. }
+                // Its save and test are no `ViewAction`s: none is bulk-able.
+                | Block::Form { .. } => None,
             };
             if let Some(error) = found {
                 return Err(error);
@@ -1136,7 +1274,9 @@ impl SourceView {
                 | Block::Timeline { .. }
                 | Block::FileList { .. }
                 | Block::ValuesByStep { .. }
-                | Block::Picture { .. } => {}
+                | Block::Picture { .. }
+                // Its save targets the form's own target, and names no items.
+                | Block::Form { .. } => {}
             }
         }
         Ok(())
@@ -1495,6 +1635,19 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   that can't place its marks hands none, and says so in a `note` of its
 ///   own. For an adapter's page: an item's detail reads no bytes and says so
 ///   in its place. Battery clause 45. `knobas:adapter@1.14.0` and later.
+/// - `form`: An entry's fields to change and one *Save* (spec #2870, #2872;
+///   CONTEXT.md *form*): an optional `title`, [`FormField`]s in order, each
+///   with its [`FormKind`] and the value the source holds, and the
+///   [`FormAction`] *Save* queues. The shell marks each field the reader
+///   changed with what it was and what it is, offers *Reset*, and disables
+///   *Save* while nothing changed or a number doesn't parse. *Save* queues
+///   its source action on `item`, or on the page address where the form names
+///   none, with the changed fields' new values by field id, and echoes on the
+///   form as a page head's write does; the queue holds it where the item
+///   changed since it was read. After it lands the view is read again. Over a
+///   draw from the mirror the fields are read-only and *Save* is disabled.
+///   `test` is a source action sent at once for *Test* (#2874). Battery clause
+///   46. `knobas:adapter@1.15.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -1891,6 +2044,28 @@ pub enum Block {
         #[ts(as = "Option<Vec<PictureMark>>", optional)]
         marks: Vec<PictureMark>,
     },
+    Form {
+        /// The item *Save* targets, as an entity id. `None`, the default, is
+        /// the page address the form is drawn on, as a source action pressed
+        /// there targets it. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        item: Option<String>,
+        /// Drawn over the fields. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
+        /// In the order drawn, each id apart (battery clause 46).
+        fields: Vec<FormField>,
+        /// The source action *Save* queues, one the descriptor declares
+        /// (battery clause 46).
+        save: FormAction,
+        /// The source action *Test* sends (#2874). `None`, the default, draws
+        /// no *Test*. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        test: Option<FormAction>,
+    },
 }
 
 impl Block {
@@ -1923,7 +2098,8 @@ impl Block {
             | Block::Problem { .. }
             | Block::FileList { .. }
             | Block::ValuesByStep { .. }
-            | Block::Picture { .. } => Vec::new(),
+            | Block::Picture { .. }
+            | Block::Form { .. } => Vec::new(),
         }
     }
 
@@ -1953,7 +2129,8 @@ impl Block {
             | Block::Problem { .. }
             | Block::FileList { .. }
             | Block::ValuesByStep { .. }
-            | Block::Picture { .. } => Vec::new(),
+            | Block::Picture { .. }
+            | Block::Form { .. } => Vec::new(),
         }
     }
 
@@ -2968,6 +3145,102 @@ impl ChoiceOption {
     }
 }
 
+/// One field of a [`Block::Form`] (spec #2870, #2872): an id, a label, what it
+/// says under and beside itself, whether the reader may change it, and its
+/// kind with its value as the source holds it. A queued *Save* carries the
+/// changed fields' new values by `id`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct FormField {
+    /// The name *Save* hands the field's value on under, in the source's own
+    /// words. Not blank, apart from the form's other fields', and neither `id`
+    /// nor one that starts with `knobas:` (battery clause 46).
+    pub id: String,
+    /// What the reader sees, in their language. Not blank (clause 46).
+    pub label: String,
+    /// A line under the field, what it is for. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    /// A short word beside the field, such as its unit (`km/h`). Left out
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hint: Option<String>,
+    /// The reader can't change it: drawn as its value, never edited. Left out
+    /// when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub read_only: bool,
+    /// How it asks, and the value the source holds.
+    pub kind: FormKind,
+}
+
+/// A [`FormField`]'s kind and its value as the source holds it, internally
+/// tagged (`{"type": "number", "value": "40"}`), a union on `type` in the
+/// TypeScript mirror as [`FieldKind`] is. *Save* hands every value on as
+/// text: on/off as `"true"` or `"false"`.
+///
+/// - `text`: one line.
+/// - `long_text`: several lines, drawn as a plain text area.
+/// - `number`: text the shell checks as a number before *Save* sends it; the
+///   value as read is a number, or empty for none (battery clause 46).
+/// - `choice`: one of `options`, by its value, which is among them (clause
+///   46).
+/// - `on_off`: a switch.
+/// - `secret` (#2875): no value, only whether one is set. A form that holds
+///   one saves by a source action the descriptor declares direct and no
+///   check (clause 46), since a *Save* that changes it is sent directly.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export_to = "entity.ts")]
+pub enum FormKind {
+    Text {
+        value: String,
+    },
+    LongText {
+        value: String,
+    },
+    Number {
+        value: String,
+    },
+    Choice {
+        value: String,
+        options: Vec<ChoiceOption>,
+    },
+    OnOff {
+        value: bool,
+    },
+    /// A secret (#2875): no value, only whether one is `set`. The shell
+    /// shows it empty, says *set* or *not set*, and a *Save* that changes it
+    /// is a direct write.
+    Secret {
+        set: bool,
+    },
+}
+
+/// A source action a [`Block::Form`] sends (spec #2870): *Save*, which is
+/// queued on the form's target, and *Test* (#2874).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct FormAction {
+    /// The source action's id, one the descriptor declares in
+    /// [`SourceDescriptor::source_actions`](crate::SourceDescriptor::source_actions)
+    /// (battery clause 46).
+    pub id: String,
+    /// The button's words. `None` is the shell's *Save* or *Test*. Left out
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    /// Why it can't be pressed now, as a [`ViewAction`]'s `disabled` says:
+    /// the source's answer, drawn as the button's tooltip. Left out when
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub disabled: Option<String>,
+}
+
 /// One label and its value.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
@@ -3838,6 +4111,28 @@ mod tests {
                     state: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
                 }],
             },
+            Block::Form {
+                item: Some("yard:lane-reefer".into()),
+                title: Some("Reefer lane".into()),
+                fields: vec![FormField {
+                    id: "speed".into(),
+                    label: "Speed limit".into(),
+                    description: Some("The fastest a transfer moves".into()),
+                    hint: Some("km/h".into()),
+                    read_only: true,
+                    kind: FormKind::Number { value: "25".into() },
+                }],
+                save: FormAction {
+                    id: "save_lane".into(),
+                    label: Some("Store".into()),
+                    disabled: Some("Not now".into()),
+                },
+                test: Some(FormAction {
+                    id: "test_lane".into(),
+                    label: None,
+                    disabled: None,
+                }),
+            },
         ];
         for block in &probes {
             match block {
@@ -3862,10 +4157,223 @@ mod tests {
                 | Block::File { .. }
                 | Block::FileList { .. }
                 | Block::ValuesByStep { .. }
-                | Block::Picture { .. } => {}
+                | Block::Picture { .. }
+                | Block::Form { .. } => {}
             }
         }
         probes
+    }
+
+    /// One section of `blocks`.
+    fn section(blocks: Vec<Block>) -> ViewSection {
+        ViewSection {
+            id: "page".into(),
+            title: "Page".into(),
+            count: None,
+            deferred: false,
+            blocks,
+        }
+    }
+
+    /// A form of the five kinds, as the fixture's lane draws it (#2872).
+    fn a_form() -> Block {
+        serde_json::from_value(serde_json::json!({
+            "type": "form", "item": "yard:lane-reefer", "title": "Reefer lane",
+            "fields": [
+                { "id": "name", "label": "Name", "kind": { "type": "text", "value": "Reefer lane" } },
+                { "id": "note", "label": "Note", "kind": { "type": "long_text", "value": "" } },
+                { "id": "speed", "label": "Speed limit", "hint": "km/h", "kind": { "type": "number", "value": "25" } },
+                { "id": "mode", "label": "Mode", "kind": { "type": "choice", "value": "day",
+                  "options": [{ "value": "day", "label": "Day" }, { "value": "night", "label": "Night" }] } },
+                { "id": "night", "label": "Night shifts", "read_only": true, "kind": { "type": "on_off", "value": false } },
+            ],
+            "save": { "id": "save_lane" },
+        }))
+        .expect("a form")
+    }
+
+    /// #2872: a form's fields are named apart and labelled, a choice holds a
+    /// value among its options, a number one that is a number, and *Save*
+    /// and *Test* name source actions the descriptor declares (clause 46).
+    #[test]
+    fn a_form_keeps_its_shape() {
+        let declared = [
+            "save_lane".to_owned(),
+            "test_lane".to_owned(),
+            "store_lane".to_owned(),
+        ];
+        let direct = [
+            crate::direct::DirectDecl::new("test_lane").checking(),
+            crate::direct::DirectDecl::new("store_lane"),
+        ];
+        let view = |form: Block| SourceView::new(vec![section(vec![form])]);
+        let with = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut json = serde_json::to_value(a_form()).unwrap();
+            change(&mut json);
+            view(serde_json::from_value(json).unwrap())
+        };
+        assert_eq!(view(a_form()).check_forms(&declared, &direct), Ok(()));
+        // Inside an arrangement too.
+        let side = Block::SidePanel {
+            width: None,
+            panel: Box::new(Block::Text {
+                text: "v1".into(),
+                markdown: false,
+            }),
+            main: Box::new(a_form()),
+        };
+        assert_eq!(view(side).check_forms(&declared, &direct), Ok(()));
+        // What breaks the form, and the words of the clause it breaks.
+        type Break = fn(&mut serde_json::Value);
+        let cases: [(Break, &str); 12] = [
+            (
+                |f| f["test"] = serde_json::json!({ "id": "save_lane" }),
+                "the test of form \"Reefer lane\" is source action \"save_lane\", which the descriptor does not \
+                 declare as a direct check",
+            ),
+            (
+                |f| f["test"] = serde_json::json!({ "id": "store_lane" }),
+                "the test of form \"Reefer lane\" is source action \"store_lane\", which the descriptor does not \
+                 declare as a direct check",
+            ),
+            (
+                |f| f["fields"][1]["id"] = " ".into(),
+                "field 2 (\"Note\") of form \"Reefer lane\" has a blank id",
+            ),
+            (
+                |f| f["fields"][1]["id"] = "name".into(),
+                "two fields of form \"Reefer lane\" share the id \"name\"",
+            ),
+            (
+                |f| f["fields"][0]["label"] = "".into(),
+                "field \"name\" of form \"Reefer lane\" has a blank label",
+            ),
+            (
+                |f| f["fields"][3]["kind"]["value"] = "dusk".into(),
+                "choice \"mode\" of form \"Reefer lane\" holds \"dusk\", which is none of its options' values",
+            ),
+            (
+                |f| f["fields"][2]["kind"]["value"] = "fast".into(),
+                "number \"speed\" of form \"Reefer lane\" holds \"fast\", which is no number",
+            ),
+            (
+                |f| f["save"]["id"] = "store".into(),
+                "the save of form \"Reefer lane\" is source action \"store\", which the descriptor does not declare",
+            ),
+            (
+                |f| f["test"] = serde_json::json!({ "id": "check" }),
+                "the test of form \"Reefer lane\" is source action \"check\", which the descriptor does not declare",
+            ),
+            (
+                |f| {
+                    f["title"] = serde_json::Value::Null;
+                    f["fields"][1]["id"] = "name".into();
+                },
+                "two fields of form 1 share the id \"name\"",
+            ),
+            (
+                |f| f["fields"][1]["id"] = "id".into(),
+                "field \"id\" of form \"Reefer lane\" has an id knobas keeps for itself",
+            ),
+            (
+                |f| f["fields"][1]["id"] = "knobas:address".into(),
+                "field \"knobas:address\" of form \"Reefer lane\" has an id knobas keeps for itself",
+            ),
+        ];
+        for (change, words) in cases {
+            let broken = with(&change);
+            let error = broken.check_forms(&declared, &direct).expect_err(words);
+            assert!(error.starts_with(words), "{error}");
+        }
+        // A number left empty holds none, and that is no error.
+        assert_eq!(
+            with(&|f| f["fields"][2]["kind"]["value"] = "".into()).check_forms(&declared, &direct),
+            Ok(())
+        );
+        assert_eq!(
+            with(&|f| f["test"] = serde_json::json!({ "id": "test_lane", "label": "Try" }))
+                .check_forms(&declared, &direct),
+            Ok(())
+        );
+        // #2875: a secret carries only whether one is set, and a form that
+        // holds one saves by an action declared direct and no check, since a
+        // save that changes it is a direct write.
+        let secret = |f: &mut serde_json::Value| {
+            f["fields"].as_array_mut().unwrap().push(serde_json::json!({
+                "id": "gate", "label": "Gate code", "kind": { "type": "secret", "set": true },
+            }));
+        };
+        let with_secret = |save: &'static str| {
+            with(&move |f| {
+                secret(f);
+                f["save"]["id"] = save.into();
+            })
+        };
+        assert_eq!(
+            with_secret("store_lane").check_forms(&declared, &direct),
+            Ok(())
+        );
+        for save in ["save_lane", "test_lane"] {
+            let error = with_secret(save)
+                .check_forms(&declared, &direct)
+                .expect_err(save);
+            assert!(
+                error.starts_with(&format!(
+                    "form \"Reefer lane\" holds the secret \"gate\" and is saved by source action \
+                     {save:?}, which the descriptor does not declare as a direct write"
+                )),
+                "{error}"
+            );
+        }
+        let wire = serde_json::to_value(match with_secret("store_lane").every_block().first() {
+            Some(Block::Form { fields, .. }) => fields[5].kind.clone(),
+            other => panic!("{other:?}"),
+        })
+        .unwrap();
+        assert_eq!(wire, serde_json::json!({ "type": "secret", "set": true }));
+    }
+
+    /// #2872: a form's optional parts are left out on the wire when unset,
+    /// and read back as unset when absent.
+    #[test]
+    fn a_form_leaves_out_what_is_unset() {
+        let json = serde_json::to_value(a_form()).unwrap();
+        assert_eq!(
+            json["fields"][0],
+            serde_json::json!({ "id": "name", "label": "Name", "kind": { "type": "text", "value": "Reefer lane" } })
+        );
+        assert_eq!(json["save"], serde_json::json!({ "id": "save_lane" }));
+        assert!(json.get("test").is_none(), "{json}");
+        let bare: Block = serde_json::from_value(serde_json::json!({
+            "type": "form", "fields": [], "save": { "id": "save_lane" },
+        }))
+        .unwrap();
+        assert_eq!(
+            bare,
+            Block::Form {
+                item: None,
+                title: None,
+                fields: vec![],
+                save: FormAction {
+                    id: "save_lane".into(),
+                    label: None,
+                    disabled: None
+                },
+                test: None
+            }
+        );
+    }
+
+    /// #2872: a form whose *Save* the credential can't make is drawn with it
+    /// disabled, the reason given, as a toolbar's action is.
+    #[test]
+    fn a_refused_save_is_drawn_disabled_with_its_reason() {
+        let mut view = SourceView::new(vec![section(vec![a_form()])]);
+        view.refuse_writes(|op| (op == crate::SOURCE_ACTION).then(|| "No write scope".to_owned()));
+        let Block::Form { save, .. } = &view.sections[0].blocks[0] else {
+            panic!("a form")
+        };
+        assert_eq!(save.disabled.as_deref(), Some("No write scope"));
     }
 
     /// A picture (spec #2857, #2866, clause 45): an image that never changes,
@@ -4516,7 +5024,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 22, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 23, "a block lost its probe");
     }
 
     /// #2794: a timeline entry's `heading` and `chips`, a chip's `state` and

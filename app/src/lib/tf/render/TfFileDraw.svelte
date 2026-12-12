@@ -181,7 +181,7 @@
       path={doc.path}
       kind={docKindOf(renderer, doc.path, doc.text)}
       jq={!json || f === null ? null : { open: () => f.query(doc) }}
-      onpipeline={!json || f === null || !f.asRead(doc) ? null : (filter) => f.pipeline(doc.path, filter)}
+      onpipeline={f === null || !f.asRead(doc) ? null : (query) => f.pipeline(doc.path, json ? { step: "jq", filter: query } : { step: "xpath", expression: query })}
       repo={f?.id ?? ""}
       sha={f !== null && f.asRead(doc) ? f.sha : null}
       {render}

@@ -35,6 +35,7 @@ export function arrangedIn(block: ViewBlock): ViewBlock[] {
     case "file_list":
     case "values_by_step":
     case "picture":
+    case "form":
       return [];
     default:
       return holdsNone(block);
@@ -63,7 +64,7 @@ export function rearranged(block: ViewBlock, inner: readonly ViewBlock[]): ViewB
 }
 
 /** The blocks that arrange none, as {@link arrangedIn} names them. */
-type ArrangesNone = "facts" | "text" | "entities" | "diff" | "log" | "settings" | "actions" | "tree" | "file" | "page_head" | "table" | "filters" | "note" | "steps" | "problem" | "timeline" | "file_list" | "values_by_step" | "picture";
+type ArrangesNone = "facts" | "text" | "entities" | "diff" | "log" | "settings" | "actions" | "tree" | "file" | "page_head" | "table" | "filters" | "note" | "steps" | "problem" | "timeline" | "file_list" | "values_by_step" | "picture" | "form";
 
 /** A block that arranges none, as it is; any other is a type error at the caller. */
 function asItIs(block: Extract<ViewBlock, { type: ArrangesNone }>): ViewBlock {

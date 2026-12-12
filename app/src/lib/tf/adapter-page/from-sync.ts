@@ -1,7 +1,7 @@
 /**
  * What an adapter page drew from the mirror offers no write (#2738, ADR-0042): the view is as of the last sync, so every
- * write it offers, on the head, in an actions block, on a note or a problem block (#2793), on a table's row (#2748), in a settings block or as a
- * diff's line comments, wherever an arrangement holds it (#2731), is held until the source's own answer lands. A reason
+ * write it offers, on the head, in an actions block, on a note or a problem block (#2793), on a table's row (#2748), in a settings block, a
+ * form (#2872) or as a diff's line comments, wherever an arrangement holds it (#2731), is held until the source's own answer lands. A reason
  * the adapter gave stands. Nor does it say a search found nothing: a table's no-match line waits for the source too
  * (#2770).
  *
@@ -9,14 +9,14 @@
  * and `from-sync.test.ts` fails until {@link BLOCKS_WITH_WRITES} is the set of blocks the generated types give a write,
  * the same set the source crate's `View::refuse_writes` holds.
  */
-import type { SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
+import type { FormAction, SourceView, ViewAction, ViewBlock } from "../../ipc/entity";
 import { mapBlocks } from "../blocks/arrange";
 
 /** Why a write on a view drawn from the mirror waits. */
 export const FROM_SYNC = "Drawn from the last sync: this waits for the source's answer.";
 
 /** The blocks that carry a write, each held by {@link holdBlock}. */
-export const BLOCKS_WITH_WRITES = ["page_head", "actions", "note", "problem", "table", "settings", "diff"] as const;
+export const BLOCKS_WITH_WRITES = ["page_head", "actions", "note", "problem", "table", "settings", "diff", "form"] as const;
 
 /** `view`, drawn from the mirror, with every write it offers drawn disabled until the source answers. */
 export function fromSync(view: SourceView): SourceView {
@@ -29,6 +29,11 @@ export function fromSync(view: SourceView): SourceView {
 
 function hold(actions: ViewAction[]): ViewAction[] {
   return actions.map((action) => (action.disabled === null ? { ...action, disabled: FROM_SYNC } : action));
+}
+
+/** A form's action held as {@link hold} holds a view's: a reason the adapter gave stands. */
+function holdOne(action: FormAction): FormAction {
+  return action.disabled === undefined ? { ...action, disabled: FROM_SYNC } : action;
 }
 
 /** `block` with its own writes held; what it arranges is walked by `mapBlocks`. */
@@ -46,6 +51,15 @@ function holdBlock(block: ViewBlock): ViewBlock {
     // A setting carries no reason to draw, so its values stop being editable, as `refuse_writes` draws a refused one.
     case "settings":
       return { ...block, values: block.values.map((value) => (value.editable ? { ...value, editable: false } : value)) };
+    // A form's fields are drawn read-only and its *Save* and *Test* disabled with the reason (#2872): what the reader
+    // would change is as of the last sync.
+    case "form":
+      return {
+        ...block,
+        fields: block.fields.map((field) => (field.read_only === true ? field : { ...field, read_only: true })),
+        save: holdOne(block.save),
+        ...(block.test === undefined ? {} : { test: holdOne(block.test) }),
+      };
     // Line comments carry no reason either, so they are not offered until the source answers.
     case "diff":
       return block.commentable === null ? block : { ...block, commentable: null };

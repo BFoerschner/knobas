@@ -17,6 +17,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { invoke } from "./invoke";
 import type {
+  DirectReply,
   LookingAgain,
   LooseRead,
   AdapterPreview,
@@ -54,7 +55,7 @@ import type {
   ValuesView,
   WriteOpPayload,
 } from "./generated/sources";
-import type { LooseAt, LooseFile, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow } from "./generated/entity";
+import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -101,6 +102,7 @@ export type {
   QueuedWrite,
   EntityRefresh,
   CaughtUp,
+  DirectReply,
   LooseRead,
   SeenRow,
   RefreshEnd,
@@ -270,6 +272,15 @@ export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean>
  */
 export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
   return invoke<SourceView | null>("page_view", { sourceId, address, behind });
+}
+
+/**
+ * Send a source action directly (`direct_action`, spec #2870, #2874): a form's *Test*, at once and never queued, to the
+ * source its target names, which declares it direct. *Done* with the source's line, *refused* with its reason, or
+ * *unanswered* when it went out and none came; a failure is an error, as any write's.
+ */
+export function directAction(action: DirectAction): Promise<DirectReply> {
+  return invoke<DirectReply>("direct_action", { action });
 }
 
 /** What the byte read of a loose file came to (#2843), and its bytes: none but where it was read or kept. */
