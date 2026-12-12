@@ -55,7 +55,8 @@ test("a widened form holds forty fields whose bays move on every two seconds, re
 /**
  * A direct *Save* (#2875) checks its target hasn't moved, as the fixture does (spec #2870: knobas compares nothing for
  * it): one whose form was read before another save changed the lane is refused with the field that moved, and keeps
- * nothing, its gate code included.
+ * nothing, its gate code included. A secret's value as read is whether one is set: a form read before a code was kept
+ * is refused too.
  */
 test("a direct save over a lane that moved since its form was read is refused and keeps nothing", () => {
   vi.useFakeTimers({ now: new Date("2026-12-01T12:00:00Z") });
@@ -73,6 +74,10 @@ test("a direct save over a lane that moved since its form was read is refused an
     expect(now.find((field) => field.id === "mode")!.kind).toMatchObject({ value: "rush" });
     expect(now.find((field) => field.id === "gate")!.kind).toEqual({ type: "secret", set: false });
     expect(fakeLaneDirect({ id: SAVE_LANE, entity: "yard:lane-feeder", fields: directFields(now, new Map([["gate", "Quay-Lantern"]])) }), "read afresh, it lands").toEqual({ kind: "done", line: null });
+    expect(fakeLaneDirect({ id: SAVE_LANE, entity: "yard:lane-feeder", fields: directFields(now, new Map([["gate", "Quay-Other"]])) }), "read while no code was set").toEqual({
+      kind: "refused",
+      reason: "Gate code changed on the yard since the form was read: it is set now",
+    });
   } finally {
     vi.useRealTimers();
   }

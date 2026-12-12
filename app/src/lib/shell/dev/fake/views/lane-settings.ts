@@ -377,17 +377,24 @@ const SETTING: Readonly<Record<string, [string, (settings: Settings) => string]>
 };
 
 /**
- * Why a direct *Save* whose `fields` were read before `settings` changed is refused, as the fixture's `moved` says it:
- * the first setting whose value as read is no longer the lane's (spec #2870: knobas compares nothing for it, the adapter
- * checks inside the action that its target hasn't moved); `null` where none moved.
+ * Why a direct *Save* whose `fields` were read before `settings`, or the lane's gate code (`gate`: whether one is set
+ * now), changed is refused, as the fixture's `moved` says it: the first field whose value as read is no longer the
+ * lane's, a secret's being whether one is set (spec #2870: knobas compares nothing for it, the adapter checks inside the
+ * action that its target hasn't moved). The key and the bays are not compared: neither is a setting a save writes, and
+ * a bay moves on by the yard's own hand. `null` where none moved.
  */
-function moved(settings: Settings, fields: readonly DirectField[]): string | null {
+function moved(settings: Settings, fields: readonly DirectField[], gate: boolean): string | null {
+  const since = "changed on the yard since the form was read";
   for (const field of fields) {
-    const setting = field.kind === "plain" ? SETTING[field.id] : undefined;
-    if (field.kind !== "plain" || setting === undefined) continue;
+    if (field.kind === "secret") {
+      if (field.id === "gate" && field.set !== gate) return `Gate code ${since}: it is ${gate ? "set" : "not set"} now`;
+      continue;
+    }
+    const setting = SETTING[field.id];
+    if (setting === undefined) continue;
     const [label, valueOf] = setting;
     const now = valueOf(settings);
-    if (field.read !== now) return `${label} changed on the yard since the form was read: it is ${JSON.stringify(now)} now`;
+    if (field.read !== now) return `${label} ${since}: it is ${JSON.stringify(now)} now`;
   }
   return null;
 }
@@ -400,7 +407,7 @@ function fakeDirectSave(source: string, action: DirectAction): DirectReply {
   const lane = keyOf(action.entity).replace(/^lane-/, "");
   const settings = settingsOf(lane);
   if (settings === undefined) throw { code: "internal", message: `source: the yard has no lane "${keyOf(action.entity)}"`, source_id: source };
-  const stale = moved(settings, action.fields);
+  const stale = moved(settings, action.fields, gateSet(lane));
   if (stale !== null) return { kind: "refused", reason: stale };
   const changed: Record<string, string> = {};
   let code: string | null = null;

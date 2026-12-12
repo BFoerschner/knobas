@@ -462,13 +462,17 @@ async fn a_save_that_changes_the_gate_code_is_sent_directly_and_keeps_only_that_
 /// fixture reads the lane inside the action, as adapter #58 reads the entry
 /// before it stores. A save whose form was read before another save changed
 /// the speed limit is refused with the field that moved and what it holds
-/// now, and keeps nothing: not its mode, not its gate code.
+/// now, sends the yard nothing, and keeps nothing: not its mode, not its
+/// gate code. A secret's value as read is whether one is set: a save whose
+/// form said *not set* over a lane whose gate code another save set since is
+/// refused too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_direct_save_over_a_lane_that_moved_since_its_read_is_refused() {
     use knobas_source::page::PageAddress;
     use knobas_source::view::{Block, FormKind};
     const ID: &str = "yard-moved-2870";
-    let source = yard(ID, json!({ "now": "2026-12-01T12:00:00Z" }));
+    let (address, received, _) = stand_in(Answers::Fine).await;
+    let source = asking(&address, ID, json!({ "now": "2026-12-01T12:00:00Z" }));
     let mut at = PageAddress::new("wasm-fixture:survey-desk", "");
     at.state.insert("scope".into(), vec!["feeder".into()]);
     at.state.insert("tab".into(), vec!["settings".into()]);
@@ -478,6 +482,7 @@ async fn a_direct_save_over_a_lane_that_moved_since_its_read_is_refused() {
         .await
         .expect("the other save answers");
     assert_eq!(other, DirectAnswer::Done { line: None });
+    let asked = received.lock().unwrap().len();
 
     let stale = source
         .direct_action(saved(ID, "feeder", &[("mode", "quiet")], Some(GATE)))
@@ -489,6 +494,12 @@ async fn a_direct_save_over_a_lane_that_moved_since_its_read_is_refused() {
             reason: "Speed limit changed on the yard since the form was read: it is \"35\" now"
                 .into()
         }
+    );
+    assert_eq!(
+        received.lock().unwrap().len(),
+        asked,
+        "a save over a lane that moved went to the yard: {:?}",
+        received.lock().unwrap()
     );
     let view = source.page_view(&at).await.unwrap().unwrap();
     let Some(Block::Form { fields, .. }) = view.every_block().last() else {
@@ -505,6 +516,24 @@ async fn a_direct_save_over_a_lane_that_moved_since_its_read_is_refused() {
         matches!(kind("mode"), Some(FormKind::Choice { ref value, .. }) if value == "rush"),
         "{:?}",
         kind("mode")
+    );
+
+    const GATED: &str = "yard-moved-gate-2870";
+    let source = yard(GATED, json!({ "now": "2026-12-01T12:00:00Z" }));
+    let first = source
+        .direct_action(saved(GATED, "feeder", &[], Some(GATE)))
+        .await
+        .expect("the first code answers");
+    assert_eq!(first, DirectAnswer::Done { line: None });
+    let over = source
+        .direct_action(saved(GATED, "feeder", &[], Some("Quay-Other")))
+        .await
+        .expect("a refusal is an answer");
+    assert_eq!(
+        over,
+        DirectAnswer::Refused {
+            reason: "Gate code changed on the yard since the form was read: it is set now".into()
+        }
     );
 }
 

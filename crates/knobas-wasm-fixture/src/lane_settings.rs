@@ -174,20 +174,27 @@ impl Settings {
         })
     }
 
-    /// Why a direct save whose `fields` were read before these settings
-    /// changed is refused: the first setting whose value as read is no
-    /// longer the lane's. Spec #2870: knobas compares nothing for a direct
-    /// action; the adapter checks inside it that its target hasn't moved, as
-    /// adapter #58 reads the entry before it stores. `None` where none moved.
-    fn moved(&self, fields: &[DirectField]) -> Option<String> {
-        fields.iter().find_map(|field| {
-            let DirectField::Plain { id, read, .. } = field else {
-                return None;
-            };
-            let (label, now) = self.field(id)?;
-            (*read != now).then(|| {
-                format!("{label} changed on the yard since the form was read: it is {now:?} now")
-            })
+    /// Why a direct save whose `fields` were read before these settings, or
+    /// the lane's gate code (`gate`: whether one is set now), changed is
+    /// refused: the first field whose value as read is no longer the lane's,
+    /// a secret's being whether one is set. Spec #2870: knobas compares
+    /// nothing for a direct action; the adapter checks inside it that its
+    /// target hasn't moved, as adapter #58 reads the entry before it stores.
+    /// The key and the bays are not compared: neither is a setting a save
+    /// writes, and a bay moves on by the yard's own hand. `None` where none
+    /// moved.
+    fn moved(&self, fields: &[DirectField], gate: bool) -> Option<String> {
+        const SINCE: &str = "changed on the yard since the form was read";
+        fields.iter().find_map(|field| match field {
+            DirectField::Plain { id, read, .. } => {
+                let (label, now) = self.field(id)?;
+                (*read != now).then(|| format!("{label} {SINCE}: it is {now:?} now"))
+            }
+            DirectField::Secret { id, set, .. } if id == GATE_FIELD => (*set != gate).then(|| {
+                let now = if gate { "set" } else { "not set" };
+                format!("Gate code {SINCE}: it is {now} now")
+            }),
+            DirectField::Secret { .. } => None,
         })
     }
 
@@ -728,7 +735,8 @@ fn edited_of(action: &DirectAction) -> BTreeMap<&str, &str> {
 /// was read ([`Settings::moved`]), with the fixture's reason where a
 /// queued save would be, and for a blank code. It logs what it was handed,
 /// the code among it, which the host drops while it runs. Where `asks`
-/// names a yard it asks there first, as [`test`] does.
+/// names a yard it asks there once the lane is found unmoved, as [`test`]
+/// does.
 pub(crate) fn save(
     asks: &str,
     action: &DirectAction,
@@ -746,16 +754,17 @@ pub(crate) fn save(
         Level::Info,
         &format!("saving the settings of lane {lane}: {edited:?}"),
     );
-    if !asks.is_empty() {
-        ask(asks, lane, "save", &edited)?;
-    }
     let refused = |reason: String| Ok(DirectAnswer::Refused { reason });
     // The settings as the form drew them, an inspection under way included (#2873).
     let drawn = at
         .and_then(|now| Settings::at(lane, now))
         .unwrap_or(settings);
-    if let Some(reason) = drawn.moved(&action.fields) {
+    // Checked before anything goes to the yard: a save over a lane that moved stores nothing.
+    if let Some(reason) = drawn.moved(&action.fields, gate_set(lane)) {
         return refused(reason);
+    }
+    if !asks.is_empty() {
+        ask(asks, lane, "save", &edited)?;
     }
     let mut code = None;
     let mut changed = BTreeMap::new();
