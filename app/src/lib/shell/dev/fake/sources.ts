@@ -51,6 +51,8 @@ export const FIXTURE_SOURCES: SourceSummary[] = [
       { role: "code-host", reads: ["pull_request_diff", "commit_diff", "repository_tree", "file_contents", "line_threads"] },
       { role: "ticket-system", reads: ["reachable_transitions"] },
     ],
+    // Not the defaults (#2909): its page shows what is stored, never what the form starts from.
+    config: { concurrent_repos: 4, include_pr_comments: false } as Record<string, unknown>,
   },
   {
     ...fixtureSource("jira", "jira", "Tidewater Jira", "https://jira.tidewater.example", "ok", 213, 92, "UserPassword"),
