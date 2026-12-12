@@ -7,6 +7,9 @@
 # Every check that expects green has a sibling that expects red. The kinds
 # and a `production` entry's evidence (#2924) have their own.
 
+# The allow-list lines below quote their evidence in backticks, which are
+# the guard's to read, never the shell's to expand.
+# shellcheck disable=SC2016
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
