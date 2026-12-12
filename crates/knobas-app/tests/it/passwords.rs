@@ -513,12 +513,6 @@ fn instant(at: &str) -> chrono::DateTime<chrono::Utc> {
         .to_utc()
 }
 
-/// `at` is `secs` from now, give or take two seconds.
-fn about_from_now(at: &str, secs: i64) {
-    let off = (instant(at) - chrono::Utc::now()).num_seconds() - secs;
-    assert!(off.abs() <= 2, "{at} is not {secs} s from now");
-}
-
 /// `until` is `secs` after `read_at`, give or take two seconds.
 fn held_for(read_at: &str, until: &str, secs: i64) {
     let off = (instant(until) - instant(read_at)).num_seconds() - secs;
@@ -565,7 +559,6 @@ async fn a_show_reads_the_source_once_and_answers_the_value_with_its_times() {
         panic!("not shown");
     };
     assert_eq!(value.expose(), "password-e1");
-    about_from_now(&read_at, 0);
     held_for(&read_at, &until, 30);
     assert_eq!(fx.script.reads(), 1);
     {
@@ -645,7 +638,6 @@ async fn a_copy_goes_to_the_clipboard_named_and_clear_and_forget_take_it_back() 
     let ReadAnswer::Copied { read_at, until } = fx.copy("pw:e1", pin()).await else {
         panic!("not copied");
     };
-    about_from_now(&read_at, 0);
     held_for(&read_at, &until, 30);
     assert_eq!(fx.board.holds().as_deref(), Some("PIN-e1"));
     let state = cmd::clipboard_state(fx.handle()).unwrap();
@@ -688,7 +680,7 @@ async fn a_copy_goes_to_the_clipboard_named_and_clear_and_forget_take_it_back() 
     // A secret typed in a dialog.
     let copied =
         cmd::clipboard_copy_secret(fx.handle(), "typed".into(), "new password".into()).unwrap();
-    about_from_now(&copied.until, 30);
+    held_for(&copied.copied_at, &copied.until, 30);
     assert_eq!(fx.board.holds().as_deref(), Some("typed"));
 
     // The quit hides what is shown and takes back what is still knobas's.

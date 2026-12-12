@@ -274,7 +274,7 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
     },
     clipboard_copy_secret: (args) => {
       clip = { what: String(args["what"]), entity_id: null, until: until() };
-      return { until: clip.until! };
+      return { copied_at: new Date().toISOString(), until: clip.until! };
     },
     clipboard_clear: () => {
       const had = clip.what !== null;

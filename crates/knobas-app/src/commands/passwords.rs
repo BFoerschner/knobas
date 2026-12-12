@@ -78,6 +78,9 @@ pub enum CodeAnswer {
 #[derive(Debug, Clone, serde::Serialize, ts_rs::TS)]
 #[ts(export_to = "passwords.ts")]
 pub struct Copied {
+    /// When it went on the clipboard, RFC 3339 (#2924): `until` is the hold
+    /// after it, as a read's `until` is after its `read_at`.
+    pub copied_at: String,
     pub until: String,
 }
 
@@ -456,11 +459,13 @@ pub fn clipboard_copy_secret<R: tauri::Runtime>(
     text: String,
     what: String,
 ) -> Result<Copied, IpcError> {
+    let copied_at = now();
     let until = state(&app)?
         .clipboard
         .copy(&text, &what, None)
         .map_err(|e| IpcError::internal(format!("the clipboard refused it: {e}")))?;
     Ok(Copied {
+        copied_at,
         until: stamp(until),
     })
 }
