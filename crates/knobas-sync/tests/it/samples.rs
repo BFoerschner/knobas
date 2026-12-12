@@ -251,6 +251,15 @@ async fn taken(pool: &PgPool, entity_id: &str) -> Vec<(Option<String>, Option<i3
     .unwrap()
 }
 
+/// When `entity_id`'s newest sample was taken, by the database's clock.
+async fn newest_taken_at(pool: &PgPool, entity_id: &str) -> DateTime<Utc> {
+    sqlx::query_scalar("select max(taken_at) from knobas.monitor_sample where entity_id = $1")
+        .bind(entity_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 /// Put one sample in the past, so retention has something to reach.
 async fn back_date(pool: &PgPool, entity_id: &str, at: DateTime<Utc>) {
     sqlx::query("update knobas.monitor_sample set taken_at = $2 where entity_id = $1")
@@ -550,8 +559,9 @@ async fn the_sweep_takes_samples_older_than_retention_and_nothing_younger() {
     let (src, _corpus, _idle) = source(&id, &[Monitor::up("gitea", 35.0)]);
     let entity = format!("{id}:gitea");
 
-    let now = Utc::now();
     knobas_sync::run_once(&pool, &src, None).await.unwrap();
+    // The sweep's clock is the first sample's stamp: the second is younger.
+    let now = newest_taken_at(&pool, &entity).await;
     back_date(
         &pool,
         &entity,
@@ -583,7 +593,10 @@ async fn a_sweep_with_nothing_past_the_horizon_takes_nothing() {
     knobas_sync::run_once(&pool, &src, None).await.unwrap();
     let before = taken(&pool, &format!("{id}:gitea")).await.len();
 
-    samples::prune(&pool, Utc::now()).await.unwrap();
+    // Swept at the sample's own stamp, so a cutoff on either side of it shows.
+    samples::prune(&pool, newest_taken_at(&pool, &format!("{id}:gitea")).await)
+        .await
+        .unwrap();
 
     assert_eq!(
         taken(&pool, &format!("{id}:gitea")).await.len(),

@@ -399,13 +399,9 @@ async fn re_entering_a_secret_overwrites_it_tests_it_and_releases_the_backoff() 
     knobas_sync::config::set_health(&f.pool, &f.id, AuthState::Unauthorized, Some("401"), None)
         .await
         .unwrap();
-    knobas_sync::config::set_backoff(
-        &f.pool,
-        &f.id,
-        chrono::Utc::now() + chrono::Duration::hours(1),
-    )
-    .await
-    .unwrap();
+    knobas_sync::config::set_backoff(&f.pool, &f.id, "2099-01-01T00:00:00Z".parse().unwrap())
+        .await
+        .unwrap();
 
     let health = sources::crud::set_secret(
         &f.pool,
@@ -868,7 +864,7 @@ async fn a_credential_that_is_still_wrong_does_not_release_the_backoff() {
         .await
         .unwrap();
 
-    let held_until = chrono::Utc::now() + chrono::Duration::hours(1);
+    let held_until: chrono::DateTime<chrono::Utc> = "2099-01-01T00:00:00Z".parse().unwrap();
     knobas_sync::config::set_backoff(&f.pool, &f.id, held_until)
         .await
         .unwrap();

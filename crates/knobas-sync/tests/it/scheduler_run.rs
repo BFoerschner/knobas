@@ -292,13 +292,9 @@ async fn a_healthy_run_is_logged_ok_clears_backoff_and_marks_the_credential_good
     // failed. The unit test on `RunCounts::of` says "values are all different
     // on purpose"; the same reasoning was missing one level up.
     *h.registry.tombstone.lock().unwrap() = true;
-    config::set_backoff(
-        &h.deps.pool,
-        &h.id,
-        chrono::Utc::now() + chrono::Duration::minutes(5),
-    )
-    .await
-    .unwrap();
+    config::set_backoff(&h.deps.pool, &h.id, "2099-01-01T00:00:00Z".parse().unwrap())
+        .await
+        .unwrap();
 
     let (row, result) = one_run(&h, SyncTrigger::FirstRun).await;
 
@@ -435,20 +431,20 @@ async fn an_unreachable_source_backs_off_along_the_ladder() {
     let cfg = config::get(&h.deps.pool, &h.id).await.unwrap().unwrap();
     assert_eq!(cfg.health.state, AuthState::Unreachable);
     let first = cfg.backoff_until.expect("the first failure sets a backoff");
-    let delay = (first - chrono::Utc::now()).num_seconds();
+    let delay = (first - row.finished_at.unwrap()).num_seconds();
     assert!(
         (45..=70).contains(&delay),
         "the first rung is one minute, got {delay}s"
     );
 
-    one_run(&h, SyncTrigger::Schedule).await;
+    let (row, _) = one_run(&h, SyncTrigger::Schedule).await;
     let second = config::get(&h.deps.pool, &h.id)
         .await
         .unwrap()
         .unwrap()
         .backoff_until
         .unwrap();
-    let delay = (second - chrono::Utc::now()).num_seconds();
+    let delay = (second - row.finished_at.unwrap()).num_seconds();
     assert!(
         (105..=130).contains(&delay),
         "the second rung is two minutes, got {delay}s"
@@ -729,9 +725,9 @@ async fn a_source_that_will_not_run_has_no_next_run_time() {
 #[tokio::test]
 async fn a_backed_off_source_counts_down_to_the_backoff_not_the_interval() {
     let h = harness(AuthKind::None, false).await;
-    one_run(&h, SyncTrigger::Manual).await;
+    let (row, _) = one_run(&h, SyncTrigger::Manual).await;
 
-    let until = chrono::Utc::now() + chrono::Duration::hours(3);
+    let until = row.finished_at.unwrap() + chrono::Duration::hours(3);
     config::set_backoff(&h.deps.pool, &h.id, until)
         .await
         .unwrap();

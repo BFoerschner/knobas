@@ -316,7 +316,7 @@ async fn the_fixture_s_failed_run_is_on_the_inbox_with_its_declared_status_text(
     let stream = knobas_app::commands::entity::inbox_items_inner(
         &pool,
         &registry,
-        chrono::Utc::now(),
+        "2026-12-01T00:00:00Z".parse().unwrap(),
         knobas_core::inbox::Shelf::Stream,
     )
     .await

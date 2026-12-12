@@ -181,7 +181,7 @@ fn paths(response: &SearchResponse) -> Vec<(String, Option<String>)> {
 async fn a_gitea_branch_and_pr_carry_their_repo_as_their_path() {
     let pool = pool().await;
     let t = token();
-    let now = Utc::now();
+    let now = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap();
     let ours = repo(&pool, "tidewater", &format!("payout-{t}"), &t, now).await;
     let theirs = repo(&pool, "elsewhere", &format!("ledger-{t}"), &t, now).await;
 

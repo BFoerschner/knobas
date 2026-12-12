@@ -11,7 +11,7 @@
 //! Each test takes a database of its own: the projects are every ticket's,
 //! so a row another test wrote would make its project one.
 
-use chrono::{Duration, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use knobas_search::picker::Picker;
 use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
 
@@ -43,7 +43,8 @@ async fn row(pool: &sqlx::PgPool, kind: &str, id: &str, title: &str, body: &str,
     .bind(kind)
     .bind(title)
     .bind(body)
-    .bind(Utc::now() - Duration::days(age))
+    // Days before a fixed instant: only the ages relative to each other count.
+    .bind(Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap() - Duration::days(age))
     .execute(pool)
     .await
     .unwrap();

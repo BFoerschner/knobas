@@ -144,7 +144,7 @@ impl Rig {
             keys,
             fetch: Arc::clone(&self.fetch) as Arc<dyn Fetch>,
             installed: None,
-            started_at: Utc::now(),
+            started_at: "2026-11-22T10:00:00Z".parse().unwrap(),
             auto_install: false,
             stall: Duration::from_secs(5),
             start_installer: record_start,
@@ -420,7 +420,7 @@ async fn the_attempts_outcome_is_read_from_the_running_version() {
         state.attempt = Some(Attempt {
             from: "3.2.9-ux27".to_owned(),
             to: "3.2.9-ux28".to_owned(),
-            at: Utc::now(),
+            at: "2026-11-22T10:00:00Z".parse().unwrap(),
             backup: Some("b.knobas".to_owned()),
             staged: None,
             aside: None,

@@ -6,7 +6,6 @@
 //! whole installation, so two tests sharing one would colour each other's
 //! rows.
 
-use chrono::Utc;
 use knobas_app::commands::entity::list_entities_inner;
 use knobas_app::link_sets::{self, LinkSetDraft, LinkSetMember, LinkSetRule};
 use knobas_app::sources::Registry;
@@ -174,7 +173,7 @@ async fn failed_builds(pool: &PgPool) -> Vec<String> {
         pool,
         &Registry::for_process(),
         &[ME.to_owned()],
-        Utc::now(),
+        "2026-12-01T00:00:00Z".parse().unwrap(),
         Shelf::Stream,
     )
     .await

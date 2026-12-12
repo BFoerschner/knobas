@@ -3,7 +3,7 @@
 //! hands out one shared database per test file, so truncating is not an
 //! option (`knobas_db::test_util` docs).
 
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use knobas_source::AuthMethod;
 use knobas_sync::config::{self, AuthKind, AuthState, InsertConfig, PatchConfig};
 use sqlx::PgPool;
@@ -96,7 +96,7 @@ async fn a_verdict_that_says_nothing_about_expiry_keeps_what_was_known() {
     let id = unique("cfg");
     config::insert(&pool, &a_source(&id)).await.unwrap();
 
-    let expires = Utc::now() + ChronoDuration::days(30);
+    let expires: DateTime<Utc> = "2027-01-10T00:00:00Z".parse().unwrap();
     let (health, _) = config::set_health(&pool, &id, AuthState::Ok, None, Some(expires))
         .await
         .unwrap()
@@ -174,17 +174,15 @@ async fn a_backed_off_source_is_not_due_until_the_backoff_expires_and_survives_a
     let id = unique("cfg");
     config::insert(&pool, &a_source(&id)).await.unwrap();
 
-    config::set_backoff(&pool, &id, Utc::now() + ChronoDuration::minutes(5))
-        .await
-        .unwrap();
+    let until: DateTime<Utc> = "2099-01-01T00:00:00Z".parse().unwrap();
+    config::set_backoff(&pool, &id, until).await.unwrap();
     assert!(config::due(&pool).await.unwrap().iter().all(|d| d.id != id));
     // Persisted, not in-memory: re-reading the row is what a restart does.
     let row = config::get(&pool, &id).await.unwrap().unwrap();
-    assert!(row.backoff_until.unwrap() > Utc::now());
+    assert_eq!(row.backoff_until, Some(until));
 
-    config::set_backoff(&pool, &id, Utc::now() - ChronoDuration::seconds(1))
-        .await
-        .unwrap();
+    let past: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
+    config::set_backoff(&pool, &id, past).await.unwrap();
     assert!(config::due(&pool).await.unwrap().iter().any(|d| d.id == id));
 
     config::clear_backoff(&pool, &id).await.unwrap();
@@ -484,7 +482,7 @@ async fn a_source_by_hand_is_never_due_and_has_no_next_run() {
     .execute(&pool)
     .await
     .unwrap();
-    config::set_backoff(&pool, &id, Utc::now() - ChronoDuration::seconds(1))
+    config::set_backoff(&pool, &id, "2026-01-01T00:00:00Z".parse().unwrap())
         .await
         .unwrap();
     assert!(

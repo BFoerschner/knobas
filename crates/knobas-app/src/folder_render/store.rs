@@ -511,7 +511,7 @@ mod tests {
         }
     }
 
-    fn leaf(source: &Path, name: &str, key: &str, bytes: u64, age_secs: u64) {
+    fn leaf(source: &Path, name: &str, key: &str, bytes: u64) {
         std::fs::create_dir_all(source.join(name)).unwrap();
         std::fs::write(source.join(name).join("a.md"), vec![b'x'; bytes as usize]).unwrap();
         let manifest = Manifest {
@@ -530,20 +530,13 @@ mod tests {
             &format!("s-{key}"),
         )
         .unwrap();
-        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
-        std::fs::File::options()
-            .write(true)
-            .open(source.join(format!("{name}.json")))
-            .unwrap()
-            .set_modified(at)
-            .unwrap();
     }
 
     #[test]
     fn a_kept_leaf_reads_back_by_its_key() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("src");
-        leaf(&source, "f.r.aaaaaaaa", "k1", 10, 0);
+        leaf(&source, "f.r.aaaaaaaa", "k1", 10);
         let (read, made) = read_meta(&source, "k1").unwrap();
         assert_eq!(read.bytes, 10);
         assert_eq!(made.dir, source.join("f.r.aaaaaaaa"));
@@ -576,7 +569,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("clones");
         let root = base.join(STORE_NAME);
-        leaf(&root.join("src"), "a.r.11111111", "k1", 10, 0);
+        leaf(&root.join("src"), "a.r.11111111", "k1", 10);
         std::fs::write(base.join("sibling.txt"), b"mine").unwrap();
         std::fs::create_dir_all(base.join("a-clone")).unwrap();
         remove(&root);
@@ -591,7 +584,7 @@ mod tests {
     fn clear_keeps_a_run_staging() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(STORE_NAME);
-        leaf(&root.join("src"), "a.r.11111111", "k1", 10, 0);
+        leaf(&root.join("src"), "a.r.11111111", "k1", 10);
         std::fs::create_dir_all(root.join(STAGING).join("1-0").join("out")).unwrap();
         clear(&root);
         assert!(!root.join("src").exists());

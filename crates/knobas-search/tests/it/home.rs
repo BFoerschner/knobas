@@ -14,7 +14,7 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use knobas_search::{KindCatalog, Searcher};
 use tokio::sync::Mutex;
 
@@ -54,7 +54,9 @@ async fn newest_base(pool: &sqlx::PgPool) -> DateTime<Utc> {
             .fetch_one(pool)
             .await
             .unwrap();
-    max.unwrap_or_else(Utc::now).max(Utc::now())
+    // A fixed floor for an empty mirror: no test here reads the clock.
+    let floor = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap();
+    max.unwrap_or(floor).max(floor)
 }
 
 /// **The board inherits the disabled-source filter too** (issue #202).

@@ -210,7 +210,7 @@ async fn an_alert_held_only_by_a_done_jobs_context_leaves_the_inbox_and_stays_in
         inbox_items_inner(
             &pool,
             &Registry::for_process(),
-            Utc::now(),
+            "2026-12-01T00:00:00Z".parse().unwrap(),
             knobas_core::inbox::Shelf::Stream,
         )
         .await
