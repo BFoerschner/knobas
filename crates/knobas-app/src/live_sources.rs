@@ -17,6 +17,13 @@
 //! local manifest's adapter through `sources::install` before the sources are
 //! applied, once ([`install_local`]): `testenv/fixture-sources.sh` installs
 //! the fixture this way for `just fixture-demo`.
+//!
+//! **A mirror sample last** (#2930). `--sample <id> <dir>` writes the
+//! JSONL items in `<dir>` into the mirror of the source `<id>` as one run of
+//! it ([`load_sample`]), after the sources are applied. A sample keeps no
+//! server, so its source's credential test failing does not fail the run:
+//! `testenv/orchestra-sample.sh` fills the Orchestra source of
+//! `just orchestra-demo` this way.
 
 use std::io::Read as _;
 use std::sync::Arc;
@@ -241,8 +248,9 @@ pub fn main_if_asked() -> Option<i32> {
 }
 
 const USAGE: &str = "usage: knobas-app live-sources apply|remove --demo [--data-dir <dir>] \
-                     [--install <manifest>] [<id>...]  (apply reads a JSON array of sources on \
-                     stdin; --install installs that adapter first, once)";
+                     [--install <manifest>] [--sample <id> <dir>] [<id>...]  (apply reads a \
+                     JSON array of sources on stdin; --install installs that adapter first, \
+                     once; --sample writes the JSONL items in <dir> into <id>'s mirror last)";
 
 fn run(args: &[String]) -> Result<(), String> {
     if !cfg!(debug_assertions) {
@@ -253,6 +261,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut data_dir = None;
     let mut ids = Vec::new();
     let mut manifest = None;
+    let mut sample = None;
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -263,6 +272,11 @@ fn run(args: &[String]) -> Result<(), String> {
             // An external adapter's local manifest, installed before the
             // sources are applied (`testenv/fixture-sources.sh`, #2728).
             "--install" => manifest = Some(std::path::PathBuf::from(rest.next().ok_or(USAGE)?)),
+            // A mirror sample, written into a source's mirror last (#2930).
+            "--sample" => {
+                let id = rest.next().ok_or(USAGE)?.to_owned();
+                sample = Some((id, std::path::PathBuf::from(rest.next().ok_or(USAGE)?)));
+            }
             id => ids.push(id.to_owned()),
         }
     }
@@ -293,7 +307,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "remove" => Vec::new(),
         _ => return Err(USAGE.to_owned()),
     };
-    tauri::async_runtime::block_on(over_profile(&profile, manifest, sources, ids))
+    tauri::async_runtime::block_on(over_profile(&profile, manifest, sources, ids, sample))
 }
 
 async fn over_profile(
@@ -301,6 +315,7 @@ async fn over_profile(
     manifest: Option<std::path::PathBuf>,
     sources: Vec<NewSource>,
     remove_ids: Vec<String>,
+    sample: Option<(String, std::path::PathBuf)>,
 ) -> Result<(), String> {
     // The demo profile's own server: refused while a demo window holds it,
     // which is the message to quit that window first.
@@ -325,7 +340,10 @@ async fn over_profile(
             .into_iter()
             .map(|d| d.adapter_kind)
             .collect();
-        if manifest.is_some() || sources.iter().any(|s| !built_in.contains(&s.adapter_kind)) {
+        if manifest.is_some()
+            || sample.is_some()
+            || sources.iter().any(|s| !built_in.contains(&s.adapter_kind))
+        {
             install::load_installed(db.pool(), &installed, &store)
                 .await
                 .map_err(|e| format!("loading the installed adapters: {e}"))?;
@@ -365,7 +383,9 @@ async fn over_profile(
                         "{id}: {verb}, credential {}{detail}",
                         o.health.state.as_str()
                     );
-                    if o.health.state != AuthState::Ok {
+                    // A sample's source has no server to answer the test.
+                    let sampled = sample.as_ref().is_some_and(|(of, _)| *of == id);
+                    if o.health.state != AuthState::Ok && !sampled {
                         not_connected.push(id);
                     }
                 }
@@ -382,6 +402,19 @@ async fn over_profile(
                 Err(error) => {
                     failed += 1;
                     println!("{id}: not removed: {error}");
+                }
+            }
+        }
+        if let Some((id, dir)) = &sample {
+            match load_sample(db.pool(), registry.as_ref(), id, dir).await {
+                Ok(report) => println!(
+                    "{id}: {} items of the sample in {} written into its mirror",
+                    report.upserted,
+                    dir.display()
+                ),
+                Err(error) => {
+                    failed += 1;
+                    println!("{id}: sample not written: {error}");
                 }
             }
         }
