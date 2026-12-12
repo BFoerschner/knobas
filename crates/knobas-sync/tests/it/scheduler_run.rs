@@ -765,6 +765,16 @@ async fn a_never_synced_source_is_due_immediately() {
         next, now,
         "a never-synced source is due now, not in an interval"
     );
+    // The app hands no instant: the database's `now()` stands in, so the
+    // source still has a next run, at whatever minute this runs.
+    let app = knobas_sync::scheduler::status_for(&h.deps.pool, &h.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        app.next_run_at.is_some(),
+        "the app's status has no next run for a never-synced source"
+    );
 }
 
 /// `RunMode::Backfill` is what the scheduler does with #32's third part, and
