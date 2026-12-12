@@ -394,13 +394,23 @@
 
   // The form follows what is stored (an id the sync recorded shows once the
   // list is read again) until the reader changes something; then it is theirs.
+  // Fields it has not read yet are read whatever it says (#2909): before the
+  // first read it holds nothing, and a switch's `false` read from nothing
+  // already looks like a change, so the read was skipped and the page drew
+  // blank, marked changed.
   $effect(() => {
     const fields = config.fields;
     const stored = source.config;
     untrack(() => {
-      if (!configDirty) readForm(fields, stored);
+      if (!configDirty || keysOf(fields) !== readKeys) readForm(fields, stored);
     });
   });
+
+  /** The keys of the fields the form was last read for. Not state: nothing draws it. */
+  let readKeys = "";
+  function keysOf(fields: typeof config.fields): string {
+    return fields.map((field) => field.key).join("\n");
+  }
 
   /**
    * The value the address added to the form (#1404), and a snapshot of the
@@ -420,6 +430,7 @@
   /** Put a stored config in the form, as both what it shows and what it was read from, with what the reader left unsaved over it. */
   function readForm(fields: typeof config.fields, stored: unknown) {
     const values = formValues(fields, stored);
+    readKeys = keysOf(fields);
     configLoaded = validate(fields, values).config;
     // A value the address adds (#879) is the reader's edit, offered unsaved.
     const read = { ...values, ...sourceDrafts.get(source.id)?.config };

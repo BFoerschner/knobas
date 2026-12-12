@@ -41,8 +41,9 @@
  * The absences are named rather than counted, because a name is checkable and
  * a count is one more thing to keep right. They are absent because putting all
  * of them in would make this a second copy of three adapters, with three times
- * the surface to keep verbatim — and all but one draw a control this corpus
- * already exercises: the rest are integers like `builds_per_config`.
+ * the surface to keep verbatim — and each draws a control this corpus
+ * already exercises: integers like `builds_per_config`, and Gitea's
+ * `clone_urls`, a list like `owners`.
  *
  * `epic_link_field` was on this list until #297 and is now transcribed: it is
  * the one property *Test connection* fills from the report's `discovered` map,
@@ -55,14 +56,15 @@
  *
  * - Jira: `page_size`, `rate_per_sec`, `rate_burst`, `connect_timeout_secs`,
  *   `request_timeout_secs`.
- * - Gitea: `commits_per_repo`, `prs_per_repo`, `include_pr_comments`,
- *   `rate_limit_per_sec`, `concurrent_repos`.
+ * - Gitea: `commits_per_repo`, `prs_per_repo`, `rate_limit_per_sec`,
+ *   `clone_urls`.
  * - TeamCity: `rate_limit_per_sec`, `concurrent_configs`.
  *
- * The one that does cost coverage is Gitea's `include_pr_comments`: it is the
- * only boolean any M1 adapter declares, so with it absent every `toggle` test
- * in the suite runs on a schema written for the test rather than on one an
- * adapter ships. That is a gap, not a licensed absence.
+ * Gitea's `include_pr_comments` and `concurrent_repos` were on this list
+ * until #2909. The switch is the only boolean on an M1 adapter's page form
+ * (Jira's `favourite_filters` is drawn in *Boards and filters*), and a page
+ * form that held one drew blank, marked changed. Transcribed, it puts a switch
+ * on the fake's Gitea page.
  *
  * Not test-only. `Diagnostics`/`AddSource` never read them, but a QA fixture
  * does, and a `.test.ts` module cannot be imported from a `.svelte` one.
@@ -160,6 +162,22 @@ export const GITEA_SCHEMA = {
       default: null,
       title: "Username",
       description: "Your Gitea account. Filled in by Test connection; used for @me filters.",
+    },
+    include_pr_comments: {
+      type: "boolean",
+      default: true,
+      title: "Search pull-request comments",
+      description: "Fold review discussion into the searchable text. One extra request per pull request that has comments.",
+    },
+    // `maximum` is the adapter's `MAX_CONCURRENT_REPOS`.
+    concurrent_repos: {
+      type: "integer",
+      minimum: 1,
+      maximum: 32,
+      default: 8,
+      title: "Repositories at once",
+      description:
+        "How many repositories a sync walks at the same time. Set 1 for an instance that struggles with parallel requests.",
     },
   },
 } as const;

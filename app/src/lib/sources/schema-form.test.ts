@@ -68,6 +68,7 @@ describe("validate", () => {
   test("nothing outside the schema reaches the config object", () => {
     const fields = schemaFields(GITEA_SCHEMA);
     const out = validate(fields, { owners: ["acme"], password: "hunter2" });
-    expect(out.config).toEqual({ owners: ["acme"] });
+    // The switch is in the schema, and a switch is always answered.
+    expect(out.config).toEqual({ owners: ["acme"], include_pr_comments: false });
   });
 });
