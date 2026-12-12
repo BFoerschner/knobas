@@ -31,7 +31,10 @@ async fn fixture() -> Fixture {
     knobas_db::migrate::run(&pool).await.unwrap();
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
     let registry: Arc<dyn AdapterRegistry> = Arc::new(Registry::default());
-    let id = format!("sample-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let id = format!(
+        "sample-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    );
     let source = NewSource {
         id: id.clone(),
         adapter_kind: "mock".to_owned(),
@@ -80,7 +83,12 @@ async fn a_sample_fills_the_mirror_drawn_as_the_adapter_declares() {
     write(
         f.dir.path(),
         "repo.jsonl",
-        &[item("payout-service", "repo", "payout-service", serde_json::json!({ "name": "payout-service" }))],
+        &[item(
+            "payout-service",
+            "repo",
+            "payout-service",
+            serde_json::json!({ "name": "payout-service" }),
+        )],
     );
     write(
         f.dir.path(),
@@ -98,9 +106,13 @@ async fn a_sample_fills_the_mirror_drawn_as_the_adapter_declares() {
         .unwrap();
     assert_eq!(report.upserted, 2, "every line of every file is an item");
 
-    let pr = get_entity_inner(&f.pool, f.registry.as_ref(), &format!("{}:payout-service#42", f.id))
-        .await
-        .unwrap();
+    let pr = get_entity_inner(
+        &f.pool,
+        f.registry.as_ref(),
+        &format!("{}:payout-service#42", f.id),
+    )
+    .await
+    .unwrap();
     assert_eq!(pr.row.title, "SEPA retry");
     assert_eq!(pr.row.source_id, f.id);
     assert_eq!(
@@ -108,8 +120,15 @@ async fn a_sample_fills_the_mirror_drawn_as_the_adapter_declares() {
         Some("2026-12-11T11:37:57+00:00"),
         "the line's instant, whatever offset it was written in"
     );
-    assert_eq!(pr.row.path.as_deref(), Some("payout-service"), "the parent the descriptor declares");
-    let chip = pr.row.state.expect("the chip the descriptor's state map draws");
+    assert_eq!(
+        pr.row.path.as_deref(),
+        Some("payout-service"),
+        "the parent the descriptor declares"
+    );
+    let chip = pr
+        .row
+        .state
+        .expect("the chip the descriptor's state map draws");
     assert_eq!(chip.text, "merged");
     assert_eq!(chip.tone, Some(knobas_source::Tone::Ok));
 }
@@ -117,14 +136,28 @@ async fn a_sample_fills_the_mirror_drawn_as_the_adapter_declares() {
 #[tokio::test]
 async fn a_line_that_does_not_read_is_named_by_its_file_and_line() {
     let f = fixture().await;
-    let good = item("payout-service", "repo", "payout-service", serde_json::json!({ "name": "payout-service" }));
-    std::fs::write(f.dir.path().join("repo.jsonl"), format!("{good}\n{{\"entity\": 3}}\n")).unwrap();
+    let good = item(
+        "payout-service",
+        "repo",
+        "payout-service",
+        serde_json::json!({ "name": "payout-service" }),
+    );
+    std::fs::write(
+        f.dir.path().join("repo.jsonl"),
+        format!("{good}\n{{\"entity\": 3}}\n"),
+    )
+    .unwrap();
 
     let error = live_sources::load_sample(&f.pool, f.registry.as_ref(), &f.id, f.dir.path())
         .await
         .unwrap_err();
     assert!(error.contains("repo.jsonl:2"), "{error}");
-    let held = get_entity_inner(&f.pool, f.registry.as_ref(), &format!("{}:payout-service", f.id)).await;
+    let held = get_entity_inner(
+        &f.pool,
+        f.registry.as_ref(),
+        &format!("{}:payout-service", f.id),
+    )
+    .await;
     assert!(held.is_err(), "a sample that does not read writes nothing");
 }
 
@@ -143,7 +176,12 @@ async fn a_source_that_is_not_there_is_refused() {
     write(
         f.dir.path(),
         "repo.jsonl",
-        &[item("payout-service", "repo", "payout-service", serde_json::json!({ "name": "payout-service" }))],
+        &[item(
+            "payout-service",
+            "repo",
+            "payout-service",
+            serde_json::json!({ "name": "payout-service" }),
+        )],
     );
     let error = live_sources::load_sample(&f.pool, f.registry.as_ref(), "nowhere", f.dir.path())
         .await
