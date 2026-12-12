@@ -32,8 +32,9 @@ const gate = (): HTMLInputElement => field("Gate code");
 /** What the gate code says beside it: *set* or *not set*. */
 const gateWord = (): string => text(gate().parentElement?.querySelector(".tf-bform-hint"));
 
-/** The button `words` in the form, `null` where it has none. */
-const formButton = (words: string): HTMLButtonElement | null => [...(form()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => text(one) === words) ?? null;
+/** The button `words` the form offers, `null` where it offers none: one kept hidden for its room is not offered. */
+const formButton = (words: string): HTMLButtonElement | null =>
+  [...(form()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => text(one) === words && one.style.visibility !== "hidden") ?? null;
 
 function button(words: string): HTMLButtonElement {
   const found = formButton(words);

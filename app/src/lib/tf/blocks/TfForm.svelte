@@ -243,7 +243,10 @@
             oninput={(e) => edit(field, e.currentTarget.value)}
           />
           <span class="tf-bform-hint">{kind.set ? "set" : "not set"}</span>
-          {#if typed !== ""}<button type="button" class="tf-btn tf-sm tf-ghost" aria-controls={fid} onclick={() => toggleShown(field)}>{shown.has(field.id) ? "Hide" : "Show"}</button>{/if}
+          <!-- *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key. -->
+          <button type="button" class="tf-btn tf-sm tf-ghost" aria-controls={fid} style:visibility={typed === "" ? "hidden" : null} onclick={() => toggleShown(field)}
+            >{shown.has(field.id) ? "Hide" : "Show"}</button
+          >
         {:else if kind.type === "choice"}
           <select id={fid} disabled={readOnly || saving} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
             {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
