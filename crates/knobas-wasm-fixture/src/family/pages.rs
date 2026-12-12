@@ -132,6 +132,7 @@ pub(crate) fn page_view(
             &channels,
             None,
             fixture.form_fields,
+            fixture.breaks_view.as_deref(),
         ),
         (_, Some(key)) => {
             // One the yard no longer holds opens from its log (#2747), as a row read past the mirror does.
@@ -408,6 +409,7 @@ pub(crate) fn page_draw(
             &channels,
             Some(records),
             fixture.form_fields,
+            fixture.breaks_view.as_deref(),
         ),
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
             let tab = address.state.get("tab").and_then(|tab| tab.first());
@@ -1015,7 +1017,8 @@ fn filters(counted: &[&lanes::Held]) -> Value {
 /// (#2796), in the lane the rail scoped or the whole yard. A lane's
 /// *Settings* tab (#2872, 1.15.0) draws its form, from `records` where the
 /// page is drawn from the mirror's, else as the source holds it, widened to
-/// `form_fields` fields where the config asks (#2878).
+/// `form_fields` fields where the config asks (#2878), and broken as
+/// `breaks_view` says.
 fn yard(
     source: &str,
     yard: Option<(i64, &[lanes::Held])>,
@@ -1023,6 +1026,7 @@ fn yard(
     channels: &Channels,
     records: Option<&[PageRecord]>,
     form_fields: usize,
+    breaks_view: Option<&str>,
 ) -> Value {
     let tab = state
         .get("tab")
@@ -1105,10 +1109,11 @@ fn yard(
             }
             None => json!({ "type": "text", "markdown": false, "text": format!("The yard has no lane {lane:?}.") }),
         });
+        crate::lane_settings::broken(&mut blocks, breaks_view);
         return page(blocks);
     }
     #[cfg(not(since_1_15))]
-    let _ = (records, form_fields);
+    let _ = (records, form_fields, breaks_view);
     #[cfg(since_1_11)]
     if tab == Some(crate::channels::TAB) {
         let scope = Narrow::of(state).scope;

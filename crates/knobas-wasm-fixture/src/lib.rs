@@ -151,7 +151,8 @@
 //!   neither. From the 1.15.0 build, **`"form_fields"`** widens each lane's
 //!   *Settings* form to that many fields with a bay a field
 //!   ([`lane_settings::widen`], #2878): the form of 40 fields the speed
-//!   budgets type into.
+//!   budgets type into. **`"breaks_view"`** breaks the *Settings* tab for
+//!   the local check's view mode to fail ([`lane_settings::broken`]).
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an
@@ -413,6 +414,11 @@ pub struct Fixture {
     /// `"form_fields"` asks for more than its own (#2878); 0 for its own.
     #[cfg_attr(not(since_1_15), allow(dead_code))]
     form_fields: usize,
+    /// What the config's `"breaks_view"` breaks on a lane's *Settings* tab,
+    /// for the local check's tests ([`lane_settings::broken`]); `None` for
+    /// nothing.
+    #[cfg_attr(not(since_1_15), allow(dead_code))]
+    breaks_view: Option<String>,
     /// Whether the corpus holds the code host's records (#2671).
     #[cfg_attr(not(since_1_8), allow(dead_code))]
     code: bool,
@@ -557,6 +563,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "monitor",
                 "lanes",
                 "form_fields",
+                "breaks_view",
                 "now",
                 "harbours",
                 "refusal_standing",
@@ -1024,6 +1031,10 @@ impl Adapter for Fixture {
             form_fields: read("form_fields")
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(0),
+            breaks_view: config
+                .get("breaks_view")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
             fetch,
             fetch_options,
             fetch_times: read("fetch_times").unwrap_or(1).max(1),

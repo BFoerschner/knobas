@@ -631,6 +631,27 @@ pub(crate) fn widen(tab: &mut Value, fields: usize, now: i64) {
     }
 }
 
+/// Lane `blocks`, its *Settings* tab as [`tab`] draws it after its head,
+/// broken as the config's `"breaks_view"` says, so the local check's view
+/// mode has a component to fail (spec #2870, Björn's ruling of 2026-12-12):
+/// `form_ids`, its *Note* field's id `name` like the field before it, and
+/// `secret_save_queued`, its *Save* [`REVERT`], declared but not direct,
+/// both clause 46; `problem_heading`, a problem block after it with a blank
+/// heading, clause 37. Anything else, or no lane's form, leaves it as it is.
+pub(crate) fn broken(blocks: &mut Vec<Value>, breaks: Option<&str>) {
+    let Some(tab) = blocks.last_mut().filter(|tab| tab["type"] == "side_panel") else {
+        return;
+    };
+    match breaks {
+        Some("form_ids") => tab["main"]["fields"][2]["id"] = json!("name"),
+        Some("secret_save_queued") => tab["main"]["save"]["id"] = json!(REVERT),
+        Some("problem_heading") => blocks.push(json!({
+            "type": "problem", "heading": " ", "detail": "The lane's gate is stuck.",
+        })),
+        _ => {}
+    }
+}
+
 /// A save's `fields` with the bays of a form widened to `form_fields`
 /// ([`widen`]) left out: the yard moves its cranes itself, so a save takes a
 /// bay's value and keeps nothing of it. A bay the form doesn't draw stays,
