@@ -498,7 +498,9 @@ pub(crate) fn write(
     };
     if id != REVERT {
         // The settings as the form drew them, an inspection under way included (#2873).
-        let drawn = at.and_then(|now| Settings::at(lane, now)).unwrap_or(settings);
+        let drawn = at
+            .and_then(|now| Settings::at(lane, now))
+            .unwrap_or(settings);
         let saved = drawn.with(fields).map_err(SourceError::protocol)?;
         return keep(lane, saved, at, None);
     }

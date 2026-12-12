@@ -1264,7 +1264,9 @@ async fn a_lane_s_settings_change_by_the_clock_under_inspection() {
     let kind = |note: &str, speed: &str, night: bool| {
         vec![
             FormKind::LongText { value: note.into() },
-            FormKind::Number { value: speed.into() },
+            FormKind::Number {
+                value: speed.into(),
+            },
             FormKind::OnOff { value: night },
         ]
     };
