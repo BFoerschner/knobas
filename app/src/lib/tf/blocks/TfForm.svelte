@@ -74,7 +74,7 @@
   const blocked = $derived(saveBlocked(block, edits) ?? (writesDirect && host.direct === undefined ? "A secret is saved from its page." : null));
   const changed = $derived(changedValues(block.fields, edits));
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
-  const counted = $derived(changedLine(edits.size));
+  const countLine = $derived(changedLine(edits.size));
   /** *Save* as the source action it queues, with the changed values; where it is pressed, for its echo. */
   const action = $derived<ViewAction>({
     write_op: "source_action",
@@ -232,7 +232,7 @@
 
 <!-- What a field says of the reader's edit, on its own row (#2907): why its value can't be saved, and its mark, *Now … on
      the source* first. Its room is held while it says nothing, so marking a field moves nothing. -->
-{#snippet said_of(field: FormField, problem: string | null)}
+{#snippet fieldSaid(field: FormField, problem: string | null)}
   {@const mark = markOf(field, edits)}
   {@const sides = markSides(field, edits)}
   {@const moved = sourceChange(field, edits, began)}
@@ -264,10 +264,10 @@
             ><input id={fid} type="checkbox" role="switch" disabled={readOnly || saving} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
             {field.label}{#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}</label
           >
-          {@render said_of(field, problem)}
+          {@render fieldSaid(field, problem)}
         </div>
       {:else if kind.type === "long_text"}
-        <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render said_of(field, problem)}</div>
+        <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render fieldSaid(field, problem)}</div>
         <div class="tf-bform-f tf-fwide">
           <textarea id={fid} rows="3" readonly={readOnly || saving} {value} data-own-words oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
           {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
@@ -313,7 +313,7 @@
             />
           {/if}
           {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
-          {@render said_of(field, problem)}
+          {@render fieldSaid(field, problem)}
         </div>
       {/if}
       {#if field.description !== undefined}<span class="tf-bform-desc" class:tf-bform-wide={wide}>{field.description}</span>{/if}
@@ -325,7 +325,7 @@
     <div class="tf-bform-say">
       {#if said !== null}<p class="tf-bform-said tf-{said.tone}" role="status">{said.text}</p>
       {:else if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />
-      {:else if counted !== null && blocked === null}<p class="tf-bform-count" role="status">{counted}</p>{/if}
+      {:else if countLine !== null && blocked === null}<p class="tf-bform-count" role="status">{countLine}</p>{/if}
     </div>
     {#if blocked !== null}<p class="tf-dwhy" role="status">{blocked}</p>{/if}
     <span class="tf-trail">
