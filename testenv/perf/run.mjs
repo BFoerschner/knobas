@@ -163,6 +163,12 @@ const TYPE = [
   { name: "monitors-filter", setup: `await __s.go("#/monitors", 2000); return ${JSON.stringify(FILTER)};`, text: "gitea" },
   // The asset tree's *Find an asset* (2026-11-19, Assets back in the nav).
   { name: "assets-filter", setup: `await __s.go("#/assets", 2500); return ".find input.q";`, text: "svc-01" },
+  // A lane's *Settings* form of 40 fields (spec #2870, #2878), the fixture's only: `?fake-form=40` widens it with a bay a
+  // field, each bay's crane moving on every two seconds and the tab read at that pace, so while *Bay 20* holds unsaved
+  // input a watch read lands on every field, the one typed in included (*Now crane … on the source*). Typed for about
+  // four seconds, so two reads or more land: `reads` counts them, and a run where none landed measured nothing. `landed`
+  // says whether the last of them named the change under the edit.
+  { name: "adapter-form", fixture: true, reads: "page_view", landed: `document.querySelectorAll(".tf-kept:not([hidden]) .tf-bform-now").length > 0`, setup: `await __s.go("#/wasm-fixture.survey-desk/yard?scope=reefer&tab=settings", 2500); if (!(await __s.until(() => __s.vis(".tf-bform-grid input, .tf-bform-grid textarea, .tf-bform-grid select").length >= 40, 20000))) throw new Error("no form of 40 fields"); const label = __s.vis(".tf-bform-grid label").find((l) => l.textContent.trim() === "Bay 20"); document.querySelectorAll("[data-perf-type]").forEach((e) => e.removeAttribute("data-perf-type")); document.getElementById(label.htmlFor).setAttribute("data-perf-type", ""); await __fr.sleep(1500); return "[data-perf-type]";`, text: "quay crane swapped for the night" },
 ];
 const NAV = ["#/tickets", "#/inbox", "#/code", "#/builds", "#/docs", "#/monitors", "#/assets", "#/time", "#/page/live-confluence%3A362334", "#/docs/space/SCLENG", "#/builds/live-teamcity%3AbuildType%3AScale_Platform_Terraform_Build", "#/settings"];
 // The sidebars of the busiest pages (the sidebar-resize pass, PR #2479): `side` is the edge's `data-side`.
@@ -266,7 +272,7 @@ for (const rate of throttles) {
   }
   if (kinds.includes("type")) {
     for (const sc of TYPE) {
-      if (!picked(sc.name)) continue;
+      if (!picked(sc.name) || (sc.fixture && onReal)) continue;
       guard();
       // One case under the watchdog (cdp.mjs): tried once more on a fresh page when a call never answers.
       let entry;
@@ -283,7 +289,11 @@ for (const rate of throttles) {
           entry.keys = r.keys.map((k) => k.toPaintMs);
           entry.maxKeyMs = Math.max(...entry.keys);
           entry.loaf = r.loaf.slice(0, 2);
-          console.log(`${rate}x type ${sc.name}: keys to paint ${entry.keys.join(", ")} ms | worst gap ${r.gap.max}`);
+          entry.gapMax = r.gap.max;
+          // The reads that landed while the keys were typed (#2878): the case is about them, so the run counts them.
+          if (sc.reads) entry.reads = await js(`__fr.ipc.filter((r) => r.cmd === ${JSON.stringify(sc.reads)} && r.ms !== null && !r.failed).length`);
+          if (sc.landed) entry.landed = await js(sc.landed);
+          console.log(`${rate}x type ${sc.name}: keys to paint ${entry.keys.join(", ")} ms | worst gap ${r.gap.max}${sc.reads ? ` | ${entry.reads} ${sc.reads} landed` : ""}${sc.landed ? `, the change under the edit ${entry.landed ? "named" : "NOT named"}` : ""}`);
         } catch (e) { if (isStalled(e)) throw e; entry.error = String(e.message || e); console.log(`${rate}x type ${sc.name}: ERROR ${entry.error}`); await cpu(1); }
       });
       if (ran.failedToRun) { entry = { name: sc.name, throttle: rate, failedToRun: ran.failedToRun }; console.log(failedLine(entry)); }

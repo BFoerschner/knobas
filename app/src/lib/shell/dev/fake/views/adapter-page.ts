@@ -44,7 +44,7 @@ import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf } from "./pictures";
-import { fakeLaneSave, laneSettings, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
+import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
 import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
@@ -978,7 +978,7 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
         ...retryAll(state["scope"]?.[0], all),
       ],
       tabs: scope === undefined ? TABS : [...TABS, SETTINGS_TAB_OF],
-      ...(settings === null ? {} : { pace: "1m" as const }),
+      ...(settings === null ? {} : { pace: laneSettingsPace() }),
     }),
     ...(settings !== null
       ? [settings]

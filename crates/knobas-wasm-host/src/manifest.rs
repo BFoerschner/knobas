@@ -222,13 +222,16 @@ pub enum Rule {
     /// Each tone a kind counts on the nav is drawn by its state map, named
     /// once (battery clause 32, #2741).
     NavCounts,
+    /// Each of `direct_actions` is a source action the descriptor declares,
+    /// named once (battery clause 47's static half, #2877).
+    DirectActions,
 }
 
 impl Rule {
     /// Every rule, in the order [`broken_rules`] checks them. Install checks
     /// [`Rule::Pages`] first, before the role claims, so a page's own fault
     /// is named (#2725); the others after the role claims, in this order.
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::WriteOps,
         Self::SourceActions,
         Self::UrlForms,
@@ -247,6 +250,7 @@ impl Rule {
         Self::Expiry,
         Self::OpensAt,
         Self::NavCounts,
+        Self::DirectActions,
     ];
 
     /// The rule's name, as the reader is shown it.
@@ -271,6 +275,7 @@ impl Rule {
             Self::Expiry => "expiry",
             Self::OpensAt => "opens at",
             Self::NavCounts => "nav counts",
+            Self::DirectActions => "direct actions",
         }
     }
 
@@ -296,6 +301,7 @@ impl Rule {
             Self::Expiry => "payload_paths",
             Self::OpensAt => "payload_paths",
             Self::NavCounts => "payload_paths",
+            Self::DirectActions => "direct_actions",
         }
     }
 
@@ -344,6 +350,7 @@ impl Rule {
             Self::Expiry => knobas_source::expiry::check(descriptor),
             Self::OpensAt => knobas_source::page::check_opens_at(descriptor),
             Self::NavCounts => knobas_source::contract::check_nav_counts(descriptor),
+            Self::DirectActions => knobas_source::direct::check(descriptor),
         }
     }
 }
@@ -397,6 +404,30 @@ pub fn descriptor_faults(descriptor: &SourceDescriptor) -> Vec<String> {
     broken
         .into_iter()
         .map(|b| Refusal::Rule(b).to_string())
+        .collect()
+}
+
+/// Each source action the descriptor declares in `direct_actions`, as the
+/// local check (`knobas-adapter-check`) says it (#2877): a check, which a
+/// form's *Test* names, or a write, which a form's *Save* that changes a
+/// secret is sent as. "May": the same write is still queued where the
+/// reader typed no secret. Read off the descriptor as the host loads it,
+/// which drops the declaration of a component that exports no
+/// `direct-action`, so an author sees that theirs survived. No install
+/// check.
+#[must_use]
+pub fn direct_lines(descriptor: &SourceDescriptor) -> Vec<String> {
+    descriptor
+        .direct_actions
+        .iter()
+        .map(|decl| {
+            let what = if decl.check {
+                "a check that changes nothing"
+            } else {
+                "a write"
+            };
+            format!("source action {} may be sent directly, as {what}", decl.id)
+        })
         .collect()
 }
 
@@ -1115,6 +1146,9 @@ mod rule_tests {
                 "payload_paths": [{ "kind": "berth", "nav_counts": ["warn"], "state": [
                     { "at": ["state"], "values": [{ "value": "failed", "tone": "err" }] }] }]
             }),
+            Rule::DirectActions => {
+                serde_json::json!({ "direct_actions": [{ "id": "test_berth" }] })
+            }
         })
     }
 
@@ -1246,6 +1280,11 @@ mod rule_tests {
                 "the adapter's descriptor breaks the pages rule (roles): role \"harbour:desk\" \
                  declares a page with a blank name",
             ),
+            (
+                Rule::DirectActions,
+                "the adapter's descriptor breaks the direct actions rule (direct_actions): direct \
+                 action \"test_berth\" is no source action the descriptor declares",
+            ),
         ] {
             let refused = check_descriptor(&manifest(), &breaking(rule)).unwrap_err();
             assert!(
@@ -1254,6 +1293,43 @@ mod rule_tests {
             );
             let message = refused.to_string();
             assert!(message.starts_with(says), "{rule:?}: {message:?}");
+        }
+    }
+
+    /// The local check fails a component whose `direct_actions` break
+    /// battery clause 47's static half (#2877), as install refuses it: one
+    /// that is no source action it declares, and one named twice. A check
+    /// and a write it declares, each a source action, install.
+    #[test]
+    fn install_refuses_a_direct_action_that_is_no_source_action_or_is_named_twice() {
+        let direct = |actions: serde_json::Value, ids: serde_json::Value| {
+            descriptor(serde_json::json!({ "source_actions": actions, "direct_actions": ids }))
+        };
+        let both = serde_json::json!(["save_berth", "test_berth"]);
+        let kept = direct(
+            both.clone(),
+            serde_json::json!([{ "id": "test_berth", "check": true }, { "id": "save_berth" }]),
+        );
+        assert!(check_descriptor(&manifest(), &kept).is_ok());
+        for (ids, says) in [
+            (
+                serde_json::json!([{ "id": "test_bearth", "check": true }]),
+                "direct action \"test_bearth\" is no source action the descriptor declares",
+            ),
+            (
+                serde_json::json!([{ "id": "save_berth" }, { "id": "save_berth" }]),
+                "direct action \"save_berth\" is declared twice in `direct_actions`",
+            ),
+        ] {
+            let message = check_descriptor(&manifest(), &direct(both.clone(), ids))
+                .expect_err(says)
+                .to_string();
+            assert!(
+                message.starts_with(
+                    "the adapter's descriptor breaks the direct actions rule (direct_actions): "
+                ) && message.contains(says),
+                "{message:?}"
+            );
         }
     }
 
@@ -1329,7 +1405,7 @@ mod rule_tests {
     fn the_guide_names_every_rule_install_checks() {
         const TESTING: &str = include_str!("../../../docs/adapters/testing.md");
         const CHECKLIST: &str = include_str!("../../../docs/adapters/checklist.md");
-        const COUNTS: [&str; 19] = [
+        const COUNTS: [&str; 20] = [
             "",
             "one",
             "two",
@@ -1349,6 +1425,7 @@ mod rule_tests {
             "sixteen",
             "seventeen",
             "eighteen",
+            "nineteen",
         ];
         let count = COUNTS[Rule::ALL.len()];
         let opening = format!("the descriptor keeps the {count} static rules (");

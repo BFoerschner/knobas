@@ -90,3 +90,40 @@ fn a_passing_adapter_names_each_kind_a_write_is_followed_on_and_its_end() {
     assert!(!stdout.contains("kind channel"), "{stdout}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// What the local check says of a direct action (#2877): each the
+/// descriptor declares, a check or a write, as the host loads it. A
+/// component built before 1.15.0 has its `direct_actions` dropped, so the
+/// same declaration names none: the line is how an author sees that theirs
+/// survived the load.
+#[test]
+fn a_passing_adapter_names_each_action_it_sends_directly() {
+    let dir = release_of(
+        "direct",
+        None,
+        &knobas_wasm_host::fixture_component(),
+        &knobas_wasm_host::INTERFACE_VERSION.to_string(),
+    );
+    let out = run(&dir.join("knobas-adapter.json"));
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for line in [
+        "source action test_lane_settings may be sent directly, as a check that changes nothing",
+        "source action save_lane_settings may be sent directly, as a write",
+    ] {
+        assert!(stdout.lines().any(|said| said == line), "{line}: {stdout}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let older = release_of(
+        "direct-1-14",
+        None,
+        &knobas_wasm_host::fixture_component_v1_14(),
+        "1.14.0",
+    );
+    let out = run(&older.join("knobas-adapter.json"));
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!stdout.contains("directly"), "{stdout}");
+    std::fs::remove_dir_all(older).unwrap();
+}

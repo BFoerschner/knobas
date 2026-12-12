@@ -125,7 +125,14 @@ pub(crate) fn page_view(
     #[cfg(not(since_1_11))]
     let channels: Channels = ();
     let view = match (address.path.as_str(), address.path.strip_prefix(TRANSFER)) {
-        ("", _) => yard(&fixture.id, held, &address.state, &channels, None),
+        ("", _) => yard(
+            &fixture.id,
+            held,
+            &address.state,
+            &channels,
+            None,
+            fixture.form_fields,
+        ),
         (_, Some(key)) => {
             // One the yard no longer holds opens from its log (#2747), as a row read past the mirror does.
             let found = held.and_then(|(now, held)| {
@@ -400,6 +407,7 @@ pub(crate) fn page_draw(
             &address.state,
             &channels,
             Some(records),
+            fixture.form_fields,
         ),
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
             let tab = address.state.get("tab").and_then(|tab| tab.first());
@@ -1006,13 +1014,15 @@ fn filters(counted: &[&lanes::Held]) -> Value {
 /// the line that this source has none. Its *Channels* tab lists `channels`
 /// (#2796), in the lane the rail scoped or the whole yard. A lane's
 /// *Settings* tab (#2872, 1.15.0) draws its form, from `records` where the
-/// page is drawn from the mirror's, else as the source holds it.
+/// page is drawn from the mirror's, else as the source holds it, widened to
+/// `form_fields` fields where the config asks (#2878).
 fn yard(
     source: &str,
     yard: Option<(i64, &[lanes::Held])>,
     state: &ViewState,
     channels: &Channels,
     records: Option<&[PageRecord]>,
+    form_fields: usize,
 ) -> Value {
     let tab = state
         .get("tab")
@@ -1089,14 +1099,16 @@ fn yard(
         blocks[0]["pace"] = json!("1m");
         blocks.push(match lane_settings(lane, records, now) {
             Some((settings, history, gate)) => {
-                crate::lane_settings::tab(source, lane, &settings, &history, gate)
+                let mut tab = crate::lane_settings::tab(source, lane, &settings, &history, gate);
+                crate::lane_settings::widen(&mut tab, form_fields, now);
+                tab
             }
             None => json!({ "type": "text", "markdown": false, "text": format!("The yard has no lane {lane:?}.") }),
         });
         return page(blocks);
     }
     #[cfg(not(since_1_15))]
-    let _ = records;
+    let _ = (records, form_fields);
     #[cfg(since_1_11)]
     if tab == Some(crate::channels::TAB) {
         let scope = Narrow::of(state).scope;

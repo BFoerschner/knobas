@@ -537,6 +537,57 @@ pub(crate) fn tab(
     })
 }
 
+/// How many fields of its own a lane's form holds: what [`widen`] adds its
+/// bays after.
+fn own_fields() -> usize {
+    first("reefer").map_or(0, |settings| {
+        form("", "reefer", &settings, false)["fields"]
+            .as_array()
+            .map_or(0, Vec::len)
+    })
+}
+
+/// The id of bay `n` (from 1) in a widened form.
+fn bay(n: usize) -> String {
+    format!("bay-{n}")
+}
+
+/// Lane `tab`'s form, as [`tab`] draws it, widened to `fields` fields for the
+/// speed budgets (#2878, the config's `"form_fields"`): after its own, a text
+/// field a bay, `Bay 1` on, each naming the crane that works it at `now` on
+/// the yard's clock. The cranes move on every two seconds, so each read
+/// lands on every bay. A form already that wide is left as it is.
+pub(crate) fn widen(tab: &mut Value, fields: usize, now: i64) {
+    let Some(drawn) = tab["main"]["fields"].as_array_mut() else {
+        return;
+    };
+    let turn = usize::try_from(now.div_euclid(2).rem_euclid(12)).unwrap_or(0);
+    for n in 1..=fields.saturating_sub(drawn.len()) {
+        drawn.push(json!({
+            "id": bay(n), "label": format!("Bay {n}"),
+            "kind": { "type": "text", "value": format!("crane {}", (n + turn) % 12 + 1) },
+        }));
+    }
+}
+
+/// A save's `fields` with the bays of a form widened to `form_fields`
+/// ([`widen`]) left out: the yard moves its cranes itself, so a save takes a
+/// bay's value and keeps nothing of it. A bay the form doesn't draw stays,
+/// for [`write`] to refuse as any field the form doesn't draw.
+pub(crate) fn without_bays(
+    fields: &BTreeMap<String, String>,
+    form_fields: usize,
+) -> BTreeMap<String, String> {
+    let bays: Vec<String> = (1..=form_fields.saturating_sub(own_fields()))
+        .map(bay)
+        .collect();
+    fields
+        .iter()
+        .filter(|(id, _)| !bays.contains(id))
+        .map(|(id, value)| (id.clone(), value.clone()))
+        .collect()
+}
+
 /// Perform [`SAVE`] or [`REVERT`] (`id`) on `key`, the lane's key in the
 /// source (`lane-reefer`), with `fields`, at `at` on the yard's clock: the
 /// new settings kept in the kept memory as the lane's newest version, or
