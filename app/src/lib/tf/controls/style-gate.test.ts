@@ -39,6 +39,8 @@
  *   what the group covers;
  * - (q) two stylesheets each style one block's root (a rule whose whole selector is one `tf-` class): the name is taken,
  *   and the block that stands first is drawn by the other's rules (#2891). The stylesheets every page stands on may;
+ * - (r) a `role="switch"` is not the settings switch (it has no `tf-stg-sw` class), or a rule outside `settings.css`
+ *   sets a `width`, a `height` or a `border-radius` on `.tf-stg-sw`: an on/off has one look (#2910);
  * - (d) an allowlist entry has no reason;
  * - (e) an allowlist entry matches nothing.
  *
@@ -64,7 +66,7 @@ const ALLOWLIST = join(ROOT, "lib/tf/controls/style-gate-exceptions");
 const CONTROLS_SHEET = "lib/tf/css/chrome.css";
 const SECTION = "docs/specs/2026-10-15-ticket-first-design-system.md, section Controls";
 
-type Rule = "a" | "b" | "c" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p";
+type Rule = "a" | "b" | "c" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p" | "r";
 /** One breach: the rule, the file under `app/src/`, and the selector (a, c) or class (b) it is keyed on. */
 type Violation = { rule: Rule; file: string; key: string; detail: string };
 type Entry = { list: string; line: number; rule: string; file: string; key: string; reason: string };
@@ -302,6 +304,10 @@ function markupClasses(text: string): Set<string> {
 const MENU_COMPONENT = "lib/tf/TfMenu.svelte";
 /** The one component that draws a dialog's missing line (rule m). */
 const DIALOG_COMPONENT = "lib/tf/settings/TfDialog.svelte";
+/** The one stylesheet that draws the settings switch, and what no other may set on it (rule r). */
+const SWITCH_SHEET = "lib/tf/css/settings.css";
+const SWITCH = /\.tf-stg-sw(?![\w-])/;
+const SWITCH_SHAPE = /^(?:(?:min-|max-)?(?:width|height)|border(?:-[a-z]+)*-radius)$/;
 /** What a shared layout rule may not set on `*` (rule k). */
 const LAYOUT = /^(?:(?:min-|max-)?(?:width|height)|overflow(?:-[xy])?|position)$/;
 
@@ -379,6 +385,10 @@ function scan(root: string): Violation[] {
         if (file !== OLD_SHEET && laidOut.length > 0 && /^\*(?![\w-])/.test(compounds(selector).at(-1) ?? "")) {
           add({ rule: "k", file, key: selector, detail: `sets ${laidOut.join(", ")} on \`*\`; a shared layout rule names what it lays out` });
         }
+        const shaped = decls.filter(([prop]) => SWITCH_SHAPE.test(prop)).map(([prop]) => prop);
+        if (file !== SWITCH_SHEET && shaped.length > 0 && SWITCH.test(compounds(selector).at(-1) ?? "")) {
+          add({ rule: "r", file, key: selector, detail: `sets ${shaped.join(", ")} on the settings switch outside ${SWITCH_SHEET}` });
+        }
         const disabled = DISABLED.test(compounds(selector).at(-1) ?? "");
         const sizing = decls.filter(([prop]) => SIZING.test(prop) || (disabled && DISABLED_LOOK.test(prop))).map(([prop]) => prop);
         if (file !== CONTROLS_SHEET && sizing.length > 0 && targetsControl(selector)) {
@@ -415,6 +425,14 @@ function scan(root: string): Violation[] {
       const markup = text.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/g, "").replace(/<!--[\s\S]*?-->/g, "");
       if (file !== MENU_COMPONENT && /\brole=["']menu["']/.test(markup)) {
         add({ rule: "l", file, key: 'role="menu"', detail: "draws a menu by hand; a menu is `TfMenu`, which draws in the float host" });
+      }
+      // Forward from each tag's start, as the scans below read a tag: a `<` inside an attribute's `{…}` is no tag.
+      for (const open of markup.matchAll(/<[A-Za-z][\w.:-]*/g)) {
+        const tag = markup.slice(open.index, tagEnd(markup, open.index));
+        if (!/\brole=["']switch["']/.test(tag)) continue;
+        if (!/\bclass=(["'])(?:(?!\1).)*(?<![\w-])tf-stg-sw(?![\w-])/s.test(tag)) {
+          add({ rule: "r", file, key: tag.replace(/\s+/g, " ").slice(0, 60), detail: "draws a switch of its own; an on/off switch is `.tf-stg-sw`" });
+        }
       }
       if (file !== DIALOG_COMPONENT) missingLine(file, markup, add);
       for (const box of markup.matchAll(/<input\b/g)) {
@@ -560,6 +578,22 @@ test("(p) a value hidden on focus within fails; the group's own hover and the ma
   const rule = (css: string) => rulesFor("lib/tf/css/x.css", css);
   expect(rule("tr:is(:hover, :focus-within) .tf-rowval { visibility: hidden; }")).toEqual(["p"]);
   expect(rule("tr:hover .tf-rowval.tf-covered { visibility: hidden; }")).toEqual([]);
+});
+
+test("(r) a switch that is not the settings switch, or one sized outside settings.css, fails; the settings switch and its own stylesheet pass", () => {
+  expect(rulesFor("lib/x/Y.svelte", '<button class="toggle" role="switch" aria-checked={on}></button>')).toEqual(["r"]);
+  expect(rulesFor("lib/x/Y.svelte", "<div role='switch' onclick={() => flip()}></div>")).toEqual(["r"]);
+  expect(rulesFor("lib/x/Y.svelte", '<button\n  class="tf-stg-sw"\n  role="switch"\n  onclick={() => (on = !on)}><i></i></button>')).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", '<!-- a `role="switch"` is the settings switch -->\n<button role="tab">x</button>')).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", '<button class="tf-stg-sw" disabled={n < 1} role="switch"><i></i></button>')).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", "<button class='tf-stg-sw' role='switch'><i></i></button>")).toEqual([]);
+  expect(rulesFor("lib/x/Y.svelte", '<button disabled={n < 1} class="toggle" role="switch"></button>')).toEqual(["r"]);
+  const rule = (file: string, css: string) => rulesFor(file, css);
+  expect(rule("lib/tf/css/view.css", ".tf-x .tf-stg-sw { width: 28px; }")).toEqual(["r"]);
+  expect(rule("lib/tf/css/view.css", ".tf-stg-sw[aria-checked] { border-radius: 4px; height: 16px; }")).toEqual(["r"]);
+  expect(rule("lib/x/Y.svelte", "<style>.tf-stg-sw { height: 16px; }</style>")).toEqual(["r"]);
+  expect(rule("lib/tf/css/view.css", ".tf-x .tf-stg-sw { margin-top: 2px; } .tf-stg-sw + span { width: 10px; }")).toEqual([]);
+  expect(rule(SWITCH_SHEET, ".tf-stg-sw { width: 36px; height: 20px; border-radius: 10px; }")).toEqual([]);
 });
 
 test("(m) a hand-drawn missing line in a dialog, a second markup and *(needed)* fail; the page's one markup and `TfDialog`'s own pass", () => {
