@@ -10,6 +10,7 @@ import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import { FROM_SYNC } from "../../tf/adapter-page/from-sync";
+import { arrivalAt } from "../../tf/opener";
 import { startWalk } from "../../tf/adapter-page/walk.svelte";
 import { advanceWatch, dialog, dialogButton, fakeClock, key, NOON, openPage, PAGE, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
@@ -269,10 +270,11 @@ test("a tab press asks while a field holds unsaved input, and Discard goes to th
   expect(field<HTMLSelectElement>("Mode").value).toBe("steady");
 });
 
-test("J asks while a field holds unsaved input, and Stay stays", async () => {
+test("J and K ask while a field holds unsaved input: Stay stays, Discard steps on", async () => {
   await openSettings();
-  // The lane was opened from a list whose next row is a transfer: `J` steps there.
-  startWalk({ section: PAGE.slice(2), source: "a-yard", list: YARD, name: "Yard", rows: [{ key: "reefer", path: "" }, { key: "next", path: "transfer/next" }], at: 0 }, SETTINGS);
+  // The lane was opened from a list with a transfer on either side of it: `J` and `K` step there.
+  const rows = [{ key: "prev", path: "transfer/prev" }, { key: "reefer", path: "" }, { key: "next", path: "transfer/next" }];
+  startWalk({ section: PAGE.slice(2), source: "a-yard", list: YARD, name: "Yard", rows, at: 1 }, SETTINGS);
   press(field("Night shifts"));
   field("Night shifts").blur();
 
@@ -282,6 +284,29 @@ test("J asks while a field holds unsaved input, and Stay stays", async () => {
   press(dialogButton("Stay"));
   expect(location.hash).toBe(SETTINGS);
   expect(field("Night shifts").checked).toBe(true);
+
+  key("k");
+  await until(() => asked() !== null, "K asked nothing");
+  press(dialogButton("Discard"));
+  await until(() => location.hash.includes("transfer%2Fprev") || location.hash.includes("transfer/prev"), `K never stepped on: ${location.hash}`);
+  expect(asked()).toBeNull();
+});
+
+test("after Stay turns Esc back, the next move is no return", async () => {
+  await openSettingsFromLane();
+  type("Speed limit", "30");
+  field("Speed limit").blur();
+
+  key("Escape");
+  await until(() => asked() !== null, "Esc asked nothing");
+  press(dialogButton("Stay"));
+  expect(location.hash).toBe(SETTINGS);
+
+  press(formButton("Reset"));
+  press(headTab("Transfers"));
+  await until(() => form() === null && headTab("Transfers").getAttribute("aria-current") === "page", "the tab never opened");
+  expect(asked()).toBeNull();
+  expect(arrivalAt(location.hash)?.returning, "the tab press is a press, not Esc's step back").toBe(false);
 });
 
 test("nothing asks when no field holds unsaved input", async () => {

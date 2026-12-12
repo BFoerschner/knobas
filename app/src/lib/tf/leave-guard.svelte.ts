@@ -32,8 +32,8 @@ let step = 0;
 let restoring: { hash: string; step: number; then: () => void } | null = null;
 /** The address *Discard* (or a replace with nothing held) is going to: its event goes through. */
 let passing: string | null = null;
-/** The address a replace went to, which keeps the step of the entry it replaced. */
-let replaced: string | null = null;
+/** What forgets, on *Stay*, a move it noted before the address changed: that move never came. */
+const stayers = new Set<() => void>();
 
 /** Holds `holder` until the returned function is called: while it holds unsaved input, leaving asks first. */
 export function holdLeaving(holder: Holder): () => void {
@@ -49,16 +49,20 @@ function stepOf(state: unknown): number | null {
   return typeof at === "number" ? at : null;
 }
 
-/** The entry arrived at: its place, stamped where it has none, one past the entry it came from (a replace: that one's). */
+/** Stamps the entry the window stands on with place `at`, keeping what else its state holds. */
+function stamp(at: number): void {
+  history.replaceState({ ...(typeof history.state === "object" && history.state !== null ? history.state : {}), [KEY]: at }, "");
+}
+
+/** The entry arrived at: its place, stamped where it has none, one past the entry it came from. */
 function arrived(): void {
   const at = stepOf(history.state);
   if (at !== null) {
     step = at;
     return;
   }
-  if (replaced !== location.hash) step += 1;
-  replaced = null;
-  history.replaceState({ ...(typeof history.state === "object" && history.state !== null ? history.state : {}), [KEY]: step }, "");
+  step += 1;
+  stamp(step);
 }
 
 /** Asks, unless it is asking already; `go` is what *Discard* does once the input is dropped. */
@@ -75,6 +79,17 @@ function ask(go: () => void): void {
 /** *Stay*: the question goes, and the reader stands where they stood. */
 export function stay(): void {
   leaving.asking = null;
+  for (const stayed of stayers) stayed();
+}
+
+/**
+ * Calls `stayed` on each *Stay* until the returned function is called. Whatever notes a move before the address
+ * changes, and takes the arrival to settle it, forgets it there: the shell's way the change was made (`Esc`'s step
+ * back, a nav entry's section, what the opener was told), a walk's step to its next row.
+ */
+export function whenStayed(stayed: () => void): () => void {
+  stayers.add(stayed);
+  return () => stayers.delete(stayed);
 }
 
 /** *Discard*: the input goes, and so does the reader, where they were going. */
@@ -109,7 +124,7 @@ function onhash(event: HashChangeEvent): void {
   }
   event.stopImmediatePropagation();
   // A new entry is stamped now, so going forward to it again is a step like any other.
-  if (at === null) history.replaceState({ ...(typeof history.state === "object" && history.state !== null ? history.state : {}), [KEY]: step + 1 }, "");
+  if (at === null) stamp(step + 1);
   const from = new URL(event.oldURL).hash;
   restoring = {
     hash: from,
@@ -129,8 +144,11 @@ function onhash(event: HashChangeEvent): void {
  */
 export function replacing(go: () => void): void {
   const replace = () => {
+    const from = location.hash;
     go();
-    passing = replaced = location.hash;
+    // The replaced entry keeps its place, stamped at once: a replace to the address shown fires no `hashchange`.
+    stamp(step);
+    if (location.hash !== from) passing = location.hash;
   };
   if (held()) ask(replace);
   else replace();
@@ -139,14 +157,12 @@ export function replacing(go: () => void): void {
 /** Starts listening, with the entry the window stands on stamped; returns how to stop. Once, by the shell. */
 export function guardLeaving(): () => void {
   const at = stepOf(history.state);
-  if (at === null) {
-    step = 0;
-    history.replaceState({ ...(typeof history.state === "object" && history.state !== null ? history.state : {}), [KEY]: step }, "");
-  } else step = at;
+  step = at ?? 0;
+  if (at === null) stamp(step);
   window.addEventListener("hashchange", onhash, true);
   return () => {
     window.removeEventListener("hashchange", onhash, true);
     leaving.asking = null;
-    restoring = passing = replaced = null;
+    restoring = passing = null;
   };
 }

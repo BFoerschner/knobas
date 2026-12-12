@@ -93,7 +93,8 @@
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
   import { sideWidth } from "../side-width.svelte";
-  import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
+  import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
+  import { whenStayed } from "../leave-guard.svelte";
   import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
@@ -333,6 +334,8 @@
     void made;
     return helpers.get(table);
   }
+  // `J` or `K` asked *Discard your changes?* and the reader stayed: the walk stands at the row it stood at (#2873).
+  onMount(() => whenStayed(stayWalk));
   onMount(() => () => {
     watch.stop();
     reads.stop();

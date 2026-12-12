@@ -144,7 +144,7 @@
   import TfAck from "./TfAck.svelte";
   import TfToasts from "./TfToasts.svelte";
   import TfLeaveAsk from "./TfLeaveAsk.svelte";
-  import { guardLeaving } from "./leave-guard.svelte";
+  import { guardLeaving, whenStayed } from "./leave-guard.svelte";
   import TfThemeKeep from "./TfThemeKeep.svelte";
   import { push as pushToast } from "../shell/toasts.svelte";
   import { unreadableAtStart } from "./themes.svelte";
@@ -1235,8 +1235,16 @@
   // A select rings after a key, not after a press (design system, Motion and focus).
   onMount(() => installInputModality());
   onMount(() => installZoomInput(zoom));
-  // A change of address asks first while the page holds unsaved input (#2873).
+  // A change of address asks first while the page holds unsaved input (#2873). *Stay* turns the change back before
+  // `arrive` hears of it, so what was noted of how it would come (`Esc`'s step back, a nav entry, the opener's word) goes.
   onMount(() => guardLeaving());
+  onMount(() =>
+    whenStayed(() => {
+      stepping = false;
+      navTo = null;
+      takeTold("");
+    }),
+  );
   // So no page's first draw waits on a face and lays itself out again when it lands (the render-cost pass, 2026-11-14).
   onMount(() => loadEveryFace());
   // So a pull request's first *Files changed* runs warm code (the forge-rounds pass, 2026-11-15).
