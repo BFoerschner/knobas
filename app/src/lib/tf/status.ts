@@ -4,9 +4,11 @@
  *     Jira synced 4 min ago · Confluence 4 min ago ·
  *     TeamCity: sign-in failed 38 min ago (401) [Re-enter password]
  *
- * The first source says *synced* and the rest leave the verb out, as the
- * prototype does. A source whose credential the reader has to fix (rejected,
- * or none stored) is drawn in err tone and carries *Re-enter password*, or
+ * The first source that says *synced* carries the verb and the rest leave it
+ * out, as the prototype does. That is the first such reading, not the first
+ * source: after *Jira failed 3 min ago* a bare *Confluence 4 min ago* would
+ * read as failed too (#2929). A source whose credential the reader has to fix
+ * (rejected, or none stored) is drawn in err tone and carries *Re-enter password*, or
  * *Re-enter token* for a token source (#1405). An
  * unreachable server is said in plain words and nothing more: the scheduler
  * retries it on its own (P7), and there is nothing to re-enter.
@@ -15,7 +17,7 @@ import type { AuthState, CredentialHealth, QueuedWrite, SourceSummary, SourceSyn
 import { ago } from "../shell/time";
 import { clockLabel } from "../time/format";
 
-import { credentialFix, holdWords, secretNoun } from "./settings/settings";
+import { credentialFix, failedWords, holdWords, secretNoun } from "./settings/settings";
 
 /** A reading's state, which draws its dot. */
 export type ReadingTone = "ok" | "info" | "warn" | "err" | "muted";
@@ -44,8 +46,8 @@ const FAILURE: Partial<Record<AuthState, (when: string, noun: string) => string>
   missing_secret: (_, noun) => `no ${noun} stored`,
 };
 
-/** What a reading needs of a source: its name, and what its credential is called. */
-type Named = Pick<SourceSummary, "id" | "display_name"> & Partial<Pick<SourceSummary, "auth_kind" | "sync_by_hand">>;
+/** What a reading needs of a source: its name, what its credential is called, and its last run (#2929). */
+type Named = Pick<SourceSummary, "id" | "display_name"> & Partial<Pick<SourceSummary, "auth_kind" | "sync_by_hand" | "last_run">>;
 
 export function sourceReadings(
   sources: Named[] | null,
@@ -57,12 +59,14 @@ export function sourceReadings(
   // are still every source there is, and an id is a true name.
   const named: Named[] =
     sources ?? health.map((row) => ({ id: row.source_id, display_name: row.source_id }));
-  return named.map((source, index) => {
-    const reading = readingOf(source, index);
+  // Whether a reading has said *synced* yet: only the first one does.
+  let verbSaid = false;
+  return named.map((source) => {
+    const reading = readingOf(source);
     return source.sync_by_hand ? { ...reading, byHand: true } : reading;
   });
 
-  function readingOf(source: Named, index: number): SourceReading {
+  function readingOf(source: Named): SourceReading {
     const state = health.find((row) => row.source_id === source.id);
     const run = sync.find((row) => row.source_id === source.id);
     const name = source.display_name || source.id;
@@ -86,7 +90,13 @@ export function sourceReadings(
     if (state?.state === "unreachable") {
       return { id: source.id, text: `${name} unreachable, synced ${ago(run.last_finished_at, now)}`, tone: "warn", syncedAt, fix: null };
     }
-    const verb = index === 0 ? " synced" : "";
+    // A run that failed (#2929) writes no health, so an `ok` one still holds the last good run's left-out line: the
+    // run's outcome is read first, in its Settings row's words, so the two agree.
+    if (run.last_outcome === "error") {
+      return { id: source.id, text: `${name} ${failedWords(source.last_run, run, run.last_finished_at, now)}`, tone: "warn", syncedAt, fix: null };
+    }
+    const verb = verbSaid ? "" : " synced";
+    verbSaid = true;
     // A source by hand says when it was last pressed, as a clock reading: *Team passwords 10:22, by hand* (ADR-0056).
     const synced = source.sync_by_hand
       ? `${name}${verb} ${clockLabel(run.last_finished_at, now, true)}, by hand`
