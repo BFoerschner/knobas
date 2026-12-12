@@ -1239,9 +1239,9 @@ async fn a_lane_s_save_keeps_an_empty_speed_limit_as_none() {
 }
 
 /// A form of 40 fields for the speed budgets (#2878): with `"form_fields":
-/// 40` a lane's form holds its own six fields and then a text field a bay,
-/// `Bay 1` to `Bay 34`, each naming the crane that works it, which moves
-/// on every two seconds of the yard's clock, so a read lands on every bay.
+/// 40` a lane's form holds its own fields and then a text field a bay,
+/// `Bay 1` on, each naming the crane that works it, which moves on every
+/// two seconds of the yard's clock, so a read lands on every bay.
 /// Clause 46 holds it. A *Save* takes a bay's value and keeps nothing of
 /// it (the yard moves its cranes itself) beside the lane's own fields.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

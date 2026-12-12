@@ -9,9 +9,9 @@
 // The fixture must be built (`just wasm-fixture`); `testenv/fixture-sources.sh --stage` stages it as a release beside
 // its manifest. The source is `perf-yard` ("Perf yard"), `{"lanes": true, "form_fields": 40}` with no pinned clock, so
 // its yard moves with the wall clock, and it syncs only when asked (a ten-year interval, as the saved sources), so no
-// run lands while the budgets measure. Its page's address is `#/wasm-fixture.survey-desk/perf-yard`. Its config's `"form_fields": 40` widens
-// each lane's *Settings* form to 40 fields (#2878), which the keys budget types into; a copy whose source was added
-// before has its config set again. Prints `fixture-page: ready` at the end.
+// run lands while the budgets measure. Its page's address is `#/wasm-fixture.survey-desk/perf-yard`. Its config's
+// `"form_fields": 40` widens each lane's *Settings* form to 40 fields (#2878), which the keys budget types into; a copy
+// whose source was added before has its config set again. Prints `fixture-page: ready` at the end.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";

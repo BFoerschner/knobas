@@ -212,7 +212,8 @@ let formFields = 0;
  * `?fake-form=<n>` (#2878): each lane's form widened to `fields` fields for the frame budget, as the fixture's
  * `"form_fields"` (`lane_settings::widen`): after its own, a text field a bay naming the crane that works it, which moves
  * on every two seconds, so each read lands on every bay. The tab then reads at that pace ({@link laneSettingsPace}), so
- * reads land while the reader types. 0 puts the form back as it was.
+ * reads land while the reader types; the fixture's tab keeps its minute, since the keys budget wants no read. 0 puts
+ * the form back as it was.
  */
 export function widenLaneForms(fields: number): void {
   formFields = fields;
