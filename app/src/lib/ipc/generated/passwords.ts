@@ -65,7 +65,12 @@ modify: boolean, };
 /**
  * Where a copy of a code or a typed secret stays.
  */
-export type Copied = { until: string, };
+export type Copied = { 
+/**
+ * When it went on the clipboard, RFC 3339 (#2924): `until` is the hold
+ * after it, as a read's `until` is after its `read_at`.
+ */
+copied_at: string, until: string, };
 
 /**
  * What `sync.item.payload` holds of an entry, and nothing else.
