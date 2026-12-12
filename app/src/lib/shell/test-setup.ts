@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import "./test-no-storage";
 
 import { wholeTreeBudget } from "./test-budget";
-import { suiteClock } from "./test-clock";
+import { suiteClock, suiteDate } from "./test-clock";
 import { resetStores } from "./test-resets";
 import { settleRejections, takeUnhandled, watchRejections } from "./unhandled";
 
@@ -84,12 +84,17 @@ if (zone !== PINNED_ZONE) {
  * installs its own fake timers overrides this for the tests that do (from
  * this pin, unless it passes its own `now`), and gets it back from the next
  * `beforeEach`.
+ *
+ * Two layers. Underneath, the global `Date` itself is the suite's
+ * ({@link suiteDate}), so a test that fakes only the timeouts or hands the
+ * timers back mid-test (`vi.useRealTimers()`) still reads the suite's clock:
+ * Vitest puts back the `Date` it found, and that is this one. On top, Vitest's
+ * own fake `Date`, so `vi.setSystemTime` moves the clock without freezing it.
  */
-const pinned = suiteClock();
-const loaded = performance.now();
+globalThis.Date = suiteDate(suiteClock());
 // From the pin on by the real time the file has run, so the clock never runs
 // backwards: a test starts after whatever its modules built when they loaded.
-const pin = () => vi.useFakeTimers({ toFake: ["Date"], now: pinned + Math.round(performance.now() - loaded), shouldAdvanceTime: true });
+const pin = () => vi.useFakeTimers({ toFake: ["Date"], now: Date.now(), shouldAdvanceTime: true });
 // Here too, not only before each test: a test file and the fake it imports
 // load after this file, and a fixture built when its module loads ("runs of
 // today and yesterday") reads `Date` then.

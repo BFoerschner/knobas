@@ -24,7 +24,6 @@ crates/knobas-site/tests/mac_forget.rs 1 unique token, never asserted on
 # Timing and waits: a monotonic reading bounds a wait or hands a frame its
 # timestamp; no result depends on it.
 app/src/lib/shell/test-wait.ts 5 bounds and reports the wait helper's polls
-app/src/lib/shell/test-setup.ts 2 moves the suite's pinned Date on by the time the file has run, never to the machine's date
 app/src/lib/shell/dev/page-harness.ts 2 bounds a wait under the harness's fake clock
 app/src/lib/tf/builds/TfBuilds.test.svelte.ts 1 a requestAnimationFrame stub's timestamp, unread
 app/src/lib/tf/builds/TfRecent.test.svelte.ts 1 a requestAnimationFrame stub's timestamp, unread

@@ -31,6 +31,20 @@ test("a test's own fake timers start from the suite's instant", () => {
   expect(at - suiteClock()).toBeGreaterThanOrEqual(0);
 });
 
+test("faking only the timeouts, or handing the timers back mid-test, keeps the suite's clock", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const timeoutsOnly = Date.now();
+  vi.useRealTimers();
+  const handedBack = Date.now();
+  for (const at of [timeoutsOnly, handedBack, new Date().getTime()]) {
+    expect(at - suiteClock()).toBeGreaterThanOrEqual(0);
+    expect(at - suiteClock()).toBeLessThan(120_000);
+  }
+  expect(new Date()).toBeInstanceOf(Date);
+  expect(Date().slice(0, 15)).toBe(new Date(handedBack).toDateString());
+  expect(new Date(SUITE_NOW).getTime()).toBe(SUITE_NOW);
+});
+
 test.skipIf(process.env.KNOBAS_TEST_CLOCK)("the suite's instant is a Wednesday afternoon in Berlin, 12:15 UTC", () => {
   expect(suiteClock()).toBe(SUITE_NOW);
   expect(new Date(SUITE_NOW).toISOString()).toBe("2026-12-16T12:15:00.000Z");

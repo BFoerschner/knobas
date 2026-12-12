@@ -22,3 +22,22 @@ export function suiteClock(clock: string | undefined = process.env.KNOBAS_TEST_C
   }
   throw new Error(`KNOBAS_TEST_CLOCK=${clock}: expected HH:MM or YYYY-MM-DDTHH:MM`);
 }
+
+/**
+ * The machine's `Date`, standing at `at` now and advancing with real time from
+ * there: "now" (`new Date()`, `Date()`, `Date.now()`) is shifted, and every
+ * other call is the machine's own, its dates `instanceof` both.
+ */
+export function suiteDate(at: number, machine: DateConstructor = Date): DateConstructor {
+  const offset = at - machine.now();
+  const now = () => machine.now() + offset;
+  function SuiteDate(this: unknown, ...args: unknown[]): unknown {
+    if (!new.target) return new machine(now()).toString();
+    return Reflect.construct(machine, args.length === 0 ? [now()] : args, new.target);
+  }
+  SuiteDate.prototype = machine.prototype;
+  SuiteDate.now = now;
+  SuiteDate.parse = machine.parse;
+  SuiteDate.UTC = machine.UTC;
+  return SuiteDate as unknown as DateConstructor;
+}
