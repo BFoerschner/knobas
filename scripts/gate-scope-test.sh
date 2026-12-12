@@ -96,6 +96,8 @@ pub struct Mirrored {
 /// A plain function.
 pub fn plain() -> &'static str {
     let _quote = '"'; // a char literal holding a quote
+    let _path = r"C:\";
+    // a plain comment after a raw string that ends in a backslash
     r#"
 // a line of a raw string, which a test can pin
 "#
@@ -208,6 +210,8 @@ edit comments "a plain comment reworded" $lib 's/A plain comment\./A plain comme
 # shellcheck disable=SC2016 # `$1` is perl's
 edit comments "a comment added on a line of its own" $lib 's/(pub fn plain)/\/\/ Added.\n$1/'
 edit comments "a nested block comment, inner part reworded" $lib 's/inner \*\//inner, reworded *\//'
+edit comments "a nested block comment, the part after the inner end reworded" $lib 's/still outer/still the outer one/'
+edit comments "a comment after a raw string that ends in a backslash" $lib 's/ends in a backslash/ends in a backslash, reworded/'
 edit full "the code after a nested block comment's inner end" $lib 's/still outer \*\//still outer *\/\nfn more() {}/'
 edit full "a // line inside a raw string literal" $lib 's/a line of a raw string/a line of a raw string, changed/'
 edit full "a code change beside a comment" $lib 's/pub field: u32/pub field: u64/'
