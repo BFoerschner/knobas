@@ -123,8 +123,9 @@ interface direct-actions {
     /// Send `action` at once, never queued: a `DirectAction`'s JSON,
     /// `{"id": source action, "entity": target, "address": PageAddress?,
     /// "fields": [...]}`, each field `{"kind": "plain", "id", "read",
-    /// "edited"}` or `{"kind": "secret", "id", "set", "edited"?}`, a
-    /// secret's value the reader's, in the clear. The answer is a
+    /// "edited"}` or `{"kind": "secret", "id", "set", "edited": string|null}`,
+    /// a secret's value the reader's, in the clear, and `null` where none was
+    /// typed. The answer is a
     /// `DirectAnswer`'s JSON: `{"answer": "done", "line"?: {"tone", "text"}}`
     /// or `{"answer": "refused", "reason": ...}`.
     ///
