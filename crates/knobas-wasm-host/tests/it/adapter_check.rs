@@ -108,8 +108,8 @@ fn a_passing_adapter_names_each_action_it_sends_directly() {
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     for line in [
-        "source action test_lane_settings is sent directly, a check that changes nothing",
-        "source action save_lane_settings may be sent directly, a write knobas never queues",
+        "source action test_lane_settings may be sent directly, as a check that changes nothing",
+        "source action save_lane_settings may be sent directly, as a write",
     ] {
         assert!(stdout.lines().any(|said| said == line), "{line}: {stdout}");
     }

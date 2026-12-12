@@ -410,26 +410,23 @@ pub fn descriptor_faults(descriptor: &SourceDescriptor) -> Vec<String> {
 /// Each source action the descriptor declares in `direct_actions`, as the
 /// local check (`knobas-adapter-check`) says it (#2877): a check, which a
 /// form's *Test* names, or a write, which a form's *Save* that changes a
-/// secret is sent as. Read off the descriptor as the host loads it, which
-/// drops the declaration of a component that exports no `direct-action`,
-/// so an author sees that theirs survived. No install check.
+/// secret is sent as. "May": the same write is still queued where the
+/// reader typed no secret. Read off the descriptor as the host loads it,
+/// which drops the declaration of a component that exports no
+/// `direct-action`, so an author sees that theirs survived. No install
+/// check.
 #[must_use]
 pub fn direct_lines(descriptor: &SourceDescriptor) -> Vec<String> {
     descriptor
         .direct_actions
         .iter()
         .map(|decl| {
-            if decl.check {
-                format!(
-                    "source action {} is sent directly, a check that changes nothing",
-                    decl.id
-                )
+            let what = if decl.check {
+                "a check that changes nothing"
             } else {
-                format!(
-                    "source action {} may be sent directly, a write knobas never queues",
-                    decl.id
-                )
-            }
+                "a write"
+            };
+            format!("source action {} may be sent directly, as {what}", decl.id)
         })
         .collect()
 }
