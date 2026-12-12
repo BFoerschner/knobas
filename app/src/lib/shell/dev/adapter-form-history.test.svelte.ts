@@ -6,7 +6,7 @@
  */
 import { expect, test } from "vitest";
 
-import { actions, advanceWatch, cells, dialog, dialogButton, drawnRows, fakeClock, lines, openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { actions, advanceWatch, cells, dialog, dialogButton, drawnRows, fakeClock, lines, NOON, openPage, press, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -94,4 +94,24 @@ test("Revert… on an earlier version asks in the fixture's sentence, queues and
     ["Version 2", "Speed limit 30", "Revert"],
     ["Version 1", "First settings", "Revert"],
   ]);
+});
+
+test("an inspection under way is no version, and a revert that lands during it is drawn as reverted, not inspected", async () => {
+  fakeClock(NOON);
+  await openPage(SETTINGS);
+  await until(() => form() !== null && panel() !== null, "the lane's form and its history never drew");
+  await saveSpeed("30");
+
+  // 12:41: the lane is under inspection (#2873), drawn on the form only.
+  await advanceWatch(41 * 60_000);
+  expect(fieldValue("Note")).toBe("Under inspection");
+  expect(versions().map(([key]) => key), "the inspection is no version").toEqual(["Version 2", "Version 1"]);
+
+  press([...version(1).querySelectorAll("button")].find((one) => text(one) === "Revert")!);
+  press(dialogButton("Revert"));
+  await advanceWatch(0);
+  await advanceWatch(2_800);
+  expect(fieldValue("Speed limit")).toBe("25");
+  expect(fieldValue("Note"), "the revert landed since the inspection began: it draws over it no more").toBe("");
+  expect(versions().map(([key]) => key)).toEqual(["Version 3", "Version 2", "Version 1"]);
 });
