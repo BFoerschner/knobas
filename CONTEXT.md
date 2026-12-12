@@ -99,6 +99,10 @@ The whole-corpus report of every [project](#project) a source's live items show 
 The local synced copy of every source's data, with provenance. Readers see its [live items](#live-item); the readers that reach past them are listed under that term. A count of the mirror is a corpus, never a run's [Upserted](#upserted).
 _Avoid_: cache, index
 
+**Mirror sample**:
+What an external adapter leaves in a [mirror](#mirror), shipped by its own repository as files of items with every name, text and id replaced, so the UI is drawn from data as long, as nested and as numerous as a real server's. Pinned by one commit of that repository, it fills a demo-profile [source](#source) as one sync of it, under the installed component's descriptor (`just orchestra-demo`, #2930). Demo data and a witness for nothing (ADR-0013). Not a [sample](#sample), which is a monitor's reading.
+_Avoid_: sample (bare), fixture, snapshot
+
 **By hand**:
 A [source](#source) that syncs only when a person presses *Sync now*: no schedule, no run after a write, and no next run on its sources line ("by hand"). A password manager's sources start this way, because each sync may write a line under the person's name in the manager's audit log (ADR-0056). Settings › Sources › *Syncs* turns it on or off for any source.
 _Avoid_: manual sync, paused (a paused source has a schedule it is not running), off

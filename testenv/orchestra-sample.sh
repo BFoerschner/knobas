@@ -16,7 +16,7 @@
 #    The release must be the pin's own code: the run fails when anything but
 #    the fixtures, tools and docs differs between the release's tag and the pin.
 # 2. Runs `knobas-app live-sources apply --demo --install <the release's
-#    manifest> --sample orchestra-sample <the sample>`: the component is
+#    manifest> --mirror-sample orchestra-sample <the sample>`: the component is
 #    installed through the app's own install path (once), the source
 #    `orchestra-sample` added through `crud::add`, and the sample written into
 #    its mirror as one run of it, under the component's own descriptor. Run
@@ -123,4 +123,4 @@ jq -cn '[{id: "orchestra-sample", adapter_kind: "orchestra", display_name: "Orch
           secret: {value: "the sample has no server"},
           sync_interval_secs: 3600, sync_by_hand: true, enabled: true}]' |
     "$repo/target/debug/knobas-app" live-sources apply --demo "${data_dir[@]}" \
-        --install "$release/knobas-adapter.json" --sample orchestra-sample "$mirror"
+        --install "$release/knobas-adapter.json" --mirror-sample orchestra-sample "$mirror"

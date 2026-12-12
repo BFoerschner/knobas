@@ -757,9 +757,9 @@ testenv/orchestra-sample.sh --fetch                   # fetch only; prints the s
 - **The pin** is `ORCHESTRA_SAMPLE_COMMIT` in `testenv/orchestra-sample.sh`,
   one commit of the adapter repository, and the only place it is written. A
   newer sample comes as a new commit there; moving the pin is changing that
-  line. The component is the release the pin's `Cargo.toml` version names
-  (`v0.9.0` at the pin), and the fetch fails when the pin's code differs from
-  that release's, so the sample and the component that wrote it stay one pair.
+  line. The component is the release the pin's `Cargo.toml` version names,
+  and the fetch fails when the pin's code differs from that release's, either
+  way, so the sample and the component that wrote it stay one pair.
   The sample's files are never edited in knobas.
 - **Fetched, not vendored.** The repository is private and knobas is public,
   and 17.3 MB a pin would sit in every clone's history. The fetch goes through
@@ -769,9 +769,12 @@ testenv/orchestra-sample.sh --fetch                   # fetch only; prints the s
   (`crates/knobas-app/tests/it/sample_mirror.rs`).
 - **Drawn as the adapter declares.** The component is installed through the
   app's own install path, and the sample goes through `knobas-app live-sources
-  apply --demo --sample orchestra-sample <dir>` as one run of the source
+  apply --demo --mirror-sample orchestra-sample <dir>` as one run of the source
   `orchestra-sample`, under the component's own descriptor: its kinds, state
   chips, parents and expiry. knobas holds no rule of its own for this data.
+  That is why the sample loads on the demo profile and not into the
+  `?fake-ipc` backend: the fake runs no component, so it could draw the
+  sample only under rules written in knobas, a page Orchestra never draws.
 - **No server.** The source's address, `https://orchestra-sample.invalid`,
   never answers: its credential test fails, it syncs only by hand, and every
   read the component makes of a server fails as it would with the server down.

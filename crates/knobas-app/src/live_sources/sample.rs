@@ -1,4 +1,4 @@
-//! A mirror sample written into a source's mirror (#2930): `--sample <id>
+//! A mirror sample written into a source's mirror (#2930): `--mirror-sample <id>
 //! <dir>`, the way `just orchestra-demo` fills its Orchestra source from the
 //! sample the Orchestra adapter ships (`testenv/orchestra-sample.sh`).
 //!
@@ -51,7 +51,7 @@ struct Line {
 /// A sentence naming what refused it: no such source, an adapter the
 /// registry does not hold, a folder with no `.jsonl` file, a line that does
 /// not read (its file and line), or the run's own failure.
-pub async fn load_sample(
+pub async fn load_mirror_sample(
     pool: &PgPool,
     registry: &dyn AdapterRegistry,
     id: &str,
@@ -73,7 +73,7 @@ pub async fn load_sample(
         })?;
     descriptor.id = id.to_owned();
     let items = read_dir(id, dir)?;
-    let sample = Sample { descriptor, items };
+    let sample = MirrorSample { descriptor, items };
     knobas_sync::run_once(pool, &sample, None)
         .await
         .map_err(|e| format!("writing the sample into {id:?}: {e}"))
@@ -119,13 +119,13 @@ fn read_dir(id: &str, dir: &Path) -> Result<Vec<SyncItem>, String> {
 
 /// The sample as a source: the adapter's descriptor, and a run that emits
 /// the sample's items. It writes nothing and reaches nothing.
-struct Sample {
+struct MirrorSample {
     descriptor: SourceDescriptor,
     items: Vec<SyncItem>,
 }
 
 #[async_trait]
-impl Source for Sample {
+impl Source for MirrorSample {
     fn descriptor(&self) -> SourceDescriptor {
         self.descriptor.clone()
     }

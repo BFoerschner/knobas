@@ -1,4 +1,4 @@
-//! `knobas-app live-sources apply --demo --sample <id> <dir>` (#2930): a
+//! `knobas-app live-sources apply --demo --mirror-sample <id> <dir>` (#2930): a
 //! mirror sample's JSONL files, one item a line in knobas' item form, written
 //! into a source's mirror as a run of that source would write them. Kinds,
 //! state chips and parents come from the descriptor the registry holds for
@@ -101,9 +101,10 @@ async fn a_sample_fills_the_mirror_drawn_as_the_adapter_declares() {
         )],
     );
 
-    let report = live_sources::load_sample(&f.pool, f.registry.as_ref(), &f.id, f.dir.path())
-        .await
-        .unwrap();
+    let report =
+        live_sources::load_mirror_sample(&f.pool, f.registry.as_ref(), &f.id, f.dir.path())
+            .await
+            .unwrap();
     assert_eq!(report.upserted, 2, "every line of every file is an item");
 
     let pr = get_entity_inner(
@@ -148,7 +149,7 @@ async fn a_line_that_does_not_read_is_named_by_its_file_and_line() {
     )
     .unwrap();
 
-    let error = live_sources::load_sample(&f.pool, f.registry.as_ref(), &f.id, f.dir.path())
+    let error = live_sources::load_mirror_sample(&f.pool, f.registry.as_ref(), &f.id, f.dir.path())
         .await
         .unwrap_err();
     assert!(error.contains("repo.jsonl:2"), "{error}");
@@ -164,7 +165,7 @@ async fn a_line_that_does_not_read_is_named_by_its_file_and_line() {
 #[tokio::test]
 async fn a_folder_with_no_sample_is_refused() {
     let f = fixture().await;
-    let error = live_sources::load_sample(&f.pool, f.registry.as_ref(), &f.id, f.dir.path())
+    let error = live_sources::load_mirror_sample(&f.pool, f.registry.as_ref(), &f.id, f.dir.path())
         .await
         .unwrap_err();
     assert!(error.contains("no .jsonl file"), "{error}");
@@ -183,8 +184,9 @@ async fn a_source_that_is_not_there_is_refused() {
             serde_json::json!({ "name": "payout-service" }),
         )],
     );
-    let error = live_sources::load_sample(&f.pool, f.registry.as_ref(), "nowhere", f.dir.path())
-        .await
-        .unwrap_err();
+    let error =
+        live_sources::load_mirror_sample(&f.pool, f.registry.as_ref(), "nowhere", f.dir.path())
+            .await
+            .unwrap_err();
     assert!(error.contains("no source \"nowhere\""), "{error}");
 }

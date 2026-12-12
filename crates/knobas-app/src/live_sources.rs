@@ -18,9 +18,9 @@
 //! applied, once ([`install_local`]): `testenv/fixture-sources.sh` installs
 //! the fixture this way for `just fixture-demo`.
 //!
-//! **A mirror sample last** (#2930). `--sample <id> <dir>` writes the
+//! **A mirror sample last** (#2930). `--mirror-sample <id> <dir>` writes the
 //! JSONL items in `<dir>` into the mirror of the source `<id>` as one run of
-//! it ([`load_sample`]), after the sources are applied. A sample keeps no
+//! it ([`load_mirror_sample`]), after the sources are applied. A sample keeps no
 //! server, so its source's credential test failing does not fail the run:
 //! `testenv/orchestra-sample.sh` fills the Orchestra source of
 //! `just orchestra-demo` this way.
@@ -40,7 +40,7 @@ use crate::sources::remote::{Endpoints, Origin};
 use crate::sources::{NewSource, SecretInput, SourcePatch, SourcesError, crud};
 
 mod sample;
-pub use sample::load_sample;
+pub use sample::load_mirror_sample;
 
 /// The first argument that selects this subcommand.
 pub const ARG: &str = "live-sources";
@@ -248,9 +248,9 @@ pub fn main_if_asked() -> Option<i32> {
 }
 
 const USAGE: &str = "usage: knobas-app live-sources apply|remove --demo [--data-dir <dir>] \
-                     [--install <manifest>] [--sample <id> <dir>] [<id>...]  (apply reads a \
+                     [--install <manifest>] [--mirror-sample <id> <dir>] [<id>...]  (apply reads a \
                      JSON array of sources on stdin; --install installs that adapter first, \
-                     once; --sample writes the JSONL items in <dir> into <id>'s mirror last)";
+                     once; --mirror-sample writes the JSONL items in <dir> into <id>'s mirror last)";
 
 fn run(args: &[String]) -> Result<(), String> {
     if !cfg!(debug_assertions) {
@@ -273,7 +273,7 @@ fn run(args: &[String]) -> Result<(), String> {
             // sources are applied (`testenv/fixture-sources.sh`, #2728).
             "--install" => manifest = Some(std::path::PathBuf::from(rest.next().ok_or(USAGE)?)),
             // A mirror sample, written into a source's mirror last (#2930).
-            "--sample" => {
+            "--mirror-sample" => {
                 let id = rest.next().ok_or(USAGE)?.to_owned();
                 sample = Some((id, std::path::PathBuf::from(rest.next().ok_or(USAGE)?)));
             }
@@ -406,7 +406,7 @@ async fn over_profile(
             }
         }
         if let Some((id, dir)) = &sample {
-            match load_sample(db.pool(), registry.as_ref(), id, dir).await {
+            match load_mirror_sample(db.pool(), registry.as_ref(), id, dir).await {
                 Ok(report) => println!(
                     "{id}: {} items of the sample in {} written into its mirror",
                     report.upserted,
