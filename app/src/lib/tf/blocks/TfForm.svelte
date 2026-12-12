@@ -270,7 +270,7 @@
       {#if kind.type === "on_off"}
         <div class="tf-bform-row">
           <label class="tf-ck" for={fid}
-            ><input id={fid} type="checkbox" role="switch" disabled={readOnly || saving} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
+            ><input id={fid} type="checkbox" disabled={readOnly || saving} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
             {field.label}{#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}</label
           >
           {@render fieldSaid(field, problem)}
