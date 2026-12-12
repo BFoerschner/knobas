@@ -147,7 +147,8 @@ mod tests {
     #[test]
     fn either_clock_ends_the_hold() {
         let now = Instant::now();
-        let wall = SystemTime::now();
+        // A wall-clock instant the test supplies, 2026-12-01T12:00:00Z.
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_126_400);
         let shown = Shown {
             value: SecretText::new("x"),
             deadline: now + Duration::from_secs(30),

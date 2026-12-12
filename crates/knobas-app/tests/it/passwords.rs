@@ -519,6 +519,12 @@ fn about_from_now(at: &str, secs: i64) {
     assert!(off.abs() <= 2, "{at} is not {secs} s from now");
 }
 
+/// `until` is `secs` after `read_at`, give or take two seconds.
+fn held_for(read_at: &str, until: &str, secs: i64) {
+    let off = (instant(until) - instant(read_at)).num_seconds() - secs;
+    assert!(off.abs() <= 2, "{until} is not {secs} s after {read_at}");
+}
+
 /// The code `seed` makes now, or a moment ago: `answer`'s.
 fn is_code_of(answer: &CodeAnswer, seed: &[u8], before: &str) {
     let CodeAnswer::Code {
@@ -560,7 +566,7 @@ async fn a_show_reads_the_source_once_and_answers_the_value_with_its_times() {
     };
     assert_eq!(value.expose(), "password-e1");
     about_from_now(&read_at, 0);
-    about_from_now(&until, 30);
+    held_for(&read_at, &until, 30);
     assert_eq!(fx.script.reads(), 1);
     {
         let reads = fx.script.reads.lock().unwrap();
@@ -569,11 +575,16 @@ async fn a_show_reads_the_source_once_and_answers_the_value_with_its_times() {
     }
 
     // Shown again from the hold: the source is not asked.
-    let ReadAnswer::Shown { value, until, .. } = fx.show("pw:e1", SecretRef::Password).await else {
+    let ReadAnswer::Shown {
+        value,
+        read_at,
+        until,
+    } = fx.show("pw:e1", SecretRef::Password).await
+    else {
         panic!("not shown again");
     };
     assert_eq!(value.expose(), "password-e1");
-    about_from_now(&until, 30);
+    held_for(&read_at, &until, 30);
     assert_eq!(fx.script.reads(), 1, "the hold answered");
 
     // The recent entries: newest first, each once, at most four.
@@ -635,7 +646,7 @@ async fn a_copy_goes_to_the_clipboard_named_and_clear_and_forget_take_it_back() 
         panic!("not copied");
     };
     about_from_now(&read_at, 0);
-    about_from_now(&until, 30);
+    held_for(&read_at, &until, 30);
     assert_eq!(fx.board.holds().as_deref(), Some("PIN-e1"));
     let state = cmd::clipboard_state(fx.handle()).unwrap();
     assert_eq!(state.what.as_deref(), Some("PIN"));

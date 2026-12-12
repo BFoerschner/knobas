@@ -773,8 +773,8 @@ async fn an_alert_is_acked_from_the_inbox_and_recovery_takes_the_item_and_leaves
 /// A rejected sign-in is an item with nothing to ask the source for; *done* on
 /// it holds while the source goes on refusing, because a retry rejected again
 /// is the same episode; a working sign-in takes it away; and the next failure
-/// is a new episode that comes back. *Done* is answered at the wall clock, as
-/// the command answers it, because the episode is dated by the database's.
+/// is a new episode that comes back. *Done* is answered at the item's own
+/// date, when the episode began.
 #[tokio::test]
 async fn a_failed_sign_in_is_an_item_once_per_episode_through_the_health_writer() {
     use knobas_sync::config::AuthState;
@@ -797,7 +797,7 @@ async fn a_failed_sign_in_is_an_item_once_per_episode_through_the_health_writer(
     assert!(entry.actions.is_empty(), "nothing at a source can fix this");
     assert_eq!(entry.item.reason, "the tracker sign-in was rejected");
 
-    complete_inbox_item_inner(h.pool(), h.registry.as_ref(), Utc::now(), key)
+    complete_inbox_item_inner(h.pool(), h.registry.as_ref(), entry.item.occurred_at, key)
         .await
         .expect("the item is on the stream");
     config::set_health(

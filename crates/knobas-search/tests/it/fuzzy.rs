@@ -296,6 +296,7 @@ async fn every_filter_is_obeyed() {
         "acme/ADProxy",
         "",
         Some("mara"),
+        // The window below is counted from the database's now().
         Utc::now(),
     )
     .await;
@@ -307,20 +308,10 @@ async fn every_filter_is_obeyed() {
         "Harden ADProxy",
         "",
         Some("jonas"),
-        Utc::now() - Duration::days(30),
+        at(0),
     )
     .await;
-    let elsewhere = row(
-        &pool,
-        &other,
-        "repo",
-        "3",
-        "acme/ADProxy",
-        "",
-        None,
-        Utc::now(),
-    )
-    .await;
+    let elsewhere = row(&pool, &other, "repo", "3", "acme/ADProxy", "", None, at(0)).await;
     let picker = picker(&pool).await;
 
     let all = ask(&pool, &picker, query(&s, "proxy", false)).await;

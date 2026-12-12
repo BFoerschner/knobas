@@ -3,7 +3,7 @@
 //! a comment's author, a run log's line -- and a pipeline whose latest log
 //! holds the words is a hit. With `titles` on a hit carries none.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use knobas_core::payload::StateChip;
 use knobas_core::tone::Tone;
 use knobas_search::{Excerpt, SearchFilters, SearchHit, SearchQuery, SearchResponse, Searcher};
@@ -54,6 +54,11 @@ fn token() -> String {
         })
         .collect();
     format!("ev{letters}")
+}
+
+/// The instant these tests call now: fixed, so no test reads the clock.
+fn at() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap()
 }
 
 async fn search(pool: &sqlx::PgPool, raw: &str, titles: bool) -> SearchResponse {
@@ -138,7 +143,7 @@ async fn item(
 /// A TeamCity configuration `<t>_Deploy` named `name`, with one failed run
 /// that finished an hour ago. Answers the configuration's and the run's id.
 async fn pipeline(pool: &sqlx::PgPool, t: &str, name: &str) -> (String, String) {
-    let at = Utc::now();
+    let at = at();
     let config = format!("{t}_Deploy");
     let id = item(
         pool,
@@ -277,7 +282,7 @@ async fn a_cleared_box_leaves_a_ticket_or_a_page_to_its_names() {
             "Payout {named}\n\nThe batch fails.\n\u{1f}Priya\nThe {body} cap holds for {named}."
         ),
         serde_json::json!({}),
-        Utc::now(),
+        at(),
     )
     .await;
     let page = item(
@@ -288,7 +293,7 @@ async fn a_cleared_box_leaves_a_ticket_or_a_page_to_its_names() {
         &format!("Runbook {named}"),
         &format!("Runbook {named}\n\u{1e}Backoff\nWait for the {body} window."),
         serde_json::json!({}),
-        Utc::now(),
+        at(),
     )
     .await;
     let all = knobas_search::EverythingMatches::default();

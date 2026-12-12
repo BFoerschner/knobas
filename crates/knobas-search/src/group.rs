@@ -651,7 +651,11 @@ mod tests {
             source_id: Some("jira".to_owned()),
             title: Some(id.to_owned()),
             updated_at: None,
-            synced_at: Some(Utc::now()),
+            synced_at: Some(
+                "2026-12-01T12:00:00Z"
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .unwrap(),
+            ),
             path: None,
             state: None,
             cell: None,

@@ -300,7 +300,7 @@ async fn cmd_t_on_the_container_times_it_and_the_day_review_names_it() {
     let day = time::day::list(
         pool,
         stopped.block.started_at,
-        chrono::Utc::now() + chrono::Duration::hours(1),
+        stopped.block.ended_at + chrono::Duration::hours(1),
     )
     .await
     .expect("the day is readable")

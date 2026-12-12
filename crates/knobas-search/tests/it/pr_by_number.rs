@@ -9,7 +9,7 @@
 //! The ids are literal, so the test takes a database of its own, as
 //! `ticket_by_key` does.
 
-use chrono::{Duration, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
 
 fn q(raw: &str) -> SearchQuery {
@@ -40,7 +40,8 @@ async fn item(pool: &sqlx::PgPool, kind: &str, id: &str, title: &str, body: &str
     .bind(kind)
     .bind(title)
     .bind(body)
-    .bind(Utc::now() - Duration::days(age))
+    // Days before a fixed instant: only the ages relative to each other count.
+    .bind(Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap() - Duration::days(age))
     .execute(pool)
     .await
     .unwrap();

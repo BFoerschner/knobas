@@ -36,7 +36,7 @@
 //! [`Searcher`](knobas_search::Searcher), so every test in it *builds* over
 //! `corpus::ALL` -- over a fixture of mirror items and notes, and no estate.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use knobas_search::corpus::{self, LIVE_ITEM};
 use knobas_search::query::EffectiveFilters;
 use knobas_search::sql::{query_as_with, search_sql};
@@ -133,6 +133,8 @@ fn hits(rows: &[ResultRow]) -> Vec<&ResultRow> {
 async fn a_generated_query_runs_and_carries_every_column_the_launcher_draws() {
     let pool = pool().await;
     let tag = token("a");
+    // No window here, so the stamps are fixed rather than read off the clock.
+    let updated = Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap();
     seed(
         &pool,
         &format!("sq-jira:{tag}-1"),
@@ -141,7 +143,7 @@ async fn a_generated_query_runs_and_carries_every_column_the_launcher_draws() {
         &format!("Retry failed {tag} payouts"),
         "Payouts that bounce should be retried with backoff.",
         Some("mara"),
-        days_ago(1),
+        updated,
     )
     .await;
     seed(
@@ -152,7 +154,7 @@ async fn a_generated_query_runs_and_carries_every_column_the_launcher_draws() {
         &format!("Add {tag} retry backoff"),
         "Implements the retry.",
         Some("jonas"),
-        days_ago(2),
+        updated - Duration::days(1),
     )
     .await;
 
@@ -183,17 +185,21 @@ async fn a_generated_query_runs_and_carries_every_column_the_launcher_draws() {
     assert_eq!(ticket.source_id.as_deref(), Some("sq-jira"));
     assert!(ticket.title.as_deref().unwrap().contains(&tag));
     // Two different timestamps, and not the same column twice: `updated_at` is
-    // when the *source* last changed the item (a day ago, per the seed) and
-    // `synced_at` is when knobas last saw it (just now). §4 draws "synced 4 min
-    // ago" from the second one.
-    assert!(
-        ticket.updated_at.unwrap() < Utc::now() - Duration::hours(12),
-        "{ticket:?}"
-    );
-    let synced_at = ticket.synced_at.unwrap();
-    assert!(
-        synced_at > Utc::now() - Duration::hours(3) && synced_at < Utc::now() - Duration::hours(1),
-        "synced_at must be the seeded 90 minutes ago, not now() and not          item_updated_at: {ticket:?}"
+    // when the *source* last changed the item (the seeded stamp) and
+    // `synced_at` is when knobas last saw it (90 minutes before the seed ran).
+    // §4 draws "synced 4 min ago" from the second one.
+    assert_eq!(ticket.updated_at, Some(updated), "{ticket:?}");
+    let seeded: DateTime<Utc> =
+        sqlx::query_scalar("select synced_at from sync.item where entity_id = $1")
+            .bind(format!("sq-jira:{tag}-1"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_ne!(seeded, updated, "the seed must tell the two columns apart");
+    assert_eq!(
+        ticket.synced_at,
+        Some(seeded),
+        "synced_at must be the seeded one, not now() and not item_updated_at: {ticket:?}"
     );
     assert!(ticket.rank.unwrap() > 0.0);
     // No headline unless the statement was asked for one: nothing draws it

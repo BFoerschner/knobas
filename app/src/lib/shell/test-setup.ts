@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import "./test-no-storage";
 
 import { wholeTreeBudget } from "./test-budget";
+import { suiteClock, suiteDate } from "./test-clock";
 import { resetStores } from "./test-resets";
 import { settleRejections, takeUnhandled, watchRejections } from "./unhandled";
 
@@ -58,27 +59,48 @@ if (zone !== PINNED_ZONE) {
 }
 
 /**
- * `KNOBAS_TEST_CLOCK=HH:MM` runs every test with the wall clock at that time
- * of today, in the pinned zone (`just test-midnight` passes `00:10`).
+ * Every test runs with `Date` at an instant the suite supplies, never the
+ * machine's (Björn, 2026-12-12; #2921): {@link SUITE_NOW}, a Wednesday
+ * afternoon in the pinned zone, unless `KNOBAS_TEST_CLOCK` names another
+ * (`test-clock.ts`).
  *
- * The suite is pinned to Berlin, UTC+1 or +2, so a test that builds a local
- * date from "now" and compares it with a UTC one (`toISOString().slice(0, 10)`)
- * agrees with itself for 22 hours a day and fails in the first hours after
- * midnight, which is when nobody runs it: #1031, #1150 and #1155 were one
- * bug filed three times. Only `Date` is faked, and it keeps advancing with
- * real time, so timers, the wait helper and the rejection guard below are
- * untouched. A file that installs its own fake timers overrides this for the
- * tests that do, and gets it back from the next `beforeEach`.
+ * Two page write tests on the Rust side went red from the 40th to the 45th
+ * minute of every hour, because their yard started at the wall clock, and the
+ * dev fake's yard here reads `Date.now()` the same way: a test over it passed
+ * or failed by when it ran. With `Date` pinned, the fake, the "x minutes ago"
+ * text and every date a test builds from "now" are the same on every run.
+ *
+ * `KNOBAS_TEST_CLOCK` moves the pin, to see a test that still depends on the
+ * time: `HH:MM` is that time on {@link SUITE_NOW}'s day (`just test-midnight`
+ * passes `00:10`), and `YYYY-MM-DDTHH:MM` a whole local instant (a DST change:
+ * `2026-03-29T03:30`). The suite is pinned to Berlin, UTC+1 or +2, so a test
+ * that builds a local date from "now" and compares it with a UTC one
+ * (`toISOString().slice(0, 10)`) agrees with itself for 22 hours a day and
+ * fails in the first hours after midnight: #1031, #1150 and #1155 were one
+ * bug filed three times.
+ *
+ * Only `Date` is faked, and it keeps advancing with real time, so timers, the
+ * wait helper and the rejection guard below are untouched. A file that
+ * installs its own fake timers overrides this for the tests that do (from
+ * this pin, unless it passes its own `now`), and gets it back from the next
+ * `beforeEach`.
+ *
+ * Two layers. Underneath, the global `Date` itself is the suite's
+ * ({@link suiteDate}), so a test that fakes only the timeouts or hands the
+ * timers back mid-test (`vi.useRealTimers()`) still reads the suite's clock:
+ * Vitest puts back the `Date` it found, and that is this one. On top, Vitest's
+ * own fake `Date`, so `vi.setSystemTime` moves the clock without freezing it.
  */
-const CLOCK = process.env.KNOBAS_TEST_CLOCK;
-if (CLOCK) {
-  const [hours, minutes] = CLOCK.split(":").map(Number);
-  if (!Number.isInteger(hours) || !Number.isInteger(minutes)) throw new Error(`KNOBAS_TEST_CLOCK=${CLOCK}: expected HH:MM`);
-  const pinned = new Date();
-  pinned.setHours(hours!, minutes!, 0, 0);
-  beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: pinned, shouldAdvanceTime: true }));
-  afterEach(() => vi.useRealTimers());
-}
+globalThis.Date = suiteDate(suiteClock());
+// From the pin on by the real time the file has run, so the clock never runs
+// backwards: a test starts after whatever its modules built when they loaded.
+const pin = () => vi.useFakeTimers({ toFake: ["Date"], now: Date.now(), shouldAdvanceTime: true });
+// Here too, not only before each test: a test file and the fake it imports
+// load after this file, and a fixture built when its module loads ("runs of
+// today and yesterday") reads `Date` then.
+pin();
+beforeEach(pin);
+afterEach(() => vi.useRealTimers());
 
 // jsdom has no `matchMedia`, and the shell asks it about reduced motion the
 // moment a `Flap` mounts. Without this a component test fails inside Svelte's

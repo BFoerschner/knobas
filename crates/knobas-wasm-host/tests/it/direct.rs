@@ -300,7 +300,10 @@ async fn an_action_not_declared_direct_is_refused_with_nothing_sent() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_1_14_component_declares_no_direct_action() {
     let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14())
-        .build(instance("yard", json!({ "lanes": true })))
+        .build(instance(
+            "yard",
+            json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" }),
+        ))
         .expect("it builds");
     assert!(older.descriptor().direct_actions.is_empty());
     let answer = older.direct_action(tested("yard", "35")).await;

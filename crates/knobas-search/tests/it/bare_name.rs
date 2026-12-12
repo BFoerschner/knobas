@@ -17,7 +17,7 @@
 //! a token inside the name would change how the name lexes, which is the
 //! thing under test.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use knobas_search::{SearchFilters, SearchQuery, SearchResponse, Searcher};
 
 fn q(raw: &str) -> SearchQuery {
@@ -53,8 +53,9 @@ async fn searcher(pool: &sqlx::PgPool) -> Searcher {
         .unwrap()
 }
 
+/// `n` days before a fixed instant, so no test reads the clock.
 fn days_ago(n: i64) -> DateTime<Utc> {
-    Utc::now() - Duration::days(n)
+    Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap() - Duration::days(n)
 }
 
 /// One mirrored Gitea item, written the way a sync run writes it.

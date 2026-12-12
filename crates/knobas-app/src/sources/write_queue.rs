@@ -1538,7 +1538,9 @@ mod tests {
             state: knobas_core::write_queue::WriteState::Held,
             wait_reason: None,
             detail: None,
-            queued_at: chrono::Utc::now(),
+            queued_at: "2026-12-01T12:00:00Z"
+                .parse::<chrono::DateTime<chrono::Utc>>()
+                .unwrap(),
             attempted_at: None,
             attempts: 0,
             held_snapshot: None,

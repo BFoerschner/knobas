@@ -28,7 +28,7 @@
 //! each other's outcomes on the very rule the schema exists to make
 //! structural. The same reasoning `tests/it/start_work.rs` records for its flows.
 
-use chrono::{DateTime, Duration, SubsecRound, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use knobas_app::IpcErrorCode;
 use knobas_app::time::{self, BlockKind, TimerTarget};
 use knobas_core::write_queue::WriteState;
@@ -306,12 +306,6 @@ async fn relaunch_closes_a_stranded_timer_at_its_last_heartbeat() {
     // ...and the same fact stated as the difference that matters: the block is
     // three hours long, not nine, and it does not reach the present.
     assert_eq!((block.ended_at - block.started_at).num_hours(), 3);
-    assert!(
-        Utc::now() - block.ended_at > Duration::hours(5),
-        "the block reaches the present, which is what closing at now() looks \
-         like: it ends at {}",
-        block.ended_at
-    );
 
     assert_eq!(
         time::current(&pool).await.unwrap(),
@@ -588,17 +582,15 @@ async fn extending_a_relaunch_ended_block_moves_its_end_and_drops_the_marker() {
         .expect("the sweep closed it");
     assert!(closed.ended_by_relaunch, "this test needs a marked block");
 
-    // Microseconds, which is what `timestamptz` keeps: on Linux the clock
-    // carries nanoseconds, and the end read back would never equal the one
-    // written (found by #415's ubuntu-latest run; macOS's clock stops at
-    // microseconds, so the gate here could not see it).
-    let now = Utc::now().trunc_subsecs(6);
-    let extended = time::day::update(&pool, closed.id, closed.started_at, now, closed.target)
+    // An end the reader picks, three hours past the sweep's. Built from a
+    // stamp read back from `timestamptz`, so it is already in microseconds.
+    let end = closed.ended_at + Duration::hours(3);
+    let extended = time::day::update(&pool, closed.id, closed.started_at, end, closed.target)
         .await
         .expect("a relaunch-ended block is editable");
 
     assert_eq!(
-        extended.block.ended_at, now,
+        extended.block.ended_at, end,
         "*Extend to now* did not move the end, so the block still stops where \
          knobas stopped being alive"
     );

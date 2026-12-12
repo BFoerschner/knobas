@@ -328,11 +328,11 @@ impl Vault {
     }
 }
 
-/// `at` is about `secs` from now.
-fn about_from_now(at: &str, secs: i64) {
-    let at = chrono::DateTime::parse_from_rfc3339(at).unwrap().to_utc();
-    let off = (at - chrono::Utc::now()).num_seconds() - secs;
-    assert!(off.abs() <= 2, "{at} is not {secs} s from now");
+/// `until` is about `secs` after `read_at`.
+fn held_for(read_at: &str, until: &str, secs: i64) {
+    let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().to_utc();
+    let off = (at(until) - at(read_at)).num_seconds() - secs;
+    assert!(off.abs() <= 2, "{until} is not {secs} s after {read_at}");
 }
 
 /// A copy reads the field once and puts it on the clipboard on the Rust
@@ -345,10 +345,10 @@ async fn a_copy_never_passes_through_the_window() {
     let answer = cmd::password_copy(vault.handle(), "vault:pw-gate".into(), pin, None)
         .await
         .expect("the copy answers");
-    let ReadAnswer::Copied { until, .. } = &answer else {
+    let ReadAnswer::Copied { read_at, until } = &answer else {
         panic!("not copied: {answer:?}");
     };
-    about_from_now(until, 30);
+    held_for(read_at, until, 30);
     assert!(
         !serde_json::to_string(&answer).unwrap().contains("4412"),
         "what the window is sent holds no value"

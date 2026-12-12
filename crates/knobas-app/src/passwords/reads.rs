@@ -547,7 +547,11 @@ mod tests {
             sync_by_hand: true,
             synced_at: None,
             last_outcome: Some("unreachable".into()),
-            last_finished: Some(chrono::Utc::now()),
+            last_finished: Some(
+                "2026-12-01T12:00:00Z"
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .unwrap(),
+            ),
             auth_state: "ok".into(),
             auth_checked_at: None,
         }
@@ -678,7 +682,9 @@ mod tests {
                 .clone()
         };
         let none = HashMap::new();
-        let checked = chrono::Utc::now();
+        let checked = "2026-12-01T12:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
         let fine = SourceRow {
             last_outcome: Some("ok".into()),
             auth_state: "ok".into(),

@@ -16,7 +16,7 @@
 //! file* have seeded -- and libtest does not order those, so no test may
 //! assume which of them have already run.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use knobas_search::{
     KindCatalog, Prefix, SearchError, SearchFilters, SearchQuery, SearchResponse, Searcher,
 };
@@ -155,12 +155,17 @@ async fn seed(
     .unwrap();
 }
 
+/// The instant these tests call now: fixed, so no test reads the clock.
+fn at() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap()
+}
+
 /// The round-3 corpus in miniature: three tickets, two PRs, one build, one
 /// page -- and the page deliberately does **not** carry the token, so a group
 /// order taken from the DB's row order has something to get wrong.
 async fn seeded_corpus(pool: &sqlx::PgPool, tag: &str) -> String {
     let t = token(tag);
-    let day = |n: i64| Utc::now() - Duration::days(n);
+    let day = |n: i64| at() - Duration::days(n);
     seed(
         pool,
         &format!("jira:{t}-PAY-231"),
@@ -296,7 +301,7 @@ async fn the_snippet_is_segments_of_raw_text_with_the_match_flagged() {
         &format!("Retry {t} now"),
         "A body that holds <script>alert(1)</script> and a <b>bold</b> claim.",
         None,
-        Utc::now(),
+        at(),
     )
     .await;
 
@@ -366,7 +371,7 @@ async fn a_pages_docs_marks_never_reach_a_headline() {
         "SEPA payout retry design",
         &body,
         None,
-        Utc::now(),
+        at(),
     )
     .await;
 
@@ -477,7 +482,7 @@ async fn a_named_person_filters_with_or_without_search_text() {
         &format!("{t} hers"),
         "body",
         Some(&hers),
-        Utc::now() - Duration::days(1),
+        at() - Duration::days(1),
     )
     .await;
     seed(
@@ -488,7 +493,7 @@ async fn a_named_person_filters_with_or_without_search_text() {
         &format!("{t} his"),
         "body",
         Some(&his),
-        Utc::now() - Duration::days(2),
+        at() - Duration::days(2),
     )
     .await;
     let s = searcher(&pool);
@@ -579,7 +584,7 @@ async fn a_filter_with_no_text_browses_rather_than_answering_nothing() {
             &format!("{t} item {n}"),
             "body",
             None,
-            Utc::now() - Duration::minutes(n),
+            at() - Duration::minutes(n),
         )
         .await;
     }
@@ -593,7 +598,7 @@ async fn a_filter_with_no_text_browses_rather_than_answering_nothing() {
         &format!("{t} elsewhere"),
         "body",
         None,
-        Utc::now(),
+        at(),
     )
     .await;
 
@@ -691,7 +696,7 @@ async fn a_note_is_found_by_the_same_search_that_finds_a_ticket() {
         &format!("{t} SEPA retry"),
         "the retry counter is off by one",
         Some("mara.lindqvist"),
-        Utc::now(),
+        at(),
     )
     .await;
     let note = knobas_core::note::create(
@@ -748,7 +753,7 @@ async fn the_note_prefix_returns_notes_and_only_notes() {
         &format!("{t} a ticket"),
         "",
         None,
-        Utc::now(),
+        at(),
     )
     .await;
     let note = knobas_core::note::create(&pool, &format!("{t} a note"), "", &[], "user")
@@ -829,7 +834,7 @@ async fn a_half_typed_last_word_is_still_a_prefix() {
         &format!("{t} SEPA retry"),
         "body",
         None,
-        Utc::now() - Duration::days(1),
+        at() - Duration::days(1),
     )
     .await;
     let s = searcher(&pool);
@@ -857,7 +862,7 @@ async fn page_search_answers_pages_only_and_survives_a_negated_phrase() {
         &format!("{t} runbook"),
         "how to retry batch jobs",
         None,
-        Utc::now() - Duration::days(1),
+        at() - Duration::days(1),
     )
     .await;
     seed(
@@ -868,7 +873,7 @@ async fn page_search_answers_pages_only_and_survives_a_negated_phrase() {
         &format!("{t} ticket"),
         "body",
         None,
-        Utc::now() - Duration::days(1),
+        at() - Duration::days(1),
     )
     .await;
     let s = searcher(&pool);

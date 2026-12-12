@@ -27,7 +27,7 @@
 //!
 //! [`SearchHit`]: knobas_search::SearchHit
 
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use knobas_search::{SearchFilters, SearchQuery, Searcher};
 
 /// A query object with the defaults the launcher sends.
@@ -98,7 +98,7 @@ async fn seed(
     .bind(kind)
     .bind(title)
     .bind(body)
-    .bind(Utc::now())
+    .bind(Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap())
     .bind(payload)
     .execute(pool)
     .await

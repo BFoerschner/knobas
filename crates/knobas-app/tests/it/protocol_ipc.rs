@@ -233,7 +233,7 @@ fn page_item(key: &str, title: &str, ancestors: &str) -> SyncItem {
         title: title.to_owned(),
         body_text: ancestors.to_owned(),
         author: None,
-        updated_at: Some(chrono::Utc::now()),
+        updated_at: Some("2026-09-03T09:00:00Z".parse().unwrap()),
         payload: serde_json::json!({ "id": key, "space": { "key": SPACE } }),
         web_url: None,
         deleted: false,
@@ -754,7 +754,7 @@ async fn a_page_of_this_title_in_another_wiki_is_not_this_publication() {
         title: "Standup protocols".to_owned(),
         body_text: String::new(),
         author: None,
-        updated_at: Some(chrono::Utc::now()),
+        updated_at: Some("2026-09-03T09:00:00Z".parse().unwrap()),
         payload: serde_json::json!({ "id": PARENT_KEY, "space": { "key": SPACE } }),
         web_url: None,
         deleted: false,
@@ -1120,7 +1120,8 @@ async fn an_action_item_is_linked_to_the_ticket_its_create_named_not_a_newer_one
     let harness = Harness::new("protocol_action_item_named").await;
     let opened = harness.open().await;
     let mut sibling = ticket_item("PAY-1000", "Ask Ines about the SEPA retry");
-    sibling.updated_at = Some(chrono::Utc::now() + chrono::Duration::days(1));
+    // After the create is queued and PAY-999 is stamped, whenever this runs.
+    sibling.updated_at = Some("2099-01-01T00:00:00Z".parse().unwrap());
     harness.mirror(sibling);
     harness.sync(TRACKER).await;
 
@@ -1160,7 +1161,7 @@ async fn an_action_item_is_linked_to_the_ticket_its_create_named_not_a_newer_one
 async fn an_action_item_whose_create_named_no_key_is_not_linked_to_an_older_ticket_of_its_title() {
     let harness = Harness::new("protocol_action_item_unnamed_sibling").await;
     let mut sibling = ticket_item("PAY-1000", "Ask Ines about the SEPA retry");
-    sibling.updated_at = Some(chrono::Utc::now() - chrono::Duration::days(1));
+    sibling.updated_at = Some("2026-09-02T09:00:00Z".parse().unwrap());
     harness.mirror(sibling);
     harness.sync(TRACKER).await;
     {

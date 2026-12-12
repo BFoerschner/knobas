@@ -3417,7 +3417,10 @@ mod tests {
     /// is taken from the wrong side, no two of them can look the same.
     #[test]
     fn an_emits_identity_comes_from_its_run_and_its_countdown_from_the_source() {
-        let t = |m: i64| Utc::now() + chrono::Duration::minutes(m);
+        let noon = "2026-12-01T12:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        let t = |m: i64| noon + chrono::Duration::minutes(m);
         let (started, finished, other_started, other_finished, next, backoff) =
             (t(1), t(2), t(3), t(4), t(5), t(6));
         let row = run_log::SyncRunRow {

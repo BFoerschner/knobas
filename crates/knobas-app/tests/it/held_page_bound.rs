@@ -40,7 +40,7 @@ async fn one_entity_s_rows_are_bounded_by_count_and_bytes_oldest_first() {
     .await
     .unwrap();
     let recipe = json!({ "test": true });
-    let start = chrono::Utc::now() - chrono::TimeDelta::hours(1);
+    let start: chrono::DateTime<chrono::Utc> = "2026-12-01T00:00:00Z".parse().unwrap();
     // Five rows of about a kilobyte, a minute apart, then one of another ask and one of another entity.
     for n in 0..5 {
         held_read::put(

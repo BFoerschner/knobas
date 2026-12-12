@@ -57,7 +57,7 @@ export CARGO_BUILD_JOBS := env("CARGO_BUILD_JOBS", "4")
 # exactly how `tauri build` refuses to bundle an app with no frontend in it.
 # `check`'s script half, and with `docs-check` all of `check-scripts`: one
 # list, so the two cannot drift apart (#2334). None takes an argument.
-script_recipes := "shell test-layout witness-unit conflict-markers extension-test"
+script_recipes := "shell test-layout witness-unit conflict-markers extension-test test-clock"
 
 check:
     #!/usr/bin/env bash
@@ -192,6 +192,7 @@ check:
 check-front base="origin/main":
     python3 -I scripts/doc-lists.py
     just conflict-markers
+    just test-clock
     python3 -I scripts/licence-guard.py npm
     just front-changed "{{base}}"
     @echo "check-front: ok"
@@ -571,6 +572,8 @@ shell:
 # against a local bare repository, about 6 s. And the README diagrams': a d2 with no
 # bundled TALA, a watermark or a failed render replaces nothing, against a stub `d2`.
 # And the press trips' time limit: a stuck trip fails by name and the run goes on.
+# And the wall-clock guard's (#2921): a read in test code fails, a listed one
+# within its count passes, and a stale entry fails.
 witness-unit:
     testenv/desktop-witness-test.sh
     scripts/bash-guard-test.sh
@@ -587,6 +590,7 @@ witness-unit:
     scripts/docs-check-test.sh
     scripts/update-artifacts-test.sh
     scripts/licence-guard-test.sh
+    scripts/test-clock-test.sh
     testenv/live-test.sh
     testenv/gitea-token-test.sh
     testenv/seed-env-test.sh
@@ -678,6 +682,16 @@ licences:
 # `scripts/conflict-markers-allow.txt`. In `pre-gate`, `check` and `check-front`.
 conflict-markers:
     scripts/conflict-markers.sh
+
+# No new wall-clock read in test code (Björn, 2026-12-12; #2921): a test
+# uses only times it supplies itself. Rust's `Utc::now`, `Local::now`,
+# `SystemTime::now` and `OffsetDateTime::now_*` in a crate's tests or an inline
+# test module, and `performance.now()` in a front test (`Date` is pinned for
+# every front test by `app/src/lib/shell/test-setup.ts`). Kept reads, each with
+# its count and reason, in `scripts/test-clock-allow.txt`. In `check`'s script
+# half, `check-scripts` and `check-front`.
+test-clock:
+    python3 -I scripts/test-clock.py
 
 # The integration-test layout guard of ADR-0017 (issue #573): a top-level
 # `crates/<crate>/tests/*.rs` must be on `test-layout-exceptions.txt`, with its
@@ -1548,11 +1562,13 @@ deps:
 front: deps
     cd app && npm run check && npm run build
 
-# The frontend suite with the wall clock at TIME today, in the suite's zone
-# (Europe/Berlin): a test that builds a local date from "now" and compares it
-# with a UTC one fails only in the first hours after midnight, and that is when
-# nobody runs it (#1031, #1150, #1155 were one bug filed three times). The pin
-# is `test-setup.ts`'s, read from `KNOBAS_TEST_CLOCK`; only `Date` is faked.
+# The frontend suite with its clock at TIME on the suite's day, in the suite's
+# zone (Europe/Berlin): a test that builds a local date from "now" and compares
+# it with a UTC one fails only in the first hours after midnight (#1031, #1150,
+# #1155 were one bug filed three times). Every test's `Date` is pinned anyway
+# (`app/src/lib/shell/test-clock.ts`, #2921); this moves the pin. TIME may also
+# be a whole local instant, `YYYY-MM-DDTHH:MM`, such as a DST change. Only
+# `Date` is faked.
 test-midnight time="00:10": deps
     cd app && KNOBAS_TEST_CLOCK={{time}} npx vitest run
 

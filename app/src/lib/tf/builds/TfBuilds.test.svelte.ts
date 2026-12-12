@@ -68,7 +68,7 @@ async function settle() {
     for (let turn = 0; turn < 5; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
     flushSync();
     // *All pipelines* hears its first rows painted a frame later, and the rail's list is read then (#2570).
-    frames.splice(0).forEach((run) => run(performance.now()));
+    frames.splice(0).forEach((run) => run(0));
   }
   flushSync();
 }

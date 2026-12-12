@@ -311,7 +311,7 @@ async fn reading_a_run_and_doing_its_inbox_line_are_one_answer() {
         "2026-08-21T01:00:00Z",
     )
     .await;
-    let now = chrono::Utc::now();
+    let now: chrono::DateTime<chrono::Utc> = "2026-12-01T00:00:00Z".parse().unwrap();
     let keys = |pool: sqlx::PgPool| async move {
         inbox_items_inner(&pool, &registry(), now, knobas_core::inbox::Shelf::Stream)
             .await
@@ -801,7 +801,7 @@ async fn inbox_keys(pool: &sqlx::PgPool) -> Vec<String> {
     inbox_items_inner(
         pool,
         &registry(),
-        chrono::Utc::now(),
+        "2026-12-01T00:00:00Z".parse().unwrap(),
         knobas_core::inbox::Shelf::Stream,
     )
     .await

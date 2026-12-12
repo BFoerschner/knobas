@@ -10,7 +10,7 @@
 //! database of its own (`knobas_db::test_util` keys it by file); every row
 //! carries a fresh token.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use knobas_core::payload::StateChip;
 use knobas_core::tone::Tone;
 use knobas_search::{FilterAnswer, SearchFilters, SearchQuery, SearchResponse, Searcher};
@@ -147,6 +147,11 @@ async fn a_view_is_found_by_its_name_its_group_and_its_conditions() {
     );
 }
 
+/// The instant these tests call now: fixed, so no test reads the clock.
+fn at() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap()
+}
+
 /// A mirrored row: an entity and its live item.
 async fn item(
     pool: &sqlx::PgPool,
@@ -235,7 +240,7 @@ async fn hash_b_answers_a_configuration_as_a_pipeline_coloured_by_its_newest_run
     let pool = pool().await;
     searcher(&pool).await;
     let t = token();
-    let (id, _) = pipeline(&pool, &t, Utc::now()).await;
+    let (id, _) = pipeline(&pool, &t, at()).await;
 
     let response = search(&pool, &format!("#b {t}"), false).await;
     assert_eq!(
@@ -265,7 +270,7 @@ async fn combined_letters_answer_tickets_and_pipelines() {
     let pool = pool().await;
     searcher(&pool).await;
     let t = token();
-    let (config, _) = pipeline(&pool, &t, Utc::now()).await;
+    let (config, _) = pipeline(&pool, &t, at()).await;
     let ticket = item(
         &pool,
         "jira",
@@ -273,7 +278,7 @@ async fn combined_letters_answer_tickets_and_pipelines() {
         &format!("{t}-9"),
         &format!("Fix {t}"),
         serde_json::json!({}),
-        Utc::now(),
+        at(),
     )
     .await;
     for raw in [format!("#t #b {t}"), format!("#tb {t}")] {
@@ -337,7 +342,7 @@ async fn runs_commits_and_jira_boards_are_in_no_answer_whatever_the_query() {
     let pool = pool().await;
     searcher(&pool).await;
     let t = token();
-    let (kept, left_out) = everything(&pool, &t, Utc::now()).await;
+    let (kept, left_out) = everything(&pool, &t, at()).await;
 
     let mut found = ids(&search(&pool, &t, false).await);
     found.sort();
@@ -366,7 +371,7 @@ async fn a_saved_lists_count_is_the_answer_its_text_applies() {
     let pool = pool().await;
     let searcher = searcher(&pool).await;
     let t = token();
-    pipeline(&pool, &t, Utc::now()).await;
+    pipeline(&pool, &t, at()).await;
 
     let pipelines = searcher
         .save_list(&format!("Pipelines {t}"), &format!("#b {t}"))
@@ -388,7 +393,7 @@ async fn lone_commit(pool: &sqlx::PgPool, t: &str, name: &str) {
         &format!("{full}@{t}"),
         &format!("Bump {t}"),
         serde_json::json!({ "sha": t, "repository": { "full_name": full, "name": name } }),
-        Utc::now(),
+        at(),
     )
     .await;
 }

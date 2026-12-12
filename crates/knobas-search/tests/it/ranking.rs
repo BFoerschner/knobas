@@ -14,7 +14,7 @@
 //! first is always the *older* one, so recency -- the ordering's second key --
 //! can only produce the wrong answer, and a pass is the rank's doing.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use knobas_search::{
     KindCatalog, ResultGroup, SearchFilters, SearchQuery, SearchResponse, Searcher,
 };
@@ -134,8 +134,13 @@ fn group_ids(results: &SearchResponse, kind: &str) -> Vec<String> {
         .collect()
 }
 
+/// The instant these tests call now: fixed, so no test reads the clock.
+fn at() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, 1, 12, 0, 0).unwrap()
+}
+
 fn days_ago(n: i64) -> DateTime<Utc> {
-    Utc::now() - Duration::days(n)
+    at() - Duration::days(n)
 }
 
 /// Story 25, in two mirrored kinds and three kinds knobas owns.
@@ -448,7 +453,7 @@ async fn the_item_named_exactly_the_word_survives_a_cap_of_equally_ranked_siblin
             "ticket",
             &format!("{t} rollout {n}"),
             "Attendees, action items, nothing else.",
-            Utc::now() - Duration::minutes(n),
+            at() - Duration::minutes(n),
         )
         .await;
     }

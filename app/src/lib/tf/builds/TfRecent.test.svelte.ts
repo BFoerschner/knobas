@@ -47,7 +47,7 @@ async function turns() {
 /** The page's tasks run, its frames painted, and what they started run too. */
 async function settle() {
   await turns();
-  frames.splice(0).forEach((run) => run(performance.now()));
+  frames.splice(0).forEach((run) => run(0));
   await turns();
 }
 
