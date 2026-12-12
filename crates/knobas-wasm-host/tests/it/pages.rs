@@ -1506,6 +1506,19 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
         } else if json.get("fields").is_some() && json.get("entity").is_some() {
             let action: DirectAction = serde_json::from_value(json.clone())
                 .unwrap_or_else(|error| panic!("{error}: {json:#}"));
+            assert_eq!(
+                json["fields"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|field| {
+                        let read = field.get("read").or_else(|| field.get("set"));
+                        (field["id"].to_string(), read.map(as_text))
+                    })
+                    .collect::<Vec<_>>(),
+                form_as_read(&parts, &json["entity"]),
+                "the shell sends every field of the form, in its order, as read"
+            );
             let answer = source.direct_action(action).await.expect("an answer");
             last = Some(serde_json::to_value(answer).unwrap());
             actions += 1;
@@ -1523,6 +1536,37 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
         actions >= 2 && answered >= 2,
         "{actions} actions, {answered} answers"
     );
+}
+
+/// The fields of the form among `parts` whose `item` is `entity`, each its
+/// id and its value as text, as a direct action sends it as read; a
+/// secret's whether one is set.
+fn form_as_read(
+    parts: &[&serde_json::Value],
+    entity: &serde_json::Value,
+) -> Vec<(String, Option<String>)> {
+    let form = parts
+        .iter()
+        .find(|part| part["type"] == "form" && part["item"] == *entity)
+        .unwrap_or_else(|| panic!("no Settings tab draws a form on {entity}"));
+    form["fields"]
+        .as_array()
+        .expect("a form's fields")
+        .iter()
+        .map(|field| {
+            let kind = &field["kind"];
+            let read = kind.get("value").or_else(|| kind.get("set"));
+            (field["id"].to_string(), read.map(as_text))
+        })
+        .collect()
+}
+
+/// `value` as a form's field hands it on: a string as it is, any other as
+/// its JSON (`true`, `false`).
+fn as_text(value: &serde_json::Value) -> String {
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
 /// The kinds of block `address` answers, by their wire `type`.
