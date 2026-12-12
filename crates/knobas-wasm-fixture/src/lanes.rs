@@ -648,7 +648,8 @@ pub fn lane(source: &str, (key, name, _): (&str, &str, i64)) -> SyncItem {
 
 /// A lane's payload: its key and name, and from the 1.15.0 build its
 /// settings (#2872) and their versions (#2876), so a save or a revert that
-/// lands changes the lane in the mirror.
+/// lands changes the lane in the mirror, and whether its gate code is set
+/// (#2875), never the code.
 fn payload(key: &str, name: &str) -> Value {
     #[cfg_attr(not(since_1_15), allow(unused_mut))]
     let mut payload = json!({ "key": format!("lane-{key}"), "name": name });
@@ -659,6 +660,8 @@ fn payload(key: &str, name: &str) -> Value {
     #[cfg(since_1_15)]
     if let Some(history) = crate::lane_settings::History::of(key) {
         payload["versions"] = history.to_json();
+        // Whether its gate code is set, never the code (#2875).
+        payload["gate"] = serde_json::Value::Bool(crate::lane_settings::gate_set(key));
     }
     payload
 }

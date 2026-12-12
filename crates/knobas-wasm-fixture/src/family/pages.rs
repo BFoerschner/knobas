@@ -682,6 +682,10 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
         descriptor.direct_actions.push(
             knobas_adapter_sdk::spi::direct::DirectDecl::new(crate::lane_settings::TEST).checking(),
         );
+        // Its *Save*, sent directly where the gate code changed (#2875).
+        descriptor.direct_actions.push(
+            knobas_adapter_sdk::spi::direct::DirectDecl::new(crate::lane_settings::SAVE),
+        );
     }
 }
 
@@ -849,10 +853,11 @@ fn lane_settings(
 ) -> Option<(
     crate::lane_settings::Settings,
     crate::lane_settings::History,
+    bool,
 )> {
-    use crate::lane_settings::{History, Settings};
+    use crate::lane_settings::{History, Settings, gate_set};
     match records {
-        None => Some((Settings::at(lane, now)?, History::of(lane)?)),
+        None => Some((Settings::at(lane, now)?, History::of(lane)?, gate_set(lane))),
         Some(records) => records
             .iter()
             .find(|record| {
@@ -864,7 +869,9 @@ fn lane_settings(
                 // its settings alone.
                 let history = History::from_json(&record.payload["versions"])
                     .unwrap_or_else(|| History::only(settings.clone()));
-                Some((settings, history))
+                // Whether a gate code is set, never the code (#2875).
+                let gate = record.payload["gate"].as_bool().unwrap_or(false);
+                Some((settings, history, gate))
             }),
     }
 }
@@ -1079,8 +1086,8 @@ fn yard(
     {
         blocks[0]["pace"] = json!("1m");
         blocks.push(match lane_settings(lane, records, now) {
-            Some((settings, history)) => {
-                crate::lane_settings::tab(source, lane, &settings, &history)
+            Some((settings, history, gate)) => {
+                crate::lane_settings::tab(source, lane, &settings, &history, gate)
             }
             None => json!({ "type": "text", "markdown": false, "text": format!("The yard has no lane {lane:?}.") }),
         });

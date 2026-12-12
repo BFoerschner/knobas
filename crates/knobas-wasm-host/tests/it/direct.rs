@@ -167,7 +167,10 @@ async fn a_lane_s_test_crosses_with_its_secret_and_answers_its_line_or_its_reaso
     let source = asking(&address, "yard", json!({}));
     assert_eq!(
         source.descriptor().direct_actions,
-        [DirectDecl::new("test_lane_settings").checking()]
+        [
+            DirectDecl::new("test_lane_settings").checking(),
+            DirectDecl::new("save_lane_settings"),
+        ]
     );
     assert_eq!(
         source.direct_action(tested("yard", "35")).await.unwrap(),
@@ -273,20 +276,20 @@ async fn a_direct_action_the_yard_hung_up_on_is_never_sent_again() {
     assert_eq!(connections.load(Ordering::SeqCst), 1, "on one connection");
 }
 
-/// A source action the descriptor does not declare direct (the lane's
-/// *Save*, which is queued) is refused by name, and nothing reaches the
+/// A source action the descriptor does not declare direct (a version's
+/// *Revert…*, which is queued) is refused by name, and nothing reaches the
 /// yard: the host does not call the component, which would send it
 /// (`"performs_undeclared"`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_action_not_declared_direct_is_refused_with_nothing_sent() {
     let (address, received, _) = stand_in(Answers::Fine).await;
     let source = asking(&address, "yard", json!({ "performs_undeclared": true }));
-    let mut save = tested("yard", "35");
-    save.id = "save_lane_settings".into();
-    let answer = source.direct_action(save).await;
+    let mut revert = tested("yard", "35");
+    revert.id = "revert_lane_settings".into();
+    let answer = source.direct_action(revert).await;
     assert!(
         matches!(&answer, Err(SourceError::Protocol { status: None, message })
-            if message.contains("\"save_lane_settings\"") && message.contains("nothing was sent")),
+            if message.contains("\"revert_lane_settings\"") && message.contains("nothing was sent")),
         "{answer:?}"
     );
     assert!(received.lock().unwrap().is_empty());
@@ -304,5 +307,132 @@ async fn a_1_14_component_declares_no_direct_action() {
     assert!(
         matches!(answer, Err(SourceError::Protocol { status: None, .. })),
         "{answer:?}"
+    );
+}
+
+/// A lane's *Save* sent directly (#2875), as the shell sends it where the
+/// gate code changed: every field of the form, `changed` edited, and the
+/// gate code `typed`, or left empty.
+fn saved(source: &str, lane: &str, changed: &[(&str, &str)], typed: Option<&str>) -> DirectAction {
+    let read = [
+        ("key", format!("lane-{lane}")),
+        ("name", format!("{}{} lane", lane[..1].to_uppercase(), &lane[1..])),
+        ("note", String::new()),
+        ("speed", if lane == "feeder" { "40" } else { "25" }.to_owned()),
+        ("mode", if lane == "feeder" { "rush" } else { "steady" }.to_owned()),
+        ("night", "false".to_owned()),
+    ];
+    let mut fields: Vec<DirectField> = read
+        .into_iter()
+        .map(|(id, read)| {
+            let edited = changed
+                .iter()
+                .find(|(one, _)| *one == id)
+                .map_or_else(|| read.clone(), |(_, value)| (*value).to_owned());
+            DirectField::Plain {
+                id: id.into(),
+                read,
+                edited,
+            }
+        })
+        .collect();
+    fields.push(DirectField::Secret {
+        id: "gate".into(),
+        set: lane == "reefer",
+        edited: typed.map(SecretText::new),
+    });
+    DirectAction {
+        id: "save_lane_settings".into(),
+        entity: format!("{source}:lane-{lane}"),
+        address: None,
+        fields,
+    }
+}
+
+/// **A Save that changes the gate code goes direct** (#2875): sent at once,
+/// it answers done, hands the yard the code as typed, once, and the lane's
+/// *Settings* then say only that a code is set, with the speed limit it
+/// changed beside it; the newest version notes the code changed and holds
+/// none of it, and nothing the page draws does. The fixture logs what it
+/// was handed, and the host drops that line. A save the fixture would
+/// refuse answers its reason, and a blank code is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_that_changes_the_gate_code_is_sent_directly_and_keeps_only_that_one_is_set() {
+    use knobas_source::page::PageAddress;
+    use knobas_source::view::{Block, FormKind};
+    const ID: &str = "yard-gate-2875";
+    let lines = crate::limits::logged();
+    let (address, received, _) = stand_in(Answers::Fine).await;
+    let source = asking(&address, ID, json!({}));
+    let settings = |lane: &str| {
+        let mut at = PageAddress::new("wasm-fixture:survey-desk", "");
+        at.state.insert("scope".into(), vec![lane.into()]);
+        at.state.insert("tab".into(), vec!["settings".into()]);
+        at
+    };
+    let gate_of = |view: &knobas_source::view::SourceView| match view.every_block().last() {
+        Some(Block::Form { fields, .. }) => fields
+            .iter()
+            .find(|field| field.id == "gate")
+            .map(|field| field.kind.clone()),
+        other => panic!("a form: {other:?}"),
+    };
+    let before = source.page_view(&settings("feeder")).await.unwrap().unwrap();
+    assert_eq!(gate_of(&before), Some(FormKind::Secret { set: false }));
+
+    let answer = source
+        .direct_action(saved(ID, "feeder", &[("speed", "35")], Some(GATE)))
+        .await
+        .expect("the save answers");
+    assert_eq!(answer, DirectAnswer::Done { line: None });
+    let sent = received.lock().unwrap().clone();
+    assert_eq!(sent.len(), 2, "a read and a hand-over: {sent:?}");
+    assert!(sent[0].starts_with("GET /yard/feeder "), "{sent:?}");
+    assert!(
+        sent[1].starts_with("PUT /yard/feeder/save ") && sent[1].contains(GATE),
+        "the yard is handed the gate code as typed: {sent:?}"
+    );
+
+    let after = source.page_view(&settings("feeder")).await.unwrap().unwrap();
+    assert_eq!(gate_of(&after), Some(FormKind::Secret { set: true }));
+    let drawn = serde_json::to_string(&after).unwrap();
+    assert!(!drawn.contains(GATE), "the page holds the gate code: {drawn}");
+    assert!(
+        drawn.contains(r#"{"type":"text","text":"Speed limit 35; Gate code changed"}"#),
+        "the newest version notes the change: {drawn}"
+    );
+
+    let refused = source
+        .direct_action(saved(ID, "reefer", &[("name", " ")], Some("Quay-4")))
+        .await
+        .expect("a refusal is an answer");
+    assert_eq!(
+        refused,
+        DirectAnswer::Refused {
+            reason: "a lane's name can't be blank".into()
+        }
+    );
+    let blank = source
+        .direct_action(saved(ID, "reefer", &[], Some("  ")))
+        .await
+        .expect("a refusal is an answer");
+    assert_eq!(
+        blank,
+        DirectAnswer::Refused {
+            reason: "a gate code can't be blank".into()
+        }
+    );
+
+    let ours: Vec<String> = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(source, _)| source == ID)
+        .map(|(_, message)| message.clone())
+        .collect();
+    assert!(
+        ours.iter()
+            .all(|line| !line.contains("saving the settings") && !line.contains(GATE)),
+        "the values reached the log: {ours:?}"
     );
 }

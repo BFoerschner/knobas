@@ -1073,10 +1073,10 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
         tabs.iter().all(|tab| tab.name != "Settings"),
         "the yard's own head: {tabs:?}"
     );
-    for (lane, name, speed, mode, night) in [
-        ("reefer", "Reefer lane", "25", "steady", false),
-        ("feeder", "Feeder lane", "40", "rush", false),
-        ("rail", "Rail lane", "15", "quiet", true),
+    for (lane, name, speed, mode, night, gate) in [
+        ("reefer", "Reefer lane", "25", "steady", false, true),
+        ("feeder", "Feeder lane", "40", "rush", false, false),
+        ("rail", "Rail lane", "15", "quiet", true, false),
     ] {
         let view = source.page_view(&settings_of(lane)).await.unwrap().unwrap();
         assert_eq!(
@@ -1164,6 +1164,8 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
                     }
                 ),
                 ("night", false, &FormKind::OnOff { value: night }),
+                // Whether a gate code is set, never the code (#2875).
+                ("gate", false, &FormKind::Secret { set: gate }),
             ]
         );
         assert_eq!(fields[3].hint.as_deref(), Some("km/h"));

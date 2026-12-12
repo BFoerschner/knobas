@@ -3,9 +3,9 @@
 //!
 //! A lane, opened from its row in the rail (`scope=<lane key>`), has a third
 //! head tab, *Settings* (`tab=settings`), read at a pace of `1m`. Its form
-//! targets the lane's item and has one field of each kind but secret: the
-//! lane's key (read-only), its name, a note, a speed limit (a number, in
-//! km/h), a mode (a choice) and night shifts (on/off). *Save* is the source
+//! targets the lane's item and has one field of each kind: the lane's key
+//! (read-only), its name, a note, a speed limit (a number, in km/h), a mode
+//! (a choice), night shifts (on/off) and a gate code (a secret, #2875). *Save* is the source
 //! action [`SAVE`], queued with the changed fields' new values by id. The
 //! fixture keeps a lane's settings in its kept memory (the component's memory
 //! alone) once a save lands, and until then each lane has its own first
@@ -22,6 +22,18 @@
 //! there first, reading the lane (`GET <test_asks>/yard/<lane>`) and then
 //! handing it the values (`PUT <test_asks>/yard/<lane>/test`), so a host test
 //! can see each request sent once and its refusal's words redacted.
+//!
+//! **The gate code** (#2875) is a secret: the form says only whether one is
+//! set, and a *Save* that changes it is sent directly ([`save`], the same
+//! source action [`SAVE`], declared direct as well), never queued. The
+//! fixture keeps the code in its kept memory alone ([`GATE`]); the lane's
+//! payload, its versions and the page say only whether one is set, and a
+//! version notes that the code changed, never what it is. A direct save
+//! refuses what a queued one refuses, with the same reason, and a blank
+//! code. It logs what it was handed, the code among it, which the host
+//! drops while it runs; with `test_asks` it reads the lane and hands the
+//! yard the values (`PUT <test_asks>/yard/<lane>/save`) first, as *Test*
+//! does.
 //!
 //! Beside the form stands the lane's history (#2876, [`tab`]): a *table* of
 //! its versions in a *side panel*, one row a version, newest first, the
@@ -44,7 +56,7 @@
 use crate::lanes;
 use knobas_adapter_sdk::log::{Level, log};
 use knobas_adapter_sdk::spi::Tone;
-use knobas_adapter_sdk::spi::direct::{DirectAction, DirectAnswer, DirectLine};
+use knobas_adapter_sdk::spi::direct::{DirectAction, DirectAnswer, DirectField, DirectLine};
 use knobas_adapter_sdk::{SourceError, WriteReceipt, memory};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -62,6 +74,16 @@ pub(crate) const REVERT: &str = "revert_lane_settings";
 /// The source action a lane's *Test* sends directly, declared a check
 /// (#2874).
 pub(crate) const TEST: &str = "test_lane_settings";
+
+/// What the kept memory holds a lane's gate code under, before its key
+/// (#2875): the code itself, which nothing else holds.
+const GATE: &str = "lane-gate-";
+
+/// The gate code's field id.
+const GATE_FIELD: &str = "gate";
+
+/// The lanes whose gate code is set before any save.
+const GATED: [&str; 1] = ["reefer"];
 
 /// The fastest a lane may be set to, in km/h: *Test* refuses a speed limit
 /// over it.
@@ -204,13 +226,14 @@ const SAID: [(&str, Say); 5] = [
 
 /// What changed from `before` to `after`: each changed field as `Label
 /// value`, the value it took (the version before holds what it was, and a
-/// table cell is cut, not wrapped); `First settings` where there is no
+/// table cell is cut, not wrapped), and `Gate code changed` where `gate`
+/// says so, never the code (#2875); `First settings` where there is no
 /// version before.
-fn changes(before: Option<&Settings>, after: &Settings) -> String {
+fn changes(before: Option<&Settings>, after: &Settings, gate: bool) -> String {
     let Some(before) = before else {
         return "First settings".to_owned();
     };
-    let said: Vec<String> = SAID
+    let mut said: Vec<String> = SAID
         .iter()
         .filter_map(|(label, say)| {
             let (was, is) = (say(before), say(after));
@@ -225,6 +248,9 @@ fn changes(before: Option<&Settings>, after: &Settings) -> String {
             changed.then(|| format!("{label} {}", word(is)))
         })
         .collect();
+    if gate {
+        said.push("Gate code changed".to_owned());
+    }
     if said.is_empty() {
         "Nothing changed".to_owned()
     } else {
@@ -243,6 +269,9 @@ pub(crate) struct Version {
     /// The version a revert went back to.
     from: Option<u32>,
     settings: Settings,
+    /// The gate code changed in it (#2875): the code is no setting, so no
+    /// version holds it, and none puts it back.
+    gate: bool,
 }
 
 /// A lane's versions, oldest first, never empty (#2876).
@@ -268,6 +297,7 @@ impl History {
                     at: None,
                     from: None,
                     settings: first(key).unwrap_or_else(|| settings.clone()),
+                    gate: false,
                 }])
             });
         if versions.newest().settings != settings {
@@ -277,6 +307,7 @@ impl History {
                 at: None,
                 from: None,
                 settings,
+                gate: false,
             });
         }
         Some(versions)
@@ -290,6 +321,7 @@ impl History {
             at: None,
             from: None,
             settings,
+            gate: false,
         }])
     }
 
@@ -308,6 +340,7 @@ impl History {
                         .and_then(Value::as_u64)
                         .and_then(|n| u32::try_from(n).ok()),
                     settings: Settings::from_json(one.get("settings")?)?,
+                    gate: one.get("gate").and_then(Value::as_bool).unwrap_or(false),
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -318,7 +351,13 @@ impl History {
     pub(crate) fn to_json(&self) -> Value {
         self.0
             .iter()
-            .map(|v| json!({ "number": v.number, "at": v.at, "from": v.from, "settings": v.settings.to_json() }))
+            .map(|v| {
+                let mut one = json!({ "number": v.number, "at": v.at, "from": v.from, "settings": v.settings.to_json() });
+                if v.gate {
+                    one["gate"] = json!(true);
+                }
+                one
+            })
             .collect()
     }
 
@@ -368,7 +407,7 @@ impl History {
                     "cells": [
                         { "type": "key", "key": format!("Version {}", version.number), "second": second },
                         version.at.map(|at| json!({ "type": "instant", "at": lanes::spelled(at) })),
-                        { "type": "text", "text": changes(n.checked_sub(1).map(|before| &self.0[before].settings), &version.settings) },
+                        { "type": "text", "text": changes(n.checked_sub(1).map(|before| &self.0[before].settings), &version.settings, version.gate) },
                     ],
                 })
             })
@@ -388,12 +427,14 @@ impl History {
 }
 
 /// Keeps `settings` as lane `lane`'s settings and its newest version, at
-/// `at` on the yard's clock, reverting to version `from` where one is named.
+/// `at` on the yard's clock, reverting to version `from` where one is named,
+/// noting that its gate code changed where `gate` says so.
 fn keep(
     lane: &str,
     settings: Settings,
     at: Option<i64>,
     from: Option<u32>,
+    gate: bool,
 ) -> Result<WriteReceipt, SourceError> {
     let Some(History(mut versions)) = History::of(lane) else {
         return Err(SourceError::protocol(format!(
@@ -413,6 +454,7 @@ fn keep(
         at,
         from,
         settings,
+        gate,
     });
     memory::set_text(
         &format!("{VERSIONS}{lane}"),
@@ -439,9 +481,16 @@ fn first(key: &str) -> Option<Settings> {
     })
 }
 
+/// Whether lane `key` has a gate code set (#2875): one a save kept, or one
+/// it had from the start.
+pub(crate) fn gate_set(key: &str) -> bool {
+    GATED.contains(&key) || memory::get_text(&format!("{GATE}{key}")).is_some()
+}
+
 /// The *form* of lane `key`'s `settings`, on `source`, targeting the lane's
-/// item and saved by [`SAVE`].
-pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
+/// item and saved by [`SAVE`]; its gate code says only whether one is `gate`
+/// set.
+pub(crate) fn form(source: &str, key: &str, settings: &Settings, gate: bool) -> Value {
     let options: Vec<Value> = MODES
         .iter()
         .map(|(value, label)| json!({ "value": value, "label": label }))
@@ -461,6 +510,8 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
             { "id": "mode", "label": "Mode", "kind": { "type": "choice", "value": settings.mode, "options": options } },
             { "id": "night", "label": "Night shifts", "description": "The lane runs between 22:00 and 06:00 too.",
               "kind": { "type": "on_off", "value": settings.night } },
+            { "id": GATE_FIELD, "label": "Gate code", "description": "What opens the lane's gate. The yard never sends it back.",
+              "kind": { "type": "secret", "set": gate } },
         ],
         "save": { "id": SAVE },
         "test": { "id": TEST },
@@ -471,12 +522,18 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings) -> Value {
 /// `history` in a side panel beside the form of its `settings`. The panel
 /// holds every column's least and the row actions' 156 px, and shares
 /// the rest of the room with the form, so a narrower window narrows both.
-pub(crate) fn tab(source: &str, key: &str, settings: &Settings, history: &History) -> Value {
+pub(crate) fn tab(
+    source: &str,
+    key: &str,
+    settings: &Settings,
+    history: &History,
+    gate: bool,
+) -> Value {
     json!({
         "type": "side_panel",
         "width": { "type": "wrap", "px": 440 },
         "panel": history.table(source, key),
-        "main": form(source, key, settings),
+        "main": form(source, key, settings, gate),
     })
 }
 
@@ -502,7 +559,7 @@ pub(crate) fn write(
             .and_then(|now| Settings::at(lane, now))
             .unwrap_or(settings);
         let saved = drawn.with(fields).map_err(SourceError::protocol)?;
-        return keep(lane, saved, at, None);
+        return keep(lane, saved, at, None, false);
     }
     let asked = fields.get("version").map_or("", String::as_str);
     let Some(version) = versions.iter().find(|v| v.number.to_string() == asked) else {
@@ -515,7 +572,125 @@ pub(crate) fn write(
             "version {asked} is lane {lane}'s settings already"
         )));
     }
-    keep(lane, version.settings.clone(), at, Some(version.number))
+    keep(lane, version.settings.clone(), at, Some(version.number), false)
+}
+
+/// Ask the yard at `asks` about lane `lane` before a direct action
+/// (`what`: `test` or `save`): read the lane, as an adapter checks inside
+/// the action that its target has not moved, a read the host sends once,
+/// and the SDK reads so (a hang-up is unconfirmed); then hand it every
+/// `edited` value. A status the yard refuses with fails it with the yard's
+/// words.
+fn ask(
+    asks: &str,
+    lane: &str,
+    what: &str,
+    edited: &BTreeMap<&str, &str>,
+) -> Result<(), SourceError> {
+    let client = knobas_adapter_sdk::http::Client::new("");
+    let now = client.exchange(client.get(&format!("{asks}/yard/{lane}")).sent_once())?;
+    if !(200..300).contains(&now.status) {
+        return Err(SourceError::Protocol {
+            status: Some(now.status),
+            message: now.text(),
+        });
+    }
+    let url = format!("{asks}/yard/{lane}/{what}");
+    let body = serde_json::to_vec(edited).expect("the values serialize");
+    let hop = crate::fetch::send(knobas_adapter_sdk::http::Method::Put, &url, &body)?;
+    if !(200..300).contains(&hop.status) {
+        return Err(SourceError::Protocol {
+            status: Some(hop.status),
+            message: hop.body,
+        });
+    }
+    Ok(())
+}
+
+/// The lane a direct action targets, by its bare key (`reefer`).
+fn lane_of(action: &DirectAction) -> &str {
+    let key = action
+        .entity
+        .split_once(':')
+        .map_or(action.entity.as_str(), |(_, key)| key);
+    key.strip_prefix("lane-").unwrap_or(key)
+}
+
+/// Every field's value as edited, a secret's as typed (empty where it was
+/// left so): what a direct action hands the yard.
+fn edited_of(action: &DirectAction) -> BTreeMap<&str, &str> {
+    action
+        .fields
+        .iter()
+        .map(|field| {
+            let value = field
+                .edited()
+                .or_else(|| field.secret().map(|s| s.expose()))
+                .unwrap_or_default();
+            (field.id(), value)
+        })
+        .collect()
+}
+
+/// Send [`SAVE`] directly for `action` (#2875), a *Save* that changes the
+/// gate code, at `at` on the yard's clock: the changed fields set on the
+/// settings as the form drew them, the gate code kept where one was typed,
+/// and the whole kept as the lane's newest version, which notes the code
+/// changed and never holds it. Refused with the fixture's reason where a
+/// queued save would be, and for a blank code. It logs what it was handed,
+/// the code among it, which the host drops while it runs. Where `asks`
+/// names a yard it asks there first, as [`test`] does.
+pub(crate) fn save(
+    asks: &str,
+    action: &DirectAction,
+    at: Option<i64>,
+) -> Result<DirectAnswer, SourceError> {
+    let lane = lane_of(action);
+    let Some(settings) = Settings::of(lane) else {
+        return Err(SourceError::protocol(format!(
+            "the yard has no lane {:?}",
+            action.entity
+        )));
+    };
+    let edited = edited_of(action);
+    log(
+        Level::Info,
+        &format!("saving the settings of lane {lane}: {edited:?}"),
+    );
+    if !asks.is_empty() {
+        ask(asks, lane, "save", &edited)?;
+    }
+    let refused = |reason: String| Ok(DirectAnswer::Refused { reason });
+    let mut code = None;
+    let mut changed = BTreeMap::new();
+    for field in &action.fields {
+        match field {
+            DirectField::Secret { id, edited, .. } if id == GATE_FIELD => code = edited.as_ref(),
+            DirectField::Secret { id, .. } => {
+                return refused(format!("a lane's settings have no secret {id:?}"));
+            }
+            DirectField::Plain { id, read, edited } if read != edited => {
+                changed.insert(id.clone(), edited.clone());
+            }
+            DirectField::Plain { .. } => {}
+        }
+    }
+    if code.is_some_and(|code| code.expose().trim().is_empty()) {
+        return refused("a gate code can't be blank".to_owned());
+    }
+    // The settings as the form drew them, an inspection under way included (#2873).
+    let drawn = at
+        .and_then(|now| Settings::at(lane, now))
+        .unwrap_or(settings);
+    let saved = match drawn.with(&changed) {
+        Ok(saved) => saved,
+        Err(reason) => return refused(reason),
+    };
+    if let Some(code) = code {
+        memory::set_text(&format!("{GATE}{lane}"), code.expose()).map_err(SourceError::protocol)?;
+    }
+    keep(lane, saved, at, None, code.is_some())?;
+    Ok(DirectAnswer::Done { line: None })
 }
 
 /// Send [`TEST`] for `action`, a direct check of a lane's settings (#2874):
@@ -526,52 +701,20 @@ pub(crate) fn write(
 /// edited value, each request once; a status the yard refuses with fails it
 /// with the yard's words.
 pub(crate) fn test(asks: &str, action: &DirectAction) -> Result<DirectAnswer, SourceError> {
-    let key = action
-        .entity
-        .split_once(':')
-        .map_or(action.entity.as_str(), |(_, key)| key);
-    let lane = key.strip_prefix("lane-").unwrap_or(key);
+    let lane = lane_of(action);
     let Some(settings) = Settings::of(lane) else {
         return Err(SourceError::protocol(format!(
-            "the yard has no lane {key:?}"
+            "the yard has no lane {:?}",
+            action.entity
         )));
     };
-    let edited: BTreeMap<&str, &str> = action
-        .fields
-        .iter()
-        .map(|field| {
-            let value = field
-                .edited()
-                .or_else(|| field.secret().map(|s| s.expose()))
-                .unwrap_or_default();
-            (field.id(), value)
-        })
-        .collect();
+    let edited = edited_of(action);
     log(
         Level::Info,
         &format!("testing the settings of lane {lane}: {edited:?}"),
     );
     if !asks.is_empty() {
-        // First the lane as the yard holds it now, as an adapter checks
-        // inside the action that its target has not moved: a read the host
-        // sends once, and the SDK reads so (a hang-up is unconfirmed).
-        let client = knobas_adapter_sdk::http::Client::new("");
-        let now = client.exchange(client.get(&format!("{asks}/yard/{lane}")).sent_once())?;
-        if !(200..300).contains(&now.status) {
-            return Err(SourceError::Protocol {
-                status: Some(now.status),
-                message: now.text(),
-            });
-        }
-        let url = format!("{asks}/yard/{lane}/test");
-        let body = serde_json::to_vec(&edited).expect("the values serialize");
-        let hop = crate::fetch::send(knobas_adapter_sdk::http::Method::Put, &url, &body)?;
-        if !(200..300).contains(&hop.status) {
-            return Err(SourceError::Protocol {
-                status: Some(hop.status),
-                message: hop.body,
-            });
-        }
+        ask(asks, lane, "test", &edited)?;
     }
     let speed = edited
         .get("speed")
