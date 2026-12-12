@@ -1800,7 +1800,8 @@ impl Adapter for Fixture {
         family::passwords::passwords_write(self, write)
     }
 
-    /// A lane's *Test* (#2874), the one source action it sends directly;
+    /// A lane's *Test* (#2874) and its *Save* where the gate code changed
+    /// (#2875), the source actions it sends directly;
     /// any other is refused by name, unless `"performs_undeclared"` makes it
     /// answer every one, so a test sees the host refuse it first.
     #[cfg(since_1_15)]
@@ -1811,6 +1812,10 @@ impl Adapter for Fixture {
         self.healthy()?;
         if action.id == lane_settings::TEST {
             return lane_settings::test(&self.test_asks, &action);
+        }
+        // A *Save* that changes the gate code (#2875).
+        if action.id == lane_settings::SAVE {
+            return lane_settings::save(&self.test_asks, &action, self.lanes);
         }
         if self.performs_undeclared {
             if !self.test_asks.is_empty() {

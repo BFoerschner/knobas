@@ -1029,7 +1029,9 @@ impl SourceView {
     /// address under those. *Test* is also one that `direct`, the
     /// descriptor's [`direct_actions`](crate::SourceDescriptor::direct_actions),
     /// declares as a check (#2874): the shell sends it directly and reads
-    /// nothing after it. Battery clause 46.
+    /// nothing after it. A form that holds a secret field saves by an action
+    /// `direct` declares and no check (#2875): a *Save* that changes the
+    /// secret is a direct write. Battery clause 46.
     ///
     /// # Errors
     ///
@@ -1100,7 +1102,10 @@ impl SourceView {
                             ));
                         }
                     }
-                    FormKind::Text { .. } | FormKind::LongText { .. } | FormKind::OnOff { .. } => {}
+                    FormKind::Text { .. }
+                    | FormKind::LongText { .. }
+                    | FormKind::OnOff { .. }
+                    | FormKind::Secret { .. } => {}
                 }
             }
             for (what, action) in [("save", Some(save)), ("test", test.as_ref())] {
@@ -1113,6 +1118,18 @@ impl SourceView {
                         action.id
                     ));
                 }
+            }
+            if let Some(secret) = fields
+                .iter()
+                .find(|field| matches!(field.kind, FormKind::Secret { .. }))
+                && !direct.iter().any(|decl| decl.id == save.id && !decl.check)
+            {
+                return Err(format!(
+                    "form {form} holds the secret {:?} and is saved by source action {:?}, which the \
+                     descriptor does not declare as a direct write: a save that changes a secret is sent \
+                     directly, so add {{\"id\": {:?}}} to `direct_actions`, with no `check`",
+                    secret.id, save.id, save.id
+                ));
             }
             if let Some(test) = test
                 && !direct.iter().any(|decl| decl.id == test.id && decl.check)
@@ -3171,6 +3188,9 @@ pub struct FormField {
 /// - `choice`: one of `options`, by its value, which is among them (clause
 ///   46).
 /// - `on_off`: a switch.
+/// - `secret` (#2875): no value, only whether one is set. A form that holds
+///   one saves by a source action the descriptor declares direct and no
+///   check (clause 46), since a *Save* that changes it is sent directly.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export_to = "entity.ts")]
@@ -3190,6 +3210,12 @@ pub enum FormKind {
     },
     OnOff {
         value: bool,
+    },
+    /// A secret (#2875): no value, only whether one is `set`. The shell
+    /// shows it empty, says *set* or *not set*, and a *Save* that changes it
+    /// is a direct write.
+    Secret {
+        set: bool,
     },
 }
 
@@ -4269,6 +4295,42 @@ mod tests {
                 .check_forms(&declared, &direct),
             Ok(())
         );
+        // #2875: a secret carries only whether one is set, and a form that
+        // holds one saves by an action declared direct and no check, since a
+        // save that changes it is a direct write.
+        let secret = |f: &mut serde_json::Value| {
+            f["fields"].as_array_mut().unwrap().push(serde_json::json!({
+                "id": "gate", "label": "Gate code", "kind": { "type": "secret", "set": true },
+            }));
+        };
+        let with_secret = |save: &'static str| {
+            with(&move |f| {
+                secret(f);
+                f["save"]["id"] = save.into();
+            })
+        };
+        assert_eq!(
+            with_secret("store_lane").check_forms(&declared, &direct),
+            Ok(())
+        );
+        for save in ["save_lane", "test_lane"] {
+            let error = with_secret(save)
+                .check_forms(&declared, &direct)
+                .expect_err(save);
+            assert!(
+                error.starts_with(&format!(
+                    "form \"Reefer lane\" holds the secret \"gate\" and is saved by source action \
+                     {save:?}, which the descriptor does not declare as a direct write"
+                )),
+                "{error}"
+            );
+        }
+        let wire = serde_json::to_value(match with_secret("store_lane").every_block().first() {
+            Some(Block::Form { fields, .. }) => fields[5].kind.clone(),
+            other => panic!("{other:?}"),
+        })
+        .unwrap();
+        assert_eq!(wire, serde_json::json!({ "type": "secret", "set": true }));
     }
 
     /// #2872: a form's optional parts are left out on the wire when unset,

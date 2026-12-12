@@ -1107,7 +1107,9 @@ where
     //     field labelled, its id not blank and apart from the form's others,
     //     a choice holding a value among its options, a number holding a
     //     number or nothing, and its *Save* and *Test* source actions the
-    //     descriptor declares -- see `SourceView::check_forms`. Held in this
+    //     descriptor declares, *Test* a direct check and, where the form
+    //     holds a secret, *Save* a direct write (#2875) -- see
+    //     `SourceView::check_forms`. Held in this
     //     loop, the tabs it reads included, and on the addresses a page's
     //     rail opens, which this loop reads too (a lane's *Settings* tab).
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
@@ -4059,6 +4061,9 @@ mod tests {
         /// the descriptor declares but not as a direct check (clause 46,
         /// #2874).
         DrawsAFormTestedByAQueuedAction,
+        /// The same as `DrawsAFormOnATab`, whose form holds a secret, its
+        /// *Save* `save_thing` declared no direct action (clause 46, #2875).
+        DrawsASecretSavedByAQueuedAction,
         /// Declares the source action `add_label` and `ship_label` as a
         /// direct action, which `source_actions` does not list (clause 47,
         /// #2874).
@@ -4197,6 +4202,7 @@ mod tests {
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
                     | Behavior::DrawsAFormTestedByAQueuedAction
+                    | Behavior::DrawsASecretSavedByAQueuedAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
                     | Behavior::PerformsAnUndeclaredSourceAction
@@ -4316,7 +4322,8 @@ mod tests {
                         | Behavior::DrawsAFormWithAChoiceOffItsOptions
                         | Behavior::DrawsAFormSavingAnUndeclaredAction
                         | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
-                        | Behavior::DrawsAFormTestedByAQueuedAction => {
+                        | Behavior::DrawsAFormTestedByAQueuedAction
+                        | Behavior::DrawsASecretSavedByAQueuedAction => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4380,6 +4387,7 @@ mod tests {
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
                     | Behavior::DrawsAFormTestedByAQueuedAction
+                    | Behavior::DrawsASecretSavedByAQueuedAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction => {
                         vec!["source_action".into()]
@@ -4401,7 +4409,8 @@ mod tests {
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
-                    | Behavior::DrawsAFormTestedByAQueuedAction => {
+                    | Behavior::DrawsAFormTestedByAQueuedAction
+                    | Behavior::DrawsASecretSavedByAQueuedAction => {
                         vec!["save_thing".into(), "check_thing".into()]
                     }
                     _ => Vec::new(),
@@ -4413,6 +4422,14 @@ mod tests {
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
                     | Behavior::DrawsAFormTestedByAQueuedAction => {
+                        // A save that changes the form's secret is sent
+                        // directly (#2875).
+                        vec![
+                            crate::direct::DirectDecl::new("save_thing"),
+                            crate::direct::DirectDecl::new("check_thing").checking(),
+                        ]
+                    }
+                    Behavior::DrawsASecretSavedByAQueuedAction => {
                         vec![crate::direct::DirectDecl::new("check_thing").checking()]
                     }
                     Behavior::DeclaresADirectActionItDoesNotPerform => {
@@ -5220,7 +5237,8 @@ mod tests {
                 Behavior::DrawsAFormNamedAlikeWhereItsRailLeads => {
                     Some(("name", "day", "save_thing"))
                 }
-                Behavior::DrawsAFormTestedByAQueuedAction => Some(("mode", "day", "save_thing")),
+                Behavior::DrawsAFormTestedByAQueuedAction
+                | Behavior::DrawsASecretSavedByAQueuedAction => Some(("mode", "day", "save_thing")),
                 _ => None,
             };
             let test = if self.behavior == Behavior::DrawsAFormTestedByAQueuedAction {
@@ -5242,6 +5260,7 @@ mod tests {
                             { "id": "name", "label": "Name", "kind": { "type": "text", "value": "One" } },
                             { "id": second, "label": "Mode", "kind": { "type": "choice", "value": value,
                               "options": [{ "value": "day", "label": "Day" }, { "value": "night", "label": "Night" }] } },
+                            { "id": "code", "label": "Code", "kind": { "type": "secret", "set": true } },
                         ],
                         "save": { "id": save }, "test": { "id": test } })
                 } else {
@@ -6751,6 +6770,18 @@ mod tests {
             Behavior::DrawsAFormTestedByAQueuedAction,
             "clause 46: the test of form \"A thing\" is source action \"save_thing\", which the descriptor \
              does not declare as a direct check",
+        )
+        .await;
+    }
+
+    /// A save that changes a secret is a direct write (#2875), so a form
+    /// that holds one saves by an action declared direct, and no check.
+    #[tokio::test]
+    async fn rejects_a_form_holding_a_secret_saved_by_an_action_not_declared_direct() {
+        rejects(
+            Behavior::DrawsASecretSavedByAQueuedAction,
+            "clause 46: form \"A thing\" holds the secret \"code\" and is saved by source action \
+             \"save_thing\", which the descriptor does not declare as a direct write",
         )
         .await;
     }

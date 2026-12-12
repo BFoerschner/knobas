@@ -12,7 +12,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
-import { fakeLaneTest, widenLaneForms } from "./views/lane-settings";
+import { fakeLaneDirect, widenLaneForms } from "./views/lane-settings";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
@@ -1010,7 +1010,7 @@ export function handlers(): Handlers {
       return view;
     },
     // A form's *Test* (#2874): sent directly, answered at once, kept nowhere, as the fixture answers it.
-    direct_action: (args) => fakeLaneTest(args["action"] as DirectAction),
+    direct_action: (args) => fakeLaneDirect(args["action"] as DirectAction),
     // A transfer's message (#2842): its bytes, and the steps the fake knows run on them, as the fixture's.
     loose_bytes: (args) => {
       const at = args["at"] as LooseAt;

@@ -286,7 +286,8 @@ pub async fn page_view<R: tauri::Runtime>(
 }
 
 /// Send a source action **directly** (spec #2870, #2874,
-/// [`crud::direct_action`]): a form's *Test*, at once, never queued, to the
+/// [`crud::direct_action`]): a form's *Test*, or its *Save* where a secret
+/// changed (#2875, its target read back before the answer), at once, never queued, to the
 /// source its target names, which must declare it direct. Its answer is
 /// *done* with an optional line, *refused* with the source's reason, or
 /// *unanswered* when it went out and none came. In the interactive lane, as
@@ -313,6 +314,7 @@ pub async fn direct_action<R: tauri::Runtime>(
         &state.secrets,
         &state.registry,
         &state.live,
+        &state.scheduler,
         action,
     )
     .await

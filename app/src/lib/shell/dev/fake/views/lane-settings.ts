@@ -2,12 +2,15 @@
  * `?fake-ipc`: a lane's settings (spec #2870, #2872), as the fixture's 1.15.0 build draws a lane's *Settings* tab
  * (`crates/knobas-wasm-fixture/src/lane_settings.rs`): on a lane's own address (`scope=<lane>`), the head's third tab,
  * read at a minute's pace, a *form* block targeting the lane's item with its key (read-only), its name, a note, a speed
- * limit (a number, `km/h` beside it), a mode (a choice) and night shifts (on/off), saved by the source action
+ * limit (a number, `km/h` beside it), a mode (a choice), night shifts (on/off) and a gate code (a secret, #2875), saved
+ * by the source action
  * {@link SAVE_LANE}. A save or a revert the fake's queue sends ({@link fakeLaneSave}) keeps the new settings, so the
  * next read shows them. A save refuses a speed limit that is no number (an empty one is none), a mode with no option, a
  * blank name and a field the form doesn't draw, as the fixture does. Its *Test* ({@link TEST_LANE}, #2874) is sent
- * directly ({@link fakeLaneTest}): it refuses a speed limit over 40 with the fixture's reason, takes anything else with
- * its line, and keeps nothing.
+ * directly ({@link fakeLaneDirect}): it refuses a speed limit over 40 with the fixture's reason, takes anything else with
+ * its line, and keeps nothing. A *Save* that changes the gate code is sent directly too ({@link fakeLaneDirect}, #2875):
+ * it refuses what a queued save refuses, and a blank code, with the fixture's reason; done, it keeps the code where
+ * nothing is drawn from it, says only that one is set, and notes *Gate code changed* in the newest version.
  *
  * Beside the form, the lane's history (#2876, {@link laneSettings}): a table of its versions in a side panel, newest
  * first, the newest marked current, and *Revert…* ({@link REVERT_LANE}) on each earlier one, asking in the fixture's
@@ -59,6 +62,16 @@ const FIRST: Readonly<Record<string, Settings>> = {
   rail: { name: "Rail lane", note: "", speed: "15", mode: "quiet", night: true },
 };
 
+/** The lanes whose gate code is set before any save (#2875). */
+const GATED = new Set(["reefer"]);
+
+/** Each lane's gate code a direct save kept, by its key: nothing the fake draws holds it (#2875). */
+const GATES = new Map<string, string>();
+keepSeed(GATES);
+
+/** Whether lane `lane` has a gate code set. */
+const gateSet = (lane: string): boolean => GATED.has(lane) || GATES.has(lane);
+
 /** What the fixture's kept memory holds of each lane's settings, once a save landed. */
 const KEPT = new Map<string, Settings>();
 
@@ -87,12 +100,16 @@ function settingsOf(lane: string, now: number = Date.now()): Settings | undefine
   return { ...settings, note: INSPECTION.note, night: true };
 }
 
-/** One version of a lane's settings (#2876): its number, when it was kept, the version it reverts to, its settings. */
+/**
+ * One version of a lane's settings (#2876): its number, when it was kept, the version it reverts to, its settings, and
+ * whether its gate code changed in it (#2875), never the code.
+ */
 interface Version {
   number: number;
   at: string | null;
   from: number | null;
   settings: Settings;
+  gate?: boolean;
 }
 
 /** The versions the fixture keeps of each lane, oldest first, once a save or a revert landed: every one. */
@@ -114,14 +131,17 @@ function historyOf(lane: string): Version[] | undefined {
   return same(newest.settings, settings) ? kept : [...kept, { number: newest.number + 1, at: null, from: null, settings }];
 }
 
-/** Keeps `settings` as lane `lane`'s settings and its newest version, reverting to version `from` where one is named. */
-function keep(lane: string, settings: Settings, from: number | null): void {
+/**
+ * Keeps `settings` as lane `lane`'s settings and its newest version, reverting to version `from` where one is named,
+ * noting the gate code changed where `gate` says so.
+ */
+function keep(lane: string, settings: Settings, from: number | null, gate = false): void {
   const versions = historyOf(lane) ?? [];
   const number = (versions.at(-1)?.number ?? 0) + 1;
   KEPT.set(lane, settings);
   // An inspection under way draws over it no more (#2873).
   SAVED.set(lane, Date.now());
-  VERSIONS.set(lane, [...versions, { number, at: new Date().toISOString(), from, settings }]);
+  VERSIONS.set(lane, [...versions, { number, at: new Date().toISOString(), from, settings, ...(gate ? { gate } : {}) }]);
 }
 
 /** Field by field, the label of each and its value in words, as the form says them. */
@@ -133,10 +153,14 @@ const SAID: [keyof Settings, string, (settings: Settings) => string][] = [
   ["night", "Night shifts", (one) => (one.night ? "on" : "off")],
 ];
 
-/** What changed from `before` to `after`, each changed field as *Label value*, the value it took, as the fixture's `changes`. */
-function changes(before: Settings | undefined, after: Settings): string {
+/**
+ * What changed from `before` to `after`, each changed field as *Label value*, the value it took, and *Gate code changed*
+ * where `gate` says so, as the fixture's `changes`.
+ */
+function changes(before: Settings | undefined, after: Settings, gate = false): string {
   if (before === undefined) return "First settings";
   const said = SAID.filter(([id]) => before[id] !== after[id]).map(([, label, say]) => `${label} ${say(after) || "nothing"}`);
+  if (gate) said.push("Gate code changed");
   return said.length === 0 ? "Nothing changed" : said.join("; ");
 }
 
@@ -176,7 +200,7 @@ function historyTable(sourceId: string, lane: string, versions: Version[]): View
         cells: [
           { type: "key", key: `Version ${version.number}`, second: secondOf(current, version.from) },
           version.at === null ? null : { type: "instant", at: version.at },
-          { type: "text", text: changes(versions[n - 1]?.settings, version.settings) },
+          { type: "text", text: changes(versions[n - 1]?.settings, version.settings, version.gate === true) },
         ],
       };
     })
@@ -261,6 +285,7 @@ function laneFormOwn(sourceId: string, lane: string): Extract<ViewBlock, { type:
       { id: "speed", label: "Speed limit", hint: "km/h", kind: { type: "number", value: settings.speed } },
       { id: "mode", label: "Mode", kind: { type: "choice", value: settings.mode, options: MODES.map(([value, label]) => ({ value, label })) } },
       { id: "night", label: "Night shifts", description: "The lane runs between 22:00 and 06:00 too.", kind: { type: "on_off", value: settings.night } },
+      { id: "gate", label: "Gate code", description: "What opens the lane's gate. The yard never sends it back.", kind: { type: "secret", set: gateSet(lane) } },
     ],
     save: { id: SAVE_LANE },
     test: { id: TEST_LANE },
@@ -318,11 +343,14 @@ function fakeRevert(lane: string, number: string): { apply: () => void } | { ref
 
 /**
  * A source action sent directly to the yard (#2874), as the fixture answers one: a lane's *Test* refuses a speed limit
- * over 40 km/h (or one that is no number) with its reason and takes anything else with its line, keeping nothing; any
- * other action is refused by name, nothing sent, as the backend refuses one the descriptor does not declare direct.
+ * over 40 km/h (or one that is no number) with its reason and takes anything else with its line, keeping nothing; its
+ * *Save* where the gate code changed (#2875) keeps what a queued save would and the code, or refuses with the fixture's
+ * reason; any other action is refused by name, nothing sent, as the backend refuses one the descriptor does not declare
+ * direct.
  */
-export function fakeLaneTest(action: DirectAction): DirectReply {
+export function fakeLaneDirect(action: DirectAction): DirectReply {
   const source = action.entity.slice(0, action.entity.indexOf(":"));
+  if (action.id === SAVE_LANE) return fakeDirectSave(source, action);
   if (action.id !== TEST_LANE) {
     throw { code: "internal", message: `source: source "${source}" does not declare the source action "${action.id}" as one sent directly, so nothing was sent`, source_id: source };
   }
@@ -337,4 +365,25 @@ export function fakeLaneTest(action: DirectAction): DirectReply {
     if (limit > 40) return { kind: "refused", reason: `${settings.name} can't be set faster than 40 km/h: ${speed} km/h is over it` };
   }
   return { kind: "done", line: { tone: "ok", text: "The yard would take these settings." } };
+}
+
+/** A lane's *Save* sent directly (#2875): the changed fields set as a queued save sets them, and the gate code kept. */
+function fakeDirectSave(source: string, action: DirectAction): DirectReply {
+  const lane = keyOf(action.entity).replace(/^lane-/, "");
+  const settings = settingsOf(lane);
+  if (settings === undefined) throw { code: "internal", message: `source: the yard has no lane "${keyOf(action.entity)}"`, source_id: source };
+  const changed: Record<string, string> = {};
+  let code: string | null = null;
+  for (const field of action.fields) {
+    if (field.kind === "secret") {
+      if (field.id !== "gate") return { kind: "refused", reason: `a lane's settings have no secret "${field.id}"` };
+      code = field.edited;
+    } else if (field.read !== field.edited) changed[field.id] = field.edited;
+  }
+  if (code !== null && code.trim() === "") return { kind: "refused", reason: "a gate code can't be blank" };
+  const next = saved(settings, changed);
+  if (typeof next === "string") return { kind: "refused", reason: next };
+  if (code !== null) GATES.set(lane, code);
+  keep(lane, next, null, code !== null);
+  return { kind: "done", line: null };
 }

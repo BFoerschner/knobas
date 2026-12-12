@@ -99,7 +99,7 @@ test("Test is sent directly with every field, its answer stands in its tone, a r
   expect(sent).toHaveLength(1);
   expect(sent[0]!.id).toBe("test_lane_settings");
   expect(sent[0]!.entity).toBe("a-yard:lane-reefer");
-  expect(sent[0]!.fields.map((one) => one.id)).toEqual(["key", "name", "note", "speed", "mode", "night"]);
+  expect(sent[0]!.fields.map((one) => one.id)).toEqual(["key", "name", "note", "speed", "mode", "night", "gate"]);
 
   type("Speed limit", "45");
   expect(said(), "a field changed: what Test said is gone").toBeNull();

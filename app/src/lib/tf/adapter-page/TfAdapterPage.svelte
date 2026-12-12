@@ -489,17 +489,21 @@
   }
 
   /**
-   * A form's *Test* (#2874), sent directly to the page's source: on its item, or on the address in front where it names
-   * none. A person's call, one of the source's four in flight. While the source is silent (its last read of the address,
-   * or of its rail, failed) it is refused at once with the reason, and nothing is sent or held.
+   * A form's *Test* (#2874), or its *Save* where a secret changed (#2875), sent directly to the page's source: on its
+   * item, or on the address in front where it names none. A person's call, one of the source's four in flight. While the
+   * source is silent (its last read of the address, or of its rail, failed) it is refused at once with the reason, and
+   * nothing is sent or held. A direct write that is done has had its item read back by the backend; the page reads its
+   * view again now, as a press does.
    */
-  function sendDirect(call: DirectCall): Promise<DirectReply> {
+  async function sendDirect(call: DirectCall): Promise<DirectReply> {
     const [one, at] = [source, here];
-    if (one === undefined || at === null) return Promise.reject(new Error("the page names no source"));
+    if (one === undefined || at === null) throw new Error("the page names no source");
     const why = reads.failed ?? unanswered.get(one.id) ?? null;
-    if (why !== null) return Promise.reject(new NotSent(`${one.display_name || one.id} did not answer, so nothing was tested: ${why}`));
+    if (why !== null) throw new NotSent(`${one.display_name || one.id} did not answer, so nothing was ${call.writes === true ? "saved" : "tested"}: ${why}`);
     const action: DirectAction = call.item === null ? { id: call.id, entity: addressTarget(one.id, at), address: at, fields: call.fields } : { id: call.id, entity: call.item, fields: call.fields };
-    return heldInFlight(one.id, () => ports.directAction(action));
+    const reply = await heldInFlight(one.id, () => ports.directAction(action));
+    if (call.writes === true && reply.kind === "done") watch.press();
+    return reply;
   }
 
   const host: BlockHost = {

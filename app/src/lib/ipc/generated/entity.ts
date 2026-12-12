@@ -2489,8 +2489,11 @@ kind: FormKind, };
  * - `choice`: one of `options`, by its value, which is among them (clause
  *   46).
  * - `on_off`: a switch.
+ * - `secret` (#2875): no value, only whether one is set. A form that holds
+ *   one saves by a source action the descriptor declares direct and no
+ *   check (clause 46), since a *Save* that changes it is sent directly.
  */
-export type FormKind = { "type": "text", value: string, } | { "type": "long_text", value: string, } | { "type": "number", value: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, } | { "type": "on_off", value: boolean, };
+export type FormKind = { "type": "text", value: string, } | { "type": "long_text", value: string, } | { "type": "number", value: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, } | { "type": "on_off", value: boolean, } | { "type": "secret", set: boolean, };
 
 /**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
