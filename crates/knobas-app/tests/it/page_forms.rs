@@ -524,16 +524,53 @@ fn saved_with_code(
     action
 }
 
+/// The folder the app's own log (`logging::subscriber`, the file the app
+/// writes) is written to for this binary: set once as the global default, so
+/// it holds every line any test's call writes, from any thread.
+fn app_log() -> &'static std::path::Path {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = knobas_app::logging::Sink::new();
+        sink.attach(
+            dir.path(),
+            knobas_app::logging::MAX_BYTES,
+            knobas_app::logging::KEEP_FILES,
+        )
+        .unwrap();
+        tracing::subscriber::set_global_default(knobas_app::logging::subscriber(
+            &sink,
+            false,
+            "info",
+            knobas_app::logging::SLOW_COMMAND,
+        ))
+        .expect("no other subscriber in this binary");
+        dir
+    })
+    .path()
+}
+
+/// Every line of the app's log so far ([`app_log`]).
+fn app_log_lines() -> String {
+    std::fs::read_dir(app_log())
+        .unwrap()
+        .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
+        .collect()
+}
+
 /// **A Save that changes the gate code is a direct write** (#2875): the
 /// reefer lane's *Save* with a new gate code and a new speed limit is
 /// answered at once, leaves no row in the write queue and no activity line,
 /// and the lane is read back before the answer, so the mirror and the next
 /// read of the tab hold the new speed limit and say a code is set. Then no
-/// table of the database and no backup of it holds the code. A save the
-/// fixture refuses answers its reason, and nothing is queued for it.
+/// table of the database, no line of the app's log (the fixture logs what
+/// it was handed, the code among it, and the host drops that line) and no
+/// backup holds the code. A save the fixture refuses answers its reason,
+/// and nothing is queued for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere() {
     const CODE: &str = "Quay-Lantern-2875";
+    app_log();
     let connector = knobas_db::test_util::scratch_database("page_forms_gate").await;
     let registry = knobas_app::sources::Registry::default();
     registry
@@ -651,5 +688,14 @@ async fn a_save_that_changes_the_gate_code_is_answered_at_once_and_rests_nowhere
         "the backup holds the source's config"
     );
     assert!(!sql.contains(CODE), "the backup holds the gate code");
+
+    let log = app_log_lines();
+    for typed in [CODE, "Quay-Other"] {
+        assert!(!log.contains(typed), "a log line holds the gate code {typed}");
+    }
+    assert!(
+        log.contains("while it read or wrote a protected value; they were dropped"),
+        "the app's log holds no line of the save: {log}"
+    );
     state.scheduler.shutdown().await;
 }
