@@ -429,7 +429,7 @@ The host holds a direct call as it holds a password write ([interface.md](refere
 
 #### Under the watch
 
-Set the page head's `pace` to `1m` on the address that draws a form, so the watch reads it once a minute. A read lands field by field: a field the reader hasn't touched takes your new value, and one they edited keeps their input and says *Now 30 on the source* where your value under it changed (a secret says *Changed on the source* where whether one is set changed). While a field holds unsaved input, leaving the page asks the reader first. You draw nothing for either: send the values your server holds on every read. The fixture's lanes are under inspection from each hour's 40th minute to its 45th, which changes their note and night shifts, so you can watch a read land under an edit.
+Set the page head's `pace` to `1m` on the address that draws a form, so the watch reads it once a minute. A read lands field by field: a field the reader hasn't touched takes your new value, and one they edited keeps their input and says *Now 30 on the source* where your value under it changed (a secret says *Changed on the source* where whether one is set changed). While a field holds unsaved input, leaving the page asks the reader first. *Discard* drops a *Test* or direct *Save* still waiting behind the source's reads in flight, never sent; one already out can't be called back, so a direct *Save* already sent still lands at your source, and its answer is drawn nowhere. You draw nothing for either: send the values your server holds on every read. The fixture's lanes are under inspection from each hour's 40th minute to its 45th, which changes their note and night shifts, so you can watch a read land under an edit.
 
 #### The history beside a form
 
