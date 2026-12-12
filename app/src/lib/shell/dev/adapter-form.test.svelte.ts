@@ -44,10 +44,10 @@ const formButton = (words: string): HTMLButtonElement => {
   return found;
 };
 
-/** Why *Save* is off, in the line beside it; `""` while it is on. */
-const why = (): string => text(form()?.querySelector(".tf-bform-acts .tf-dwhy"));
-/** The echo of the form's write, beside its buttons. */
-const echo = (): string => text(form()?.querySelector(".tf-bform-acts .tf-queued-mark"));
+/** Why *Save* is off, in the form's foot; `""` while it is on. */
+const why = (): string => text(form()?.querySelector(".tf-bform-foot .tf-dwhy"));
+/** The echo of the form's write, in its foot. */
+const echo = (): string => text(form()?.querySelector(".tf-bform-foot .tf-queued-mark"));
 
 /** Types `value` into a text field, as a reader does, in one go: it has the focus, as a field typed in has. */
 function type(label: string, value: string): void {
@@ -113,10 +113,34 @@ test("a changed field is marked was → is, one edited back loses its mark, and 
   expect(formButton("Save").getAttribute("aria-disabled")).toBe("true");
 });
 
+/** How many values the form's foot says changed; `""` while it says none. */
+const count = (): string => text(form()?.querySelector(".tf-bform-foot .tf-bform-count"));
+
+test("each mark stands on its field's own row, so marking moves nothing, and the foot counts the values changed", async () => {
+  await openSettings();
+  const drawn = lines();
+  expect(count(), "nothing changed yet").toBe("");
+
+  type("Speed limit", "35");
+  pick("Mode", "rush");
+  expect(lines(), "no mark takes a line of its own").toBe(drawn);
+  expect(text(field("Speed limit").parentElement), "the mark stands beside the field, after its unit").toBe("km/h was 25 → is 35");
+  expect(text(field("Mode").parentElement?.querySelector(".tf-bform-mark"))).toBe("was Steady → is Rush hours");
+  expect(count()).toBe("2 values changed. Nothing is sent until you save.");
+
+  type("Speed limit", "25");
+  expect(count(), "edited back, it is no longer counted").toBe("1 value changed. Nothing is sent until you save.");
+  press(formButton("Reset"));
+  expect(count()).toBe("");
+  expect(lines()).toBe(drawn);
+});
+
 test("a number that doesn't parse says so under its field and holds Save off with that reason", async () => {
   await openSettings();
+  const drawn = lines();
   type("Speed limit", "fast");
   expect(problems()).toEqual(["Not a number."]);
+  expect(lines(), "it says so on the field's own row").toBe(drawn);
   expect(formButton("Save").getAttribute("aria-disabled")).toBe("true");
   expect(why()).toBe("Speed limit is not a number.");
   press(formButton("Save"));

@@ -69,10 +69,29 @@ export function changedValues(fields: readonly FormField[], edits: Edits): [stri
  */
 export function markOf(field: FormField, edits: Edits): string | null {
   const edit = edits.get(field.id);
+  if (edit === undefined || edit === readValue(field.kind)) return null;
+  const sides = markSides(field, edits);
+  return sides === null ? "changed" : `${sides.was} → ${sides.is}`;
+}
+
+/**
+ * {@link markOf}'s two sides, *was 25* and *is 30*, which the form draws apart, the old one dimmed (#2907); `null` while
+ * the field holds its value as read, and for a secret, whose mark names neither value.
+ */
+export function markSides(field: FormField, edits: Edits): { was: string; is: string } | null {
+  const edit = edits.get(field.id);
   const read = readValue(field.kind);
-  if (edit === undefined || edit === read) return null;
-  if (field.kind.type === "secret") return "changed";
-  return `was ${sayValue(field.kind, read)} → is ${sayValue(field.kind, edit)}`;
+  if (edit === undefined || edit === read || field.kind.type === "secret") return null;
+  return { was: `was ${sayValue(field.kind, read)}`, is: `is ${sayValue(field.kind, edit)}` };
+}
+
+/**
+ * What the form's foot says of the reader's edit (#2907), as the mockup's status line does: how many values changed, and
+ * that nothing is sent until *Save*; `null` while none did.
+ */
+export function changedLine(changed: number): string | null {
+  if (changed === 0) return null;
+  return `${changed} ${changed === 1 ? "value" : "values"} changed. Nothing is sent until you save.`;
 }
 
 /** Why field `field` holds what can't be saved, said under it: a number that doesn't parse. `null` for none. */

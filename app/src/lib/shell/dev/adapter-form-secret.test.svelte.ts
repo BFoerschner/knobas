@@ -47,7 +47,7 @@ const marks = (): string[] => [...(form()?.querySelectorAll(".tf-bform-mark") ??
 
 /** What the form says beside its buttons, and its tone; `null` for nothing said. */
 function said(): { text: string; tone: string } | null {
-  const line = form()?.querySelector(".tf-bform-acts .tf-bform-said");
+  const line = form()?.querySelector(".tf-bform-foot .tf-bform-said");
   if (!line) return null;
   const tone = [...line.classList].find((one) => /^tf-(ok|warn|err|info|muted)$/.test(one)) ?? "";
   return { text: text(line), tone: tone.replace(/^tf-/, "") };

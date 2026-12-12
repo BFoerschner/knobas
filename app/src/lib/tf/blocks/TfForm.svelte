@@ -1,9 +1,15 @@
 <!--
   A *form* block (spec #2870, #2872; CONTEXT.md *form*): an entry's fields, each drawn by its kind with its label, its
   hint beside it and its description under it, and one *Save*. A field the reader changed is marked *was → is*; one
-  edited back to its value as read loses its mark. A number that doesn't parse says so under it and holds *Save* off
-  with that reason. *Reset* puts every field back. *Save* is off while nothing changed, and its reason stands beside it
-  in words, as the Controls section's enabled rule asks.
+  edited back to its value as read loses its mark. A number that doesn't parse says so and holds *Save* off with that
+  reason. *Reset* puts every field back. *Save* is off while nothing changed, and its reason stands in words just left
+  of the buttons, as the Controls section's enabled rule asks of a form block.
+
+  **Drawn as the mockup's landscape entry** (#2907): a panel, its title above it and a foot band under the fields, what
+  the form says at the foot's start (*2 values changed. Nothing is sent until you save.*, or what *Test* or *Save*
+  answered) and the buttons at its end. A field's mark, and why its value can't be saved, stand on the field's own row,
+  in room held for them, so marking a field moves nothing below it (on a narrow form, on a line under the field held
+  the same way). A number is short, its unit after it; a read-only field is a greyed box where the others stand.
 
   *Save* is a source action pressed as any other is (`host.act`): queued on the form's item, or on the address it
   stands on where it names none, with the changed fields' new values by field id, and echoed beside it, *queued* then
@@ -36,7 +42,7 @@
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
-  import { changedValues, directFields, directShape, fieldProblem, keptBegan, keptEdits, markOf, saidOf, saidOfError, saidOfSave, saidOfSaveError, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, testBlocked, TESTING, type FormBlock, type Said } from "./form";
+  import { changedLine, changedValues, directFields, directShape, fieldProblem, keptBegan, keptEdits, markOf, markSides, saidOf, saidOfError, saidOfSave, saidOfSaveError, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, testBlocked, TESTING, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -67,6 +73,8 @@
   const writesDirect = $derived(secretChanged(block.fields, edits));
   const blocked = $derived(saveBlocked(block, edits) ?? (writesDirect && host.direct === undefined ? "A secret is saved from its page." : null));
   const changed = $derived(changedValues(block.fields, edits));
+  /** How many values the reader changed, as the foot says it; a typed secret counts. */
+  const counted = $derived(changedLine(edits.size));
   /** *Save* as the source action it queues, with the changed values; where it is pressed, for its echo. */
   const action = $derived<ViewAction>({
     write_op: "source_action",
@@ -221,99 +229,125 @@
   }
 </script>
 
-<section class="tf-bform" aria-label={block.title ?? "Form"}>
-  {#if block.title !== undefined}<h3 class="tf-cgroup-h">{block.title}</h3>{/if}
+
+<!-- What a field says of the reader's edit, on its own row (#2907): why its value can't be saved, and its mark, *Now … on
+     the source* first. Its room is held while it says nothing, so marking a field moves nothing. -->
+{#snippet said_of(field: FormField, problem: string | null)}
+  {@const mark = markOf(field, edits)}
+  {@const sides = markSides(field, edits)}
+  {@const moved = sourceChange(field, edits, began)}
+  <span class="tf-bform-slot" class:tf-bform-fixed={field.read_only === true}
+    >{#if problem !== null}<span class="tf-bform-bad" role="status">{problem}</span>{" "}{/if}{#if mark !== null}<span
+        class="tf-chg tf-bform-mark"
+        title={moved === null ? mark : `${moved} · ${mark}`}
+        >{#if moved !== null}<span class="tf-bform-now" role="status">{moved}</span>{" · "}{/if}{#if sides !== null}<span class="tf-bform-was">{sides.was}</span>{" → "}{sides.is}{:else}{mark}{/if}</span
+      >{/if}</span
+  >
+{/snippet}
+
+<section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"}>
+  {#if block.title !== undefined}<header><h3>{block.title}</h3></header>{/if}
   <div class="tf-formgrid tf-bform-grid">
     {#each block.fields as field (field.id)}
       {@const kind = field.kind}
       {@const value = shownValue(field, edits)}
-      {@const mark = markOf(field, edits)}
-      {@const moved = sourceChange(field, edits, began)}
       {@const problem = fieldProblem(field, edits)}
       {@const fid = `${id}-${field.id}`}
       {@const readOnly = field.read_only === true}
       {@const wide = kind.type === "long_text" || kind.type === "on_off"}
       <!-- A wide field and a tick take the whole row (Controls, *Forms*): a long text under its label, and an on/off a
-           tick with its label beside it, as a source action's dialog draws one. What stands under either does too. -->
-
+           tick with its label beside it, as a source action's dialog draws one. Each says what changed at the end of
+           its label's row; what stands under either takes the whole row too. -->
       {#if kind.type === "on_off"}
-        <label class="tf-ck" for={fid}
-          ><input id={fid} type="checkbox" role="switch" disabled={readOnly || saving} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
-          {field.label}{#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}</label
-        >
-      {:else}
-      <label for={fid}>{field.label}</label>
-      <div class="tf-bform-f" class:tf-fwide={wide} class:tf-bform-changed={mark !== null}>
-        {#if kind.type === "long_text"}
-          <textarea id={fid} rows="3" readonly={readOnly || saving} {value} data-own-words oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
-        {:else if kind.type === "secret"}
-          {@const typed = edits.get(field.id) ?? ""}
-          <!-- Empty until typed in: the source never hands its value. Left empty, it is unchanged. -->
-          <input
-            id={fid}
-            type={shown.has(field.id) ? "text" : "password"}
-            autocomplete="new-password"
-            spellcheck="false"
-            placeholder="Unchanged. Type a new one to replace it."
-            readonly={readOnly || saving}
-            value={typed}
-            data-own-words
-            oninput={(e) => edit(field, e.currentTarget.value)}
-          />
-          <span class="tf-bform-hint">{kind.set ? "set" : "not set"}</span>
-          <!-- *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key. -->
-          <button type="button" class="tf-btn tf-sm" class:tf-bform-unshown={typed === ""} aria-controls={fid} onclick={() => toggleShown(field)}
-            >{shown.has(field.id) ? "Hide" : "Show"}</button
+        <div class="tf-bform-row">
+          <label class="tf-ck" for={fid}
+            ><input id={fid} type="checkbox" role="switch" disabled={readOnly || saving} checked={value === "true"} onchange={(e) => edit(field, String(e.currentTarget.checked))} />
+            {field.label}{#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}</label
           >
-        {:else if kind.type === "choice"}
-          <select id={fid} disabled={readOnly || saving} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
-            {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
-          </select>
-        {:else}
-          <input
-            id={fid}
-            type="text"
-            inputmode={kind.type === "number" ? "decimal" : undefined}
-            readonly={readOnly || saving}
-            aria-invalid={problem !== null ? "true" : undefined}
-            {value}
-            data-own-words
-            oninput={(e) => edit(field, e.currentTarget.value)}
-          />
-        {/if}
-        {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
-      </div>
+          {@render said_of(field, problem)}
+        </div>
+      {:else if kind.type === "long_text"}
+        <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render said_of(field, problem)}</div>
+        <div class="tf-bform-f tf-fwide">
+          <textarea id={fid} rows="3" readonly={readOnly || saving} {value} data-own-words oninput={(e) => edit(field, e.currentTarget.value)}></textarea>
+          {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
+        </div>
+      {:else}
+        <label for={fid}>{field.label}</label>
+        <div class="tf-bform-f" class:tf-bform-secret={kind.type === "secret"}>
+          {#if kind.type === "secret"}
+            {@const typed = edits.get(field.id) ?? ""}
+            <!-- Empty until typed in: the source never hands its value. Left empty, it is unchanged. -->
+            <input
+              id={fid}
+              type={shown.has(field.id) ? "text" : "password"}
+              autocomplete="new-password"
+              spellcheck="false"
+              placeholder="Unchanged. Type a new one to replace it."
+              readonly={readOnly || saving}
+              value={typed}
+              data-own-words
+              oninput={(e) => edit(field, e.currentTarget.value)}
+            />
+            <span class="tf-bform-hint">{kind.set ? "set" : "not set"}</span>
+            <!-- *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key. -->
+            <button type="button" class="tf-btn tf-sm" class:tf-bform-unshown={typed === ""} aria-controls={fid} onclick={() => toggleShown(field)}
+              >{shown.has(field.id) ? "Hide" : "Show"}</button
+            >
+          {:else if kind.type === "choice"}
+            <select id={fid} disabled={readOnly || saving} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
+              {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+            </select>
+          {:else}
+            <!-- A number is short, its unit right after it (#2907). -->
+            <input
+              id={fid}
+              type="text"
+              class:tf-bform-num={kind.type === "number"}
+              inputmode={kind.type === "number" ? "decimal" : undefined}
+              readonly={readOnly || saving}
+              aria-invalid={problem !== null ? "true" : undefined}
+              {value}
+              data-own-words
+              oninput={(e) => edit(field, e.currentTarget.value)}
+            />
+          {/if}
+          {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
+          {@render said_of(field, problem)}
+        </div>
       {/if}
-      {#if problem !== null}<span class="tf-bform-bad" class:tf-bform-wide={wide} role="status">{problem}</span>{/if}
-      <!-- What changed on the source under the edit stands first in the mark's own line, so naming it moves nothing. -->
-      {#if mark !== null}<span class="tf-chg tf-bform-mark" class:tf-bform-wide={wide} title={moved === null ? mark : `${moved} · ${mark}`}
-          >{#if moved !== null}<span class="tf-bform-now" role="status">{moved}</span>{" · "}{/if}{mark}</span
-        >{/if}
       {#if field.description !== undefined}<span class="tf-bform-desc" class:tf-bform-wide={wide}>{field.description}</span>{/if}
     {/each}
   </div>
-  <div class="tf-bform-acts">
-    {#if said !== null}<p class="tf-bform-said tf-{said.tone}" role="status">{said.text}</p>{/if}
-    {#if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}
+  <!-- The foot (#2907), as the mockup's form draws it: what the form says at its start, the buttons at its end, and why
+       *Save* is off just left of them, as a dialog's footer has it (Controls, *The enabled rule*). -->
+  <div class="tf-bform-foot">
+    <div class="tf-bform-say">
+      {#if said !== null}<p class="tf-bform-said tf-{said.tone}" role="status">{said.text}</p>
+      {:else if echo !== null}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />
+      {:else if counted !== null && blocked === null}<p class="tf-bform-count" role="status">{counted}</p>{/if}
+    </div>
     {#if blocked !== null}<p class="tf-dwhy" role="status">{blocked}</p>{/if}
-    {#if block.test !== undefined && host.direct !== undefined}
+    <span class="tf-trail">
+      {#if block.test !== undefined && host.direct !== undefined}
+        <button
+          type="button"
+          class="tf-btn tf-sm"
+          aria-disabled={testOff !== null || testing || saving ? "true" : undefined}
+          title={testOff ?? undefined}
+          onclick={() => void test()}>{testLabel}</button
+        >
+      {/if}
       <button
         type="button"
-        class="tf-btn tf-sm"
-        aria-disabled={testOff !== null || testing || saving ? "true" : undefined}
-        title={testOff ?? undefined}
-        onclick={() => void test()}>{testLabel}</button
+        class="tf-btn tf-sm tf-ghost"
+        aria-disabled={edits.size === 0 || saving ? "true" : undefined}
+        title={edits.size === 0 ? "Nothing to reset." : saving ? "Saving…" : undefined}
+        onclick={() => {
+          if (edits.size > 0) reset();
+        }}>Reset</button
       >
-    {/if}
-    <button
-      type="button"
-      class="tf-btn tf-sm"
-      aria-disabled={edits.size === 0 || saving ? "true" : undefined}
-      title={edits.size === 0 ? "Nothing to reset." : saving ? "Saving…" : undefined}
-      onclick={() => {
-        if (edits.size > 0) reset();
-      }}>Reset</button
-    >
-    <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null || saving ? "true" : undefined} title={blocked ?? (saving ? "Saving…" : undefined)} onclick={save}>{saveLabel}</button>
+      <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null || saving ? "true" : undefined} title={blocked ?? (saving ? "Saving…" : undefined)} onclick={save}>{saveLabel}</button>
+    </span>
   </div>
 </section>

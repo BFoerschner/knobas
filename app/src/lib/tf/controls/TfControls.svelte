@@ -16,6 +16,9 @@
   import type { CheckoutView } from "../../ipc/entity";
   import TfLive from "../adapter-page/TfLive.svelte";
   import { PageWatch } from "../adapter-page/watch.svelte";
+  import TfForm from "../blocks/TfForm.svelte";
+  import type { BlockHost } from "../blocks/TfBlocks.svelte";
+  import type { FormBlock } from "../blocks/form";
 
   let layout = $state<"board" | "list">("board");
   let mine = $state(true);
@@ -41,6 +44,21 @@
     setCheckoutApplications: () => Promise.reject(new Error("the specimen saves nothing")),
     openCheckout: () => Promise.resolve([]),
   });
+  /**
+   * A form block (#2907) as an adapter's page draws one, nothing changed yet: its foot says why *Save* is off just left
+   * of its buttons, a read-only field is a greyed box, and a number is short with its unit after it. It sends nothing.
+   */
+  const specimenForm: FormBlock = {
+    type: "form",
+    title: "A form block, in its panel",
+    fields: [
+      { id: "key", label: "Key", read_only: true, kind: { type: "text", value: "lane-reefer" } },
+      { id: "name", label: "Name", kind: { type: "text", value: "Reefer lane" } },
+      { id: "speed", label: "Speed limit", hint: "km/h", kind: { type: "number", value: "25" } },
+    ],
+    save: { id: "save_specimen" },
+  };
+  const specimenHost: BlockHost = { hrefOf: () => "#/controls", hrefOfPath: () => null, place: null, viewState: null, act: () => {}, openRow: null, leftRow: () => null };
 </script>
 
 <div class="tf-full">
@@ -238,6 +256,8 @@
         <button type="button" class="tf-btn tf-lg tf-ghost">Decide later <kbd>S</kbd></button>
       </div>
     </section>
+
+    <TfForm block={specimenForm} host={specimenHost} />
 
     <section class="tf-dialog" aria-labelledby="tf-ctl-form">
       <header><h2 id="tf-ctl-form">A form</h2></header>
