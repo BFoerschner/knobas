@@ -25,23 +25,25 @@ test("a widened form holds forty fields whose bays move on every two seconds, re
   vi.useFakeTimers({ now: new Date("2026-12-01T12:00:00Z") });
   try {
     expect(laneSettingsPace()).toBe("1m");
-    expect(fieldsOf()).toHaveLength(6);
+    // By id, so a field the lane gains of its own leaves the test standing.
+    const own = fieldsOf().length;
     widenLaneForms(40);
     expect(laneSettingsPace()).toBe("2s");
     const noon = fieldsOf();
     expect(noon).toHaveLength(40);
     expect(noon.slice(0, 6).map((field) => field.id)).toEqual(["key", "name", "note", "speed", "mode", "night"]);
-    expect(noon[6]).toMatchObject({ id: "bay-1", label: "Bay 1", kind: { type: "text" } });
-    expect(noon[39]).toMatchObject({ id: "bay-34", label: "Bay 34" });
+    expect(noon[own]).toMatchObject({ id: "bay-1", label: "Bay 1", kind: { type: "text" } });
+    expect(noon[39]).toMatchObject({ id: `bay-${40 - own}`, label: `Bay ${40 - own}` });
     vi.advanceTimersByTime(2_000);
     const later = fieldsOf();
-    noon.slice(6).forEach((bay, n) => expect(later[n + 6]!.kind).not.toEqual(bay.kind));
+    noon.slice(own).forEach((bay, n) => expect(later[n + own]!.kind).not.toEqual(bay.kind));
     const landed = fakeLaneSave({ entity: "yard:lane-reefer", id: SAVE_LANE, fields: { name: "Cold lane", "bay-3": "crane 9" } });
     expect(landed).toHaveProperty("apply");
     if (landed !== null && "apply" in landed) landed.apply();
     const saved = fieldsOf();
-    expect(saved[1]!.kind).toEqual({ type: "text", value: "Cold lane" });
-    expect(saved[8]!.kind).toEqual(later[8]!.kind);
+    const byId = (fields: FormField[], id: string) => fields.find((field) => field.id === id)!;
+    expect(byId(saved, "name").kind).toEqual({ type: "text", value: "Cold lane" });
+    expect(byId(saved, "bay-3").kind).toEqual(byId(later, "bay-3").kind);
   } finally {
     widenLaneForms(0);
     vi.useRealTimers();

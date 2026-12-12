@@ -1272,6 +1272,14 @@ async fn a_lane_s_form_holds_forty_fields_where_the_config_asks() {
 
     let noon = yard(&knobas_wasm_host::load_fixture(), at("12:00:00"));
     let drawn = fields(noon.as_ref()).await;
+    // By id, so a field the lane gains of its own leaves the test standing.
+    let by_id = |fields: &[knobas_source::view::FormField], id: &str| {
+        fields.iter().find(|f| f.id == id).expect(id).clone()
+    };
+    let own = drawn
+        .iter()
+        .take_while(|f| !f.id.starts_with("bay-"))
+        .count();
     assert_eq!(drawn.len(), 40);
     assert_eq!(
         drawn
@@ -1281,10 +1289,11 @@ async fn a_lane_s_form_holds_forty_fields_where_the_config_asks() {
             .collect::<Vec<_>>(),
         ["key", "name", "note", "speed", "mode", "night"]
     );
-    let bays: Vec<_> = drawn.iter().skip(6).collect();
+    let bays: Vec<_> = drawn.iter().skip(own).collect();
+    assert_eq!(bays.len(), 40 - own);
     assert_eq!(bays[0].id, "bay-1");
     assert_eq!(bays[0].label, "Bay 1");
-    assert_eq!(bays[33].id, "bay-34");
+    assert_eq!(bays.last().unwrap().id, format!("bay-{}", 40 - own));
     assert!(bays.iter().all(|f| !f.read_only));
 
     let later = yard(&knobas_wasm_host::load_fixture(), at("12:00:02"));
@@ -1293,7 +1302,7 @@ async fn a_lane_s_form_holds_forty_fields_where_the_config_asks() {
         drawn
             .iter()
             .zip(&moved)
-            .skip(6)
+            .skip(own)
             .all(|(a, b)| text(&a.kind) != text(&b.kind)),
         "every bay's crane moves on in two seconds"
     );
@@ -1311,19 +1320,19 @@ async fn a_lane_s_form_holds_forty_fields_where_the_config_asks() {
     .expect("a save with a bay lands");
     let saved = fields(noon.as_ref()).await;
     assert_eq!(
-        saved[1].kind,
+        by_id(&saved, "name").kind,
         FormKind::Text {
             value: "Cold lane".into()
         }
     );
     assert_eq!(
-        text(&saved[8].kind),
-        text(&drawn[8].kind),
+        text(&by_id(&saved, "bay-3").kind),
+        text(&by_id(&drawn, "bay-3").kind),
         "the yard keeps its own crane"
     );
 
     let plain = yard(&knobas_wasm_host::load_fixture(), at_noon());
-    assert_eq!(fields(plain.as_ref()).await.len(), 6, "no bays unasked");
+    assert_eq!(fields(plain.as_ref()).await.len(), own, "no bays unasked");
     let refused = plain
         .write(WriteOp::SourceAction {
             entity: "yard:lane-reefer".to_owned(),
