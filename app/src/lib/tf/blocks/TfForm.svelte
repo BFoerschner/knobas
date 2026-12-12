@@ -18,8 +18,7 @@
 
   **Under the watch** (#2873, ADR-0067) a read lands field by field, while the reader types or picks too: the form holds its
   fields' words itself (`data-own-words` on its box, so every control it draws, #2913), and the page keeps no part of
-  it as drawn for them. A field the reader hasn't touched
-  takes the value read; one holding an edit keeps it, and where the source's value under it changed since the edit
+  it as drawn for them. A field the reader hasn't touched takes the value read; one holding an edit keeps it, and where the source's value under it changed since the edit
   began, says *Now <value> on the source* at the head of its mark's line, its mark's *was* the new value. Drawn from the mirror, the fields are
   read-only and *Save* is off with the reason (`from-sync.ts`). The page keys this component by the address it draws, so an edit never follows the reader to
   another lane.

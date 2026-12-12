@@ -46,12 +46,13 @@ const counted = (): number => pills().reduce((sum, one) => sum + Number(one.repl
 
 test("a range chosen with the focus left on its select: the filter bar counts the narrowed table (#2913)", async () => {
   await openYard();
-  expect(counted(), "the pills count every transfer the table lists").toBe(drawnRows().length);
+  const every = drawnRows().length;
+  expect(counted(), "the pills count every transfer the table lists").toBe(every);
 
   choose("Started", "Last 5 minutes");
   expect(document.activeElement?.getAttribute("aria-label"), "the reader is still on the choice").toBe("Started");
   await until(() => reads.at(-1) === "a-yard ?range=5m", `a read of the range: ${JSON.stringify(reads.slice(-2))}`);
-  await until(() => drawnRows().length < 39, "the narrowed table never drew");
+  await until(() => drawnRows().length < every, "the narrowed table never drew");
   expect(counted(), "a read lands under a choice, which holds no half-typed words").toBe(drawnRows().length);
   expect(document.activeElement?.getAttribute("aria-label"), "and the reader is still on it").toBe("Started");
 });
