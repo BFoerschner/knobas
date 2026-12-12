@@ -87,6 +87,16 @@ the next miss. `just frame-budget --only adapter-messages` runs it. The same XML
 and 50 fps at 4x, 36 and 37 at 6x, in two runs on 2026-12-10. The tab ran at 44 and 50, and at 32 and 43, in the same
 ABBA order, but in a layout #2891 changes, so its numbers are taken again after that.
 
+**Typing in a form of 40 fields** (`adapter-form`, spec #2870, #2878) is a `type` case, the fixture's only. At scale each
+lane's *Settings* form holds 40 fields (`?fake-form=40`, which `frame-budget.sh` adds): the lane's own six, then a text
+field a bay, `Bay 1` to `Bay 34`, each naming the crane that works it. The cranes move on every 2 s and the tab is read
+at that pace, where it reads every minute otherwise, so a watch read lands on every field while a field holds unsaved
+input. The case empties *Bay 20* (an edit) and types 32 letters into it, a key every 120 ms. Two or three reads land
+in that time, the typed field's own change named beside it (*Now crane … on the source*). Its lines are Björn's key
+targets for the slowest key, 100, 200 and 200 ms. `reads` (the `page_view` reads that landed while typing) must be at
+least one, and `landed` (that change named) must hold: a run where no read landed measured nothing of them. The
+fixture's own form is `"form_fields": 40` in its config (`lane_settings::widen`), which the keys budget types into.
+
 It prints the table it checked and leaves the run, the scrollers and `budget.md` in the folder it names. The lines are
 what the branch measured on the Mac (M2 Pro) with margin; a slower machine reads higher, so read a failure against the
 line's measure, then measure the same commit before the change to see what the change cost.
@@ -832,6 +842,12 @@ press goes to a kept message, the keys of those read held in the tab's `sessionS
 own, and a case the watchdog tries again starts a tab of its own, and either may meet messages the backend kept. Both cases pick from the yard's drawn rows. `J`
 carries message 2, 3 or 4, and where a message has run out of rows it takes another: message 4 may change, so it is
 never kept and never runs out. Their lines are the yard's keys'.
+
+**A form's key** (spec #2870, #2878): `adapter-form-letter` types a letter into *Bay 20* of a lane's *Settings* form of
+40 fields on the fixture's yard (`fixture-page.mjs` sets `"form_fields": 40`, so the form holds the lane's six fields
+and a text field for each of 34 bays). Each press starts from a field holding an edit, and is ready once the field's
+mark says what it now holds (`was crane … → is …`). The key reads nothing. Its lines are Björn's key targets, 100, 200
+and 200 ms. The watch read landing under the edit is the frame budget's `adapter-form`.
 
 `everything-letter` has lines of its own since the one-letter pass (2026-11-15,
 `docs/decisions/2026-11-15-one-letter-is-answered-by-names.md`): 70, 100 and 130 ms at 1x, 4x and 6x, where it measured

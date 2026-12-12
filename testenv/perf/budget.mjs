@@ -51,6 +51,9 @@ for (const [name, lines] of Object.entries(budget.type ?? {})) {
     const r = run.type.find((e) => e.name === name && e.throttle === Number(rate));
     if (!r) continue;
     check(name, rate, "slowest key to paint ms", !r.error && !r.failedToRun ? r.maxKeyMs : null, line.maxKeyMs, "above", r);
+    // A case typed while watch reads land (#2878): one where none landed measured nothing of them.
+    check(name, rate, "reads landed while typing", !r.error && !r.failedToRun ? r.reads : null, line.reads, "below", r);
+    check(name, rate, "the change under the edit named (0 or 1)", !r.error && !r.failedToRun && r.landed !== undefined ? Number(r.landed) : null, line.landed, "below", r);
   }
 }
 for (const [name, lines] of Object.entries(budget.drag ?? {})) {

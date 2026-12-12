@@ -26,7 +26,7 @@ root=$(cd "$here/../.." && pwd)
 real="" throttle="1,4,6" out="" sizes="1920x1080@2 2560x1440@1.25"
 # `adapter-messages` belongs here and is left out until #2887 is fixed: it misses its 4x and 6x lines, as the XML view
 # does on the Code page, and a run that always fails says nothing about the rest. `--only adapter-messages` runs it.
-default="monitors,code-prs,code-repos,tickets-list,inbox,builds-main,pipeline-history,code-filter,monitors-filter,adapter-table,adapter-trace,adapter-picked,#/inbox,#/code,#/monitors,#/docs,#/settings,drag-"
+default="monitors,code-prs,code-repos,tickets-list,inbox,builds-main,pipeline-history,code-filter,monitors-filter,adapter-table,adapter-trace,adapter-picked,adapter-form,#/inbox,#/code,#/monitors,#/docs,#/settings,drag-"
 only=$default
 while [ $# -gt 0 ]; do
   case $1 in
@@ -46,8 +46,8 @@ port=${KNOBAS_PERF_PORT:-5361}
 KNOBAS_PERF=1 "$root/testenv/ui-checks/build-app.sh" "$root" "$out/app" || exit 1
 # The fixture at scale holds an adapter page's yard of 3,000 transfers too (`?fake-page=3000`, #2755), each transfer's
 # trace 500 entries long (`?fake-page-trace=500`, #2806), each invoice 2,000 lines of goods (`?fake-page-message=2000`,
-# #2853).
-if [ -n "$real" ]; then corpus="fake-real=$real" lines=real; else corpus="fake-scale&fake-page=3000&fake-page-trace=500&fake-page-message=2000" lines=fake; fi
+# #2853), each lane's settings a form of 40 fields read every 2 s (`?fake-form=40`, #2878).
+if [ -n "$real" ]; then corpus="fake-real=$real" lines=real; else corpus="fake-scale&fake-page=3000&fake-page-trace=500&fake-page-message=2000&fake-form=40" lines=fake; fi
 url="http://127.0.0.1:$port/?fake-ipc&$corpus#/inbox"
 "$root/testenv/ui-checks/with-built.sh" "$out/app" "$port" node "$here/run.mjs" --app "$url" --out "$out/run.json" \
   --label "frame-budget $(git -C "$root" rev-parse --short HEAD)" --throttle "$throttle" --kinds scroll,type,nav,drag ${only:+--only "$only"} || exit 1

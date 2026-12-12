@@ -12,7 +12,8 @@
 // with `Enter`, `↓` picking the next row, `x` ticking its box (#2799), `J` and `K` stepping to the next and the previous
 // row's address, and `Enter` on a transfer's *Trace* filter (#2806). `adapter-message-next` and `adapter-message-walk-j`
 // (spec #2838, #2853) are a transfer's *Messages* tab with a message open: `]` to the next message, and `J` to the next
-// transfer, which keeps the message.
+// transfer, which keeps the message. `adapter-form-letter` (spec #2870, #2878) types a letter into a field of a lane's
+// *Settings* form of 40 fields.
 //
 //   node testenv/perf/keys.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--repeat 5] [--attach <port>]
 //                              [--check budget.json --lines real]
@@ -445,6 +446,30 @@ const messageWalk = (before) => `${yard}
 const MESSAGE_SHOWN = `(() => { const row = document.querySelector(${JSON.stringify(MESSAGE_ROW)}); if (!row || row.getAttribute("href") === window.__msgFrom) return false; const drawn = [...document.querySelectorAll(${JSON.stringify(MESSAGE_DRAWN)})]; return drawn.length > 0 && drawn.every((e) => !e.hasAttribute("data-perf-old")); })()`;
 /** The next transfer drawn with the same message open: its title, and the message of the same path drawn anew. */
 const MESSAGE_WALKED = `(${MESSAGE_SHOWN} && (() => { const h = document.querySelector(".tf-kept:not([hidden]) .tf-pv h1"); const p = document.querySelector(".tf-kept:not([hidden]) .tf-loose header .tf-p"); return !!h && h.textContent.trim() !== "" && h.textContent !== window.__walkFrom && p?.textContent === window.__msgPath; })())`;
+/** A lane's *Settings* form of 40 fields on the yard (spec #2870, #2878): `fixture-page.mjs` sets `"form_fields": 40`. */
+const FORM = `${YARD}?scope=reefer&tab=settings`;
+const FORM_ROOT = ".tf-kept:not([hidden]) .tf-bform";
+/**
+ * The form with *Bay 20* holding `before`, an edit (no crane is named so), focused with the caret at its end: the key
+ * typed next adds a letter, and the form names the field's change again in its mark.
+ */
+const formField = (before) => `
+  if (location.hash !== ${JSON.stringify(FORM)}) location.hash = ${JSON.stringify(FORM)};
+  ${until(`document.querySelectorAll(${JSON.stringify(`${FORM_ROOT} input, ${FORM_ROOT} textarea, ${FORM_ROOT} select`)}).length >= 40`)}
+  const label = [...document.querySelectorAll(${JSON.stringify(`${FORM_ROOT} label`)})].find((l) => l.textContent.trim() === "Bay 20");
+  const box = document.getElementById(label.htmlFor);
+  document.querySelectorAll("[data-perf-type]").forEach((e) => e.removeAttribute("data-perf-type"));
+  box.setAttribute("data-perf-type", "");
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+  set.call(box, ${JSON.stringify(before)});
+  box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  ${sleepIn(800)}
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+  window.__formFrom = box.value;
+  return true;`;
+/** The key's letter in the field and its mark saying the field is now what it holds: `was crane … → is <value>`. */
+const FORM_TYPED = `(() => { const box = document.querySelector("[data-perf-type]"); if (!box || box.value === window.__formFrom) return false; return [...document.querySelectorAll(${JSON.stringify(`${FORM_ROOT} .tf-bform-mark`)})].some((m) => m.textContent.endsWith("→ is " + box.value)); })()`;
 // A new address's first answer is what knobas holds of it, the held read or the mirror's draw (ADR-0067): that is the
 // answer a key waits for. The source's own answer lands over it and often draws nothing new, which the probe, reading
 // an answer off the change it makes, would count as a press that drew nothing.
@@ -461,6 +486,8 @@ const CASES = [
   // the next transfer with message 3, 2 or 4 kept. No press meets a message the backend keeps from one before (`READ_MESSAGES`).
   { name: "adapter-message-next", presses: [["1", "]"], ["2", "]"], ["3", "]"], ["2", "]"], ["1", "]"], ["2", "]"], ["3", "]"]], setup: messageNext, root: ADAPTER_ROOT, reads: [["loose_bytes"]], ready: MESSAGE_SHOWN },
   { name: "adapter-message-walk-j", presses: [["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"]], setup: messageWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: MESSAGE_WALKED },
+  // A letter typed into a field of a lane's 40-field *Settings* form (#2878): the form names the change in the field's mark.
+  { name: "adapter-form-letter", presses: [["quay c", "r"], ["gantry", "s"], ["reach ", "a"], ["night shif", "t"], ["spare", "d"], ["swappe", "d"], ["harbou", "r"]], setup: formField, root: FORM_ROOT, reads: [], ready: FORM_TYPED },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
   { name: "tickets-not-project", presses: [["-project:PA", "Y"], ["-project:OP", "S"], ["-project:SCLDAT", "A"], ["-project:SCLMO", "B"], ["-project:SCLSE", "C"], ["-project:SCLWE", "B"], ["-project:SCLOP", "S"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },

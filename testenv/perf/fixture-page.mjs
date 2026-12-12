@@ -7,9 +7,11 @@
 //   node testenv/perf/fixture-page.mjs --port <backend port> [--root <checkout>]
 //
 // The fixture must be built (`just wasm-fixture`); `testenv/fixture-sources.sh --stage` stages it as a release beside
-// its manifest. The source is `perf-yard` ("Perf yard"), `{"lanes": true}` with no pinned clock, so its yard moves with
-// the wall clock, and it syncs only when asked (a ten-year interval, as the saved sources), so no run lands while the
-// budgets measure. Its page's address is `#/wasm-fixture.survey-desk/perf-yard`. Prints `fixture-page: ready` at the end.
+// its manifest. The source is `perf-yard` ("Perf yard"), `{"lanes": true, "form_fields": 40}` with no pinned clock, so
+// its yard moves with the wall clock, and it syncs only when asked (a ten-year interval, as the saved sources), so no
+// run lands while the budgets measure. Its page's address is `#/wasm-fixture.survey-desk/perf-yard`. Its config's `"form_fields": 40` widens
+// each lane's *Settings* form to 40 fields (#2878), which the keys budget types into; a copy whose source was added
+// before has its config set again. Prints `fixture-page: ready` at the end.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -51,12 +53,18 @@ if (!installed) {
   console.log(`fixture-page: updated ${KIND} from ${manifest}`);
 } else console.log(`fixture-page: ${KIND} is installed already`);
 
+const CONFIG = { lanes: true, form_fields: 40 };
 const sources = await invoke("list_sources", {});
-if (!sources.some((one) => one.id === SOURCE)) {
+const added = sources.find((one) => one.id === SOURCE);
+if (added && JSON.stringify(added.config) !== JSON.stringify(CONFIG)) {
+  await invoke("update_source", { id: SOURCE, patch: { config: CONFIG } });
+  console.log(`fixture-page: set the source ${SOURCE}'s config to ${JSON.stringify(CONFIG)}`);
+}
+if (!added) {
   await invoke("add_source", {
     input: {
       id: SOURCE, adapter_kind: KIND, display_name: "Perf yard", base_url: "https://yard.example", auth_kind: "Pat",
-      config: { lanes: true }, secret: { value: "the fixture reads no token" }, sync_interval_secs: 315_360_000, enabled: true,
+      config: CONFIG, secret: { value: "the fixture reads no token" }, sync_interval_secs: 315_360_000, enabled: true,
     },
   });
   console.log(`fixture-page: added the source ${SOURCE}`);
