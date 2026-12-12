@@ -1454,6 +1454,72 @@ async fn the_guide_s_examples_of_a_transfer_s_blocks_are_the_fixture_s_answers()
     }
 }
 
+/// Each JSON example of the guide's section on the form is the fixture's
+/// (#2877), so an author can read the fixture beside it and nothing in it
+/// drifts. A block, shortened as the transfers' examples are, is what a
+/// lane's *Settings* tab answers. A direct action is one knobas can send
+/// (every key known), and the answer that follows it is what the fixture
+/// answers it, shortened. The feeder lane's queued *Save*, the guide's own,
+/// lands first, so its history holds a version to revert to; all the views
+/// are read before any action is sent, since a direct *Save* changes the
+/// lane.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
+    use knobas_source::WriteOp;
+    use knobas_source::direct::DirectAction;
+    const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let queued = WriteOp::SourceAction {
+        entity: "yard:lane-feeder".into(),
+        id: "save_lane_settings".into(),
+        fields: [("speed".into(), "30".into())].into(),
+    };
+    source.write(queued).await.expect("the save lands");
+    let mut answers = Vec::new();
+    for lane in ["reefer", "feeder", "rail"] {
+        let mut address = PageAddress::new(PAGE, "");
+        address.state.insert("scope".into(), vec![lane.into()]);
+        address.state.insert("tab".into(), vec!["settings".into()]);
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        answers.push(serde_json::to_value(view).expect("a view"));
+    }
+    let parts: Vec<&serde_json::Value> = answers.iter().flat_map(each_within).collect();
+    let section = GUIDE
+        .split("\n### ")
+        .find(|part| part.starts_with("Form\n"))
+        .expect("pages.md has a section `### Form`");
+    let (mut blocks, mut actions, mut answered) = (0, 0, 0);
+    let mut last: Option<serde_json::Value> = None;
+    for example in section.split("```json\n").skip(1) {
+        let example = example.split("\n```").next().unwrap_or_default();
+        let json: serde_json::Value = serde_json::from_str(example)
+            .unwrap_or_else(|error| panic!("{error}: {example}"));
+        if json.get("answer").is_some() {
+            let sent = last.take().expect("an answer follows the action it answers");
+            assert!(
+                shortens(&json, &sent),
+                "the fixture answers {sent:#}, not {json:#}"
+            );
+            answered += 1;
+        } else if json.get("fields").is_some() && json.get("entity").is_some() {
+            let action: DirectAction = serde_json::from_value(json.clone())
+                .unwrap_or_else(|error| panic!("{error}: {json:#}"));
+            let answer = source.direct_action(action).await.expect("an answer");
+            last = Some(serde_json::to_value(answer).unwrap());
+            actions += 1;
+        } else {
+            assert!(
+                parts.iter().any(|part| shortens(&json, part)),
+                "no lane's Settings tab answers this example: {json:#}"
+            );
+            blocks += 1;
+        }
+    }
+    // The form, the history beside it; Test and a Save sent directly.
+    assert!(blocks >= 2, "{blocks} examples of a block");
+    assert!(actions >= 2 && answered >= 2, "{actions} actions, {answered} answers");
+}
+
 /// The kinds of block `address` answers, by their wire `type`.
 async fn block_types(source: &dyn Source, address: &PageAddress) -> Vec<String> {
     let view = source
