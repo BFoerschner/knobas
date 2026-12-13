@@ -169,7 +169,11 @@ pub(crate) async fn shown(
 ) -> Option<Shown> {
     let declared = source.descriptor().payload_paths;
     for paths in &declared {
-        let Some(opens) = paths.opens_at.as_ref().filter(|opens| opens.page == address.page) else {
+        let Some(opens) = paths
+            .opens_at
+            .as_ref()
+            .filter(|opens| opens.page == address.page)
+        else {
             continue;
         };
         let Some(key) = opens.key_of(&address.path) else {
@@ -448,7 +452,11 @@ pub(crate) async fn draw(
     let first: Vec<PageRecord> = shown(pool, source.as_ref(), source_id, address)
         .await
         .filter(|shown| !shown.with.is_empty())
-        .map(|shown| std::iter::once(shown.record).chain(shown.children).collect())
+        .map(|shown| {
+            std::iter::once(shown.record)
+                .chain(shown.children)
+                .collect()
+        })
         .unwrap_or_default();
     let (newest, synced) =
         tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
