@@ -1157,6 +1157,40 @@ mod rule_tests {
     /// built-in role, on a role that is no custom role of the adapter, two
     /// on one role, and a name that is blank or too long. A custom role's
     /// page with a good name installs.
+    /// Install's *opens at* rule holds a kind's `with` (#2937): a kind it
+    /// names that the descriptor does not declare is refused, naming both;
+    /// one it declares, under the kind and named and keyed, installs.
+    #[test]
+    fn install_refuses_a_kind_handing_one_the_descriptor_does_not_declare() {
+        let handing = |with: &str| {
+            descriptor(serde_json::json!({
+                "roles": [{ "role": "harbour:desk", "page": { "name": "Desk" } }],
+                "entity_kinds": [
+                    { "id": "berth", "label": "Berth", "plural": "Berths",
+                      "monogram": "B", "full_sync_exhaustive": true },
+                    { "id": "log", "label": "Log", "plural": "Logs",
+                      "monogram": "L", "full_sync_exhaustive": false }
+                ],
+                "payload_paths": [
+                    { "kind": "berth", "opens_at": {
+                        "page": "harbour:desk", "path": "berth/{key}", "with": [with] } },
+                    { "kind": "log", "parent": [{ "kind": "berth", "at": ["berth"],
+                        "names": [["name"]], "key": [["key"]] }] }
+                ]
+            }))
+        };
+        assert!(check_descriptor(&manifest(), &handing("log")).is_ok());
+        let refused = check_descriptor(&manifest(), &handing("trace"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("opens at rule")
+                && refused.contains("\"berth\" hands \"trace\"")
+                && refused.contains("does not declare"),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn install_refuses_each_fault_of_a_page_naming_it() {
         let roles = |roles: serde_json::Value| descriptor(serde_json::json!({ "roles": roles }));

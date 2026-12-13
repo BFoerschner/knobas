@@ -468,8 +468,8 @@ fn check_with(
         }
         if !descriptor.entity_kinds.iter().any(|k| &k.id == child) {
             return Err(format!(
-                "kind {kind:?} hands {child:?} with its items, which the descriptor declares no \
-                 such kind"
+                "kind {kind:?} hands {child:?} with its items, a kind the descriptor does not \
+                 declare"
             ));
         }
         let parents: Vec<&crate::ParentPath> = descriptor
@@ -780,7 +780,7 @@ mod tests {
             assert!(error.contains("\"transfer\""), "{error}");
             assert!(error.contains(says), "{says}: {error}");
         };
-        refused(handing(&["log"], parent.clone()), "declares no such kind");
+        refused(handing(&["log"], parent.clone()), "does not declare");
         refused(handing(&["trace"], None), "no parent of kind \"transfer\"");
         refused(handing(&["trace"], Some(under_transfer(false, true))), "named and keyed");
         refused(handing(&["trace"], Some(under_transfer(true, false))), "named and keyed");
