@@ -429,7 +429,9 @@ impl Run {
     fn of(trace: &[Entry]) -> Self {
         let spans = spans(trace, (0, trace.len().saturating_sub(1)));
         let began = spans.iter().map(|span| trace[span.first].at_ms).collect();
-        let rested = crate::lanes::ends(trace).and(trace.last()).map(|end| end.at_ms);
+        let rested = crate::lanes::ends(trace)
+            .and(trace.last())
+            .map(|end| end.at_ms);
         Self {
             spans,
             began,
@@ -439,12 +441,17 @@ impl Run {
 
     /// The span of the whole run entry `at` lies in, by its place.
     fn at(&self, at: usize) -> Option<usize> {
-        self.spans.iter().position(|span| (span.first..=span.last).contains(&at))
+        self.spans
+            .iter()
+            .position(|span| (span.first..=span.last).contains(&at))
     }
 
     /// When span `n` ended: as the next began, or where the run came to rest.
     fn ended(&self, n: usize) -> Option<i64> {
-        self.began.get(n + 1).copied().or(self.rested.filter(|_| n + 1 == self.spans.len()))
+        self.began
+            .get(n + 1)
+            .copied()
+            .or(self.rested.filter(|_| n + 1 == self.spans.len()))
     }
 
     /// Adds the column at entry `first` its number in the run, its kind, and
@@ -468,9 +475,19 @@ impl Run {
         let Some(span) = self.spans.iter().find(|span| span.first == at) else {
             return Vec::new();
         };
-        let mut params = vec![parameter("in", "unit", &about.container, Some("$container"))];
+        let mut params = vec![parameter(
+            "in",
+            "unit",
+            &about.container,
+            Some("$container"),
+        )];
         if let Some(pass) = span.pass {
-            params.push(parameter("in", "pass", &pass.to_string(), Some("position()")));
+            params.push(parameter(
+                "in",
+                "pass",
+                &pass.to_string(),
+                Some("position()"),
+            ));
         }
         params
     }
@@ -485,14 +502,20 @@ impl Run {
         if n == 0 || self.ended(n).is_none() {
             return Vec::new();
         }
-        vec![parameter("out", "outcome", rest_word(self.spans[n].tone), None)]
+        vec![parameter(
+            "out",
+            "outcome",
+            rest_word(self.spans[n].tone),
+            None,
+        )]
     }
 }
 
 /// A parameter of one step, passed `side` (`in` or `out`), with the
 /// expression that produced it where there is one.
 fn parameter(side: &str, name: &str, value: &str, expression: Option<&str>) -> Json {
-    let mut write = json!({ "name": name, "side": side, "after": { "type": "text", "text": value } });
+    let mut write =
+        json!({ "name": name, "side": side, "after": { "type": "text", "text": value } });
     if let Some(expression) = expression {
         write["expression"] = json!(expression);
     }

@@ -39,7 +39,9 @@ async fn a_long_run(y: &Yard) -> (String, Vec<ValueColumn>) {
         .every_block()
         .into_iter()
         .filter_map(|block| match block {
-            Block::Table { rows, .. } => Some(rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>()),
+            Block::Table { rows, .. } => {
+                Some(rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>())
+            }
             _ => None,
         })
         .flatten()
@@ -80,16 +82,28 @@ async fn opening_a_step_and_walking_ten_with_j_ask_the_fixture_nothing() {
             .unwrap_or_else(|| panic!("step {} draws from what knobas holds", column.first));
         assert_eq!(steps_of(&view).1.len(), columns.len());
     }
-    assert_eq!(y.counted("page-asks").await, asked, "a walk of ten steps asks nothing");
+    assert_eq!(
+        y.counted("page-asks").await,
+        asked,
+        "a walk of ten steps asks nothing"
+    );
 
     // The tab keeps the step: *Trace* is read with it, and *Variables* draws
     // with it on the way back, asking nothing.
     let open = columns[4].first;
     let trace = y.view(&at(&key, "trace", Some(open))).await;
-    assert!(trace.every_block().iter().any(|block| matches!(block, Block::Timeline { .. })));
+    assert!(
+        trace
+            .every_block()
+            .iter()
+            .any(|block| matches!(block, Block::Timeline { .. }))
+    );
     let asked = y.counted("page-asks").await;
     let back = held(&y, &at(&key, "variables", Some(open))).await;
-    assert_eq!(back.map(|view| steps_of(&view).0), Some(Some("step".to_owned())));
+    assert_eq!(
+        back.map(|view| steps_of(&view).0),
+        Some(Some("step".to_owned()))
+    );
     assert_eq!(y.counted("page-asks").await, asked);
 }
 

@@ -812,12 +812,21 @@ async fn step_by_step_crosses_typed_and_a_1_15_component_draws_as_before() {
         (Some("step_by_step"), Some("step"))
     );
     let numbers: Vec<_> = columns.iter().map(|c| c.number.as_deref()).collect();
-    assert_eq!(numbers, [Some("1"), Some("2"), Some("3"), Some("4"), Some("5")]);
+    assert_eq!(
+        numbers,
+        [Some("1"), Some("2"), Some("3"), Some("4"), Some("5")]
+    );
     assert_eq!(columns[1].kind.as_deref(), Some("Crane move"));
     assert_eq!(
         (columns[0].began.as_deref(), columns[0].ended.as_deref()),
         (
-            Some(&writes.iter().find(|w| w.entry == columns[0].first).unwrap().at[..]),
+            Some(
+                &writes
+                    .iter()
+                    .find(|w| w.entry == columns[0].first)
+                    .unwrap()
+                    .at[..]
+            ),
             columns[1].began.as_deref()
         ),
         "a step ends as the next begins"
@@ -825,26 +834,46 @@ async fn step_by_step_crosses_typed_and_a_1_15_component_draws_as_before() {
     assert!(columns.iter().all(|c| c.ended.is_some()), "a done transfer");
     let params = |first: u64, side: WriteSide| -> Vec<(String, Option<String>)> {
         let of = writes.iter().filter(|w| w.side == Some(side));
-        of.filter(|w| (first..=columns.iter().find(|c| c.first == first).unwrap().last).contains(&w.entry))
-            .map(|w| (w.name.clone(), w.expression.clone()))
-            .collect()
+        of.filter(|w| {
+            (first..=columns.iter().find(|c| c.first == first).unwrap().last).contains(&w.entry)
+        })
+        .map(|w| (w.name.clone(), w.expression.clone()))
+        .collect()
     };
     assert_eq!(
         params(columns[0].first, WriteSide::In),
         [("unit".to_owned(), Some("$container".to_owned()))]
     );
-    assert_eq!(params(columns[0].first, WriteSide::Out), [], "the first hands nothing back");
-    assert_eq!(params(columns[1].first, WriteSide::Out), [("outcome".to_owned(), None)]);
+    assert_eq!(
+        params(columns[0].first, WriteSide::Out),
+        [],
+        "the first hands nothing back"
+    );
+    assert_eq!(
+        params(columns[1].first, WriteSide::Out),
+        [("outcome".to_owned(), None)]
+    );
 
     // A step of an older window in the address opens that window.
     let tally = one("Tally", "failed");
     let mut at_three = variables_tab(&tally);
     at_three.state.insert("step".into(), vec!["3".into()]);
-    let Block::ValuesByStep { window, columns, .. } = read(source.as_ref(), &at_three).await else {
+    let Block::ValuesByStep {
+        window, columns, ..
+    } = read(source.as_ref(), &at_three).await
+    else {
         unreachable!()
     };
     assert_eq!(window.map(|w| (w.first, w.last)), Some((0, 499)));
-    assert_eq!(columns.last().unwrap().number.as_deref().map(|n| n.parse::<u64>().unwrap() > 100), Some(true));
+    assert_eq!(
+        columns
+            .last()
+            .unwrap()
+            .number
+            .as_deref()
+            .map(|n| n.parse::<u64>().unwrap() > 100),
+        Some(true)
+    );
 
     let older = yard(
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
@@ -852,7 +881,15 @@ async fn step_by_step_crosses_typed_and_a_1_15_component_draws_as_before() {
     );
     let block = read(older.as_ref(), &variables_tab(&one("Load", "done"))).await;
     let json = serde_json::to_string(&block).unwrap();
-    for field in ["\"view\"", "\"pick\"", "\"number\"", "\"kind\"", "\"began\"", "\"side\"", "\"expression\""] {
+    for field in [
+        "\"view\"",
+        "\"pick\"",
+        "\"number\"",
+        "\"kind\"",
+        "\"began\"",
+        "\"side\"",
+        "\"expression\"",
+    ] {
         assert!(!json.contains(field), "{field} in {json}");
     }
 }
@@ -1005,7 +1042,10 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     let side = |side| writes.iter().any(|w| w.side == Some(side));
                     case(side(WriteSide::In), "a parameter passed in");
                     case(side(WriteSide::Out), "a parameter that came back");
-                    case(writes.iter().any(|w| w.expression.is_some()), "an expression");
+                    case(
+                        writes.iter().any(|w| w.expression.is_some()),
+                        "an expression",
+                    );
                     case(writes.iter().any(|w| cut(&w.after)), "a value cut");
                     case(before.is_some(), "values before the first column");
                     case(window.is_some(), "the values' window");

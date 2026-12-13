@@ -764,7 +764,10 @@ impl SourceView {
             else {
                 continue;
             };
-            if let Some(view) = view.as_ref().filter(|view| !VALUES_VIEWS.contains(&view.as_str())) {
+            if let Some(view) = view
+                .as_ref()
+                .filter(|view| !VALUES_VIEWS.contains(&view.as_str()))
+            {
                 return Err(format!(
                     "a values by step block's `view` is {view:?}: it is `{STEP_BY_STEP}` or \
                      `{VALUES_CHANGES}`, or left out for the reader to pick"
