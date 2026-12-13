@@ -118,3 +118,59 @@ async fn an_address_that_differs_in_another_key_is_not_drawn_from_the_held_one()
     other.state.insert("entry".into(), vec!["3".into()]);
     assert!(held(&y, &other).await.is_none());
 }
+
+/// A step the held answer has no column for, such as one in another window
+/// of a long record, is not drawn from it: the page reads that address, and
+/// the source answers the window that holds the step.
+#[tokio::test]
+async fn a_step_the_held_answer_has_no_column_for_is_not_drawn_from_it() {
+    let y = yard("step-by-step-outside").await;
+    let (key, columns) = a_long_run(&y).await;
+    let past = columns
+        .iter()
+        .map(|column| column.last)
+        .max()
+        .unwrap_or_default()
+        + 1_000;
+    assert!(
+        held(&y, &at(&key, "variables", Some(columns[0].first)))
+            .await
+            .is_some()
+    );
+    assert!(held(&y, &at(&key, "variables", Some(past))).await.is_none());
+}
+
+/// The write queue names a write to an address with a step open by the
+/// title of the page head held without the step (#2749), as it names one
+/// with none open.
+#[tokio::test]
+async fn a_write_with_a_step_open_is_named_by_the_held_page_head() {
+    let y = yard("step-by-step-title").await;
+    let (key, columns) = a_long_run(&y).await;
+    let view = y.view(&at(&key, "variables", None)).await;
+    let title = view
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::PageHead { title, .. } => Some(title.clone()),
+            _ => None,
+        });
+    assert!(title.is_some(), "the transfer opens on a page head");
+    let open = at(&key, "variables", Some(columns[3].first));
+    assert_eq!(
+        knobas_sync::held_read::page_title(&y.pool, "yard", &open).await,
+        title
+    );
+    let past = columns
+        .iter()
+        .map(|column| column.last)
+        .max()
+        .unwrap_or_default()
+        + 1_000;
+    assert_eq!(
+        knobas_sync::held_read::page_title(&y.pool, "yard", &at(&key, "variables", Some(past)))
+            .await,
+        None,
+        "a step the held answer has no column for"
+    );
+}
