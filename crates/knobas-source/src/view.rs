@@ -4730,22 +4730,38 @@ mod tests {
                 .extend(fields.as_object().unwrap().clone());
             chip
         };
-        assert_eq!(table(chip(serde_json::json!({}))).check_table_cells(&keys), Ok(()));
+        assert_eq!(
+            table(chip(serde_json::json!({}))).check_table_cells(&keys),
+            Ok(())
+        );
         let gone = serde_json::json!({ "type": "chip", "name": "Weigh", "gone": true });
         assert_eq!(table(gone).check_table_cells(&keys), Ok(()));
         let error = fault(chip(serde_json::json!({ "name": " " })));
-        assert!(error.starts_with(r#"a chip of row "rail-1" (cell 1) has no name"#), "{error}");
-        let error = fault(chip(serde_json::json!({ "context": "" })));
-        assert!(error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) has no context"#), "{error}");
-        let error = fault(chip(serde_json::json!({ "state": { "view": ["x"] } })));
-        assert!(error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) sets key "view""#), "{error}");
-        let error = fault(chip(serde_json::json!({ "gone": true })));
         assert!(
-            error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) is gone, yet opens "transfer/rail-1""#),
+            error.starts_with(r#"a chip of row "rail-1" (cell 1) has no name"#),
             "{error}"
         );
-        let error = fault(serde_json::json!({ "type": "chip", "name": "Weigh", "gone": true,
-            "state": { "tab": ["trace"] } }));
+        let error = fault(chip(serde_json::json!({ "context": "" })));
+        assert!(
+            error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) has no context"#),
+            "{error}"
+        );
+        let error = fault(chip(serde_json::json!({ "state": { "view": ["x"] } })));
+        assert!(
+            error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) sets key "view""#),
+            "{error}"
+        );
+        let error = fault(chip(serde_json::json!({ "gone": true })));
+        assert!(
+            error.starts_with(
+                r#"chip "Weigh" of row "rail-1" (cell 1) is gone, yet opens "transfer/rail-1""#
+            ),
+            "{error}"
+        );
+        let error = fault(
+            serde_json::json!({ "type": "chip", "name": "Weigh", "gone": true,
+            "state": { "tab": ["trace"] } }),
+        );
         assert!(error.contains("is gone, yet opens"), "{error}");
 
         let span = |from: &str, to: Option<&str>, pieces: &[(&str, &str)]| {
@@ -4761,25 +4777,50 @@ mod tests {
             "2026-12-01T12:00:20Z",
             "2026-12-01T12:00:30Z",
         );
-        assert_eq!(table(span(t0, Some(t3), &[(t0, t1), (t2, t3)])).check_table_cells(&keys), Ok(()));
-        assert_eq!(table(span(t0, None, &[(t0, t1), (t1, t2)])).check_table_cells(&keys), Ok(()));
-        assert_eq!(table(span(t0, Some(t0), &[])).check_table_cells(&keys), Ok(()));
+        assert_eq!(
+            table(span(t0, Some(t3), &[(t0, t1), (t2, t3)])).check_table_cells(&keys),
+            Ok(())
+        );
+        assert_eq!(
+            table(span(t0, None, &[(t0, t1), (t1, t2)])).check_table_cells(&keys),
+            Ok(())
+        );
+        assert_eq!(
+            table(span(t0, Some(t0), &[])).check_table_cells(&keys),
+            Ok(())
+        );
         let error = fault(span("noon", Some(t1), &[]));
-        assert!(error.starts_with(r#"span of row "rail-1" (cell 1) starts at "noon", not RFC 3339"#), "{error}");
+        assert!(
+            error.starts_with(r#"span of row "rail-1" (cell 1) starts at "noon", not RFC 3339"#),
+            "{error}"
+        );
         let error = fault(span(t1, Some(t0), &[]));
         assert!(
-            error.starts_with(r#"span of row "rail-1" (cell 1) ends at "2026-12-01T12:00:00Z", before it starts"#),
+            error.starts_with(
+                r#"span of row "rail-1" (cell 1) ends at "2026-12-01T12:00:00Z", before it starts"#
+            ),
             "{error}"
         );
         let error = fault(span(t1, Some(t3), &[(t0, t2)]));
-        assert!(error.starts_with(r#"piece 0 of the span of row "rail-1" (cell 1) is not inside it"#), "{error}");
+        assert!(
+            error.starts_with(r#"piece 0 of the span of row "rail-1" (cell 1) is not inside it"#),
+            "{error}"
+        );
         let error = fault(span(t0, Some(t2), &[(t1, t3)]));
-        assert!(error.contains("piece 0 of the span") && error.contains("not inside it"), "{error}");
+        assert!(
+            error.contains("piece 0 of the span") && error.contains("not inside it"),
+            "{error}"
+        );
         let error = fault(span(t0, None, &[(t2, t1)]));
-        assert!(error.contains("piece 0 of the span") && error.contains("ends before it starts"), "{error}");
+        assert!(
+            error.contains("piece 0 of the span") && error.contains("ends before it starts"),
+            "{error}"
+        );
         let error = fault(span(t0, Some(t3), &[(t1, t2), (t0, t1)]));
         assert!(
-            error.starts_with(r#"piece 1 of the span of row "rail-1" (cell 1) starts before piece 0 ends"#),
+            error.starts_with(
+                r#"piece 1 of the span of row "rail-1" (cell 1) starts before piece 0 ends"#
+            ),
             "{error}"
         );
     }

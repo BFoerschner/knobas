@@ -186,7 +186,9 @@ pub fn check_span(
     if let (Some(end), Some(to)) = (end, to)
         && end < start
     {
-        return Err(format!("span of {on} ends at {to:?}, before it starts at {from:?}"));
+        return Err(format!(
+            "span of {on} ends at {to:?}, before it starts at {from:?}"
+        ));
     }
     let mut before: Option<At> = None;
     for (n, piece) in pieces.iter().enumerate() {

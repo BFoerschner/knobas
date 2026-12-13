@@ -1071,8 +1071,14 @@ fn as_before_1_16(view: &mut SourceView) {
                             kind: ColumnKind::Instant,
                             width: px(84),
                         },
-                        ("Container", _) => TableColumn { width: px(128), ..column.clone() },
-                        ("Manifest" | "Took", _) => TableColumn { width: px(84), ..column.clone() },
+                        ("Container", _) => TableColumn {
+                            width: px(128),
+                            ..column.clone()
+                        },
+                        ("Manifest" | "Took", _) => TableColumn {
+                            width: px(84),
+                            ..column.clone()
+                        },
                         _ => column.clone(),
                     };
                 }
@@ -1116,11 +1122,25 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
     let labels: Vec<&str> = columns.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(
         labels,
-        ["", "Transfer", "Container", "Lane and flow", "Step", "At", "Bay", "Manifest", "Run", "Took"],
+        [
+            "",
+            "Transfer",
+            "Container",
+            "Lane and flow",
+            "Step",
+            "At",
+            "Bay",
+            "Manifest",
+            "Run",
+            "Took"
+        ],
         "the chip in the flow's place and the run in its start's"
     );
     let (chip_at, span_at) = (3, 8);
-    assert_eq!((columns[chip_at].kind, columns[span_at].kind), (ColumnKind::Chip, ColumnKind::Span));
+    assert_eq!(
+        (columns[chip_at].kind, columns[span_at].kind),
+        (ColumnKind::Chip, ColumnKind::Span)
+    );
     let rows = rows_of(&view);
     let chip = |row: &knobas_source::table::TableRow| match &row.cells[chip_at] {
         Some(ViewValue::Chip(chip)) => chip.clone(),
@@ -1162,7 +1182,10 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
         }
     );
 
-    let running = rows.iter().find(|row| word(row, 0) == "running").expect("a running one");
+    let running = rows
+        .iter()
+        .find(|row| word(row, 0) == "running")
+        .expect("a running one");
     let (from, to, _) = span(running);
     assert_eq!(to, None, "a running span has no end");
     assert!(from.as_str() <= "2026-12-01T12:00:00Z", "{from}");
@@ -1185,9 +1208,18 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
     assert_eq!(
         pieces,
         [
-            SpanPiece { from: at(10), to: at(40) },
-            SpanPiece { from: at(40), to: at(70) },
-            SpanPiece { from: at(70), to: to.clone().min(at(100)) },
+            SpanPiece {
+                from: at(10),
+                to: at(40)
+            },
+            SpanPiece {
+                from: at(40),
+                to: at(70)
+            },
+            SpanPiece {
+                from: at(70),
+                to: to.clone().min(at(100))
+            },
         ],
         "{count:?}"
     );
@@ -1212,7 +1244,9 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
         panic!("a table: {view:?}");
     };
     assert!(
-        columns.iter().all(|c| !matches!(c.kind, ColumnKind::Chip | ColumnKind::Span)),
+        columns
+            .iter()
+            .all(|c| !matches!(c.kind, ColumnKind::Chip | ColumnKind::Span)),
         "{columns:?}"
     );
     assert!(
