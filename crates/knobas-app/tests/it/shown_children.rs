@@ -178,11 +178,19 @@ async fn an_ended_transfer_s_address_is_drawn_and_read_with_its_kept_trace() {
 
     let drawn = yard.drawn(&address).await;
     let entries = timeline(&drawn).expect("the draw's Timeline, from the kept trace");
-    assert_eq!(entries.last().map(String::as_str), Some(KEPT), "{entries:?}");
+    assert_eq!(
+        entries.last().map(String::as_str),
+        Some(KEPT),
+        "{entries:?}"
+    );
 
     let read = yard.read(&address).await;
     let entries = timeline(&read).expect("the read's Timeline");
-    assert_eq!(entries.last().map(String::as_str), Some(KEPT), "{entries:?}");
+    assert_eq!(
+        entries.last().map(String::as_str),
+        Some(KEPT),
+        "{entries:?}"
+    );
 }
 
 /// The transfer is older than the newest 1,000 of its kind, which the draw
@@ -214,7 +222,11 @@ async fn a_draw_is_handed_its_item_and_trace_past_the_newest_thousand() {
     let drawn = yard.drawn(&trace_tab(&key)).await;
     assert_ne!(title(&drawn), "No such transfer");
     let entries = timeline(&drawn).expect("its kept Timeline");
-    assert_eq!(entries.last().map(String::as_str), Some(KEPT), "{entries:?}");
+    assert_eq!(
+        entries.last().map(String::as_str),
+        Some(KEPT),
+        "{entries:?}"
+    );
 }
 
 /// Where the mirror holds no trace of the transfer (its kept trace

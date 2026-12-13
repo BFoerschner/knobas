@@ -90,7 +90,10 @@ pub fn payload(transfer: &str, entries: &[Entry]) -> Value {
 
 /// The kept trace in `children` of transfer `transfer`: the first child of
 /// [`TRACE`] whose payload names it and decodes. `None` for none.
-pub fn of(children: &[knobas_adapter_sdk::spi::page::PageRecord], transfer: &str) -> Option<Vec<Entry>> {
+pub fn of(
+    children: &[knobas_adapter_sdk::spi::page::PageRecord],
+    transfer: &str,
+) -> Option<Vec<Entry>> {
     children
         .iter()
         .filter(|child| child.kind == TRACE && child.payload["transfer"]["key"] == transfer)

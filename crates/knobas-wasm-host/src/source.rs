@@ -1903,8 +1903,7 @@ impl Source for WasmSource {
         payload: &serde_json::Value,
         children: &[knobas_source::page::PageRecord],
     ) -> Result<Option<view::SourceView>, SourceError> {
-        match crate::family::payloads::page_view_with_items(self, address, payload, children)
-            .await
+        match crate::family::payloads::page_view_with_items(self, address, payload, children).await
         {
             Some(answer) => answer,
             None => self.page_view_with_payload(address, payload).await,

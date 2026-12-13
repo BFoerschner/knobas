@@ -53,8 +53,7 @@ fn record(item: &SyncItem) -> PageRecord {
 
 /// The transfer's address on its *Trace* tab.
 fn trace_tab(key: &str) -> PageAddress {
-    let mut address =
-        PageAddress::new("wasm-fixture:survey-desk", format!("transfer/{key}"));
+    let mut address = PageAddress::new("wasm-fixture:survey-desk", format!("transfer/{key}"));
     address.state.insert("tab".into(), vec!["trace".into()]);
     address
 }

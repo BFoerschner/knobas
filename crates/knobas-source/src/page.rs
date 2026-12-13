@@ -762,8 +762,16 @@ mod tests {
         crate::ParentPath {
             kind: "transfer".into(),
             at: crate::PayloadPath::of(["transfer"]),
-            names: if names { vec![crate::PayloadPath::of(["name"])] } else { Vec::new() },
-            key: if key { vec![crate::PayloadPath::of(["key"])] } else { Vec::new() },
+            names: if names {
+                vec![crate::PayloadPath::of(["name"])]
+            } else {
+                Vec::new()
+            },
+            key: if key {
+                vec![crate::PayloadPath::of(["key"])]
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -782,8 +790,14 @@ mod tests {
         };
         refused(handing(&["log"], parent.clone()), "does not declare");
         refused(handing(&["trace"], None), "no parent of kind \"transfer\"");
-        refused(handing(&["trace"], Some(under_transfer(false, true))), "named and keyed");
-        refused(handing(&["trace"], Some(under_transfer(true, false))), "named and keyed");
+        refused(
+            handing(&["trace"], Some(under_transfer(false, true))),
+            "named and keyed",
+        );
+        refused(
+            handing(&["trace"], Some(under_transfer(true, false))),
+            "named and keyed",
+        );
         refused(handing(&["trace", "trace"], parent), "twice");
     }
 
