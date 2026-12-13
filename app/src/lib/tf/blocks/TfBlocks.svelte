@@ -173,6 +173,8 @@
     files?: FilesHost | undefined;
     /** The view a *values by step* block opens in (#2863). Absent on a detail, which keeps none. */
     valuesView?: ValuesViewHost | undefined;
+    /** The page's keys on *Step by step* (#2943): `J`, `K`, `↑` and `↓` walk its steps. Absent on a detail, which has none. */
+    steps?: StepsHost | undefined;
     /**
      * Send a form's *Test*, or its *Save* where a secret changed (#2875), directly to the source the page stands on
      * (#2874): at once, never queued, one of the source's four in flight, and refused at once, saying why, while the
@@ -193,6 +195,20 @@
     /** Where the reader stood in the block on the address drawn; `undefined` for nowhere yet. */
     place: () => ValuesPlace | undefined;
     keep: (place: ValuesPlace) => void;
+  }
+
+  /** *Step by step* as the page's keys reach it (spec #2939, #2943). */
+  export interface StepKeys {
+    /** Opens the step `by` rows on, closing the open one, stopping at the ends: writes it to the address, and answers whether it moved. */
+    step: (by: 1 | -1) => boolean;
+  }
+
+  /** What *Step by step* asks of its page (#2943). */
+  export interface StepsHost {
+    /** Whether `⇧J` and `⇧K` walk items here: the address was opened from a table. */
+    walks: () => boolean;
+    /** It joins the page's keys while it is drawn, taking `J`, `K`, `↑` and `↓` from the items; answers its leave. */
+    join: (steps: StepKeys) => () => void;
   }
 
   /** A file list's viewer as the page's keys reach it (#2846). */
@@ -411,7 +427,7 @@
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     {#key host.valuesView?.address()}
-      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} item={host.valuesView?.item() ?? "item"} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
     {/key}
   {:else if block.type === "picture"}
     <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. -->

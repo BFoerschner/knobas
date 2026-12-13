@@ -10,6 +10,10 @@
     is the button the keys reach. The open step is in the address, under the key the block names (`pick`): knobas writes
     it and asks the source nothing (`onlyPicked`), so Back, a reload and a copied address bring it back. A detail, which
     has no view state, keeps it here.
+  - **The page's keys** (#2943, Björn's ruling of 2026-12-13): `J` and `↓` open the next step, `K` and `↑` the one
+    before, closing the open one as a press does, and stop at the first and the last; with none open, `J` opens the first
+    and `K` the last. Each writes the address as a press does. `⇧J` and `⇧K` walk the items of the list the page was
+    opened from (`TfAdapterPage.svelte`). The keys strip above the table says both.
   - **The window** of a long record is said above the table, as the block says it in its other views.
 
   Where later parts go (#2944 to #2946): the toolbar line (`.tf-sbs-bar`) takes the switches, the body (`.tf-sbs-body`)
@@ -17,10 +21,10 @@
   their own after their step's row, opening into the same `TfStepGroups`.
 -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
   import { runClock } from "../builds/run-clock.svelte";
-  import type { ViewStateHost } from "./TfBlocks.svelte";
+  import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfStepGroups from "./TfStepGroups.svelte";
   import { barOf, lengthWords, openRow, running, runLength, sinceWords, stepGroups, stepRows, stepTimes, type StepRow } from "./step-by-step";
   import { windowWords, type ValuesBlock } from "./values-by-step";
@@ -29,12 +33,15 @@
   let {
     block,
     place,
+    keys,
     item,
     hrefOf,
   }: {
     block: ValuesBlock;
     /** The address's view state, which the block's `pick` names the open step in; `null` on a detail. */
     place: ViewStateHost | null;
+    /** The page's keys (#2943); `null` where none reach it, as on a detail. */
+    keys: StepsHost | null;
     item: string;
     hrefOf: (opens: PageLink) => string | null;
   } = $props();
@@ -52,24 +59,69 @@
   const now = $derived(live ? runClock.now : Date.now());
   const run = $derived(runLength(block.columns, now));
 
+  /** Opens the step keyed `key`, closing the open one; `null` closes every one. */
+  function write(key: string | null) {
+    if (writes) place!.go(block.pick!, key === null ? [] : [key]);
+    else own = key;
+  }
   /** Opens `row`, closing the open one, or closes it where it is the open one. */
   function toggle(row: StepRow) {
-    const next = open?.key === row.key ? [] : [row.key];
-    if (writes) place!.go(block.pick!, next);
-    else own = next[0] ?? null;
+    write(open?.key === row.key ? null : row.key);
   }
+  /**
+   * The steps the keys opened that the address does not name yet, oldest first (#2943): a press moves on from the last
+   * of them, so presses faster than the address lands each move one step.
+   */
+  let going: string[] = [];
+  // The address landed: the keys up to the one it names are done, and one it names that no key wrote ends them all.
+  $effect(() => {
+    const now = open?.key ?? null;
+    untrack(() => {
+      const at = now === null ? -1 : going.indexOf(now);
+      going = at < 0 ? [] : going.slice(at + 1);
+    });
+  });
+  // `J`, `K`, `↑` and `↓` reach the steps while they are drawn (#2943): the page's keys, never the adapter's.
+  $effect(() => {
+    if (keys === null) return;
+    const host = keys;
+    return untrack(() =>
+      host.join({
+        step: (by) => {
+          const from = going.at(-1) ?? open?.key ?? null;
+          const at = from === null ? (by === 1 ? -1 : rows.length) : rows.findIndex((row) => row.key === from);
+          const next = at < 0 && from !== null ? undefined : rows[at + by];
+          if (next === undefined) return false;
+          going.push(next.key);
+          write(next.key);
+          return true;
+        },
+      }),
+    );
+  });
   function pressed(event: MouseEvent, row: StepRow) {
     if (rowPressed(event) !== null) toggle(row);
   }
 
-  // The block opens on the step the address names: it's brought into view as the table first draws.
+  // The open step is brought into view: the one the address names as the table first draws, and each a key opens.
   let table = $state<HTMLElement>();
-  onMount(() => table?.querySelector(".tf-sbs-on")?.scrollIntoView?.({ block: "nearest" }));
+  $effect(() => {
+    if (open === null || table === undefined) return;
+    untrack(() => table?.querySelector(".tf-sbs-on")?.scrollIntoView?.({ block: "nearest" }));
+  });
 </script>
 
 <div class="tf-sbs">
-  {#if block.window !== undefined}
-    <div class="tf-sbs-bar"><span class="tf-vbs-part">Showing {windowWords(block.window)}.</span></div>
+  {#if block.window !== undefined || (keys !== null && rows.length > 0)}
+    <div class="tf-sbs-bar">
+      {#if keys !== null && rows.length > 0}
+        <p class="tf-sbs-keys">
+          <span title="Open the next and the previous step"><kbd>J</kbd> <kbd>K</kbd> step</span>
+          {#if keys.walks()}<span title="The next and the previous row of the table this was opened from"><kbd>⇧J</kbd> <kbd>⇧K</kbd> row</span>{/if}
+        </p>
+      {/if}
+      {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
+    </div>
   {/if}
   <div class="tf-sbs-body">
     <table class="tf-sbs-table" bind:this={table}>

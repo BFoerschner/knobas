@@ -65,7 +65,7 @@
   import type { LooseAt, PageAddress } from "../../ipc/entity";
   import { everyBlock } from "../blocks/arrange";
   import { NotSent } from "../blocks/form";
-  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys, type StepKeys } from "../blocks/TfBlocks.svelte";
   import type { DirectAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
   import TfEntityAction from "../TfEntityAction.svelte";
@@ -599,6 +599,14 @@
       },
       named: () => drawnBlocks().flatMap((block) => (block.type === "file_list" ? block.files : [])),
     },
+    // *Step by step* takes `J`, `K`, `↑` and `↓` from the items while it is drawn (#2943), which `⇧J` and `⇧K` walk then.
+    steps: {
+      walks: () => source !== undefined && walkOn(section, source.id, place.path) !== null,
+      join: (steps) => {
+        stepLists.push(steps);
+        return () => stepLists.splice(stepLists.indexOf(steps), 1);
+      },
+    },
     // The view of a *values by step* block (#2863) is the page's, whatever the item and its source; where the reader stood is the address's.
     valuesView: {
       picked: () => valuesView,
@@ -641,6 +649,8 @@
   const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
   /** The file lists that draw a viewer (#2846), in the order they joined: the keys move the last. */
   const fileLists: FileListKeys[] = [];
+  /** The *Step by step* views drawn (#2943), in the order they joined: `J`, `K`, `↑` and `↓` walk the last. */
+  const stepLists: StepKeys[] = [];
   /** The keys the tabs of the last row stepped from set, for a step from one whose page has not landed. */
   let tabKeys: string[] | null = null;
   /**
@@ -671,15 +681,20 @@
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
 
   // `J` and `K`: the next and the previous row of the list, stopping at its ends, on the same tab. `[` and `]`: the file
-  // before and after in a file list (#2846). The shell's keys, never an adapter's; not in a field, a dialog or a menu,
-  // nor on a page a keep-alive holds hidden.
+  // before and after in a file list (#2846). Beside *Step by step* (#2943, Björn's ruling of 2026-12-13), `J`, `K`, `↓`
+  // and `↑` walk its steps, and `⇧J` and `⇧K` the rows of the list. The shell's keys, never an adapter's; not in a field,
+  // a dialog or a menu, nor on a page a keep-alive holds hidden.
   onMount(() => {
     const onkey = (event: KeyboardEvent) => {
       // ⌥ types a bracket on a Mac's German layout: allowed with `[` and `]` alone.
       const bracket = event.key === "[" || event.key === "]";
-      if (event.metaKey || event.ctrlKey || (event.altKey && !bracket) || event.shiftKey || event.defaultPrevented) return;
+      const steps = stepLists.at(-1);
+      const arrow = steps !== undefined && (event.key === "ArrowDown" || event.key === "ArrowUp");
       const key = event.key.toLowerCase();
-      if (!["j", "k", "r", "l", "[", "]"].includes(key) || !shown()) return;
+      // Shift is `⇧J` and `⇧K` beside *Step by step*, and no key anywhere else.
+      const shifted = event.shiftKey && (steps === undefined || (key !== "j" && key !== "k"));
+      if (event.metaKey || event.ctrlKey || (event.altKey && !bracket) || shifted || event.defaultPrevented) return;
+      if ((!["j", "k", "r", "l", "[", "]"].includes(key) && !arrow) || !shown()) return;
       // A held `R` or `L` is one press; a held `J` or `K` walks on, as before.
       if (event.repeat && (key === "r" || key === "l")) return;
       const at = document.activeElement;
@@ -697,6 +712,11 @@
         if (list === undefined) return;
         event.preventDefault();
         list.step(key === "]" ? 1 : -1);
+        return;
+      }
+      if (steps !== undefined && !event.shiftKey) {
+        event.preventDefault();
+        steps.step(key === "j" || event.key === "ArrowDown" ? 1 : -1);
         return;
       }
       const on = source === undefined ? null : walkOn(section, source.id, place.path);

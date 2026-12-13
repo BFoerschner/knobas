@@ -23,7 +23,7 @@
   import { filterKeys } from "../filter-keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
-  import type { ValuesViewHost, ViewStateHost } from "./TfBlocks.svelte";
+  import type { StepsHost, ValuesViewHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfValuesAtStep from "./TfValuesAtStep.svelte";
   import TfValuesChanges from "./TfValuesChanges.svelte";
   import TfValuesGrid from "./TfValuesGrid.svelte";
@@ -37,6 +37,7 @@
     block,
     kept,
     place = null,
+    keys = null,
     item = "item",
     hrefOf,
     hrefAt,
@@ -44,6 +45,8 @@
     block: ValuesBlock;
     /** The address's view state, where the block's `pick` holds the open step (#2942); `null` on a detail, which has none. */
     place?: ViewStateHost | null;
+    /** The page's keys, which *Step by step* takes `J`, `K`, `↑` and `↓` from (#2943); `null` where none reach it. */
+    keys?: StepsHost | null;
     /** The word of the item's kind, which *Step by step* names it by: *Set in the transfer*. */
     item?: string;
     /** The view the reader picked on the page, and where they stood on this address; `null` on a detail, where both last as long as the block is drawn. */
@@ -125,7 +128,7 @@
 
 <div class="tf-vbs" bind:this={root}>
   {#if fixed === STEP_BY_STEP}
-    <TfStepByStep {block} {place} {item} {hrefOf} />
+    <TfStepByStep {block} {place} {keys} {item} {hrefOf} />
   {:else if rows.length === 0}
     <p class="tf-item-meta">No values are recorded.{#if block.window !== undefined}{" "}Showing {windowWords(block.window)}.{/if}</p>
   {:else if view !== undefined}
