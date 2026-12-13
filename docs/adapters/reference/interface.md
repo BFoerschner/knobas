@@ -1,15 +1,15 @@
-# The `knobas:adapter` interface, 1.15.0
+# The `knobas:adapter` interface, 1.16.0
 
-An external adapter is one WebAssembly component that knobas runs under wasmtime as one more source. Elsewhere this is called a WASM plugin; knobas does not use that word. The component is built against the WIT package `knobas:adapter`, and this page is the reference for its version 1.15.0: every interface, every function, which Rust type each JSON string is, when the host calls it and what the host does with the answer.
+An external adapter is one WebAssembly component that knobas runs under wasmtime as one more source. Elsewhere this is called a WASM plugin; knobas does not use that word. The component is built against the WIT package `knobas:adapter`, and this page is the reference for its version 1.16.0: every interface, every function, which Rust type each JSON string is, when the host calls it and what the host does with the answer.
 
 What an adapter says about itself is on its own page, [descriptor.md](descriptor.md). How to start is in [quickstart.md](../quickstart.md).
 
-Source: `crates/knobas-wasm-host/wit/`, the one copy of the current WIT: `adapter.wit`, and from 1.8.0 one file per family of functions. The frozen older worlds are `crates/knobas-adapter-sdk/wit-1.0.0/`, `wit-1.3.0/`, `wit-1.5.0/`, `wit-1.6.0/`, `wit-1.7.0/`, `wit-1.8.0/`, `wit-1.9.0/`, `wit-1.10.0/`, `wit-1.11.0/`, `wit-1.12.0/`, `wit-1.13.0/` and `wit-1.14.0/`, each holding its `adapter.wit` (and from 1.8.0 its family files). Decision: [ADR-0028](../../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md).
+Source: `crates/knobas-wasm-host/wit/`, the one copy of the current WIT: `adapter.wit`, and from 1.8.0 one file per family of functions. The frozen older worlds are `crates/knobas-adapter-sdk/wit-1.0.0/`, `wit-1.3.0/`, `wit-1.5.0/`, `wit-1.6.0/`, `wit-1.7.0/`, `wit-1.8.0/`, `wit-1.9.0/`, `wit-1.10.0/`, `wit-1.11.0/`, `wit-1.12.0/`, `wit-1.13.0/`, `wit-1.14.0/` and `wit-1.15.0/`, each holding its `adapter.wit` (and from 1.8.0 its family files). Decision: [ADR-0028](../../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md).
 
 ## Package and worlds
 
 ```wit
-package knobas:adapter@1.15.0;
+package knobas:adapter@1.16.0;
 
 world hosted {
     import sink;
@@ -46,7 +46,7 @@ world adapter {
     include memory-exports;
     include follow-up-exports;  // export follow-up;
     include pages-exports;
-    include payloads-exports;    // export payload-refresh; export payload-views;
+    include payloads-exports;    // export payload-refresh; export payload-views; export backfill; export payload-items;
 }
 ```
 
@@ -54,7 +54,7 @@ From 1.8.0 each family of functions has its own WIT file, `wit/<family>.wit`, wi
 
 `adapter` is the world an external adapter is built against. The Rust SDK generates its bindings from it.
 
-`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `loose-files`, `views`, `trees`, `tree-views`, `mirrors`, `walks`, `passwords`, `follow-up`, `payload-refresh` and `payload-views` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes` to every component, and a component imports only the ones it uses.
+`hosted` is the part the host binds statically. Its one export, `source`, is the only export a component must have. The host looks up `downloads`, `query`, `refresh`, `docs`, `tickets`, `refusals`, `bytes`, `loose-files`, `views`, `trees`, `tree-views`, `mirrors`, `walks`, `passwords`, `follow-up`, `payload-refresh`, `payload-views` and `payload-items` one by one at load, so a component that leaves any of them out still links and gets that read's default. The host provides `sink`, `log`, `download-sink`, `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes` to every component, and a component imports only the ones it uses.
 
 The host reads the component's interface version from the name of its `knobas:adapter/source@<version>` export. A component that exports no `knobas:adapter/source` is refused with `the component exports no knobas:adapter/source, so it is not a knobas adapter`.
 
@@ -713,7 +713,24 @@ They are for a source that drops an item knobas is to keep, as an integration se
 
 A component that does not export them, any built against 1.10.0 or earlier, is asked the counterparts and never sees the payload. The Rust SDK answers both entity views from one method, `Adapter::view_with_payload`, which answers with a standing as `view_with_standing` does and defaults to it, and the page's from `Adapter::page_view_with_payload`, which defaults to `page_view`.
 
-Source: `family::payloads` and `WasmSource::view_with_payload`, `view_with_standing_and_payload` and `page_view_with_payload` in `crates/knobas-wasm-host/src/`, the same methods of `Source` in `crates/knobas-source/src/lib.rs`, `LiveSources::read_view` in `crates/knobas-app/src/sources/live.rs`, `shown_payload` in `crates/knobas-app/src/sources/crud.rs`, #2808.
+Source: `family::payloads` and `WasmSource::view_with_payload`, `view_with_standing_and_payload` and `page_view_with_payload` in `crates/knobas-wasm-host/src/`, the same methods of `Source` in `crates/knobas-source/src/lib.rs`, `LiveSources::read_view` in `crates/knobas-app/src/sources/live.rs`, `page_draw::shown` in `crates/knobas-app/src/sources/page_draw.rs`, #2808.
+
+## Interface `payload-items`, exported, optional, since 1.16.0
+
+```wit
+// wit/payloads.wit
+page-view-with-items: func(instance: instance, address: json, payload: json, children: list<json>) -> result<option<json>, source-error>;
+```
+
+`Source::page_view_with_items`: `payload-views.page-view-with-payload` of `address`, handed beside the shown item's `payload` its `children`: the live items knobas holds under that item, of the kinds its kind's `opens_at` names in `with` ([descriptor.md](descriptor.md#where-a-kinds-items-open)). Each child is a `PageRecord`'s JSON, `{"id", "kind", "payload"}`, as `page-draws.page-draw` is handed records, newest first, at most 16 (`page::SHOWN_CHILDREN`). The answer is a `SourceView`'s JSON, or none for no page, and is held to the rules `page-view`'s is.
+
+- knobas asks it in place of `page-view-with-payload` for an address that shows an item live whose kind names any kind in `with`. Where the mirror holds no such child, `children` is empty. An address whose kind names none is asked `page-view-with-payload` as before.
+- A child is an item whose kind's `parent` names the shown item's kind, with `names` the shown item answers to at the same paths and `key` its key. knobas finds it by those names, as `under:` does, and keeps only one whose key is the shown item's.
+- The draw of the same address is handed the shown item's record and the same children first, whatever the cap of 1,000 and whether their kinds are among the page's `draws`, then the newest records of the page's kinds, each once ([pages.md](../pages.md#items-handed-beside-an-address)). The read and the draw are handed the same picture.
+
+Draw from `children` what the mirror holds and your server can no longer change, such as a process's kept trace once it ended: the address then opens with no read of the server, and draws while the server is down. A component that does not export it, any built against 1.15.0 or earlier, is asked `page-view-with-payload` and never sees the children, and has `with` dropped from its descriptor. The Rust SDK's `Adapter::page_view_with_items` defaults to `page_view_with_payload`.
+
+Source: `family::payloads` and `WasmSource::page_view_with_items` in `crates/knobas-wasm-host/src/`, `Source::page_view_with_items` in `crates/knobas-source/src/lib.rs`, `page_draw::shown`, `page_draw::children` and `page_draw::draw` in `crates/knobas-app/src/sources/page_draw.rs`, #2937.
 
 ## Interface `backfill`, exported, optional, since 1.12.0
 
@@ -1146,18 +1163,19 @@ Source: `Source` and `Sink` in `crates/knobas-source/src/lib.rs`; the `Source` i
 | 1.13.0 | no new WIT file; it opened so each addition keeps a component that uses it off a v3.4.0-rc4 knobas, which hosts up to 1.12.0 (#2839). **Exports**, looked up as optional: `loose-files.loose-bytes` in `wit/byte-reads.wit`, the byte read of a loose file (#2842). Inside a view's JSON: the `file_list` block, `{"files", "pick"}`, each file `{"file": {"key", "path", "content_type", "size", "unchanging", "follows", "item"}, "line"}` in your order (`follows`, the key of the loose file it follows, #2848; `item`, `{"kind", "key"}`, the item it is, #2843), and `pick` the view-state key that holds the picked file's key ([pages.md](../pages.md#file-list), #2842); a file list's `opens`, the view state a short list's row opens, and its `total`, how many files the source holds where it cut the list at a limit (#2869), and a `problem` block's `links`, each `{"label", "path", "state"}` on the same page ([pages.md](../pages.md#problem), #2847), as a table row's `links` are (#2869). The byte read answers `read`, `kept` (with when), `too_large` or `gone` (#2843). This row is the one list of what 1.13.0 adds | #2839, #2842, #2843, #2847, #2848, #2869 |
 | 1.14.0 | no new WIT file; it opened so each addition keeps a component that uses it off a v3.4.0-rc5 knobas, which hosts up to 1.13.0 (#2858). Inside a view's JSON: the `values_by_step` block ([pages.md](../pages.md#values-by-step), #2862); the `picture` block ([pages.md](../pages.md#picture), #2866), whose image is a loose file that `loose-files.loose-bytes` answers and whose marks may name their item's `shape`, `box` with a `radius`, `ellipse` or `diamond` (#2902); a `timeline` entry's `changes`, each `{"name", "before", "after", "local"}`, whose values are `{"type": "text", "text", "cut"}` or `{"type": "file", "file", "opens"}` ([pages.md](../pages.md#timeline), #2860); a `timeline`'s `start`, the place in the whole of its first entry, its `earlier`, `{"label", "state"}`, the way to the entries before, and its `later`, of the same shape, the way back to the newest, and the `window`, `{"first", "last", "total"}`, of a `steps` and a `file_list` block (#2861); and a step's `passes`, each `{"label", "tone", "tip", "state"}`, which make it a loop ([pages.md](../pages.md#steps), #2865). This row is the one list of what 1.14.0 adds | #2858, #2860, #2861, #2862, #2865, #2866, #2902 |
 | 1.15.0 | no new WIT file; it opened so each addition of spec #2870 keeps a component that uses it off a v3.4.0-rc6 knobas, which hosts up to 1.14.0 (#2871). [`direct-actions`](#interface-direct-actions-exported-optional-since-1150) joins `pages.wit`, with the descriptor's `direct_actions` (#2874). Inside a view's JSON: the `form` block ([pages.md](../pages.md#form), #2872), its fields each `{"id", "label", "description", "hint", "read_only", "kind"}`, a kind `{"type": "text" \| "long_text" \| "number", "value"}`, `{"type": "choice", "value", "options"}`, `{"type": "on_off", "value": bool}` or `{"type": "secret", "set": bool}` (#2875: no value, only whether one is set), and its `save` and `test` each `{"id", "label", "disabled"}`, a source action. A form's `test` is a source action `direct_actions` declares as a check; a form with a `secret` field has its `save` declared there too, without `check`, and a *Save* while the reader typed a secret is sent through `direct-action` with a `secret` field, never queued (#2875). This row is the one list of what 1.15.0 adds | #2871, #2872, #2874, #2875 |
+| 1.16.0 | no new WIT file; it opened so each addition keeps a component that uses it off a v3.4.0-rc7 knobas, which hosts up to 1.15.0 (#2937). **Exports**, looked up as optional: [`payload-items.page-view-with-items`](#interface-payload-items-exported-optional-since-1160) in `wit/payloads.wit`, a page view handed the shown item's children beside its payload. **Descriptor key** the host drops from an older component: a kind's `opens_at.with`, the kinds handed beside its items ([descriptor.md](descriptor.md#where-a-kinds-items-open)), which also puts those children first in the draw of the address. This row is the one list of what 1.16.0 adds | #2937 |
 
 A minor version only adds. The WIT is versioned rather than one of §10.8's frozen surfaces, but a change to it is announced the same way: in its PR's body, and in a paragraph of `docs/contract.md`'s ledger after §10.8. Each addition is an import an older component does not use, an export the host looks up as optional, or a descriptor key the host drops from an older component, which is how an older component keeps loading and keeps its old behaviour.
 
-The Rust SDK's crate version is the interface version it binds; a test holds the two together. Its `v1_0`, `v1_3`, `v1_5`, `v1_6`, `v1_7`, `v1_8`, `v1_9`, `v1_10`, `v1_11`, `v1_12`, `v1_13` and `v1_14` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0, 1.7.0, 1.8.0, 1.9.0, 1.10.0, 1.11.0, 1.12.0, 1.13.0 and 1.14.0 worlds, for the host's own tests of older components. An adapter has no use for them.
+The Rust SDK's crate version is the interface version it binds; a test holds the two together. Its `v1_0`, `v1_3`, `v1_5`, `v1_6`, `v1_7`, `v1_8`, `v1_9`, `v1_10`, `v1_11`, `v1_12`, `v1_13`, `v1_14` and `v1_15` features build against the frozen 1.0.0, 1.3.0, 1.5.0, 1.6.0, 1.7.0, 1.8.0, 1.9.0, 1.10.0, 1.11.0, 1.12.0, 1.13.0, 1.14.0 and 1.15.0 worlds, for the host's own tests of older components. An adapter has no use for them.
 
 Source: `crates/knobas-wasm-host/wit/`, `crates/knobas-adapter-sdk/Cargo.toml`, `crates/knobas-adapter-sdk/src/lib.rs`.
 
 ## Hosting rule
 
-A knobas release hosts one major version of `knobas:adapter`. This one hosts 1.x up to 1.15.0. A component built against the same major and a minor no newer than the host's is hosted; the patch does not count. Every other is refused at load with `the component is built against knobas:adapter@<found>, and this knobas hosts knobas:adapter@1.x up to 1.15.0`.
+A knobas release hosts one major version of `knobas:adapter`. This one hosts 1.x up to 1.16.0. A component built against the same major and a minor no newer than the host's is hosted; the patch does not count. Every other is refused at load with `the component is built against knobas:adapter@<found>, and this knobas hosts knobas:adapter@1.x up to 1.16.0`.
 
-The host finds an optional export by asking for `knobas:adapter/<interface>@1.15.0`, and wasmtime's semver-compatible lookup finds the interface a component built against any 1.x exports. An interface of another major or another name is not found. When the component does export an optional interface, the host checks at load that each function of `downloads`, `refresh` and `docs` has the type 1.15.0 gives it, and refuses the load otherwise, for example `its refresh does not have the type knobas hosts: ...`. `query` and `tickets` are checked when they are called.
+The host finds an optional export by asking for `knobas:adapter/<interface>@1.16.0`, and wasmtime's semver-compatible lookup finds the interface a component built against any 1.x exports. An interface of another major or another name is not found. When the component does export an optional interface, the host checks at load that each function of `downloads`, `refresh` and `docs` has the type 1.16.0 gives it, and refuses the load otherwise, for example `its refresh does not have the type knobas hosts: ...`. `query` and `tickets` are checked when they are called.
 
 The release manifest names the interface version too. Install refuses a manifest whose `interface_version` this knobas cannot host, and an artifact built against any other version than the one the manifest names, patch included. See [release.md](../release.md).
 
@@ -1169,7 +1187,7 @@ Only the Rust SDK, `crates/knobas-adapter-sdk`, is maintained. Nothing else in t
 
 The host does not care how a component was made. To build one without the SDK:
 
-1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.15.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
+1. Produce a WASI 0.2 component for `wasm32-wasip2` that exports `knobas:adapter/source@1.16.0`, with every function of the `adapter` resource. A world that includes `hosted` and exports only the optional interfaces you implement is enough; the full `adapter` world exports all of them.
 2. Import nothing beyond WASI 0.2, `wasi:http` 0.2's types and outgoing handler, and `knobas:adapter`'s `sink`, `log` and `download-sink`, and from 1.8.0 `byte-sink`, `held-trees`, `permissions`, `credential`, `memory` and `follow-up-notes`.
 3. Write every `json` answer in the exact serde form of its Rust type. The serde attributes in `crates/knobas-source/src/lib.rs`, `crates/knobas-source/src/ticket.rs`, `crates/knobas-spi-types/src/payload.rs` and the modules each type lives in are the specification. Enums are externally tagged unless the type says otherwise; `DocBlock`, `Inline`, `view::Block` and `ticket::TicketFieldKind` are tagged on `type`, `DownloadTarget` and `EmbedContent` on `kind`. Every JSON example on this page and in [descriptor.md](descriptor.md) decodes with the real types.
 4. Write timestamps in RFC 3339 and entity ids as `<instance id>:<key>`.
