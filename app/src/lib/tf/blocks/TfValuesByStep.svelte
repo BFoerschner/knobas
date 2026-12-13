@@ -67,9 +67,9 @@
   let settled: ValuesView | undefined;
   const opened = $derived(rows.length === 0 ? firstView(block) : (settled ??= firstView(block)));
   let own = $state<ValuesView | null>(null);
-  /** `undefined` until the page's pick is read: drawn then, so no other view flashes before it. */
   /** The view the block fixes (#2942), which the reader can't switch; `null` where they pick among the three. */
   const fixed = $derived(block.view === STEP_BY_STEP || block.view === CHANGES ? block.view : null);
+  /** `undefined` until the page's pick is read: drawn then, so no other view flashes before it. */
   const view = $derived.by(() => {
     if (fixed === CHANGES) return "changes";
     const picked = kept === null ? own : kept.picked();

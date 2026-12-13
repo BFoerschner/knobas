@@ -5,8 +5,11 @@
  */
 import { afterEach, expect, test, vi } from "vitest";
 
+import type { SourceView } from "../../ipc/entity";
+import type { Handlers } from "./page-harness";
+
 import { COUNTED, LONG } from "./fake/views/adapter-page";
-import { atStep, openStepByStep, openVariables, press, reads, shown, stepByStep, text, until, unfixedViews, usePageHarness, valuesGrid, valuesViews, viewPicked, YARD } from "./page-harness";
+import { atStep, changes, openPage, openStepByStep, openVariables, press, reads, shown, stepByStep, text, until, unfixedViews, usePageHarness, valuesGrid, valuesViews, viewPicked, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => vi.restoreAllMocks());
@@ -58,6 +61,21 @@ test("the open step is in the address: Back and a reload bring it back", async (
   await until(() => stepByStep.element() === null, "the yard never drew");
   location.hash = copied;
   await until(() => stepByStep.open() === "2", "the copied address never opened its step");
+});
+
+test("a press on a tab keeps the open step, and Variables opens on it again", async () => {
+  await openStepByStep(LOAD);
+  await stepByStep.press("3");
+  const step = state().get("step");
+  const tab = (value: string) => shown()?.querySelector<HTMLAnchorElement>(`.tf-tabs a[href*="tab=${value}"]`) ?? null;
+  await until(() => tab("trace") !== null, "the tabs never drew");
+  press(tab("trace")!);
+  await until(() => state().get("tab") === "trace" && stepByStep.element() === null, "Trace never opened");
+  expect(state().get("step"), "the tab keeps the step").toBe(step);
+  await until(() => tab("variables") !== null, "Trace's tabs never drew");
+  press(tab("variables")!);
+  await until(() => stepByStep.open() === "3", `Variables never opened on the step: ${String(stepByStep.open())}`);
+  expect(state().get("step")).toBe(step);
 });
 
 test("an open step shows what was passed in, what came back and what it set, with their expressions, and nothing as gone", async () => {
@@ -122,4 +140,19 @@ test("the window of a long record is said above the table", async () => {
   await openStepByStep(LONG);
   await until(() => text(shown()).includes("Showing entries"), "the window was never said");
   expect(text(stepByStep.element()?.querySelector(".tf-vbs-part"))).toMatch(/^Showing entries \d+ to \d+ of \d+\.$/);
+});
+
+test("a block whose view is changes draws Changes, with no switch and no steps", async () => {
+  const fixed = (view: unknown): unknown => {
+    for (const section of (view as SourceView | null)?.sections ?? []) for (const block of section.blocks) if (block.type === "values_by_step") block.view = "changes";
+    return view;
+  };
+  await openPage(`${YARD}/transfer/${LOAD}?tab=variables`, (handlers: Handlers) => ({
+    ...handlers,
+    page_view: async (args: Record<string, unknown>) => fixed(await handlers["page_view"]!(args)),
+    page_held: async (args: Record<string, unknown>) => fixed(await handlers["page_held"]!(args)),
+  }));
+  await until(() => changes().length > 0, "Changes never drew");
+  expect(valuesViews(), "the block fixes its view: no switch").toEqual([]);
+  expect(stepByStep.element()).toBeNull();
 });

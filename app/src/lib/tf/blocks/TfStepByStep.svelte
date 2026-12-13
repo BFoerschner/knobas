@@ -23,6 +23,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
+  import { keyHint } from "../../shell/platform";
   import { runClock } from "../builds/run-clock.svelte";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfStepGroups from "./TfStepGroups.svelte";
@@ -75,9 +76,9 @@
   let going: string[] = [];
   // The address landed: the keys up to the one it names are done, and one it names that no key wrote ends them all.
   $effect(() => {
-    const now = open?.key ?? null;
+    const landed = open?.key ?? null;
     untrack(() => {
-      const at = now === null ? -1 : going.indexOf(now);
+      const at = landed === null ? -1 : going.indexOf(landed);
       going = at < 0 ? [] : going.slice(at + 1);
     });
   });
@@ -99,6 +100,13 @@
       }),
     );
   });
+  /** Puts a step's bar at its place on the run's length, through the CSSOM: the CSP refuses an inline `style`. */
+  const spanAt =
+    ({ left, width }: { left: number; width: number }) =>
+    (node: HTMLElement) => {
+      node.style.left = `${left * 100}%`;
+      node.style.width = `max(3px, ${width * 100}%)`;
+    };
   function pressed(event: MouseEvent, row: StepRow) {
     if (rowPressed(event) !== null) toggle(row);
   }
@@ -117,7 +125,7 @@
       {#if keys !== null && rows.length > 0}
         <p class="tf-sbs-keys">
           <span title="Open the next and the previous step"><kbd>J</kbd> <kbd>K</kbd> step</span>
-          {#if keys.walks()}<span title="The next and the previous row of the table this was opened from"><kbd>⇧J</kbd> <kbd>⇧K</kbd> row</span>{/if}
+          {#if keys.walks()}<span title="The next and the previous row of the table this was opened from"><kbd>{keyHint("⇧J")}</kbd> <kbd>{keyHint("⇧K")}</kbd> row</span>{/if}
         </p>
       {/if}
       {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
@@ -150,7 +158,7 @@
             <td class="tf-sbs-t tf-mono">{#if times.began !== null && run !== null}<time datetime={row.column.began}>{sinceWords(times.began, run)}</time>{/if}</td>
             <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
             <td class="tf-sbs-run">
-              {#if bar !== null}<span class="tf-sbs-span"><i style:left={`${bar.left * 100}%`} style:width={`max(3px, ${bar.width * 100}%)`}></i></span>{/if}
+              {#if bar !== null}<span class="tf-sbs-span"><i {@attach spanAt(bar)}></i></span>{/if}
             </td>
           </tr>
           {#if on && groups !== null}
