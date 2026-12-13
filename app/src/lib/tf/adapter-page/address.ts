@@ -16,8 +16,9 @@
  * drops a key the page does not name and a value past its bound before the adapter sees them.
  */
 
-import type { PageAddress } from "../../ipc/entity";
+import type { PageAddress, SourceView } from "../../ipc/entity";
 import type { WriteOpPayload } from "../../ipc/sources";
+import { everyBlock } from "../blocks/arrange";
 
 /** An address's view state: by key, its values (`PageAddress.state`, `knobas_source::page::ViewState`). */
 export type ViewState = PageAddress["state"];
@@ -140,4 +141,54 @@ function decode(part: string): string {
   } catch {
     return part;
   }
+}
+
+/**
+ * Whether `next`, an address to read as the page spells it (`[source, address]` in one string), is `was` with only the
+ * step a *Step by step* of `drawn`, `was`'s answer, picks changed (spec #2939, #2942): the page writes that key and asks
+ * the source nothing for it. A step the drawn block has no row for, such as one in another window, is no such change:
+ * the source answers the window that holds it.
+ */
+export function onlyPicked(was: string, next: string, drawn: SourceView | null): boolean {
+  if (drawn === null) return false;
+  const [source, a] = JSON.parse(was) as [string, PageAddress];
+  const [to, b] = JSON.parse(next) as [string, PageAddress];
+  if (source !== to || a.page !== b.page || a.path !== b.path) return false;
+  const picks = new Map<string, Set<string>>();
+  for (const section of drawn.sections) {
+    for (const block of section.blocks.flatMap(everyBlock)) {
+      if (block.type !== "values_by_step" || block.pick === undefined) continue;
+      const steps = picks.get(block.pick) ?? new Set();
+      for (const column of block.columns) steps.add(String(column.first));
+      picks.set(block.pick, steps);
+    }
+  }
+  if (picks.size === 0) return false;
+  const keys = new Set([...Object.keys(a.state), ...Object.keys(b.state)]);
+  for (const key of keys) {
+    const [then, now] = [a.state[key] ?? [], b.state[key] ?? []];
+    if (then.join("\n") === now.join("\n")) continue;
+    const steps = picks.get(key);
+    if (steps === undefined) return false;
+    // Closed, or open on a step the drawn block has a row for.
+    if (now.length > 1 || (now.length === 1 && !steps.has(now[0]!.split("/")[0]!))) return false;
+  }
+  return true;
+}
+
+
+/**
+ * The word an item is named by where `path` is the address of one: its kind's singular, of the kind whose `paths` entry
+ * (`InstalledPage.item_paths`, `transfer/{key}`) `path` matches, a capital that only starts a sentence put down: *transfer*.
+ * *item* where `path` is no item's address (#2942: *Set in the transfer*).
+ */
+export function itemWord(paths: Readonly<Record<string, string>>, path: string, singular: (kind: string) => string): string {
+  for (const [kind, pattern] of Object.entries(paths)) {
+    const [before, after = ""] = pattern.split("{key}");
+    if (path.length > before!.length + after.length && path.startsWith(before!) && path.endsWith(after)) {
+      const word = singular(kind);
+      return /^[A-Z][a-z ]/.test(word) ? `${word[0]!.toLowerCase()}${word.slice(1)}` : word;
+    }
+  }
+  return "item";
 }

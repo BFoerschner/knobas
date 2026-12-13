@@ -32,6 +32,8 @@
 -->
 <script module lang="ts">
   import { submitWrite, submitWrites } from "../../ipc/entity";
+  import { kindRegistry } from "../../shell/kind-registry.svelte";
+  import { kindSingular } from "../../shell/kinds";
   import { directAction, looseBytes, loosePiped, loosePipedSave, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
   import type { LeftOutPorts } from "./left-out.svelte";
@@ -73,7 +75,7 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { addressTarget, pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { addressTarget, itemWord, onlyPicked, pageHash, readPagePlace, withState, type ViewState } from "./address";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { ipcErrorMessage } from "../../ipc";
@@ -300,7 +302,9 @@
     const shownNow = on && windowShown;
     untrack(() => {
       // Not while the window is hidden either: a new address is read once the reader can see it.
-      if (shownNow && asking !== started) {
+      // A step opened in *Step by step* (#2942) is the page's to write: the source is asked nothing, and the watch reads on
+      // what it read. Its answer draws the step the address names.
+      if (shownNow && asking !== started && !(started !== null && reads.drawn === started && onlyPicked(started, asking!, reads.view))) {
         started = asking;
         reading = JSON.parse(asking!) as [string, PageAddress];
         // `Enter` waits for its own address's answer: another address read lets it go, so it never acts on a later visit.
@@ -603,6 +607,7 @@
         pickView(page.role, view).catch((cause: unknown) => push({ text: `Could not keep the view for ${page.name}: ${ipcErrorMessage(cause)}`, tone: "err" }));
       },
       address: () => reads.drawn,
+      item: () => itemWord(page?.item_paths ?? {}, place.path, (kind) => kindSingular(kind, kindRegistry.info(kind))),
       place: () => (valuesAt === null ? undefined : placeAt(valuesAt)),
       keep: (place) => {
         if (valuesAt !== null) keepPlace(valuesAt, place);

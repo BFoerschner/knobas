@@ -1,0 +1,113 @@
+/**
+ * *Step by step* over the fake (spec #2939, #2942): a transfer's *Variables* as a table of folded steps, one open at a
+ * time, the open step in the address, and what an open step shows. A parameter belongs to its column in the grid and
+ * *At a step* too, which a block without `view` still offers.
+ */
+import { afterEach, expect, test, vi } from "vitest";
+
+import { LONG } from "./fake/views/adapter-page";
+import { atStep, openStepByStep, openVariables, press, reads, shown, stepByStep, text, until, unfixedViews, usePageHarness, valuesGrid, valuesViews, YARD } from "./page-harness";
+
+usePageHarness();
+afterEach(() => vi.restoreAllMocks());
+
+/** A done *Load*, five steps, and a done *Discharge*, which lets a local name go as its next step begins. */
+const [LOAD, DISCHARGE] = ["feeder-89806315", "reefer-89806316"] as const;
+/** The view state of the shown address. */
+const state = (): URLSearchParams => new URLSearchParams(location.hash.split("?")[1] ?? "");
+
+test("Variables draws its steps folded, and a press anywhere on a row opens it and closes the open one, asking nobody", async () => {
+  await openStepByStep(LOAD);
+  expect(valuesViews(), "the block fixes its view: no switch").toEqual([]);
+  const rows = stepByStep();
+  expect(rows.map(([number, name]) => `${number} ${name}`)).toEqual(["1 Pick Yard pick", "2 Lift Crane move", "3 Lash Lashing", "4 Seal Customs seal", "5 Sail Departure"]);
+  expect(rows[0]![2]).toBe("+0 ms");
+  expect(rows.every(([, , began, took]) => /^\+\d/.test(began!) && /^\d/.test(took!))).toBe(true);
+  expect(stepByStep.open()).toBeNull();
+  expect(stepByStep.groups()).toEqual([]);
+  expect([...(stepByStep.element()?.querySelectorAll("thead th") ?? [])].map(text).filter((words) => words !== "")).toEqual(["Number", "Step", "Began", "Took", "Of the run"]);
+
+  reads.length = 0;
+  await stepByStep.press("2", 2);
+  expect(stepByStep.open()).toBe("2");
+  const second = state().get("step");
+  expect(second).toMatch(/^\d+$/);
+  await stepByStep.press("3", 4);
+  expect(stepByStep.open(), "the one that was open closes").toBe("3");
+  expect(state().get("step")).not.toBe(second);
+  await stepByStep.press("3", 1);
+  expect(stepByStep.open(), "a press on the open one closes it").toBeNull();
+  expect(state().has("step")).toBe(false);
+  // The address is the page's to write: the source is asked nothing for a step.
+  await new Promise((done) => setTimeout(done, 50));
+  expect(reads).toEqual([]);
+});
+
+test("the open step is in the address: Back and a reload bring it back", async () => {
+  await openStepByStep(LOAD);
+  await stepByStep.press("2");
+  const two = location.hash;
+  await stepByStep.press("4");
+  expect(stepByStep.open()).toBe("4");
+  // Back is the address before: what the hash held then.
+  location.hash = two;
+  await until(() => stepByStep.open() === "2", "Back never opened the step again");
+  // A reload, a new window or a copied address: the page drawn anew on the address alone.
+  const copied = location.hash;
+  location.hash = YARD;
+  await until(() => stepByStep.element() === null, "the yard never drew");
+  location.hash = copied;
+  await until(() => stepByStep.open() === "2", "the copied address never opened its step");
+});
+
+test("an open step shows what was passed in, what came back and what it set, with their expressions, and nothing as gone", async () => {
+  await openStepByStep(LOAD);
+  await stepByStep.press("1");
+  expect(stepByStep.groups()).toEqual([
+    { heading: "→ Passed in 1", values: [["unit", expect.any(String), "= $container"]] },
+    { heading: "← Came back 0", values: [] },
+    { heading: "= Set in the transfer 2", values: [["status", "picking"], ["statusIn", "statusIn"]] },
+  ]);
+  expect(text(stepByStep.element()?.querySelector(".tf-sbs-out"))).toContain("Nothing.");
+  await stepByStep.press("2");
+  const [passed, came, set] = stepByStep.groups();
+  expect(passed!.heading).toBe("→ Passed in 1");
+  expect(came).toEqual({ heading: "← Came back 1", values: [["outcome", "done"]] });
+  expect(set!.values.map(([name]) => name)).toContain("status");
+  // A value without an expression has nothing under it.
+  expect(came!.values[0]).toHaveLength(2);
+
+  // A *Discharge* lets `gang`, local to *Unlash*, go as *Lift* begins: *Lift* draws no such write, and nothing as gone.
+  location.hash = `${YARD}/transfer/${DISCHARGE}?tab=variables`;
+  await until(() => stepByStep()[1]?.[1] === "Unlash Lashing", "the Discharge never drew");
+  await stepByStep.press("3");
+  const names = stepByStep.groups().flatMap(({ values }) => values.map(([name]) => name));
+  expect(names).not.toContain("gang");
+  expect(stepByStep.element()?.querySelector(".tf-vbs-gone")).toBeNull();
+});
+
+test("a block without view keeps the grid, At a step and Changes, and a parameter holds only in its own column there", async () => {
+  await openVariables(LOAD, undefined, unfixedViews);
+  expect(valuesViews()).toEqual(["Grid*", "At a step", "Changes"]);
+  const unit = valuesGrid().rows.find((row) => row.name === "unit");
+  expect(unit?.line).toBe("passed in");
+  const grid = valuesGrid.element()!;
+  expect(text(grid.querySelector(".tf-vbs-params .tf-vbs-g"))).toMatch(/^Parameters/);
+  const drawn = [...grid.querySelectorAll(".tf-vbs-params tr")].find((row) => text(row.querySelector("th")?.children[0]) === "unit")!;
+  expect(drawn.querySelectorAll(".tf-vbs-line").length, "no line runs on after a parameter").toBe(0);
+  expect(drawn.querySelectorAll(".tf-vbs-gone").length, "nor is it gone").toBe(0);
+  expect(unit!.cells.filter((cell) => cell !== "").length, "one value in each step's column").toBe(5);
+
+  valuesViews.show("At a step");
+  press(atStep.step("Lash"));
+  const listed = atStep().rows.map((row) => row[0]);
+  // Lash's own unit is listed as written there; the one passed into Lift is no value Lash still holds.
+  expect(listed.filter((name) => name?.startsWith("unit"))).toEqual(["unit passed in"]);
+  expect(listed.filter((name) => name?.startsWith("outcome"))).toEqual(["outcome came back"]);
+});
+
+test("the window of a long record is said above the table", async () => {
+  await openStepByStep(LONG);
+  await until(() => text(shown()).includes("Showing entries"), "the window was never said");
+  expect(text(stepByStep.element()?.querySelector(".tf-vbs-part"))).toMatch(/^Showing entries \d+ to \d+ of \d+\.$/);
+});

@@ -188,6 +188,8 @@
     pick: (view: ValuesView) => void;
     /** The address drawn, in one string: the block of another one is made anew, though its place in the view is the same. */
     address: () => string | null;
+    /** The word of the kind of the item the address shows, which *Step by step* names it by (#2942): `transfer`. */
+    item: () => string;
     /** Where the reader stood in the block on the address drawn; `undefined` for nowhere yet. */
     place: () => ValuesPlace | undefined;
     keep: (place: ValuesPlace) => void;
@@ -409,7 +411,7 @@
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     {#key host.valuesView?.address()}
-      <TfValuesByStep {block} kept={host.valuesView ?? null} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} item={host.valuesView?.item() ?? "item"} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
     {/key}
   {:else if block.type === "picture"}
     <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. -->

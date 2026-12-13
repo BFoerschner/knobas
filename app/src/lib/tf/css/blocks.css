@@ -287,6 +287,57 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-head h3 a { color: inherit; text-decoration: none; }
 .tf-vbs-head h3 a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .tf-vbs-said { color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+/*
+ * *Step by step* (spec #2939, #2942): the run's table, a row a step, folded; the open one's groups under it. Every column
+ * but the step's has a width of its own, so no row's words move another. The parameters' box is dashed, what the step
+ * set in the item solid; each group says itself by a sign and a word beside its tint (`TfStepGroups.svelte`).
+ */
+.tf-sbs-bar { display: flex; justify-content: flex-end; margin: 0 0 8px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-sbs-body { min-width: 0; }
+.tf-sbs-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-sbs-table :is(th, td) { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--rule-2); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-sbs-table thead th { background: var(--sheet-2); color: var(--ink-2); font-weight: 600; }
+.tf-sbs-table tbody tr:last-child > * { border-bottom: 0; }
+.tf-sbs-fold { width: 28px; color: var(--ink-2); }
+.tf-sbs-fold > svg { display: block; }
+.tf-sbs-num { width: 44px; color: var(--ink-2); }
+.tf-sbs-t { width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
+.tf-sbs-table th.tf-sbs-t { text-align: right; }
+.tf-sbs-run { width: 32%; }
+.tf-sbs-row { cursor: pointer; }
+.tf-sbs-row:hover > * { background: var(--sheet-2); }
+.tf-sbs-row.tf-sbs-on > * { background: var(--sheet-2); border-bottom-color: transparent; }
+.tf-sbs-row.tf-sbs-on > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-name { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.tf-sbs-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tf-sbs-row.tf-sbs-err .tf-sbs-name { color: var(--err); }
+.tf-sbs-span { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--rule-2); }
+.tf-sbs-span > i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-2); }
+.tf-sbs-row.tf-sbs-err .tf-sbs-span > i { background: var(--err); }
+.tf-sbs-row.tf-sbs-info .tf-sbs-span > i { background: var(--info); }
+.tf-sbs-open > td { height: auto; padding: 4px 12px 14px 36px; white-space: normal; overflow: visible; background: var(--sheet-2); box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-groups { display: grid; gap: 10px; }
+.tf-sbs-params { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); border: 1px dashed var(--muted); border-radius: 6px; overflow: hidden; }
+.tf-sbs-arrow { align-self: center; padding: 0 2px; color: var(--ink-2); }
+.tf-sbs-group { min-width: 0; padding: 8px 12px 10px; }
+.tf-sbs-in { background: var(--info-bg); }
+.tf-sbs-out { background: var(--warn-bg); }
+.tf-sbs-set { background: var(--sheet); border: 1px solid var(--rule); border-left: 3px solid var(--ink); border-radius: 6px; }
+.tf-sbs-group h4 { margin: 0 0 6px; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; }
+.tf-sbs-sign { display: inline-block; width: 1em; color: var(--ink-2); text-align: center; }
+.tf-sbs-count { color: var(--ink-2); font-weight: var(--wt-ui, 400); font-variant-numeric: tabular-nums; }
+.tf-sbs-none { margin: 0; }
+.tf-sbs-values { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 0 14px; margin: 0; }
+.tf-sbs-w { display: contents; }
+.tf-sbs-w > dt { grid-column: 1; padding: 4px 0; font-weight: 600; overflow-wrap: anywhere; }
+.tf-sbs-w > dd { grid-column: 2; min-width: 0; margin: 0; padding: 4px 0; }
+.tf-sbs-w > dd .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
+.tf-sbs-w > dd.tf-sbs-expr { margin-top: -4px; padding-top: 0; color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container vbs (max-width: 640px) {
+  .tf-sbs-params { grid-template-columns: minmax(0, 1fr); }
+  .tf-sbs-arrow { display: none; }
+  .tf-sbs-run { width: 22%; }
+}
 /* The table of *At a step* and of *Changes*: columns that no row's words move, and a value over as many lines as it takes. */
 .tf-vbs-tbl { table-layout: fixed; }
 .tf-vbs-tbl td { overflow-wrap: anywhere; }

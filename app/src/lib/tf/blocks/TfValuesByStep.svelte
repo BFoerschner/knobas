@@ -23,21 +23,29 @@
   import { filterKeys } from "../filter-keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
-  import type { ValuesViewHost } from "./TfBlocks.svelte";
+  import type { ValuesViewHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfValuesAtStep from "./TfValuesAtStep.svelte";
   import TfValuesChanges from "./TfValuesChanges.svelte";
   import TfValuesGrid from "./TfValuesGrid.svelte";
   import TfValueHistory from "./TfValueHistory.svelte";
-  import { focusColumn, standsColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
+  import { CHANGES, STEP_BY_STEP } from "./step-by-step";
+  import TfStepByStep from "./TfStepByStep.svelte";
+  import { focusColumn, lineOf, standsColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
   import { BEFORE, changesOf, firstView, narrowed, pickedColumn, VIEWS, type OpenedHistory, type OpenHistory } from "./values-views";
 
   let {
     block,
     kept,
+    place = null,
+    item = "item",
     hrefOf,
     hrefAt,
   }: {
     block: ValuesBlock;
+    /** The address's view state, where the block's `pick` holds the open step (#2942); `null` on a detail, which has none. */
+    place?: ViewStateHost | null;
+    /** The word of the item's kind, which *Step by step* names it by: *Set in the transfer*. */
+    item?: string;
     /** The view the reader picked on the page, and where they stood on this address; `null` on a detail, where both last as long as the block is drawn. */
     kept: ValuesViewHost | null;
     /** The address a held file's chip opens, as its link's `href`; `null` where the view stands on no page. */
@@ -57,7 +65,10 @@
   const opened = $derived(rows.length === 0 ? firstView(block) : (settled ??= firstView(block)));
   let own = $state<ValuesView | null>(null);
   /** `undefined` until the page's pick is read: drawn then, so no other view flashes before it. */
+  /** The view the block fixes (#2942), which the reader can't switch; `null` where they pick among the three. */
+  const fixed = $derived(block.view === STEP_BY_STEP || block.view === CHANGES ? block.view : null);
   const view = $derived.by(() => {
+    if (fixed === CHANGES) return "changes";
     const picked = kept === null ? own : kept.picked();
     return picked === undefined ? undefined : (picked ?? opened);
   });
@@ -85,9 +96,9 @@
     const place = { picked, filter, history };
     untrack(() => kept?.keep(place));
   });
-  const historyOf: OpenHistory = ({ key, name, local }, write, on) => {
+  const historyOf: OpenHistory = ({ key, name, local, side }, write, on) => {
     const at = write === undefined ? null : write === BEFORE ? BEFORE : (changes.find((change) => change.write === write)?.key ?? null);
-    history = history?.key === key && (on === "name" || at === null || history.at === at) ? null : { key, name, local, at };
+    history = history?.key === key && (on === "name" || at === null || history.at === at) ? null : { key, name, local: lineOf({ local, side }), at };
   };
   // By the key alone: a mark that moves is no change of the writes, whose place in view `TfValueHistory` keeps.
   const named = $derived(history?.key ?? null);
@@ -113,13 +124,17 @@
 </script>
 
 <div class="tf-vbs" bind:this={root}>
-  {#if rows.length === 0}
+  {#if fixed === STEP_BY_STEP}
+    <TfStepByStep {block} {place} {item} {hrefOf} />
+  {:else if rows.length === 0}
     <p class="tf-item-meta">No values are recorded.{#if block.window !== undefined}{" "}Showing {windowWords(block.window)}.{/if}</p>
   {:else if view !== undefined}
     <div class="tf-vbs-bar">
-      <div class="tf-seg" role="group" aria-label="View">
-        {#each VIEWS as [name, words] (name)}<button type="button" aria-pressed={view === name} onclick={() => show(name)}>{words}</button>{/each}
-      </div>
+      {#if fixed === null}
+        <div class="tf-seg" role="group" aria-label="View">
+          {#each VIEWS as [name, words] (name)}<button type="button" aria-pressed={view === name} onclick={() => show(name)}>{words}</button>{/each}
+        </div>
+      {/if}
       {#if view === "changes"}
         <!-- Its words are this block's own and narrow what is drawn alone, so a read lands under them (`data-own-words`). -->
         <label class="tf-fsearch"

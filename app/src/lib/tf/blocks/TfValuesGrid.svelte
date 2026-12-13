@@ -20,7 +20,7 @@
   import { thousands } from "../counted";
   import { held, nameButton } from "./TfHeldValue.svelte";
   import { cellTip, columnEdges, columnWidth, drawnWidth, gridCells, gridWidth, NAMES, scrolledOver, scrolledTo, trackWidth, widened, type GridTracks } from "./values-grid";
-  import { tipWords, type ValueRow } from "./values-by-step";
+  import { lineOf, tipWords, type ValueRow } from "./values-by-step";
   import { rowPressed, writeAt, type OpenHistory } from "./values-views";
 
   let {
@@ -50,8 +50,10 @@
   } = $props();
 
   const groups = $derived([
-    { id: "own", title: "Its own", says: "every step sees them", rows: rows.filter((row) => row.local === undefined) },
-    { id: "local", title: "Local", says: "only one path sees them", rows: rows.filter((row) => row.local !== undefined) },
+    { id: "own", title: "Its own", says: "every step sees them", rows: rows.filter((row) => row.local === undefined && row.side === undefined) },
+    { id: "local", title: "Local", says: "only one path sees them", rows: rows.filter((row) => row.local !== undefined && row.side === undefined) },
+    // A step's parameters (#2942): each holds in its own column alone.
+    { id: "params", title: "Parameters", says: "each step's own, passed in or handed back", rows: rows.filter((row) => row.side !== undefined) },
   ]);
   /** The columns across the grid: the names', the one before the first, each of the block's, and the room left over. */
   const across = $derived(columns.length + (before === undefined ? 2 : 3));
@@ -203,8 +205,8 @@
           {#each group.rows as row (row.key)}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
             <tr class={{ "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row)}>
-              <th scope="row" class="tf-vbs-n" title={row.local === undefined ? row.name : `${row.name}, ${row.local}`}
-                >{@render nameButton(row.name, row.local, row.key === open)}</th
+              <th scope="row" class="tf-vbs-n" title={lineOf(row) === undefined ? row.name : `${row.name}, ${lineOf(row)}`}
+                >{@render nameButton(row.name, lineOf(row), row.key === open)}</th
               >
               {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : tipWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start, hrefOf, DRAWN)}</div>{/if}</td>{/if}
               {#each gridCells(row, columns.length) as cell (cell.at)}
