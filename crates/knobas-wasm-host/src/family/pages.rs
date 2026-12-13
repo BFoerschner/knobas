@@ -217,11 +217,9 @@ pub(crate) async fn page_view(
 pub(crate) fn tables_apart(
     source: &WasmSource,
     path: &str,
-    mut view: Option<SourceView>,
+    view: Option<SourceView>,
 ) -> Result<Option<SourceView>, SourceError> {
-    if let Some(view) = &mut view {
-        trim_view(source.adapter().version(), view);
-    }
+    let view = trimmed(source, view);
     if let Some(Err(error)) = view.as_ref().map(SourceView::check_tables) {
         return Err(SourceError::protocol(format!(
             "{} adapter: page view of {:?}: {error}",
@@ -313,6 +311,17 @@ pub(crate) async fn page_rows(
         trim_rows(source.adapter().version(), rows);
     }
     Ok(rows)
+}
+
+/// `view`, `source`'s answer, held to its version ([`trim_view`]): what
+/// every view the host decodes passes, an item's and a mirror's as a
+/// page's, so a component built before 1.16.0 draws no chip and no span
+/// wherever a table stands (#2941).
+pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Option<SourceView> {
+    if let Some(view) = &mut view {
+        trim_view(source.adapter().version(), view);
+    }
+    view
 }
 
 /// Drop from `view` what a component built against `version` could not

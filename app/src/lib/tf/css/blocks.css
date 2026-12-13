@@ -100,7 +100,8 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-cchip-name { flex: 0 1 auto; min-width: 0; font-weight: 600; }
 .tf-cchip-n { flex: none; --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); color: var(--ink-2); }
 .tf-cchip.tf-cchip-gone { border-style: dashed; background: transparent; }
-.tf-cchip-gone .tf-cchip-ctx { font-style: italic; }
+/* The slant leans past the box, and the cut clips it: room for the last letter's lean. */
+.tf-cchip-gone .tf-cchip-ctx { font-style: italic; padding-inline-end: 0.2em; }
 
 /* ---------- An adapter page's filters (#2734, `TfBlockFilters.svelte`): the page's filter bar, as every list's ---------- */
 /* In the page's body, under its head: a band of its own, not the sticky one a list page holds at its top. */

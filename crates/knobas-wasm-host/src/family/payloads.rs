@@ -168,10 +168,12 @@ pub(crate) async fn view_with_payload(
                 |instance| (instance, entity, section, payload),
             )
             .await?;
-        source.decode_named(
-            answer.map_err(convert::error_from(source.needles()))?,
-            "view",
-        )
+        source
+            .decode_named(
+                answer.map_err(convert::error_from(source.needles()))?,
+                "view",
+            )
+            .map(|view| crate::family::pages::trimmed(source, view))
     };
     Some(read.await)
 }
@@ -207,7 +209,12 @@ pub(crate) async fn view_with_standing_and_payload(
                 Some(answer.map_err(convert::error_from(source.needles()))?),
                 "view",
             )
-            .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(None)))
+            .map(|answer| {
+                crate::family::code_reads::held(
+                    source,
+                    answer.unwrap_or_else(|| WithStanding::unsaid(None)),
+                )
+            })
     };
     Some(read.await)
 }
