@@ -47,6 +47,15 @@ pub(crate) const WITH_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a page table holds chip and span cells (spec
+/// #2939, #2941): a component built [`Version::before`] it has every such
+/// cell dropped ([`trim_view`], [`trim_rows`]), so it draws as before.
+pub(crate) const CELLS_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -203,12 +212,16 @@ pub(crate) async fn page_view(
 /// `view` if its tables name themselves apart (#2773,
 /// `SourceView::check_tables`), and a failed read naming the adapter and
 /// `path` if they do not: what every page view the host decodes is held
-/// to, [`page_view`]'s and the one handed the payload (#2808).
+/// to, [`page_view`]'s and the one handed the payload (#2808). Held to the
+/// component's version first ([`trim_view`]).
 pub(crate) fn tables_apart(
     source: &WasmSource,
     path: &str,
-    view: Option<SourceView>,
+    mut view: Option<SourceView>,
 ) -> Result<Option<SourceView>, SourceError> {
+    if let Some(view) = &mut view {
+        trim_view(source.adapter().version(), view);
+    }
     if let Some(Err(error)) = view.as_ref().map(SourceView::check_tables) {
         return Err(SourceError::protocol(format!(
             "{} adapter: page view of {:?}: {error}",
@@ -292,10 +305,47 @@ pub(crate) async fn page_rows(
             (instance, address, table, keys)
         })
         .await?;
-    source.decode_named(
+    let mut rows: Option<Vec<TableRow>> = source.decode_named(
         answer.map_err(convert::error_from(source.needles()))?,
         "page rows",
-    )
+    )?;
+    if let Some(rows) = &mut rows {
+        trim_rows(source.adapter().version(), rows);
+    }
+    Ok(rows)
+}
+
+/// Drop from `view` what a component built against `version` could not
+/// have drawn: every chip and span cell of its tables, before 1.16.0
+/// ([`CELLS_FROM`]), each an empty cell in its place.
+pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
+    if !version.before(CELLS_FROM) {
+        return;
+    }
+    for section in &mut view.sections {
+        for block in &mut section.blocks {
+            block.each_block_mut(&mut |block| {
+                if let knobas_source::view::Block::Table { rows, .. } = block {
+                    trim_rows(version, rows);
+                }
+            });
+        }
+    }
+}
+
+/// [`trim_view`] for rows read by key: each chip and span cell an empty
+/// cell in its place, before 1.16.0, so a row lines up with its view's
+/// columns.
+pub(crate) fn trim_rows(version: Version, rows: &mut [TableRow]) {
+    use knobas_source::view::ViewValue;
+    if !version.before(CELLS_FROM) {
+        return;
+    }
+    for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+        if matches!(cell, Some(ViewValue::Chip(_) | ViewValue::Span { .. })) {
+            *cell = None;
+        }
+    }
 }
 
 /// `page-draws.page-draw` of `address` from `records` (#2738), a pure
@@ -313,7 +363,7 @@ pub(crate) fn page_draw(
         convert::to_json(address),
         records.iter().map(convert::to_json).collect::<Vec<_>>(),
     );
-    let view: SourceView = super::code_reads::pure(
+    let mut view: SourceView = super::code_reads::pure(
         source,
         Some(index),
         "page-draw",
@@ -321,6 +371,7 @@ pub(crate) fn page_draw(
         &format!("drawing page address {:?} from the mirror", address.path),
         "the page waits for the source",
     )?;
+    trim_view(source.adapter().version(), &mut view);
     if let Err(error) = view.check_tables() {
         tracing::warn!(
             adapter = source.adapter().kind(),
@@ -466,5 +517,73 @@ mod tests {
         let mut descriptor = handing();
         trim(WITH_FROM, &mut descriptor);
         assert_eq!(with_of(&descriptor), ["trace"]);
+    }
+
+    /// A table of a column of each kind before 1.16.0, then a chip column
+    /// and a span column, its row holding a cell of each, and a stray chip
+    /// under the text column.
+    fn table_of_chips() -> SourceView {
+        let block = serde_json::json!({
+            "type": "table", "empty": "None.", "no_match": null,
+            "columns": [
+                { "label": "Flow", "kind": "text" },
+                { "label": "Called", "kind": "chip" },
+                { "label": "Bay", "kind": "number" },
+                { "label": "Ran", "kind": "span" },
+            ],
+            "rows": [{ "key": "1", "cells": [
+                { "type": "chip", "context": "Inbound", "name": "Weigh" },
+                { "type": "chip", "context": "Inbound", "name": "Weigh" },
+                { "type": "number", "number": 4 },
+                { "type": "span", "from": "2026-12-01T12:00:00Z", "to": null },
+            ] }],
+        });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![knobas_source::view::Block::Stack {
+                blocks: vec![serde_json::from_value(block).expect("a table")],
+            }],
+        }])
+    }
+
+    /// A 1.15.0 component's page draws neither a chip nor a span (spec
+    /// #2939, #2941): each such cell is an empty one wherever it stands, in
+    /// its view and in its rows read by key, and every column keeps its
+    /// place, so a row read by key lines up with the view's. A 1.16.0
+    /// component keeps them.
+    #[test]
+    fn a_component_before_1_16_draws_no_chip_and_no_span() {
+        use knobas_source::view::{Block, ViewValue};
+
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let rows_of = |view: &SourceView| match view.every_block().pop().cloned() {
+            Some(Block::Table { columns, rows, .. }) => (columns, rows),
+            _ => panic!("a table: {view:?}"),
+        };
+        let mut view = table_of_chips();
+        trim_view(older, &mut view);
+        let (columns, mut rows) = rows_of(&view);
+        assert_eq!(columns, rows_of(&table_of_chips()).0);
+        let bare = [None, None, Some(ViewValue::Number { number: 4 }), None];
+        assert_eq!(rows[0].cells, bare);
+
+        let (_, mut read) = rows_of(&table_of_chips());
+        trim_rows(older, &mut read);
+        assert_eq!(read[0].cells, bare);
+
+        let mut view = table_of_chips();
+        trim_view(CELLS_FROM, &mut view);
+        assert_eq!(view, table_of_chips());
+        let (_, mut read) = rows_of(&table_of_chips());
+        trim_rows(CELLS_FROM, &mut read);
+        rows = rows_of(&table_of_chips()).1;
+        assert_eq!(read, rows);
     }
 }
