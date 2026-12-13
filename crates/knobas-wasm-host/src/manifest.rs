@@ -1152,11 +1152,6 @@ mod rule_tests {
         })
     }
 
-    /// Install refuses each fault of a page's declaration (#2725) naming
-    /// it, before the role check could name the claim instead: a page on a
-    /// built-in role, on a role that is no custom role of the adapter, two
-    /// on one role, and a name that is blank or too long. A custom role's
-    /// page with a good name installs.
     /// Install's *opens at* rule holds a kind's `with` (#2937): a kind it
     /// names that the descriptor does not declare is refused, naming both;
     /// one it declares, under the kind and named and keyed, installs.
@@ -1191,6 +1186,11 @@ mod rule_tests {
         );
     }
 
+    /// Install refuses each fault of a page's declaration (#2725) naming
+    /// it, before the role check could name the claim instead: a page on a
+    /// built-in role, on a role that is no custom role of the adapter, two
+    /// on one role, and a name that is blank or too long. A custom role's
+    /// page with a good name installs.
     #[test]
     fn install_refuses_each_fault_of_a_page_naming_it() {
         let roles = |roles: serde_json::Value| descriptor(serde_json::json!({ "roles": roles }));

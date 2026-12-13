@@ -1777,10 +1777,8 @@ pub async fn page_view(
     let shown = super::page_draw::shown(pool, lent.source.as_ref(), source_id, &address).await;
     let view = match &shown {
         Some(shown) if !shown.with.is_empty() => {
-            let paths = lent.source.descriptor().payload_paths;
-            let children = super::page_draw::children(pool, source_id, &paths, shown).await;
             lent.source
-                .page_view_with_items(&address, &shown.record.payload, &children)
+                .page_view_with_items(&address, &shown.record.payload, &shown.children)
                 .await?
         }
         Some(shown) => {

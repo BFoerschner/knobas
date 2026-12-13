@@ -153,19 +153,23 @@ pub(crate) struct Shown {
     /// ([`OpensAt::with`](knobas_source::page::OpensAt::with)); empty for a
     /// kind handed its own payload alone.
     pub(crate) with: Vec<String>,
+    /// Its [`children`] of those kinds; empty where `with` is.
+    pub(crate) children: Vec<PageRecord>,
 }
 
-/// The item `address` shows on source `source_id` ([`Shown`]): `None` where
+/// The item `address` shows on source `source_id` ([`Shown`]), with its
+/// [`children`] where its kind names kinds to hand with it: `None` where
 /// the address shows no item, or the mirror holds nothing live of the one
-/// it shows.
+/// it shows. What a read of the address is handed, and a draw of it first.
 pub(crate) async fn shown(
     pool: &PgPool,
     source: &dyn Source,
     source_id: &str,
     address: &PageAddress,
 ) -> Option<Shown> {
-    for paths in source.descriptor().payload_paths {
-        let Some(opens) = paths.opens_at.filter(|opens| opens.page == address.page) else {
+    let declared = source.descriptor().payload_paths;
+    for paths in &declared {
+        let Some(opens) = paths.opens_at.as_ref().filter(|opens| opens.page == address.page) else {
             continue;
         };
         let Some(key) = opens.key_of(&address.path) else {
@@ -175,15 +179,20 @@ pub(crate) async fn shown(
         if let Some(payload) =
             super::live::live_payload(pool, source_id, &id, Some(&paths.kind)).await
         {
-            return Some(Shown {
+            let mut shown = Shown {
                 record: PageRecord {
                     id,
-                    kind: paths.kind,
+                    kind: paths.kind.clone(),
                     payload,
                 },
                 key: key.to_owned(),
-                with: opens.with,
-            });
+                with: opens.with.clone(),
+                children: Vec::new(),
+            };
+            if !shown.with.is_empty() {
+                shown.children = children(pool, source_id, &declared, &shown).await;
+            }
+            return Some(shown);
         }
     }
     None
@@ -198,9 +207,12 @@ pub(crate) async fn shown(
 /// A child is found as `under:` finds an item's parent: by the names
 /// `sync.item_parent` keeps of the parent its kind's `parent` declaration
 /// reads (`names`), which the shown item answers to at the same paths, one
-/// index probe a name; and then held to the shown item's key at that
-/// declaration's `key`, so another item of the same name is not handed.
-/// `paths` are the source's declarations.
+/// index probe a name. Of those, only one whose parent's key at that
+/// declaration's `key` is the shown item's is taken, before the bound, so
+/// many items under another parent of the same name crowd none out; the
+/// key is then read again by [`resolve_parent_key`](knobas_core::payload::resolve_parent_key)'s
+/// rule, the first of the declaration's candidates that reads. `paths` are
+/// the source's declarations.
 pub(crate) async fn children(
     pool: &PgPool,
     source_id: &str,
@@ -233,10 +245,14 @@ pub(crate) async fn children(
     if names.is_empty() {
         return Vec::new();
     }
-    let kinds: Vec<&str> = declared.iter().map(|(kind, _)| *kind).collect();
-    // Twice the bound, so a few of another parent's name are no reason to
-    // hand fewer than the bound.
-    let limit = i64::try_from(SHOWN_CHILDREN * 2).unwrap_or(i64::MAX);
+    // Where each child kind keeps its parent and that parent's key.
+    let keyed = serde_json::Value::Array(
+        declared
+            .iter()
+            .map(|(kind, p)| serde_json::json!({ "kind": kind, "at": p.at, "key": p.key }))
+            .collect(),
+    );
+    let limit = i64::try_from(SHOWN_CHILDREN).unwrap_or(i64::MAX);
     let Ok(rows) = sqlx::query_as::<_, (String, String, serde_json::Value)>(
         "select i.entity_id, i.kind, i.payload
            from sync.item i
@@ -244,14 +260,26 @@ pub(crate) async fn children(
           where i.entity_id in (select p.entity_id from sync.item_parent p
                                  where p.source_id = $1 and p.arm = 'child' and p.kind = $2
                                    and lower(p.name) = any($3))
-            and i.source_id = $1 and i.kind = any($4)
+            and i.source_id = $1
+            and exists (
+                  select 1
+                    from jsonb_array_elements($4::jsonb) d
+                   cross join lateral (
+                         select case jsonb_typeof(i.payload #> array(select jsonb_array_elements_text(d->'at')))
+                                  when 'object' then i.payload #> array(select jsonb_array_elements_text(d->'at'))
+                                  when 'array' then (i.payload #> array(select jsonb_array_elements_text(d->'at'))) -> -1
+                                end as obj) o
+                   cross join lateral jsonb_array_elements(d->'key') k
+                   where d->>'kind' = i.kind
+                     and btrim(o.obj #>> array(select jsonb_array_elements_text(k.value))) = $5)
           order by coalesce(i.item_updated_at, i.synced_at) desc, i.entity_id
-          limit $5",
+          limit $6",
     )
     .bind(source_id)
     .bind(parent)
     .bind(&names)
-    .bind(&kinds)
+    .bind(&keyed)
+    .bind(&shown.key)
     .bind(limit)
     .fetch_all(pool)
     .await
@@ -271,7 +299,6 @@ pub(crate) async fn children(
                         == Some(shown.key.as_str())
             })
         })
-        .take(SHOWN_CHILDREN)
         .collect()
 }
 
@@ -404,9 +431,8 @@ pub(crate) async fn rail(
 /// item whose kind hands kinds with it (#2937), that item's record and its
 /// [`children`] come first, whatever [`PAGE_DRAW_RECORDS`] and the page's
 /// kinds, and the newest of the page's kinds after them, each once. `None`
-/// where the page draws from no kind and the address hands no such item,
-/// the source never synced and the mirror holds none of its records, or
-/// the adapter draws nothing. The draw runs off the async workers: it
+/// where the page draws from no kind, the source never synced and the
+/// mirror holds none of its records, or the adapter draws nothing. The draw runs off the async workers: it
 /// blocks on its own instance until it answers or its deadline passes.
 pub(crate) async fn draw(
     pool: &PgPool,
@@ -416,10 +442,14 @@ pub(crate) async fn draw(
     changed: Option<DateTime<Utc>>,
 ) -> Option<(SourceView, DateTime<Utc>)> {
     let kinds = kinds(source.as_ref(), &address.page);
-    let first = handed_first(pool, source.as_ref(), source_id, address).await;
-    if kinds.is_empty() && first.is_empty() {
+    if kinds.is_empty() {
         return None;
     }
+    let first: Vec<PageRecord> = shown(pool, source.as_ref(), source_id, address)
+        .await
+        .filter(|shown| !shown.with.is_empty())
+        .map(|shown| std::iter::once(shown.record).chain(shown.children).collect())
+        .unwrap_or_default();
     let (newest, synced) =
         tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
     let handed: std::collections::HashSet<String> =
@@ -436,25 +466,6 @@ pub(crate) async fn draw(
         .await
         .ok()??;
     Some((view, at))
-}
-
-/// What a draw of `address` is handed before the page's kinds (#2937): the
-/// item it shows and its [`children`], where its kind names kinds to hand
-/// with it; none otherwise.
-async fn handed_first(
-    pool: &PgPool,
-    source: &dyn Source,
-    source_id: &str,
-    address: &PageAddress,
-) -> Vec<PageRecord> {
-    let Some(shown) = shown(pool, source, source_id, address)
-        .await
-        .filter(|shown| !shown.with.is_empty())
-    else {
-        return Vec::new();
-    };
-    let children = children(pool, source_id, &source.descriptor().payload_paths, &shown).await;
-    std::iter::once(shown.record).chain(children).collect()
 }
 
 #[cfg(test)]

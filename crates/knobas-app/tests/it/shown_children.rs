@@ -212,7 +212,7 @@ async fn a_draw_is_handed_its_item_and_trace_past_the_newest_thousand() {
          insert into sync.item (entity_id, source_id, kind, payload, item_updated_at)
          select made.id, 'yard', 'transfer',
                 one.payload || jsonb_build_object('key', substr(made.id, 6)),
-                now() + interval '1 hour'
+                '2026-12-01T13:00:00Z'::timestamptz
            from made, one",
     )
     .execute(&yard.pool)

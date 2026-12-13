@@ -153,6 +153,9 @@
 //!   ([`lane_settings::widen`], #2878): the form of 40 fields the speed
 //!   budgets type into. **`"breaks_view"`** breaks the *Settings* tab for
 //!   the local check's view mode to fail ([`lane_settings::broken`]).
+//!   From the 1.16.0 build, **`"traces": true`** keeps each ended
+//!   transfer's trace as an item of its own under it ([`traces`], #2937),
+//!   which a read and a draw of the transfer's address are handed.
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an

@@ -452,9 +452,10 @@ pub fn check_opens_at(descriptor: &crate::SourceDescriptor) -> Result<(), String
 
 /// The kinds `kind` hands beside it at its address (#2937,
 /// [`OpensAt::with`]): each named once, declared, and a child of `kind`
-/// knobas can find, its `parent` naming `kind` with `names` (what
-/// `sync.item_parent` finds it by) and `key` (what tells two parents of one
-/// name apart).
+/// knobas can find. Its first `parent` declaration names `kind`, since
+/// `sync.item_parent` keeps a child under the first that reads, with
+/// `names` (what it finds the child by) and `key` (what tells two parents
+/// of one name apart).
 fn check_with(
     descriptor: &crate::SourceDescriptor,
     kind: &str,
@@ -472,23 +473,18 @@ fn check_with(
                  declare"
             ));
         }
-        let parents: Vec<&crate::ParentPath> = descriptor
+        let first = descriptor
             .payload_paths
             .iter()
-            .filter(|paths| &paths.kind == child)
-            .flat_map(|paths| &paths.parent)
-            .filter(|parent| parent.kind == kind)
-            .collect();
-        if parents.is_empty() {
+            .find(|paths| &paths.kind == child)
+            .and_then(|paths| paths.parent.first());
+        let Some(parent) = first.filter(|parent| parent.kind == kind) else {
             return Err(format!(
-                "kind {kind:?} hands {child:?} with its items, which declares no parent of kind \
-                 {kind:?}"
+                "kind {kind:?} hands {child:?} with its items, whose first parent declaration is \
+                 not of kind {kind:?}: knobas finds a child under the parent it declares first"
             ));
-        }
-        if !parents
-            .iter()
-            .any(|parent| !parent.names.is_empty() && !parent.key.is_empty())
-        {
+        };
+        if parent.names.is_empty() || parent.key.is_empty() {
             return Err(format!(
                 "kind {kind:?} hands {child:?} with its items, whose parent of kind {kind:?} is \
                  not named and keyed: it declares no `names` or no `key`"
@@ -789,7 +785,7 @@ mod tests {
             assert!(error.contains(says), "{says}: {error}");
         };
         refused(handing(&["log"], parent.clone()), "does not declare");
-        refused(handing(&["trace"], None), "no parent of kind \"transfer\"");
+        refused(handing(&["trace"], None), "first parent declaration");
         refused(
             handing(&["trace"], Some(under_transfer(false, true))),
             "named and keyed",
@@ -798,7 +794,18 @@ mod tests {
             handing(&["trace"], Some(under_transfer(true, false))),
             "named and keyed",
         );
-        refused(handing(&["trace", "trace"], parent), "twice");
+        refused(handing(&["trace", "trace"], parent.clone()), "twice");
+        // Under a lane first and the transfer second: `sync.item_parent`
+        // keeps it under the lane, so the transfer could never find it.
+        let mut second = handing(&["trace"], parent);
+        second.payload_paths[1].parent.insert(
+            0,
+            crate::ParentPath {
+                kind: "lane".into(),
+                ..under_transfer(true, true)
+            },
+        );
+        refused(second, "first parent declaration");
     }
 
     /// A kind opens on a page its adapter brings, at a path its key completes (#2740).
