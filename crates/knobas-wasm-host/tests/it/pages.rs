@@ -1131,7 +1131,9 @@ async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceVie
 /// current build alone, so the comparison leaves the tab out of each lane's
 /// head and its addresses out of the list;
 /// `a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none` holds that
-/// the 1.14.0 build draws none of it.
+/// the 1.14.0 build draws none of it. Nor is what 1.16.0 adds to a values by
+/// step block (spec #2939, #2942) compared ([`before_1_16`]);
+/// `step_by_step_crosses_typed_and_a_1_15_component_draws_as_before` holds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1161,6 +1163,9 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     }
     now.extend(every_transfer_s_tabs(current.as_ref()).await);
     then.extend(every_transfer_s_tabs(older.as_ref()).await);
+    for (_, view) in &mut now {
+        before_1_16(view);
+    }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
         all.iter().map(|(address, _)| address.clone()).collect()
@@ -1168,6 +1173,34 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     assert_eq!(addresses(&then), addresses(&now));
     for ((address, view), (_, before)) in now.iter().zip(&then) {
         assert_eq!(before, view, "{address:?}");
+    }
+}
+
+/// `view` with what 1.16.0 adds to its values by step blocks taken out (spec
+/// #2939, #2942): the block's `view` and `pick`, a column's number, kind and
+/// instants, and the writes of a step's parameters with their expressions.
+fn before_1_16(view: &mut SourceView) {
+    for section in &mut view.sections {
+        for block in &mut section.blocks {
+            if let Block::ValuesByStep {
+                view,
+                pick,
+                columns,
+                writes,
+                ..
+            } = block
+            {
+                (*view, *pick) = (None, None);
+                for column in columns {
+                    (column.number, column.kind, column.began, column.ended) =
+                        (None, None, None, None);
+                }
+                writes.retain(|write| write.side.is_none());
+                for write in writes {
+                    write.expression = None;
+                }
+            }
+        }
     }
 }
 
