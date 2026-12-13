@@ -32,6 +32,12 @@
   state, so `J` and `K` walk on from there (a transfer's *Messages* tab, one press from the yard). A press on a link is
   the link's, never the row's. On an item's detail, which stands on no page, none is drawn.
 
+  A chip cell (spec #2939, #2941) is a chip in two parts (`TfChip.svelte`) that opens its address on the page, as a row's
+  link does: a press on it is the chip's, never the row's, and one on the row's own path opens it as the row does. A gone
+  chip leads nowhere, and a press on it does nothing. A span cell is a bar on the column's one scale (`span.ts`), from the
+  earliest start to the latest end among the table's rows, a running span reaching to now and moving on each second, a
+  loop's passes drawn as pieces in it.
+
   A row's actions (#2748) stand at its end, in a column of their own of a fixed width, so a row that gains or loses one
   neither grows nor moves the columns. A write pressed there is drawn as its echo in the same place, *Pause queued* then
   *Pause sent*, until a read shows the state itself (`host.echo`). A press or `Enter` on an action is the action's, never
@@ -105,6 +111,8 @@
   import { layers } from "../layers.svelte";
   import { Picks, picking } from "./picks.svelte";
   import { bulkOffers, leftWords, offerDisabled, offerLabel, type BulkOffer } from "./bulk";
+  import TfChip from "./TfChip.svelte";
+  import { spanBar, spanScale, type SpanScale } from "./span";
 
   let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
@@ -179,6 +187,31 @@
   ]);
   /** Where a row's action is pressed: its item, what it is called (its key), and its place, which its echo stands in. */
   const onRow = (row: TableRow): ActOn => ({ entity: row.entity ?? null, title: row.key, place: `row:${row.key}` });
+
+  /**
+   * Each span column's scale (spec #2939, #2941), by its place: the earliest start to the latest end among the rows, a
+   * running span reaching to now, so the clock is read, each second, only while one runs.
+   */
+  const spanScales = $derived.by(() => {
+    const scales = new Map<number, SpanScale | null>();
+    columns.forEach((column, c) => {
+      if (column.kind !== "span") return;
+      const spans = rows.flatMap((row) => {
+        const cell = row.cells[c];
+        return cell?.type === "span" ? [cell] : [];
+      });
+      const now = spans.some((span) => span.to === null) ? runClock.now : 0;
+      scales.set(c, spanScale(spans, now));
+    });
+    return scales;
+  });
+
+  /** A span's words, read on hover: when it ran, or that it runs, and in how many passes. */
+  function spanWords(span: Extract<ViewValue, { type: "span" }>): string {
+    const end = span.to === null ? "now, running" : clockLabel(span.to, new Date(), true);
+    const passes = (span.pieces ?? []).length;
+    return `${clockLabel(span.from, new Date(), true)} to ${end}${passes > 0 ? `, ${thousands(passes)} ${passes === 1 ? "pass" : "passes"}` : ""}`;
+  }
 
   /** One height for every row: two lines where a column holds a key and its second line. */
   const twoLines = $derived(columns.some((column) => column.kind === "key"));
@@ -415,7 +448,7 @@
   });
 </script>
 
-{#snippet cell(value: ViewValue | null | undefined)}
+{#snippet cell(value: ViewValue | null | undefined, row: TableRow, c: number)}
   {#if value === null || value === undefined}
     <!-- An empty cell. -->
   {:else if value.type === "state"}
@@ -440,6 +473,40 @@
     {/if}
   {:else if value.type === "size"}
     {sizeText(value.bytes)}
+  {:else if value.type === "chip"}
+    {@const href = value.path === null || value.gone === true ? null : host.hrefOfPath(value.path, value.state ?? {})}
+    <TfChip
+      chip={value}
+      {href}
+      onopen={(event) => {
+        // A modified press keeps the link's own way; one on the row's own path opens it as the row does.
+        if (value.path !== opens(row) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        picked = row.key;
+        open(row, value.state ?? {});
+      }}
+    />
+  {:else if value.type === "span"}
+    {@const scale = spanScales.get(c) ?? null}
+    {@const bar = scale === null ? null : spanBar(value, scale, value.to === null ? runClock.now : scale.to)}
+    {#if bar !== null}
+      <svg class="tf-vt-span" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label={spanWords(value)}
+        ><title>{spanWords(value)}</title><rect class="tf-vt-span-t" x="0" y="3" width="100" height="2" /><rect
+          class={["tf-vt-span-v", bar.running && "tf-vt-span-run", bar.pieces.length > 0 && "tf-vt-span-cut"]}
+          x={Math.min(bar.left, 99.5)}
+          y="1"
+          width={Math.max(0.5, bar.width)}
+          height="6"
+          vector-effect="non-scaling-stroke"
+        />{#each bar.pieces as piece, p (p)}<rect
+            class="tf-vt-span-piece"
+            x={piece.left + Math.min(0.4, piece.width / 4)}
+            y="1"
+            width={Math.max(0, piece.width - Math.min(0.8, piece.width / 2))}
+            height="6"
+          />{/each}</svg
+      >
+    {/if}
   {:else if value.type === "steps"}
     {@const of = Math.max(0, Math.trunc(value.of))}
     {@const step = Math.min(of, Math.max(0, Math.trunc(value.step)))}
@@ -472,7 +539,7 @@
     aria-selected={row.key === picked}
     data-key={row.key}
     onclick={(event) => {
-      if (event.target instanceof Element && event.target.closest(".tf-vt-acts, .tf-vt-pick, .tf-vt-links") !== null) return;
+      if (event.target instanceof Element && event.target.closest(".tf-vt-acts, .tf-vt-pick, .tf-vt-links, .tf-cchip") !== null) return;
       picked = row.key;
       open(row);
     }}
@@ -487,7 +554,7 @@
       </div>
     {/if}
     {#each columns as column, c (c)}
-      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c])}</div>
+      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c], row, c)}</div>
     {/each}
     {#if linking}
       <!-- A press on a link is the link's: one on the row's own path opens it as the row does, so `J` and `K` walk on. -->

@@ -668,6 +668,34 @@ clone_command: string | null,
 tree: TreeRead | null, };
 
 /**
+ * A chip in two parts (spec #2939, #2941, `knobas:adapter@1.16.0` and
+ * later): `context`, drawn first and quiet (a scenario), and `name`, drawn
+ * second (a process), with `count`, where given, said `×10`. A press opens
+ * `path` with `state` on the same page and source, as a problem block's
+ * link does; `None` is a chip that opens nothing. Every key the state names
+ * is one the page names (battery clause 48 for a table's).
+ *
+ * **`gone`**: the source no longer has what it names. The chip keeps
+ * `name`, says *no longer on the server* in place of `context`, and leads
+ * nowhere: it names no path and no state.
+ *
+ * A table's [`ViewValue::Chip`], and the shape other blocks name a call by.
+ */
+export type Chip = { 
+/**
+ * Absent on the wire reads as empty, as a gone chip may leave it.
+ */
+context: string, name: string, count: number | null, path: string | null, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, 
+/**
+ * Absent on the wire reads as `false`; left out when `false`.
+ */
+gone?: boolean, };
+
+/**
  * One option of a [`FieldKind::Choice`]: the `value` the op takes, and the
  * `label` the reader sees.
  */
@@ -929,7 +957,7 @@ export type Column = { width: Size | null, block: ViewBlock, };
  * header reads. A cell holding another kind of value is drawn as its own
  * value says.
  */
-export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps";
+export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps" | "chip" | "span";
 
 /**
  * How a reader comments on a [`Block::Diff`]'s lines (issue #709).
@@ -5513,6 +5541,12 @@ export type SourceView = { sections: Array<ViewSection>,
 actions: Array<ViewAction>, };
 
 /**
+ * One part of a [`ViewValue::Span`] (spec #2939, #2941): a loop's pass,
+ * from `from` to `to`, both RFC 3339 instants.
+ */
+export type SpanPiece = { from: string, to: string, };
+
+/**
  * The four lists, and which day the first of them is about.
  *
  * Issues #288 and #932. `CONTEXT.md`'s **digest**, drawn from the mirror and
@@ -7134,7 +7168,11 @@ deferred: boolean, blocks: Array<ViewBlock>, };
  *
  * Every string in it is source text, interpolated.
  */
-export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, };
+export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, } | { "type": "chip" } & Chip | { "type": "span", from: string, to: string | null, 
+/**
+ * Left out when empty.
+ */
+pieces?: Array<SpanPiece>, };
 
 /**
  * Which part of a longer whole a block covers (spec #2857), both ends from 0

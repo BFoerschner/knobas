@@ -255,11 +255,46 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
       column("Manifest", "size", px(84)),
       column("Started", "instant", px(84)),
       column("Took", "duration", px(84)),
+      // The lane and the flow as a chip, and the transfer's run on one scale (spec #2939, #2941), as the 1.16.0 fixture.
+      column("Lane and flow", "chip", { type: "wrap", px: 150 }),
+      column("Run", "span", { type: "wrap", px: 120 }),
     ],
     rows,
     empty,
     no_match: null,
   };
+}
+
+/** The lane and the flow the yard no longer runs together, as the fixture's `lanes::GONE`: its chip is gone (#2941). */
+export const GONE_CHIP = { lane: "Rail lane", flow: "Restow" };
+
+/** An instant in ms as RFC 3339 to the second, as the fixture spells one. */
+const spelled = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+/**
+ * Transfer's chip and span cells (spec #2939, #2941), as the fixture's `chip_and_span`: its lane and flow, opening the
+ * lane on the yard, `×N` for a flow whose loop runs N passes, gone where the yard no longer runs the flow on the lane; and
+ * its run from its start to its end, open while it runs, its loop's passes by `place` in pieces, cut at `until`.
+ */
+function chipAndSpan(lane: string, flow: string, course: ReturnType<typeof courseOf>, place: number, started: number, ended: number | null, now: number): TableRow["cells"] {
+  const laneKey = lane.split(" ")[0]!.toLowerCase();
+  const gone = lane === GONE_CHIP.lane && flow === GONE_CHIP.flow;
+  const chip: TableRow["cells"][number] = gone
+    ? { type: "chip", context: "", name: flow, count: null, path: null, gone: true }
+    : { type: "chip", context: lane, name: flow, count: course.repeats?.[2] ?? null, path: "", state: { scope: [laneKey] } };
+  const until = ended ?? now;
+  const pieces: { from: string; to: string }[] = [];
+  if (course.repeats !== null) {
+    const [first, last, passes] = course.repeats;
+    const long = last + 1 - first;
+    const at = (n: number) => Math.min(until, started + n * course.stepSecs * 1000);
+    for (let pass = 1; pass <= passes; pass++) {
+      const begins = first + long * (pass - 1);
+      if (begins > place) break;
+      pieces.push({ from: spelled(at(begins - 1)), to: spelled(at(begins - 1 + long)) });
+    }
+  }
+  return [chip, { type: "span", from: spelled(started), to: ended === null ? null : spelled(ended), ...(pieces.length > 0 ? { pieces } : {}) }];
 }
 
 /** One of the yard's transfers at an instant: its row, and what its address says. */
@@ -496,6 +531,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "size", bytes: 800 + i * 3071 },
         { type: "instant", at },
         { type: "duration", seconds: took, since: ended ? null : at },
+        ...chipAndSpan(lane, flow, course, place, started, ended ? started + took * 1000 : null, now),
       ],
     };
     return [
