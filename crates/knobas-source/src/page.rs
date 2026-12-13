@@ -204,6 +204,12 @@ pub struct PageRecord {
 /// whole however many newer items another kind has.
 pub const PAGE_DRAW_RECORDS: usize = 1000;
 
+/// The most children of the item an address shows that its read and its
+/// draw are handed (#2937, [`OpensAt::with`]): the newest, of the kinds the
+/// shown item's kind names. A process is handed its kept trace; a ceiling
+/// keeps an item of many children from handing all of them on each read.
+pub const SHOWN_CHILDREN: usize = 16;
+
 /// One count of the mirror a rail drawn from it is handed beside its
 /// records (#2826, [`Source::rail_draw_with_counts`](crate::Source::rail_draw_with_counts)):
 /// how many live items of `kind` name `parent` and draw a state chip in
@@ -437,6 +443,55 @@ pub fn check_opens_at(descriptor: &crate::SourceDescriptor) -> Result<(), String
         if rest.len() == path.len() || rest.contains(['{', '}']) {
             return Err(format!(
                 "kind {kind:?} opens at {path:?}, which does not hold `{{key}}` exactly once"
+            ));
+        }
+        check_with(descriptor, kind, &opens.with)?;
+    }
+    Ok(())
+}
+
+/// The kinds `kind` hands beside it at its address (#2937,
+/// [`OpensAt::with`]): each named once, declared, and a child of `kind`
+/// knobas can find, its `parent` naming `kind` with `names` (what
+/// `sync.item_parent` finds it by) and `key` (what tells two parents of one
+/// name apart).
+fn check_with(
+    descriptor: &crate::SourceDescriptor,
+    kind: &str,
+    with: &[String],
+) -> Result<(), String> {
+    for (at, child) in with.iter().enumerate() {
+        if with[..at].contains(child) {
+            return Err(format!(
+                "kind {kind:?} names {child:?} twice among the kinds handed with its items"
+            ));
+        }
+        if !descriptor.entity_kinds.iter().any(|k| &k.id == child) {
+            return Err(format!(
+                "kind {kind:?} hands {child:?} with its items, which the descriptor declares no \
+                 such kind"
+            ));
+        }
+        let parents: Vec<&crate::ParentPath> = descriptor
+            .payload_paths
+            .iter()
+            .filter(|paths| &paths.kind == child)
+            .flat_map(|paths| &paths.parent)
+            .filter(|parent| parent.kind == kind)
+            .collect();
+        if parents.is_empty() {
+            return Err(format!(
+                "kind {kind:?} hands {child:?} with its items, which declares no parent of kind \
+                 {kind:?}"
+            ));
+        }
+        if !parents
+            .iter()
+            .any(|parent| !parent.names.is_empty() && !parent.key.is_empty())
+        {
+            return Err(format!(
+                "kind {kind:?} hands {child:?} with its items, whose parent of kind {kind:?} is \
+                 not named and keyed: it declares no `names` or no `key`"
             ));
         }
     }
@@ -677,7 +732,59 @@ mod tests {
         Some(OpensAt {
             page: page.into(),
             path: path.into(),
+            ..OpensAt::default()
         })
+    }
+
+    /// The yard with a second kind, `trace`, whose parent is `parent`, and
+    /// the transfer opening at its address handing `with` beside it.
+    fn handing(with: &[&str], parent: Option<crate::ParentPath>) -> crate::SourceDescriptor {
+        let mut d = yard(Some(OpensAt {
+            with: with.iter().map(|&kind| kind.to_owned()).collect(),
+            ..at("harbour:desk", "transfer/{key}").unwrap()
+        }));
+        d.entity_kinds.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "trace", "label": "Trace", "plural": "Traces",
+                "monogram": "TR", "full_sync_exhaustive": false
+            }))
+            .unwrap(),
+        );
+        d.payload_paths.push(crate::KindPaths {
+            kind: "trace".into(),
+            parent: parent.into_iter().collect(),
+            ..crate::KindPaths::default()
+        });
+        d
+    }
+
+    fn under_transfer(names: bool, key: bool) -> crate::ParentPath {
+        crate::ParentPath {
+            kind: "transfer".into(),
+            at: crate::PayloadPath::of(["transfer"]),
+            names: if names { vec![crate::PayloadPath::of(["name"])] } else { Vec::new() },
+            key: if key { vec![crate::PayloadPath::of(["key"])] } else { Vec::new() },
+        }
+    }
+
+    /// A kind hands the items of the kinds its `with` names beside it at its
+    /// address (#2937): each a kind the descriptor declares, whose parent is
+    /// this kind, named and keyed, so knobas can find an item's children.
+    #[test]
+    fn a_kind_hands_with_it_declared_children_it_can_find() {
+        let parent = Some(under_transfer(true, true));
+        assert_eq!(check_opens_at(&handing(&["trace"], parent.clone())), Ok(()));
+        assert_eq!(check_opens_at(&handing(&[], None)), Ok(()));
+        let refused = |d: crate::SourceDescriptor, says: &str| {
+            let error = check_opens_at(&d).unwrap_err();
+            assert!(error.contains("\"transfer\""), "{error}");
+            assert!(error.contains(says), "{says}: {error}");
+        };
+        refused(handing(&["log"], parent.clone()), "declares no such kind");
+        refused(handing(&["trace"], None), "no parent of kind \"transfer\"");
+        refused(handing(&["trace"], Some(under_transfer(false, true))), "named and keyed");
+        refused(handing(&["trace"], Some(under_transfer(true, false))), "named and keyed");
+        refused(handing(&["trace", "trace"], parent), "twice");
     }
 
     /// A kind opens on a page its adapter brings, at a path its key completes (#2740).

@@ -3,7 +3,8 @@
 //!
 //! The SDK's glue for `wit/payloads.wit`, compiled only against the current
 //! world (not 1.9.0 or earlier). The backfill handed the position it
-//! discards (`backfill`) joined in 1.12.0 (#2821).
+//! discards (`backfill`) joined in 1.12.0 (#2821), and the page view handed
+//! the shown item's children (`payload-items`) in 1.16.0 (#2937).
 
 use crate::Adapter;
 use crate::bindings::exports::knobas::adapter::payload_refresh::{Guest, RefreshAnswer};
@@ -115,6 +116,44 @@ mod backfill {
                 discarded,
                 &mut Sink { _host: () },
             )
+            .map_err(error_to_wit)
+        }
+    }
+}
+
+/// `payload-items.page-view-with-items` (1.16.0, #2937):
+/// [`Adapter::page_view_with_items`], its answer crossed as
+/// `page-view-with-payload`'s is.
+#[cfg(since_1_16)]
+mod items {
+    use crate::Adapter;
+    use crate::bindings::exports::knobas::adapter::payload_items::Guest;
+    use crate::bindings::knobas::adapter::types as wit;
+    use crate::convert::{self, error_to_wit, from_json, to_json};
+
+    impl<A: Adapter> Guest for A {
+        fn page_view_with_items(
+            instance: wit::Instance,
+            address: String,
+            payload: String,
+            children: Vec<String>,
+        ) -> Result<Option<String>, wit::SourceError> {
+            let address: knobas_source::page::PageAddress =
+                from_json(&address, "page address").map_err(error_to_wit)?;
+            let payload: serde_json::Value =
+                from_json(&payload, "mirror payload").map_err(error_to_wit)?;
+            let children: Vec<knobas_source::page::PageRecord> = children
+                .iter()
+                .map(|child| from_json(child, "mirror record"))
+                .collect::<Result<_, _>>()
+                .map_err(error_to_wit)?;
+            Adapter::page_view_with_items(
+                &A::new(convert::instance(instance)),
+                &address,
+                &payload,
+                &children,
+            )
+            .map(|answer| answer.as_ref().map(to_json))
             .map_err(error_to_wit)
         }
     }

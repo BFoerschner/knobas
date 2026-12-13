@@ -907,6 +907,16 @@ pub struct OpensAt {
     /// item's key takes the place of (`transfer/{key}`). The adapter's own
     /// words, as a page's path always is; no view state.
     pub path: String,
+    /// The kinds of the item's **children handed beside it** at its address
+    /// (#2937, read since 1.16.0): a read of the address is handed, with the
+    /// item's payload, the live payloads of its children of these kinds, and
+    /// a draw of it is handed their records and the item's first. Each is a
+    /// kind whose `parent` names this kind with `names` and `key`
+    /// (`knobas_source::page::check_opens_at`).
+    /// Empty for a kind that is handed its own payload alone. Off the wire
+    /// when empty, so a declaration without it is stored as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub with: Vec<String>,
 }
 
 impl OpensAt {

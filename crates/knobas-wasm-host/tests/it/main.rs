@@ -14,6 +14,7 @@ mod follow_up;
 mod guest_cost;
 mod guest_http;
 mod held;
+mod kept_traces;
 mod host;
 mod lanes;
 mod limits;

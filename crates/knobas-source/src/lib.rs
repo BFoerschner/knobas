@@ -3396,6 +3396,31 @@ pub trait Source: Send + Sync {
         self.page_view(address).await
     }
 
+    /// [`page_view_with_payload`](Source::page_view_with_payload) of
+    /// `address`, handed beside the shown item's `payload` its children
+    /// (#2937, 1.16.0): the live items of the mirror whose kind the shown
+    /// item's kind names in its [`opens_at`](KindPaths::opens_at)'s `with`
+    /// and whose parent is the shown item, each as a
+    /// [`PageRecord`](page::PageRecord), newest first, at most
+    /// [`page::SHOWN_CHILDREN`]. knobas asks this in place of
+    /// `page_view_with_payload` for an address whose kind names any such
+    /// kind, `children` empty where the mirror holds none.
+    ///
+    /// What the mirror holds and the source can no longer change (a kept
+    /// trace of a process that ended) can be drawn from `children` with no
+    /// read of the source.
+    ///
+    /// The default asks `page_view_with_payload` and ignores `children`.
+    async fn page_view_with_items(
+        &self,
+        address: &page::PageAddress,
+        payload: &serde_json::Value,
+        children: &[page::PageRecord],
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = children;
+        self.page_view_with_payload(address, payload).await
+    }
+
     /// The rail of this source's page `page`, the custom role whose claim
     /// declares it (spec #2719, #2735, ADR-0066): the rows of the page's
     /// scopes, each with the address it opens, read from the source.

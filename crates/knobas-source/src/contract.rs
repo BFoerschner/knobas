@@ -4657,6 +4657,7 @@ mod tests {
                             opens_at: Some(crate::page::OpensAt {
                                 page: "test:thing".to_owned(),
                                 path: "ticket/{key}".to_owned(),
+                                ..crate::page::OpensAt::default()
                             }),
                             ..good
                         }],
@@ -4664,6 +4665,7 @@ mod tests {
                             opens_at: Some(crate::page::OpensAt {
                                 page: "test:thing".to_owned(),
                                 path: "ticket".to_owned(),
+                                ..crate::page::OpensAt::default()
                             }),
                             ..good
                         }],

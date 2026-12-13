@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.15.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.16.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -249,6 +249,8 @@ mod monitors;
 mod pictures;
 #[cfg(since_1_5)]
 mod tickets;
+#[cfg(since_1_16)]
+mod traces;
 #[cfg(since_1_14)]
 mod variables;
 
@@ -410,6 +412,11 @@ pub struct Fixture {
     /// (#2724, [`lanes`]); `None` without the yard.
     #[cfg_attr(not(since_1_8), allow(dead_code))]
     lanes: Option<i64>,
+    /// Whether a run hands each ended transfer's kept trace, when the
+    /// config says `"traces": true` (#2937, [`traces`]), from the 1.16.0
+    /// build on.
+    #[cfg_attr(not(since_1_16), allow(dead_code))]
+    traces: bool,
     /// How many fields a lane's *Settings* form holds when the config's
     /// `"form_fields"` asks for more than its own (#2878); 0 for its own.
     #[cfg_attr(not(since_1_15), allow(dead_code))]
@@ -562,6 +569,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "tickets",
                 "monitor",
                 "lanes",
+                "traces",
                 "form_fields",
                 "breaks_view",
                 "now",
@@ -935,6 +943,12 @@ impl Fixture {
                 (None, Some(at)) => lanes::anew(&self.id, at, now),
                 _ => lanes::full(&self.id, now),
             });
+            // The kept trace of each ended transfer it hands (#2937).
+            #[cfg(since_1_16)]
+            if self.traces {
+                let kept = traces::kept_items(&self.id, &walk, now);
+                walk.extend(kept);
+            }
             // What it kept of each failed transfer's message it no longer
             // has (#2843).
             #[cfg(since_1_13)]
@@ -1094,6 +1108,10 @@ impl Adapter for Fixture {
                 .unwrap_or(0),
             monitor: config
                 .get("monitor")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
+            traces: config
+                .get("traces")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
             mirror_fetch: config
@@ -1260,6 +1278,12 @@ impl Adapter for Fixture {
         // The messages it keeps once gone from it (#2843).
         #[cfg(since_1_13)]
         entity_kinds.push(messages::kind());
+        // A transfer's kept trace, handed beside it at its address (#2937).
+        #[cfg(since_1_16)]
+        {
+            entity_kinds.push(traces::kind());
+            payload_paths.push(traces::payload_paths());
+        }
         let mut descriptor = SourceDescriptor {
             id: self.id.clone(),
             adapter_kind: KIND.into(),
@@ -1393,6 +1417,7 @@ impl Adapter for Fixture {
             });
             properties["monitor"] = serde_json::json!({ "type": "boolean" });
             properties["lanes"] = serde_json::json!({ "type": "boolean" });
+            properties["traces"] = serde_json::json!({ "type": "boolean" });
             properties["now"] = serde_json::json!({ "type": "string", "format": "date-time" });
             // The harbours the source syncs (#2686), the key the board
             // declares as naming its projects.
@@ -2092,6 +2117,18 @@ impl Adapter for Fixture {
         payload: &serde_json::Value,
     ) -> Result<Option<view::SourceView>, SourceError> {
         family::pages::page_view_with_payload(self, address, payload)
+    }
+
+    /// The view of a transfer's address handed its record and its kept
+    /// trace (#2937): an ended one is drawn from them alone.
+    #[cfg(since_1_16)]
+    fn page_view_with_items(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        payload: &serde_json::Value,
+        children: &[knobas_adapter_sdk::spi::page::PageRecord],
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        family::pages::page_view_with_items(self, address, payload, children)
     }
 
     /// The rail of the yard's page (#2735).
