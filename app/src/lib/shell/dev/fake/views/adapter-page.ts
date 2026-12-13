@@ -247,17 +247,16 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
     columns: [
       column("", "state", px(26)),
       column("Transfer", "key", { type: "between", least: 150, most: 210 }),
-      column("Container", "mono", px(128)),
-      column("Flow", "text", { type: "wrap", px: 64 }),
+      column("Container", "mono", px(116)),
+      // The lane and the flow as a chip in the flow's place, and the transfer's run on one scale in its start's (spec
+      // #2939, #2941), as the 1.16.0 fixture: every other column keeps its place, and the table is as wide as before.
+      column("Lane and flow", "chip", { type: "between", least: 120, most: 240 }),
       column("Step", "steps", px(84)),
       column("At", "text", { type: "wrap", px: 64 }),
       column("Bay", "number", px(56)),
-      column("Manifest", "size", px(84)),
-      column("Started", "instant", px(84)),
-      column("Took", "duration", px(84)),
-      // The lane and the flow as a chip, and the transfer's run on one scale (spec #2939, #2941), as the 1.16.0 fixture.
-      column("Lane and flow", "chip", { type: "wrap", px: 150 }),
-      column("Run", "span", { type: "wrap", px: 120 }),
+      column("Manifest", "size", px(68)),
+      column("Run", "span", px(76)),
+      column("Took", "duration", px(68)),
     ],
     rows,
     empty,
@@ -513,6 +512,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
       sub: `At ${steps[step - 1]!}, step ${step} of ${steps.length}`,
       facts: [["Lane", lane], ["Flow", flow], ["Container", container], ["Bay", String(bay)]] as [string, string][],
     };
+    const [chip, span] = chipAndSpan(lane, flow, course, place, started, ended ? started + took * 1000 : null, now);
     const row: TableRow = {
       key,
       path: `transfer/${key}`,
@@ -524,14 +524,13 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "state", word: state, tone: TONE[state] },
         { type: "key", key, second: lane },
         { type: "mono", text: container },
-        { type: "text", text: flow },
+        chip,
         { type: "steps", step, of: steps.length, tone: TONE[state] },
         { type: "text", text: steps[step - 1]! },
         { type: "number", number: bay },
         { type: "size", bytes: 800 + i * 3071 },
-        { type: "instant", at },
+        span,
         { type: "duration", seconds: took, since: ended ? null : at },
-        ...chipAndSpan(lane, flow, course, place, started, ended ? started + took * 1000 : null, now),
       ],
     };
     return [
@@ -883,6 +882,7 @@ function timesOf(row: TableRow): [string, string][] {
   const times: [string, string][] = [];
   for (const cell of row.cells) {
     if (cell?.type === "instant") times.push(["Started", cell.at]);
+    if (cell?.type === "span") times.push(["Started", cell.from]);
     if (cell?.type === "duration") times.push(["Took", `${lasted(cell.seconds)}${cell.since === null ? "" : " so far"}`]);
   }
   return times;

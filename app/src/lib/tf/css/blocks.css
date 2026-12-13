@@ -94,9 +94,10 @@
   text-decoration: none; vertical-align: middle;
 }
 a.tf-cchip:hover { border-color: var(--ink-2); }
-.tf-cchip-ctx { flex: 0 1 auto; color: var(--ink-2); font-weight: 400; }
+/* Short of room, the quiet context gives way first, so the name stays read the longest. */
+.tf-cchip-ctx { flex: 0 1000 auto; min-width: 1.5em; color: var(--ink-2); font-weight: 400; }
 .tf-cchip-mark { flex: none; color: var(--ink-2); }
-.tf-cchip-name { flex: 0 1 auto; font-weight: 600; }
+.tf-cchip-name { flex: 0 1 auto; min-width: 0; font-weight: 600; }
 .tf-cchip-n { flex: none; --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); color: var(--ink-2); }
 .tf-cchip.tf-cchip-gone { border-style: dashed; background: transparent; }
 .tf-cchip-gone .tf-cchip-ctx { font-style: italic; }

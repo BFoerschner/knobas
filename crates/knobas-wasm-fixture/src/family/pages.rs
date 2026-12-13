@@ -1295,12 +1295,19 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
         "empty": empty,
         "no_match": null,
     });
-    // The lane and the flow as a chip, and the transfer's run on one scale
-    // (spec #2939, #2941), from the 1.16.0 build on.
+    // From the 1.16.0 build on (spec #2939, #2941), the lane and the flow as
+    // a chip in the flow's place, and the transfer's run on one scale in
+    // its start's (a span says when it started): every other column keeps
+    // its place, and the chip's room comes from columns drawn narrower, so
+    // the table is as wide as before.
     #[cfg(since_1_16)]
-    if let Some(columns) = table["columns"].as_array_mut() {
-        columns.push(json!({ "label": "Lane and flow", "kind": "chip", "width": { "type": "wrap", "px": 150 } }));
-        columns.push(json!({ "label": "Run", "kind": "span", "width": { "type": "wrap", "px": 120 } }));
+    {
+        table["columns"][2]["width"] = px(116);
+        table["columns"][3] = json!({ "label": "Lane and flow", "kind": "chip",
+            "width": { "type": "between", "least": 120, "most": 240 } });
+        table["columns"][7]["width"] = px(68);
+        table["columns"][8] = json!({ "label": "Run", "kind": "span", "width": px(76) });
+        table["columns"][9]["width"] = px(68);
     }
     table
 }
@@ -1362,8 +1369,10 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
         row["links"] = json!([crate::messages::row_link(&t.key)]);
     }
     #[cfg(since_1_16)]
-    if let Some(cells) = row["cells"].as_array_mut() {
-        cells.extend(chip_and_span(t, now));
+    {
+        let [chip, span] = chip_and_span(t, now);
+        row["cells"][3] = chip;
+        row["cells"][8] = span;
     }
     row
 }

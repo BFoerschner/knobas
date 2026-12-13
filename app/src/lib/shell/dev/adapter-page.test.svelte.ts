@@ -17,11 +17,12 @@ test("the yard opened at its address lists its transfers, and the watch reads ag
   await until(() => drawnRows().length === 39, "the table never drew");
   expect(Date.now(), "the clock held still while the page drew").toBe(NOON);
   expect(title()).toBe("Yard Failed");
-  expect(headers()).toEqual(["", "Transfer", "Container", "Flow", "Step", "At", "Bay", "Manifest", "Started", "Took", "Lane and flow", "Run", "Links", "Actions"]);
+  expect(headers()).toEqual(["", "Transfer", "Container", "Lane and flow", "Step", "At", "Bay", "Manifest", "Run", "Took", "Links", "Actions"]);
   expect(reads).toEqual(["a-yard "]);
   const took = () => cells(drawnRows()[0]!)[9];
   expect(lines(cells(drawnRows()[0]!)[1])).toEqual(["reefer-89806319", "Reefer lane"]);
-  expect(cells(drawnRows()[0]!).slice(2, 4).map(text)).toEqual(["QWRU 1234567", "Discharge"]);
+  expect(text(cells(drawnRows()[0]!)[2])).toBe("QWRU 1234567");
+  expect(text(cells(drawnRows()[0]!)[3]?.querySelector(".tf-cchip-name"))).toBe("Discharge");
   expect(text(took())).toBe("20s");
 
   await advanceWatch(65_000);

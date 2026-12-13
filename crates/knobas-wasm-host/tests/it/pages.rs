@@ -395,6 +395,8 @@ fn word(row: &knobas_source::table::TableRow, at: usize) -> String {
     match &row.cells[at] {
         Some(knobas_source::view::ViewValue::State { word, .. }) => word.clone(),
         Some(knobas_source::view::ViewValue::Text { text }) => text.clone(),
+        // From 1.16.0 the flow is a chip's name (#2941).
+        Some(knobas_source::view::ViewValue::Chip(chip)) => chip.name.clone(),
         other => panic!("a word: {other:?}"),
     }
 }
@@ -1028,7 +1030,7 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     now.extend(every_transfer_s_tabs(current.as_ref()).await);
     then.extend(every_transfer_s_tabs(older.as_ref()).await);
     for (_, view) in &mut now {
-        without_chips_and_spans(view);
+        as_before_1_16(view);
     }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
@@ -1040,26 +1042,46 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     }
 }
 
-/// `view` as an older build draws it, before 1.16.0 (spec #2939, #2941):
-/// its tables' chip and span columns left out with their cells.
-fn without_chips_and_spans(view: &mut SourceView) {
-    use knobas_source::view::ColumnKind;
+/// `view` as a build before 1.16.0 draws it (spec #2939, #2941): the yard's
+/// chip back to the *Flow* text it stands for, its span back to the
+/// *Started* instant it starts at, and the columns drawn narrower for them
+/// as wide as they were.
+fn as_before_1_16(view: &mut SourceView) {
+    use knobas_source::table::{ColumnKind, Size, TableColumn};
+    use knobas_source::view::ViewValue;
     for section in &mut view.sections {
         for block in &mut section.blocks {
             block.each_block_mut(&mut |block| {
                 let Block::Table { columns, rows, .. } = block else {
                     return;
                 };
-                let newer = |kind| matches!(kind, ColumnKind::Chip | ColumnKind::Span);
-                let newest: Vec<usize> = (0..columns.len())
-                    .rev()
-                    .filter(|at| newer(columns[*at].kind))
-                    .collect();
-                for at in newest {
-                    columns.remove(at);
-                    for row in rows.iter_mut().filter(|row| row.cells.len() > at) {
-                        row.cells.remove(at);
-                    }
+                if !columns.iter().any(|c| c.kind == ColumnKind::Chip) {
+                    return;
+                }
+                let px = |px| Some(Size::Pixels { px });
+                for column in columns.iter_mut() {
+                    *column = match (column.label.as_str(), column.kind) {
+                        (_, ColumnKind::Chip) => TableColumn {
+                            label: "Flow".into(),
+                            kind: ColumnKind::Text,
+                            width: Some(Size::Wrap { px: 64 }),
+                        },
+                        (_, ColumnKind::Span) => TableColumn {
+                            label: "Started".into(),
+                            kind: ColumnKind::Instant,
+                            width: px(84),
+                        },
+                        ("Container", _) => TableColumn { width: px(128), ..column.clone() },
+                        ("Manifest" | "Took", _) => TableColumn { width: px(84), ..column.clone() },
+                        _ => column.clone(),
+                    };
+                }
+                for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    *cell = match cell.take() {
+                        Some(ViewValue::Chip(chip)) => Some(ViewValue::Text { text: chip.name }),
+                        Some(ViewValue::Span { from, .. }) => Some(ViewValue::Instant { at: from }),
+                        other => other,
+                    };
                 }
             });
         }
@@ -1091,9 +1113,14 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
     let Some(Block::Table { columns, .. }) = view.sections[0].blocks.last() else {
         panic!("a table: {view:?}");
     };
-    let kinds: Vec<ColumnKind> = columns.iter().rev().take(2).map(|c| c.kind).collect();
-    assert_eq!(kinds, [ColumnKind::Span, ColumnKind::Chip]);
-    let (chip_at, span_at) = (columns.len() - 2, columns.len() - 1);
+    let labels: Vec<&str> = columns.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["", "Transfer", "Container", "Lane and flow", "Step", "At", "Bay", "Manifest", "Run", "Took"],
+        "the chip in the flow's place and the run in its start's"
+    );
+    let (chip_at, span_at) = (3, 8);
+    assert_eq!((columns[chip_at].kind, columns[span_at].kind), (ColumnKind::Chip, ColumnKind::Span));
     let rows = rows_of(&view);
     let chip = |row: &knobas_source::table::TableRow| match &row.cells[chip_at] {
         Some(ViewValue::Chip(chip)) => chip.clone(),
@@ -2878,7 +2905,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
 /// and its *Took* in an *Overview*'s words, `so far` where it counts on.
 fn times_of(row: &knobas_source::table::TableRow) -> (String, String) {
     use knobas_source::view::ViewValue;
-    let Some(ViewValue::Instant { at }) = &row.cells[8] else {
+    // From 1.16.0 the run's span stands where *Started* stood (#2941).
+    let (Some(ViewValue::Instant { at }) | Some(ViewValue::Span { from: at, .. })) = &row.cells[8]
+    else {
         panic!("Started: {row:?}");
     };
     let Some(ViewValue::Duration { seconds, since }) = &row.cells[9] else {
