@@ -456,7 +456,10 @@ mod tests {
         trim(older, &mut descriptor);
         assert!(with_of(&descriptor).is_empty());
         assert_eq!(
-            descriptor.payload_paths[0].opens_at.as_ref().map(|o| o.path.as_str()),
+            descriptor.payload_paths[0]
+                .opens_at
+                .as_ref()
+                .map(|o| o.path.as_str()),
             Some("transfer/{key}")
         );
 
