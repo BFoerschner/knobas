@@ -38,6 +38,15 @@ const RAIL_COUNTS_EXPORT: &str = "knobas:adapter/rail-counts";
 /// #2874).
 const DIRECT_ACTIONS_EXPORT: &str = "knobas:adapter/direct-actions";
 
+/// The version from which a kind's `opens_at` names the kinds handed beside
+/// its items (`with`, #2937): a component built [`Version::before`] it has
+/// them dropped, so its draws and reads are asked as before.
+pub(crate) const WITH_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -380,8 +389,17 @@ pub(crate) fn rail_draw_with_counts(
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared: each claim's page, each kind's expiry (#2751), where
 /// its items open (#2740) and the tones it counts on the nav (#2741), before
-/// 1.9.0.
+/// 1.9.0; the kinds handed beside a kind's items (#2937), before 1.16.0.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
+    if version.before(WITH_FROM) {
+        for opens in descriptor
+            .payload_paths
+            .iter_mut()
+            .filter_map(|paths| paths.opens_at.as_mut())
+        {
+            opens.with.clear();
+        }
+    }
     if version.before(PAGES_FROM) {
         for claim in &mut descriptor.roles {
             claim.page = None;
@@ -391,5 +409,62 @@ pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
             paths.opens_at = None;
             paths.nav_counts.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use knobas_source::KindPaths;
+    use knobas_source::page::OpensAt;
+
+    use super::*;
+
+    /// A descriptor whose `transfer` opens at `transfer/{key}` with its
+    /// `trace` handed beside it.
+    fn handing() -> SourceDescriptor {
+        let mut descriptor = crate::placeholder_descriptor();
+        descriptor.payload_paths = vec![KindPaths {
+            kind: "transfer".into(),
+            opens_at: Some(OpensAt {
+                page: "wasm-fixture:survey-desk".into(),
+                path: "transfer/{key}".into(),
+                with: vec!["trace".into()],
+            }),
+            ..KindPaths::default()
+        }];
+        descriptor
+    }
+
+    fn with_of(descriptor: &SourceDescriptor) -> &[String] {
+        &descriptor.payload_paths[0]
+            .opens_at
+            .as_ref()
+            .expect("the kind still opens at its address")
+            .with
+    }
+
+    /// A 1.15.0 component has `with` dropped and keeps where its items open
+    /// (#2937); a 1.16.0 component keeps both.
+    #[test]
+    fn a_component_before_1_16_hands_no_kind_with_its_items() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut descriptor = handing();
+        trim(older, &mut descriptor);
+        assert!(with_of(&descriptor).is_empty());
+        assert_eq!(
+            descriptor.payload_paths[0]
+                .opens_at
+                .as_ref()
+                .map(|o| o.path.as_str()),
+            Some("transfer/{key}")
+        );
+
+        let mut descriptor = handing();
+        trim(WITH_FROM, &mut descriptor);
+        assert_eq!(with_of(&descriptor), ["trace"]);
     }
 }

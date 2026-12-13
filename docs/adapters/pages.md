@@ -532,7 +532,7 @@ An item has one place. A kind your page draws may say its items open there, at a
 {"kind": "transfer", "opens_at": {"page": "wasm-fixture:survey-desk", "path": "transfer/{key}"}}
 ```
 
-Such an item opens there from the launcher, a job's row and a link. Keep answering `view` for the kind: an item whose source was removed opens its detail.
+Such an item opens there from the launcher, a job's row and a link. Keep answering `view` for the kind: an item whose source was removed opens its detail. From 1.16.0 its `opens_at` may also name the kinds of its children handed beside it there ([Items handed beside an address](#items-handed-beside-an-address)).
 
 ## The counts
 
@@ -555,6 +555,26 @@ knobas expires them; you keep handing every item as you do and tombstone nothing
 From 1.11.0 knobas hands a view the payload it keeps of the item: `Adapter::view_with_payload(entity, section, payload)` for an item's detail and `Adapter::page_view_with_payload(address, payload)` for an address a kind's `opens_at` builds ([reference/interface.md](reference/interface.md#interface-payload-views-exported-optional-since-1110)). The payload is the record your sync last emitted, as the mirror holds it, and only for an item the mirror still holds: never one expired or tombstoned. Each defaults to its call without the payload, so implement them only where the source forgets items the mirror keeps, as the fixture's yard lets a transfer go 30 minutes after it starts, and drops it from its log after 2 hours. The battery's clause 34 asks them, handed the payload your sync emitted, of every live item's detail and of the address clause 31 opens, and holds each to what its plain call draws: the same sections and the same standing ([testing.md](testing.md#the-batterys-clauses)).
 
 Read the source first. Draw from the payload only when the source answers that it no longer has the item, and say so in the view: the fixture's dropped transfer has its page head with the payload's state, a sub that says *The yard no longer has this transfer. Drawn from what knobas kept.*, no actions and no `pace`, and its *Trace* tab draws a timeline rebuilt from the record (`family/pages.rs`, `dropped`). Where the payload is not one of your items, answer as the plain call would, *No such transfer*. A write that deletes an item still ends in a refresh that answers gone, even handed the payload ([Writes](#writes)).
+
+## Items handed beside an address
+
+From 1.16.0 an address can be drawn from the item it shows and from named items under it, on a read and on a draw alike (#2937). Name the kinds in the shown kind's `opens_at`, under `with`:
+
+```json
+{"kind": "transfer", "opens_at": {"page": "wasm-fixture:survey-desk",
+  "path": "transfer/{key}", "with": ["trace"]}}
+```
+
+Each kind in `with` is a child of the shown kind: its first `parent` declaration names that kind, with `names` the shown item answers to at the same paths and `key` where its key sits. It must come first because knobas keeps a child under the first parent declaration that reads. The fixture's trace says `{"kind": "transfer", "at": ["transfer"], "names": [["key"]], "key": [["key"]]}`. knobas finds a child by those names, as `under:` does, and keeps only one whose key is the shown item's ([descriptor.md](reference/descriptor.md#where-a-kinds-items-open)). Install refuses a kind in `with` that the descriptor does not declare, one named twice, and one whose first `parent` declaration does not name and key the shown kind.
+
+What knobas hands:
+
+- **A read** of the address is asked `Adapter::page_view_with_items(address, payload, children)` in place of `page_view_with_payload`. `payload` is the shown item's, as [above](#an-item-the-source-no-longer-has). `children` are its live children of those kinds, each a `PageRecord` (`{"id", "kind", "payload"}`), newest first, at most 16. It is empty where the mirror holds none.
+- **A draw** of the address is handed the shown item's record and the same children first, then the newest records of the page's `draws`, each record once. They come first whatever the cap of 1,000, and whether or not their kinds are in `draws`. A shown item older than the newest 1,000 of its kind is still handed, so the draw and the read land on the same picture.
+
+Draw from the children what the mirror holds and your server can no longer change. The Orchestra adapter (`BFoerschner/knobas-adapter-orchestra`, an integration server's) keeps an ended process's trace as an item of its own under the process. From the trace it draws the process's *Trace*, *Messages*, *Variables* and *Diagram* with no read of the server, and they still draw while the server is down. Read the server for what can still change. The fixture shows the shape: with `"traces": true` its yard keeps each ended transfer's trace as a `trace` item keyed `trace:<transfer key>`. An ended transfer handed that trace is drawn from its record and the trace, on the read and on the draw, even with the yard down (`family/pages.rs`, `page_view_with_items`, and `traces.rs`).
+
+A kind with no `with` is asked as before. So is a component built against 1.15.0 or earlier: knobas drops its `with` and never hands it the children. The SDK's default `page_view_with_items` asks `page_view_with_payload`.
 
 ## Loose files
 
@@ -819,6 +839,7 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] `page-rows` answers each key it knows as the table it names draws the row, whatever the view state narrows, and leaves out the rest.
 - [ ] Every action is in `source_actions`; a write to an address reads it with `WriteOp::address()`.
 - [ ] `opens_at`, `nav_counts` and `expiry` keep their rules; the battery's clauses 29 to 33 pass.
+- [ ] Each kind an `opens_at` names in `with` is declared, and its first `parent` declaration names and keys the opening kind.
 - [ ] A `steps`, `problem` or `timeline` block sets only `state_keys` in the state of a step, a pass, a chip, an `earlier` or a `later` link, and a timeline's `focus` comes from the address alone; the battery's clauses 36 to 38 pass, on tabs and details too.
 - [ ] A loop is one step with its `passes`, each labelled, and no step or pass to come is sent; clause 36 passes.
 - [ ] An entry's `changes` name only what the entry changed, each with a value before or after, a text past 64 KiB cut and marked `cut`; clause 38 passes.

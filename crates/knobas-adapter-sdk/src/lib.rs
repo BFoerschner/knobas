@@ -166,6 +166,16 @@ pub mod bindings {
         runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
     });
 
+    #[cfg(world = "1.15")]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit-1.15.0",
+        pub_export_macro: true,
+        export_macro_name: "export_world",
+        default_bindings_module: "knobas_adapter_sdk::bindings",
+        runtime_path: "knobas_adapter_sdk::__private::wit_bindgen::rt",
+    });
+
     #[cfg(world = "1.14")]
     wit_bindgen::generate!({
         world: "adapter",
@@ -1253,6 +1263,32 @@ pub trait Adapter: Sized + 'static {
     ) -> Result<Option<view::SourceView>, SourceError> {
         let _ = payload;
         self.page_view(address)
+    }
+
+    /// The view of `address` where it shows an item knobas holds live,
+    /// handed its `payload` and `children` (1.16.0, #2937):
+    /// `knobas_source::Source::page_view_with_items`. `children` are the
+    /// live items knobas holds under the shown item, of the kinds its kind's
+    /// `opens_at` names in `with`, each a `PageRecord`, newest first, at
+    /// most `knobas_source::page::SHOWN_CHILDREN`. knobas asks it in place
+    /// of `page_view_with_payload` for an address whose kind names any such
+    /// kind, `children` empty where it holds none.
+    ///
+    /// Draw from `children` what the mirror holds and your server can no
+    /// longer change (a process's kept trace once it ended), and the page
+    /// opens with no read of the server.
+    ///
+    /// The default asks `page_view_with_payload`. Built against 1.15.0 or
+    /// earlier, it is never called.
+    #[cfg(since_1_9)]
+    fn page_view_with_items(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        payload: &serde_json::Value,
+        children: &[knobas_source::page::PageRecord],
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        let _ = children;
+        self.page_view_with_payload(address, payload)
     }
 
     /// The rail of this source's page `page`, the custom role your claim

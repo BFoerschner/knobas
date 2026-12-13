@@ -1895,6 +1895,21 @@ impl Source for WasmSource {
         }
     }
 
+    /// `payload-items.page-view-with-items` where the component exports it
+    /// (1.16.0, #2937); [`Self::page_view_with_payload`] where it does not.
+    async fn page_view_with_items(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        payload: &serde_json::Value,
+        children: &[knobas_source::page::PageRecord],
+    ) -> Result<Option<view::SourceView>, SourceError> {
+        match crate::family::payloads::page_view_with_items(self, address, payload, children).await
+        {
+            Some(answer) => answer,
+            None => self.page_view_with_payload(address, payload).await,
+        }
+    }
+
     /// `page-views.page-rail` (1.9.0, #2735): `family::pages`.
     async fn page_rail(
         &self,

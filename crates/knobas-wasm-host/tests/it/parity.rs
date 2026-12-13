@@ -70,6 +70,7 @@ const SOURCE: Lists<'static> = Lists {
         "loose_bytes",
         "page_view",
         "page_view_with_payload",
+        "page_view_with_items",
         "page_rail",
         "page_draw",
         "rail_draw",

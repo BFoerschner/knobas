@@ -403,6 +403,11 @@ pub fn payload_paths() -> KindPaths {
         opens_at: Some(knobas_adapter_sdk::spi::page::OpensAt {
             page: crate::ROLE.into(),
             path: "transfer/{key}".into(),
+            // Its kept trace is handed beside it (#2937).
+            #[cfg(since_1_16)]
+            with: vec![crate::traces::TRACE.into()],
+            #[cfg(not(since_1_16))]
+            with: Vec::new(),
         }),
         ..KindPaths::default()
     }

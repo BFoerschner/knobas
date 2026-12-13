@@ -209,6 +209,40 @@ pub(crate) fn page_view_with_payload(
     page_view(fixture, address)
 }
 
+/// The view of `address` handed `payload`, the record knobas keeps of the
+/// transfer it shows, and `children`, its children the mirror holds (#2937,
+/// 1.16.0): a transfer that has ended and whose kept trace is among them is
+/// drawn from the record and that trace alone, as it stood when it ended,
+/// with no read of the yard: a faulted fixture draws it all the same. Any
+/// other address, as [`page_view_with_payload`] answers it.
+#[cfg(since_1_16)]
+pub(crate) fn page_view_with_items(
+    fixture: &Fixture,
+    address: &PageAddress,
+    payload: &Value,
+    children: &[PageRecord],
+) -> Result<Option<SourceView>, SourceError> {
+    if address.page == ROLE
+        && let Some(key) = address.path.strip_prefix(TRANSFER)
+        && let Some((t, _)) =
+            lanes::as_kept(payload).filter(|(t, _)| t.key == key && t.finished.is_some())
+        && let Some(trace) = crate::traces::of(children, key)
+    {
+        let tab = address.state.get("tab").and_then(|tab| tab.first());
+        let shown = Shown::of(address, Some(&t), &trace);
+        return Ok(Some(decoded(transfer(
+            &fixture.id,
+            Some(&t),
+            key,
+            Some(&trace),
+            (tab.map(String::as_str), entry_of(address), &shown),
+            None,
+            &Channels::default(),
+        ))));
+    }
+    page_view_with_payload(fixture, address, payload)
+}
+
 /// The view of transfer `entity` handed `payload`, the record knobas keeps
 /// of it (#2808, 1.11.0), where the yard no longer holds it: its facts as
 /// the record has them, under a line saying the yard let it go. `None` for
@@ -414,6 +448,12 @@ pub(crate) fn page_draw(
         (_, Some(key)) if held.iter().any(|t| t.key == key) => {
             let tab = address.state.get("tab").and_then(|tab| tab.first());
             let found = held.iter().find(|t| t.key == key);
+            // The transfer's kept trace, where the mirror holds one (#2937),
+            // which the draw is handed first.
+            #[cfg(since_1_16)]
+            let kept = crate::traces::of(records, key);
+            #[cfg(not(since_1_16))]
+            let kept: Option<Vec<lanes::Entry>> = None;
             // The record keeps no trace to draw, but the one it walks says
             // which entries a list of messages comes from (#2861), so the
             // source's answer lands over the same list.
@@ -423,12 +463,13 @@ pub(crate) fn page_draw(
                 .and_then(|record| lanes::as_kept(&record.payload))
                 .map(|(_, trace)| trace)
                 .unwrap_or_default();
+            let trace = kept.clone().unwrap_or(trace);
             let shown = Shown::of(address, found, &trace);
             transfer(
                 &fixture.id,
                 found,
                 key,
-                None,
+                kept.as_deref(),
                 (tab.map(String::as_str), entry_of(address), &shown),
                 now.map(|now| (now, held.as_slice())),
                 &channels,

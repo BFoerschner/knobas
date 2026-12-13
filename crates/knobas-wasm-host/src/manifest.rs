@@ -783,20 +783,20 @@ mod interface_tests {
         .unwrap()
     }
 
-    /// A manifest that asks for 1.14.0 or 1.15.0 gets past the interface
-    /// check (to the hash, which the empty artifact fails); 1.16.0 and 2.0.0
+    /// A manifest that asks for 1.15.0 or 1.16.0 gets past the interface
+    /// check (to the hash, which the empty artifact fails); 1.17.0 and 2.0.0
     /// are refused, naming what this knobas hosts (#2648, #2721, #2778,
-    /// #2787, #2825, #2839, #2858, #2871).
+    /// #2787, #2825, #2839, #2858, #2871, #2937).
     #[test]
-    fn a_manifest_asking_for_1_15_is_hosted_and_1_16_or_2_0_refused() {
-        for version in ["1.14.0", "1.15.0"] {
+    fn a_manifest_asking_for_1_16_is_hosted_and_1_17_or_2_0_refused() {
+        for version in ["1.15.0", "1.16.0"] {
             let hosted = check(asking_for(version), Vec::new()).err();
             assert!(
                 matches!(hosted, Some(Refusal::HashMismatch { .. })),
                 "{version}: {hosted:?}"
             );
         }
-        for version in ["1.16.0", "2.0.0"] {
+        for version in ["1.17.0", "2.0.0"] {
             let refused = check(asking_for(version), Vec::new()).unwrap_err();
             assert!(
                 matches!(refused, Refusal::UnsupportedInterface { .. }),
@@ -806,7 +806,7 @@ mod interface_tests {
                 refused.to_string(),
                 format!(
                     "the manifest asks for knobas:adapter@{version}, and this knobas hosts \
-                     knobas:adapter@1.x up to 1.15.0"
+                     knobas:adapter@1.x up to 1.16.0"
                 )
             );
         }
@@ -1150,6 +1150,40 @@ mod rule_tests {
                 serde_json::json!({ "direct_actions": [{ "id": "test_berth" }] })
             }
         })
+    }
+
+    /// Install's *opens at* rule holds a kind's `with` (#2937): a kind it
+    /// names that the descriptor does not declare is refused, naming both;
+    /// one it declares, under the kind and named and keyed, installs.
+    #[test]
+    fn install_refuses_a_kind_handing_one_the_descriptor_does_not_declare() {
+        let handing = |with: &str| {
+            descriptor(serde_json::json!({
+                "roles": [{ "role": "harbour:desk", "page": { "name": "Desk" } }],
+                "entity_kinds": [
+                    { "id": "berth", "label": "Berth", "plural": "Berths",
+                      "monogram": "B", "full_sync_exhaustive": true },
+                    { "id": "log", "label": "Log", "plural": "Logs",
+                      "monogram": "L", "full_sync_exhaustive": false }
+                ],
+                "payload_paths": [
+                    { "kind": "berth", "opens_at": {
+                        "page": "harbour:desk", "path": "berth/{key}", "with": [with] } },
+                    { "kind": "log", "parent": [{ "kind": "berth", "at": ["berth"],
+                        "names": [["name"]], "key": [["key"]] }] }
+                ]
+            }))
+        };
+        assert!(check_descriptor(&manifest(), &handing("log")).is_ok());
+        let refused = check_descriptor(&manifest(), &handing("trace"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("opens at rule")
+                && refused.contains("\"berth\" hands \"trace\"")
+                && refused.contains("does not declare"),
+            "{refused}"
+        );
     }
 
     /// Install refuses each fault of a page's declaration (#2725) naming

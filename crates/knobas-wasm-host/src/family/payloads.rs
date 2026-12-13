@@ -15,12 +15,17 @@
 //! component that does not export them, any built against 1.10.0 or
 //! earlier, is asked the counterparts instead.
 //!
+//! `payload-items.page-view-with-items` (1.16.0, #2937) is the page view
+//! handed the shown item's children beside its payload, read and decoded
+//! as `page-view-with-payload` is. A component that does not export it, any
+//! built against 1.15.0 or earlier, is asked `page-view-with-payload`.
+//!
 //! `backfill.sync-anew` (1.12.0, #2821) is a run's walk, made as
 //! `source.sync` is (`WasmSource::sync_anew`), with the engine's sink: only
 //! its lookup is here. A component that does not export it, any built
 //! against 1.11.0 or earlier, is asked `source.sync` with no cursor.
 
-use knobas_source::page::PageAddress;
+use knobas_source::page::{PageAddress, PageRecord};
 use knobas_source::view::{SourceView, WithStanding};
 use knobas_source::{RefreshAnswer, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
@@ -33,6 +38,10 @@ const PAYLOAD_REFRESH_EXPORT: &str = "knobas:adapter/payload-refresh";
 
 /// The interface the views handed a payload are in (1.11.0, #2808).
 const PAYLOAD_VIEWS_EXPORT: &str = "knobas:adapter/payload-views";
+
+/// The interface the page view handed the shown item's children is in
+/// (1.16.0, #2937).
+const PAYLOAD_ITEMS_EXPORT: &str = "knobas:adapter/payload-items";
 
 /// The interface the backfill handed its discarded position is in (1.12.0,
 /// #2821).
@@ -51,6 +60,8 @@ pub(crate) struct Exports {
     page_view_with_payload: Option<ComponentExportIndex>,
     /// `backfill.sync-anew` (1.12.0, #2821).
     sync_anew: Option<ComponentExportIndex>,
+    /// `payload-items.page-view-with-items` (1.16.0, #2937).
+    page_view_with_items: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -59,6 +70,11 @@ impl Exports {
         self.view_with_payload.is_some()
             && self.view_with_standing_and_payload.is_some()
             && self.page_view_with_payload.is_some()
+    }
+
+    /// Whether the component exports `payload-items.page-view-with-items`.
+    pub(crate) fn items(&self) -> bool {
+        self.page_view_with_items.is_some()
     }
 
     /// `backfill.sync-anew`, where the component exports it.
@@ -90,6 +106,11 @@ impl Exports {
                 "page-view-with-payload",
             )?,
             sync_anew: crate::optional_export(component, BACKFILL_EXPORT, "sync-anew")?,
+            page_view_with_items: crate::optional_export(
+                component,
+                PAYLOAD_ITEMS_EXPORT,
+                "page-view-with-items",
+            )?,
         })
     }
 }
@@ -214,6 +235,43 @@ pub(crate) async fn page_view_with_payload(
             .optional_read::<(wit::Instance, String, String), Answer>(index, |instance| {
                 (instance, address, payload)
             })
+            .await?;
+        let view: Option<SourceView> = source.decode_named(
+            answer.map_err(convert::error_from(source.needles()))?,
+            "page view",
+        )?;
+        crate::family::pages::tables_apart(source, path, view)
+    };
+    Some(read.await)
+}
+
+/// `payload-items.page-view-with-items` of `address`, handed `payload` and
+/// the shown item's `children`, where the component exports it (#2937),
+/// its answer decoded and held to the rules `page-views.page-view`'s is;
+/// `None` where it does not: the caller then asks
+/// `payload-views.page-view-with-payload`.
+pub(crate) async fn page_view_with_items(
+    source: &WasmSource,
+    address: &PageAddress,
+    payload: &serde_json::Value,
+    children: &[PageRecord],
+) -> Option<Result<Option<SourceView>, SourceError>> {
+    let index = source
+        .adapter()
+        .inner
+        .families
+        .payloads
+        .page_view_with_items?;
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let (path, address) = (&address.path, convert::to_json(address));
+    let payload = convert::to_json(payload);
+    let children: Vec<String> = children.iter().map(convert::to_json).collect();
+    let read = async {
+        let answer = source
+            .optional_read::<(wit::Instance, String, String, Vec<String>), Answer>(
+                index,
+                |instance| (instance, address, payload, children),
+            )
             .await?;
         let view: Option<SourceView> = source.decode_named(
             answer.map_err(convert::error_from(source.needles()))?,

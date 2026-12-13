@@ -1,4 +1,4 @@
-package knobas:adapter@1.15.0;
+package knobas:adapter@1.16.0;
 
 /// Payloads, a family of `knobas:adapter@1.10.0` (#2778): the reads handed
 /// the payload the mirror holds for an item, the payload the last sync or
@@ -6,6 +6,8 @@ package knobas:adapter@1.15.0;
 /// The views handed it (`payload-views`) joined in 1.11.0 (#2808), and in
 /// 1.12.0 the backfill handed the position it discards (`backfill`, #2821),
 /// which follows what such a source dropped as the mirror's payload does.
+/// In 1.16.0 the page view handed the shown item's children joined
+/// (`payload-items`, #2937).
 ///
 /// Its interfaces are declared in this file, and its functions join the two
 /// worlds below.
@@ -23,6 +25,7 @@ world payloads-exports {
     export payload-refresh;
     export payload-views;
     export backfill;
+    export payload-items;
 }
 
 /// A refresh handed the payload the mirror holds (#2778, ADR-0031):
@@ -111,4 +114,24 @@ interface backfill {
     /// `source.sync` refuses, so walk without it. The sink, the deadline
     /// and the fault classification are `source.sync`'s.
     sync-anew: func(instance: instance, discarded: cursor) -> result<cursor, source-error>;
+}
+
+/// A page view handed the children of the item it shows (#2937, 1.16.0):
+/// `knobas_source::Source::page_view_with_items`. A component that does not
+/// export it, any built against 1.15.0 or earlier, is asked
+/// `payload-views.page-view-with-payload` in its place and never sees the
+/// children.
+interface payload-items {
+    use types.{json, instance, source-error};
+
+    /// `payload-views.page-view-with-payload` of `address`, handed
+    /// `payload`, the payload of the item the address shows, and
+    /// `children`, its children the mirror holds live of the kinds its
+    /// kind's `opens_at` names in `with`: each a `PageRecord`'s JSON,
+    /// `{"id", "kind", "payload"}`, newest first, at most 16. knobas asks
+    /// this in place of `page-view-with-payload` for an address whose kind
+    /// names any such kind, `children` empty where the mirror holds none.
+    /// A `SourceView`'s JSON, or none for no page; a failed read is an
+    /// error.
+    page-view-with-items: func(instance: instance, address: json, payload: json, children: list<json>) -> result<option<json>, source-error>;
 }
