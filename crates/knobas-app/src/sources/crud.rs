@@ -1792,14 +1792,16 @@ pub async fn page_view(
         return Ok(None);
     };
     if let Ok(answer) = serde_json::to_value(&view) {
-        live.hold_page(
-            &lent,
-            &address.page,
-            &super::held::page_ask(&knobas_sync::held_read::held_address(&address, &view)),
-            read_at,
-            &answer,
-        )
-        .await;
+        for held in knobas_sync::held_read::held_addresses(&address, &view) {
+            live.hold_page(
+                &lent,
+                &address.page,
+                &super::held::page_ask(&held),
+                read_at,
+                &answer,
+            )
+            .await;
+        }
     }
     finish(pool, registry, view)
         .await
@@ -2140,7 +2142,7 @@ pub async fn page_held(
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
-    let held_at = async |address: &knobas_source::page::PageAddress| {
+    let held_for = async |address: &knobas_source::page::PageAddress| {
         live.held_answer(&lent, &address.page, &super::held::page_ask(address))
             .await
             .and_then(|(held_at, answer)| {
@@ -2149,18 +2151,16 @@ pub async fn page_held(
                     .map(|view| (held_at, view))
             })
     };
-    let mut held = held_at(&address).await;
-    // A step open in *Step by step* (#2942) is the page's to write, and the
-    // answer is held without it: the one held for the address without a key
-    // its block picks by draws it with that step open, where it has the step's
-    // column. One from another window of a long record is not drawn.
-    for key in address.state.keys() {
+    let mut held = held_for(&address).await;
+    // A step open in *Step by step* (#2942) is the page's to write: the answer
+    // held for the address without the key its block picks by draws it with
+    // that step open, where it has the step's column
+    // (`knobas_sync::held_read::held_addresses`).
+    for (key, without) in knobas_sync::held_read::unpicked(&address) {
         if held.is_some() {
             break;
         }
-        let mut without = address.clone();
-        without.state.remove(key);
-        held = held_at(&without)
+        held = held_for(&without)
             .await
             .filter(|(_, view)| knobas_sync::held_read::draws_open(view, &address, key));
     }

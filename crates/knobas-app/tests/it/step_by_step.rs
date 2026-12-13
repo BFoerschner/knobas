@@ -31,12 +31,10 @@ fn steps_of(view: &knobas_source::view::SourceView) -> (Option<String>, Vec<Valu
         .expect("Variables draws its values")
 }
 
-/// A transfer of the yard at noon whose run has more than ten steps and
-/// passes, with its columns, read once.
-async fn a_long_run(y: &Yard) -> (String, Vec<ValueColumn>) {
+/// The keys of the yard's transfers, as its table draws them.
+async fn transfers(y: &Yard) -> Vec<String> {
     let yard = y.view(&PageAddress::new(PAGE, "")).await;
-    let keys: Vec<String> = yard
-        .every_block()
+    yard.every_block()
         .into_iter()
         .filter_map(|block| match block {
             Block::Table { rows, .. } => {
@@ -45,8 +43,34 @@ async fn a_long_run(y: &Yard) -> (String, Vec<ValueColumn>) {
             _ => None,
         })
         .flatten()
-        .collect();
-    for key in keys {
+        .collect()
+}
+
+/// A transfer of the yard at noon whose *Variables* is a window of a longer
+/// record, with the columns of the window it opens on, read once.
+async fn a_windowed_run(y: &Yard) -> (String, Vec<ValueColumn>) {
+    for key in transfers(y).await {
+        let view = y.view(&at(&key, "variables", None)).await;
+        let windowed = view.every_block().into_iter().any(|block| {
+            matches!(
+                block,
+                Block::ValuesByStep {
+                    window: Some(_),
+                    ..
+                }
+            )
+        });
+        if windowed {
+            return (key, steps_of(&view).1);
+        }
+    }
+    panic!("the yard holds a long tally at noon");
+}
+
+/// A transfer of the yard at noon whose run has more than ten steps and
+/// passes, with its columns, read once.
+async fn a_long_run(y: &Yard) -> (String, Vec<ValueColumn>) {
+    for key in transfers(y).await {
         let (pick, columns) = steps_of(&y.view(&at(&key, "variables", None)).await);
         assert_eq!(pick.as_deref(), Some("step"));
         if columns.len() > 10 {
@@ -173,4 +197,28 @@ async fn a_write_with_a_step_open_is_named_by_the_held_page_head() {
         None,
         "a step the held answer has no column for"
     );
+}
+
+/// A long record's window moves with the step it opens on: read with a step
+/// open in another window, the answer is held for that address alone. The
+/// address with no step open still draws the window it was read with, and
+/// the step's address draws its own.
+#[tokio::test]
+async fn a_step_read_in_another_window_leaves_the_address_without_it_its_own() {
+    let y = yard("step-by-step-window").await;
+    let (key, plain) = a_windowed_run(&y).await;
+    assert!(
+        plain.iter().all(|column| column.first > 0),
+        "the window opens past the first entry"
+    );
+    let (_, other) = steps_of(&y.view(&at(&key, "variables", Some(0))).await);
+    assert_ne!(other, plain, "step 0 opens another window");
+    let back = held(&y, &at(&key, "variables", None))
+        .await
+        .expect("the address without a step is held");
+    assert_eq!(steps_of(&back).1, plain);
+    let step = held(&y, &at(&key, "variables", Some(0)))
+        .await
+        .expect("the step's address is held");
+    assert_eq!(steps_of(&step).1, other);
 }

@@ -77,8 +77,8 @@ pub fn page_ask(address: &knobas_source::page::PageAddress) -> String {
 
 /// The view-state keys `view`'s *values by step* blocks pick their open
 /// step by (spec #2939, #2942): the page writes them and asks the source
-/// nothing, so an answer is held without them ([`held_address`]).
-pub fn picks(view: &knobas_source::view::SourceView) -> impl Iterator<Item = &str> {
+/// nothing.
+fn picks(view: &knobas_source::view::SourceView) -> impl Iterator<Item = &str> {
     view.every_block()
         .into_iter()
         .filter_map(|block| match block {
@@ -87,23 +87,53 @@ pub fn picks(view: &knobas_source::view::SourceView) -> impl Iterator<Item = &st
         })
 }
 
-/// `address` as its answer `view` is held under: without the keys `view`
-/// picks a step by ([`picks`]), so one answer draws the address with any of
-/// its steps open (#2942).
+/// The addresses `view`, the answer read for `address`, is held under
+/// (#2942): `address` itself, and `address` without the keys `view` picks a
+/// step by where it names one and no values by step block of `view` is a
+/// window of a longer record. Such an answer is the same whichever step is
+/// open, so it draws the address with any of them open ([`draws_open`]). A
+/// window moves with the step it opens on, and is held for its own address
+/// alone.
 #[must_use]
-pub fn held_address(
+pub fn held_addresses(
     address: &knobas_source::page::PageAddress,
     view: &knobas_source::view::SourceView,
-) -> knobas_source::page::PageAddress {
-    let mut address = address.clone();
+) -> Vec<knobas_source::page::PageAddress> {
+    let windowed = view.every_block().into_iter().any(|block| {
+        matches!(
+            block,
+            knobas_source::view::Block::ValuesByStep {
+                window: Some(_),
+                ..
+            }
+        )
+    });
+    let mut unpicked = address.clone();
     for pick in picks(view) {
-        address.state.remove(pick);
+        unpicked.state.remove(pick);
     }
-    address
+    if windowed || unpicked == *address {
+        vec![address.clone()]
+    } else {
+        vec![address.clone(), unpicked]
+    }
+}
+
+/// Where an answer that draws `address` with a step open may be held
+/// besides under `address` itself: `address` without one of its keys, with
+/// that key. The one held there draws it where [`draws_open`] says so.
+pub fn unpicked(
+    address: &knobas_source::page::PageAddress,
+) -> impl Iterator<Item = (&str, knobas_source::page::PageAddress)> {
+    address.state.keys().map(|key| {
+        let mut without = address.clone();
+        without.state.remove(key);
+        (key.as_str(), without)
+    })
 }
 
 /// Whether `view`, the answer held for `address` without `key`
-/// ([`held_address`]), draws `address`: a *values by step* block of it picks
+/// ([`held_addresses`]), draws `address`: a *values by step* block of it picks
 /// by `key` and has a column for the one step `address` opens there, read
 /// before a `/` (a pass's `9/27`). A step it has no column for, such as one
 /// in another window of a long record, is not drawn from it: the source
@@ -159,9 +189,7 @@ pub async fn page_title(
     if let Some(answer) = held(address).await {
         return head_title(&answer);
     }
-    for key in address.state.keys() {
-        let mut without = address.clone();
-        without.state.remove(key);
+    for (key, without) in unpicked(address) {
         let Some(answer) = held(&without).await else {
             continue;
         };
