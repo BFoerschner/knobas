@@ -5,8 +5,8 @@
  */
 import { afterEach, expect, test, vi } from "vitest";
 
-import { LONG } from "./fake/views/adapter-page";
-import { atStep, openStepByStep, openVariables, press, reads, shown, stepByStep, text, until, unfixedViews, usePageHarness, valuesGrid, valuesViews, YARD } from "./page-harness";
+import { COUNTED, LONG } from "./fake/views/adapter-page";
+import { atStep, openStepByStep, openVariables, press, reads, shown, stepByStep, text, until, unfixedViews, usePageHarness, valuesGrid, valuesViews, viewPicked, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => vi.restoreAllMocks());
@@ -82,7 +82,7 @@ test("an open step shows what was passed in, what came back and what it set, wit
   await until(() => stepByStep()[1]?.[1] === "Unlash Lashing", "the Discharge never drew");
   await stepByStep.press("3");
   const names = stepByStep.groups().flatMap(({ values }) => values.map(([name]) => name));
-  expect(names).not.toContain("gang");
+  expect(names.filter((name) => name!.startsWith("gang"))).toEqual([]);
   expect(stepByStep.element()?.querySelector(".tf-vbs-gone")).toBeNull();
 });
 
@@ -104,6 +104,18 @@ test("a block without view keeps the grid, At a step and Changes, and a paramete
   // Lash's own unit is listed as written there; the one passed into Lift is no value Lash still holds.
   expect(listed.filter((name) => name?.startsWith("unit"))).toEqual(["unit passed in"]);
   expect(listed.filter((name) => name?.startsWith("outcome"))).toEqual(["outcome came back"]);
+});
+
+test("a pass's parameter holds in its pass alone: no line runs on to the step after the loop, and that step holds none", async () => {
+  await openVariables(COUNTED, viewPicked("grid"), unfixedViews);
+  const columns = valuesGrid().columns;
+  expect(columns.at(1)).toBe("Open");
+  expect(columns.at(-1)).toMatch(/^Close/);
+  // `pass` is passed into each of the twelve bays, and into neither Open nor Close.
+  expect(valuesGrid.row("pass")).toEqual(["", ...Array.from({ length: 12 }, (_, n) => String(n + 1)), ""]);
+  valuesViews.show("At a step");
+  press(atStep.step("Close"));
+  expect(atStep().rows.map((row) => row[0]).filter((name) => name?.startsWith("pass"))).toEqual([]);
 });
 
 test("the window of a long record is said above the table", async () => {
