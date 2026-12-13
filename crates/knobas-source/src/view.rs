@@ -749,6 +749,8 @@ impl SourceView {
     pub fn check_values_by_step(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::ValuesByStep {
+                view,
+                pick,
                 columns,
                 writes,
                 before,
@@ -759,6 +761,18 @@ impl SourceView {
             else {
                 continue;
             };
+            if let Some(view) = view.as_ref().filter(|view| !VALUES_VIEWS.contains(&view.as_str())) {
+                return Err(format!(
+                    "a values by step block's `view` is {view:?}: it is `{STEP_BY_STEP}` or \
+                     `{VALUES_CHANGES}`, or left out for the reader to pick"
+                ));
+            }
+            if let Some(pick) = pick.as_ref().filter(|pick| !keys.contains(pick)) {
+                return Err(format!(
+                    "a values by step block picks by key {pick:?}, which its page does not name in \
+                     `state_keys` ({keys:?})"
+                ));
+            }
             if let Some(window) = window {
                 window.check("a values by step block")?;
             }
@@ -792,6 +806,20 @@ impl SourceView {
             for (n, write) in writes.iter().enumerate() {
                 let (name, entry) = (&write.name, write.entry);
                 named(name, write.local.as_deref(), &format!("write {n}"))?;
+                if let Some(side) = write.side.filter(|_| write.after.is_none()) {
+                    return Err(format!(
+                        "write {n} (of {name:?}) is a parameter {} with no `after`: a parameter holds \
+                         inside its step and is never gone",
+                        side.words()
+                    ));
+                }
+                if let Some(said) = write.expression.as_ref().filter(|e| e.len() > EXPRESSION) {
+                    return Err(format!(
+                        "write {n} (of {name:?}) has an expression of {} bytes, past the {EXPRESSION} \
+                         drawn under its value",
+                        said.len()
+                    ));
+                }
                 if write.before.is_none() && write.after.is_none() {
                     return Err(format!(
                         "write {n} (of {name:?}) has a value neither before nor after: it changed nothing"
@@ -1978,6 +2006,24 @@ pub enum Block {
         window: Option<ViewWindow>,
     },
     ValuesByStep {
+        /// The view the block is drawn in, which the reader can't switch
+        /// (spec #2939, #2942, `knobas:adapter@1.16.0` and later): one of
+        /// [`VALUES_VIEWS`], [`STEP_BY_STEP`] or [`VALUES_CHANGES`] (battery
+        /// clause 44). `None`, the default, offers the reader the grid, *At
+        /// a step* and *Changes*, as before. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        view: Option<String>,
+        /// The view-state key that holds the open step in *Step by step*
+        /// (spec #2939, #2942, 1.16.0): its first entry in the whole record,
+        /// such as `9`. knobas writes it on a press and reads nothing for
+        /// it: the adapter reads it as it reads an `entry`, to answer the
+        /// window that holds that entry. One of the keys the page names
+        /// (battery clause 44). `None`, the default, opens no step. Left out
+        /// when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pick: Option<String>,
         /// In order and apart: each begins after the one before it ends
         /// (battery clause 44).
         columns: Vec<ValueColumn>,
@@ -2466,6 +2512,66 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "Record<string, string[]>")]
     pub state: Option<crate::page::ViewState>,
+    /// A short text, the order the run reached the step in, such as `9`
+    /// (spec #2939, #2942, 1.16.0): *Step by step* draws it before the
+    /// name. The picture's mark for the step carries the same text as its
+    /// `label`. knobas counts nothing, so a window can't break it. Left out
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub number: Option<String>,
+    /// The step's kind as a word, such as `Service call` (1.16.0): drawn
+    /// beside its name. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<String>,
+    /// When it began, in RFC 3339 (1.16.0): *Step by step*'s *Began*, and
+    /// where its bar starts on the run's length. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub began: Option<String>,
+    /// When it ended, in RFC 3339 (1.16.0). A running step has none, and its
+    /// *Took* counts on. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended: Option<String>,
+}
+
+/// The [`Block::ValuesByStep`] `view` that draws it *Step by step* (spec
+/// #2939, #2942): a row for each step, folded, one open at a time.
+pub const STEP_BY_STEP: &str = "step_by_step";
+
+/// The [`Block::ValuesByStep`] `view` that draws its *Changes* (spec #2939,
+/// #2942).
+pub const VALUES_CHANGES: &str = "changes";
+
+/// Every [`Block::ValuesByStep`] `view` there is (battery clause 44).
+pub const VALUES_VIEWS: [&str; 2] = [STEP_BY_STEP, VALUES_CHANGES];
+
+/// The most bytes of a [`ValueWrite`]'s `expression` (spec #2939, #2942):
+/// 1 KiB, drawn on one line under its value (battery clause 44).
+pub const EXPRESSION: usize = 1024;
+
+/// Which way a parameter of one step went (spec #2939, #2942, 1.16.0): a
+/// [`ValueWrite`] with a side is the step's own, not the item's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "entity.ts")]
+pub enum WriteSide {
+    /// Passed into the step.
+    In,
+    /// Handed back by it.
+    Out,
+}
+
+impl WriteSide {
+    /// The side in words, as clause 44 says it.
+    fn words(self) -> &'static str {
+        match self {
+            Self::In => "passed in",
+            Self::Out => "that came back",
+        }
+    }
 }
 
 /// One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
@@ -2498,6 +2604,20 @@ pub struct ValueWrite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after: Option<HeldValue>,
+    /// A parameter of its column's step, passed in or handed back (spec
+    /// #2939, #2942, 1.16.0): it holds only inside that column, in every
+    /// view, and is never drawn as gone, so it has an `after` (battery
+    /// clause 44). `None`, the default, sets the item's own value. Left out
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub side: Option<WriteSide>,
+    /// What produced the value, such as `count(//entry)` (1.16.0): drawn on
+    /// one line under it, whole on hover. At most [`EXPRESSION`] bytes
+    /// (battery clause 44). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expression: Option<String>,
 }
 
 /// The values that stood before a [`Block::ValuesByStep`]'s first column (spec
@@ -4033,12 +4153,18 @@ mod tests {
                 }),
             },
             Block::ValuesByStep {
+                view: None,
+                pick: None,
                 columns: vec![ValueColumn {
                     label: "B03".into(),
                     tone: Tone::Err,
                     first: 27,
                     last: 29,
                     state: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
+                    number: None,
+                    kind: None,
+                    began: None,
+                    ended: None,
                 }],
                 writes: vec![ValueWrite {
                     name: "statusIn".into(),
@@ -4065,6 +4191,8 @@ mod tests {
                             state: [("message".to_owned(), vec!["m-1".to_owned()])].into(),
                         },
                     }),
+                    side: None,
+                    expression: None,
                 }],
                 before: Some(ValuesBefore {
                     label: "Before entry 27".into(),
@@ -4681,8 +4809,14 @@ mod tests {
         let text = |text: &str| json!({ "type": "text", "text": text });
         let sound = json!({
             "type": "values_by_step",
+            "view": "step_by_step",
+            "pick": "step",
             "columns": [
-                { "label": "6", "tone": "ok", "first": 28, "last": 30, "state": { "tab": ["trace"] } },
+                {
+                    "label": "6", "tone": "ok", "first": 28, "last": 30, "state": { "tab": ["trace"] },
+                    "number": "6", "kind": "Service call",
+                    "began": "2026-12-01T11:59:40.500Z", "ended": "2026-12-01T11:59:41Z",
+                },
                 { "label": "7", "tone": "err", "first": 31, "last": 33 },
             ],
             "writes": [
@@ -4692,6 +4826,11 @@ mod tests {
                     "type": "file", "file": { "key": "m-1", "path": "Tally/statusIn" },
                     "opens": { "label": "statusIn", "path": "transfer/1", "state": { "tab": ["messages"] } },
                 } },
+                {
+                    "name": "unit", "side": "in", "entry": 33, "at": "2026-12-01T11:59:42Z",
+                    "after": text("C-1"), "expression": "$container",
+                },
+                { "name": "outcome", "side": "out", "entry": 33, "at": "2026-12-01T11:59:42Z", "after": text("") },
             ],
             "before": { "label": "Before entry 27", "values": [
                 { "name": "box", "value": text("5") },
@@ -4713,9 +4852,20 @@ mod tests {
                     blocks: vec![block],
                 }],
             }])
-            .check_values_by_step(&["tab".to_owned()])
+            .check_values_by_step(&["tab".to_owned(), "step".to_owned()])
         };
         assert_eq!(check(&sound), Ok(()));
+        // Either view, or none: the reader's pick.
+        let mut changes = sound.clone();
+        changes["view"] = json!("changes");
+        assert_eq!(check(&changes), Ok(()));
+        changes.as_object_mut().unwrap().remove("view");
+        changes.as_object_mut().unwrap().remove("pick");
+        assert_eq!(check(&changes), Ok(()));
+        // 1 KiB of expression stands.
+        let mut said = sound.clone();
+        said["writes"][3]["expression"] = json!("x".repeat(EXPRESSION));
+        assert_eq!(check(&said), Ok(()));
         assert_eq!(
             check(&json!({ "type": "values_by_step", "columns": [], "writes": [] })),
             Ok(()),
@@ -4748,6 +4898,31 @@ mod tests {
         assert_eq!(check(&full), Ok(()));
 
         let cases = [
+            (
+                "/view",
+                json!("grid"),
+                "a values by step block's `view` is \"grid\": it is `step_by_step` or `changes`",
+            ),
+            (
+                "/pick",
+                json!("entry"),
+                "a values by step block picks by key \"entry\", which its page does not name",
+            ),
+            (
+                "/writes/3/after",
+                Value::Null,
+                "write 3 (of \"unit\") is a parameter passed in with no `after`",
+            ),
+            (
+                "/writes/4/after",
+                Value::Null,
+                "write 4 (of \"outcome\") is a parameter that came back with no `after`",
+            ),
+            (
+                "/writes/3/expression",
+                json!("x".repeat(EXPRESSION + 1)),
+                "write 3 (of \"unit\") has an expression of 1025 bytes, past the 1024",
+            ),
             (
                 "/columns/1/first",
                 json!(30),

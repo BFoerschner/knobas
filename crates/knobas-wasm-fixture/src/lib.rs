@@ -290,7 +290,8 @@ pub const PAGE: &str = "Survey desk";
 /// step of its steps bar opens (#2792). From 1.12.0, `in`: the field the
 /// search reads (#2824). From 1.13.0, `message`: the message a transfer's
 /// *Messages* tab picks (#2842). From 1.14.0, `from`: the entry of a long
-/// trace its window begins at (#2861).
+/// trace its window begins at (#2861). From 1.16.0, `step`: the step a
+/// transfer's *Variables* opens (spec #2939, #2942).
 #[cfg(not(since_1_11))]
 pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
 /// [`PAGE_STATE_KEYS`] of the 1.11.0 build, with `entry` (#2792).
@@ -305,11 +306,17 @@ pub const PAGE_STATE_KEYS: [&str; 7] = ["tab", "state", "q", "range", "scope", "
 pub const PAGE_STATE_KEYS: [&str; 8] = [
     "tab", "state", "q", "range", "scope", "entry", "in", "message",
 ];
-/// [`PAGE_STATE_KEYS`] from the 1.14.0 build on, with `from`: where the
-/// window of a long trace begins (#2861).
-#[cfg(since_1_14)]
+/// [`PAGE_STATE_KEYS`] of the 1.14.0 and 1.15.0 builds, with `from`: where
+/// the window of a long trace begins (#2861).
+#[cfg(all(since_1_14, not(since_1_16)))]
 pub const PAGE_STATE_KEYS: [&str; 9] = [
     "tab", "state", "q", "range", "scope", "entry", "in", "message", "from",
+];
+/// [`PAGE_STATE_KEYS`] from the 1.16.0 build on, with `step`: the step a
+/// transfer's *Variables* opens in *Step by step* (spec #2939, #2942).
+#[cfg(since_1_16)]
+pub const PAGE_STATE_KEYS: [&str; 10] = [
+    "tab", "state", "q", "range", "scope", "entry", "in", "message", "from", "step",
 ];
 
 /// How often the page is read again while it is shown, by default (#2742):

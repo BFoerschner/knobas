@@ -337,37 +337,53 @@ pub fn values_by_step(
     shown: &Shown,
 ) -> Json {
     let (first, last) = (shown.first, shown.end - 1);
+    let run = Run::of(trace);
     let columns: Vec<Json> = spans(trace, (first, last))
         .into_iter()
         .map(|span| {
-            json!({
+            let mut column = json!({
                 "label": span.label, "tone": span.tone, "first": span.first, "last": span.last,
                 "state": shown.opening(span.first),
-            })
+            });
+            if cfg!(since_1_16) {
+                run.describe(trace, span.first, &mut column);
+            }
+            column
         })
         .collect();
     let value = |value: &Value| held(transfer, about.flow, value, shown);
-    let writes: Vec<Json> = trace[first..=last]
-        .iter()
-        .zip(first..)
-        .flat_map(|(entry, at)| entry.changes.iter().map(move |change| (entry, at, change)))
-        .map(|(entry, at, change)| {
-            let mut write = named(change.name, change.local);
+    let mut writes: Vec<Json> = Vec::new();
+    for (entry, at) in trace[first..=last].iter().zip(first..) {
+        let stamp = |mut write: Json| {
             write["entry"] = json!(at);
             write["at"] = json!(crate::lanes::spelled_ms(entry.at_ms));
+            write
+        };
+        if cfg!(since_1_16) {
+            writes.extend(run.passed_in(about, at).into_iter().map(stamp));
+        }
+        for change in &entry.changes {
+            let mut write = named(change.name, change.local);
             for (side, held) in [("before", &change.before), ("after", &change.after)] {
                 if let Some(held) = held {
                     write[side] = value(held);
                 }
             }
-            write
-        })
-        .collect();
+            writes.push(stamp(write));
+        }
+        if cfg!(since_1_16) {
+            writes.extend(run.came_back(at).into_iter().map(stamp));
+        }
+    }
     let focus = entry.filter(|at| (first..=last).contains(at));
     let mut block = json!({
         "type": "values_by_step", "columns": columns, "writes": writes,
         "focus": focus.unwrap_or(last), "stands": trace.len() - 1,
     });
+    if cfg!(since_1_16) {
+        block["view"] = json!("step_by_step");
+        block["pick"] = json!(PICK);
+    }
     let (label, started) = if first == 0 {
         ("Start".to_owned(), start(about))
     } else {
@@ -389,6 +405,119 @@ pub fn values_by_step(
         block["window"] = part;
     }
     block
+}
+
+/// The view-state key that holds the step *Step by step* opens (spec #2939,
+/// #2942), from the 1.16.0 build on: the step's first entry in the whole
+/// trace, read as an `entry` is for the window that holds it.
+pub const PICK: &str = "step";
+
+/// What a step of a transfer's run is as *Step by step* draws it (spec #2939,
+/// #2942, from the 1.16.0 build on), from its whole trace: every step and
+/// pass in the order the run reached it, whatever window the address shows,
+/// so its number holds across windows.
+struct Run {
+    /// Each step and pass of the whole trace.
+    spans: Vec<Span>,
+    /// When each began, and when the last ended where the transfer came to
+    /// rest; Unix milliseconds.
+    began: Vec<i64>,
+    rested: Option<i64>,
+}
+
+impl Run {
+    fn of(trace: &[Entry]) -> Self {
+        let spans = spans(trace, (0, trace.len().saturating_sub(1)));
+        let began = spans.iter().map(|span| trace[span.first].at_ms).collect();
+        let rested = crate::lanes::ends(trace).and(trace.last()).map(|end| end.at_ms);
+        Self {
+            spans,
+            began,
+            rested,
+        }
+    }
+
+    /// The span of the whole run entry `at` lies in, by its place.
+    fn at(&self, at: usize) -> Option<usize> {
+        self.spans.iter().position(|span| (span.first..=span.last).contains(&at))
+    }
+
+    /// When span `n` ended: as the next began, or where the run came to rest.
+    fn ended(&self, n: usize) -> Option<i64> {
+        self.began.get(n + 1).copied().or(self.rested.filter(|_| n + 1 == self.spans.len()))
+    }
+
+    /// Adds the column at entry `first` its number in the run, its kind, and
+    /// when it began and ended, where it did.
+    fn describe(&self, trace: &[Entry], first: usize, column: &mut Json) {
+        let Some(n) = self.at(first) else {
+            return;
+        };
+        column["number"] = json!((n + 1).to_string());
+        column["kind"] = json!(kind(trace[self.spans[n].first].step_name));
+        column["began"] = json!(crate::lanes::spelled_ms(self.began[n]));
+        if let Some(ended) = self.ended(n) {
+            column["ended"] = json!(crate::lanes::spelled_ms(ended));
+        }
+    }
+
+    /// The parameters passed into the step or pass that begins at entry
+    /// `at`, none at any other: the container as `unit`, and a pass's place in
+    /// its loop.
+    fn passed_in(&self, about: &About, at: usize) -> Vec<Json> {
+        let Some(span) = self.spans.iter().find(|span| span.first == at) else {
+            return Vec::new();
+        };
+        let mut params = vec![parameter("in", "unit", &about.container, Some("$container"))];
+        if let Some(pass) = span.pass {
+            params.push(parameter("in", "pass", &pass.to_string(), Some("position()")));
+        }
+        params
+    }
+
+    /// The parameters the step or pass that ends at entry `at` handed back:
+    /// how it ended, `outcome`, by every one but a run's first step and one
+    /// still running, which hands nothing back yet.
+    fn came_back(&self, at: usize) -> Vec<Json> {
+        let Some(n) = self.spans.iter().position(|span| span.last == at) else {
+            return Vec::new();
+        };
+        if n == 0 || self.ended(n).is_none() {
+            return Vec::new();
+        }
+        vec![parameter("out", "outcome", rest_word(self.spans[n].tone), None)]
+    }
+}
+
+/// A parameter of one step, passed `side` (`in` or `out`), with the
+/// expression that produced it where there is one.
+fn parameter(side: &str, name: &str, value: &str, expression: Option<&str>) -> Json {
+    let mut write = json!({ "name": name, "side": side, "after": { "type": "text", "text": value } });
+    if let Some(expression) = expression {
+        write["expression"] = json!(expression);
+    }
+    write
+}
+
+/// The kind of the step named `step`, as *Step by step* says it beside the
+/// name.
+fn kind(step: &str) -> &'static str {
+    match step {
+        "Berth" => "Berthing",
+        "Unlash" | "Lash" => "Lashing",
+        "Lift" | "Unload" => "Crane move",
+        "Stack" => "Stacking",
+        "Pick" => "Yard pick",
+        "Seal" => "Customs seal",
+        "Sail" => "Departure",
+        "Open" => "Start",
+        "Locate" => "Lookup",
+        "Scan" => "Scanner read",
+        "Compare" => "Check",
+        "Close" => "End",
+        "Zero" => "Scale reset",
+        _ => "Scale read",
+    }
 }
 
 /// A name with the line of a local one, as the block's writes and values and
