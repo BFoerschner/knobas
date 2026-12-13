@@ -1795,7 +1795,7 @@ pub async fn page_view(
         live.hold_page(
             &lent,
             &address.page,
-            &super::held::page_ask(&address),
+            &super::held::page_ask(&unpicked(&address, &view)),
             read_at,
             &answer,
         )
@@ -2140,14 +2140,29 @@ pub async fn page_held(
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
-    let held = live
-        .held_answer(&lent, &address.page, &super::held::page_ask(&address))
-        .await
-        .and_then(|(held_at, answer)| {
-            serde_json::from_value::<knobas_source::view::SourceView>(answer)
-                .ok()
-                .map(|view| (held_at, view))
-        });
+    let held_at = async |address: &knobas_source::page::PageAddress| {
+        live.held_answer(&lent, &address.page, &super::held::page_ask(address))
+            .await
+            .and_then(|(held_at, answer)| {
+                serde_json::from_value::<knobas_source::view::SourceView>(answer)
+                    .ok()
+                    .map(|view| (held_at, view))
+            })
+    };
+    let mut held = held_at(&address).await;
+    // A step open in *Step by step* (#2942) is the page's to write, and the
+    // answer is held without it: the one held for the address without a key
+    // its block picks by draws it with any step open.
+    for key in address.state.keys() {
+        if held.is_some() {
+            break;
+        }
+        let mut without = address.clone();
+        without.state.remove(key);
+        held = held_at(&without)
+            .await
+            .filter(|(_, view)| picks(view).any(|pick| pick == key));
+    }
     let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
     let changed = if draws {
         let caught = live.caught().of(source_id);
@@ -2177,6 +2192,31 @@ pub async fn page_held(
         tree_unkept: None,
         drawn,
     }))
+}
+
+/// The view-state keys `view`'s *values by step* blocks pick their open
+/// step by (spec #2939, #2942): the page writes them, and asks nothing.
+fn picks(view: &knobas_source::view::SourceView) -> impl Iterator<Item = &str> {
+    view.every_block()
+        .into_iter()
+        .filter_map(|block| match block {
+            knobas_source::view::Block::ValuesByStep { pick, .. } => pick.as_deref(),
+            _ => None,
+        })
+}
+
+/// `address` without the keys `view`, its answer, picks a step by
+/// ([`picks`]): what the answer is held under, so that one answer draws the
+/// address with any step open (#2942).
+fn unpicked(
+    address: &knobas_source::page::PageAddress,
+    view: &knobas_source::view::SourceView,
+) -> knobas_source::page::PageAddress {
+    let mut address = address.clone();
+    for pick in picks(view) {
+        address.state.remove(pick);
+    }
+    address
 }
 
 /// `address` as the source's adapter is handed it (#2729): only the keys of

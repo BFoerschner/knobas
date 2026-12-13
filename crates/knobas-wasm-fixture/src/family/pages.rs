@@ -1628,6 +1628,11 @@ fn banners(
         .collect()
 }
 
+/// What the kept memory counts the page's views under, where the config says
+/// `"kept_script": true` (#2942): a test reads it back with `kept:get`, to
+/// see a step opened in *Step by step* ask nothing.
+pub(crate) const PAGE_ASKS: &str = "page-asks";
+
 /// The value of key `tab` that opens a transfer's *Trace* (#2792).
 pub(crate) const TRACE_TAB: &str = "trace";
 

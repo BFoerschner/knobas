@@ -2114,6 +2114,7 @@ impl Adapter for Fixture {
         &self,
         address: &knobas_adapter_sdk::spi::page::PageAddress,
     ) -> Result<Option<view::SourceView>, SourceError> {
+        self.count(family::pages::PAGE_ASKS)?;
         family::pages::page_view(self, address)
     }
 
@@ -2126,6 +2127,7 @@ impl Adapter for Fixture {
         address: &knobas_adapter_sdk::spi::page::PageAddress,
         payload: &serde_json::Value,
     ) -> Result<Option<view::SourceView>, SourceError> {
+        self.count(family::pages::PAGE_ASKS)?;
         family::pages::page_view_with_payload(self, address, payload)
     }
 
@@ -2138,6 +2140,7 @@ impl Adapter for Fixture {
         payload: &serde_json::Value,
         children: &[knobas_adapter_sdk::spi::page::PageRecord],
     ) -> Result<Option<view::SourceView>, SourceError> {
+        self.count(family::pages::PAGE_ASKS)?;
         family::pages::page_view_with_items(self, address, payload, children)
     }
 
@@ -2205,13 +2208,7 @@ impl Adapter for Fixture {
     ) -> Result<Option<knobas_adapter_sdk::LooseAnswer>, SourceError> {
         self.healthy()?;
         // Counted where a test reads it back (#2844).
-        if self.kept_script {
-            let asked: u64 = knobas_adapter_sdk::memory::get_text(messages::ASKS)
-                .and_then(|n| n.trim().parse().ok())
-                .unwrap_or(0);
-            knobas_adapter_sdk::memory::set_text(messages::ASKS, &(asked + 1).to_string())
-                .map_err(SourceError::protocol)?;
-        }
+        self.count(messages::ASKS)?;
         // A flow's picture (#2866), whichever transfer's address asks for it.
         #[cfg(since_1_14)]
         if let Some(answer) = pictures::loose_bytes(key, sink)? {
@@ -2329,6 +2326,22 @@ impl Adapter for Fixture {
 }
 
 impl Fixture {
+    /// One more ask counted under `name` in the kept memory, where the config
+    /// says `"kept_script": true` (#2844), for a test to read back with
+    /// `kept:get`: the byte reads ([`messages::ASKS`]), and from the 1.16.0
+    /// build the page's views (`family::pages::PAGE_ASKS`, #2942).
+    #[cfg(since_1_9)]
+    fn count(&self, name: &str) -> Result<(), SourceError> {
+        if self.kept_script {
+            let asked: u64 = knobas_adapter_sdk::memory::get_text(name)
+                .and_then(|n| n.trim().parse().ok())
+                .unwrap_or(0);
+            knobas_adapter_sdk::memory::set_text(name, &(asked + 1).to_string())
+                .map_err(SourceError::protocol)?;
+        }
+        Ok(())
+    }
+
     /// `Ok` for the fixture's run; a protocol error naming anything else.
     fn the_run(&self, entity: &str) -> Result<(), SourceError> {
         if self.is_run(entity) {
