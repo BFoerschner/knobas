@@ -740,8 +740,11 @@ impl SourceView {
     /// where it has one, in a column or among the entries its window leaves
     /// out; each value's text at most
     /// [`VALUE_TEXT`] bytes and each loose file keyed, with a path and a
-    /// worded chip; and every key a column or a chip opens one of `keys`,
-    /// the view state its page names. Battery clause 44.
+    /// worded chip; every key a column or a chip opens one of `keys`,
+    /// the view state its page names; and (spec #2939, #2942) its `view`
+    /// one of [`VALUES_VIEWS`], its `pick` one of `keys`, each write with a
+    /// `side` holding an `after`, and each `expression` at most
+    /// [`EXPRESSION`] bytes. Battery clause 44.
     ///
     /// # Errors
     ///

@@ -1167,7 +1167,10 @@ pub async fn walk_page_views(
     //     column's range or before the first one; its focus in a
     //     column; where the item stands in one too, or among the entries its
     //     window leaves out; a value's text at most `VALUE_TEXT` bytes; and
-    //     only keys its page names opened -- see
+    //     only keys its page names opened; from 1.16.0 (spec #2939, #2942)
+    //     its `view` one of `step_by_step` and `changes`, its `pick` a key
+    //     its page names, a parameter (a write with a `side`) with an
+    //     `after`, and an `expression` at most `EXPRESSION` bytes -- see
     //     `SourceView::check_values_by_step`. On the same addresses,
     //     the tabs among them, and on every item's detail, which names no
     //     keys. An item a held loose file names falls under 43.
