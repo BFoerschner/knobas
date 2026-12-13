@@ -292,7 +292,9 @@ a.tf-vbs-v { text-decoration: none; }
  * but the step's has a width of its own, so no row's words move another. The parameters' box is dashed, what the step
  * set in the item solid; each group says itself by a sign and a word beside its tint (`TfStepGroups.svelte`).
  */
-.tf-sbs-bar { display: flex; justify-content: flex-end; margin: 0 0 8px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-sbs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-sbs-bar .tf-vbs-part { margin-left: 0; padding-top: 0; }
+.tf-sbs-keys { display: flex; gap: 12px; margin: 0 0 0 auto; }
 .tf-sbs-body { min-width: 0; }
 .tf-sbs-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-sbs-table :is(th, td) { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--rule-2); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -332,6 +334,7 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-w > dt { grid-column: 1; padding: 4px 0; font-weight: 600; overflow-wrap: anywhere; }
 .tf-sbs-w > dd { grid-column: 2; min-width: 0; margin: 0; padding: 4px 0; }
 .tf-sbs-w > dd .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
+.tf-sbs-w > dd .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .tf-sbs-w > dd.tf-sbs-expr { margin-top: -4px; padding-top: 0; color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @container vbs (max-width: 640px) {
   .tf-sbs-params { grid-template-columns: minmax(0, 1fr); }
