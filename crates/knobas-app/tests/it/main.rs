@@ -119,6 +119,7 @@ mod run_ticket_ipc;
 mod sample_mirror;
 mod search_ipc;
 mod search_settings;
+mod shown_children;
 mod signals_ipc;
 mod site_ipc;
 mod sources_crud;
