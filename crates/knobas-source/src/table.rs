@@ -56,6 +56,165 @@ pub enum ViewValue {
     /// bar that fills, with *step n of m* beside it. A finished run is `step`
     /// equal to `of` with the `ok` tone.
     Steps { step: u32, of: u32, tone: Tone },
+    /// A chip in two parts that opens an address on the same page and
+    /// source (spec #2939, #2941, `knobas:adapter@1.16.0` and later): what a
+    /// step called, say. A component built against an earlier minor has it
+    /// dropped by the host.
+    Chip(Chip),
+    /// A stretch of time from `from` to `to`, both RFC 3339 instants (spec
+    /// #2939, #2941, `knobas:adapter@1.16.0` and later): a step's run, say.
+    /// `to` is `None` while it runs. `pieces`, where given, are the parts it
+    /// ran in, a loop's passes, each inside it and in order. A table's span
+    /// column draws every row on one scale, from the earliest `from` to the
+    /// latest `to` among its rows, a running span reaching to now: the
+    /// adapter hands no scale. A component built against an earlier minor
+    /// has it dropped by the host.
+    Span {
+        from: String,
+        #[serde(default)]
+        to: Option<String>,
+        /// Left out when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<SpanPiece>>", optional)]
+        pieces: Vec<SpanPiece>,
+    },
+}
+
+/// A chip in two parts (spec #2939, #2941, `knobas:adapter@1.16.0` and
+/// later): `context`, drawn first and quiet (a scenario), and `name`, drawn
+/// second (a process), with `count`, where given, said `×10`. A press opens
+/// `path` with `state` on the same page and source, as a problem block's
+/// link does; `None` is a chip that opens nothing. Every key the state names
+/// is one the page names (battery clause 48 for a table's).
+///
+/// **`gone`**: the source no longer has what it names. The chip keeps
+/// `name`, says *no longer on the server* in place of `context`, and leads
+/// nowhere: it names no path and no state.
+///
+/// A table's [`ViewValue::Chip`], and the shape other blocks name a call by.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct Chip {
+    /// Absent on the wire reads as empty, as a gone chip may leave it.
+    #[serde(default)]
+    pub context: String,
+    pub name: String,
+    #[serde(default)]
+    pub count: Option<u32>,
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string[]>", optional)]
+    pub state: crate::page::ViewState,
+    /// Absent on the wire reads as `false`; left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub gone: bool,
+}
+
+impl Chip {
+    /// Whether it keeps its shape on a page that names `keys` (battery clause
+    /// 48): a name, a context unless it is gone, only `keys` set, and a gone
+    /// one leading nowhere. `on` names where it stands, for the error.
+    ///
+    /// # Errors
+    ///
+    /// The first rule it breaks, in words.
+    pub fn check(&self, on: &str, keys: &[String]) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err(format!("a chip of {on} has no name"));
+        }
+        let name = &self.name;
+        if self.gone {
+            if self.path.is_some() || !self.state.is_empty() {
+                return Err(format!(
+                    "chip {name:?} of {on} is gone, yet opens {:?}: a gone chip leads nowhere",
+                    self.path.as_deref().unwrap_or("")
+                ));
+            }
+            return Ok(());
+        }
+        if self.context.trim().is_empty() {
+            return Err(format!(
+                "chip {name:?} of {on} has no context: only a gone chip leaves it out"
+            ));
+        }
+        if let Some(key) = self.state.keys().find(|key| !keys.contains(key)) {
+            return Err(format!(
+                "chip {name:?} of {on} sets key {key:?}, which its page does not name in \
+                 `state_keys` ({keys:?})"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// One part of a [`ViewValue::Span`] (spec #2939, #2941): a loop's pass,
+/// from `from` to `to`, both RFC 3339 instants.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct SpanPiece {
+    pub from: String,
+    pub to: String,
+}
+
+/// Whether span `from`..`to` with `pieces` keeps its shape (battery clause
+/// 48): instants in RFC 3339, `to` not before `from`, and each piece inside
+/// the span (a running one reaches on from `from`), ending not before it
+/// starts, and starting not before the piece before it ends. `on` names
+/// where it stands, for the error.
+///
+/// # Errors
+///
+/// The first rule it breaks, in words.
+pub fn check_span(
+    on: &str,
+    from: &str,
+    to: Option<&str>,
+    pieces: &[SpanPiece],
+) -> Result<(), String> {
+    type At = chrono::DateTime<chrono::FixedOffset>;
+    let at = |what: &str, at: &str| -> Result<At, String> {
+        chrono::DateTime::parse_from_rfc3339(at)
+            .map_err(|error| format!("{what} at {at:?}, not RFC 3339: {error}"))
+    };
+    let start = at(&format!("span of {on} starts"), from)?;
+    let end = to
+        .map(|to| at(&format!("span of {on} ends"), to))
+        .transpose()?;
+    if let (Some(end), Some(to)) = (end, to)
+        && end < start
+    {
+        return Err(format!("span of {on} ends at {to:?}, before it starts at {from:?}"));
+    }
+    let mut before: Option<At> = None;
+    for (n, piece) in pieces.iter().enumerate() {
+        let what = format!("piece {n} of the span of {on}");
+        let (piece_from, piece_to) = (
+            at(&format!("{what} starts"), &piece.from)?,
+            at(&format!("{what} ends"), &piece.to)?,
+        );
+        if piece_to < piece_from {
+            return Err(format!(
+                "{what} ends before it starts ({:?} to {:?})",
+                piece.from, piece.to
+            ));
+        }
+        if piece_from < start || end.is_some_and(|end| piece_to > end) {
+            return Err(format!(
+                "{what} is not inside it ({:?} to {:?}, the span {from:?} to {:?})",
+                piece.from,
+                piece.to,
+                to.unwrap_or("now")
+            ));
+        }
+        if before.is_some_and(|before| piece_from < before) {
+            return Err(format!("{what} starts before piece {} ends", n - 1));
+        }
+        before = Some(piece_to);
+    }
+    Ok(())
 }
 
 /// The kind of a [`TableColumn`]: what its cells hold, which sets how the
@@ -75,6 +234,10 @@ pub enum ColumnKind {
     Duration,
     Size,
     Steps,
+    /// [`ViewValue::Chip`]s (1.16.0, #2941).
+    Chip,
+    /// [`ViewValue::Span`]s, drawn on one scale (1.16.0, #2941).
+    Span,
 }
 
 /// A length the adapter gives as numbers, never as a style (spec #2719,
