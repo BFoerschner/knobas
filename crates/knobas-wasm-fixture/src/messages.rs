@@ -50,6 +50,13 @@
 //!
 //! The byte read does not look up whether the transfer it is asked about
 //! failed: a key of these shapes is answered for any transfer.
+//!
+//! **Written again by a recovery** (spec #2879, #2883): *Recover with
+//! changes…* hands a message back as bytes ([`rewrite`]). Where they differ
+//! from the version read, the kept memory keeps them as a new version,
+//! `<key>-r<n>`, which the variable holds from then on ([`current_file`]),
+//! and *Messages* lists after the flow's, following the version before it,
+//! so it reads as written again with *Compare with before*.
 
 use crate::family::pages::Shown;
 use crate::lanes::{Course, Spot};
@@ -139,6 +146,114 @@ fn key(transfer: &str, place: usize) -> String {
     format!("{transfer}-m{place}")
 }
 
+/// What the kept memory holds a message written again by a recovery under
+/// (spec #2879, #2883): `rewritten:<key>` the count, and
+/// `rewritten:<key>-r<n>` the bytes of the `n`th, from 1.
+const REWRITTEN: &str = "rewritten:";
+
+/// How many times a recovery wrote transfer `transfer`'s message at `place`
+/// again (#2883).
+fn rewrites(transfer: &str, place: usize) -> usize {
+    memory::get_text(&format!("{REWRITTEN}{}", key(transfer, place)))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The key of the `n`th version a recovery wrote of transfer `transfer`'s
+/// message at `place` (#2883); the 0th is the message as the flow wrote it.
+fn version_key(transfer: &str, place: usize, n: usize) -> String {
+    match n {
+        0 => key(transfer, place),
+        n => format!("{}-r{n}", key(transfer, place)),
+    }
+}
+
+/// The bytes of the `n`th version of transfer `transfer`'s message at
+/// `place` (#2883).
+fn version_bytes(transfer: &str, place: usize, n: usize) -> Option<Vec<u8>> {
+    match n {
+        0 => Some(MESSAGES[place - 1].bytes.to_vec()),
+        n => memory::get(&format!("{REWRITTEN}{}", version_key(transfer, place, n))),
+    }
+}
+
+/// The key the variable of transfer `transfer`'s message at `place` holds
+/// now: the last version a recovery wrote, else the message as written
+/// (#2883).
+pub(crate) fn current_key(transfer: &str, place: usize) -> String {
+    version_key(transfer, place, rewrites(transfer, place))
+}
+
+/// The loose file the variable of transfer `transfer` of flow `flow` holds
+/// now for its message at `place` (#2883): the last version a recovery
+/// wrote, which follows the one before it, else the message as written.
+pub(crate) fn current_file(transfer: &str, flow: &str, place: usize) -> Value {
+    let n = rewrites(transfer, place);
+    if n == 0 {
+        return file(transfer, flow, place);
+    }
+    rewritten_file(transfer, flow, place, n)
+}
+
+/// The loose file of the `n`th version (from 1) a recovery wrote of
+/// transfer `transfer`'s message at `place` (#2883): at the same path,
+/// following the version before it, so *Messages* lists it as written again
+/// and offers *Compare with before*.
+fn rewritten_file(transfer: &str, flow: &str, place: usize, n: usize) -> Value {
+    let message = &MESSAGES[place - 1];
+    let size = version_bytes(transfer, place, n).map_or(0, |bytes| bytes.len());
+    json!({
+        "key": version_key(transfer, place, n),
+        "path": format!("{flow}/{}", message.name),
+        "content_type": message.content_type,
+        "size": size,
+        "unchanging": true,
+        "follows": version_key(transfer, place, n - 1),
+    })
+}
+
+/// A recovery's message (#2883): the variable `name` of transfer `transfer`
+/// handed back as `read`, the key the form was read with, and `edited`, its
+/// bytes. Refused, with the fixture's reason, where the variable holds
+/// another message now; written again, as a new version the variable then
+/// holds, where the bytes differ from the version read. `Ok(None)` is
+/// unchanged.
+///
+/// # Errors
+///
+/// The reason it is refused, in the fixture's words; or the kept memory's
+/// refusal.
+pub(crate) fn rewrite(
+    transfer: &str,
+    name: &str,
+    read: &str,
+    edited: Option<&[u8]>,
+) -> Result<Option<String>, String> {
+    let Some(place) = (1..=MESSAGES.len())
+        .rev()
+        .find(|place| MESSAGES[place - 1].name == name && read.starts_with(&key(transfer, *place)))
+    else {
+        return Err(format!("{transfer} holds no message {name} keyed {read}."));
+    };
+    let n = rewrites(transfer, place);
+    let now = version_key(transfer, place, n);
+    if read != now {
+        return Err(format!(
+            "{name} of {transfer} is {now} now, not {read}: it was written again since the form was read."
+        ));
+    }
+    let Some(edited) = edited else {
+        return Ok(None);
+    };
+    if version_bytes(transfer, place, n).as_deref() == Some(edited) {
+        return Ok(None);
+    }
+    let next = version_key(transfer, place, n + 1);
+    memory::set(&format!("{REWRITTEN}{next}"), edited)?;
+    memory::set_text(&format!("{REWRITTEN}{}", key(transfer, place)), &(n + 1).to_string())?;
+    Ok(Some(next))
+}
+
 /// What the kept memory holds the message keyed `key` under once its bytes
 /// were read: from then on the list names its content type and size (#2891).
 fn learned(key: &str) -> String {
@@ -188,6 +303,18 @@ pub(crate) fn file_list(
             json!({ "file": file(transfer, flow, place), "line": format!("Written by {step}") })
         })
         .collect();
+    // What a recovery wrote again (#2883), after the messages the flow
+    // wrote, each following the version before it.
+    if part.is_none() {
+        for place in 1..=MESSAGES.len() {
+            for n in 1..=rewrites(transfer, place) {
+                files.push(json!({
+                    "file": rewritten_file(transfer, flow, place, n),
+                    "line": "Written by Recover with changes",
+                }));
+            }
+        }
+    }
     if failed && shown.to_the_end() {
         let last = steps.last().copied().unwrap_or("Start");
         let kept = kept_bytes(transfer);
@@ -496,6 +623,15 @@ pub(crate) fn loose_bytes(
         };
         sink.write(&bytes)?;
         return Ok(Some(LooseAnswer::Kept { at }));
+    }
+    // A version a recovery wrote again (#2883).
+    if let Some(bytes) = key
+        .rsplit_once("-r")
+        .filter(|(of, n)| of.starts_with(transfer) && n.parse::<usize>().is_ok())
+        .and_then(|_| memory::get(&format!("{REWRITTEN}{key}")))
+    {
+        sink.write(&bytes)?;
+        return Ok(Some(LooseAnswer::Read));
     }
     let message = (1..=MESSAGES.len())
         .find(|place| key == self::key(transfer, *place))

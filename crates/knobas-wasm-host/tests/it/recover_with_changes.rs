@@ -7,11 +7,17 @@
 //! was read is refused with the fixture's reason, and a transfer that isn't
 //! waiting answers the form's address with a note. A component built
 //! against 1.15.0 declares no direct-only action and draws none of it.
+//!
+//! Each message the transfer holds is a **loose-file field** (#2883): its
+//! key crosses as the value read and its bytes as edited. A changed one is
+//! kept as a new version, which *Messages* lists as written again, and
+//! the component's log lines, which quote it, are dropped while the action
+//! runs. A component built against 1.15.0 is handed no bytes.
 
-use knobas_source::direct::{DirectAction, DirectAnswer, DirectField};
+use knobas_source::direct::{DirectAction, DirectAnswer, DirectBytes, DirectField};
 use knobas_source::page::{PageAddress, ViewState};
 use knobas_source::table::TableRow;
-use knobas_source::view::{Block, FormField, FormKind, SourceView, ViewValue};
+use knobas_source::view::{Block, FormField, FormKind, LooseAt, LooseBytes, SourceView, ViewValue};
 use knobas_source::{RefreshAnswer, Source};
 use serde_json::json;
 
@@ -79,6 +85,7 @@ fn recovered(entity: &str, fields: &[FormField], changed: &[(&str, &str)]) -> Di
         address: None,
         fields: fields
             .iter()
+            .filter(|field| !matches!(field.kind, FormKind::LooseFile { .. }))
             .map(|field| {
                 let read = match &field.kind {
                     FormKind::Text { value } | FormKind::LongText { value } => value.clone(),
@@ -107,7 +114,7 @@ async fn state_of(source: &dyn Source, entity: &str) -> serde_json::Value {
 
 /// The *Problem* block of a waiting transfer links its form at
 /// `tab=recover`; the form crosses typed: the step it waits at read-only,
-/// its variables as text fields, *Save* a direct-only action that asks
+/// its variables as text fields and its messages as loose-file fields, *Save* a direct-only action that asks
 /// *Recover transfer <key>*, and `{}`, its *Overview*, as the address after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
@@ -161,10 +168,14 @@ async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
         fields[1..].iter().all(|field| !field.read_only
             && matches!(
                 field.kind,
-                FormKind::Text { .. } | FormKind::LongText { .. }
+                FormKind::Text { .. } | FormKind::LongText { .. } | FormKind::LooseFile { .. }
             )),
         "{fields:?}"
     );
+    // Its messages are loose-file fields (#2883), clause 50 holding them.
+    assert_eq!(shown.check_loose_fields(&d.direct_actions), Ok(()));
+    assert!(message_key(&fields, "ordersOut").ends_with("-m2"), "{fields:?}");
+    assert!(message_key(&fields, "statusIn").contains("-m"), "the gzip one: {fields:?}");
     assert!(fields.len() > 1, "its variables: {fields:?}");
 }
 
@@ -305,4 +316,162 @@ async fn a_1_15_component_declares_no_direct_only_action() {
             );
         }
     }
+}
+
+/// The bytes of loose file `key` that the view of `address` named, read
+/// whole.
+async fn bytes_of(source: &dyn Source, address: &PageAddress, key: &str) -> Vec<u8> {
+    match source
+        .loose_bytes(&LooseAt::Page(address.clone()), key, None, 50 * 1024 * 1024)
+        .await
+        .expect("the read crosses")
+    {
+        Some(LooseBytes::Read(bytes)) => bytes,
+        other => panic!("{key} read whole: {other:?}"),
+    }
+}
+
+/// The loose-file field `id` of `fields`: its loose file's key.
+fn message_key(fields: &[FormField], id: &str) -> String {
+    fields
+        .iter()
+        .find_map(|field| match &field.kind {
+            FormKind::LooseFile { file } if field.id == id => Some(file.key.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a loose-file field {id} among {fields:?}"))
+}
+
+/// **A changed message crosses as bytes** (#2883): the waiting transfer's
+/// form names its EDIFACT `ordersOut` and its gzip `statusIn` as loose-file
+/// fields, clause 50 holding them. Recovered with `ordersOut` edited in ISO
+/// 8859-1 and `statusIn` handed back as read, it is done; *Messages* lists
+/// the new version of `ordersOut` following the one read, and its bytes are
+/// those sent, `ü` a single byte. The fixture logged the message it was
+/// handed, and the host dropped the line. Sent again from the same form,
+/// the message's key has moved on and it is refused with the fixture's
+/// reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
+    const ID: &str = "yard-recover-2883";
+    let lines = crate::limits::logged();
+    let source = knobas_wasm_host::load_fixture()
+        .build(knobas_source::instance::SourceInstance {
+            id: ID.to_owned(),
+            kind: "wasm-fixture".to_owned(),
+            display_name: "Harbour yard".to_owned(),
+            base_url: "https://yard.example".to_owned(),
+            auth: None,
+            secret: None,
+            account: None,
+            config: json!({ "lanes": true, "now": NOON, "kept_script": true }),
+        })
+        .expect("the fixture builds");
+    let waiting = first_in(&*source, "waiting").await;
+    let entity = waiting.entity.clone().unwrap();
+    let path = waiting.path.clone().unwrap();
+    let form = at(&path, Some("recover"));
+    let shown = view(&*source, &form).await;
+    assert_eq!(
+        shown.check_loose_fields(&source.descriptor().direct_actions),
+        Ok(())
+    );
+    let (fields, ..) = form_of(&shown).expect("the form");
+    let orders = message_key(&fields, "ordersOut");
+    let status = message_key(&fields, "statusIn");
+    let read = bytes_of(&*source, &form, &orders).await;
+    assert!(read.windows(6).any(|w| w == b"M\xfcller"), "ISO 8859-1 as read");
+    let mut edited = read.clone();
+    let at_name = edited.windows(6).position(|w| w == b"M\xfcller").unwrap();
+    edited.splice(at_name..at_name + 6, b"M\xfcller-B\xe4cker".iter().copied());
+    let gzip = bytes_of(&*source, &form, &status).await;
+    let mut action = recovered(&entity, &fields, &[]);
+    action.fields.extend([
+        DirectField::Bytes {
+            id: "ordersOut".into(),
+            read: orders.clone(),
+            edited: Some(DirectBytes::new(edited.clone())),
+        },
+        DirectField::Bytes {
+            id: "statusIn".into(),
+            read: status.clone(),
+            edited: Some(DirectBytes::new(gzip)),
+        },
+    ]);
+    let answer = source.direct_action(action.clone()).await.expect("it crosses");
+    assert_eq!(answer, DirectAnswer::Done { line: None });
+
+    let messages = view(&*source, &at(&path, Some("messages"))).await;
+    let files: Vec<_> = messages
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::FileList { files, .. } => Some(files.iter().map(|entry| entry.file.clone()).collect()),
+            _ => None,
+        })
+        .expect("a file list");
+    let again: Vec<_> = files
+        .iter()
+        .filter(|file| file.key.contains("-r"))
+        .collect();
+    assert_eq!(again.len(), 1, "only the changed message is written again: {files:?}");
+    assert_eq!(again[0].follows.as_deref(), Some(orders.as_str()));
+    assert_eq!(again[0].key, format!("{orders}-r1"));
+    let messages_at = at(&path, Some("messages"));
+    assert_eq!(bytes_of(&*source, &messages_at, &again[0].key).await, edited);
+
+    let ours: Vec<String> = lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(source, _)| source == ID)
+        .map(|(_, message)| message.clone())
+        .collect();
+    assert!(
+        ours.iter().all(|line| !line.contains("recovering") && !line.contains("ller")),
+        "the message reached the log: {ours:?}"
+    );
+    assert!(
+        ours.iter().any(|line| line.contains("they were dropped")),
+        "{ours:?}"
+    );
+
+    let DirectAnswer::Refused { reason } = source.direct_action(action).await.expect("it crosses")
+    else {
+        panic!("refused");
+    };
+    assert!(reason.contains("moved on since the form was read"), "{reason}");
+}
+
+/// **A component built against 1.15.0 is handed no bytes** (#2883): a
+/// direct action carrying a loose file is refused by name, nothing sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_1_15_component_is_handed_no_bytes() {
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        json!({ "lanes": true, "now": NOON }),
+    );
+    let lane = older
+        .descriptor()
+        .direct_actions
+        .first()
+        .map(|decl| decl.id.clone())
+        .expect("the 1.15.0 build declares a direct action");
+    let error = older
+        .direct_action(DirectAction {
+            id: lane,
+            entity: "yard:lane-reefer".into(),
+            address: None,
+            fields: vec![DirectField::Bytes {
+                id: "ordersOut".into(),
+                read: "T-1-m2".into(),
+                edited: Some(DirectBytes::new(b"UNA".to_vec())),
+            }],
+        })
+        .await
+        .expect_err("refused");
+    assert!(
+        error.to_string().contains("hands no loose file to a direct action"),
+        "{error}"
+    );
 }

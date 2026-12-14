@@ -188,7 +188,7 @@ impl Settings {
                 let now = if gate { "set" } else { "not set" };
                 format!("{GATE_LABEL} {SINCE}: it is {now} now")
             }),
-            DirectField::Secret { .. } => None,
+            DirectField::Secret { .. } | DirectField::Bytes { .. } => None,
         })
     }
 
@@ -822,6 +822,9 @@ pub(crate) fn save(
                 changed.insert(id.clone(), edited.clone());
             }
             DirectField::Plain { .. } => {}
+            DirectField::Bytes { id, .. } => {
+                return refused(format!("a lane's settings hold no loose file {id:?}"));
+            }
         }
     }
     if code.is_some_and(|code| code.expose().trim().is_empty()) {

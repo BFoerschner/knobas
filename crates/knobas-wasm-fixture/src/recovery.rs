@@ -7,8 +7,10 @@
 //!   `tab=recover`. That tab is no tab of the head: only the link opens it.
 //! * **The form** ([`view`]): the step it waits at, read-only, then each of
 //!   its variables that holds text as a text field, by its name. A value
-//!   longer than a line is a long text. A message the transfer holds is not
-//!   among them yet: spec #2879's loose-file field brings it (#2883).
+//!   longer than a line is a long text. Each message it holds is a
+//!   **loose-file field** (#2883), by the variable's name, naming the
+//!   version it holds now: the EDIFACT `ordersOut`, in ISO 8859-1 with a
+//!   `ü`, and the gzip `statusIn`, which the shell can't edit.
 //!   *Save* is [`RECOVER_WITH_CHANGES`], declared **direct only**, its
 //!   button *Recover* and its ask *Recover transfer <key>*; the form's
 //!   **address after** is `{}`, the transfer's *Overview*.
@@ -16,11 +18,15 @@
 //!   saying so ([`NOT_WAITING`]), the old link explaining itself.
 //! * **The recovery** ([`recover`]): refused with the fixture's reason where
 //!   the yard no longer holds the transfer, where it no longer waits, or
-//!   where it waits at another step than the form was read at; done, it
-//!   keeps the new values in the kept memory under [`KEPT`] and lands a
+//!   where it waits at another step than the form was read at, or where a
+//!   message's variable holds another version than the form was read with;
+//!   done, it keeps a changed message as a new version
+//!   (`messages::rewrite`), the new values in the kept memory under
+//!   [`KEPT`], and lands a
 //!   *Recover* (`lanes::land`), so the transfer walks on by the clock as
 //!   after a queued *Recover*.
 
+use knobas_adapter_sdk::log::{Level, log};
 use knobas_adapter_sdk::spi::direct::{DirectAction, DirectAnswer, DirectField};
 use knobas_adapter_sdk::{SourceError, memory};
 use serde_json::{Value, json};
@@ -64,27 +70,36 @@ pub(crate) fn view(source: &str, t: &lanes::Held, trace: &[lanes::Entry], held: 
             "text": format!("{} {NOT_WAITING}", t.key),
         });
     }
-    let now = lanes::about(&t.key)
+    let about = lanes::about(&t.key);
+    let flow = about.as_ref().map_or("", |about| about.flow);
+    let now = about
         .map(|about| variables::held_before(&about, trace, trace.len()))
         .unwrap_or_default();
     let mut fields = vec![json!({
         "id": STEP_FIELD, "label": "Waits at", "read_only": true,
         "kind": { "type": "text", "value": t.step_name },
     })];
-    fields.extend(now.iter().filter_map(|variable| {
-        let Held::Text(value) = &variable.value else {
-            return None;
+    fields.extend(now.iter().map(|variable| {
+        let value = match &variable.value {
+            Held::Text(value) => value,
+            // A message, a loose-file field (#2883).
+            Held::Message(place) => {
+                return json!({
+                    "id": variable.name, "label": variable.name,
+                    "kind": { "type": "loose_file", "file": crate::messages::current_file(&t.key, flow, *place) },
+                });
+            }
         };
         let kind = if value.len() > 80 || value.contains('\n') {
             "long_text"
         } else {
             "text"
         };
-        Some(json!({
+        json!({
             "id": variable.name, "label": variable.name,
             "description": variable.local.map(|step| format!("Local to {step}")),
             "kind": { "type": kind, "value": value },
-        }))
+        })
     }));
     json!({
         "type": "form", "item": format!("{source}:{}", t.key),
@@ -127,6 +142,32 @@ pub(crate) fn recover(
             t.step_name,
             read_at.unwrap_or("the step the form was read at")
         ));
+    }
+    // Each message as handed back (#2883): the version read is still the
+    // one its variable holds, else the form is refused; and a changed one
+    // is written again. Its text reaches the log, which the host drops
+    // while the action runs.
+    let mut messages = Vec::new();
+    for field in &action.fields {
+        if let DirectField::Bytes { id, read, edited } = field {
+            let bytes = edited.as_ref().map(|bytes| bytes.bytes());
+            log(
+                Level::Info,
+                &format!(
+                    "recovering {key} with {id} as {}",
+                    String::from_utf8_lossy(bytes.unwrap_or_default())
+                ),
+            );
+            messages.push((id.as_str(), read.as_str(), bytes));
+        }
+    }
+    for (id, read, _) in &messages {
+        if let Err(reason) = crate::messages::rewrite(key, id, read, None) {
+            return refused(reason);
+        }
+    }
+    for (id, read, edited) in messages {
+        crate::messages::rewrite(key, id, read, edited).map_err(SourceError::protocol)?;
     }
     let values: serde_json::Map<String, Value> = action
         .fields

@@ -12,7 +12,7 @@
 //! action sent directly (`direct-actions`, 1.15.0, #2874) is called as a
 //! password write is ([`direct_action`]).
 
-use knobas_source::direct::{DirectAction, DirectAnswer, DirectLine};
+use knobas_source::direct::{DirectAction, DirectAnswer, DirectField, DirectLine};
 use knobas_source::page::{PageAddress, PageRail, PageRecord, RecordCount};
 use knobas_source::table::TableRow;
 use knobas_source::view::SourceView;
@@ -83,6 +83,16 @@ pub(crate) const DIALOG_FROM: Version = Version {
 /// #2879, #2882): a component built [`Version::before`] it has all three
 /// dropped ([`trim`], [`trim_forms`]), so its form saves as in 1.15.0.
 pub(crate) const DIRECT_ONLY_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
+/// The version from which a form holds a loose-file field and a direct
+/// action carries bytes (spec #2879, #2883): a component built
+/// [`Version::before`] it has every loose-file field dropped from its forms
+/// ([`trim_forms`]), and is never handed a bytes value ([`direct_action`]).
+pub(crate) const LOOSE_FIELDS_FROM: Version = Version {
     major: 1,
     minor: 16,
     patch: 0,
@@ -179,7 +189,35 @@ pub(crate) async fn direct_action(
         ));
     };
     descriptor.declares_direct(&action.id)?;
-    let protected = Needles::new(action.secrets().map(|secret| secret.expose().to_owned()));
+    if source.adapter().version().before(LOOSE_FIELDS_FROM)
+        && let Some(field) = action.fields.iter().find(|field| matches!(field, DirectField::Bytes { .. }))
+    {
+        return Err(SourceError::protocol(format!(
+            "{} adapter is built against knobas:adapter@{}, which hands no loose file to a direct \
+             action, so the field {:?} was not sent and nothing was",
+            source.adapter().kind(),
+            source.adapter().version(),
+            field.id()
+        )));
+    }
+    // A loose file's text, as the message it is and line by line (#2883),
+    // is kept out of the error and the answer as a secret is: a component
+    // that quotes the message, or a line of it, leaks none of it.
+    let protected = Needles::new(
+        action
+            .secrets()
+            .map(|secret| secret.expose().to_owned())
+            .chain(action.fields.iter().filter_map(DirectField::bytes).flat_map(|bytes| {
+                let text = String::from_utf8_lossy(bytes).into_owned();
+                let lines: Vec<String> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| line.len() >= QUOTED_AT_LEAST)
+                    .map(str::to_owned)
+                    .collect();
+                std::iter::once(text).chain(lines)
+            })),
+    );
     let answer = crate::family::passwords::secret_call(
         source,
         index,
@@ -190,6 +228,11 @@ pub(crate) async fn direct_action(
     .await?;
     Ok(redacted(answer, &protected))
 }
+
+/// The shortest line of a loose file handed to a direct action (#2883)
+/// that the host takes out of the component's words: a shorter one is a
+/// word such as `}` or `UNA`, which an error says for itself.
+const QUOTED_AT_LEAST: usize = 8;
 
 /// `answer` with every value of `protected` taken out of its words: a
 /// *Done* line's text and a refusal's reason, which the app draws beside the
@@ -435,17 +478,28 @@ fn trim_pictures(version: Version, view: &mut SourceView) {
 
 /// [`trim_view`] for forms: before [`DIRECT_ONLY_FROM`] (#2882) a form's
 /// address after and each of its actions' ask are dropped, so *Save* asks
-/// nothing and the form stays once a direct write is done.
+/// nothing and the form stays once a direct write is done; and before
+/// [`LOOSE_FIELDS_FROM`] (#2883) each loose-file field.
 fn trim_forms(version: Version, view: &mut SourceView) {
-    use knobas_source::view::Block;
-    if !version.before(DIRECT_ONLY_FROM) {
+    use knobas_source::view::{Block, FormKind};
+    if !version.before(DIRECT_ONLY_FROM) && !version.before(LOOSE_FIELDS_FROM) {
         return;
     }
     view.each_block_mut(|block| {
         if let Block::Form {
-            save, test, after, ..
+            save,
+            test,
+            after,
+            fields,
+            ..
         } = block
         {
+            if version.before(LOOSE_FIELDS_FROM) {
+                fields.retain(|field| !matches!(field.kind, FormKind::LooseFile { .. }));
+            }
+            if !version.before(DIRECT_ONLY_FROM) {
+                return;
+            }
             *after = None;
             save.ask = None;
             if let Some(test) = test {
@@ -970,5 +1024,39 @@ mod tests {
         let mut descriptor = declaring();
         trim(DIRECT_ONLY_FROM, &mut descriptor);
         assert!(descriptor.direct_only("recover_with_changes"));
+    }
+
+    /// A component built before 1.16.0 draws no loose-file field (spec
+    /// #2879, #2883): the host drops it from its form, the rest kept, as an
+    /// older knobas, which could not read one, never saw it. A 1.16.0
+    /// component keeps it.
+    #[test]
+    fn a_component_before_1_16_draws_no_loose_file_field() {
+        let with_message = || {
+            let mut view = recovery_form();
+            view.each_block_mut(|block| {
+                if let knobas_source::view::Block::Form { fields, .. } = block {
+                    fields.push(
+                        serde_json::from_value(serde_json::json!({ "id": "ordersOut", "label": "ordersOut",
+                            "kind": { "type": "loose_file", "file": { "key": "T-1-m2", "path": "Load/ordersOut" } } }))
+                        .expect("a loose-file field"),
+                    );
+                }
+            });
+            view
+        };
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut view = with_message();
+        trim_view(older, &mut view);
+        let json = serde_json::to_value(&view.sections[0].blocks[0]).expect("json");
+        assert_eq!(json["fields"].as_array().map(Vec::len), Some(1), "{json}");
+        assert_eq!(json["fields"][0]["id"], "status", "{json}");
+        let mut view = with_message();
+        trim_view(LOOSE_FIELDS_FROM, &mut view);
+        assert_eq!(view, with_message());
     }
 }
