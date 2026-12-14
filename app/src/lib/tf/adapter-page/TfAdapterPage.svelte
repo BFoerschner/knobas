@@ -32,6 +32,8 @@
 -->
 <script module lang="ts">
   import { submitWrite, submitWrites } from "../../ipc/entity";
+  import { kindRegistry } from "../../shell/kind-registry.svelte";
+  import { kindSingular } from "../../shell/kinds";
   import { directAction, looseBytes, loosePiped, loosePipedSave, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
   import type { LeftOutPorts } from "./left-out.svelte";
@@ -63,7 +65,8 @@
   import type { LooseAt, PageAddress } from "../../ipc/entity";
   import { everyBlock } from "../blocks/arrange";
   import { NotSent } from "../blocks/form";
-  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys } from "../blocks/TfBlocks.svelte";
+  import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys, type StepKeys } from "../blocks/TfBlocks.svelte";
+  import TfModelDialog, { type ModelKeys } from "../blocks/TfModelDialog.svelte";
   import type { DirectAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
   import TfEntityAction from "../TfEntityAction.svelte";
@@ -73,7 +76,7 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { addressTarget, pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { addressTarget, itemWord, onlyPicked, pageHash, readPagePlace, withState, type ViewState } from "./address";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { ipcErrorMessage } from "../../ipc";
@@ -99,6 +102,7 @@
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
+  import { ownSwitches, pageSwitches } from "./page-switches.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
 
@@ -300,7 +304,9 @@
     const shownNow = on && windowShown;
     untrack(() => {
       // Not while the window is hidden either: a new address is read once the reader can see it.
-      if (shownNow && asking !== started) {
+      // A step opened in *Step by step* (#2942) is the page's to write: the source is asked nothing, and the watch reads on
+      // what it read. Its answer draws the step the address names.
+      if (shownNow && asking !== started && !(started !== null && reads.drawn === started && onlyPicked(started, asking!, reads.view))) {
         started = asking;
         reading = JSON.parse(asking!) as [string, PageAddress];
         // `Enter` waits for its own address's answer: another address read lets it go, so it never acts on a later visit.
@@ -455,6 +461,15 @@
   const drawnBlocks = () => view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock) ?? [];
   /** The address drawn, where its view has one *values by step* block: of two, one place would be the other's too. */
   const valuesAt = $derived(drawnBlocks().filter((block) => block.type === "values_by_step").length === 1 ? reads.drawn : null);
+  /** The picture the view drawn holds as a dialog (spec #2939, #2949), which its button in the head and `M` open. */
+  const model = $derived(drawnBlocks().find((block): block is Extract<typeof block, { type: "picture" }> => block.type === "picture" && block.dialog !== undefined) ?? null);
+  let modelOpen = $state(false);
+  // A view that holds none closes it, so the next that does never opens it unasked.
+  $effect(() => {
+    if (model === null) modelOpen = false;
+  });
+  /** The model dialog while it is open: its keys win over every other key of the page (#2949). */
+  let modelKeys: ModelKeys | null = null;
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(pageHead(view) !== null);
 
@@ -595,6 +610,19 @@
       },
       named: () => drawnBlocks().flatMap((block) => (block.type === "file_list" ? block.files : [])),
     },
+    // *Step by step* takes `J`, `K`, `↑` and `↓` from the items while it is drawn (#2943), which `⇧J` and `⇧K` walk then.
+    steps: {
+      walks: () => source !== undefined && walkOn(section, source.id, place.path) !== null,
+      join: (steps) => {
+        stepLists.push(steps);
+        return () => stepLists.splice(stepLists.indexOf(steps), 1);
+      },
+    },
+    // The picture as a dialog (#2949): the head's button opens it.
+    model: {
+      words: () => model?.dialog ?? null,
+      open: () => (modelOpen = true),
+    },
     // The view of a *values by step* block (#2863) is the page's, whatever the item and its source; where the reader stood is the address's.
     valuesView: {
       picked: () => valuesView,
@@ -603,10 +631,12 @@
         pickView(page.role, view).catch((cause: unknown) => push({ text: `Could not keep the view for ${page.name}: ${ipcErrorMessage(cause)}`, tone: "err" }));
       },
       address: () => reads.drawn,
+      item: () => itemWord(page?.item_paths ?? {}, place.path, (kind) => kindSingular(kind, kindRegistry.info(kind))),
       place: () => (valuesAt === null ? undefined : placeAt(valuesAt)),
       keep: (place) => {
         if (valuesAt !== null) keepPlace(valuesAt, place);
       },
+      switches: () => (page === undefined ? ownSwitches() : pageSwitches(page.role)),
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {
@@ -636,6 +666,8 @@
   const walk = $derived(source === undefined ? null : walkAt(section, source.id, place.path));
   /** The file lists that draw a viewer (#2846), in the order they joined: the keys move the last. */
   const fileLists: FileListKeys[] = [];
+  /** The *Step by step* views drawn (#2943), in the order they joined: `J`, `K`, `↑` and `↓` walk the last. */
+  const stepLists: StepKeys[] = [];
   /** The keys the tabs of the last row stepped from set, for a step from one whose page has not landed. */
   let tabKeys: string[] | null = null;
   /**
@@ -666,17 +698,38 @@
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
 
   // `J` and `K`: the next and the previous row of the list, stopping at its ends, on the same tab. `[` and `]`: the file
-  // before and after in a file list (#2846). The shell's keys, never an adapter's; not in a field, a dialog or a menu,
-  // nor on a page a keep-alive holds hidden.
+  // before and after in a file list (#2846). Beside *Step by step* (#2943, Björn's ruling of 2026-12-13), `J`, `K`, `↓`
+  // and `↑` walk its steps, and `⇧J` and `⇧K` the rows of the list. The shell's keys, never an adapter's; not in a field,
+  // a dialog or a menu, nor on a page a keep-alive holds hidden.
   onMount(() => {
     const onkey = (event: KeyboardEvent) => {
       // ⌥ types a bracket on a Mac's German layout: allowed with `[` and `]` alone.
       const bracket = event.key === "[" || event.key === "]";
-      if (event.metaKey || event.ctrlKey || (event.altKey && !bracket) || event.shiftKey || event.defaultPrevented) return;
+      const steps = stepLists.at(-1);
+      const arrow = steps !== undefined && (event.key === "ArrowDown" || event.key === "ArrowUp");
       const key = event.key.toLowerCase();
-      if (!["j", "k", "r", "l", "[", "]"].includes(key) || !shown()) return;
-      // A held `R` or `L` is one press; a held `J` or `K` walks on, as before.
-      if (event.repeat && (key === "r" || key === "l")) return;
+      // The model dialog's keys win while it is open (#2949): `J` and `K` walk its marks and `Enter` goes to the picked
+      // one, from a mark or the picture focus arrives on, unless it is pressed on a button or link of the dialog's own
+      // (×, a chip, *Go to this step*), which does its own; `Esc` is the dialog's, and closes it.
+      if (modelKeys !== null) {
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
+        const on = document.activeElement;
+        const own = on instanceof HTMLElement && on.closest("button, a") !== null && on.closest(".tf-picture-mark") === null;
+        if (key === "j" || key === "k") {
+          event.preventDefault();
+          modelKeys.step(key === "j" ? 1 : -1);
+        } else if (event.key === "Enter" && !own) {
+          event.preventDefault();
+          modelKeys.go();
+        }
+        return;
+      }
+      // Shift is `⇧J` and `⇧K` beside *Step by step*, and no key anywhere else.
+      const shifted = event.shiftKey && (steps === undefined || (key !== "j" && key !== "k"));
+      if (event.metaKey || event.ctrlKey || (event.altKey && !bracket) || shifted || event.defaultPrevented) return;
+      if ((!["j", "k", "r", "l", "m", "[", "]"].includes(key) && !arrow) || !shown()) return;
+      // A held `R`, `L` or `M` is one press; a held `J` or `K` walks on, as before.
+      if (event.repeat && (key === "r" || key === "l" || key === "m")) return;
       const at = document.activeElement;
       if (at instanceof HTMLElement && (inTextField(at) || at.closest(".tf-dialog, select, [role='menu']") !== null)) return;
       // `R` reads now and `L` pauses or goes on (ADR-0067): the address in front, and nothing else.
@@ -687,11 +740,23 @@
         else watch.toggle();
         return;
       }
+      // `M` opens the picture the view holds as a dialog (#2949), on whichever tab.
+      if (key === "m") {
+        if (model === null) return;
+        event.preventDefault();
+        modelOpen = true;
+        return;
+      }
       if (bracket) {
         const list = fileLists.at(-1);
         if (list === undefined) return;
         event.preventDefault();
         list.step(key === "]" ? 1 : -1);
+        return;
+      }
+      if (steps !== undefined && !event.shiftKey) {
+        event.preventDefault();
+        steps.step(key === "j" || event.key === "ArrowDown" ? 1 : -1);
         return;
       }
       const on = source === undefined ? null : walkOn(section, source.id, place.path);
@@ -752,6 +817,27 @@
     </div>
   </TfScroller>
 </div>
+{#if modelOpen && model !== null && host.loose !== undefined}
+  <!-- The picture as a dialog (#2949): *Go to this step* keeps the tab and every other key. -->
+  <TfModelDialog
+    block={model}
+    at={place.state}
+    reads={host.loose}
+    hrefAt={(path, state) => host.hrefOfPath(path === "" ? place.path : path, state)}
+    item={host.valuesView?.item() ?? "item"}
+    join={(keys) => {
+      modelKeys = keys;
+      return () => {
+        if (modelKeys === keys) modelKeys = null;
+      };
+    }}
+    onclose={() => (modelOpen = false)}
+    ongo={(state) => {
+      modelOpen = false;
+      go(state, false);
+    }}
+  />
+{/if}
 {#if keeping !== null}
   <TfKeepDialog source={keeping.source} parent={keeping.parent} label={keeping.label} onclose={() => (keeping = null)} />
 {/if}

@@ -144,7 +144,7 @@ export interface ValuesPlace {
  * Opens the history of the name `of` beside the view (#2864), at `write`, {@link BEFORE} or neither. Where that name's is
  * open, a press on the name closes it, and so does one on the value it's marked at; another value moves the mark.
  */
-export type OpenHistory = (of: Pick<ValueRow, "key" | "name" | "local">, write: ValueWrite | typeof BEFORE | undefined, on: Pressed) => void;
+export type OpenHistory = (of: Pick<ValueRow, "key" | "name" | "local"> & { side?: ValueRow["side"] }, write: ValueWrite | typeof BEFORE | undefined, on: Pressed) => void;
 
 /** Where a history of `row` opens from column `at`: the write whose value stands there. */
 export function writeAt(row: ValueRow, at: number): ValueWrite | typeof BEFORE | undefined {

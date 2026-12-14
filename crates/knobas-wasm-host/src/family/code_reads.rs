@@ -218,7 +218,19 @@ pub(crate) async fn view_with_standing(
             Some(answer.map_err(convert::error_from(source.needles()))?),
             "view",
         )
-        .map(|answer| answer.unwrap_or_else(|| WithStanding::unsaid(None)))
+        .map(|answer| held(source, answer.unwrap_or_else(|| WithStanding::unsaid(None))))
+}
+
+/// `answer` with its view held to `source`'s version
+/// ([`super::pages::trimmed`]).
+pub(crate) fn held(
+    source: &WasmSource,
+    answer: WithStanding<Option<SourceView>>,
+) -> WithStanding<Option<SourceView>> {
+    WithStanding {
+        answer: super::pages::trimmed(source, answer.answer),
+        ..answer
+    }
 }
 
 /// One drawing call (#2676, #2677), as the docs projection is made: the
@@ -298,7 +310,7 @@ pub(crate) fn tree_view(
     tree: &StoredTree,
 ) -> Option<SourceView> {
     let tree = serde_json::to_string(tree).ok()?;
-    pure(
+    let view = pure(
         source,
         source.adapter().inner.families.code_reads.tree_view,
         "tree-view",
@@ -311,7 +323,8 @@ pub(crate) fn tree_view(
         ),
         &format!("the tree view of {entity}"),
         TREE_SO,
-    )
+    );
+    super::pages::trimmed(source, view)
 }
 
 /// The branch whose head `section` of `entity`'s view reads (#2678): the
@@ -361,7 +374,7 @@ pub(crate) async fn view_at_tip(
             Some(answer.map_err(convert::error_from(source.needles()))?),
             "view",
         )
-        .map(Option::flatten)
+        .map(|view| super::pages::trimmed(source, view.flatten()))
 }
 
 /// Drop from `descriptor` what a component built against `version` could

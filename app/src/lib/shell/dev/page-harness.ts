@@ -13,12 +13,13 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, vi } from "vitest";
 
 import App from "../../../App.svelte";
-import type { NamedValue, PageAddress, SourceView, ValueWrite } from "../../ipc/entity";
+import type { NamedValue, PageAddress, SourceView, ValueWrite, ViewBlock } from "../../ipc/entity";
 import type { ValuesView } from "../../ipc/sources";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { pageSwitches } from "../../tf/adapter-page/page-switches.svelte";
 import { until as waitUntil } from "../test-wait";
 import { dialog } from "../test-dom";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
@@ -119,6 +120,7 @@ export function closePage(): void {
   zoom.reset();
   vi.useRealTimers();
   forgetWalk();
+  pageSwitches.forget();
   unwatchScrolls();
   // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
   Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
@@ -354,24 +356,206 @@ export const atStep = Object.assign(
 const stepList = (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=group][aria-label="Pick a step"]') ?? null;
 const stepButtons = (): HTMLButtonElement[] => [...(stepList()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
 
-/** The *Changes* view's drawn rows (#2863), each its time, its column, its name with its line, what it was and what it is. */
-export const changes = Object.assign((): string[][] => tableRows(changes.element()), {
-  element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('table[aria-label="Changes"]') ?? null,
-  /** The name filter's field. */
-  field: (): HTMLInputElement => {
-    const found = shown()?.querySelector<HTMLInputElement>('input[aria-label="Filter by name"]');
-    if (!found) throw new Error("no name filter is drawn");
-    return found;
+/** The folded *Changes* (spec #2939, #2948): a row per step that wrote something, and under an open one its writes. */
+const changeRows = (): HTMLElement[] => [...(changes.element()?.querySelectorAll<HTMLElement>("tr.tf-chg-row") ?? [])];
+/** What names a row of *Changes*: a step's number, or a pass's label, as {@link stepByStep} names its rows; a step with no number by its label. */
+const changeName = (row: HTMLElement): string => (row.classList.contains("tf-sbs-pass") ? text(row.querySelector(".tf-sbs-label")) : text(row.children[1]) || text(row.querySelector(".tf-sbs-name")));
+/**
+ * The folded *Changes*' rows, each its number (the open ones marked `*`), its name with its kind, *Began*, *Took*, and
+ * what it set with its counts: `["1*", "Pick Yard pick", "+0 ms", "8 ms", "status, statusIn → 1 = 2"]`.
+ */
+export const changes = Object.assign(
+  (): string[][] => changeRows().map((row) => [...row.querySelectorAll<HTMLElement>(":scope > td, :scope > th")].slice(1).map((cell, at) => `${text(cell)}${at === 0 && row.classList.contains("tf-sbs-on") ? "*" : ""}`)),
+  {
+    element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('table[aria-label="Changes"]') ?? null,
+    /** The names of the open rows, in order: a step's number, a pass's label. */
+    open: (): string[] => changeRows().filter((row) => row.classList.contains("tf-sbs-on")).map(changeName),
+    /** The name of the row the address holds open, where *Changes* lists one: the step or pass `J` and `K` stand on. */
+    picked: (): string | null => changeRows().filter((row) => row.classList.contains("tf-chg-picked")).map(changeName)[0] ?? null,
+    /** The row of the step numbered `name`, or of the pass labelled so. */
+    row: (name: string): HTMLElement => {
+      const found = changeRows().find((row) => changeName(row) === name);
+      if (found === undefined) throw new Error(`no row ${name} among ${JSON.stringify(changeRows().map(changeName))}`);
+      return found;
+    },
+    /** Presses the *Took* cell of the row named `name`, and waits for the rows open to change. */
+    press: async (name: string): Promise<void> => {
+      const was = changes.open().join();
+      press(changes.row(name).querySelectorAll(":scope > td, :scope > th")[4]!);
+      await waitUntil(() => changes.open().join() !== was, `the press on ${name} opened nothing`);
+    },
+    /**
+     * The writes listed under the row named `name`, or under every open row, each its *At*, *What*, *Name*, *Value* and
+     * *Before*.
+     */
+    writes: (name?: string): string[][] => {
+      const lists = name === undefined ? [...(changes.element()?.querySelectorAll("tr.tf-chg-open") ?? [])] : [changes.row(name).nextElementSibling].filter((row) => row?.matches("tr.tf-chg-open"));
+      return lists.flatMap((list) => [...list!.querySelectorAll("tr.tf-chg-w")].map((row) => [...row.children].map(text)));
+    },
+    /** Every write drawn, open or not, as a count: what the bar says it shows. */
+    says: (): string => text(shown()?.querySelector(".tf-chg-count")),
+    /** The switch called `words` on *Changes*' bar: a pill, or a choice of *Everything* and the item's values. */
+    switch: (words: string): HTMLElement => {
+      const found = [...(shown()?.querySelectorAll<HTMLElement>(".tf-chg-bar label, .tf-chg-bar button") ?? [])].find((one) => text(one) === words);
+      if (!found) throw new Error(`no switch "${words}" on Changes`);
+      return found;
+    },
+    /** The name filter's field. */
+    field: (): HTMLInputElement => {
+      const found = shown()?.querySelector<HTMLInputElement>('input[aria-label="Filter by name"]');
+      if (!found) throw new Error("no name filter is drawn");
+      return found;
+    },
+    /** Types `words` into the name filter, which keeps the focus as a reader's typing leaves it. */
+    filter: (words: string): void => {
+      const field = changes.field();
+      field.focus();
+      field.value = words;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+    },
   },
-  /** Types `words` into the name filter, which keeps the focus as a reader's typing leaves it. */
-  filter: (words: string): void => {
-    const field = changes.field();
-    field.focus();
-    field.value = words;
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    flushSync();
+);
+/** Opens transfer `id`'s *Changes* tab (#2948), `state` set beside its tab, once its rows are drawn. */
+export async function openChanges(id: string, state = "", change?: (handlers: Handlers) => Handlers): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?${state === "" ? "" : `${state}&`}tab=changes`, change);
+  await waitUntil(() => changes().length > 0, "the changes never drew");
+}
+
+/** The shown page's *Step by step* (spec #2939, #2942): a values by step block drawn as a table of folded steps. */
+const stepTable = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-sbs") ?? null;
+const stepRowsDrawn = (): HTMLElement[] => [...(stepTable()?.querySelectorAll<HTMLElement>("tr.tf-sbs-row") ?? [])];
+/** The cells of a step's row that say it: its number, its name with its kind, *Began*, *Took*. */
+const stepCells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<HTMLElement>(":scope > td, :scope > th")].slice(1, 5);
+/** What names a row: a step's number, or a pass's label, which a pass's row says in place of a number (#2946). */
+const rowName = (row: HTMLElement): string => {
+  const number = text(stepCells(row)[0]);
+  return row.classList.contains("tf-sbs-pass") ? text(row.querySelector(".tf-sbs-label")) : number;
+};
+/**
+ * *Step by step*'s rows, each its number, its name with its kind, *Began* and *Took*, the open one's number marked `*`.
+ * A loop's passes (#2946) are rows too, with no number. The open step's groups ({@link stepByStep.groups}) follow it.
+ */
+/** A cell's words without the step's lines (#2945), which {@link stepLines} reads. */
+const cellWords = (cell: HTMLElement): string => {
+  if (cell.querySelector(".tf-sbs-lines") === null) return text(cell);
+  const bare = cell.cloneNode(true) as HTMLElement;
+  bare.querySelector(".tf-sbs-lines")?.remove();
+  return text(bare);
+};
+export const stepByStep = Object.assign(
+  (): string[][] => stepRowsDrawn().map((row) => stepCells(row).map((cell, at) => `${cellWords(cell)}${at === 0 && row.classList.contains("tf-sbs-on") ? "*" : ""}`)),
+  {
+    element: stepTable,
+    /** The number of the open step, or the label of the open pass (#2946); `null` where none is open. */
+    open: (): string | null => {
+      const row = stepRowsDrawn().find((one) => one.classList.contains("tf-sbs-on"));
+      return row === undefined ? null : rowName(row);
+    },
+    /** The row of the step numbered `number`, or of the pass labelled so (#2946). */
+    row: (number: string): HTMLElement => {
+      const found = stepRowsDrawn().find((row) => rowName(row) === number);
+      if (found === undefined) throw new Error(`no step ${number} among ${JSON.stringify(stepRowsDrawn().map(rowName))}`);
+      return found;
+    },
+    /** The labels of the passes drawn under the open loop, in order (#2946). */
+    passes: (): string[] => stepRowsDrawn().filter((row) => row.classList.contains("tf-sbs-pass")).map(rowName),
+    /** The names of the rows that show what is under them, as their names' buttons say (`aria-expanded`): open steps and passes. */
+    unfolded: (): string[] => stepRowsDrawn().filter((row) => row.querySelector('.tf-sbs-name[aria-expanded="true"]') !== null).map(rowName),
+    /**
+     * The table's rows in order (#2947): each step by its number, each pass by its label, and what a loop wrote at its own
+     * entries, on its row, as `own`. What an open row shows under it is not listed.
+     */
+    drawn: (): string[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>("tbody > tr") ?? [])].flatMap((row) => {
+        if (row.classList.contains("tf-sbs-own")) return ["own"];
+        return row.classList.contains("tf-sbs-row") ? [rowName(row)] : [];
+      }),
+    /**
+     * Where each of the loop's own boxes (#2947) stands, in the order {@link stepByStep.kept} lists them: on the loop's row
+     * (`loop`), or among an open pass's groups (`pass`).
+     */
+    boxes: (): ("loop" | "pass")[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-kept") ?? [])].map((box) => (box.closest("tr")?.classList.contains("tf-sbs-own") ? "loop" : "pass")),
+    /**
+     * Presses cell `cell` of the step numbered `number` (1 its name, 2 *Began*, 3 *Took*, 4 its bar), and waits for the
+     * address it writes to open or close a step.
+     */
+    press: async (number: string, cell = 2): Promise<void> => {
+      const was = stepByStep.open();
+      press(stepByStep.row(number).querySelectorAll(":scope > td, :scope > th")[cell + 1]!);
+      await waitUntil(() => stepByStep.open() !== was, `the press on step ${number} opened nothing`);
+    },
+    /**
+     * The loop's own boxes drawn (#2947), in order: on the loop's row before its passes, under an open pass's groups, on
+     * the loop's row after its passes. Each its heading with its count, and each row its name and what it says.
+     */
+    kept: (): { heading: string; values: string[][] }[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-kept") ?? [])].map((box) => ({
+        heading: text(box.querySelector("h4")),
+        values: [...box.querySelectorAll<HTMLElement>(".tf-sbs-w")].map((value) => [...value.querySelectorAll<HTMLElement>(":scope > *")].map(text).filter((words) => words !== "")),
+      })),
+    /** The names drawn lighter in the open step's groups (#2947), each with why: `unit (As in the pass before)`. */
+    again: (): string[] => [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-group .tf-sbs-again > dt") ?? [])].map((name) => `${text(name)} (${name.title})`),
+    /**
+     * The open step's groups, each its heading with its count, and each value of it as its name, its value and the
+     * expression under it, where it has one: `["unit", "C-1", "= $container"]`. A group that holds nothing says so.
+     * With `own`, those on an open loop's own row instead, what it wrote at its own entries (#2947).
+     */
+    groups: (own = false): { heading: string; values: string[][] }[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>(own ? "tr.tf-sbs-own .tf-sbs-group" : "tr:not(.tf-sbs-own) .tf-sbs-group") ?? [])].map((group) => ({
+        heading: text(group.querySelector("h4")),
+        values: [...group.querySelectorAll<HTMLElement>(".tf-sbs-w")].map((value) => [...value.querySelectorAll<HTMLElement>(":scope > *")].map(text).filter((words) => words !== "")),
+      })),
   },
-});
+);
+
+/**
+ * *Step by step*'s panel (#2944), `null` where it is hidden: its heading, and each value as its name (with *key* where it
+ * is one), what the panel says of it (*since 1 Pick*, *set here*, *not set yet*), its value, and what it was where it is
+ * set here.
+ */
+export const stepPanel = (): { heading: string; values: string[][]; loop: string[][] | null } | null => {
+  const panel = stepTable()?.querySelector<HTMLElement>(".tf-sbs-panel");
+  if (panel === null || panel === undefined) return null;
+  const said = (list: Iterable<HTMLElement>) => [...list].map((one) => [...one.children].map(text));
+  const loop = panel.querySelector<HTMLElement>(".tf-sbs-pkept");
+  return {
+    heading: text(panel.querySelector("header")),
+    values: said(panel.querySelectorAll<HTMLElement>(":scope > .tf-sbs-pvalues > li")),
+    // The loop's own names, kept by the engine (#2947), after the item's; `null` where no such loop is open.
+    loop: loop === null ? null : said(loop.querySelectorAll<HTMLElement>(".tf-sbs-pvalues > li")),
+  };
+};
+
+/** The headings of *Step by step*'s panel's sections (#2944, #2947), in the order they stand: the item's values first. */
+export const stepPanelSections = (): string[] => {
+  const panel = shown()?.querySelector<HTMLElement>('aside[aria-label^="Values of the"]');
+  return [...(panel?.querySelectorAll<HTMLElement>("h3, h4") ?? [])].map(text);
+};
+
+/**
+ * What *Step by step*'s row numbered `number` (or the pass labelled so) called (#2945): each chip's words, as its title
+ * says them, `→ <href>` after one that leads somewhere.
+ */
+export const stepCalled = (number: string): string[] =>
+  [...stepByStep.row(number).querySelectorAll<HTMLElement>(".tf-sbs-call .tf-cchip")].map((chip) => `${chip.getAttribute("title") ?? ""}${chip instanceof HTMLAnchorElement ? ` → ${chip.getAttribute("href") ?? ""}` : ""}`);
+
+/** The lines under *Step by step*'s row numbered `number` (#2945): each its tone and its words, its chips' titles after. */
+export const stepLines = (number: string): string[] =>
+  [...stepByStep.row(number).querySelectorAll<HTMLElement>(".tf-sbs-lines > li")].map((line) => `${line.className.replace("tf-sbs-l-", "")}: ${text(line)}`);
+
+/** *Step by step*'s switches (#2944): each pill's words, `*` after one that is on; `.press(words)` flips one. */
+export const stepSwitches = Object.assign(
+  (): string[] => [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-bar .tf-fchips button") ?? [])].map((pill) => `${text(pill)}${pill.getAttribute("aria-pressed") === "true" ? "*" : ""}`),
+  {
+    press: (words: string): void => {
+      const pill = [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-bar .tf-fchips button") ?? [])].find((one) => text(one) === words);
+      if (pill === undefined) throw new Error(`no switch ${words} among ${JSON.stringify(stepSwitches())}`);
+      press(pill);
+    },
+  },
+);
 
 /**
  * The history open beside a values by step view (#2864), `null` where none is: its name with its line, and each write in
@@ -394,15 +578,59 @@ export const viewPicked = (view: ValuesView) => (handlers: Handlers): Handlers =
   ...handlers,
   page_values_view: (args: Record<string, unknown>) => (args["page"] === "wasm-fixture:survey-desk" ? view : null),
 });
-/** Opens transfer `id`'s *Variables* tab (#2862) once its values are drawn. */
-export async function openVariables(id: string, change?: (handlers: Handlers) => Handlers): Promise<void> {
-  await openPage(`${YARD}/transfer/${id}?tab=variables`, change);
+/**
+ * `view` with every values by step block's `view` and `pick` dropped (#2942), and where `older`, everything else
+ * 1.16.0 adds too: a column's number, kind and instants, a loop's nested passes (#2946), a step's parameters and the panel's names (#2944), as an
+ * adapter before 1.16.0 hands it.
+ */
+function withoutStepByStep<T>(view: T, older: boolean): T {
+  if (view === null || typeof view !== "object") return view;
+  for (const section of (view as { sections?: { blocks: ViewBlock[] }[] }).sections ?? []) {
+    for (const block of section.blocks) {
+      if (block.type !== "values_by_step") continue;
+      delete block.view;
+      delete block.pick;
+      if (!older) continue;
+      // A loop's passes were columns of their own (#2946); the fixture's `Lash`, a loop of one pass, and its `Seal`, of
+      // none, were steps.
+      const flat = block.columns.flatMap(({ loop: _l, passes, ...column }) => (passes === undefined || passes.length === 0 || column.label === "Lash" ? [column] : passes));
+      block.columns = flat.map(({ number: _n, kind: _k, began: _b, ended: _e, ...column }) => column);
+      block.writes = block.writes.filter((write) => write.side === undefined).map(({ expression: _x, ...write }) => write);
+      // The panel's names (#2944).
+      delete block.keys;
+      delete block.unset;
+    }
+  }
+  return view;
+}
+/** The fake's page with `change` made to every view the page reads and draws held. */
+const answering = (change: <T>(view: T) => T) => (handlers: Handlers): Handlers => ({
+  ...handlers,
+  page_view: async (args: Record<string, unknown>) => change(await handlers["page_view"]!(args)),
+  page_held: async (args: Record<string, unknown>) => change(await handlers["page_held"]!(args)),
+});
+/**
+ * The fake's page as an adapter before 1.16.0 draws it (#2942): every values by step block offers the reader's pick
+ * among the grid, *At a step* and *Changes*, and carries no parameter, as an older build of the fixture draws *Variables*.
+ */
+export const pickedViews = answering((view) => withoutStepByStep(view, true));
+/** The fake's page with its values by step blocks naming no `view` nor `pick`, but all else 1.16.0 adds (#2942). */
+export const unfixedViews = answering((view) => withoutStepByStep(view, false));
+/** Opens transfer `id`'s *Variables* tab in *Step by step* (#2942), `state` set beside its tab, once its steps are drawn. */
+export async function openStepByStep(id: string, state = "", change?: (handlers: Handlers) => Handlers): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?${state === "" ? "" : `${state}&`}tab=variables`, change);
+  await waitUntil(() => stepByStep().length > 0, "the steps never drew");
+}
+/** Opens transfer `id`'s *Variables* tab (#2862) once its values are drawn, as an adapter before 1.16.0 draws it ({@link pickedViews}). */
+export async function openVariables(id: string, change: (handlers: Handlers) => Handlers = (handlers) => handlers, older: (handlers: Handlers) => Handlers = pickedViews): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?tab=variables`, (handlers) => change(older(handlers)));
   await waitUntil(() => valuesViews().length === 3, "the values never drew");
 }
-/** Opens the yard's address `sliding`, each read of it answered by `view`. */
-export async function openSliding(view: () => SourceView, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
-  await openPage(`${YARD}/sliding`, (fake) => {
-    const handlers = change(fake);
+/** Opens the yard's address `sliding`, each read of it answered by `view`, with view state `state` (`step=2`) where given. */
+export async function openSliding(view: () => SourceView, change: (handlers: Handlers) => Handlers = (handlers) => handlers, state = ""): Promise<void> {
+  // The fixture's transfers it goes on to draw as before 1.16.0, as the sliding view itself does.
+  await openPage(`${YARD}/sliding${state === "" ? "" : `?${state}`}`, (fake) => {
+    const handlers = change(pickedViews(fake));
     return { ...handlers, page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view() : handlers["page_view"]!(args)) };
   });
 }

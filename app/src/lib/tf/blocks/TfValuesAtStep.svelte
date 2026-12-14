@@ -23,7 +23,7 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
   import { held, nameButton, wasHeld } from "./TfHeldValue.svelte";
-  import { columnWords, sinceBefore, type ValueRow } from "./values-by-step";
+  import { columnWords, lineOf, sinceBefore, type ValueRow } from "./values-by-step";
   import { atColumn, BEFORE, DRAWN, rowPressed, slidBy, type Change, type KeptValue, type OpenHistory } from "./values-views";
 
   let {
@@ -174,7 +174,7 @@
           {#each left.wrote as { row, left: cell, writes, last } (row.key)}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
             <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row, last)}>
-              <td class="tf-vbs-chg">{@render nameButton(row.name, row.local, row.key === open)}</td>
+              <td class="tf-vbs-chg">{@render nameButton(row.name, lineOf(row), row.key === open)}</td>
               <td
                 >{#if cell.kind === "set"}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.gone}{" "}<span class="tf-dim">then gone</span>{/if}{:else}<span class="tf-dim">gone</span>{/if}{#if writes > 1}{" "}<button
                     type="button"
@@ -200,7 +200,7 @@
     {#each values as { row, value, by } (row.key)}
       <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
       <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row, by?.write ?? BEFORE)}>
-        <td>{@render nameButton(row.name, row.local, row.key === open)}</td>
+        <td>{@render nameButton(row.name, lineOf(row), row.key === open)}</td>
         <td>{@render held(value, hrefOf, DRAWN)}</td>
         <!-- What stood before the first column says so in the block's own words: *since start*, *since before entry 27*. -->
         <td class="tf-dim">{#if by !== undefined && by.column >= 0}since {columns[by.column]!.label}{:else if at >= 0}{sinceBefore(before)}{/if}</td>

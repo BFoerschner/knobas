@@ -1372,6 +1372,7 @@ impl Source for WasmSource {
         section: Option<&str>,
     ) -> Result<Option<view::SourceView>, SourceError> {
         Self::decode(call!(self, call_view, entity, section)?, "view")
+            .map(|view| crate::family::pages::trimmed(self, view))
     }
 
     /// The live default, on purpose: a component is asked nothing before a

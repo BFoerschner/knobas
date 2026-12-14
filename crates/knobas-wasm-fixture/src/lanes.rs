@@ -1516,6 +1516,48 @@ pub struct Held {
     pub waits_on: Option<&'static str>,
 }
 
+/// The lane and the flow the yard no longer runs together (spec #2939,
+/// #2941): a row of such a transfer draws its chip gone, leading nowhere.
+#[cfg(since_1_16)]
+pub const GONE: (&str, &str) = ("rail", "Restow");
+
+#[cfg(since_1_16)]
+impl Held {
+    /// The passes of its loop it ran by `now`, each from its first step's
+    /// start to its last step's end, cut at where it ended or at `now`
+    /// (spec #2939, #2941): its span's pieces. Empty for a flow without a
+    /// loop.
+    pub fn passes(&self, now: i64) -> Vec<(i64, i64)> {
+        let Some(course) = Course::of(self.flow) else {
+            return Vec::new();
+        };
+        let Some((first, last, passes)) = course.repeats else {
+            return Vec::new();
+        };
+        let long = last + 1 - first;
+        let stands = course.place(Spot {
+            step: self.step,
+            pass: self.pass,
+        });
+        let until = self.finished.unwrap_or(now);
+        (1..=passes)
+            .map(|pass| first + long * (pass - 1))
+            .take_while(|begins| *begins <= stands)
+            .map(|begins| {
+                let from = (self.started + course.secs(begins - 1)).min(until);
+                let to = (self.started + course.secs(begins - 1 + long)).min(until);
+                (from, to)
+            })
+            .collect()
+    }
+
+    /// How many passes its flow's loop runs: its chip's count. `None` for a
+    /// flow without a loop.
+    pub fn loops(&self) -> Option<usize> {
+        Course::of(self.flow)?.repeats.map(|(.., passes)| passes)
+    }
+}
+
 /// Every transfer the yard holds at `now`, newest first (a tie in lane
 /// order), whether a sync keeps it or not: the page's table (#2732).
 #[cfg_attr(world = "1.8", allow(dead_code))]

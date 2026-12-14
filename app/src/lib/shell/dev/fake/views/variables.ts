@@ -5,11 +5,13 @@
  * fake's own transfers, so a number differs from the fixture's where its transfers do. {@link valuesByStepOf} draws them
  * as a transfer's *Variables* tab (#2862), and {@link valueOf} one value of a trace entry's change (#2860).
  */
-import type { HeldValue as BlockValue, Tone, ViewBlock } from "../../../../ipc/entity";
+import type { HeldValue as BlockValue, Tone, ValueColumn, ValueWrite, ViewBlock, WriteSide } from "../../../../ipc/entity";
 import { messageFile, messageName, messageOpens, messagesWrittenAt, type ViewState } from "./messages";
 
 /** The value of key `tab` that opens a transfer's *Variables* (#2862). */
 export const VARIABLES_TAB = "variables";
+/** The value of key `tab` that opens a transfer's *Changes* (spec #2939, #2948), as the fixture's 1.16.0 build names it: the same block, folded. */
+export const CHANGES_TAB = "changes";
 /** The most of a text a block's value has, as `knobas_source::view::VALUE_TEXT` (battery clause 44). */
 const VALUE_TEXT = 64 * 1024;
 
@@ -253,6 +255,206 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
     .map((span) => ({ ...span, last: Math.min(span.last, last) }));
 }
 
+/** The view-state key that holds the step *Step by step* opens (#2942), as the fixture's `variables::PICK`. */
+export const STEP_PICK = "step";
+
+/** The kind of the step named `step`, as the fixture's `variables::kind`. */
+const KINDS: Record<string, string> = {
+  Berth: "Berthing",
+  Unlash: "Lashing",
+  Lash: "Lashing",
+  Lift: "Crane move",
+  Unload: "Crane move",
+  Stack: "Stacking",
+  Pick: "Yard pick",
+  Seal: "Customs seal",
+  Sail: "Departure",
+  Open: "Start",
+  Locate: "Lookup",
+  Scan: "Scanner read",
+  Compare: "Check",
+  Close: "End",
+  Zero: "Scale reset",
+};
+
+/** A parameter of one step, as the fixture's `variables::parameter`. */
+const parameter = (side: WriteSide, name: string, text: string, expression?: string): Omit<ValueWrite, "entry" | "at"> => ({
+  name,
+  side,
+  after: { type: "text", text },
+  ...(expression === undefined ? {} : { expression }),
+});
+
+/** One step of a run as *Step by step* draws it (#2946), as the fixture's `variables::RunStep`: a span, or a loop over its passes. */
+interface RunStep {
+  span: Span;
+  loop: string | undefined;
+  passes: Span[];
+}
+
+/** Each loop of the yard (#2946), as the fixture's `variables::LOOPS`: `[flow's step, label, kind, loop]`. */
+const LOOPS: [string, string, string, string][] = [
+  [COUNT, "Count bays", "Subflow", "once for each bay of the lane"],
+  [TALLY, "Weigh boxes", "Subflow", "once for each box on the wagon"],
+  ["Lash", "Lash", "Lashing", "once for each lashing gang"],
+  ["Seal", "Seal", "Customs seal", "once for each customs hold"],
+];
+
+/** Whether `span` is the loop that found nothing (#2946), as the fixture's `variables::found_nothing`: passed nothing, handing nothing back. */
+const foundNothing = (span: Span): boolean => span.pass === null && span.label === "Seal";
+
+/**
+ * The names the engine keeps for each loop of several passes (#2947), as the fixture's `variables::KEEPS`: its list,
+ * named by its base (`bays[0]`), the entry it stands at, its counter.
+ */
+const KEEPS: Record<string, [string, string, string]> = { [COUNT]: ["bays", "bay", "index"], [TALLY]: ["boxes", "box", "index"] };
+
+/**
+ * The steps of a run of flow `flow` from its `spans` (#2946), as the fixture's `variables::steps`. A loop of several
+ * passes owns its first entry and, once the run went on past it, its last (#2947): its passes begin an entry after it and
+ * end one before. A window that cuts a pass leaves it whole.
+ */
+function stepsOf(flow: string, spans: readonly Span[], trace: readonly Entry[]): RunStep[] {
+  const steps: RunStep[] = [];
+  const found = (name: string) => LOOPS.find(([of]) => of === name);
+  for (const span of spans) {
+    if (span.pass !== null) {
+      const open = steps.at(-1);
+      if (open !== undefined && open.passes.at(-1)?.pass != null) {
+        open.span = { ...open.span, last: span.last, tone: span.tone };
+        open.passes.push(span);
+        continue;
+      }
+      const [, label, , loop] = found(flow)!;
+      steps.push({ span: { ...span, label }, loop, passes: [span] });
+      continue;
+    }
+    const loop = found(span.label);
+    steps.push({ span, loop: loop?.[3], passes: loop === undefined || span.label !== "Lash" ? [] : [{ ...span, label: "gang 1" }] });
+  }
+  for (const step of steps) {
+    if (step.passes.length < 2 || step.passes[0]!.pass === null) continue;
+    const head = step.passes[0]!;
+    const begins = head.first === 0 || trace[head.first - 1]!.pass !== head.pass;
+    if (head.pass === 1 && begins && head.first < head.last) step.passes[0] = { ...head, first: head.first + 1 };
+    const tail = step.passes.at(-1)!;
+    const wentOn = trace[tail.last + 1] !== undefined && trace[tail.last + 1]!.pass === null;
+    if (wentOn && tail.first < tail.last) step.passes[step.passes.length - 1] = { ...tail, last: tail.last - 1 };
+  }
+  return steps;
+}
+
+/**
+ * Where entry `at` of a run of flow `flow` stands as *Step by step* opens it (#2949), as the fixture's
+ * `variables::opened`: the step's number in the run as its column says it, the first entry of the step or loop that holds
+ * it, and for a loop of passes its label and how many passes ran it. `null` past the trace.
+ */
+export function openedOf(flow: string, trace: readonly Entry[], at: number): { number: number; first: number; looped: { label: string; passes: number } | null } | null {
+  const steps = stepsOf(flow, spansOf(trace), trace);
+  const n = steps.findIndex(({ span }) => span.first <= at && at <= span.last);
+  const step = steps[n];
+  if (step === undefined) return null;
+  const looped = step.passes.some((pass) => pass.pass !== null) ? { label: step.span.label, passes: step.passes.length } : null;
+  return { number: n + 1, first: step.span.first, looped };
+}
+
+/** The kind of the step named `step`, as the fixture's `variables::kind_of`. */
+export const kindOf = (step: string): string => KINDS[step] ?? "Scale read";
+
+/**
+ * What the steps of a transfer's run are as *Step by step* draws them (#2942), as the fixture's `variables::Run`: every
+ * step of the whole trace, a loop's passes inside it (#2946), so a number holds across windows, when each began and
+ * ended, and its parameters.
+ */
+function runOf(flow: string, trace: readonly Entry[]) {
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const rested = endsOf(trace) === undefined ? undefined : trace.at(-1)?.at;
+  /** When what ends at entry `last` ended: as the entry after it began, or where the run came to rest. */
+  const endedAt = (last: number) => trace[last + 1]?.at ?? (last + 1 === trace.length ? rested : undefined);
+  const times = (from: number, to: number) => {
+    const end = endedAt(to);
+    return { began: iso(trace[from]!.at), ...(end === undefined ? {} : { ended: iso(end) }) };
+  };
+  // Each step and pass of the whole trace; a loop's own entries (#2947) lie in none.
+  const spans: Span[] = [];
+  const steps: { first: number; last: number; kind: string }[] = [];
+  const loops: { names: [string, string, string]; first: number; last: number; head: boolean; tail: boolean; passes: { first: number; label: string }[] }[] = [];
+  for (const step of stepsOf(flow, spansOf(trace), trace)) {
+    const looped = step.passes[0]?.pass != null;
+    steps.push({ first: step.span.first, last: step.span.last, kind: looped ? LOOPS.find(([name]) => name === flow)![2] : (KINDS[trace[step.span.first]!.stepName] ?? "Scale read") });
+    if (!looped) {
+      spans.push(step.span);
+      continue;
+    }
+    const names = KEEPS[flow];
+    if (names !== undefined && step.passes.length > 1)
+      loops.push({
+        names,
+        first: step.span.first,
+        last: step.span.last,
+        head: step.passes[0]!.first > step.span.first,
+        tail: step.passes.at(-1)!.last < step.span.last,
+        passes: step.passes.map(({ first, label }) => ({ first, label })),
+      });
+    spans.push(...step.passes);
+  }
+  const text = (text: string) => ({ type: "text" as const, text });
+  const list = (kept: (typeof loops)[number]) => kept.passes.map(({ label }, n) => ({ name: `${kept.names[0]}[${n}]`, label }));
+  return {
+    describe(first: number): Pick<ValueColumn, "number" | "kind" | "began" | "ended"> {
+      const n = steps.findIndex((step) => step.first <= first && first <= step.last);
+      if (n < 0) return {};
+      return { number: String(n + 1), kind: steps[n]!.kind, ...times(steps[n]!.first, steps[n]!.last) };
+    },
+    /** When the pass at entry `first` began and ended (#2946). */
+    times(first: number): Pick<ValueColumn, "began" | "ended"> {
+      const span = spans.find((span) => span.first <= first && first <= span.last);
+      return span === undefined ? {} : times(span.first, span.last);
+    },
+    passedIn({ container }: About, at: number) {
+      const span = spans.find(({ first }) => first === at);
+      if (span === undefined || foundNothing(span)) return [];
+      return [parameter("in", "unit", container, "$container"), ...(span.pass === null ? [] : [parameter("in", "pass", String(span.pass), "position()")])];
+    },
+    cameBack(at: number) {
+      const n = spans.findIndex(({ last }) => last === at);
+      if (n <= 0 || endedAt(at) === undefined || foundNothing(spans[n]!)) return [];
+      // A pass hands its place back as it was passed in (#2947).
+      const pass = spans[n]!.pass;
+      return [parameter("out", "outcome", REST[spans[n]!.tone] ?? "held"), ...(pass === null ? [] : [parameter("out", "pass", String(pass))])];
+    },
+    /**
+     * What a loop's engine writes at entry `at`, `when` there (#2947): its list where it owns its first entry, before
+     * anything; its counter as each pass begins, before what is passed in; and where it owns its last entry, the counter
+     * of every pass, after the rest.
+     */
+    /** The names the loop of the whole run that holds entry `at` keeps (#2947), as a column says them; none outside one. */
+    keepsAt(at: number): Pick<ValueColumn, "keeps"> {
+      const kept = loops.find(({ first, last }) => first <= at && at <= last);
+      return kept === undefined ? {} : { keeps: [...kept.names] };
+    },
+    kept(at: number, when: "before" | "after"): Omit<ValueWrite, "entry" | "at">[] {
+      const kept = loops.find(({ first, last }) => first <= at && at <= last);
+      if (kept === undefined) return [];
+      const counter = (n: number) => ({ name: kept.names[2], after: text(String(n)), ...(n > 0 ? { before: text(String(n - 1)) } : {}) });
+      const writes: Omit<ValueWrite, "entry" | "at">[] = [];
+      if (when === "before" && kept.head && at === kept.first) writes.push(...list(kept).map(({ name, label }) => ({ name, after: text(label) })));
+      const n = kept.passes.findIndex(({ first }) => first === at);
+      if (n >= 0 && when === "before") writes.push(counter(n));
+      if (when === "after" && kept.tail && at === kept.last) writes.push(counter(kept.passes.length));
+      return writes;
+    },
+    /** What a loop's engine kept before entry `at`, where a window begins inside the loop (#2947): its list, and its counter once a pass began. */
+    keptBefore(at: number): { name: string; value: { type: "text"; text: string } }[] {
+      const kept = loops.find(({ first, last }) => first < at && at <= last);
+      if (kept === undefined) return [];
+      const values = kept.head ? list(kept).map(({ name, label }) => ({ name, value: text(label) })) : [];
+      const n = kept.passes.filter(({ first }) => first <= at - 1).length - 1;
+      return n < 0 ? values : [...values, { name: kept.names[2], value: text(String(n)) }];
+    },
+  };
+}
+
 /** A name with the line of a local one, as the fixture's `variables::named`: in the block's writes and values and a trace entry's changes. */
 export const named = (name: string, local: string | null) => ({ name, ...(local === null ? {} : { local: `local to ${local}` }) });
 
@@ -268,25 +470,61 @@ export function valueOf(transfer: string, flow: string, held: HeldValue, stay: V
  * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
  * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
  */
-export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>): ViewBlock {
+export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>, view?: "changes"): ViewBlock {
   const last = end - 1;
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
+  const run = runOf(about.flow, trace);
+  const column = ({ label, tone, first, last }: Span): ValueColumn => ({ label, tone, first, last, state: opening(first) });
+  const spans = spansOf(trace, first, last);
   return {
     type: "values_by_step",
-    columns: spansOf(trace, first, last).map(({ label, tone, first, last }) => ({ label, tone, first, last, state: opening(first) })),
-    writes: trace.slice(first, end).flatMap(({ at, changes }, n) =>
-      changes.map(({ name, local, before, after }) => ({
-        ...named(name, local),
-        entry: first + n,
-        at: new Date(at).toISOString(),
-        ...(before === null ? {} : { before: value(before) }),
-        ...(after === null ? {} : { after: value(after) }),
-      })),
-    ),
-    ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })) } }),
+    view: view ?? "step_by_step",
+    pick: STEP_PICK,
+    columns: stepsOf(about.flow, spans, trace).map(({ span, loop, passes }) => ({
+      ...column(span),
+      ...run.describe(span.first),
+      ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...column(pass), ...run.times(pass.first) })) }),
+      // Whatever passes the window holds: the loop of the whole run keeps them, and writes them in this window too.
+      ...(loop === undefined || passes.length === 0 ? {} : run.keepsAt(span.first)),
+    })),
+    writes: trace.slice(first, end).flatMap(({ at, changes }, n) => {
+      const stamp = (write: Omit<ValueWrite, "entry" | "at">): ValueWrite => ({ ...write, entry: first + n, at: new Date(at).toISOString() });
+      return [
+        ...run.kept(first + n, "before").map(stamp),
+        ...run.passedIn(about, first + n).map(stamp),
+        ...changes.map(({ name, local, before, after }) =>
+          stamp({ ...named(name, local), ...(before === null ? {} : { before: value(before) }), ...(after === null ? {} : { after: value(after) }) }),
+        ),
+        ...run.cameBack(first + n).map(stamp),
+        ...run.kept(first + n, "after").map(stamp),
+      ];
+    }),
+    ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: [...started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })), ...(first > 0 ? run.keptBefore(first) : [])] } }),
     focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
     stands: trace.length - 1,
     ...(end - first === trace.length ? {} : { window: { first, last, total: trace.length } }),
+    ...panelNames(trace, spans, started, KEEPS[about.flow] ?? []),
   };
+}
+
+/** The names of a transfer's keys, which *Step by step*'s panel tags *key* (#2944), as the fixture's `variables::KEYS`. */
+export const KEYS = ["carrier", "container"];
+
+/**
+ * The block's {@link KEYS} and its one name not set yet (#2944), as the fixture's `panel_names`: the first of the
+ * transfer's own names the window writes after its first step that held no value before it.
+ */
+function panelNames(trace: readonly Entry[], spans: readonly Span[], started: readonly Variable[] | null, kept: readonly string[]): { keys: string[]; unset?: string[] } {
+  const head = spans[0];
+  if (head === undefined) return { keys: KEYS };
+  const seen = new Set<string>();
+  for (let at = head.first; at <= spans.at(-1)!.last; at += 1)
+    for (const { name, local, after } of trace[at]!.changes) {
+      // A name the flow's loop keeps is the loop's, never one of the item's (#2947).
+      if (local !== null || after === null || kept.includes(name)) continue;
+      if (at > head.last && !seen.has(name) && !(started ?? []).some((held) => held.name === name)) return { keys: KEYS, unset: [name] };
+      seen.add(name);
+    }
+  return { keys: KEYS };
 }

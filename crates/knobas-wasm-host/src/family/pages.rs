@@ -47,6 +47,37 @@ pub(crate) const WITH_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a page table holds chip and span cells (spec
+/// #2939, #2941): a component built [`Version::before`] it has every such
+/// cell dropped ([`trim_view`], [`trim_rows`]), so it draws as before.
+pub(crate) const CELLS_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
+/// The version from which a values by step block says its `view` and
+/// `pick` (#2942), `keys` and `unset` (#2944); a column its `number`,
+/// `kind`, `began` and `ended` (#2942), `loop` and `passes` (#2946),
+/// `keeps` (#2947), `called` and `lines` (#2945); and a write its `side`
+/// and `expression` (#2942), all of spec #2939. A component built
+/// [`Version::before`] it has each dropped ([`trim_steps`]), so it draws as
+/// before.
+pub(crate) const STEPS_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
+/// The version from which a picture block says its `dialog` and a mark its
+/// `detail` (spec #2939, #2949): a component built [`Version::before`] it
+/// has both dropped ([`trim_pictures`]), so its picture is drawn inline.
+pub(crate) const DIALOG_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -203,12 +234,14 @@ pub(crate) async fn page_view(
 /// `view` if its tables name themselves apart (#2773,
 /// `SourceView::check_tables`), and a failed read naming the adapter and
 /// `path` if they do not: what every page view the host decodes is held
-/// to, [`page_view`]'s and the one handed the payload (#2808).
+/// to, [`page_view`]'s and the one handed the payload (#2808). Held to the
+/// component's version first ([`trim_view`]).
 pub(crate) fn tables_apart(
     source: &WasmSource,
     path: &str,
     view: Option<SourceView>,
 ) -> Result<Option<SourceView>, SourceError> {
+    let view = trimmed(source, view);
     if let Some(Err(error)) = view.as_ref().map(SourceView::check_tables) {
         return Err(SourceError::protocol(format!(
             "{} adapter: page view of {:?}: {error}",
@@ -292,10 +325,115 @@ pub(crate) async fn page_rows(
             (instance, address, table, keys)
         })
         .await?;
-    source.decode_named(
+    let mut rows: Option<Vec<TableRow>> = source.decode_named(
         answer.map_err(convert::error_from(source.needles()))?,
         "page rows",
-    )
+    )?;
+    if let Some(rows) = &mut rows {
+        trim_rows(source.adapter().version(), rows);
+    }
+    Ok(rows)
+}
+
+/// `view`, `source`'s answer, held to its version ([`trim_view`]): what
+/// every view the host decodes passes, an item's and a mirror's as a
+/// page's, so a component built before 1.16.0 draws no chip, no span, no
+/// *Step by step* and no parameter wherever a table or a values by step
+/// block stands (#2941, #2942).
+pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Option<SourceView> {
+    if let Some(view) = &mut view {
+        trim_view(source.adapter().version(), view);
+    }
+    view
+}
+
+/// Drop from `view` what a component built against `version` could not
+/// have drawn: before 1.16.0, every chip and span cell of its tables, each
+/// an empty cell in its place ([`CELLS_FROM`], #2941), every field
+/// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]), and
+/// a picture's dialog ([`trim_pictures`]).
+pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    trim_pictures(version, view);
+    trim_steps(version, view);
+    if version.before(CELLS_FROM) {
+        view.each_block_mut(|block| {
+            if let Block::Table { rows, .. } = block {
+                trim_rows(version, rows);
+            }
+        });
+    }
+}
+
+/// [`trim_view`] for values by step blocks: before [`STEPS_FROM`], every
+/// field it names, so the block draws as before. A loop's passes go with
+/// it, and what they would say with them.
+fn trim_steps(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(STEPS_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| {
+        if let Block::ValuesByStep {
+            view,
+            pick,
+            keys,
+            unset,
+            columns,
+            writes,
+            ..
+        } = block
+        {
+            (*view, *pick) = (None, None);
+            keys.clear();
+            unset.clear();
+            for column in columns {
+                (column.number, column.kind) = (None, None);
+                (column.began, column.ended) = (None, None);
+                column.looped = None;
+                column.passes.clear();
+                column.keeps.clear();
+                column.called.clear();
+                column.lines.clear();
+            }
+            for write in writes {
+                (write.side, write.expression) = (None, None);
+            }
+        }
+    });
+}
+
+/// [`trim_view`] for pictures: before 1.16.0 ([`DIALOG_FROM`], #2949) a
+/// picture's `dialog` and each mark's `detail` are dropped, so the picture
+/// is drawn inline as before.
+fn trim_pictures(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(DIALOG_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| {
+        if let Block::Picture { dialog, marks, .. } = block {
+            *dialog = None;
+            for mark in marks {
+                mark.detail = None;
+            }
+        }
+    });
+}
+
+/// [`trim_view`] for rows read by key: each chip and span cell an empty
+/// cell in its place, before 1.16.0, so a row lines up with its view's
+/// columns.
+pub(crate) fn trim_rows(version: Version, rows: &mut [TableRow]) {
+    use knobas_source::view::ViewValue;
+    if !version.before(CELLS_FROM) {
+        return;
+    }
+    for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+        if matches!(cell, Some(ViewValue::Chip(_) | ViewValue::Span { .. })) {
+            *cell = None;
+        }
+    }
 }
 
 /// `page-draws.page-draw` of `address` from `records` (#2738), a pure
@@ -313,7 +451,7 @@ pub(crate) fn page_draw(
         convert::to_json(address),
         records.iter().map(convert::to_json).collect::<Vec<_>>(),
     );
-    let view: SourceView = super::code_reads::pure(
+    let mut view: SourceView = super::code_reads::pure(
         source,
         Some(index),
         "page-draw",
@@ -321,6 +459,7 @@ pub(crate) fn page_draw(
         &format!("drawing page address {:?} from the mirror", address.path),
         "the page waits for the source",
     )?;
+    trim_view(source.adapter().version(), &mut view);
     if let Err(error) = view.check_tables() {
         tracing::warn!(
             adapter = source.adapter().kind(),
@@ -466,5 +605,274 @@ mod tests {
         let mut descriptor = handing();
         trim(WITH_FROM, &mut descriptor);
         assert_eq!(with_of(&descriptor), ["trace"]);
+    }
+
+    /// A table of a column of each kind before 1.16.0, then a chip column
+    /// and a span column, its row holding a cell of each, and a stray chip
+    /// under the text column.
+    fn table_of_chips() -> SourceView {
+        let block = serde_json::json!({
+            "type": "table", "empty": "None.", "no_match": null,
+            "columns": [
+                { "label": "Flow", "kind": "text" },
+                { "label": "Called", "kind": "chip" },
+                { "label": "Bay", "kind": "number" },
+                { "label": "Ran", "kind": "span" },
+            ],
+            "rows": [{ "key": "1", "cells": [
+                { "type": "chip", "context": "Inbound", "name": "Weigh" },
+                { "type": "chip", "context": "Inbound", "name": "Weigh" },
+                { "type": "number", "number": 4 },
+                { "type": "span", "from": "2026-12-01T12:00:00Z", "to": null },
+            ] }],
+        });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![knobas_source::view::Block::Stack {
+                blocks: vec![serde_json::from_value(block).expect("a table")],
+            }],
+        }])
+    }
+
+    /// A 1.15.0 component's page draws neither a chip nor a span (spec
+    /// #2939, #2941): each such cell is an empty one wherever it stands, in
+    /// its view and in its rows read by key, and every column keeps its
+    /// place, so a row read by key lines up with the view's. A 1.16.0
+    /// component keeps them.
+    #[test]
+    fn a_component_before_1_16_draws_no_chip_and_no_span() {
+        use knobas_source::view::{Block, ViewValue};
+
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let rows_of = |view: &SourceView| match view.every_block().pop().cloned() {
+            Some(Block::Table { columns, rows, .. }) => (columns, rows),
+            _ => panic!("a table: {view:?}"),
+        };
+        let mut view = table_of_chips();
+        trim_view(older, &mut view);
+        let (columns, mut rows) = rows_of(&view);
+        assert_eq!(columns, rows_of(&table_of_chips()).0);
+        let bare = [None, None, Some(ViewValue::Number { number: 4 }), None];
+        assert_eq!(rows[0].cells, bare);
+
+        let (_, mut read) = rows_of(&table_of_chips());
+        trim_rows(older, &mut read);
+        assert_eq!(read[0].cells, bare);
+
+        let mut view = table_of_chips();
+        trim_view(CELLS_FROM, &mut view);
+        assert_eq!(view, table_of_chips());
+        let (_, mut read) = rows_of(&table_of_chips());
+        trim_rows(CELLS_FROM, &mut read);
+        rows = rows_of(&table_of_chips()).1;
+        assert_eq!(read, rows);
+    }
+
+    /// A values by step block of one step, saying every field 1.16.0 adds:
+    /// its view and pick, the column's number, kind and instants, its loop
+    /// and two passes (#2946), and a
+    /// parameter with an expression beside a write of the item's own.
+    fn steps_block() -> SourceView {
+        let block = serde_json::json!({
+            "type": "values_by_step", "view": "step_by_step", "pick": "step",
+            "columns": [{
+                "label": "Lift", "tone": "ok", "first": 0, "last": 1,
+                "number": "1", "kind": "Crane move",
+                "began": "2026-12-01T12:00:00Z", "ended": "2026-12-01T12:00:10Z",
+                "loop": "once for each lift", "keeps": ["lifts", "lift"], "passes": [
+                    { "label": "lift 1", "tone": "ok", "first": 0, "last": 0 },
+                    { "label": "lift 2", "tone": "ok", "first": 1, "last": 1 },
+                ],
+            }],
+            "writes": [
+                { "entry": 0, "name": "unit", "at": "2026-12-01T12:00:00Z",
+                  "after": { "type": "text", "text": "QWRU 1" },
+                  "side": "in", "expression": "$container" },
+                { "entry": 1, "name": "bay", "at": "2026-12-01T12:00:05Z",
+                  "after": { "type": "text", "text": "B29" } },
+            ],
+        });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Variables".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![knobas_source::view::Block::Stack {
+                blocks: vec![serde_json::from_value(block).expect("a values by step block")],
+            }],
+        }])
+    }
+
+    /// A 1.15.0 component's values by step block draws as before 1.16.0
+    /// (spec #2939, #2942): no fixed view, no pick, no number, kind,
+    /// instants, loop or passes on a column, and no side or expression on a write, each
+    /// write kept. A 1.16.0 component keeps them all.
+    #[test]
+    fn a_component_before_1_16_draws_its_values_by_step_as_before() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut view = steps_block();
+        trim_view(older, &mut view);
+        let bare = serde_json::json!({
+            "type": "values_by_step",
+            "columns": [{ "label": "Lift", "tone": "ok", "first": 0, "last": 1 }],
+            "writes": [
+                { "entry": 0, "name": "unit", "at": "2026-12-01T12:00:00Z",
+                  "after": { "type": "text", "text": "QWRU 1" } },
+                { "entry": 1, "name": "bay", "at": "2026-12-01T12:00:05Z",
+                  "after": { "type": "text", "text": "B29" } },
+            ],
+        });
+        let blocks = view.every_block();
+        assert_eq!(
+            serde_json::to_value(blocks.last().expect("the block")).expect("json"),
+            serde_json::to_value(
+                serde_json::from_value::<knobas_source::view::Block>(bare).expect("bare")
+            )
+            .expect("json"),
+        );
+
+        let mut view = steps_block();
+        trim_view(STEPS_FROM, &mut view);
+        assert_eq!(view, steps_block());
+    }
+
+    /// What a step called and its lines (spec #2939, #2945): a 1.15.0
+    /// component's columns carry neither; a 1.16.0 one keeps both.
+    #[test]
+    fn a_component_before_1_16_says_nothing_a_step_called_nor_its_lines() {
+        let called = || {
+            let block = serde_json::json!({
+                "type": "values_by_step",
+                "columns": [{ "label": "Lift", "tone": "err", "first": 0, "last": 0,
+                              "called": [{ "context": "Lane rail", "name": "Restow" }],
+                              "lines": [{ "tone": "err", "text": "Stopped" }] }],
+                "writes": [],
+            });
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Variables".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("a values by step block")],
+            }])
+        };
+        let mut view = called();
+        trim_view(
+            Version {
+                major: 1,
+                minor: 15,
+                patch: 0,
+            },
+            &mut view,
+        );
+        let Some(knobas_source::view::Block::ValuesByStep { columns, .. }) =
+            view.every_block().pop()
+        else {
+            panic!("the block");
+        };
+        assert_eq!(
+            (columns[0].called.len(), columns[0].lines.len()),
+            (0, 0),
+            "dropped before 1.16.0"
+        );
+        let mut view = called();
+        trim_view(STEPS_FROM, &mut view);
+        assert_eq!(view, called());
+    }
+
+    /// *Step by step*'s panel names (spec #2939, #2944): a 1.15.0
+    /// component's block names no keys and nothing unset; a 1.16.0 one keeps
+    /// both.
+    #[test]
+    fn a_component_before_1_16_names_no_keys_and_nothing_unset() {
+        let panel = || {
+            let block = serde_json::json!({
+                "type": "values_by_step",
+                "columns": [{ "label": "Lift", "tone": "ok", "first": 0, "last": 0 }],
+                "writes": [],
+                "keys": ["container"], "unset": ["sealedBy"],
+            });
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Variables".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("a values by step block")],
+            }])
+        };
+        let mut view = panel();
+        trim_view(
+            Version {
+                major: 1,
+                minor: 15,
+                patch: 0,
+            },
+            &mut view,
+        );
+        let Some(knobas_source::view::Block::ValuesByStep { keys, unset, .. }) =
+            view.every_block().pop()
+        else {
+            panic!("the block");
+        };
+        assert_eq!((keys.len(), unset.len()), (0, 0), "dropped before 1.16.0");
+        let mut view = panel();
+        trim_view(STEPS_FROM, &mut view);
+        assert_eq!(view, panel());
+    }
+
+    /// A picture drawn as a dialog, a mark with a detail (spec #2939, #2949).
+    fn dialog_picture() -> SourceView {
+        let block = serde_json::json!({ "type": "picture", "dialog": "Model",
+            "file": { "key": "model-load", "path": "Load/model", "content_type": "image/png",
+                      "unchanging": true },
+            "marks": [{ "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok",
+                        "state": { "step": ["0"] },
+                        "detail": { "facts": [{ "label": "Kind", "value": "Start", "tone": null }] } }] });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Overview".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![knobas_source::view::Block::Stack {
+                blocks: vec![serde_json::from_value(block).expect("a picture")],
+            }],
+        }])
+    }
+
+    /// A 1.15.0 component's picture has no `dialog` and its marks no
+    /// `detail` (spec #2939, #2949): it is drawn inline, as before 1.16.0.
+    /// A 1.16.0 component keeps both.
+    #[test]
+    fn a_component_before_1_16_draws_its_picture_inline() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut view = dialog_picture();
+        trim_view(older, &mut view);
+        let blocks = view.every_block();
+        let json = serde_json::to_value(blocks.last().expect("the picture")).expect("json");
+        assert_eq!(json.get("dialog"), None, "{json}");
+        assert_eq!(json["marks"][0].get("detail"), None, "{json}");
+        assert_eq!(
+            json["marks"][0]["state"]["step"][0], "0",
+            "the rest kept: {json}"
+        );
+
+        let mut view = dialog_picture();
+        trim_view(DIALOG_FROM, &mut view);
+        assert_eq!(view, dialog_picture());
     }
 }

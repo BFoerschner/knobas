@@ -36,16 +36,16 @@
  * pace, drawing the lane's settings as a form (`lane-settings.ts`) with the lane's history beside it (#2876); its *Save*
  * and a version's *Revert…* keep what they set.
  */
-import type { EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { Chip, EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
-import { DIAGRAM_TAB, diagramOf } from "./pictures";
+import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
-import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -59,7 +59,7 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in", MESSAGE_PICK, "from"];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -246,20 +246,81 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
     type: "table",
     columns: [
       column("", "state", px(26)),
-      column("Transfer", "key", { type: "between", least: 150, most: 210 }),
-      column("Container", "mono", px(128)),
-      column("Flow", "text", { type: "wrap", px: 64 }),
-      column("Step", "steps", px(84)),
+      column("Transfer", "key", { type: "between", least: 140, most: 210 }),
+      column("Container", "mono", px(116)),
+      // The lane and the flow as a chip in the flow's place, and the transfer's run on one scale in its start's (spec
+      // #2939, #2941), as the 1.16.0 fixture: every other column keeps its place, and the table is as wide as before.
+      // The chip's least holds a flow's whole name and count, and a part of its lane, at 1440 px: its room comes from
+      // *Transfer*, *Container*, *Step*, *Bay*, *Manifest*, *Run* and *Took*, each drawn as narrow as what it holds.
+      column("Lane and flow", "chip", { type: "between", least: 162, most: 240 }),
+      column("Step", "steps", px(72)),
       column("At", "text", { type: "wrap", px: 64 }),
-      column("Bay", "number", px(56)),
-      column("Manifest", "size", px(84)),
-      column("Started", "instant", px(84)),
-      column("Took", "duration", px(84)),
+      column("Bay", "number", px(44)),
+      column("Manifest", "size", px(68)),
+      column("Run", "span", px(68)),
+      column("Took", "duration", px(68)),
     ],
     rows,
     empty,
     no_match: null,
   };
+}
+
+/** The lane and the flow the yard no longer runs together, as the fixture's `lanes::GONE`: its chip is gone (#2941). */
+export const GONE_CHIP = { lane: "Rail lane", flow: "Restow" };
+
+/** A chip of `named`, a flow or a step, on the lane keyed `lane`, opening the yard at it; gone where the yard no longer runs the two (#2945). */
+function laneChip(lane: string, named: string): Chip {
+  const name = LANES.find((one) => one.split(" ")[0]!.toLowerCase() === lane)!;
+  return name === GONE_CHIP.lane && named === GONE_CHIP.flow ? { context: "", name: named, count: null, path: null, gone: true } : { context: name, name: named, count: null, path: "", state: { scope: [lane] } };
+}
+
+/**
+ * `block`, a transfer's values by step block, with what each step called and its lines (spec #2939, #2945), as the
+ * fixture's `variables::hand_calls`: a `Lift` calls its lane's `Restow`, gone on the rail lane; each `err` or `warn`
+ * entry of a step or a pass, its heading aside, is a line, an error naming the lane and the step it stopped at in a chip.
+ */
+function withCalls(block: ViewBlock, trace: readonly Entry[], lane: string): ViewBlock {
+  if (block.type !== "values_by_step") return block;
+  const calls = (column: ValueColumn): ValueColumn => {
+    const entries = trace.slice(column.first, column.last + 1);
+    const lines = entries.filter((e) => !e.heading && (e.tone === "err" || e.tone === "warn")).map((e) => ({ tone: e.tone, text: e.text, ...(e.tone === "err" ? { chips: [laneChip(lane, e.stepName)] } : {}) }));
+    return {
+      ...column,
+      ...(entries.some((e) => e.heading && e.stepName === "Lift") ? { called: [laneChip(lane, "Restow")] } : {}),
+      ...(lines.length === 0 ? {} : { lines }),
+    };
+  };
+  return { ...block, columns: block.columns.map((column) => ({ ...calls(column), ...(column.passes === undefined ? {} : { passes: column.passes.map(calls) }) })) };
+}
+
+/** An instant in ms as RFC 3339 to the second, as the fixture spells one. */
+const spelled = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+/**
+ * Transfer's chip and span cells (spec #2939, #2941), as the fixture's `chip_and_span`: its lane and flow, opening the
+ * lane on the yard, `×N` for a flow whose loop runs N passes, gone where the yard no longer runs the flow on the lane; and
+ * its run from its start to its end, open while it runs, its loop's passes by `place` in pieces, cut at `until`.
+ */
+function chipAndSpan(lane: string, flow: string, course: ReturnType<typeof courseOf>, place: number, started: number, ended: number | null, now: number): [TableRow["cells"][number], TableRow["cells"][number]] {
+  const laneKey = lane.split(" ")[0]!.toLowerCase();
+  const gone = lane === GONE_CHIP.lane && flow === GONE_CHIP.flow;
+  const chip: TableRow["cells"][number] = gone
+    ? { type: "chip", context: "", name: flow, count: null, path: null, gone: true }
+    : { type: "chip", context: lane, name: flow, count: course.repeats?.[2] ?? null, path: "", state: { scope: [laneKey] } };
+  const until = ended ?? now;
+  const pieces: { from: string; to: string }[] = [];
+  if (course.repeats !== null) {
+    const [first, last, passes] = course.repeats;
+    const long = last + 1 - first;
+    const at = (n: number) => Math.min(until, started + n * course.stepSecs * 1000);
+    for (let pass = 1; pass <= passes; pass++) {
+      const begins = first + long * (pass - 1);
+      if (begins > place) break;
+      pieces.push({ from: spelled(at(begins - 1)), to: spelled(at(begins - 1 + long)) });
+    }
+  }
+  return [chip, { type: "span", from: spelled(started), to: ended === null ? null : spelled(ended), ...(pieces.length > 0 ? { pieces } : {}) }];
 }
 
 /** One of the yard's transfers at an instant: its row, and what its address says. */
@@ -478,6 +539,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
       sub: `At ${steps[step - 1]!}, step ${step} of ${steps.length}`,
       facts: [["Lane", lane], ["Flow", flow], ["Container", container], ["Bay", String(bay)]] as [string, string][],
     };
+    const [chip, span] = chipAndSpan(lane, flow, course, place, started, ended ? started + took * 1000 : null, now);
     const row: TableRow = {
       key,
       path: `transfer/${key}`,
@@ -489,12 +551,12 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "state", word: state, tone: TONE[state] },
         { type: "key", key, second: lane },
         { type: "mono", text: container },
-        { type: "text", text: flow },
+        chip,
         { type: "steps", step, of: steps.length, tone: TONE[state] },
         { type: "text", text: steps[step - 1]! },
         { type: "number", number: bay },
         { type: "size", bytes: 800 + i * 3071 },
-        { type: "instant", at },
+        span,
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
     };
@@ -657,13 +719,24 @@ function shownOf(trace: Entry[], one: Transfer, state: PageAddress["state"]): Sh
   const newest = Math.max(0, trace.length - TIMELINE_ENTRIES);
   let first = Math.min(number("from") ?? newest, newest);
   const picked = state["tab"]?.[0] === MESSAGES_TAB ? state[MESSAGE_PICK]?.[0] : undefined;
-  const at = picked === undefined ? number("entry") : messageEntry(picked, one.row.key, one.about.flow, trace);
+  const at = picked === undefined ? entryOf(state) : messageEntry(picked, one.row.key, one.about.flow, trace);
   if (at !== undefined && at < trace.length && (at < first || at >= first + TIMELINE_ENTRIES)) first = Math.min(at - (at % TIMELINE_ENTRIES), newest);
   const end = Math.min(trace.length, first + TIMELINE_ENTRIES);
   const chosen = number("entry");
   const stay = { ...(chosen === undefined ? {} : { entry: [String(chosen)] }), ...(end === trace.length ? {} : { from: [String(first)] }) };
   const places = trace.slice(first, end).flatMap((entry) => (entry.heading ? messagesWrittenAt(one.about.flow, entry.step, entry.pass) : []));
   return { first, end, part: end - first < trace.length ? { window: { first, last: end - 1, total: trace.length }, places } : null, stay };
+}
+
+/**
+ * The entry the view state `state` leads to, as the fixture's `entry_of`: on *Variables* the step *Step by step* opens
+ * (#2942), and on *Changes* the same one (#2948), the part of its `step` before any `/`, else the `entry` it names.
+ */
+function entryOf(state: PageAddress["state"]): number | undefined {
+  const number = (said: string | undefined) => (/^\d+$/.test(said ?? "") ? Number(said) : undefined);
+  const tab = state["tab"]?.[0];
+  const step = tab === VARIABLES_TAB || tab === CHANGES_TAB ? number(state[STEP_PICK]?.[0]?.split("/")[0]) : undefined;
+  return step ?? number(state["entry"]?.[0]);
 }
 
 /** The view state that opens *Trace* at entry `at` in the window `shown`, as the fixture's `Shown::opening`. */
@@ -847,6 +920,7 @@ function timesOf(row: TableRow): [string, string][] {
   const times: [string, string][] = [];
   for (const cell of row.cells) {
     if (cell?.type === "instant") times.push(["Started", cell.at]);
+    if (cell?.type === "span") times.push(["Started", cell.from]);
     if (cell?.type === "duration") times.push(["Took", `${lasted(cell.seconds)}${cell.since === null ? "" : " so far"}`]);
   }
   return times;
@@ -873,7 +947,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   }
   const { title, chip, sub, facts } = found.head;
   const trace = traced ? traceOf(found) : null;
-  const entry = /^\d+$/.test(state["entry"]?.[0] ?? "") ? Number(state["entry"]![0]) : undefined;
+  const entry = entryOf(state);
   // The mirror's record draws no trace, but says which entries its messages come from, as the fixture's does.
   const shown = shownOf(trace ?? traceOf(found), found, state);
   // Its row's actions, each naming the transfer, since the address is no item (#2748).
@@ -896,20 +970,30 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Messages", key: "tab", value: MESSAGES_TAB },
         // What it held by step (#2862), as the fixture's 1.14.0 build names it.
         { name: "Variables", key: "tab", value: VARIABLES_TAB },
+        // The same block folded (#2948), as the fixture's 1.16.0 build names it.
+        { name: "Changes", key: "tab", value: CHANGES_TAB },
         // Its flow's picture (#2866), as the fixture's 1.14.0 build names it.
         { name: "Diagram", key: "tab", value: DIAGRAM_TAB },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace, found, shown)]),
+    // Its picture as a dialog (#2949), on every tab, as the fixture's 1.16.0 build sends it.
+    ...(trace === null ? [] : [modelOf(key, found.about.flow, trace)].filter((block) => block !== null)),
     ...(tab === "trace"
       ? trace === null
         ? []
         : [timelineOf(trace, found, entry, shown)]
       : tab === MESSAGES_TAB
         ? [messagesOf(key, flowOf(found), found.steps, chip === "failed", shown.part)]
-        : tab === VARIABLES_TAB
+        : tab === VARIABLES_TAB || tab === CHANGES_TAB
           ? trace === null
             ? []
-            : [valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown))]
+            : [
+                withCalls(
+                  valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown), tab === CHANGES_TAB ? "changes" : undefined),
+                  trace,
+                  found.lane,
+                ),
+              ]
           : tab === DIAGRAM_TAB
             ? trace === null
               ? []

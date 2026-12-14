@@ -7,7 +7,7 @@
 use knobas_source::Tone;
 use knobas_source::instance::SourceInstance;
 use knobas_source::page::PageAddress;
-use knobas_source::view::{Block, HeldValue, SourceView, VALUE_TEXT};
+use knobas_source::view::{Block, HeldValue, SourceView, VALUE_TEXT, WriteSide};
 use knobas_source::{Source, SourceError};
 use knobas_wasm_host::WasmAdapter;
 use serde_json::json;
@@ -395,6 +395,8 @@ fn word(row: &knobas_source::table::TableRow, at: usize) -> String {
     match &row.cells[at] {
         Some(knobas_source::view::ViewValue::State { word, .. }) => word.clone(),
         Some(knobas_source::view::ViewValue::Text { text }) => text.clone(),
+        // From 1.16.0 the flow is a chip's name (#2941).
+        Some(knobas_source::view::ViewValue::Chip(chip)) => chip.name.clone(),
         other => panic!("a word: {other:?}"),
     }
 }
@@ -657,12 +659,22 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
             focus,
             stands,
             window,
+            ..
         }) = view.sections[0].blocks.last().cloned()
         else {
             panic!("the tab ends in its values: {view:?}");
         };
+        // A loop's passes as columns of their own, as the grid draws them
+        // since 1.16.0 (#2946); this test is of the columns before that.
+        let columns = columns.into_iter().flat_map(|column| {
+            if column.passes.len() > 1 {
+                column.passes
+            } else {
+                vec![column]
+            }
+        });
         Values {
-            columns,
+            columns: columns.collect(),
             writes,
             before,
             focus,
@@ -768,6 +780,466 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
     assert!(!json.contains("Variables"), "{json}");
     let types = block_types(older.as_ref(), &address).await;
     assert!(!types.contains(&"values_by_step".to_owned()), "{types:?}");
+}
+
+/// *Step by step* crosses typed from the 1.16.0 build (spec #2939, #2942) on
+/// a transfer's *Variables* tab: the block names its view and the key
+/// `step` that holds the open step, each column its number in the whole run,
+/// its kind and its instants, and the writes a step's parameters passed in
+/// and handed back, some with the expression that produced them. A step
+/// held in the address is read as an entry: the long *Tally* answers the
+/// window that holds it. The 1.15.0 build hands none of it and draws the
+/// tab as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn step_by_step_crosses_typed_and_a_1_15_component_draws_as_before() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let one = |flow: &str, state: &str| {
+        let found = rows
+            .iter()
+            .find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let read = async |source: &dyn Source, address: &PageAddress| {
+        let view = source.page_view(address).await.unwrap().unwrap();
+        match view.sections[0].blocks.last().cloned() {
+            Some(block @ Block::ValuesByStep { .. }) => block,
+            other => panic!("the tab ends in its values: {other:?}"),
+        }
+    };
+    let Block::ValuesByStep {
+        view,
+        pick,
+        columns,
+        writes,
+        ..
+    } = read(source.as_ref(), &variables_tab(&one("Load", "done"))).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (view.as_deref(), pick.as_deref()),
+        (Some("step_by_step"), Some("step"))
+    );
+    let numbers: Vec<_> = columns.iter().map(|c| c.number.as_deref()).collect();
+    assert_eq!(
+        numbers,
+        [Some("1"), Some("2"), Some("3"), Some("4"), Some("5")]
+    );
+    assert_eq!(columns[1].kind.as_deref(), Some("Crane move"));
+    assert_eq!(
+        (columns[0].began.as_deref(), columns[0].ended.as_deref()),
+        (
+            Some(
+                &writes
+                    .iter()
+                    .find(|w| w.entry == columns[0].first)
+                    .unwrap()
+                    .at[..]
+            ),
+            columns[1].began.as_deref()
+        ),
+        "a step ends as the next begins"
+    );
+    assert!(columns.iter().all(|c| c.ended.is_some()), "a done transfer");
+    let params = |first: u64, side: WriteSide| -> Vec<(String, Option<String>)> {
+        let of = writes.iter().filter(|w| w.side == Some(side));
+        of.filter(|w| {
+            (first..=columns.iter().find(|c| c.first == first).unwrap().last).contains(&w.entry)
+        })
+        .map(|w| (w.name.clone(), w.expression.clone()))
+        .collect()
+    };
+    assert_eq!(
+        params(columns[0].first, WriteSide::In),
+        [("unit".to_owned(), Some("$container".to_owned()))]
+    );
+    assert_eq!(
+        params(columns[0].first, WriteSide::Out),
+        [],
+        "the first hands nothing back"
+    );
+    assert_eq!(
+        params(columns[1].first, WriteSide::Out),
+        [("outcome".to_owned(), None)]
+    );
+
+    // A step of an older window in the address opens that window.
+    let tally = one("Tally", "failed");
+    let mut at_three = variables_tab(&tally);
+    at_three.state.insert("step".into(), vec!["3".into()]);
+    let Block::ValuesByStep {
+        window, columns, ..
+    } = read(source.as_ref(), &at_three).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(window.map(|w| (w.first, w.last)), Some((0, 499)));
+    let tally_loop = columns.last().unwrap();
+    assert_eq!(
+        (tally_loop.number.as_deref(), tally_loop.passes.len() > 100),
+        (Some("3"), true),
+        "the window cuts the tally's loop, its passes in it"
+    );
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    let block = read(older.as_ref(), &variables_tab(&one("Load", "done"))).await;
+    let json = serde_json::to_string(&block).unwrap();
+    for field in [
+        "\"view\"",
+        "\"pick\"",
+        "\"number\"",
+        "\"kind\"",
+        "\"began\"",
+        "\"side\"",
+        "\"expression\"",
+        "\"loop\"",
+        "\"passes\"",
+    ] {
+        assert!(!json.contains(field), "{field} in {json}");
+    }
+}
+
+/// *Step by step*'s panel names cross (spec #2939, #2944): a transfer's
+/// two keys, and the one name it declares that holds no value before the
+/// window, written by a later step than the first. A 1.15.0 component
+/// names neither.
+#[tokio::test]
+async fn the_panel_s_keys_and_unset_name_cross_and_a_1_15_component_names_neither() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let load = rows
+        .iter()
+        .find(|row| word(row, 3) == "Load" && word(row, 0) == "done")
+        .expect("the yard holds one")
+        .key
+        .clone();
+    let read = async |source: &dyn Source| {
+        let view = source
+            .page_view(&variables_tab(&load))
+            .await
+            .unwrap()
+            .unwrap();
+        match view.sections[0].blocks.last().cloned() {
+            Some(block @ Block::ValuesByStep { .. }) => block,
+            other => panic!("the tab ends in its values: {other:?}"),
+        }
+    };
+    let Block::ValuesByStep {
+        keys,
+        unset,
+        columns,
+        writes,
+        before,
+        ..
+    } = read(source.as_ref()).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(keys, ["carrier", "container"]);
+    let [name] = &unset[..] else {
+        panic!("one name not set yet: {unset:?}")
+    };
+    let held = before
+        .iter()
+        .flat_map(|b| &b.values)
+        .any(|v| &v.name == name);
+    assert!(!held, "{name} held no value before the first step");
+    let set = writes
+        .iter()
+        .find(|w| &w.name == name)
+        .expect("a later step sets it");
+    assert!(
+        set.side.is_none() && set.local.is_none() && set.entry > columns[0].last,
+        "the item's own, set after the first step: {set:?}"
+    );
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    let json = serde_json::to_string(&read(older.as_ref()).await).unwrap();
+    for field in ["\"keys\"", "\"unset\""] {
+        assert!(!json.contains(field), "{field} in {json}");
+    }
+}
+
+/// What a step called and its lines cross (spec #2939, #2945): a failed
+/// transfer's failed step carries its error line in `err`, naming its lane
+/// and the step in a chip on the page's keys; a rail transfer's `Lift` calls the
+/// lane's `Restow`, which the yard no longer runs, so the call is gone and
+/// leads nowhere. A 1.15.0 component hands neither.
+#[tokio::test]
+async fn what_a_step_called_and_its_lines_cross_and_a_1_15_component_hands_neither() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let columns = async |source: &dyn Source, key: &str| {
+        let view = source
+            .page_view(&variables_tab(key))
+            .await
+            .unwrap()
+            .unwrap();
+        match view.sections[0].blocks.last().cloned() {
+            Some(Block::ValuesByStep { columns, .. }) => columns,
+            other => panic!("the tab ends in its values: {other:?}"),
+        }
+    };
+    let failed = rows
+        .iter()
+        .find(|row| {
+            word(row, 0) == "failed"
+                && ["Load", "Discharge", "Restow"].contains(&word(row, 3).as_str())
+        })
+        .expect("the yard holds a failed transfer")
+        .key
+        .clone();
+    let steps = columns(source.as_ref(), &failed).await;
+    let stopped = steps
+        .iter()
+        .find(|c| !c.lines.is_empty())
+        .expect("a step with a line");
+    let line = &stopped.lines[0];
+    assert_eq!(
+        (stopped.tone, line.tone),
+        (Tone::Err, Tone::Err),
+        "{stopped:?}"
+    );
+    assert!(line.text.contains("failed"), "{line:?}");
+    let chip = &line.chips[0];
+    assert_eq!(
+        (chip.name.as_str(), chip.gone, chip.path.as_deref()),
+        (stopped.label.as_str(), false, Some("")),
+        "the lane and the step it stopped at: {chip:?}"
+    );
+    assert_eq!(
+        chip.state.keys().collect::<Vec<_>>(),
+        ["scope"],
+        "on the page's keys"
+    );
+
+    let rail = rows
+        .iter()
+        .find(|row| {
+            row.key.starts_with("rail-")
+                && ["Load", "Discharge"].contains(&word(row, 3).as_str())
+                && word(row, 0) == "done"
+        })
+        .expect("the yard holds a done rail transfer that lifts")
+        .key
+        .clone();
+    let steps = columns(source.as_ref(), &rail).await;
+    let lift = steps.iter().find(|c| c.label == "Lift").expect("a Lift");
+    assert_eq!(lift.called.len(), 1);
+    let call = &lift.called[0];
+    assert_eq!(
+        (
+            call.name.as_str(),
+            call.gone,
+            call.path.as_deref(),
+            call.state.len()
+        ),
+        ("Restow", true, None, 0)
+    );
+    assert!(
+        steps
+            .iter()
+            .filter(|c| c.label != "Lift")
+            .all(|c| c.called.is_empty())
+    );
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    for key in [&failed, &rail] {
+        let view = older.page_view(&variables_tab(key)).await.unwrap().unwrap();
+        let json = serde_json::to_string(&view).unwrap();
+        for field in ["\"called\"", "\"lines\""] {
+            assert!(!json.contains(field), "{field} in {json}");
+        }
+    }
+}
+
+/// A loop's passes cross nested under its column (spec #2939, #2946): a
+/// count's twelve bays under one row that says what it runs over, a load's
+/// `Lash` a loop of one pass and its `Seal` one that found nothing, and the
+/// long tally's loop cut at the newest window. A 1.15.0 component draws
+/// every pass as a column of its own, as before.
+#[tokio::test]
+async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let one = |flow: &str, state: &str| {
+        let found = rows
+            .iter()
+            .find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let columns = async |source: &dyn Source, key: &str| {
+        let view = source
+            .page_view(&variables_tab(key))
+            .await
+            .unwrap()
+            .unwrap();
+        match view.sections[0].blocks.last().cloned() {
+            Some(Block::ValuesByStep {
+                columns,
+                window,
+                writes,
+                ..
+            }) => (columns, window, writes),
+            other => panic!("the tab ends in its values: {other:?}"),
+        }
+    };
+    let said =
+        |columns: &[knobas_source::view::ValueColumn]| -> Vec<(String, Option<String>, usize)> {
+            columns
+                .iter()
+                .map(|c| (c.label.clone(), c.looped.clone(), c.passes.len()))
+                .collect()
+        };
+
+    let (count, _, writes) = columns(source.as_ref(), &one("Count", "done")).await;
+    assert_eq!(
+        said(&count),
+        [
+            ("Open".to_owned(), None, 0),
+            (
+                "Count bays".to_owned(),
+                Some("once for each bay of the lane".to_owned()),
+                12
+            ),
+            ("Close".to_owned(), None, 0),
+        ]
+    );
+    let bays = &count[1];
+    let labels: Vec<_> = bays.passes.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels[..3], ["B01", "B02", "B03"]);
+    assert_eq!(
+        (bays.first, bays.last),
+        (bays.passes[0].first - 1, bays.passes[11].last + 1),
+        "the loop covers its passes, and owns the entry before them and the one after (#2947)"
+    );
+    // What the loop keeps (#2947): a list, the entry it stands at and its
+    // counter, its list set up at its own first entry and its counter
+    // counted at its own last.
+    assert_eq!(bays.keeps, ["bays", "bay", "index"]);
+    let text = |write: &knobas_source::view::ValueWrite| match &write.after {
+        Some(knobas_source::view::HeldValue::Text { text, .. }) => text.clone(),
+        other => panic!("a text: {other:?}"),
+    };
+    let at = |entry: u64| -> Vec<(String, String)> {
+        let here = writes
+            .iter()
+            .filter(|w| w.entry == entry && w.side.is_none());
+        here.filter(|w| {
+            bays.keeps
+                .iter()
+                .any(|k| w.name == *k || w.name.starts_with(&format!("{k}[")))
+        })
+        .map(|w| (w.name.clone(), text(w)))
+        .collect()
+    };
+    let head = at(bays.first);
+    assert_eq!(
+        head.len(),
+        13,
+        "twelve entries of the list, and the bay: {head:?}"
+    );
+    assert_eq!(
+        (&head[0], &head[11], head.last().unwrap()),
+        (
+            &("bays[0]".to_owned(), "B01".to_owned()),
+            &("bays[11]".to_owned(), "B12".to_owned()),
+            &("bay".to_owned(), "B01".to_owned())
+        )
+    );
+    assert_eq!(
+        at(bays.passes[5].first),
+        [
+            ("index".to_owned(), "5".to_owned()),
+            ("bay".to_owned(), "B06".to_owned())
+        ]
+    );
+    assert_eq!(at(bays.last), [("index".to_owned(), "12".to_owned())]);
+    assert_eq!(
+        (
+            bays.number.as_deref(),
+            bays.kind.as_deref(),
+            count[2].number.as_deref()
+        ),
+        (Some("2"), Some("Subflow"), Some("3")),
+        "a loop is one step of the run"
+    );
+    assert!(
+        bays.began < bays.passes[0].began && bays.passes[11].ended < bays.ended,
+        "a loop runs from its own first entry to its own last (#2947)"
+    );
+    assert!(
+        bays.passes
+            .iter()
+            .all(|p| p.number.is_none() && p.began.is_some()),
+        "a pass has its times and no number"
+    );
+
+    let (load, ..) = columns(source.as_ref(), &one("Load", "done")).await;
+    let lash = load
+        .iter()
+        .find(|c| c.label == "Lash")
+        .expect("a load lashes");
+    assert_eq!(
+        (
+            lash.looped.as_deref(),
+            lash.passes.len(),
+            (lash.passes[0].first, lash.passes[0].last)
+        ),
+        (
+            Some("once for each lashing gang"),
+            1,
+            (lash.first, lash.last)
+        ),
+        "a loop that ran once"
+    );
+    let seal = load
+        .iter()
+        .find(|c| c.label == "Seal")
+        .expect("a load seals");
+    assert_eq!(
+        (seal.looped.as_deref(), seal.passes.len()),
+        (Some("once for each customs hold"), 0),
+        "a loop that found nothing"
+    );
+
+    let (tally, window, _) = columns(source.as_ref(), &one("Tally", "failed")).await;
+    let window = window.expect("the long tally is a window");
+    let boxes = tally.last().expect("the tally ends in its loop");
+    assert_eq!(
+        (
+            boxes.first,
+            boxes.passes[0].first,
+            boxes.passes.last().unwrap().last
+        ),
+        (window.first, window.first, window.last),
+        "the newest window cuts the loop at its start"
+    );
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    let (flat, ..) = columns(older.as_ref(), &one("Count", "done")).await;
+    assert_eq!(flat.len(), 14, "Open, twelve bays and Close");
+    assert!(
+        flat.iter()
+            .all(|c| c.looped.is_none() && c.passes.is_empty())
+    );
 }
 
 /// Every tab of every transfer of `source`'s yard, where its first step
@@ -910,14 +1382,75 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     windows.insert(window.map(|w| (w.first, w.last, w.total)));
                 }
                 Block::ValuesByStep {
+                    columns,
                     writes,
                     before,
                     window,
+                    keys,
+                    unset,
                     ..
                 } => {
+                    // A loop's nested passes (#2946): several, one, none,
+                    // and one the window cuts.
+                    let loops = || columns.iter().filter(|c| c.looped.is_some());
+                    case(
+                        loops().any(|c| c.passes.len() > 1),
+                        "a loop of several passes",
+                    );
+                    case(loops().any(|c| c.passes.len() == 1), "a loop of one pass");
+                    case(
+                        loops().any(|c| c.passes.is_empty()),
+                        "a loop that found nothing",
+                    );
+                    case(
+                        loops().any(|c| window.is_some_and(|w| w.first > 0 && c.first == w.first)),
+                        "a loop the window cuts",
+                    );
+                    // What a loop keeps (#2947): a list among its names.
+                    case(
+                        loops().any(|c| {
+                            let list = |k: &String| {
+                                writes.iter().any(|w| w.name.starts_with(&format!("{k}[")))
+                            };
+                            c.keeps.len() > 1 && c.keeps.iter().any(list)
+                        }),
+                        "a loop that keeps names, a list among them",
+                    );
+                    let side = |side| writes.iter().any(|w| w.side == Some(side));
+                    case(side(WriteSide::In), "a parameter passed in");
+                    case(side(WriteSide::Out), "a parameter that came back");
+                    case(
+                        writes.iter().any(|w| w.expression.is_some()),
+                        "an expression",
+                    );
                     case(writes.iter().any(|w| cut(&w.after)), "a value cut");
                     case(before.is_some(), "values before the first column");
                     case(window.is_some(), "the values' window");
+                    // *Step by step*'s panel (#2944) and what a step called
+                    // and its lines (#2945), on a step or a pass.
+                    case(!keys.is_empty(), "the item's keys");
+                    case(!unset.is_empty(), "a name not set yet");
+                    let steps = || columns.iter().chain(columns.iter().flat_map(|c| &c.passes));
+                    let lined = |tone| {
+                        steps().any(|c| {
+                            c.lines
+                                .iter()
+                                .any(|l| l.tone == tone && !l.chips.is_empty())
+                        })
+                    };
+                    case(lined(Tone::Err), "an error line with a chip");
+                    case(
+                        steps().any(|c| c.lines.iter().any(|l| l.tone == Tone::Warn)),
+                        "a warning line",
+                    );
+                    case(
+                        steps().any(|c| c.called.iter().any(|chip| chip.gone)),
+                        "a call that is gone",
+                    );
+                    case(
+                        steps().any(|c| c.called.iter().any(|chip| !chip.gone)),
+                        "a call",
+                    );
                     windows.insert(window.map(|w| (w.first, w.last, w.total)));
                 }
                 Block::Picture { marks, .. } => {
@@ -932,17 +1465,31 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
     assert_eq!(
         Vec::from_iter(cases),
         [
+            "a call",
+            "a call that is gone",
             "a file list's window",
             "a later link",
             "a local change gone",
+            "a loop of one pass",
+            "a loop of several passes",
+            "a loop that found nothing",
+            "a loop that keeps names, a list among them",
+            "a loop the window cuts",
             "a mark's count",
+            "a name not set yet",
+            "a parameter passed in",
+            "a parameter that came back",
             "a picture without marks",
             "a step's passes",
             "a steps bar's window",
             "a timeline's focus",
             "a timeline's start",
             "a value cut",
+            "a warning line",
             "an earlier link",
+            "an error line with a chip",
+            "an expression",
+            "the item's keys",
             "the values' window",
             "values before the first column",
         ]
@@ -997,7 +1544,12 @@ async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceVie
 /// current build alone, so the comparison leaves the tab out of each lane's
 /// head and its addresses out of the list;
 /// `a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none` holds that
-/// the 1.14.0 build draws none of it.
+/// the 1.14.0 build draws none of it. Nor is what 1.16.0 adds to a values by
+/// step block (spec #2939, #2942) compared ([`before_1_16`]);
+/// `step_by_step_crosses_typed_and_a_1_15_component_draws_as_before` holds it.
+/// Nor is a transfer's *Changes* tab (#2948), in the current build alone: the
+/// comparison leaves it out of each transfer's head and its addresses out of
+/// the list, as it does a lane's *Settings*.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1027,6 +1579,18 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     }
     now.extend(every_transfer_s_tabs(current.as_ref()).await);
     then.extend(every_transfer_s_tabs(older.as_ref()).await);
+    let changes = |address: &PageAddress| {
+        address.state.get("tab").map(Vec::as_slice) == Some(&["changes".to_owned()])
+    };
+    now.retain(|(address, _)| !changes(address));
+    for (_, view) in &mut now {
+        if let Block::PageHead { tabs, .. } = &mut view.sections[0].blocks[0] {
+            tabs.retain(|tab| tab.name != "Changes");
+        }
+        as_before_1_16(view);
+        before_1_16(view);
+        without_dialogs(view);
+    }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
         all.iter().map(|(address, _)| address.clone()).collect()
@@ -1034,6 +1598,336 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     assert_eq!(addresses(&then), addresses(&now));
     for ((address, view), (_, before)) in now.iter().zip(&then) {
         assert_eq!(before, view, "{address:?}");
+    }
+}
+
+/// `view` as a build before 1.16.0 draws it (spec #2939, #2941): the yard's
+/// chip back to the *Flow* text it stands for, its span back to the
+/// *Started* instant it starts at, and the columns drawn narrower for them
+/// as wide as they were.
+fn as_before_1_16(view: &mut SourceView) {
+    use knobas_source::table::{ColumnKind, Size, TableColumn};
+    use knobas_source::view::ViewValue;
+    for section in &mut view.sections {
+        for block in &mut section.blocks {
+            block.each_block_mut(&mut |block| {
+                let Block::Table { columns, rows, .. } = block else {
+                    return;
+                };
+                if !columns.iter().any(|c| c.kind == ColumnKind::Chip) {
+                    return;
+                }
+                let px = |px| Some(Size::Pixels { px });
+                for column in columns.iter_mut() {
+                    *column = match (column.label.as_str(), column.kind) {
+                        (_, ColumnKind::Chip) => TableColumn {
+                            label: "Flow".into(),
+                            kind: ColumnKind::Text,
+                            width: Some(Size::Wrap { px: 64 }),
+                        },
+                        (_, ColumnKind::Span) => TableColumn {
+                            label: "Started".into(),
+                            kind: ColumnKind::Instant,
+                            width: px(84),
+                        },
+                        ("Transfer", _) => TableColumn {
+                            width: Some(Size::Between {
+                                least: 150,
+                                most: Some(210),
+                            }),
+                            ..column.clone()
+                        },
+                        ("Container", _) => TableColumn {
+                            width: px(128),
+                            ..column.clone()
+                        },
+                        ("Step" | "Manifest" | "Took", _) => TableColumn {
+                            width: px(84),
+                            ..column.clone()
+                        },
+                        ("Bay", _) => TableColumn {
+                            width: px(56),
+                            ..column.clone()
+                        },
+                        _ => column.clone(),
+                    };
+                }
+                for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    *cell = match cell.take() {
+                        Some(ViewValue::Chip(chip)) => Some(ViewValue::Text { text: chip.name }),
+                        Some(ViewValue::Span { from, .. }) => Some(ViewValue::Instant { at: from }),
+                        other => other,
+                    };
+                }
+            });
+        }
+    }
+}
+
+/// The yard's table draws a chip and a span cell (spec #2939, #2941,
+/// 1.16.0), each crossing typed: a transfer's lane and flow as a chip that
+/// opens the lane, `×12` for a flow whose loop runs twelve passes, gone and
+/// leading nowhere where the yard no longer runs the flow on the lane; and
+/// the transfer's run, open while it runs, a loop's passes in pieces. The
+/// view keeps clause 48, and a row read by key is the row the view drew. A
+/// component built against 1.15.0 draws neither on the same address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither() {
+    use knobas_source::table::{Chip, SpanPiece};
+    use knobas_source::view::{ColumnKind, ViewValue};
+
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let view = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let descriptor = source.descriptor();
+    let claim = descriptor.roles.iter().find(|claim| claim.role == PAGE);
+    let keys = &claim.unwrap().page.as_ref().unwrap().state_keys;
+    assert_eq!(view.check_table_cells(keys), Ok(()));
+    let Some(Block::Table { columns, .. }) = view.sections[0].blocks.last() else {
+        panic!("a table: {view:?}");
+    };
+    let labels: Vec<&str> = columns.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "",
+            "Transfer",
+            "Container",
+            "Lane and flow",
+            "Step",
+            "At",
+            "Bay",
+            "Manifest",
+            "Run",
+            "Took"
+        ],
+        "the chip in the flow's place and the run in its start's"
+    );
+    let (chip_at, span_at) = (3, 8);
+    assert_eq!(
+        (columns[chip_at].kind, columns[span_at].kind),
+        (ColumnKind::Chip, ColumnKind::Span)
+    );
+    let rows = rows_of(&view);
+    let chip = |row: &knobas_source::table::TableRow| match &row.cells[chip_at] {
+        Some(ViewValue::Chip(chip)) => chip.clone(),
+        other => panic!("a chip: {other:?}"),
+    };
+    let span = |row: &knobas_source::table::TableRow| match &row.cells[span_at] {
+        Some(ViewValue::Span { from, to, pieces }) => (from.clone(), to.clone(), pieces.clone()),
+        other => panic!("a span: {other:?}"),
+    };
+
+    let reefer = rows
+        .iter()
+        .find(|row| row.key.starts_with("reefer-") && word(row, 3) == "Load")
+        .expect("a reefer load");
+    assert_eq!(
+        chip(reefer),
+        Chip {
+            context: "Reefer lane".into(),
+            name: "Load".into(),
+            count: None,
+            path: Some(String::new()),
+            state: [("scope".to_owned(), vec!["reefer".to_owned()])].into(),
+            gone: false,
+        }
+    );
+    let gone = rows
+        .iter()
+        .find(|row| row.key.starts_with("rail-") && word(row, 3) == "Restow")
+        .expect("a rail restow");
+    assert_eq!(
+        chip(gone),
+        Chip {
+            context: String::new(),
+            name: "Restow".into(),
+            count: None,
+            path: None,
+            state: knobas_source::page::ViewState::new(),
+            gone: true,
+        }
+    );
+
+    let running = rows
+        .iter()
+        .find(|row| word(row, 0) == "running")
+        .expect("a running one");
+    let (from, to, _) = span(running);
+    assert_eq!(to, None, "a running span has no end");
+    assert!(from.as_str() <= "2026-12-01T12:00:00Z", "{from}");
+
+    // A count that stopped in its third pass (`LOOPED`): its loop runs
+    // twelve passes, and it ran three, ten steps of 10 s from its start.
+    let count = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a count that stopped");
+    assert_eq!(chip(count).count, Some(12));
+    let (from, to, pieces) = span(count);
+    let to = to.expect("a stopped span ends");
+    let at = |secs: i64| {
+        let from = chrono::DateTime::parse_from_rfc3339(&from).unwrap();
+        (from + chrono::Duration::seconds(secs))
+            .to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    assert_eq!(
+        pieces,
+        [
+            SpanPiece {
+                from: at(10),
+                to: at(40)
+            },
+            SpanPiece {
+                from: at(40),
+                to: at(70)
+            },
+            SpanPiece {
+                from: at(70),
+                to: to.clone().min(at(100))
+            },
+        ],
+        "{count:?}"
+    );
+
+    let read = source
+        .page_rows(
+            &PageAddress::new(PAGE, ""),
+            "",
+            std::slice::from_ref(&count.key),
+        )
+        .await
+        .expect("the read crosses")
+        .expect("the fixture reads rows by key");
+    assert_eq!(read, std::slice::from_ref(count));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        at_noon(),
+    );
+    let view = older
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let Some(Block::Table { columns, rows, .. }) = view.sections[0].blocks.last() else {
+        panic!("a table: {view:?}");
+    };
+    assert!(
+        columns
+            .iter()
+            .all(|c| !matches!(c.kind, ColumnKind::Chip | ColumnKind::Span)),
+        "{columns:?}"
+    );
+    assert!(
+        rows.iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| !matches!(cell, Some(ViewValue::Chip(_) | ViewValue::Span { .. }))),
+        "a 1.15.0 row holds no chip and no span"
+    );
+}
+
+/// `view` with what 1.16.0 adds to its values by step blocks taken out (spec
+/// #2939, #2942): the block's `view` and `pick`, a column's number, kind and
+/// instants, a loop's passes nested (#2946), and the writes of a step's
+/// parameters with their expressions.
+fn before_1_16(view: &mut SourceView) {
+    panel_and_calls_before_1_16(view);
+    for section in &mut view.sections {
+        for block in &mut section.blocks {
+            if let Block::ValuesByStep {
+                view,
+                pick,
+                columns,
+                writes,
+                before,
+                ..
+            } = block
+            {
+                (*view, *pick) = (None, None);
+                if let Some(before) = before {
+                    before
+                        .values
+                        .retain(|held| !(held.name == "index" || held.name.contains('[')));
+                }
+                // A loop's passes were columns of their own (#2946); the
+                // fixture's `Lash`, a loop of one pass, and its `Seal`, of
+                // none, were steps.
+                // A loop's own entries (#2947) were its first pass's and its
+                // last's, and what it keeps was not written.
+                let kept: Vec<String> = columns.iter().flat_map(|c| c.keeps.clone()).collect();
+                writes.retain(|write| {
+                    !(write.name == "index"
+                        || kept
+                            .iter()
+                            .any(|k| write.name.starts_with(&format!("{k}["))))
+                });
+                let flat = std::mem::take(columns).into_iter().flat_map(|mut column| {
+                    let mut passes = std::mem::take(&mut column.passes);
+                    column.looped = None;
+                    column.keeps.clear();
+                    if let [head, .., tail] = passes.as_mut_slice() {
+                        (head.first, head.state) = (column.first, column.state.clone());
+                        tail.last = column.last;
+                    }
+                    if passes.is_empty() || column.label == "Lash" {
+                        vec![column]
+                    } else {
+                        passes
+                    }
+                });
+                *columns = flat.collect();
+                for column in columns {
+                    (column.number, column.kind, column.began, column.ended) =
+                        (None, None, None, None);
+                }
+                writes.retain(|write| write.side.is_none());
+                for write in writes {
+                    write.expression = None;
+                }
+            }
+        }
+    }
+}
+
+/// [`before_1_16`] of the panel's names (#2944) and what a step called and
+/// its lines (#2945): none of them before 1.16.0.
+fn panel_and_calls_before_1_16(view: &mut SourceView) {
+    view.each_block_mut(|block| {
+        if let Block::ValuesByStep {
+            keys,
+            unset,
+            columns,
+            ..
+        } = block
+        {
+            keys.clear();
+            unset.clear();
+            for column in columns {
+                column.called.clear();
+                column.lines.clear();
+                for pass in &mut column.passes {
+                    pass.called.clear();
+                    pass.lines.clear();
+                }
+            }
+        }
+    });
+}
+
+/// `view` without the pictures it draws as a dialog (spec #2939, #2949),
+/// which a build before 1.16.0 sends on no tab:
+/// `the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none`
+/// holds them.
+fn without_dialogs(view: &mut SourceView) {
+    for section in &mut view.sections {
+        section
+            .blocks
+            .retain(|block| !matches!(block, Block::Picture { dialog, .. } if dialog.is_some()));
     }
 }
 
@@ -1790,6 +2684,7 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
         width,
         height,
         marks,
+        dialog: None,
     }) = view.every_block().pop().cloned()
     else {
         panic!("a picture: {view:?}");
@@ -1813,6 +2708,7 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
             ]
             .into(),
         ),
+        detail: None,
     };
     // Its 11 entries: *Open*, three passes of three steps, and its failure.
     assert_eq!(
@@ -1862,6 +2758,192 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
     assert!(
         !json.contains("picture") && !json.contains("Diagram"),
         "{json}"
+    );
+}
+
+/// The picture as a dialog (spec #2939, #2949, 1.16.0) crosses typed on
+/// every tab of a transfer, *Diagram* too, beside its inline picture: the
+/// same picture keyed the same, so its bytes are read once, words *Model*,
+/// and the marks of *Diagram* in the order the transfer reached them, each
+/// opening the `step` its step's row in *Step by step* opens, keeping the
+/// tab: a *Count* that stopped in its third pass has its loop's three marks
+/// open the loop, at entry 1. Each mark's detail says its kind and when it
+/// began, a loop's also how many passes ran it, and that it called the loop,
+/// a chip opening the loop on *Variables*. The views keep clause 45. A
+/// component built against 1.15.0 sends no dialog on the same addresses,
+/// and its *Diagram* draws its picture inline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none() {
+    use knobas_source::table::Chip;
+    use knobas_source::view::{Fact, MarkDetail};
+
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let descriptor = source.descriptor();
+    let claim = descriptor.roles.iter().find(|claim| claim.role == PAGE);
+    let keys = &claim.unwrap().page.as_ref().unwrap().state_keys;
+    let rows = yard_rows(source.as_ref()).await;
+    let stopped = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a count that stopped");
+    let path = format!("transfer/{}", stopped.key);
+    let on = |tab: Option<&str>| {
+        let mut address = PageAddress::new(PAGE, path.clone());
+        if let Some(tab) = tab {
+            address.state.insert("tab".into(), vec![tab.to_owned()]);
+        }
+        address
+    };
+    let tabs = [
+        None,
+        Some("trace"),
+        Some("messages"),
+        Some("variables"),
+        Some("diagram"),
+    ];
+    let dialogs = async |source: &dyn Source, tab: Option<&str>| -> Vec<Block> {
+        let view = source.page_view(&on(tab)).await.unwrap().unwrap();
+        assert_eq!(view.check_pictures(keys), Ok(()), "{tab:?}");
+        view.every_block()
+            .into_iter()
+            .filter(|block| {
+                matches!(
+                    block,
+                    Block::Picture {
+                        dialog: Some(_),
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    let rows_said: Vec<Option<String>> = source
+        .page_view(&on(Some("variables")))
+        .await
+        .unwrap()
+        .unwrap()
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::ValuesByStep { columns, .. } => {
+                Some(columns.iter().map(|c| c.number.clone()).collect())
+            }
+            _ => None,
+        })
+        .expect("Variables draws Step by step");
+    assert_eq!(rows_said, [Some("1".into()), Some("2".into())]);
+    let inline = source
+        .page_view(&on(Some("diagram")))
+        .await
+        .unwrap()
+        .unwrap();
+    let Some(Block::Picture {
+        file: drawn,
+        marks: drawn_marks,
+        dialog: None,
+        ..
+    }) = inline.every_block().pop().cloned()
+    else {
+        panic!("Diagram ends in its picture, inline: {inline:?}");
+    };
+    for tab in tabs {
+        let found = dialogs(source.as_ref(), tab).await;
+        let [
+            Block::Picture {
+                file,
+                marks,
+                dialog,
+                width,
+                ..
+            },
+        ] = found.as_slice()
+        else {
+            panic!("{tab:?}: one dialog: {found:?}");
+        };
+        assert_eq!(dialog.as_deref(), Some("Model"), "{tab:?}");
+        assert_eq!((file, *width), (&drawn, Some(1020)), "{tab:?}");
+        let boxes = |marks: &[knobas_source::view::PictureMark]| -> Vec<_> {
+            marks
+                .iter()
+                .map(|m| (m.x, m.tone, m.count, m.tip.clone()))
+                .collect()
+        };
+        assert_eq!(boxes(marks), boxes(&drawn_marks), "{tab:?}");
+        // Diagram's marks say the flow's step; the dialog's the run's, as
+        // Step by step's rows say them (spec #2939, *A column*), the loop's
+        // three boxes each the loop's.
+        let numbers = |marks: &[knobas_source::view::PictureMark]| -> Vec<String> {
+            marks.iter().map(|m| m.label.clone()).collect()
+        };
+        assert_eq!(numbers(&drawn_marks), ["1", "2", "3", "4"]);
+        assert_eq!(numbers(marks), ["1", "2", "2", "2"], "{tab:?}");
+        let opens: Vec<_> = marks
+            .iter()
+            .map(|m| m.state.clone().unwrap_or_default())
+            .collect();
+        let step = |entry: &str| -> knobas_source::page::ViewState {
+            [("step".to_owned(), vec![entry.to_owned()])].into()
+        };
+        assert_eq!(
+            opens,
+            [step("0"), step("1"), step("1"), step("1")],
+            "{tab:?}"
+        );
+        let said = |m: &knobas_source::view::PictureMark| -> Vec<(String, String)> {
+            let detail = m.detail.as_ref().expect("a detail on every mark");
+            detail
+                .facts
+                .iter()
+                .map(|f| (f.label.clone(), f.value.clone()))
+                .collect()
+        };
+        let labels = |m| {
+            said(m)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&marks[0]), ["Kind", "Began"], "{tab:?}");
+        assert_eq!(said(&marks[0])[0].1, "Start");
+        assert_eq!(said(&marks[3])[0].1, "Check");
+        assert_eq!(said(&marks[3])[2], ("Passes".to_owned(), "3".to_owned()));
+        assert_eq!(marks[0].detail.as_ref().unwrap().called, []);
+        let looped = Chip {
+            context: "Count".into(),
+            name: "Count bays".into(),
+            count: Some(3),
+            path: Some(path.clone()),
+            state: [
+                ("tab".to_owned(), vec!["variables".to_owned()]),
+                ("step".to_owned(), vec!["1".to_owned()]),
+            ]
+            .into(),
+            gone: false,
+        };
+        for mark in &marks[1..] {
+            let MarkDetail { called, facts } = mark.detail.clone().unwrap();
+            assert_eq!(called, std::slice::from_ref(&looped), "{tab:?}");
+            assert!(matches!(facts.as_slice(), [Fact { .. }, _, _]), "{facts:?}");
+        }
+    }
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    for tab in tabs {
+        assert_eq!(dialogs(older.as_ref(), tab).await, [], "{tab:?}");
+    }
+    let view = older
+        .page_view(&on(Some("diagram")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(view.every_block().pop(), Some(Block::Picture { dialog: None, marks, .. }) if marks.len() == 4),
+        "{view:?}"
     );
 }
 
@@ -2480,6 +3562,7 @@ async fn steps_of(
             ("Trace", Some("trace")),
             ("Messages", Some("messages")),
             ("Variables", Some("variables")),
+            ("Changes", Some("changes")),
             ("Diagram", Some("diagram"))
         ]
     );
@@ -2613,7 +3696,8 @@ async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
 }
 
 /// A *Problem* block crosses typed (#2793, 1.11.0): a failed transfer's
-/// *Overview* opens with one after its head and steps, headed by the step it
+/// *Overview* opens with one after its head, its steps and the *Model* copy
+/// of its picture (#2949, drawn as a dialog, not inline), headed by the step it
 /// failed at, the fixture's words as the detail, how many others of its
 /// lane stopped there as the context, and *Retry…* naming the transfer; then
 /// its facts, which end with when it started and how long it took, as its
@@ -2640,6 +3724,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
             facts: head_facts, ..
         },
         Block::Steps { .. },
+        Block::Picture {
+            dialog: Some(_), ..
+        },
         Block::Problem {
             heading,
             detail,
@@ -2696,6 +3783,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     let [
         Block::PageHead { .. },
         Block::Steps { .. },
+        Block::Picture {
+            dialog: Some(_), ..
+        },
         Block::Facts { facts },
         Block::FileList { .. },
     ] = &view.sections[0].blocks[..]
@@ -2719,7 +3809,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
 /// and its *Took* in an *Overview*'s words, `so far` where it counts on.
 fn times_of(row: &knobas_source::table::TableRow) -> (String, String) {
     use knobas_source::view::ViewValue;
-    let Some(ViewValue::Instant { at }) = &row.cells[8] else {
+    // From 1.16.0 the run's span stands where *Started* stood (#2941).
+    let (Some(ViewValue::Instant { at }) | Some(ViewValue::Span { from: at, .. })) = &row.cells[8]
+    else {
         panic!("Started: {row:?}");
     };
     let Some(ViewValue::Duration { seconds, since }) = &row.cells[9] else {

@@ -40,7 +40,8 @@ export function writtenCell(at: number, writes: readonly ValueWrite[]): WrittenC
 /** The cells of `row` over `columns` columns, in order, each column in one of them. */
 export function gridCells(row: ValueRow, columns: number): GridCell[] {
   const cells: GridCell[] = [];
-  let held = row.start;
+  // What stood before the first column is drawn in its own column, and a parameter holds past none.
+  let held = row.side === undefined ? row.start : undefined;
   let next = 0;
   const stretch = (to: number, ends: boolean) => {
     if (to <= next) return;
@@ -53,7 +54,8 @@ export function gridCells(row: ValueRow, columns: number): GridCell[] {
     stretch(column, write.after === undefined);
     const writes: ValueWrite[] = [];
     for (; placed[i]?.column === column; i += 1) writes.push(placed[i]!.write);
-    held = writes.at(-1)!.after;
+    // A parameter holds inside its own column alone (#2942): no line runs on after it.
+    held = row.side === undefined ? writes.at(-1)!.after : undefined;
     cells.push(writtenCell(column, writes));
     next = column + 1;
   }

@@ -6,7 +6,7 @@
  * A **row** is a name together with its line: two paths of an item may each hold a local value of the same name. A
  * **column** is meant by its place in the block's columns, from 0; `-1` is before the first one.
  */
-import type { HeldValue, ValueColumn, ValueWrite, ViewBlock, ViewWindow } from "../../ipc/entity";
+import type { HeldValue, ValueColumn, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
 import { thousands } from "../counted";
 
 /** The block, as the adapter sends it. */
@@ -25,14 +25,42 @@ export interface ValueRow {
   name: string;
   /** The line of a local name; `undefined` for the item's own. */
   local: string | undefined;
+  /**
+   * The side of a step's parameter (spec #2939, #2942): it holds only inside the column it was written in, so no line
+   * runs on after it and it's never gone. `undefined` for the item's own and a local one.
+   */
+  side: WriteSide | undefined;
   /** What it held before the first column; `undefined` where it had no value. */
   start: HeldValue | undefined;
   /** Every write of it, in the order they happened. */
   writes: PlacedWrite[];
 }
 
-/** The key of the row a write or a held value belongs to ({@link ValueRow.key}). */
-export const rowKey = ({ name, local }: { name: string; local?: string }): string => (local === undefined ? name : `${name}\n${local}`);
+/** The key of the row a write or a held value belongs to ({@link ValueRow.key}); a parameter's apart from a value's of its name. */
+export const rowKey = ({ name, local, side }: { name: string; local?: string; side?: WriteSide }): string =>
+  `${local === undefined ? name : `${name}\n${local}`}${side === undefined ? "" : `\n${side}`}`;
+
+/** The words of a parameter's side, as a row says it in place of a local name's line. */
+export const sideWords = (side: WriteSide): string => (side === "in" ? "passed in" : "came back");
+
+/** The line a row's name stands with: a local one's, a parameter's side, none for the item's own. */
+export const lineOf = ({ local, side }: { local?: string | undefined; side?: WriteSide | undefined }): string | undefined =>
+  local ?? (side === undefined ? undefined : sideWords(side));
+
+/**
+ * The block as the grid, *At a step* and *Changes* draw it (#2946): a loop's passes as columns of their own, as a block
+ * of flat columns from an older adapter is drawn, each column a step. A loop's entries before its first pass, its own,
+ * are a column of the loop's ahead of them; a loop that found nothing is its own column.
+ */
+export function flatBlock(block: ValuesBlock): ValuesBlock {
+  if (!block.columns.some((column) => (column.passes?.length ?? 0) > 0)) return block;
+  const columns = block.columns.flatMap(({ passes, ...column }): ValueColumn[] => {
+    if (passes === undefined || passes.length === 0) return [column];
+    const lead = passes[0]!.first > column.first ? [{ ...column, last: passes[0]!.first - 1 }] : [];
+    return [...lead, ...passes];
+  });
+  return { ...block, columns };
+}
 
 /** The block's writes, in order, each with the column it falls in. */
 export function placedWrites({ columns, writes }: Pick<ValuesBlock, "columns" | "writes">): PlacedWrite[] {
@@ -50,10 +78,10 @@ export function placedWrites({ columns, writes }: Pick<ValuesBlock, "columns" | 
  */
 export function valueRows({ columns, writes, before }: Pick<ValuesBlock, "columns" | "writes" | "before">): ValueRow[] {
   const rows = new Map<string, ValueRow>();
-  const rowOf = (of: { name: string; local?: string }): ValueRow => {
+  const rowOf = (of: { name: string; local?: string; side?: WriteSide }): ValueRow => {
     const key = rowKey(of);
     let row = rows.get(key);
-    if (row === undefined) rows.set(key, (row = { key, name: of.name, local: of.local, start: undefined, writes: [] }));
+    if (row === undefined) rows.set(key, (row = { key, name: of.name, local: of.local, side: of.side, start: undefined, writes: [] }));
     return row;
   };
   for (const held of before?.values ?? []) rowOf(held).start = held.value;
@@ -62,10 +90,11 @@ export function valueRows({ columns, writes, before }: Pick<ValuesBlock, "column
     row.writes.push(placed);
     if (placed.column < 0) row.start = placed.write.after;
   }
-  return [...rows.values()].sort(
-    (a, b) => Number(a.local !== undefined) - Number(b.local !== undefined) || byWords(a.name, b.name) || byWords(a.local ?? "", b.local ?? ""),
-  );
+  return [...rows.values()].sort((a, b) => rank(a) - rank(b) || byWords(a.name, b.name) || byWords(lineOf(a) ?? "", lineOf(b) ?? ""));
 }
+
+/** The item's own names first, then the local ones, then the steps' parameters. */
+const rank = (row: ValueRow): number => (row.side !== undefined ? 2 : row.local !== undefined ? 1 : 0);
 
 const byWords = new Intl.Collator("en").compare;
 
@@ -103,8 +132,9 @@ export function writesIn(row: ValueRow, at: number): ValueWrite[] {
  * first column, and no value where it has none yet or is gone.
  */
 export function heldAt(row: ValueRow, at: number): { value: HeldValue | undefined; by: PlacedWrite | undefined } {
-  const by = row.writes.filter(({ column }) => column <= at).at(-1);
-  return { value: by === undefined ? row.start : by.write.after, by };
+  // A parameter holds inside its own column alone (#2942).
+  const by = row.writes.filter(({ column }) => (row.side === undefined ? column <= at : column === at)).at(-1);
+  return { value: by === undefined ? (row.side === undefined || at < 0 ? row.start : undefined) : by.write.after, by };
 }
 
 /** What column `at` is called; what stood before the first one by the block's label for it, *Before* where it has none. */

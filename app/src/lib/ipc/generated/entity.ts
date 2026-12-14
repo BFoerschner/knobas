@@ -668,6 +668,34 @@ clone_command: string | null,
 tree: TreeRead | null, };
 
 /**
+ * A chip in two parts (spec #2939, #2941, `knobas:adapter@1.16.0` and
+ * later): `context`, drawn first and quiet (a scenario), and `name`, drawn
+ * second (a process), with `count`, where given, said `×10`. A press opens
+ * `path` with `state` on the same page and source, as a problem block's
+ * link does; `None` is a chip that opens nothing. Every key the state names
+ * is one the page names (battery clause 48 for a table's).
+ *
+ * **`gone`**: the source no longer has what it names. The chip keeps
+ * `name`, says *no longer on the server* in place of `context`, and leads
+ * nowhere: it names no path and no state.
+ *
+ * A table's [`ViewValue::Chip`], and the shape other blocks name a call by.
+ */
+export type Chip = { 
+/**
+ * Absent on the wire reads as empty, as a gone chip may leave it.
+ */
+context: string, name: string, count: number | null, path: string | null, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+state?: Record<string, string[]>, 
+/**
+ * Absent on the wire reads as `false`; left out when `false`.
+ */
+gone?: boolean, };
+
+/**
  * One option of a [`FieldKind::Choice`]: the `value` the op takes, and the
  * `label` the reader sees.
  */
@@ -929,7 +957,7 @@ export type Column = { width: Size | null, block: ViewBlock, };
  * header reads. A cell holding another kind of value is drawn as its own
  * value says.
  */
-export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps";
+export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps" | "chip" | "span";
 
 /**
  * How a reader comments on a [`Block::Diff`]'s lines (issue #709).
@@ -3569,6 +3597,23 @@ item?: LooseItem, };
 export type LooseItem = { kind: string, key: string, };
 
 /**
+ * What a [`PictureMark`] says in the dialog's pane (spec #2939, #2949):
+ * facts, as a facts block's, and the chips of what it called. Not empty,
+ * each fact labelled, each chip worded and on the page's keys (battery
+ * clause 45). The adapter hands it, so the dialog says what a step did on
+ * a tab with no values by step block.
+ */
+export type MarkDetail = { 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+facts?: Array<Fact>, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+called?: Array<Chip>, };
+
+/**
  * What a *Mark … as read* covers (ADR-0063): every run, the runs of a set of
  * pipelines, runs by id, or any union of them. *Everything* needs no list
  * from the page, so a press before the pipeline list has loaded marks what
@@ -4250,7 +4295,14 @@ tip?: string,
  * the page names (battery clause 45). `None` draws a mark no press
  * reaches. Left out when `None`.
  */
-state?: Record<string, string[]>, };
+state?: Record<string, string[]>, 
+/**
+ * What the dialog's pane says of the mark once it is picked (spec
+ * #2939, #2949, `knobas:adapter@1.16.0` and later), under its `tip`.
+ * `None` draws no pane. A component built against an earlier minor has
+ * it dropped by the host. Left out when `None`.
+ */
+detail?: MarkDetail, };
 
 /**
  * A step that gave no output.
@@ -5513,6 +5565,12 @@ export type SourceView = { sections: Array<ViewSection>,
 actions: Array<ViewAction>, };
 
 /**
+ * One part of a [`ViewValue::Span`] (spec #2939, #2941): a loop's pass,
+ * from `from` to `to`, both RFC 3339 instants.
+ */
+export type SpanPiece = { from: string, to: string, };
+
+/**
  * The four lists, and which day the first of them is about.
  *
  * Issues #288 and #932. `CONTEXT.md`'s **digest**, drawn from the mirror and
@@ -6319,7 +6377,83 @@ first: number, last: number,
  * names is one the page names (battery clause 44). `None` draws a header
  * no press reaches. Left out when `None`.
  */
-state?: Record<string, string[]>, };
+state?: Record<string, string[]>, 
+/**
+ * A short text, the order the run reached the step in, such as `9`
+ * (spec #2939, #2942, 1.16.0): *Step by step* draws it before the
+ * name. The picture's mark for the step carries the same text as its
+ * `label`. knobas counts nothing, so a window can't break it. Left out
+ * when `None`.
+ */
+number?: string, 
+/**
+ * The step's kind as a word, such as `Service call` (1.16.0): drawn
+ * beside its name. Left out when `None`.
+ */
+kind?: string, 
+/**
+ * When it began, in RFC 3339 (1.16.0): *Step by step*'s *Began*, and
+ * where its bar starts on the run's length. Left out when `None`.
+ */
+began?: string, 
+/**
+ * When it ended, in RFC 3339 (1.16.0). A running step has none, and its
+ * *Took* counts on. Left out when `None`.
+ */
+ended?: string, 
+/**
+ * What the step loops over, as a line, such as `once for each
+ * $created_msg/entry` (spec #2939, #2946, 1.16.0): it makes the column
+ * a loop, drawn with how often it ran (`×10`), even one whose `passes`
+ * are empty because it found nothing. Not blank (battery clause 44).
+ * Left out when `None`.
+ */
+loop?: string, 
+/**
+ * The loop's passes, in order (spec #2939, #2946, 1.16.0), each a
+ * column of the same shape with its `label`, as a [`Step`]'s passes are
+ * since 1.14.0. They lie inside the loop's entries, apart and in order,
+ * and a pass has no passes or `loop` of its own (clause 44). The loop's
+ * entries outside every pass are its own. Left out when empty, so a
+ * column without passes is as it was.
+ */
+passes?: Array<ValueColumn>, 
+/**
+ * The names the engine keeps for a loop (spec #2939, #2947, 1.16.0):
+ * its list, the entry it stands at, its counter. A list is named by its
+ * base, `items` for the writes `items[0]`, `items[1]`. Their writes in
+ * the loop are its own, drawn in its box, and never stand among the
+ * item's values. Only on a column with passes, each name once
+ * (battery clause 44). Left out when empty.
+ */
+keeps?: Array<string>, 
+/**
+ * What the step called, as chips (spec #2939, #2945, 1.16.0): *Step by
+ * step*'s *It called*. A loop hands each once, with its `count`. Each
+ * worded and on the page's keys, a gone one leading nowhere (battery
+ * clause 44). Left out when empty.
+ */
+called?: Array<Chip>, 
+/**
+ * Its errors and warnings, in order (1.16.0): the folded row shows the
+ * first, the open row all of them. Left out when empty.
+ */
+lines?: Array<ValueLine>, };
+
+/**
+ * An error or a warning of a [`ValueColumn`] (spec #2939, #2945, 1.16.0):
+ * its `tone`, [`Tone::Err`] or [`Tone::Warn`], its words, and the chips it
+ * names, such as the process it failed in (battery clause 44).
+ */
+export type ValueLine = { tone: Tone, 
+/**
+ * Not blank.
+ */
+text: string, 
+/**
+ * Left out when empty.
+ */
+chips?: Array<Chip>, };
 
 /**
  * One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
@@ -6356,7 +6490,21 @@ before?: HeldValue,
  * What it holds from here on; `None` where it is gone, as a local one is
  * with its path. Left out when `None`.
  */
-after?: HeldValue, };
+after?: HeldValue, 
+/**
+ * A parameter of its column's step, passed in or handed back (spec
+ * #2939, #2942, 1.16.0): it holds only inside that column, in every
+ * view, and is never drawn as gone, so it has an `after` (battery
+ * clause 44). `None`, the default, sets the item's own value. Left out
+ * when `None`.
+ */
+side?: WriteSide, 
+/**
+ * What produced the value, such as `count(//entry)` (1.16.0): drawn on
+ * one line under it, whole on hover. At most [`EXPRESSION`] bytes
+ * (battery clause 44). Left out when `None`.
+ */
+expression?: string, };
 
 /**
  * The values that stood before a [`Block::ValuesByStep`]'s first column (spec
@@ -6966,6 +7114,26 @@ total?: number,
  */
 window?: ViewWindow, } | { "type": "values_by_step", 
 /**
+ * The view the block is drawn in, which the reader can't switch
+ * (spec #2939, #2942, `knobas:adapter@1.16.0` and later): one of
+ * [`VALUES_VIEWS`], [`STEP_BY_STEP`] or [`VALUES_CHANGES`] (battery
+ * clause 44). `None`, the default, offers the reader the grid, *At
+ * a step* and *Changes*, as before. Left out when `None`.
+ */
+view?: string, 
+/**
+ * The view-state key that holds the open step in *Step by step*
+ * (spec #2939, #2942, 1.16.0): its first entry in the whole record,
+ * such as `9`. An open pass (#2946) is its loop's first entry, `/`
+ * and the pass's first entry, such as `9/27`; a loop of one pass is
+ * its loop's entry alone. knobas writes it on a press and reads
+ * nothing for it: the adapter reads the part before any `/` as it
+ * reads an `entry`, to answer the window that holds that entry. One
+ * of the keys the page names (battery clause 44). `None`, the
+ * default, opens no step. Left out when `None`.
+ */
+pick?: string, 
+/**
  * In order and apart: each begins after the one before it ends
  * (battery clause 44).
  */
@@ -7010,7 +7178,20 @@ stands?: number,
  * (battery clause 44). `None`, the default, is a block that covers
  * them all. Left out when `None`.
  */
-window?: ViewWindow, } | { "type": "picture", 
+window?: ViewWindow, 
+/**
+ * Names of the item's keys (spec #2939, #2944, 1.16.0): *Step by
+ * step*'s panel tags each *key*. Each named once and not blank
+ * (battery clause 44). Left out when empty.
+ */
+keys?: Array<string>, 
+/**
+ * Names the item declares and nothing has written yet (1.16.0): the
+ * panel lists each as *not set yet* until a write sets it. A
+ * parameter is never one. Each named once and not blank (clause 44).
+ * Left out when empty.
+ */
+unset?: Array<string>, } | { "type": "picture", 
 /**
  * The image, of one of [`PICTURE_TYPES`] and never changing. Its
  * key names this one image wherever the source names it: knobas
@@ -7033,7 +7214,17 @@ height?: number,
  * Drawn in order, a later one over an earlier. Absent on the wire
  * reads as empty; left out when empty: the picture alone.
  */
-marks?: Array<PictureMark>, } | { "type": "form", 
+marks?: Array<PictureMark>, 
+/**
+ * The words of the button that opens it as a dialog, such as
+ * *Model* (spec #2939, #2949, `knobas:adapter@1.16.0` and later).
+ * Such a picture is drawn only as the dialog, never inline: knobas
+ * draws the button in the page head and binds `M` while the view
+ * holds one. Not blank (battery clause 45). A component built
+ * against an earlier minor has it dropped by the host, and its
+ * picture is drawn inline. Left out when `None`.
+ */
+dialog?: string, } | { "type": "form", 
 /**
  * The item *Save* targets, as an entity id. `None`, the default, is
  * the page address the form is drawn on, as a source action pressed
@@ -7134,7 +7325,11 @@ deferred: boolean, blocks: Array<ViewBlock>, };
  *
  * Every string in it is source text, interpolated.
  */
-export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, };
+export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type": "text", text: string, } | { "type": "mono", text: string, } | { "type": "key", key: string, second: string | null, } | { "type": "number", number: number, } | { "type": "instant", at: string, } | { "type": "duration", seconds: number, since: string | null, } | { "type": "size", bytes: number, } | { "type": "steps", step: number, of: number, tone: Tone, } | { "type": "chip" } & Chip | { "type": "span", from: string, to: string | null, 
+/**
+ * Left out when empty.
+ */
+pieces?: Array<SpanPiece>, };
 
 /**
  * Which part of a longer whole a block covers (spec #2857), both ends from 0
@@ -7237,3 +7432,9 @@ op: string,
  * cannot make carries no field.
  */
 field?: string, };
+
+/**
+ * Which way a parameter of one step went (spec #2939, #2942, 1.16.0): a
+ * [`ValueWrite`] with a side is the step's own, not the item's.
+ */
+export type WriteSide = "in" | "out";

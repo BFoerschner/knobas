@@ -22,7 +22,7 @@ use sqlx::PgPool;
 
 use crate::external_adapter_install::{add_source, install_fixture, scratch};
 
-const PAGE: &str = "wasm-fixture:survey-desk";
+pub(crate) const PAGE: &str = "wasm-fixture:survey-desk";
 
 pub(crate) struct Yard {
     pub(crate) pool: PgPool,
@@ -192,12 +192,19 @@ impl Yard {
     /// How many byte reads the fixture was asked so far, as its kept memory
     /// counts them.
     async fn asked(&self) -> u64 {
+        self.counted("loose-asks").await
+    }
+
+    /// How many asks the fixture counted under `name` so far in its kept
+    /// memory: `loose-asks` for its byte reads, `page-asks` for its page's
+    /// views (#2942).
+    pub(crate) async fn counted(&self, name: &str) -> u64 {
         let kept = knobas_app::sources::crud::reachable_transitions(
             &self.pool,
             &self.secrets,
             &self.registry,
             &self.live,
-            "yard:kept:get loose-asks",
+            &format!("yard:kept:get {name}"),
         )
         .await
         .expect("the script runs");
@@ -610,6 +617,53 @@ async fn a_picture_is_read_once_a_session_and_by_no_watch_read() {
         y.asked().await,
         1,
         "opened again, the fixture is asked nothing"
+    );
+}
+
+/// **The model dialog reads its picture once** (spec #2939, #2949): every
+/// tab of a transfer names its picture as a dialog, the same picture under
+/// the same key. Opened on *Trace*, its bytes are read; opened on
+/// *Messages*, then on *Variables*, the fixture is asked for none.
+#[tokio::test]
+async fn the_model_dialog_opened_on_a_second_tab_asks_the_fixture_for_no_bytes() {
+    let y = yard("loose-files-model").await;
+    let transfer = y.transfer().await;
+    let on = |tab: &str| {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{transfer}"));
+        address.state.insert("tab".into(), vec![tab.to_owned()]);
+        address
+    };
+    let dialog = |view: &knobas_source::view::SourceView| {
+        view.every_block()
+            .into_iter()
+            .find_map(|block| match block {
+                Block::Picture {
+                    file,
+                    dialog: Some(words),
+                    ..
+                } => Some((file.clone(), words.clone())),
+                _ => None,
+            })
+            .expect("a picture drawn as a dialog")
+    };
+    let (file, words) = dialog(&y.view(&on("trace")).await);
+    assert_eq!(words, "Model");
+    let bytes = y.bytes(&LooseAt::Page(on("trace")), &file).await;
+    assert!(bytes.starts_with(b"\x89PNG"), "the picture's bytes");
+    assert_eq!(y.asked().await, 1);
+    for tab in ["messages", "variables"] {
+        let (same, _) = dialog(&y.view(&on(tab)).await);
+        assert_eq!(same.key, file.key, "{tab}");
+        assert_eq!(
+            y.bytes(&LooseAt::Page(on(tab)), &same).await,
+            bytes,
+            "{tab}"
+        );
+    }
+    assert_eq!(
+        y.asked().await,
+        1,
+        "opened on another tab, the fixture is asked nothing"
     );
 }
 

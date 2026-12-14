@@ -1062,7 +1062,7 @@ pub struct ViewWalk {
 }
 
 /// Walk `s`'s pages as the battery reads them and hold each view to the
-/// view clauses (33, 35 to 39, 41 and 43 to 46): the first address of each
+/// view clauses (33, 35 to 39, 41, 43 to 46 and 48): the first address of each
 /// page `d` declares, the address each row of its rail opens, every tab a
 /// page head of those names, and, for each kind that opens at an address,
 /// that address for the first of `items` of it (clause 31). The battery
@@ -1167,7 +1167,19 @@ pub async fn walk_page_views(
     //     column's range or before the first one; its focus in a
     //     column; where the item stands in one too, or among the entries its
     //     window leaves out; a value's text at most `VALUE_TEXT` bytes; and
-    //     only keys its page names opened -- see
+    //     only keys its page names opened; from 1.16.0 (spec #2939, #2942)
+    //     its `view` one of `step_by_step` and `changes`, its `pick` a key
+    //     its page names, a parameter (a write with a `side`) with an
+    //     `after`, an `expression` at most `EXPRESSION` bytes, and
+    //     (#2946) a loop's `loop` line not blank and its nested `passes`
+    //     inside it, apart and in order, labelled, on its page's keys and
+    //     with no passes, `loop` or `keeps` of their own, (#2947) a
+    //     column's `keeps` only on one with passes, each name once and
+    //     none blank, (#2944) its `keys`
+    //     and `unset` each naming a name once, none blank, and (#2945) on
+    //     every step and pass a `lines` tone `err` or `warn` with words, and
+    //     every chip it `called` or a line names worded and on its page's
+    //     keys, a gone one leading nowhere (`Chip::check`) -- see
     //     `SourceView::check_values_by_step`. On the same addresses,
     //     the tabs among them, and on every item's detail, which names no
     //     keys. An item a held loose file names falls under 43.
@@ -1179,8 +1191,12 @@ pub async fn walk_page_views(
     //     empty and within the width and the height given, its radius, where
     //     given, on a box only and from 0 to half its smaller side (#2902),
     //     opening only keys the page names -- see
-    //     `SourceView::check_pictures`. An item its loose file names is held
-    //     by 43. Held in this loop, the tabs it reads included.
+    //     `SourceView::check_pictures`. A picture drawn as a dialog (spec
+    //     #2939, #2949, interface 1.16.0) has words for its button, and a
+    //     mark's detail has something in it, each fact labelled and each
+    //     chip it called worded and on the page's keys, as clause 48 holds
+    //     a chip. An item its loose file names is held by 43. Held in this
+    //     loop, the tabs it reads included.
     // 46. A form keeps its shape (spec #2870, #2872, interface 1.15.0): each
     //     field labelled, its id not blank and apart from the form's others,
     //     a choice holding a value among its options, a number holding a
@@ -1190,6 +1206,13 @@ pub async fn walk_page_views(
     //     `SourceView::check_forms`. Held in this
     //     loop, the tabs it reads included, and on the addresses a page's
     //     rail opens, which this loop reads too (a lane's *Settings* tab).
+    // 48. A table's chip and span cells keep their shape (spec #2939, #2941,
+    //     interface 1.16.0): a chip worded, setting only keys the page
+    //     names, a gone one leading nowhere; a span whose `to` is not before
+    //     its `from`, instants in RFC 3339, its pieces inside it and in
+    //     order -- see `SourceView::check_table_cells`. On the same
+    //     addresses, the tabs among them, and on every item's detail, which
+    //     names no keys.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1262,6 +1285,9 @@ pub async fn walk_page_views(
                 }
                 if let Err(error) = view.check_forms(&d.source_actions, &d.direct_actions) {
                     faults.push(format!("page_view of {address:?}: clause 46: {error}"));
+                }
+                if let Err(error) = view.check_table_cells(keys) {
+                    faults.push(format!("page_view of {address:?}: clause 48: {error}"));
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
@@ -2604,6 +2630,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     }
     if let Err(error) = view.check_named_items() {
         panic!("the source view of {id}: clause 39: {error}");
+    }
+    if let Err(error) = view.check_table_cells(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 48: {error}");
     }
 }
 
@@ -4084,6 +4113,29 @@ mod tests {
         /// The same, its loose file naming an item of kind `parcel`, which
         /// the descriptor does not declare (clause 43, #2843).
         DrawsAPictureNamingAnItemOfNoKind,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws its picture as a dialog, *Model*, a mark's
+        /// detail a fact and a chip opening `tab=trace`: conforming (clause
+        /// 45, spec #2939, #2949).
+        DrawsAModelDialog,
+        /// The same, its dialog's words blank (clause 45).
+        DrawsAModelDialogOfNoWords,
+        /// The same, its mark's chip opening `view`, a key the page does not
+        /// name (clause 45).
+        DrawsAModelMarkCallingOffItsKeys,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a table of a chip cell opening `tab=trace`, a
+        /// gone chip, and a span run in two pieces: conforming (clause 48,
+        /// spec #2939, #2941).
+        DrawsChipAndSpanCells,
+        /// The same, its gone chip still opening `transfer/1` (clause 48).
+        DrawsAGoneChipThatOpens,
+        /// The same, its chip opening `view`, a key the page does not name
+        /// (clause 48).
+        DrawsAChipOnAKeyThePageLacks,
+        /// The same, its span's second piece starting before the first ends
+        /// (clause 48).
+        DrawsASpanWithPiecesOutOfOrder,
         /// Declares the source action `save_thing` and claims `test:thing`
         /// with a page that names the key `tab`, whose first address draws a
         /// head with the tabs *Overview* and *Settings* (`tab=settings`), and
@@ -4371,6 +4423,13 @@ mod tests {
                         | Behavior::DrawsAPictureMarkedOnAKeyThePageLacks
                         | Behavior::DrawsAPictureWithARadiusOnAnEllipse
                         | Behavior::DrawsAPictureNamingAnItemOfNoKind
+                        | Behavior::DrawsAModelDialog
+                        | Behavior::DrawsAModelDialogOfNoWords
+                        | Behavior::DrawsAModelMarkCallingOffItsKeys
+                        | Behavior::DrawsChipAndSpanCells
+                        | Behavior::DrawsAGoneChipThatOpens
+                        | Behavior::DrawsAChipOnAKeyThePageLacks
+                        | Behavior::DrawsASpanWithPiecesOutOfOrder
                         | Behavior::DrawsAFormOnATab
                         | Behavior::DrawsAFormWithFieldsNamedAlike
                         | Behavior::DrawsAFormWithAChoiceOffItsOptions
@@ -5350,6 +5409,92 @@ mod tests {
                         "sub": null, "facts": [], "actions": [], "tabs": tabs,
                     })
                 };
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
+                    },
+                ])));
+            }
+            // A table's chip and span cells (#2941): the key the chip opens,
+            // the path the gone chip names, and where the span's second piece
+            // starts.
+            let cells = match self.behavior {
+                Behavior::DrawsChipAndSpanCells => Some(("tab", None, "2026-12-01T12:00:20Z")),
+                Behavior::DrawsAGoneChipThatOpens => {
+                    Some(("tab", Some("transfer/1"), "2026-12-01T12:00:20Z"))
+                }
+                Behavior::DrawsAChipOnAKeyThePageLacks => {
+                    Some(("view", None, "2026-12-01T12:00:20Z"))
+                }
+                Behavior::DrawsASpanWithPiecesOutOfOrder => {
+                    Some(("tab", None, "2026-12-01T12:00:05Z"))
+                }
+                _ => None,
+            };
+            if let Some((key, gone_path, second)) = cells
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let block = serde_json::json!({
+                    "type": "table", "empty": "None.", "no_match": null,
+                    "columns": [
+                        { "label": "Called", "kind": "chip" },
+                        { "label": "Ran", "kind": "span" },
+                    ],
+                    "rows": [
+                        { "key": "1", "cells": [
+                            { "type": "chip", "context": "Inbound", "name": "Weigh", "count": 10,
+                              "path": "transfer/1", "state": { key: ["trace"] } },
+                            { "type": "span", "from": "2026-12-01T12:00:00Z", "to": "2026-12-01T12:00:30Z",
+                              "pieces": [
+                                  { "from": "2026-12-01T12:00:00Z", "to": "2026-12-01T12:00:10Z" },
+                                  { "from": second, "to": "2026-12-01T12:00:30Z" },
+                              ] },
+                        ] },
+                        { "key": "2", "cells": [
+                            { "type": "chip", "name": "Retired", "gone": true, "path": gone_path },
+                            { "type": "span", "from": "2026-12-01T12:00:40Z", "to": null },
+                        ] },
+                    ],
+                });
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
+                    },
+                ])));
+            }
+            // The picture as a dialog (spec #2939, #2949): its words, and the
+            // key its mark's chip opens.
+            let dialog = match self.behavior {
+                Behavior::DrawsAModelDialog => Some(("Model", "tab")),
+                Behavior::DrawsAModelDialogOfNoWords => Some((" ", "tab")),
+                Behavior::DrawsAModelMarkCallingOffItsKeys => Some(("Model", "view")),
+                _ => None,
+            };
+            if let Some((words, key)) = dialog
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let block = serde_json::json!({ "type": "picture", "dialog": words,
+                    "file": { "key": "model-1", "path": "Shipping/model", "content_type": "image/png",
+                              "unchanging": true },
+                    "marks": [{ "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok",
+                                "tip": "Weigh, passed", "state": { "tab": ["trace"] },
+                                "detail": {
+                                    "facts": [{ "label": "Took", "value": "4 s", "tone": null }],
+                                    "called": [{ "context": "Yard", "name": "Weigh boxes",
+                                                 "path": "", "state": { key: ["trace"] } }],
+                                } }] });
                 let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
                 return Ok(Some(crate::view::SourceView::new(vec![
                     crate::view::ViewSection {
@@ -6787,6 +6932,73 @@ mod tests {
         rejects(
             Behavior::DrawsAPictureNamingAnItemOfNoKind,
             "clause 43: loose file \"model-1\" names an item of kind \"parcel\"",
+        )
+        .await;
+    }
+
+    // -- clause 45: the picture as a dialog (spec #2939, #2949) -------------
+
+    #[tokio::test]
+    async fn accepts_a_model_dialog_whose_mark_says_what_it_called() {
+        run(Behavior::DrawsAModelDialog)
+            .await
+            .expect("a dialog with words, a mark's detail worded and on the page's keys");
+    }
+
+    /// A blank dialog is a button with nothing on it.
+    #[tokio::test]
+    async fn rejects_a_dialog_of_no_words() {
+        rejects(
+            Behavior::DrawsAModelDialogOfNoWords,
+            "clause 45: picture \"model-1\" has a blank `dialog`",
+        )
+        .await;
+    }
+
+    /// A chip in a mark's detail opens an address of the page, as any chip.
+    #[tokio::test]
+    async fn rejects_a_mark_s_chip_on_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAModelMarkCallingOffItsKeys,
+            "clause 45: chip \"Weigh boxes\" of mark \"1\" of picture \"model-1\" sets key \"view\"",
+        )
+        .await;
+    }
+
+    // -- clause 48: a table's chip and span cells (spec #2939, #2941) -------
+
+    #[tokio::test]
+    async fn accepts_a_table_of_chips_and_spans_on_its_page_s_keys() {
+        run(Behavior::DrawsChipAndSpanCells)
+            .await
+            .expect("a chip on the page's keys, a gone one leading nowhere, a span in pieces");
+    }
+
+    /// A gone chip's target is no longer on the server: a press could only
+    /// fail.
+    #[tokio::test]
+    async fn rejects_a_gone_chip_that_opens_an_address() {
+        rejects(
+            Behavior::DrawsAGoneChipThatOpens,
+            "clause 48: chip \"Retired\" of row \"2\" (cell 0) is gone, yet opens \"transfer/1\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_chip_opening_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAChipOnAKeyThePageLacks,
+            "clause 48: chip \"Weigh\" of row \"1\" (cell 0) sets key \"view\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_span_whose_pieces_overlap() {
+        rejects(
+            Behavior::DrawsASpanWithPiecesOutOfOrder,
+            "clause 48: piece 1 of the span of row \"1\" (cell 1) starts before piece 0 ends",
         )
         .await;
     }

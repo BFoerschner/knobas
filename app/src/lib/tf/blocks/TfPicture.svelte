@@ -14,6 +14,9 @@
     it is marked once that is known.
   - **No image**: too large, gone, refused or no image at all is a line in its place saying why, as the viewer's.
   - An SVG is drawn as an image, sanitized, never inline (`render/image.ts`).
+  - **In the model dialog** (spec #2939, #2949; `TfModelDialog.svelte`) a press on a mark picks it (`onpick`) and opens
+    nothing: each mark is a button, the picked one pressed. The ring (`ringed`) stands on the marks of the step the
+    address is on until the reader picks one, then on the picked step's; ringed marks are drawn last, on top.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -35,6 +38,9 @@
     marks,
     reads,
     hrefAt,
+    onpick,
+    picked = null,
+    ringed = () => false,
   }: {
     file: LooseFile;
     /** The picture's own size in pixels, where the source knows it. */
@@ -44,7 +50,16 @@
     reads: Pick<LooseReads, "bytes">;
     /** The address with a mark's view state, as a link's `href`. */
     hrefAt: (state: ViewState) => string;
+    /** In the model dialog (#2949): a press on mark `n` picks it, and no mark is a link. */
+    onpick?: ((n: number) => void) | undefined;
+    /** The mark picked in the dialog, by its place in `marks`. */
+    picked?: number | null;
+    /** Whether the ring stands on a mark: the dialog's, on the step the address is on, then on the one the reader picked. */
+    ringed?: (mark: PictureMark) => boolean;
   } = $props();
+
+  /** The marks in the order they are drawn, each with its place: the ringed ones last, on top (#2949). */
+  const layered = $derived(marks.map((mark, n) => ({ mark, n, ring: ringed(mark) })).sort((a, b) => Number(a.ring) - Number(b.ring)));
 
   /** What it is called in a line: the reader opened one picture, and its path says nothing of it. */
   const NAMED = "the picture";
@@ -153,8 +168,18 @@
           onerror={() => (got = { kind: "line", why: `Could not draw ${NAMED}: its bytes are no image knobas can draw.` })}
         />
         {#if size !== null}
-          {#each marks as mark, n (n)}
-            {#if mark.state !== undefined}
+          {#each layered as { mark, n, ring } (n)}
+            {#if onpick !== undefined}
+              <button
+                type="button"
+                class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"], { "tf-picture-ring": ring, "tf-picture-picked": n === picked }]}
+                aria-pressed={n === picked}
+                title={mark.tip}
+                aria-label={called(mark)}
+                onclick={() => onpick(n)}
+                {@attach boxed(mark, size)}>{@render drawing(mark)}</button
+              >
+            {:else if mark.state !== undefined}
               <a class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"]]} href={hrefAt(mark.state)} title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render drawing(mark)}</a>
             {:else}
               <span class={["tf-picture-mark", toneClass(mark), SHAPED[mark.shape ?? "none"]]} role="img" title={mark.tip} aria-label={called(mark)} {@attach boxed(mark, size)}>{@render drawing(mark)}</span>

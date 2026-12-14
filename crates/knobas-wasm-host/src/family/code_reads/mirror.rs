@@ -102,14 +102,15 @@ fn draw<P>(
 where
     P: wasmtime::component::ComponentNamedList + wasmtime::component::Lower + Send + Sync,
 {
-    super::pure(
+    let view = super::pure(
         source,
         Some(index),
         name,
         params,
         &format!("drawing {entity} at {section:?} from the mirror ({name})"),
         "the page waits for the source",
-    )
+    );
+    crate::family::pages::trimmed(source, view)
 }
 
 /// The kind the descriptor's `mirror_listings` names for `section`, where

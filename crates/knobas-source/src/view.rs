@@ -24,7 +24,9 @@ pub use crate::diff::{
 pub use crate::filters::{
     FilterPill, FilterRange, FilterSearch, RangeOption, SearchField, SearchFieldOption,
 };
-pub use crate::table::{ColumnKind, Size, TableColumn, TableOlder, TableRow, ViewValue};
+pub use crate::table::{
+    Chip, ColumnKind, Size, SpanPiece, TableColumn, TableOlder, TableRow, ViewValue,
+};
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
 /// it, so an age an adapter writes into a row's `meta` reads the same as a
@@ -625,6 +627,39 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether every chip and span cell of the view's tables, those an
+    /// arrangement holds too, keeps its shape (spec #2939, #2941, interface
+    /// 1.16.0): a chip worded and setting only `keys`, the view state its
+    /// page names, a gone one leading nowhere ([`Chip::check`]); a span whose
+    /// `to` is not before its `from`, its pieces inside it and in order
+    /// ([`crate::table::check_span`]). Battery clause 48.
+    ///
+    /// [`Chip::check`]: crate::table::Chip::check
+    ///
+    /// # Errors
+    ///
+    /// The first cell that breaks it, in words.
+    pub fn check_table_cells(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Table { rows, .. } = block else {
+                continue;
+            };
+            for row in rows {
+                for (n, cell) in row.cells.iter().enumerate() {
+                    let on = || format!("row {:?} (cell {n})", row.key);
+                    match cell {
+                        Some(ViewValue::Chip(chip)) => chip.check(&on(), keys)?,
+                        Some(ViewValue::Span { from, to, pieces }) => {
+                            crate::table::check_span(&on(), from, to.as_deref(), pieces)?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether every [`Block::FileList`] of the view, those an arrangement
     /// holds too, keeps its shape (spec #2838, #2842): each loose file's key
     /// and path not empty, no two keys alike in the view (the byte read is
@@ -740,8 +775,18 @@ impl SourceView {
     /// where it has one, in a column or among the entries its window leaves
     /// out; each value's text at most
     /// [`VALUE_TEXT`] bytes and each loose file keyed, with a path and a
-    /// worded chip; and every key a column or a chip opens one of `keys`,
-    /// the view state its page names. Battery clause 44.
+    /// worded chip; every key a column or a chip opens one of `keys`,
+    /// the view state its page names; and (spec #2939, #2942) its `view`
+    /// one of [`VALUES_VIEWS`], its `pick` one of `keys`, each write with a
+    /// `side` holding an `after`, and each `expression` at most
+    /// [`EXPRESSION`] bytes; and (#2946) a loop's `loop` line not blank, and
+    /// its `passes` inside it, apart and in order, labelled, on `keys` and
+    /// with no passes, `loop` or `keeps` of their own; (#2947) a column's
+    /// `keeps` only on one with passes, each name once, none blank; (#2944)
+    /// its `keys` and
+    /// `unset` each naming a name once, none blank; and (#2945) on every step
+    /// and pass each of its `lines` `err` or `warn` with words, and every chip
+    /// it `called` or a line names held by [`Chip::check`]. Battery clause 44.
     ///
     /// # Errors
     ///
@@ -749,16 +794,36 @@ impl SourceView {
     pub fn check_values_by_step(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::ValuesByStep {
+                view,
+                pick,
                 columns,
                 writes,
                 before,
                 focus,
                 stands,
                 window,
+                keys: named_keys,
+                unset,
             } = block
             else {
                 continue;
             };
+            check_panel_names(named_keys, unset)?;
+            if let Some(view) = view
+                .as_ref()
+                .filter(|view| !VALUES_VIEWS.contains(&view.as_str()))
+            {
+                return Err(format!(
+                    "a values by step block's `view` is {view:?}: it is `{STEP_BY_STEP}` or \
+                     `{VALUES_CHANGES}`, or left out for the reader to pick"
+                ));
+            }
+            if let Some(pick) = pick.as_ref().filter(|pick| !keys.contains(pick)) {
+                return Err(format!(
+                    "a values by step block picks by key {pick:?}, which its page does not name in \
+                     `state_keys` ({keys:?})"
+                ));
+            }
             if let Some(window) = window {
                 window.check("a values by step block")?;
             }
@@ -792,6 +857,20 @@ impl SourceView {
             for (n, write) in writes.iter().enumerate() {
                 let (name, entry) = (&write.name, write.entry);
                 named(name, write.local.as_deref(), &format!("write {n}"))?;
+                if let Some(side) = write.side.filter(|_| write.after.is_none()) {
+                    return Err(format!(
+                        "write {n} (of {name:?}) is a parameter {} with no `after`: a parameter holds \
+                         inside its step and is never gone",
+                        side.words()
+                    ));
+                }
+                if let Some(said) = write.expression.as_ref().filter(|e| e.len() > EXPRESSION) {
+                    return Err(format!(
+                        "write {n} (of {name:?}) has an expression of {} bytes, past the {EXPRESSION} \
+                         drawn under its value",
+                        said.len()
+                    ));
+                }
                 if write.before.is_none() && write.after.is_none() {
                     return Err(format!(
                         "write {n} (of {name:?}) has a value neither before nor after: it changed nothing"
@@ -878,7 +957,10 @@ impl SourceView {
     /// given, its radius, where given, on a [`MarkShape::Box`] only and from
     /// 0 to half the box's smaller side (#2902), opening only keys of
     /// `keys`, the view state its page names. A source that can't place its
-    /// marks hands none and says why in a [`Block::Note`]. Battery clause 45.
+    /// marks hands none and says why in a [`Block::Note`]. And (spec #2939,
+    /// #2949) a `dialog`, where given, not blank, and each mark's `detail`
+    /// with facts or chips, each fact labelled and each chip held by
+    /// [`Chip::check`]. Battery clause 45.
     ///
     /// # Errors
     ///
@@ -890,11 +972,19 @@ impl SourceView {
                 width,
                 height,
                 marks,
+                dialog,
             } = block
             else {
                 continue;
             };
             let LooseFile { key, path, .. } = file;
+            if dialog.as_ref().is_some_and(|words| words.trim().is_empty()) {
+                return Err(format!(
+                    "picture {:?} has a blank `dialog`: give the words of its button, such as \"Model\", or \
+                     leave it out to draw the picture inline",
+                    file.key
+                ));
+            }
             if key.trim().is_empty() {
                 return Err(format!(
                     "the picture at {path:?} has a blank key: give it one that names this picture and no \
@@ -1011,6 +1101,9 @@ impl SourceView {
                         "mark {label:?} of picture {key:?} sets key {state:?}, which its page does not name \
                          in `state_keys` ({keys:?})"
                     ));
+                }
+                if let Some(detail) = &mark.detail {
+                    detail.check(&format!("mark {label:?} of picture {key:?}"), keys)?;
                 }
             }
         }
@@ -1978,6 +2071,26 @@ pub enum Block {
         window: Option<ViewWindow>,
     },
     ValuesByStep {
+        /// The view the block is drawn in, which the reader can't switch
+        /// (spec #2939, #2942, `knobas:adapter@1.16.0` and later): one of
+        /// [`VALUES_VIEWS`], [`STEP_BY_STEP`] or [`VALUES_CHANGES`] (battery
+        /// clause 44). `None`, the default, offers the reader the grid, *At
+        /// a step* and *Changes*, as before. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        view: Option<String>,
+        /// The view-state key that holds the open step in *Step by step*
+        /// (spec #2939, #2942, 1.16.0): its first entry in the whole record,
+        /// such as `9`. An open pass (#2946) is its loop's first entry, `/`
+        /// and the pass's first entry, such as `9/27`; a loop of one pass is
+        /// its loop's entry alone. knobas writes it on a press and reads
+        /// nothing for it: the adapter reads the part before any `/` as it
+        /// reads an `entry`, to answer the window that holds that entry. One
+        /// of the keys the page names (battery clause 44). `None`, the
+        /// default, opens no step. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pick: Option<String>,
         /// In order and apart: each begins after the one before it ends
         /// (battery clause 44).
         columns: Vec<ValueColumn>,
@@ -2020,6 +2133,19 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         window: Option<ViewWindow>,
+        /// Names of the item's keys (spec #2939, #2944, 1.16.0): *Step by
+        /// step*'s panel tags each *key*. Each named once and not blank
+        /// (battery clause 44). Left out when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        keys: Vec<String>,
+        /// Names the item declares and nothing has written yet (1.16.0): the
+        /// panel lists each as *not set yet* until a write sets it. A
+        /// parameter is never one. Each named once and not blank (clause 44).
+        /// Left out when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        unset: Vec<String>,
     },
     Picture {
         /// The image, of one of [`PICTURE_TYPES`] and never changing. Its
@@ -2043,6 +2169,16 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(as = "Option<Vec<PictureMark>>", optional)]
         marks: Vec<PictureMark>,
+        /// The words of the button that opens it as a dialog, such as
+        /// *Model* (spec #2939, #2949, `knobas:adapter@1.16.0` and later).
+        /// Such a picture is drawn only as the dialog, never inline: knobas
+        /// draws the button in the page head and binds `M` while the view
+        /// holds one. Not blank (battery clause 45). A component built
+        /// against an earlier minor has it dropped by the host, and its
+        /// picture is drawn inline. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        dialog: Option<String>,
     },
     Form {
         /// The item *Save* targets, as an entity id. `None`, the default, is
@@ -2466,6 +2602,119 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "Record<string, string[]>")]
     pub state: Option<crate::page::ViewState>,
+    /// A short text, the order the run reached the step in, such as `9`
+    /// (spec #2939, #2942, 1.16.0): *Step by step* draws it before the
+    /// name. The picture's mark for the step carries the same text as its
+    /// `label`. knobas counts nothing, so a window can't break it. Left out
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub number: Option<String>,
+    /// The step's kind as a word, such as `Service call` (1.16.0): drawn
+    /// beside its name. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<String>,
+    /// When it began, in RFC 3339 (1.16.0): *Step by step*'s *Began*, and
+    /// where its bar starts on the run's length. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub began: Option<String>,
+    /// When it ended, in RFC 3339 (1.16.0). A running step has none, and its
+    /// *Took* counts on. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended: Option<String>,
+    /// What the step loops over, as a line, such as `once for each
+    /// $created_msg/entry` (spec #2939, #2946, 1.16.0): it makes the column
+    /// a loop, drawn with how often it ran (`×10`), even one whose `passes`
+    /// are empty because it found nothing. Not blank (battery clause 44).
+    /// Left out when `None`.
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    #[ts(rename = "loop", optional)]
+    pub looped: Option<String>,
+    /// The loop's passes, in order (spec #2939, #2946, 1.16.0), each a
+    /// column of the same shape with its `label`, as a [`Step`]'s passes are
+    /// since 1.14.0. They lie inside the loop's entries, apart and in order,
+    /// and a pass has no passes or `loop` of its own (clause 44). The loop's
+    /// entries outside every pass are its own. Left out when empty, so a
+    /// column without passes is as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ValueColumn>>", optional)]
+    pub passes: Vec<ValueColumn>,
+    /// The names the engine keeps for a loop (spec #2939, #2947, 1.16.0):
+    /// its list, the entry it stands at, its counter. A list is named by its
+    /// base, `items` for the writes `items[0]`, `items[1]`. Their writes in
+    /// the loop are its own, drawn in its box, and never stand among the
+    /// item's values. Only on a column with passes, each name once
+    /// (battery clause 44). Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub keeps: Vec<String>,
+    /// What the step called, as chips (spec #2939, #2945, 1.16.0): *Step by
+    /// step*'s *It called*. A loop hands each once, with its `count`. Each
+    /// worded and on the page's keys, a gone one leading nowhere (battery
+    /// clause 44). Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<Chip>>", optional)]
+    pub called: Vec<Chip>,
+    /// Its errors and warnings, in order (1.16.0): the folded row shows the
+    /// first, the open row all of them. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ValueLine>>", optional)]
+    pub lines: Vec<ValueLine>,
+}
+
+/// An error or a warning of a [`ValueColumn`] (spec #2939, #2945, 1.16.0):
+/// its `tone`, [`Tone::Err`] or [`Tone::Warn`], its words, and the chips it
+/// names, such as the process it failed in (battery clause 44).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ValueLine {
+    pub tone: Tone,
+    /// Not blank.
+    pub text: String,
+    /// Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<Chip>>", optional)]
+    pub chips: Vec<Chip>,
+}
+
+/// The [`Block::ValuesByStep`] `view` that draws it *Step by step* (spec
+/// #2939, #2942): a row for each step, folded, one open at a time.
+pub const STEP_BY_STEP: &str = "step_by_step";
+
+/// The [`Block::ValuesByStep`] `view` that draws its *Changes* (spec #2939,
+/// #2942).
+pub const VALUES_CHANGES: &str = "changes";
+
+/// Every [`Block::ValuesByStep`] `view` there is (battery clause 44).
+pub const VALUES_VIEWS: [&str; 2] = [STEP_BY_STEP, VALUES_CHANGES];
+
+/// The most bytes of a [`ValueWrite`]'s `expression` (spec #2939, #2942):
+/// 1 KiB, drawn on one line under its value (battery clause 44).
+pub const EXPRESSION: usize = 1024;
+
+/// Which way a parameter of one step went (spec #2939, #2942, 1.16.0): a
+/// [`ValueWrite`] with a side is the step's own, not the item's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export_to = "entity.ts")]
+pub enum WriteSide {
+    /// Passed into the step.
+    In,
+    /// Handed back by it.
+    Out,
+}
+
+impl WriteSide {
+    /// The side in words, as clause 44 says it.
+    fn words(self) -> &'static str {
+        match self {
+            Self::In => "passed in",
+            Self::Out => "that came back",
+        }
+    }
 }
 
 /// One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
@@ -2498,6 +2747,20 @@ pub struct ValueWrite {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after: Option<HeldValue>,
+    /// A parameter of its column's step, passed in or handed back (spec
+    /// #2939, #2942, 1.16.0): it holds only inside that column, in every
+    /// view, and is never drawn as gone, so it has an `after` (battery
+    /// clause 44). `None`, the default, sets the item's own value. Left out
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub side: Option<WriteSide>,
+    /// What produced the value, such as `count(//entry)` (1.16.0): drawn on
+    /// one line under it, whole on hover. At most [`EXPRESSION`] bytes
+    /// (battery clause 44). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expression: Option<String>,
 }
 
 /// The values that stood before a [`Block::ValuesByStep`]'s first column (spec
@@ -2566,6 +2829,149 @@ fn check_columns(
             return Err(format!(
                 "column {label:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})"
             ));
+        }
+        if column
+            .looped
+            .as_ref()
+            .is_some_and(|line| line.trim().is_empty())
+        {
+            return Err(format!(
+                "column {label:?} says it loops over a blank line: say what it runs over, or leave out `loop`"
+            ));
+        }
+        check_keeps(column)?;
+        check_passes(column, keys)?;
+        check_calls(column, keys)?;
+    }
+    Ok(())
+}
+
+/// Whether what `column`, a column of a [`Block::ValuesByStep`], keeps
+/// stands only on a loop with passes, each name once and none blank (spec
+/// #2939, #2947). Battery clause 44.
+fn check_keeps(column: &ValueColumn) -> Result<(), String> {
+    let ValueColumn { label, keeps, .. } = column;
+    if keeps.is_empty() {
+        return Ok(());
+    }
+    if column.passes.is_empty() {
+        return Err(format!(
+            "column {label:?} keeps {keeps:?} and has no passes: only a loop that ran keeps names"
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for name in keeps {
+        if name.trim().is_empty() {
+            return Err(format!(
+                "column {label:?} keeps a blank name: name each by its words"
+            ));
+        }
+        if !seen.insert(name) {
+            return Err(format!(
+                "column {label:?} keeps {name:?} twice: each name once"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the passes of `loop_`, a column of a [`Block::ValuesByStep`], lie
+/// inside its entries, apart and in order, each labelled, on the page's keys
+/// and without passes, a `loop` or `keeps` of its own (spec #2939, #2946,
+/// #2947). Battery clause 44.
+fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
+    let of = &loop_.label;
+    let mut ended: Option<u64> = None;
+    for (n, pass) in loop_.passes.iter().enumerate() {
+        let ValueColumn {
+            label, first, last, ..
+        } = pass;
+        if label.trim().is_empty() {
+            return Err(format!(
+                "pass {n} of column {of:?} (entries {first} to {last}) has a blank label: say what it \
+                 worked on, as a step's passes do"
+            ));
+        }
+        if first > last || *first < loop_.first || *last > loop_.last {
+            return Err(format!(
+                "pass {label:?} of column {of:?} covers entries {first} to {last}, outside its loop ({} to \
+                 {}): a loop's column covers every entry of its passes",
+                loop_.first, loop_.last
+            ));
+        }
+        if let Some(ended) = ended.filter(|ended| first <= ended) {
+            return Err(format!(
+                "pass {label:?} of column {of:?} begins at entry {first}, and the pass before it ends at \
+                 {ended}: passes stand in order and apart"
+            ));
+        }
+        ended = Some(*last);
+        if !pass.keeps.is_empty() {
+            return Err(format!(
+                "pass {label:?} of column {of:?} keeps {:?}: a loop's names stand on the loop",
+                pass.keeps
+            ));
+        }
+        if !pass.passes.is_empty() || pass.looped.is_some() {
+            return Err(format!(
+                "pass {label:?} of column {of:?} has passes of its own or says it loops: a loop inside a \
+                 loop is not drawn"
+            ));
+        }
+        let named = pass.state.iter().flat_map(|state| state.keys());
+        if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
+            return Err(format!(
+                "pass {label:?} of column {of:?} sets key {key:?}, which its page does not name in \
+                 `state_keys` ({keys:?})"
+            ));
+        }
+        check_calls(pass, keys)?;
+    }
+    Ok(())
+}
+
+/// Whether what `column`, a step or a pass of a [`Block::ValuesByStep`],
+/// called and its lines keep their shape (spec #2939, #2945): each line
+/// `err` or `warn` with words, and every chip worded and on `keys`, a gone
+/// one leading nowhere ([`Chip::check`]). Battery clause 44.
+fn check_calls(column: &ValueColumn, keys: &[String]) -> Result<(), String> {
+    let of = &column.label;
+    for chip in &column.called {
+        chip.check(&format!("what column {of:?} called"), keys)?;
+    }
+    for (n, line) in column.lines.iter().enumerate() {
+        if !matches!(line.tone, Tone::Err | Tone::Warn) {
+            return Err(format!(
+                "line {n} of column {of:?} is in tone {}: a line is `err` or `warn`",
+                format!("{:?}", line.tone).to_lowercase()
+            ));
+        }
+        if line.text.trim().is_empty() {
+            return Err(format!("line {n} of column {of:?} has no words"));
+        }
+        for chip in &line.chips {
+            chip.check(&format!("line {n} of column {of:?}"), keys)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a [`Block::ValuesByStep`]'s `keys` and `unset` each name a name
+/// once, and none blank (spec #2939, #2944). Battery clause 44.
+fn check_panel_names(keys: &[String], unset: &[String]) -> Result<(), String> {
+    for (field, names) in [("keys", keys), ("unset", unset)] {
+        let mut seen = std::collections::BTreeSet::new();
+        for name in names {
+            if name.trim().is_empty() {
+                return Err(format!(
+                    "a values by step block names a blank name in `{field}`: name each by its words"
+                ));
+            }
+            if !seen.insert(name) {
+                return Err(format!(
+                    "a values by step block names {name:?} twice in `{field}`: each is named once"
+                ));
+            }
         }
     }
     Ok(())
@@ -2774,6 +3180,57 @@ pub struct PictureMark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "Record<string, string[]>")]
     pub state: Option<crate::page::ViewState>,
+    /// What the dialog's pane says of the mark once it is picked (spec
+    /// #2939, #2949, `knobas:adapter@1.16.0` and later), under its `tip`.
+    /// `None` draws no pane. A component built against an earlier minor has
+    /// it dropped by the host. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<MarkDetail>,
+}
+
+/// What a [`PictureMark`] says in the dialog's pane (spec #2939, #2949):
+/// facts, as a facts block's, and the chips of what it called. Not empty,
+/// each fact labelled, each chip worded and on the page's keys (battery
+/// clause 45). The adapter hands it, so the dialog says what a step did on
+/// a tab with no values by step block.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct MarkDetail {
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<Fact>>", optional)]
+    pub facts: Vec<Fact>,
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::table::Chip>>", optional)]
+    pub called: Vec<crate::table::Chip>,
+}
+
+impl MarkDetail {
+    /// Whether it keeps its shape on a page that names `keys` (battery clause
+    /// 45): something in it, each fact labelled, each chip as
+    /// [`crate::table::Chip::check`] holds it. `on` names the mark, for the
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// The first rule it breaks, in words.
+    pub fn check(&self, on: &str, keys: &[String]) -> Result<(), String> {
+        if self.facts.is_empty() && self.called.is_empty() {
+            return Err(format!(
+                "{on} has a detail with nothing in it: hand facts or what it called, or leave it out"
+            ));
+        }
+        if let Some(at) = self
+            .facts
+            .iter()
+            .position(|fact| fact.label.trim().is_empty())
+        {
+            return Err(format!("fact {at} of {on} has a blank label"));
+        }
+        self.called.iter().try_for_each(|chip| chip.check(on, keys))
+    }
 }
 
 /// What a view that names a loose file answered for (spec #2838, #2842): an
@@ -3717,6 +4174,16 @@ mod tests {
                         kind: ColumnKind::Size,
                         width: None,
                     },
+                    TableColumn {
+                        label: "Called".into(),
+                        kind: ColumnKind::Chip,
+                        width: None,
+                    },
+                    TableColumn {
+                        label: "Ran".into(),
+                        kind: ColumnKind::Span,
+                        width: None,
+                    },
                 ],
                 rows: vec![TableRow {
                     key: "reefer-89806319".into(),
@@ -3750,6 +4217,30 @@ mod tests {
                         }),
                         Some(ViewValue::Size { bytes: 2048 }),
                         None,
+                        Some(ViewValue::Chip(Chip {
+                            context: "Inbound".into(),
+                            name: "Weigh".into(),
+                            count: Some(10),
+                            path: Some("transfer/reefer-89806319".into()),
+                            state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
+                            gone: false,
+                        })),
+                        Some(ViewValue::Chip(Chip {
+                            context: String::new(),
+                            name: "Retired".into(),
+                            count: None,
+                            path: None,
+                            state: crate::page::ViewState::new(),
+                            gone: true,
+                        })),
+                        Some(ViewValue::Span {
+                            from: "2026-12-01T11:59:40Z".into(),
+                            to: None,
+                            pieces: vec![SpanPiece {
+                                from: "2026-12-01T11:59:40Z".into(),
+                                to: "2026-12-01T11:59:50Z".into(),
+                            }],
+                        }),
                     ],
                     path: Some("transfer/reefer-89806319".into()),
                     entity: Some("yard:reefer-89806319".into()),
@@ -4033,12 +4524,49 @@ mod tests {
                 }),
             },
             Block::ValuesByStep {
+                view: None,
+                pick: None,
                 columns: vec![ValueColumn {
                     label: "B03".into(),
                     tone: Tone::Err,
                     first: 27,
                     last: 29,
                     state: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
+                    number: None,
+                    kind: None,
+                    began: None,
+                    ended: None,
+                    looped: Some("once for each box".into()),
+                    passes: vec![ValueColumn {
+                        label: "box 1".into(),
+                        tone: Tone::Ok,
+                        first: 27,
+                        last: 28,
+                        state: None,
+                        number: None,
+                        kind: None,
+                        began: None,
+                        ended: None,
+                        looped: None,
+                        passes: Vec::new(),
+                        keeps: Vec::new(),
+                        called: Vec::new(),
+                        lines: vec![ValueLine {
+                            tone: Tone::Warn,
+                            text: "Weighed twice".into(),
+                            chips: Vec::new(),
+                        }],
+                    }],
+                    keeps: vec!["boxes".into(), "box".into()],
+                    called: vec![Chip {
+                        context: "Lane rail".into(),
+                        name: "Restow".into(),
+                        count: Some(2),
+                        path: None,
+                        state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
+                        gone: false,
+                    }],
+                    lines: Vec::new(),
                 }],
                 writes: vec![ValueWrite {
                     name: "statusIn".into(),
@@ -4065,6 +4593,8 @@ mod tests {
                             state: [("message".to_owned(), vec!["m-1".to_owned()])].into(),
                         },
                     }),
+                    side: None,
+                    expression: None,
                 }],
                 before: Some(ValuesBefore {
                     label: "Before entry 27".into(),
@@ -4084,6 +4614,8 @@ mod tests {
                     last: 526,
                     total: 527,
                 }),
+                keys: vec!["container".into()],
+                unset: vec!["sealedBy".into()],
             },
             Block::Picture {
                 file: LooseFile {
@@ -4109,7 +4641,17 @@ mod tests {
                     count: Some(6),
                     tip: Some("Load, step 1 of 2".into()),
                     state: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
+                    detail: Some(MarkDetail {
+                        facts: vec![Fact {
+                            label: "Took".into(),
+                            value: "4 s".into(),
+                            tone: None,
+                            account: None,
+                        }],
+                        called: Vec::new(),
+                    }),
                 }],
+                dialog: Some("Model".into()),
             },
             Block::Form {
                 item: Some("yard:lane-reefer".into()),
@@ -4520,6 +5062,91 @@ mod tests {
         );
     }
 
+    /// The picture as a dialog (spec #2939, #2949, clause 45): its button's
+    /// words not blank, and a mark's `detail` worded, every fact labelled and
+    /// every chip it called keeping a chip's shape on the page's keys.
+    #[test]
+    fn a_dialog_picture_has_words_and_its_marks_details_are_worded() {
+        let view = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut block = serde_json::json!({ "type": "picture", "dialog": "Model",
+                "file": { "key": "model-load", "path": "Load/model", "content_type": "image/png",
+                          "unchanging": true },
+                "marks": [
+                    { "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok" },
+                    { "x": 624, "y": 72, "width": 96, "height": 48, "label": "2", "tone": "err",
+                      "tip": "Weigh, failed", "state": { "step": ["9"] },
+                      "detail": {
+                          "facts": [{ "label": "Took", "value": "4 s", "tone": null }],
+                          "called": [{ "context": "Yard", "name": "Weigh boxes", "count": 6,
+                                       "path": "flow/weigh", "state": { "tab": ["trace"] } }],
+                      } },
+                ] });
+            change(&mut block);
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).unwrap()],
+            }])
+        };
+        let keys = ["tab".to_owned(), "step".to_owned()];
+        let stands = |change: &dyn Fn(&mut serde_json::Value)| {
+            assert_eq!(view(change).check_pictures(&keys), Ok(()));
+        };
+        let refused = |change: &dyn Fn(&mut serde_json::Value), why: &str| {
+            let error = view(change).check_pictures(&keys).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        stands(&|_| {});
+        // Facts alone, or chips alone.
+        stands(&|block| {
+            drop(
+                block["marks"][1]["detail"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("called"),
+            )
+        });
+        stands(&|block| {
+            drop(
+                block["marks"][1]["detail"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("facts"),
+            )
+        });
+        refused(
+            &|block| block["dialog"] = " ".into(),
+            r#"picture "model-load" has a blank `dialog`"#,
+        );
+        refused(
+            &|block| block["marks"][1]["detail"] = serde_json::json!({}),
+            r#"mark "2" of picture "model-load" has a detail with nothing in it"#,
+        );
+        refused(
+            &|block| block["marks"][1]["detail"]["facts"][0]["label"] = " ".into(),
+            r#"fact 0 of mark "2" of picture "model-load" has a blank label"#,
+        );
+        refused(
+            &|block| block["marks"][1]["detail"]["called"][0]["name"] = "".into(),
+            r#"a chip of mark "2" of picture "model-load" has no name"#,
+        );
+        refused(
+            &|block| {
+                block["marks"][1]["detail"]["called"][0]["state"] =
+                    serde_json::json!({ "view": ["x"] })
+            },
+            r#"chip "Weigh boxes" of mark "2" of picture "model-load" sets key "view""#,
+        );
+        // A dialog's words and a detail cross as they came, and are left out
+        // where there are none.
+        let block = serde_json::to_value(view(&|_| {}).every_block()[0]).unwrap();
+        assert_eq!(block["dialog"], "Model");
+        assert_eq!(block["marks"][1]["detail"]["called"][0]["count"], 6);
+        assert!(block["marks"][0].get("detail").is_none(), "{block}");
+    }
+
     /// A picture with no size and no marks reads as one, and writes neither
     /// back; a mark's shape, radius, count, tip and view state are left out
     /// where it has none.
@@ -4629,6 +5256,133 @@ mod tests {
         assert!(error.contains(r#"sets key "tab""#), "{error}");
     }
 
+    /// A table's chip and span cells keep their shape (spec #2939, #2941,
+    /// interface 1.16.0, clause 48): a chip worded and on the page's keys, a
+    /// gone one leading nowhere; a span whose `to` is not before its `from`,
+    /// its pieces inside it and in order. Each shape is read off the wire.
+    #[test]
+    fn a_table_s_chip_and_span_cells_keep_their_shape() {
+        let table = |cell: serde_json::Value| {
+            let block: Block = serde_json::from_value(serde_json::json!({
+                "type": "table", "columns": [], "empty": "None.", "no_match": null,
+                "rows": [{ "key": "rail-1", "cells": [null, cell] }],
+            }))
+            .unwrap();
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![block],
+                }],
+            }])
+        };
+        let keys = ["tab".to_owned()];
+        let fault = |cell: serde_json::Value| table(cell).check_table_cells(&keys).unwrap_err();
+        let chip = |fields: serde_json::Value| {
+            let mut chip = serde_json::json!({ "type": "chip", "context": "Inbound",
+                "name": "Weigh", "count": 10, "path": "transfer/rail-1", "state": { "tab": ["trace"] } });
+            chip.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            chip
+        };
+        assert_eq!(
+            table(chip(serde_json::json!({}))).check_table_cells(&keys),
+            Ok(())
+        );
+        let gone = serde_json::json!({ "type": "chip", "name": "Weigh", "gone": true });
+        assert_eq!(table(gone).check_table_cells(&keys), Ok(()));
+        let error = fault(chip(serde_json::json!({ "name": " " })));
+        assert!(
+            error.starts_with(r#"a chip of row "rail-1" (cell 1) has no name"#),
+            "{error}"
+        );
+        let error = fault(chip(serde_json::json!({ "context": "" })));
+        assert!(
+            error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) has no context"#),
+            "{error}"
+        );
+        let error = fault(chip(serde_json::json!({ "state": { "view": ["x"] } })));
+        assert!(
+            error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) sets key "view""#),
+            "{error}"
+        );
+        let error = fault(chip(serde_json::json!({ "gone": true })));
+        assert!(
+            error.starts_with(
+                r#"chip "Weigh" of row "rail-1" (cell 1) is gone, yet opens "transfer/rail-1""#
+            ),
+            "{error}"
+        );
+        let error = fault(
+            serde_json::json!({ "type": "chip", "name": "Weigh", "gone": true,
+            "state": { "tab": ["trace"] } }),
+        );
+        assert!(error.contains("is gone, yet opens"), "{error}");
+
+        let span = |from: &str, to: Option<&str>, pieces: &[(&str, &str)]| {
+            let pieces: Vec<_> = pieces
+                .iter()
+                .map(|(from, to)| serde_json::json!({ "from": from, "to": to }))
+                .collect();
+            serde_json::json!({ "type": "span", "from": from, "to": to, "pieces": pieces })
+        };
+        let (t0, t1, t2, t3) = (
+            "2026-12-01T12:00:00Z",
+            "2026-12-01T12:00:10Z",
+            "2026-12-01T12:00:20Z",
+            "2026-12-01T12:00:30Z",
+        );
+        assert_eq!(
+            table(span(t0, Some(t3), &[(t0, t1), (t2, t3)])).check_table_cells(&keys),
+            Ok(())
+        );
+        assert_eq!(
+            table(span(t0, None, &[(t0, t1), (t1, t2)])).check_table_cells(&keys),
+            Ok(())
+        );
+        assert_eq!(
+            table(span(t0, Some(t0), &[])).check_table_cells(&keys),
+            Ok(())
+        );
+        let error = fault(span("noon", Some(t1), &[]));
+        assert!(
+            error.starts_with(r#"span of row "rail-1" (cell 1) starts at "noon", not RFC 3339"#),
+            "{error}"
+        );
+        let error = fault(span(t1, Some(t0), &[]));
+        assert!(
+            error.starts_with(
+                r#"span of row "rail-1" (cell 1) ends at "2026-12-01T12:00:00Z", before it starts"#
+            ),
+            "{error}"
+        );
+        let error = fault(span(t1, Some(t3), &[(t0, t2)]));
+        assert!(
+            error.starts_with(r#"piece 0 of the span of row "rail-1" (cell 1) is not inside it"#),
+            "{error}"
+        );
+        let error = fault(span(t0, Some(t2), &[(t1, t3)]));
+        assert!(
+            error.contains("piece 0 of the span") && error.contains("not inside it"),
+            "{error}"
+        );
+        let error = fault(span(t0, None, &[(t2, t1)]));
+        assert!(
+            error.contains("piece 0 of the span") && error.contains("ends before it starts"),
+            "{error}"
+        );
+        let error = fault(span(t0, Some(t3), &[(t1, t2), (t0, t1)]));
+        assert!(
+            error.starts_with(
+                r#"piece 1 of the span of row "rail-1" (cell 1) starts before piece 0 ends"#
+            ),
+            "{error}"
+        );
+    }
+
     /// A list cut at a limit says how many the source holds (spec #2838,
     /// story 16, #2869, clause 43): a `total` past the files sent stands, one
     /// at or below them is refused, and one left out reads and writes as a
@@ -4681,9 +5435,23 @@ mod tests {
         let text = |text: &str| json!({ "type": "text", "text": text });
         let sound = json!({
             "type": "values_by_step",
+            "view": "step_by_step",
+            "pick": "step",
             "columns": [
-                { "label": "6", "tone": "ok", "first": 28, "last": 30, "state": { "tab": ["trace"] } },
-                { "label": "7", "tone": "err", "first": 31, "last": 33 },
+                {
+                    "label": "6", "tone": "ok", "first": 28, "last": 30, "state": { "tab": ["trace"] },
+                    "number": "6", "kind": "Service call",
+                    "began": "2026-12-01T11:59:40.500Z", "ended": "2026-12-01T11:59:41Z",
+                },
+                {
+                    "label": "7", "tone": "err", "first": 31, "last": 33,
+                    "loop": "once for each box on the wagon",
+                    "keeps": ["boxes", "box", "index"],
+                    "passes": [
+                        { "label": "box 1", "tone": "ok", "first": 31, "last": 32, "passes": [] },
+                        { "label": "box 2", "tone": "err", "first": 33, "last": 33, "state": { "tab": ["trace"] } },
+                    ],
+                },
             ],
             "writes": [
                 { "name": "status", "entry": 27, "at": "2026-12-01T11:59:40.250Z", "after": text("open") },
@@ -4692,6 +5460,11 @@ mod tests {
                     "type": "file", "file": { "key": "m-1", "path": "Tally/statusIn" },
                     "opens": { "label": "statusIn", "path": "transfer/1", "state": { "tab": ["messages"] } },
                 } },
+                {
+                    "name": "unit", "side": "in", "entry": 33, "at": "2026-12-01T11:59:42Z",
+                    "after": text("C-1"), "expression": "$container",
+                },
+                { "name": "outcome", "side": "out", "entry": 33, "at": "2026-12-01T11:59:42Z", "after": text("") },
             ],
             "before": { "label": "Before entry 27", "values": [
                 { "name": "box", "value": text("5") },
@@ -4713,9 +5486,20 @@ mod tests {
                     blocks: vec![block],
                 }],
             }])
-            .check_values_by_step(&["tab".to_owned()])
+            .check_values_by_step(&["tab".to_owned(), "step".to_owned()])
         };
         assert_eq!(check(&sound), Ok(()));
+        // Either view, or none: the reader's pick.
+        let mut changes = sound.clone();
+        changes["view"] = json!("changes");
+        assert_eq!(check(&changes), Ok(()));
+        changes.as_object_mut().unwrap().remove("view");
+        changes.as_object_mut().unwrap().remove("pick");
+        assert_eq!(check(&changes), Ok(()));
+        // 1 KiB of expression stands.
+        let mut said = sound.clone();
+        said["writes"][3]["expression"] = json!("x".repeat(EXPRESSION));
+        assert_eq!(check(&said), Ok(()));
         assert_eq!(
             check(&json!({ "type": "values_by_step", "columns": [], "writes": [] })),
             Ok(()),
@@ -4748,6 +5532,31 @@ mod tests {
         assert_eq!(check(&full), Ok(()));
 
         let cases = [
+            (
+                "/view",
+                json!("grid"),
+                "a values by step block's `view` is \"grid\": it is `step_by_step` or `changes`",
+            ),
+            (
+                "/pick",
+                json!("entry"),
+                "a values by step block picks by key \"entry\", which its page does not name",
+            ),
+            (
+                "/writes/3/after",
+                Value::Null,
+                "write 3 (of \"unit\") is a parameter passed in with no `after`",
+            ),
+            (
+                "/writes/4/after",
+                Value::Null,
+                "write 4 (of \"outcome\") is a parameter that came back with no `after`",
+            ),
+            (
+                "/writes/3/expression",
+                json!("x".repeat(EXPRESSION + 1)),
+                "write 3 (of \"unit\") has an expression of 1025 bytes, past the 1024",
+            ),
             (
                 "/columns/1/first",
                 json!(30),
@@ -4821,6 +5630,73 @@ mod tests {
                 json!(" "),
                 "column 1 (entries 31 to 33) has a blank label",
             ),
+            // A loop's passes (#2946): inside it, apart and in order, each
+            // labelled, none a loop of its own.
+            (
+                "/columns/1/passes/1/last",
+                json!(34),
+                "pass \"box 2\" of column \"7\" covers entries 33 to 34, outside its loop (31 to 33)",
+            ),
+            (
+                "/columns/1/passes/1/first",
+                json!(32),
+                "pass \"box 2\" of column \"7\" begins at entry 32, and the pass before it ends at 32",
+            ),
+            (
+                "/columns/1/passes/0/first",
+                json!(30),
+                "pass \"box 1\" of column \"7\" covers entries 30 to 32, outside its loop (31 to 33)",
+            ),
+            (
+                "/columns/1/passes/0/passes",
+                json!([{ "label": "inner", "tone": "ok", "first": 31, "last": 31 }]),
+                "pass \"box 1\" of column \"7\" has passes of its own or says it loops: a loop inside a \
+                 loop is not drawn",
+            ),
+            // A pass that says it loops is a loop inside a loop too, one
+            // that found nothing.
+            (
+                "/columns/1/passes/0",
+                json!({ "label": "box 1", "tone": "ok", "first": 31, "last": 32, "loop": "once for each lid" }),
+                "pass \"box 1\" of column \"7\" has passes of its own or says it loops",
+            ),
+            (
+                "/columns/1/passes/1/label",
+                json!(""),
+                "pass 1 of column \"7\" (entries 33 to 33) has a blank label",
+            ),
+            (
+                "/columns/1/passes/1/state",
+                json!({ "entry": ["33"] }),
+                "pass \"box 2\" of column \"7\" sets key \"entry\"",
+            ),
+            (
+                "/columns/1/loop",
+                json!(" "),
+                "column \"7\" says it loops over a blank line",
+            ),
+            // What a loop keeps (#2947): only on a column with passes,
+            // each name once and none blank.
+            (
+                "/columns/0",
+                json!({ "label": "6", "tone": "ok", "first": 28, "last": 30, "keeps": ["box"] }),
+                "column \"6\" keeps [\"box\"] and has no passes: only a loop that ran keeps names",
+            ),
+            (
+                "/columns/1/passes/0",
+                json!({ "label": "box 1", "tone": "ok", "first": 31, "last": 32, "keeps": ["box"] }),
+                "pass \"box 1\" of column \"7\" keeps [\"box\"]: a loop's names stand on the loop",
+            ),
+            (
+                "/columns/1/keeps/2",
+                json!("box"),
+                "column \"7\" keeps \"box\" twice: each name once",
+            ),
+            (
+                "/columns/1/keeps/0",
+                json!(" "),
+                "column \"7\" keeps a blank name",
+            ),
             (
                 "/before",
                 Value::Null,
@@ -4873,6 +5749,166 @@ mod tests {
             ),
         ];
         for (at, wrong, says) in cases {
+            let mut block = sound.clone();
+            *block.pointer_mut(at).expect(at) = wrong;
+            let error = check(&block).expect_err(at);
+            assert!(error.contains(says), "{at}: {error}");
+        }
+    }
+
+    /// *Step by step*'s panel (spec #2939, #2944): the block's `keys` and
+    /// `unset` each name a name once, and not a blank one (clause 44).
+    #[test]
+    fn a_values_by_step_block_names_its_keys_and_unset_names_once() {
+        use serde_json::json;
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [{ "label": "Pick", "tone": "ok", "first": 0, "last": 1 }],
+            "writes": [{ "name": "status", "entry": 0, "at": "2026-12-01T11:59:40Z", "after": { "type": "text", "text": "open" } }],
+            "focus": 1,
+            "keys": ["container", "carrier"],
+            "unset": ["sealedBy"],
+        });
+        let check = |block: &serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block.clone()).unwrap()],
+            }])
+            .check_values_by_step(&["tab".to_owned()])
+        };
+        assert_eq!(check(&sound), Ok(()));
+        let block: Block = serde_json::from_value(sound.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&block).unwrap(), sound, "round trip");
+        let mut bare = sound.clone();
+        bare.as_object_mut().unwrap().remove("keys");
+        bare.as_object_mut().unwrap().remove("unset");
+        let block: Block = serde_json::from_value(bare.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&block).unwrap(),
+            bare,
+            "left out when empty"
+        );
+        for (field, names, says) in [
+            (
+                "keys",
+                json!(["container", "container"]),
+                "names \"container\" twice in `keys`",
+            ),
+            (
+                "unset",
+                json!(["sealedBy", "sealedBy"]),
+                "names \"sealedBy\" twice in `unset`",
+            ),
+            ("keys", json!([" "]), "names a blank name in `keys`"),
+            ("unset", json!([""]), "names a blank name in `unset`"),
+        ] {
+            let mut block = sound.clone();
+            block[field] = names;
+            let error = check(&block).expect_err(field);
+            assert!(error.contains(says), "{field}: {error}");
+        }
+    }
+
+    /// What a step called and its error and warning lines (spec #2939,
+    /// #2945): each line `err` or `warn` with words, every chip worded and on
+    /// the page's keys, a gone one leading nowhere, on a step and on a pass
+    /// alike (clause 44).
+    #[test]
+    fn a_values_by_step_column_says_what_it_called_and_its_lines() {
+        use serde_json::json;
+        let chip = json!({ "context": "Lane rail", "name": "Restow", "count": 3, "path": "", "state": { "tab": ["trace"] } });
+        let gone = json!({ "context": "", "name": "P:2230/0088", "gone": true });
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [
+                {
+                    "label": "Pick", "tone": "err", "first": 0, "last": 1,
+                    "called": [chip, gone],
+                    "lines": [{ "tone": "err", "text": "Service bus: no channel resource is available:", "chips": [chip] },
+                              { "tone": "warn", "text": "Retried twice" }],
+                },
+                {
+                    "label": "Weigh", "tone": "ok", "first": 2, "last": 3, "loop": "once for each box",
+                    "passes": [{ "label": "box 1", "tone": "ok", "first": 2, "last": 3, "called": [chip],
+                                 "lines": [{ "tone": "warn", "text": "Heavy" }] }],
+                },
+            ],
+            "writes": [],
+            "focus": 1,
+        });
+        let check = |block: &serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block.clone()).unwrap()],
+            }])
+            .check_values_by_step(&["tab".to_owned()])
+        };
+        assert_eq!(check(&sound), Ok(()));
+        let block: Block = serde_json::from_value(sound.clone()).unwrap();
+        let back = serde_json::to_value(&block).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Block>(back.clone()).unwrap(),
+            block,
+            "round trip"
+        );
+        assert_eq!(back["columns"][0]["called"][1]["gone"], json!(true));
+        assert_eq!(
+            back["columns"][0]["lines"][1],
+            json!({ "tone": "warn", "text": "Retried twice" }),
+            "chips left out when empty"
+        );
+        assert!(
+            back["columns"][1].get("called").is_none(),
+            "left out when empty"
+        );
+        for (at, wrong, says) in [
+            (
+                "/columns/0/lines/0/tone",
+                json!("ok"),
+                "line 0 of column \"Pick\" is in tone ok: a line is `err` or `warn`",
+            ),
+            (
+                "/columns/0/lines/1/text",
+                json!(" "),
+                "line 1 of column \"Pick\" has no words",
+            ),
+            (
+                "/columns/0/called/0/name",
+                json!(""),
+                "a chip of what column \"Pick\" called has no name",
+            ),
+            (
+                "/columns/0/called/0/state",
+                json!({ "entry": ["1"] }),
+                "sets key \"entry\", which its page does not name",
+            ),
+            (
+                "/columns/0/called/1",
+                json!({ "name": "P:2230/0088", "gone": true, "path": "transfer/1" }),
+                "chip \"P:2230/0088\" of what column \"Pick\" called is gone, yet opens",
+            ),
+            (
+                "/columns/0/lines/0/chips/0/context",
+                json!(""),
+                "chip \"Restow\" of line 0 of column \"Pick\" has no context",
+            ),
+            (
+                "/columns/1/passes/0/lines/0/tone",
+                json!("info"),
+                "line 0 of column \"box 1\" is in tone info",
+            ),
+            (
+                "/columns/1/passes/0/called/0/state",
+                json!({ "step": ["2"] }),
+                "of what column \"box 1\" called sets key \"step\"",
+            ),
+        ] {
             let mut block = sound.clone();
             *block.pointer_mut(at).expect(at) = wrong;
             let error = check(&block).expect_err(at);

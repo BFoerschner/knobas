@@ -6,7 +6,7 @@
 import { expect, test, vi } from "vitest";
 
 import { COUNTED, LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, atStep, fakeClock, openPage, openSliding, openVariables, press, reads, said, shown, slidingValues, text, timeline, until, usePageHarness, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
+import { advanceWatch, atStep, fakeClock, openPage, openSliding, openVariables, pickedViews, press, reads, said, shown, slidingValues, text, timeline, until, usePageHarness, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -59,7 +59,7 @@ test("a loop has a column a pass, and the pass it stopped in is marked in its to
 });
 
 test("opened from another step the block opens there, and the column it stopped in keeps its tone", async () => {
-  await openPage(`${YARD}/transfer/${STOPPED_COUNT}?entry=3&tab=trace`, (handlers) => ({ ...handlers, page_values_view: () => null }));
+  await openPage(`${YARD}/transfer/${STOPPED_COUNT}?entry=3&tab=trace`, (handlers) => ({ ...pickedViews(handlers), page_values_view: () => null }));
   await until(() => timeline().length > 0, "the trace never drew");
   press([...shown()!.querySelectorAll("a")].find((a) => text(a) === "Variables")!);
   await until(() => valuesGrid().columns.length > 0, "the grid never drew");
@@ -73,7 +73,7 @@ test("opened from another step the block opens there, and the column it stopped 
 });
 
 test("over an earlier part of a trace no column is where the transfer stopped", async () => {
-  await openPage(`${YARD}/transfer/${LONG}?from=0&tab=variables`, viewPicked("grid"));
+  await openPage(`${YARD}/transfer/${LONG}?from=0&tab=variables`, (handlers) => viewPicked("grid")(pickedViews(handlers)));
   await until(() => valuesGrid().columns.length > 0, "the grid never drew");
   expect(text(shown())).toContain("Showing entries 0 to 499 of 527.");
   expect(valuesGrid().columns.filter((column) => column.endsWith("*"))).toEqual([]);

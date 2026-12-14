@@ -1276,7 +1276,8 @@ fn lanes_tab(all: &[lanes::Held], closed: bool, gate_action: Value) -> Value {
 /// `rows`, and the line it draws with none.
 fn table(rows: Vec<Value>, empty: &str) -> Value {
     let px = |px: u32| json!({ "type": "pixels", "px": px });
-    json!({
+    #[cfg_attr(not(since_1_16), allow(unused_mut))]
+    let mut table = json!({
         "type": "table",
         "columns": [
             { "label": "", "kind": "state", "width": px(26) },
@@ -1293,7 +1294,49 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
         "rows": rows,
         "empty": empty,
         "no_match": null,
-    })
+    });
+    // From the 1.16.0 build on (spec #2939, #2941), the lane and the flow as
+    // a chip in the flow's place, and the transfer's run on one scale in
+    // its start's (a span says when it started): every other column keeps
+    // its place, and the chip's room comes from columns drawn narrower, so
+    // the table is as wide as before. At 1440 px the chip's least holds a
+    // flow's whole name and count, and a part of its lane.
+    #[cfg(since_1_16)]
+    {
+        table["columns"][1]["width"]["least"] = json!(140);
+        table["columns"][2]["width"] = px(116);
+        table["columns"][3] = json!({ "label": "Lane and flow", "kind": "chip",
+            "width": { "type": "between", "least": 162, "most": 240 } });
+        table["columns"][4]["width"] = px(72);
+        table["columns"][6]["width"] = px(44);
+        table["columns"][7]["width"] = px(68);
+        table["columns"][8] = json!({ "label": "Run", "kind": "span", "width": px(68) });
+        table["columns"][9]["width"] = px(68);
+    }
+    table
+}
+
+/// Transfer `t`'s chip and span cells at `now` (spec #2939, #2941): its lane
+/// and its flow, opening the lane on the yard, and gone where the yard no
+/// longer runs the flow on the lane ([`lanes::GONE`]); and its run from its
+/// start to its end, reaching on while it has none, a loop's passes in
+/// pieces.
+#[cfg(since_1_16)]
+fn chip_and_span(t: &lanes::Held, now: i64) -> [Value; 2] {
+    let chip = if (t.lane_key, t.flow) == lanes::GONE {
+        json!({ "type": "chip", "name": t.flow, "gone": true })
+    } else {
+        json!({ "type": "chip", "context": t.lane, "name": t.flow, "count": t.loops(),
+                "path": "", "state": { "scope": [t.lane_key] } })
+    };
+    let pieces: Vec<Value> = t
+        .passes(now)
+        .into_iter()
+        .map(|(from, to)| json!({ "from": lanes::spelled(from), "to": lanes::spelled(to) }))
+        .collect();
+    let span = json!({ "type": "span", "from": lanes::spelled(t.started),
+        "to": t.finished.map(lanes::spelled), "pieces": pieces });
+    [chip, span]
 }
 
 /// One transfer's row at `now`. A transfer that has not ended counts its
@@ -1328,6 +1371,12 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
     #[cfg(since_1_13)]
     if lanes::logged(&t.key, now).is_some() {
         row["links"] = json!([crate::messages::row_link(&t.key)]);
+    }
+    #[cfg(since_1_16)]
+    {
+        let [chip, span] = chip_and_span(t, now);
+        row["cells"][3] = chip;
+        row["cells"][8] = span;
     }
     row
 }
@@ -1391,6 +1440,7 @@ fn transfer(
         let facts = blocks[0]["facts"].take();
         blocks[0]["facts"] = json!([]);
         blocks.extend(trace.map(|trace| steps(trace, t, shown)));
+        blocks.extend(trace.and_then(|trace| model_dialog(t, trace)));
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(|trace| timeline(trace, t, entry, shown)));
         } else if tab == Some("messages")
@@ -1398,7 +1448,12 @@ fn transfer(
         {
             blocks.push(messages);
         } else if cfg!(since_1_14) && tab == Some("variables") {
-            blocks.extend(trace.and_then(|trace| variables_tab(t, trace, entry, shown)));
+            blocks.extend(
+                trace.and_then(|trace| variables_tab("step_by_step", t, trace, entry, shown)),
+            );
+        } else if cfg!(since_1_16) && tab == Some("changes") {
+            // The same block as *Variables*, drawn as the folded *Changes* (#2948).
+            blocks.extend(trace.and_then(|trace| variables_tab("changes", t, trace, entry, shown)));
         } else if let Some(diagram) = diagram_tab(tab, t, trace) {
             blocks.extend(diagram);
         } else {
@@ -1628,6 +1683,11 @@ fn banners(
         .collect()
 }
 
+/// What the kept memory counts the page's views under, where the config says
+/// `"kept_script": true` (#2942): a test reads it back with `kept:get`, to
+/// see a step opened in *Step by step* ask nothing.
+pub(crate) const PAGE_ASKS: &str = "page-asks";
+
 /// The value of key `tab` that opens a transfer's *Trace* (#2792).
 pub(crate) const TRACE_TAB: &str = "trace";
 
@@ -1635,7 +1695,35 @@ pub(crate) const TRACE_TAB: &str = "trace";
 /// entry in the trace a step's press names. `None` where it names none or
 /// no place.
 fn entry_of(address: &PageAddress) -> Option<usize> {
+    #[cfg(since_1_16)]
+    if let Some(step) = step_of(address) {
+        return Some(step);
+    }
+    named_entry(address)
+}
+
+/// The `entry` `address` names, whatever its tab.
+fn named_entry(address: &PageAddress) -> Option<usize> {
     address.state.get("entry")?.first()?.parse().ok()
+}
+
+/// The entry the step *Step by step* opens on a transfer's *Variables*, and
+/// the folded *Changes* on its *Changes* (#2948),
+/// names (spec #2939, #2942, from the 1.16.0 build on): the part of its
+/// `step` before any `/`, read as an `entry` is, for the window that holds
+/// it. `None` on any other tab.
+#[cfg(since_1_16)]
+fn step_of(address: &PageAddress) -> Option<usize> {
+    let tab = address.state.get("tab").and_then(|tab| tab.first());
+    // *Changes* (#2948) opens on the same step as *Variables*.
+    if !matches!(
+        tab.map(String::as_str),
+        Some(crate::variables::TAB | crate::variables::CHANGES_TAB)
+    ) {
+        return None;
+    }
+    let step = address.state.get(crate::variables::PICK)?.first()?;
+    step.split('/').next()?.parse().ok()
 }
 
 /// Which entries of its trace a transfer's address shows (#2861), at most
@@ -1688,7 +1776,7 @@ impl Shown {
         let end = total.min(first + TIMELINE_ENTRIES);
         let mut stay = json!({});
         if cfg!(since_1_14) {
-            if let Some(entry) = entry_of(address) {
+            if let Some(entry) = named_entry(address) {
                 stay["entry"] = json!([entry.to_string()]);
             }
             if end < total {
@@ -1770,7 +1858,7 @@ fn wrote(_: Option<&lanes::Held>, _: &[lanes::Entry]) -> Vec<usize> {
 /// A transfer's tabs (#2792), *Overview* and *Trace*, from the 1.13.0 build
 /// on *Messages* (`tab=messages`, #2842), and from the 1.14.0 build on
 /// *Variables* (`tab=variables`, #2862) and *Diagram* (`tab=diagram`,
-/// #2866), and no other: a tab a later slice
+/// #2866), from the 1.16.0 build on *Changes* (`tab=changes`, #2948), and no other: a tab a later slice
 /// brings is not drawn before it opens something.
 fn transfer_tabs() -> Value {
     let mut tabs = json!([
@@ -1784,6 +1872,11 @@ fn transfer_tabs() -> Value {
     #[cfg(since_1_14)]
     if let Some(all) = tabs.as_array_mut() {
         all.push(json!({ "name": "Variables", "key": "tab", "value": crate::variables::TAB }));
+        // The folded *Changes* (spec #2939, #2948), from the 1.16.0 build on.
+        #[cfg(since_1_16)]
+        all.push(
+            json!({ "name": "Changes", "key": "tab", "value": crate::variables::CHANGES_TAB }),
+        );
         all.push(json!({ "name": "Diagram", "key": "tab", "value": crate::pictures::TAB }));
     }
     tabs
@@ -1791,13 +1884,14 @@ fn transfer_tabs() -> Value {
 
 /// The tabs of a transfer drawn from the record knobas kept (#2808):
 /// [`transfer_tabs`] without *Messages* (story 2, #2869), which would open on
-/// nothing, and *Variables* (#2862), whose values open those messages.
+/// nothing, and *Variables* (#2862) and *Changes* (#2948), whose values open
+/// those messages.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn kept_tabs() -> Value {
     let mut tabs = transfer_tabs();
     if let Some(all) = tabs.as_array_mut() {
         all.retain(|tab| {
-            !["messages", "variables"]
+            !["messages", "variables", "changes"]
                 .iter()
                 .any(|gone| tab["value"] == *gone)
         });
@@ -1823,22 +1917,27 @@ fn messages_tab(_: &lanes::Held, _: &Shown) -> Option<Value> {
 }
 
 /// A transfer's *Variables* tab (#2862), from the 1.14.0 build on: what
-/// `trace` wrote, as a *values by step* block, opening on `entry`. Nothing in
-/// an older build.
+/// `trace` wrote, as a *values by step* block drawn as `view`, opening on
+/// `entry`. Nothing in an older build.
 #[cfg(since_1_14)]
 fn variables_tab(
+    view: &str,
     t: &lanes::Held,
     trace: &[lanes::Entry],
     entry: Option<usize>,
     shown: &Shown,
 ) -> Option<Value> {
     let about = lanes::about(&t.key).filter(|_| !trace.is_empty())?;
-    Some(crate::variables::values_by_step(
-        &t.key, &about, trace, entry, shown,
-    ))
+    #[cfg_attr(not(since_1_16), allow(unused_mut))]
+    let mut block = crate::variables::values_by_step(view, &t.key, &about, trace, entry, shown);
+    // What each step called, and its lines (#2945).
+    #[cfg(since_1_16)]
+    crate::variables::hand_calls(&mut block, trace, (t.lane_key, t.lane));
+    Some(block)
 }
 #[cfg(not(since_1_14))]
 fn variables_tab(
+    _: &str,
     _: &lanes::Held,
     _: &[lanes::Entry],
     _: Option<usize>,
@@ -1862,6 +1961,18 @@ fn diagram_tab(
 }
 #[cfg(not(since_1_14))]
 fn diagram_tab(_: Option<&str>, _: &lanes::Held, _: Option<&[lanes::Entry]>) -> Option<Vec<Value>> {
+    None
+}
+
+/// `t`'s picture as a dialog, *Model* (spec #2939, #2949), on every tab
+/// from the 1.16.0 build on, after the head and its steps bar. `None` in an
+/// older build.
+#[cfg(since_1_14)]
+fn model_dialog(t: &lanes::Held, trace: &[lanes::Entry]) -> Option<Value> {
+    crate::pictures::model(&t.key, t.flow, trace)
+}
+#[cfg(not(since_1_14))]
+fn model_dialog(_: &lanes::Held, _: &[lanes::Entry]) -> Option<Value> {
     None
 }
 

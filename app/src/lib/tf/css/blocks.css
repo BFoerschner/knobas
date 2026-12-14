@@ -77,6 +77,31 @@
 .tf-vt-prog-muted .tf-vt-prog-v { fill: var(--ink-2); opacity: 1; }
 .tf-vt-nth { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 @media (prefers-reduced-motion: reduce) { .tf-vt-pips .tf-vt-pip-info { animation: none; } }
+/* A span (spec #2939, #2941): a bar on its column's one scale over a faint track. One that ended is solid; one that runs
+   is an outline that fills faintly, so the two differ by shape, not by colour alone; a loop's passes are solid pieces
+   with a gap between, in the outline of the whole. */
+.tf-vt-span { display: block; width: 100%; height: 8px; }
+.tf-vt-span-t { fill: var(--rule); }
+.tf-vt-span-v { fill: var(--ink-2); }
+.tf-vt-span-v.tf-vt-span-run { fill: color-mix(in srgb, var(--info) 18%, transparent); stroke: var(--info); stroke-width: 1px; }
+.tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
+.tf-vt-span-piece { fill: var(--ink-2); }
+/* A chip in two parts (spec #2939, #2941, `TfChip.svelte`): its context quiet and upright in the text's weight, a mark,
+   then its name in the chip's weight, and its count in tabular figures (a count is the interface face, not code's). A gone one is slanted with a dashed edge. */
+.tf-cchip {
+  display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; padding: 1px 7px; border: 1px solid var(--rule);
+  border-radius: 3px; background: var(--sheet-2); color: var(--ink); font-size: calc(var(--t-xs) * var(--fs)); white-space: nowrap;
+  text-decoration: none; vertical-align: middle;
+}
+a.tf-cchip:hover { border-color: var(--ink-2); }
+/* Short of room, the quiet context gives way first, so the name stays read the longest. */
+.tf-cchip-ctx { flex: 0 1000 auto; min-width: 1.5em; color: var(--ink-2); font-weight: 400; }
+.tf-cchip-mark { flex: none; color: var(--ink-2); }
+.tf-cchip-name { flex: 0 1 auto; min-width: 0; font-weight: 600; }
+.tf-cchip-n { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.tf-cchip.tf-cchip-gone { border-style: dashed; background: transparent; }
+/* The slant leans past the box, and the cut clips it: room for the last letter's lean. */
+.tf-cchip-gone .tf-cchip-ctx { font-style: italic; padding-inline-end: 0.2em; }
 
 /* ---------- An adapter page's filters (#2734, `TfBlockFilters.svelte`): the page's filter bar, as every list's ---------- */
 /* In the page's body, under its head: a band of its own, not the sticky one a list page holds at its top. */
@@ -287,7 +312,159 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-head h3 a { color: inherit; text-decoration: none; }
 .tf-vbs-head h3 a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .tf-vbs-said { color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
-/* The table of *At a step* and of *Changes*: columns that no row's words move, and a value over as many lines as it takes. */
+/*
+ * *Step by step* (spec #2939, #2942): the run's table, a row a step, folded; the open one's groups under it. Every column
+ * but the step's has a width of its own, so no row's words move another. The parameters' box is dashed, what the step
+ * set in the item solid; each group says itself by a sign and a word beside its tint (`TfStepGroups.svelte`).
+ */
+.tf-sbs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 8px; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-sbs-bar .tf-vbs-part { margin-left: 0; padding-top: 0; }
+.tf-sbs-keys { display: flex; gap: 12px; margin: 0 0 0 auto; }
+.tf-sbs-body { min-width: 0; }
+.tf-sbs-table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-sbs-table :is(th, td) { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--rule-2); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-sbs-table thead th { background: var(--sheet-2); color: var(--ink-2); font-weight: 600; }
+.tf-sbs-table tbody tr:last-child > * { border-bottom: 0; }
+.tf-sbs-fold { width: 28px; color: var(--ink-2); }
+.tf-sbs-fold > svg { display: block; }
+.tf-sbs-num { width: 44px; color: var(--ink-2); }
+.tf-sbs-t { width: 104px; text-align: right; font-variant-numeric: tabular-nums; }
+.tf-sbs-table th.tf-sbs-t { text-align: right; }
+.tf-sbs-run { width: 22%; }
+.tf-sbs-row { cursor: pointer; }
+.tf-sbs-row:hover > * { background: var(--sheet-2); }
+.tf-sbs-row.tf-sbs-on > * { background: var(--sheet-2); border-bottom-color: transparent; }
+.tf-sbs-row.tf-sbs-on > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-name { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.tf-sbs-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+.tf-sbs-row.tf-sbs-err .tf-sbs-name { color: var(--err); }
+.tf-sbs-span { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--rule-2); }
+.tf-sbs-span > i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-2); }
+.tf-sbs-row.tf-sbs-err .tf-sbs-span > i { background: var(--err); }
+.tf-sbs-row.tf-sbs-info .tf-sbs-span > i { background: var(--info); }
+/* A loop (#2946): how often it ran beside its name, and its passes as rows under it, set in, on the open step's tint. */
+.tf-sbs-times { display: inline-block; padding: 0 5px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; line-height: 16px; vertical-align: 1px; }
+.tf-sbs-row.tf-sbs-pass > * { background: var(--sheet-2); border-bottom-color: transparent; }
+.tf-sbs-row.tf-sbs-pass > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-row.tf-sbs-pass.tf-sbs-on > *, .tf-sbs-row.tf-sbs-pass:hover > * { background: var(--muted-bg); }
+.tf-sbs-row.tf-sbs-pass .tf-sbs-name { font-weight: var(--wt-ui, 400); }
+.tf-sbs-of { font-weight: 600; }
+.tf-sbs-label { color: var(--ink); }
+.tf-sbs-open.tf-sbs-pass > td { padding-left: 60px; }
+.tf-sbs-open > td { height: auto; padding: 4px 12px 14px 36px; white-space: normal; overflow: visible; background: var(--sheet-2); box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-groups { display: grid; gap: 10px; }
+.tf-sbs-params { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); border: 1px dashed var(--muted); border-radius: 6px; overflow: hidden; }
+.tf-sbs-arrow { align-self: center; padding: 0 2px; color: var(--ink-2); }
+.tf-sbs-group { min-width: 0; padding: 8px 12px 10px; }
+.tf-sbs-in { background: var(--info-bg); }
+.tf-sbs-out { background: var(--warn-bg); }
+.tf-sbs-set { background: var(--sheet); border: 1px solid var(--rule); border-left: 3px solid var(--ink); border-radius: 6px; }
+.tf-sbs-group h4 { margin: 0 0 6px; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; }
+.tf-sbs-sign { display: inline-block; width: 1em; color: var(--ink-2); text-align: center; }
+.tf-sbs-count { color: var(--ink-2); font-weight: var(--wt-ui, 400); font-variant-numeric: tabular-nums; }
+.tf-sbs-none { margin: 0; }
+.tf-sbs-values { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 0 14px; margin: 0; }
+.tf-sbs-w { display: contents; }
+.tf-sbs-w > dt { grid-column: 1; padding: 4px 0; font-weight: 600; overflow-wrap: anywhere; }
+.tf-sbs-w > dd { grid-column: 2; min-width: 0; margin: 0; padding: 4px 0; }
+.tf-sbs-w > dd .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
+.tf-sbs-w > dd .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
+.tf-sbs-w > dd.tf-sbs-expr { margin-top: -4px; padding-top: 0; color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* What a loop keeps, and what only repeats (#2947): a repeat is drawn lighter, in `--muted` and not bold (not by opacity,
+   which took its text under 4.5:1), its heading counts it; the loop's own box is
+   muted, under a pass's groups and on the loop's row before and after its passes. */
+.tf-sbs-again > dt, .tf-sbs-again > dd { color: var(--muted); font-weight: var(--wt-ui, 400); }
+.tf-sbs-again .tf-vbs-v.tf-mono { font-weight: var(--wt-ui, 400); }
+.tf-sbs-kept { min-width: 0; padding: 8px 12px 10px; background: var(--sheet-2); border: 1px solid var(--rule); border-radius: 6px; color: var(--ink-2); }
+.tf-sbs-kept h4 { margin: 0 0 6px; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; }
+.tf-sbs-kept .tf-sbs-w > dt { font-weight: var(--wt-ui, 400); }
+.tf-sbs-w > dd.tf-sbs-before { margin-top: -4px; padding-top: 0; font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-sbs-list { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.tf-sbs-entry { white-space: nowrap; }
+.tf-sbs-entry .tf-vbs-v.tf-chip { display: inline-block; vertical-align: bottom; }
+.tf-sbs-entry .tf-vbs-v:not(.tf-chip) { display: inline; white-space: nowrap; }
+.tf-sbs-own > td { height: auto; padding: 4px 12px 10px 36px; white-space: normal; overflow: visible; background: var(--sheet-2); box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-ploop { margin: 0; padding: 6px 12px; border-top: 1px solid var(--rule); background: var(--sheet-2); color: var(--ink-2); font-size: inherit; font-weight: var(--wt-ui, 400); }
+.tf-sbs-plist { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+/*
+ * The folded *Changes* (spec #2939, #2948): *Step by step*'s rows, the last column what a step set and its writes counted
+ * in the three groups' tints and signs; open, its writes in a table of their own, each row in its group's tint.
+ */
+.tf-chg-bar { position: static; flex-wrap: wrap; gap: 6px var(--control-gap); margin: 0 0 8px; padding: 0; border: 0; background: none; }
+.tf-chg-bar .tf-vbs-says, .tf-chg-bar .tf-vbs-part { margin: 0; padding: 0; }
+.tf-chg-sum { width: 44%; color: var(--ink-2); }
+.tf-chg-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.tf-chg-set { flex: 0 1 auto; min-width: 0; margin-right: 4px; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.tf-chg-n { flex: none; display: inline-block; padding: 0 6px; border-radius: 4px; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 18px; }
+.tf-chg-n.tf-chg-in { background: var(--info-bg); }
+.tf-chg-n.tf-chg-out { background: var(--warn-bg); }
+.tf-chg-n.tf-chg-set { border: 1px solid var(--rule); border-left: 3px solid var(--ink); background: var(--sheet); line-height: 16px; }
+.tf-chg-open > td { padding-top: 0; }
+.tf-chg-writes { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.tf-chg-writes :is(th, td) { height: auto; padding: 4px 8px; border-bottom: 1px solid var(--rule-2); vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+.tf-chg-writes thead th { background: none; color: var(--ink-2); font-weight: 600; }
+.tf-chg-writes th:nth-child(2) { width: 110px; } .tf-chg-writes th:nth-child(3) { width: var(--vbs-name, 180px); } .tf-chg-writes th:nth-child(5) { width: var(--vbs-was, 160px); }
+/* Inside *Step by step*'s table, whose cell rule would set them left. */
+.tf-chg-writes .tf-chg-at { width: 104px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A pass begins minutes into a run: *+1 min 10 s* is wider than a step's *+10 s*. */
+.tf-chg-table .tf-sbs-t { width: 104px; }
+.tf-chg-w { cursor: pointer; }
+.tf-chg-w.tf-chg-in > td { background: var(--info-bg); }
+.tf-chg-w.tf-chg-out > td { background: var(--warn-bg); }
+.tf-chg-w.tf-chg-set > td { background: var(--sheet); }
+.tf-chg-w.tf-chg-set > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-chg-w:hover > td { background: var(--sheet-2); }
+.tf-chg-what { color: var(--ink-2); white-space: nowrap; }
+.tf-chg-writes .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
+.tf-chg-writes .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
+@container vbs (max-width: 640px) {
+  .tf-sbs-params { grid-template-columns: minmax(0, 1fr); }
+  .tf-sbs-arrow { display: none; }
+  .tf-sbs-run { width: 22%; }
+}
+/* What a step called and its lines (#2945): *It called* holds its chips on one line, cut at the cell's end; a line stands
+   under the step's name in its tone, its chips after its words, and the row grows to hold it. */
+.tf-sbs-call { width: 24%; }
+.tf-sbs-table td.tf-sbs-call { text-overflow: clip; }
+.tf-sbs-call > .tf-cchip + .tf-cchip { margin-left: 4px; }
+.tf-sbs-table tr:has(> th > .tf-sbs-lines) > :is(th, td) { height: auto; padding-top: 6px; padding-bottom: 6px; vertical-align: top; }
+.tf-sbs-lines { margin: 2px 0 0; padding: 0; list-style: none; font-weight: var(--wt-ui, 400); white-space: normal; }
+.tf-sbs-lines > li { overflow-wrap: anywhere; }
+.tf-sbs-lines > li + li { margin-top: 2px; }
+.tf-sbs-l-err { color: var(--err); }
+.tf-sbs-l-warn { color: var(--warn); }
+.tf-sbs-lines .tf-cchip { color: var(--ink); vertical-align: baseline; }
+.tf-sbs-row.tf-sbs-err > :first-child { box-shadow: inset 3px 0 0 var(--err); }
+.tf-sbs-row.tf-sbs-warn .tf-sbs-span > i { background: var(--warn); }
+/* *Step by step*'s switches and panel (#2944). The switches are the toolbar's pill toggles, left; the keys strip keeps the
+   right end. The panel stands beside the table in a side panel's room, in view while the table scrolls, and below 900 px
+   it stacks under the table, as every side panel does. */
+.tf-sbs-bar > .tf-fchips { flex: none; }
+/* *Clock times* says *Began* to the millisecond, `12:59:40.500`: its column takes the room. */
+.tf-sbs-clocked .tf-sbs-began { width: 116px; }
+.tf-sbs-paneled { display: grid; grid-template-columns: minmax(0, 1fr) clamp(240px, 26cqi, 340px); gap: 16px; align-items: start; }
+.tf-sbs-panel { position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); overflow-y: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-sbs-panel > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 8px 12px; border-bottom: 1px solid var(--rule-2); background: var(--sheet-2); }
+.tf-sbs-panel h3 { margin: 0; font-size: inherit; font-weight: 600; }
+.tf-sbs-as { color: var(--ink-2); }
+.tf-sbs-panel > .tf-sbs-none { padding: 8px 12px; }
+.tf-sbs-pvalues { margin: 0; padding: 0; list-style: none; }
+.tf-sbs-pvalues > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 12px; border-bottom: 1px solid var(--rule-2); }
+.tf-sbs-pvalues > li:last-child { border-bottom: 0; }
+.tf-sbs-pvalues > li.tf-sbs-here { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-pname { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.tf-sbs-key { color: var(--ink-2); font-family: var(--sans); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: var(--wt-ui, 400); }
+.tf-sbs-since { color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); text-align: right; white-space: nowrap; }
+.tf-sbs-here > .tf-sbs-since { color: var(--ink); font-weight: 600; }
+.tf-sbs-pv, .tf-sbs-was { grid-column: 1 / -1; min-width: 0; }
+.tf-sbs-pv .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
+.tf-sbs-pv .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
+.tf-sbs-was { font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 900px) {
+  .tf-sbs-paneled { grid-template-columns: minmax(0, 1fr); }
+  .tf-sbs-panel { position: static; max-height: none; overflow-y: visible; }
+}
+/* The table of *At a step*: columns that no row's words move, and a value over as many lines as it takes. */
 .tf-vbs-tbl { table-layout: fixed; }
 .tf-vbs-tbl td { overflow-wrap: anywhere; }
 .tf-vbs-tbl tbody tr:not(.tf-vbs-g, .tf-wgap):hover > td { background: var(--sheet-2); }
@@ -297,12 +474,11 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-was { white-space: normal; overflow-wrap: anywhere; }
 /* By the block's width, so that a value has all the room the rest leaves. */
 .tf-vbs-c-name { width: var(--vbs-name); } .tf-vbs-c-was { width: var(--vbs-was); }
-.tf-vbs-c-when { width: 120px; } .tf-vbs-c-step { width: var(--vbs-step); }
 .tf-vbs-writes { margin-left: 6px; white-space: nowrap; }
 .tf-vbs-ms { color: var(--muted); }
 /* A name's history (#2864), beside the view or over its foot and as long as the window gives it: each write its column and
    its time over what it was and what it became. */
-.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); --vbs-step: clamp(90px, 14cqi, 190px); display: flex; flex-direction: column; gap: 18px; }
+.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); display: flex; flex-direction: column; gap: 18px; }
 .tf-vbs-view { min-width: 0; }
 /* Its room is after the view, so neither opening nor closing it moves a row: it stands at the window's foot until the view's
    own end is in sight. */
@@ -364,6 +540,36 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-picture-count { font-weight: 400; }
 a.tf-picture-frame:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
 a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
+
+/* The picture as a dialog (spec #2939, #2949, `TfModelDialog.svelte`): a viewer as wide as the window allows, the picture
+   on its plate left and the picked mark's pane right, stacked under 900 px as every side panel is; the legend under both.
+   A mark is a button there: a press picks it. The ring stands on the step the address is on, a white gap and the ink
+   round the mark, so it reads on any tone; the picked mark is filled deeper. */
+.tf-dialog.tf-viewer.tf-model { width: min(1240px, calc(100vw - 32px)); }
+.tf-model-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+.tf-model-picture { min-width: 0; padding: 16px; overflow: auto; }
+.tf-model-picture > .tf-picture { margin: 0 auto; }
+.tf-model-pane { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-left: 1px solid var(--rule); background: var(--sheet); }
+.tf-model-pane > h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: calc(var(--t-md) * var(--fs)); font-weight: 600; }
+.tf-model-pane .tf-item-facts { margin: 0; }
+.tf-model-called { margin: 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -6px 0 0; padding: 0; list-style: none; }
+.tf-model-go { align-self: flex-start; }
+.tf-model-picture > .tf-model-go { display: flex; margin: 12px auto 0; }
+.tf-model-pane .tf-picture-badge, .tf-model-legend .tf-picture-badge { --tone: var(--ink); position: static; flex: none; transform: none; background: var(--tone); color: var(--sheet); }
+.tf-model-keys { display: inline-flex; gap: 4px; align-items: baseline; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-model-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; padding: 10px 16px; list-style: none; border-top: 1px solid var(--rule); color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-model-legend > li { display: inline-flex; align-items: center; gap: 6px; }
+.tf-model-ringed { display: inline-block; width: 18px; height: 12px; margin: 0 4px; border-radius: 3px; box-shadow: 0 0 0 2px var(--sheet-2), 0 0 0 4px var(--ink); }
+button.tf-picture-mark { padding: 0; background: transparent; font: inherit; cursor: pointer; }
+button.tf-picture-mark:not(.tf-picture-frame) { border: 0; }
+button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
+.tf-picture-mark.tf-picture-ring { box-shadow: 0 0 0 3px var(--tf-plate), 0 0 0 5px var(--ink-light, #17212B); }
+.tf-picture-mark.tf-picture-picked > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 32%, transparent); stroke-width: 3px; }
+@media (max-width: 900px) {
+  .tf-model-body { grid-template-columns: minmax(0, 1fr); }
+  .tf-model-pane { border-left: 0; border-top: 1px solid var(--rule); }
+}
 
 /* A form block (#2872), drawn as the mockup's landscape entry (#2907): a panel, its title above it (Heading steps), its
    fields on the one form grid (Controls, *Forms*) and a foot band under them, what the form says at its start and the

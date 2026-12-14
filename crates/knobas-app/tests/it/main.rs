@@ -128,6 +128,7 @@ mod standup_ipc;
 mod start_work;
 mod state_colours_ipc;
 mod status_move;
+mod step_by_step;
 #[cfg(unix)]
 mod stop_signals;
 mod stored_trees;
