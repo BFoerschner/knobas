@@ -250,6 +250,8 @@ mod messages;
 mod monitors;
 #[cfg(since_1_14)]
 mod pictures;
+#[cfg(since_1_16)]
+mod recovery;
 #[cfg(since_1_5)]
 mod tickets;
 #[cfg(since_1_16)]
@@ -1860,7 +1862,8 @@ impl Adapter for Fixture {
     }
 
     /// A lane's *Test* (#2874) and its *Save* where the gate code changed
-    /// (#2875), the source actions it sends directly;
+    /// (#2875), and from the 1.16.0 build a waiting transfer's *Recover
+    /// with changes…* (#2882), the source actions it sends directly;
     /// any other is refused by name, unless `"performs_undeclared"` makes it
     /// answer every one, so a test sees the host refuse it first.
     #[cfg(since_1_15)]
@@ -1869,6 +1872,18 @@ impl Adapter for Fixture {
         action: knobas_adapter_sdk::spi::direct::DirectAction,
     ) -> Result<knobas_adapter_sdk::spi::direct::DirectAnswer, SourceError> {
         self.healthy()?;
+        // A waiting transfer's *Recover with changes…* (#2882), direct only.
+        #[cfg(since_1_16)]
+        if action.id == recovery::RECOVER_WITH_CHANGES {
+            let key = self.key(&action.entity).unwrap_or_default();
+            let Some(now) = self.lanes else {
+                return Err(SourceError::protocol(format!(
+                    "the yard holds no transfer {:?}",
+                    action.entity
+                )));
+            };
+            return recovery::recover(key, now, &action);
+        }
         if action.id == lane_settings::TEST || action.id == lane_settings::SAVE {
             let answer = if action.id == lane_settings::TEST {
                 lane_settings::test(&self.test_asks, &action)?

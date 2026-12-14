@@ -78,6 +78,16 @@ pub(crate) const DIALOG_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a source action may be declared direct only, a
+/// form's *Save* carry an ask and a form name an address after (spec
+/// #2879, #2882): a component built [`Version::before`] it has all three
+/// dropped ([`trim`], [`trim_forms`]), so its form saves as in 1.15.0.
+pub(crate) const DIRECT_ONLY_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -350,12 +360,14 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// Drop from `view` what a component built against `version` could not
 /// have drawn: before 1.16.0, every chip and span cell of its tables, each
 /// an empty cell in its place ([`CELLS_FROM`], #2941), every field
-/// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]), and
-/// a picture's dialog ([`trim_pictures`]).
+/// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]),
+/// a picture's dialog ([`trim_pictures`]), and a form's ask and address
+/// after ([`trim_forms`]).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     trim_pictures(version, view);
     trim_steps(version, view);
+    trim_forms(version, view);
     if version.before(CELLS_FROM) {
         view.each_block_mut(|block| {
             if let Block::Table { rows, .. } = block {
@@ -416,6 +428,28 @@ fn trim_pictures(version: Version, view: &mut SourceView) {
             *dialog = None;
             for mark in marks {
                 mark.detail = None;
+            }
+        }
+    });
+}
+
+/// [`trim_view`] for forms: before [`DIRECT_ONLY_FROM`] (#2882) a form's
+/// address after and each of its actions' ask are dropped, so *Save* asks
+/// nothing and the form stays once a direct write is done.
+fn trim_forms(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(DIRECT_ONLY_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| {
+        if let Block::Form {
+            save, test, after, ..
+        } = block
+        {
+            *after = None;
+            save.ask = None;
+            if let Some(test) = test {
+                test.ask = None;
             }
         }
     });
@@ -528,8 +562,14 @@ pub(crate) fn rail_draw_with_counts(
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared: each claim's page, each kind's expiry (#2751), where
 /// its items open (#2740) and the tones it counts on the nav (#2741), before
-/// 1.9.0; the kinds handed beside a kind's items (#2937), before 1.16.0.
+/// 1.9.0; the kinds handed beside a kind's items (#2937) and a direct action
+/// declared direct only (#2882), before 1.16.0.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
+    if version.before(DIRECT_ONLY_FROM) {
+        for decl in &mut descriptor.direct_actions {
+            decl.only = false;
+        }
+    }
     if version.before(WITH_FROM) {
         for opens in descriptor
             .payload_paths
@@ -874,5 +914,59 @@ mod tests {
         let mut view = dialog_picture();
         trim_view(DIALOG_FROM, &mut view);
         assert_eq!(view, dialog_picture());
+    }
+
+    /// A recovery form (spec #2879, #2882): its *Save* asks and the form
+    /// opens `{}` once a direct write is done.
+    fn recovery_form() -> SourceView {
+        let block = serde_json::json!({ "type": "form", "item": "yard:T-1",
+            "fields": [{ "id": "status", "label": "status", "kind": { "type": "text", "value": "held" } }],
+            "save": { "id": "recover_with_changes", "label": "Recover", "ask": "Recover transfer T-1" },
+            "after": {} });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Recover".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![serde_json::from_value(block).expect("a form")],
+        }])
+    }
+
+    /// A component built before 1.16.0 asks nothing on a form's *Save*,
+    /// names no address after, and declares no action direct only (#2882):
+    /// its form saves as in 1.15.0. A 1.16.0 component keeps all three.
+    #[test]
+    fn a_component_before_1_16_declares_no_direct_only_action_and_no_ask() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut view = recovery_form();
+        trim_view(older, &mut view);
+        let json = serde_json::to_value(&view.sections[0].blocks[0]).expect("json");
+        assert_eq!(json.get("after"), None, "{json}");
+        assert_eq!(json["save"].get("ask"), None, "{json}");
+        assert_eq!(json["save"]["label"], "Recover", "the rest kept: {json}");
+        let mut view = recovery_form();
+        trim_view(DIRECT_ONLY_FROM, &mut view);
+        assert_eq!(view, recovery_form());
+
+        let declaring = || {
+            let mut descriptor = crate::placeholder_descriptor();
+            descriptor.source_actions = vec!["recover_with_changes".into()];
+            descriptor.direct_actions =
+                vec![knobas_source::direct::DirectDecl::new("recover_with_changes").only()];
+            descriptor
+        };
+        let mut descriptor = declaring();
+        trim(older, &mut descriptor);
+        assert_eq!(
+            descriptor.direct_actions,
+            [knobas_source::direct::DirectDecl::new("recover_with_changes")]
+        );
+        let mut descriptor = declaring();
+        trim(DIRECT_ONLY_FROM, &mut descriptor);
+        assert!(descriptor.direct_only("recover_with_changes"));
     }
 }

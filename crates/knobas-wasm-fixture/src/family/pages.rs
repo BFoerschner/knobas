@@ -740,6 +740,17 @@ pub(crate) fn describe(descriptor: &mut SourceDescriptor) {
                 crate::lane_settings::SAVE,
             ));
     }
+    // A waiting transfer's *Recover with changes…*, direct only (#2882).
+    #[cfg(since_1_16)]
+    {
+        descriptor
+            .source_actions
+            .push(crate::recovery::RECOVER_WITH_CHANGES.to_owned());
+        descriptor.direct_actions.push(
+            knobas_adapter_sdk::spi::direct::DirectDecl::new(crate::recovery::RECOVER_WITH_CHANGES)
+                .only(),
+        );
+    }
 }
 
 /// Perform source action `id` on `entity` (#2748): `None` for an action
@@ -1456,9 +1467,12 @@ fn transfer(
             blocks.extend(trace.and_then(|trace| variables_tab("changes", t, trace, entry, shown)));
         } else if let Some(diagram) = diagram_tab(tab, t, trace) {
             blocks.extend(diagram);
+        } else if let Some(form) = recovery(source, tab, t, trace, held) {
+            blocks.push(form);
         } else {
             blocks.extend(problem(source, t, (yard, held), channels).map(|mut p| {
                 linked(&mut p, t, shown);
+                recover_with_changes(&mut p, t, held);
                 p
             }));
             let mut facts = facts;
@@ -1854,6 +1868,50 @@ fn wrote(found: Option<&lanes::Held>, entries: &[lanes::Entry]) -> Vec<usize> {
 fn wrote(_: Option<&lanes::Held>, _: &[lanes::Entry]) -> Vec<usize> {
     Vec::new()
 }
+
+/// The form of *Recover with changes…* where `tab` opens it (#2882), from
+/// the 1.16.0 build on ([`crate::recovery::view`]), or the note saying `t`
+/// isn't waiting; `None` for another tab, where there is no trace, and in an
+/// older build.
+#[cfg(since_1_16)]
+fn recovery(
+    source: &str,
+    tab: Option<&str>,
+    t: &lanes::Held,
+    trace: Option<&[lanes::Entry]>,
+    held: bool,
+) -> Option<Value> {
+    (tab == Some(crate::recovery::TAB))
+        .then(|| trace.map(|trace| crate::recovery::view(source, t, trace, held)))
+        .flatten()
+}
+#[cfg(not(since_1_16))]
+fn recovery(
+    _: &str,
+    _: Option<&str>,
+    _: &lanes::Held,
+    _: Option<&[lanes::Entry]>,
+    _: bool,
+) -> Option<Value> {
+    None
+}
+
+/// Waiting transfer `t`'s *Problem* block `problem` with *Recover with
+/// changes…* among its links (#2882), from the 1.16.0 build on, while the
+/// yard holds it (`held`).
+#[cfg(since_1_16)]
+fn recover_with_changes(problem: &mut Value, t: &lanes::Held, held: bool) {
+    if t.state != "waiting" || !held {
+        return;
+    }
+    let link = crate::recovery::link(&t.key);
+    match problem["links"].as_array_mut() {
+        Some(links) => links.push(link),
+        None => problem["links"] = json!([link]),
+    }
+}
+#[cfg(not(since_1_16))]
+fn recover_with_changes(_: &mut Value, _: &lanes::Held, _: bool) {}
 
 /// A transfer's tabs (#2792), *Overview* and *Trace*, from the 1.13.0 build
 /// on *Messages* (`tab=messages`, #2842), and from the 1.14.0 build on

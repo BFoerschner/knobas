@@ -1550,6 +1550,10 @@ async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceVie
 /// Nor is a transfer's *Changes* tab (#2948), in the current build alone: the
 /// comparison leaves it out of each transfer's head and its addresses out of
 /// the list, as it does a lane's *Settings*.
+/// Nor is a waiting transfer's *Recover with changes…* link (#2882), in the
+/// current build alone ([`without_recovery_links`]);
+/// `recover_with_changes::a_1_15_component_declares_no_direct_only_action`
+/// holds that an older build draws none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1590,6 +1594,7 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         as_before_1_16(view);
         before_1_16(view);
         without_dialogs(view);
+        without_recovery_links(view);
     }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
@@ -1598,6 +1603,20 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     assert_eq!(addresses(&then), addresses(&now));
     for ((address, view), (_, before)) in now.iter().zip(&then) {
         assert_eq!(before, view, "{address:?}");
+    }
+}
+
+/// `view` without the *Problem* block's *Recover with changes…* link
+/// (#2882), which only the 1.16.0 build draws.
+fn without_recovery_links(view: &mut SourceView) {
+    for section in &mut view.sections {
+        for block in &mut section.blocks {
+            block.each_block_mut(&mut |block| {
+                if let Block::Problem { links, .. } = block {
+                    links.retain(|link| link.label != "Recover with changes…");
+                }
+            });
+        }
     }
 }
 
@@ -1992,6 +2011,7 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
             fields,
             save,
             test,
+            after: None,
         }) = view.every_block().last().copied().cloned()
         else {
             panic!("{lane}'s tab ends in its form: {view:?}");
@@ -2003,7 +2023,8 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
             FormAction {
                 id: "save_lane_settings".into(),
                 label: None,
-                disabled: None
+                disabled: None,
+                ask: None,
             }
         );
         assert_eq!(
@@ -2011,7 +2032,8 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
             Some(FormAction {
                 id: "test_lane_settings".into(),
                 label: None,
-                disabled: None
+                disabled: None,
+                ask: None,
             }),
             "Test, a direct check (#2874)"
         );

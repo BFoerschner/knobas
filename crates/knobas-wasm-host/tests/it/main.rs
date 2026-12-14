@@ -29,6 +29,7 @@ mod parity;
 mod passwords;
 mod permissions;
 mod reads;
+mod recover_with_changes;
 mod recovery;
 mod refresh;
 mod refresh_under;
