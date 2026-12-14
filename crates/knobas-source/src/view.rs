@@ -2612,6 +2612,33 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ValueColumn>>", optional)]
     pub passes: Vec<ValueColumn>,
+    /// What the step called, as chips (spec #2939, #2945, 1.16.0): *Step by
+    /// step*'s *It called*. A loop hands each once, with its `count`. Each
+    /// worded and on the page's keys, a gone one leading nowhere (battery
+    /// clause 44). Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<Chip>>", optional)]
+    pub called: Vec<Chip>,
+    /// Its errors and warnings, in order (1.16.0): the folded row shows the
+    /// first, the open row all of them. Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ValueLine>>", optional)]
+    pub lines: Vec<ValueLine>,
+}
+
+/// An error or a warning of a [`ValueColumn`] (spec #2939, #2945, 1.16.0):
+/// its `tone`, [`Tone::Err`] or [`Tone::Warn`], its words, and the chips it
+/// names, such as the process it failed in (battery clause 44).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ValueLine {
+    pub tone: Tone,
+    /// Not blank.
+    pub text: String,
+    /// Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<Chip>>", optional)]
+    pub chips: Vec<Chip>,
 }
 
 /// The [`Block::ValuesByStep`] `view` that draws it *Step by step* (spec
@@ -2774,6 +2801,7 @@ fn check_columns(
             ));
         }
         check_passes(column, keys)?;
+        check_calls(column, keys)?;
     }
     Ok(())
 }
@@ -2821,6 +2849,33 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
                 "pass {label:?} of column {of:?} sets key {key:?}, which its page does not name in \
                  `state_keys` ({keys:?})"
             ));
+        }
+        check_calls(pass, keys)?;
+    }
+    Ok(())
+}
+
+/// Whether what `column`, a step or a pass of a [`Block::ValuesByStep`],
+/// called and its lines keep their shape (spec #2939, #2945): each line
+/// `err` or `warn` with words, and every chip worded and on `keys`, a gone
+/// one leading nowhere ([`Chip::check`]). Battery clause 44.
+fn check_calls(column: &ValueColumn, keys: &[String]) -> Result<(), String> {
+    let of = &column.label;
+    for chip in &column.called {
+        chip.check(&format!("what column {of:?} called"), keys)?;
+    }
+    for (n, line) in column.lines.iter().enumerate() {
+        if !matches!(line.tone, Tone::Err | Tone::Warn) {
+            return Err(format!(
+                "line {n} of column {of:?} is in tone {}: a line is `err` or `warn`",
+                format!("{:?}", line.tone).to_lowercase()
+            ));
+        }
+        if line.text.trim().is_empty() {
+            return Err(format!("line {n} of column {of:?} has no words"));
+        }
+        for chip in &line.chips {
+            chip.check(&format!("line {n} of column {of:?}"), keys)?;
         }
     }
     Ok(())
@@ -4368,7 +4423,22 @@ mod tests {
                         ended: None,
                         looped: None,
                         passes: Vec::new(),
+                        called: Vec::new(),
+                        lines: vec![ValueLine {
+                            tone: Tone::Warn,
+                            text: "Weighed twice".into(),
+                            chips: Vec::new(),
+                        }],
                     }],
+                    called: vec![Chip {
+                        context: "Lane rail".into(),
+                        name: "Restow".into(),
+                        count: Some(2),
+                        path: None,
+                        state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
+                        gone: false,
+                    }],
+                    lines: Vec::new(),
                 }],
                 writes: vec![ValueWrite {
                     name: "statusIn".into(),
@@ -5493,6 +5563,67 @@ mod tests {
             block[field] = names;
             let error = check(&block).expect_err(field);
             assert!(error.contains(says), "{field}: {error}");
+        }
+    }
+
+    /// What a step called and its error and warning lines (spec #2939,
+    /// #2945): each line `err` or `warn` with words, every chip worded and on
+    /// the page's keys, a gone one leading nowhere, on a step and on a pass
+    /// alike (clause 44).
+    #[test]
+    fn a_values_by_step_column_says_what_it_called_and_its_lines() {
+        use serde_json::json;
+        let chip = json!({ "context": "Lane rail", "name": "Restow", "count": 3, "path": "", "state": { "tab": ["trace"] } });
+        let gone = json!({ "context": "", "name": "P:2230/0088", "gone": true });
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [
+                {
+                    "label": "Pick", "tone": "err", "first": 0, "last": 1,
+                    "called": [chip, gone],
+                    "lines": [{ "tone": "err", "text": "Service bus: no channel resource is available:", "chips": [chip] },
+                              { "tone": "warn", "text": "Retried twice" }],
+                },
+                {
+                    "label": "Weigh", "tone": "ok", "first": 2, "last": 3, "loop": "once for each box",
+                    "passes": [{ "label": "box 1", "tone": "ok", "first": 2, "last": 3, "called": [chip],
+                                 "lines": [{ "tone": "warn", "text": "Heavy" }] }],
+                },
+            ],
+            "writes": [],
+            "focus": 1,
+        });
+        let check = |block: &serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block.clone()).unwrap()],
+            }])
+            .check_values_by_step(&["tab".to_owned()])
+        };
+        assert_eq!(check(&sound), Ok(()));
+        let block: Block = serde_json::from_value(sound.clone()).unwrap();
+        let back = serde_json::to_value(&block).unwrap();
+        assert_eq!(serde_json::from_value::<Block>(back.clone()).unwrap(), block, "round trip");
+        assert_eq!(back["columns"][0]["called"][1]["gone"], json!(true));
+        assert_eq!(back["columns"][0]["lines"][1], json!({ "tone": "warn", "text": "Retried twice" }), "chips left out when empty");
+        assert!(back["columns"][1].get("called").is_none(), "left out when empty");
+        for (at, wrong, says) in [
+            ("/columns/0/lines/0/tone", json!("ok"), "line 0 of column \"Pick\" is in tone ok: a line is `err` or `warn`"),
+            ("/columns/0/lines/1/text", json!(" "), "line 1 of column \"Pick\" has no words"),
+            ("/columns/0/called/0/name", json!(""), "a chip of what column \"Pick\" called has no name"),
+            ("/columns/0/called/0/state", json!({ "entry": ["1"] }), "sets key \"entry\", which its page does not name"),
+            ("/columns/0/called/1", json!({ "name": "P:2230/0088", "gone": true, "path": "transfer/1" }), "chip \"P:2230/0088\" of what column \"Pick\" called is gone, yet opens"),
+            ("/columns/0/lines/0/chips/0/context", json!(""), "chip \"Restow\" of line 0 of column \"Pick\" has no context"),
+            ("/columns/1/passes/0/lines/0/tone", json!("info"), "line 0 of column \"box 1\" is in tone info"),
+            ("/columns/1/passes/0/called/0/state", json!({ "step": ["2"] }), "of what column \"box 1\" called sets key \"step\""),
+        ] {
+            let mut block = sound.clone();
+            *block.pointer_mut(at).expect(at) = wrong;
+            let error = check(&block).expect_err(at);
+            assert!(error.contains(says), "{at}: {error}");
         }
     }
 

@@ -341,8 +341,8 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// an empty cell in its place ([`CELLS_FROM`], #2941), and each values by
 /// step block's `view` and `pick`, its columns' `number`, `kind`, `began`
 /// and `ended`, a loop's `loop` and `passes` (#2946), its writes' `side`
-/// and `expression` ([`STEPS_FROM`], #2942), and its `keys` and `unset`
-/// (#2944).
+/// and `expression` ([`STEPS_FROM`], #2942), its `keys` and `unset`
+/// (#2944), and its columns' `called` and `lines` (#2945).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     let (cells, steps) = (version.before(CELLS_FROM), version.before(STEPS_FROM));
@@ -374,6 +374,18 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     });
     if steps {
         view.each_block_mut(trim_panel);
+        view.each_block_mut(trim_calls);
+    }
+}
+
+/// [`trim_view`] of what a step called and its lines before 1.16.0 (spec
+/// #2939, #2945): each column's `called` and `lines`.
+fn trim_calls(block: &mut knobas_source::view::Block) {
+    if let knobas_source::view::Block::ValuesByStep { columns, .. } = block {
+        for column in columns {
+            column.called.clear();
+            column.lines.clear();
+        }
     }
 }
 
@@ -710,6 +722,37 @@ mod tests {
         let mut view = steps_block();
         trim_view(STEPS_FROM, &mut view);
         assert_eq!(view, steps_block());
+    }
+
+    /// What a step called and its lines (spec #2939, #2945): a 1.15.0
+    /// component's columns carry neither; a 1.16.0 one keeps both.
+    #[test]
+    fn a_component_before_1_16_says_nothing_a_step_called_nor_its_lines() {
+        let called = || {
+            let block = serde_json::json!({
+                "type": "values_by_step",
+                "columns": [{ "label": "Lift", "tone": "err", "first": 0, "last": 0,
+                              "called": [{ "context": "Lane rail", "name": "Restow" }],
+                              "lines": [{ "tone": "err", "text": "Stopped" }] }],
+                "writes": [],
+            });
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Variables".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("a values by step block")],
+            }])
+        };
+        let mut view = called();
+        trim_view(Version { major: 1, minor: 15, patch: 0 }, &mut view);
+        let Some(knobas_source::view::Block::ValuesByStep { columns, .. }) = view.every_block().pop() else {
+            panic!("the block");
+        };
+        assert_eq!((columns[0].called.len(), columns[0].lines.len()), (0, 0), "dropped before 1.16.0");
+        let mut view = called();
+        trim_view(STEPS_FROM, &mut view);
+        assert_eq!(view, called());
     }
 
     /// *Step by step*'s panel names (spec #2939, #2944): a 1.15.0
