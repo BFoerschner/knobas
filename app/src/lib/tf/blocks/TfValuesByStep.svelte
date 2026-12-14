@@ -20,7 +20,6 @@
   import type { PageLink } from "../../ipc/entity";
   import type { ValuesView } from "../../ipc/sources";
   import { pageVisible } from "../kept-pages.svelte";
-  import { ownSwitches } from "../adapter-page/page-switches.svelte";
   import { layers } from "../layers.svelte";
   import type { StepsHost, ValuesViewHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfValuesAtStep from "./TfValuesAtStep.svelte";
@@ -57,7 +56,7 @@
     hrefAt: ((state: Record<string, string[]>) => string) | null;
   } = $props();
 
-  /** The switches of *Step by step*'s toolbar (#2944): the page's, or this block's own on a detail. */
+  /** The switches of *Step by step*'s toolbar (#2944) and of *Changes*' (#2948): the page's, or this block's own on a detail. */
   const switches = $derived(kept?.switches() ?? ownSwitches());
   /** The block with a loop's passes as columns of their own (#2946), as every view but *Step by step* draws it. */
   const block = $derived(flatBlock(nested));
@@ -92,8 +91,6 @@
   const at = $derived(picked === null ? focus : pickedColumn(block, picked));
 
   let filter = $state(left?.filter ?? "");
-  /** The switches of *Changes*' toolbar (#2948): the page's (#2944), or this block's own on a detail. */
-  const switches = $derived(kept?.switches() ?? ownSwitches());
 
   /**
    * The name whose history is open, and the key of the write it was opened at. The name and not its row: a window that
