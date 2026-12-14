@@ -1136,13 +1136,23 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         other => panic!("a text: {other:?}"),
     };
     let at = |entry: u64| -> Vec<(String, String)> {
-        let here = writes.iter().filter(|w| w.entry == entry && w.side.is_none());
-        here.filter(|w| bays.keeps.iter().any(|k| w.name == *k || w.name.starts_with(&format!("{k}["))))
-            .map(|w| (w.name.clone(), text(w)))
-            .collect()
+        let here = writes
+            .iter()
+            .filter(|w| w.entry == entry && w.side.is_none());
+        here.filter(|w| {
+            bays.keeps
+                .iter()
+                .any(|k| w.name == *k || w.name.starts_with(&format!("{k}[")))
+        })
+        .map(|w| (w.name.clone(), text(w)))
+        .collect()
     };
     let head = at(bays.first);
-    assert_eq!(head.len(), 13, "twelve entries of the list, and the bay: {head:?}");
+    assert_eq!(
+        head.len(),
+        13,
+        "twelve entries of the list, and the bay: {head:?}"
+    );
     assert_eq!(
         (&head[0], &head[11], head.last().unwrap()),
         (
@@ -1151,7 +1161,13 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
             &("bay".to_owned(), "B01".to_owned())
         )
     );
-    assert_eq!(at(bays.passes[5].first), [("index".to_owned(), "5".to_owned()), ("bay".to_owned(), "B06".to_owned())]);
+    assert_eq!(
+        at(bays.passes[5].first),
+        [
+            ("index".to_owned(), "5".to_owned()),
+            ("bay".to_owned(), "B06".to_owned())
+        ]
+    );
     assert_eq!(at(bays.last), [("index".to_owned(), "12".to_owned())]);
     assert_eq!(
         (
@@ -1834,9 +1850,9 @@ fn before_1_16(view: &mut SourceView) {
             {
                 (*view, *pick) = (None, None);
                 if let Some(before) = before {
-                    before.values.retain(|held| {
-                        !(held.name == "index" || held.name.contains('['))
-                    });
+                    before
+                        .values
+                        .retain(|held| !(held.name == "index" || held.name.contains('[')));
                 }
                 // A loop's passes were columns of their own (#2946); the
                 // fixture's `Lash`, a loop of one pass, and its `Seal`, of
@@ -1846,7 +1862,9 @@ fn before_1_16(view: &mut SourceView) {
                 let kept: Vec<String> = columns.iter().flat_map(|c| c.keeps.clone()).collect();
                 writes.retain(|write| {
                     !(write.name == "index"
-                        || kept.iter().any(|k| write.name.starts_with(&format!("{k}["))))
+                        || kept
+                            .iter()
+                            .any(|k| write.name.starts_with(&format!("{k}["))))
                 });
                 let flat = std::mem::take(columns).into_iter().flat_map(|mut column| {
                     let mut passes = std::mem::take(&mut column.passes);

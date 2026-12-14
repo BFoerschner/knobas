@@ -527,7 +527,11 @@ fn panel_names(
 ) {
     block["keys"] = json!(KEYS);
     // A name the flow's loop keeps is the loop's, never one of the item's (#2947).
-    let kept = |name: &str| KEEPS.iter().any(|(of, names)| *of == flow && names.contains(&name));
+    let kept = |name: &str| {
+        KEEPS
+            .iter()
+            .any(|(of, names)| *of == flow && names.contains(&name))
+    };
     let Some(first) = spans.first() else {
         return;
     };
@@ -726,9 +730,7 @@ impl KeptLoop {
     /// The counter where entry `at`, inside the loop, stands: the place of
     /// the last pass begun, from 0; `None` before the first.
     fn counted(&self, at: usize) -> Option<usize> {
-        self.passes
-            .iter()
-            .rposition(|(first, _)| *first <= at)
+        self.passes.iter().rposition(|(first, _)| *first <= at)
     }
 }
 
