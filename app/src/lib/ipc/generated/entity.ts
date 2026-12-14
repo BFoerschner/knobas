@@ -7116,7 +7116,20 @@ stands?: number,
  * (battery clause 44). `None`, the default, is a block that covers
  * them all. Left out when `None`.
  */
-window?: ViewWindow, } | { "type": "picture", 
+window?: ViewWindow, 
+/**
+ * Names of the item's keys (spec #2939, #2944, 1.16.0): *Step by
+ * step*'s panel tags each *key*. Each named once and not blank
+ * (battery clause 44). Left out when empty.
+ */
+keys?: Array<string>, 
+/**
+ * Names the item declares and nothing has written yet (1.16.0): the
+ * panel lists each as *not set yet* until a write sets it. A
+ * parameter is never one. Each named once and not blank (clause 44).
+ * Left out when empty.
+ */
+unset?: Array<string>, } | { "type": "picture", 
 /**
  * The image, of one of [`PICTURE_TYPES`] and never changing. Its
  * key names this one image wherever the source names it: knobas

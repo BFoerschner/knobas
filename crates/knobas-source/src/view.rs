@@ -781,7 +781,8 @@ impl SourceView {
     /// `side` holding an `after`, and each `expression` at most
     /// [`EXPRESSION`] bytes; and (#2946) a loop's `loop` line not blank, and
     /// its `passes` inside it, apart and in order, labelled, on `keys` and
-    /// with no passes or `loop` of their own. Battery clause 44.
+    /// with no passes or `loop` of their own; and (#2944) its `keys` and
+    /// `unset` each naming a name once, none blank. Battery clause 44.
     ///
     /// # Errors
     ///

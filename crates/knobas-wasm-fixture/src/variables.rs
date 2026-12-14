@@ -405,6 +405,9 @@ pub fn values_by_step(
         let before = held_before(about, trace, first);
         (format!("Before entry {first}"), Some(before))
     };
+    if cfg!(since_1_16) {
+        panel_names(&mut block, trace, &shown_spans, started.as_deref());
+    }
     if let Some(started) = started {
         let values: Vec<Json> = started
             .iter()
@@ -420,6 +423,32 @@ pub fn values_by_step(
         block["window"] = part;
     }
     block
+}
+
+/// The names of a transfer's keys, which *Step by step*'s panel tags
+/// *key* (spec #2939, #2944, from the 1.16.0 build on).
+pub const KEYS: [&str; 2] = ["carrier", "container"];
+
+/// Hand `block` the transfer's [`KEYS`] and its one name not set yet (spec
+/// #2939, #2944): the first of its own names the window writes after its
+/// first step that held no value before it. The panel lists it *not set
+/// yet* until the step that sets it. A parameter is never one.
+fn panel_names(block: &mut Json, trace: &[Entry], spans: &[Span], started: Option<&[Variable]>) {
+    block["keys"] = json!(KEYS);
+    let Some(first) = spans.first() else {
+        return;
+    };
+    let held = |name: &str| started.is_some_and(|held| held.iter().any(|v| v.name == name));
+    let mut seen: Vec<&str> = Vec::new();
+    for (entry, at) in trace[first.first..=spans.last().map_or(first.last, |s| s.last)].iter().zip(first.first..) {
+        for change in entry.changes.iter().filter(|c| c.local.is_none() && c.after.is_some()) {
+            if at > first.last && !held(change.name) && !seen.contains(&change.name) {
+                block["unset"] = json!([change.name]);
+                return;
+            }
+            seen.push(change.name);
+        }
+    }
 }
 
 /// The view-state key that holds the step *Step by step* opens (spec #2939,

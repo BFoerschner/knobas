@@ -19,6 +19,7 @@ import { viewStateQuery } from "../../tf/adapter-page/address";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { pageSwitches } from "../../tf/adapter-page/page-switches.svelte";
 import { until as waitUntil } from "../test-wait";
 import { dialog } from "../test-dom";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
@@ -119,6 +120,7 @@ export function closePage(): void {
   zoom.reset();
   vi.useRealTimers();
   forgetWalk();
+  pageSwitches.forget();
   unwatchScrolls();
   // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
   Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
@@ -426,6 +428,32 @@ export const stepByStep = Object.assign(
 );
 
 /**
+ * *Step by step*'s panel (#2944), `null` where it is hidden: its heading, and each value as its name (with *key* where it
+ * is one), what the panel says of it (*since 1 Pick*, *set here*, *not set yet*), its value, and what it was where it is
+ * set here.
+ */
+export const stepPanel = (): { heading: string; values: string[][] } | null => {
+  const panel = stepTable()?.querySelector<HTMLElement>(".tf-sbs-panel");
+  if (panel === null || panel === undefined) return null;
+  return {
+    heading: text(panel.querySelector("header")),
+    values: [...panel.querySelectorAll<HTMLElement>(".tf-sbs-pvalues > li")].map((one) => [...one.children].map(text)),
+  };
+};
+
+/** *Step by step*'s switches (#2944): each pill's words, `*` after one that is on; `.press(words)` flips one. */
+export const stepSwitches = Object.assign(
+  (): string[] => [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-bar .tf-fchips button") ?? [])].map((pill) => `${text(pill)}${pill.getAttribute("aria-pressed") === "true" ? "*" : ""}`),
+  {
+    press: (words: string): void => {
+      const pill = [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-bar .tf-fchips button") ?? [])].find((one) => text(one) === words);
+      if (pill === undefined) throw new Error(`no switch ${words} among ${JSON.stringify(stepSwitches())}`);
+      press(pill);
+    },
+  },
+);
+
+/**
  * The history open beside a values by step view (#2864), `null` where none is: its name with its line, and each write in
  * order, its step, its time and what it was and became, the one it was opened at marked `*`.
  */
@@ -448,7 +476,7 @@ export const viewPicked = (view: ValuesView) => (handlers: Handlers): Handlers =
 });
 /**
  * `view` with every values by step block's `view` and `pick` dropped (#2942), and where `older`, everything else
- * 1.16.0 adds too: a column's number, kind and instants, a loop's nested passes (#2946), and a step's parameters, as an
+ * 1.16.0 adds too: a column's number, kind and instants, a loop's nested passes (#2946), a step's parameters and the panel's names (#2944), as an
  * adapter before 1.16.0 hands it.
  */
 function withoutStepByStep<T>(view: T, older: boolean): T {
@@ -464,6 +492,9 @@ function withoutStepByStep<T>(view: T, older: boolean): T {
       const flat = block.columns.flatMap(({ loop: _l, passes, ...column }) => (passes === undefined || passes.length === 0 || column.label === "Lash" ? [column] : passes));
       block.columns = flat.map(({ number: _n, kind: _k, began: _b, ended: _e, ...column }) => column);
       block.writes = block.writes.filter((write) => write.side === undefined).map(({ expression: _x, ...write }) => write);
+      // The panel's names (#2944).
+      delete block.keys;
+      delete block.unset;
     }
   }
   return view;

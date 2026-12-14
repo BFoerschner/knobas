@@ -904,6 +904,64 @@ async fn step_by_step_crosses_typed_and_a_1_15_component_draws_as_before() {
     }
 }
 
+/// *Step by step*'s panel names cross (spec #2939, #2944): a transfer's
+/// two keys, and the one name it declares that holds no value before the
+/// window, written by a later step than the first. A 1.15.0 component
+/// names neither.
+#[tokio::test]
+async fn the_panel_s_keys_and_unset_name_cross_and_a_1_15_component_names_neither() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let load = rows
+        .iter()
+        .find(|row| word(row, 3) == "Load" && word(row, 0) == "done")
+        .expect("the yard holds one")
+        .key
+        .clone();
+    let read = async |source: &dyn Source| {
+        let view = source.page_view(&variables_tab(&load)).await.unwrap().unwrap();
+        match view.sections[0].blocks.last().cloned() {
+            Some(block @ Block::ValuesByStep { .. }) => block,
+            other => panic!("the tab ends in its values: {other:?}"),
+        }
+    };
+    let Block::ValuesByStep {
+        keys,
+        unset,
+        columns,
+        writes,
+        before,
+        ..
+    } = read(source.as_ref()).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(keys, ["carrier", "container"]);
+    let [name] = &unset[..] else {
+        panic!("one name not set yet: {unset:?}")
+    };
+    let held = before.iter().flat_map(|b| &b.values).any(|v| &v.name == name);
+    assert!(!held, "{name} held no value before the first step");
+    let set = writes
+        .iter()
+        .find(|w| &w.name == name)
+        .expect("a later step sets it");
+    assert!(
+        set.side.is_none() && set.local.is_none() && set.entry > columns[0].last,
+        "the item's own, set after the first step: {set:?}"
+    );
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    let json = serde_json::to_string(&read(older.as_ref()).await).unwrap();
+    for field in ["\"keys\"", "\"unset\""] {
+        assert!(!json.contains(field), "{field} in {json}");
+    }
+}
+
 /// A loop's passes cross nested under its column (spec #2939, #2946): a
 /// count's twelve bays under one row that says what it runs over, a load's
 /// `Lash` a loop of one pass and its `Seal` one that found nothing, and the

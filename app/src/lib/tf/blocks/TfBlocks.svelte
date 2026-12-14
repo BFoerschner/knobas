@@ -24,6 +24,7 @@
   import type { LeftOutRow } from "../adapter-page/left-out.svelte";
   import type { Crumb } from "../TfCrumbs.svelte";
   import type { WalkRow } from "../adapter-page/walk.svelte";
+  import type { PageSwitches } from "../adapter-page/page-switches.svelte";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
   import type { DirectReply, ValuesView } from "../../ipc/sources";
   import type { DirectField } from "../../ipc/entity";
@@ -195,6 +196,8 @@
     /** Where the reader stood in the block on the address drawn; `undefined` for nowhere yet. */
     place: () => ValuesPlace | undefined;
     keep: (place: ValuesPlace) => void;
+    /** The switches of the block's views, kept for the page (#2944): *Step by step*'s, *Changes*'. */
+    switches: () => PageSwitches;
   }
 
   /** *Step by step* as the page's keys reach it (spec #2939, #2943). */

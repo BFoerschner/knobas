@@ -1173,7 +1173,8 @@ pub async fn walk_page_views(
     //     `after`, an `expression` at most `EXPRESSION` bytes, and
     //     (#2946) a loop's `loop` line not blank and its nested `passes`
     //     inside it, apart and in order, labelled, on its page's keys and
-    //     with no passes or `loop` of their own -- see
+    //     with no passes or `loop` of their own, and (#2944) its `keys`
+    //     and `unset` each naming a name once, none blank -- see
     //     `SourceView::check_values_by_step`. On the same addresses,
     //     the tabs among them, and on every item's detail, which names no
     //     keys. An item a held loose file names falls under 43.

@@ -392,11 +392,12 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
   const run = runOf(about.flow, trace);
   const column = ({ label, tone, first, last }: Span): ValueColumn => ({ label, tone, first, last, state: opening(first) });
+  const spans = spansOf(trace, first, last);
   return {
     type: "values_by_step",
     view: "step_by_step",
     pick: STEP_PICK,
-    columns: stepsOf(about.flow, spansOf(trace, first, last)).map(({ span, loop, passes }) => ({
+    columns: stepsOf(about.flow, spans).map(({ span, loop, passes }) => ({
       ...column(span),
       ...run.describe(span.first),
       ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...column(pass), ...run.times(pass.first) })) }),
@@ -415,5 +416,26 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
     stands: trace.length - 1,
     ...(end - first === trace.length ? {} : { window: { first, last, total: trace.length } }),
+    ...panelNames(trace, spans, started),
   };
+}
+
+/** The names of a transfer's keys, which *Step by step*'s panel tags *key* (#2944), as the fixture's `variables::KEYS`. */
+export const KEYS = ["carrier", "container"];
+
+/**
+ * The block's {@link KEYS} and its one name not set yet (#2944), as the fixture's `panel_names`: the first of the
+ * transfer's own names the window writes after its first step that held no value before it.
+ */
+function panelNames(trace: readonly Entry[], spans: readonly Span[], started: readonly Variable[] | null): { keys: string[]; unset?: string[] } {
+  const head = spans[0];
+  if (head === undefined) return { keys: KEYS };
+  const seen = new Set<string>();
+  for (let at = head.first; at <= spans.at(-1)!.last; at += 1)
+    for (const { name, local, after } of trace[at]!.changes) {
+      if (local !== null || after === null) continue;
+      if (at > head.last && !seen.has(name) && !(started ?? []).some((held) => held.name === name)) return { keys: KEYS, unset: [name] };
+      seen.add(name);
+    }
+  return { keys: KEYS };
 }

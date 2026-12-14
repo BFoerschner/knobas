@@ -16,9 +16,14 @@
     opened from (`TfAdapterPage.svelte`). The keys strip above the table says both.
   - **The window** of a long record is said above the table, as the block says it in its other views.
 
-  Where later parts go (#2944 to #2946): the toolbar line (`.tf-sbs-bar`) takes the switches, the body (`.tf-sbs-body`)
-  the panel beside the table, a column after *Of the run* what a step called, and a loop's passes nest as rows of
-  their own after their step's row, opening into the same `TfStepGroups`.
+  - **The switches** (#2944), pill toggles in the toolbar line, kept for the page (`page-switches.svelte.ts`), never in
+    the address: *Clock times* says *Began* on the clock in place of the time since the run began; *Every step open*
+    opens every row, each step and each pass, and a press then closes one (a press on a closed one opens it again and
+    stands there), while `J` and `K` move over every row without closing any; and the panel, shown or hidden.
+  - **The panel** (#2944, `TfStepPanel.svelte`) stands beside the table, stacked under it below 900 px: the item's own
+    values as the row the address holds left them, *at the end* with none.
+
+  A column after *Of the run* takes what a step called (#2945).
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -27,8 +32,13 @@
   import { runClock } from "../builds/run-clock.svelte";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfStepGroups from "./TfStepGroups.svelte";
+  import TfStepPanel from "./TfStepPanel.svelte";
+  import { SvelteSet } from "svelte/reactivity";
+  import type { PageSwitches } from "../adapter-page/page-switches.svelte";
+  import { panelOf } from "./step-panel";
   import {
     barOf,
+    clockWords,
     isLoop,
     lengthWords,
     openGroups,
@@ -42,6 +52,7 @@
     stepTimes,
     timesWords,
     walk,
+    type OpenRows,
     type StepGroups,
     type StepRow,
   } from "./step-by-step";
@@ -54,6 +65,7 @@
     keys,
     item,
     hrefOf,
+    switches,
   }: {
     block: ValuesBlock;
     /** The address's view state, which the block's `pick` names the open step in; `null` on a detail. */
@@ -62,7 +74,16 @@
     keys: StepsHost | null;
     item: string;
     hrefOf: (opens: PageLink) => string | null;
+    /** The toolbar's switches (#2944), kept for the page. */
+    switches: PageSwitches;
   } = $props();
+
+  /** The switches' states (#2944), each by its name on the page: `<view>.<switch>`. */
+  const clock = $derived(switches.on("step_by_step.clock", false));
+  const every = $derived(switches.on("step_by_step.every", false));
+  const paneled = $derived(switches.on("step_by_step.panel", true));
+  /** With every step open, the rows a press closed, by key: they open again with the switch. */
+  const closed = new SvelteSet<string>();
 
   const rows = $derived(stepRows(block));
   /** The open step where the block's pick can't be written to an address: a detail, or a block that names no key. */
@@ -73,8 +94,12 @@
   /** The key of the open row: the open pass's, else its step's. */
   const openKey = $derived(open === null ? null : (open.pass ?? open.step).key);
   const groups = $derived(openGroups(block, open));
-  /** The passes listed under the open loop (#2946): one open at a time, as the steps are. */
-  const under = $derived(open === null ? [] : passRows(open.step, block.window));
+  /** What the panel lists, as the open row left the item (#2944). */
+  const panel = $derived(paneled ? panelOf(block, open) : null);
+  /** Whether `row` is the one the address holds. */
+  const isOn = (row: StepRow): boolean => (row.pass === null ? open?.step.key === row.key && open.pass === null : open?.pass?.key === row.key);
+  /** Whether `row` shows what is under it: the open one and its loop, or, with every step open, each one not closed. */
+  const unfolded = (row: StepRow): boolean => (every ? !closed.has(row.key) : row.pass === null ? open?.step.key === row.key : open?.pass?.key === row.key);
 
   /** Whether a step still runs: then the clock moves *Took* and the run's end on, each second. */
   const live = $derived(block.columns.some(running));
@@ -88,6 +113,14 @@
   }
   /** Opens `row`, closing the open one, or closes it where it is the open one: a pass closes to its loop. */
   function toggle(row: StepRow) {
+    if (every) {
+      // Every step open: a press closes one, and one closed opens again, the address standing on it.
+      if (closed.has(row.key)) {
+        closed.delete(row.key);
+        write(row.key);
+      } else closed.add(row.key);
+      return;
+    }
     if (openKey !== row.key) write(row.key);
     else write(row.pass === null ? null : open!.step.key);
   }
@@ -112,8 +145,9 @@
       host.join({
         step: (by) => {
           const from = going.at(-1) ?? openKey;
-          const next = walk(rows, from, by, block.window);
+          const next = walk(rows, from, by, block.window, every);
           if (next === null) return false;
+          closed.delete(next.key);
           going.push(next.key);
           write(next.key);
           return true;
@@ -159,7 +193,7 @@
         <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, block.window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind tf-dim">{kind}</span>{/if}
       {/if}
     </th>
-    <td class="tf-sbs-t tf-mono">{#if times.began !== null && run !== null}<time datetime={row.column.began}>{sinceWords(times.began, run)}</time>{/if}</td>
+    <td class="tf-sbs-t tf-mono">{#if times.began !== null && run !== null}<time datetime={row.column.began}>{clock ? clockWords(times.began) : sinceWords(times.began, run)}</time>{/if}</td>
     <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
     <td class="tf-sbs-run">
       {#if run !== null && times.began !== null}
@@ -184,8 +218,15 @@
 {/snippet}
 
 <div class="tf-sbs">
-  {#if block.window !== undefined || (keys !== null && rows.length > 0)}
+  {#if block.window !== undefined || rows.length > 0}
     <div class="tf-sbs-bar">
+      {#if rows.length > 0}
+        <div class="tf-fchips" role="group" aria-label="Show">
+          {@render pill("step_by_step.clock", clock, "Clock times", "Say when each step began on the clock, not since the run began")}
+          {@render pill("step_by_step.every", every, "Every step open", "Open every step and pass")}
+          {@render pill("step_by_step.panel", paneled, `Values of the ${item}`, `Show the ${item}'s values beside the steps`)}
+        </div>
+      {/if}
       {#if keys !== null && rows.length > 0}
         <p class="tf-sbs-keys">
           <span title="Open the next and the previous step"><kbd>J</kbd> <kbd>K</kbd> step</span>
@@ -195,7 +236,7 @@
       {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
     </div>
   {/if}
-  <div class="tf-sbs-body">
+  <div class={["tf-sbs-body", { "tf-sbs-paneled": panel !== null }]}>
     <table class="tf-sbs-table" bind:this={table}>
       <thead>
         <tr>
@@ -209,17 +250,29 @@
       </thead>
       <tbody>
         {#each rows as row (row.key)}
-          {@const on = open?.step.key === row.key}
-          {@render line(row, on && open?.pass === null, on)}
-          {#if on}
-            {#each under as pass (pass.key)}
-              {@render line(pass, open?.pass?.key === pass.key, open?.pass?.key === pass.key)}
-              {#if open?.pass?.key === pass.key && groups !== null}{@render opened(groups, true)}{/if}
+          {@const shows = unfolded(row)}
+          {@render line(row, isOn(row), shows)}
+          {#if shows}
+            {@const passes = every || open?.step.key === row.key ? passRows(row, block.window) : []}
+            {#each passes as pass (pass.key)}
+              {@const passShows = unfolded(pass)}
+              {@render line(pass, isOn(pass), passShows)}
+              {#if passShows}{@render groupsOf({ step: row, pass }, true)}{/if}
             {/each}
-            {#if open?.pass === null && groups !== null}{@render opened(groups, false)}{/if}
+            {#if every || open?.pass === null}{@render groupsOf({ step: row, pass: null }, false)}{/if}
           {/if}
         {/each}
       </tbody>
     </table>
+    {#if panel !== null}<TfStepPanel {panel} {item} {hrefOf} />{/if}
   </div>
 </div>
+
+{#snippet groupsOf(at: OpenRows, pass: boolean)}
+  {@const shown = every ? openGroups(block, at) : groups}
+  {#if shown !== null}{@render opened(shown, pass)}{/if}
+{/snippet}
+
+{#snippet pill(name: string, on: boolean, words: string, title: string)}
+  <button type="button" aria-pressed={on} {title} onclick={() => switches.set(name, !on)}>{words}</button>
+{/snippet}

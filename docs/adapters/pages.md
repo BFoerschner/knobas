@@ -281,13 +281,14 @@ Leave out `before` where the name had no value and `after` where it is gone, but
  "focus": 10, "stands": 10}
 ```
 
-This transfer keeps no start state. One that does sends it as `before` in the same block:
+This transfer keeps no start state. One that does sends it as `before` in the same block, with the names its panel tags and lists as not set yet:
 
 ```json
 {"type": "values_by_step",
  "before": {"label": "Start", "values": [
    {"name": "carrier", "value": {"type": "text", "text": "Nordhafen Feeder"}},
-   {"name": "status", "value": {"type": "text", "text": "booked"}}]}}
+   {"name": "status", "value": {"type": "text", "text": "booked"}}]},
+ "keys": ["carrier", "container"], "unset": ["bay"]}
 ```
 
 What an item held as it went (1.14.0, #2862), such as a process's variables. You send what changed, not every entry's state, and knobas builds three views from it. The *grid* has a row for each name and a column for each of your columns, with a value where a write in that column set it and a line after it while it holds. *At a step* lists your columns down its side and, for the picked one, each name it wrote once, with the value it left, what the name held before it and how many writes there were past one. Every other name that holds a value then comes after. *Changes* lists every write in order, with a filter by name. The grid comes first for up to nine columns and *At a step* for more, until the reader picks a view for your page. A press on a name or a value opens that name's history beside the view, or over its foot where the block is narrow: every write of it, with your column's label, its instant and what it was. knobas asks you nothing for any of it.
@@ -298,6 +299,7 @@ What an item held as it went (1.14.0, #2862), such as a process's variables. You
 - **`before`** holds the values that stood before the first column, under your label: `Start` where you know what the item started with. Each is a `name` and its `value`, and for a local name the `local` line its writes have, or it is drawn as another name. Leave `before` out where the block begins at the item's first entry and you don't know what it started with, and no column is drawn for it. The label may not be blank, and a name with its line stands there once. Put every name that held a value then in it, also one whose first write says so in its own `before`: without it here, no view draws the name in the columns before that write. A write at an entry before your first column counts as what stood there, so its value takes the earlier one's place under that label, and clause 44 fails one where you send no `before` to draw it in: give an entry that writes something a column of its own.
 - **`focus`** is the entry the block opens on: the one the address names, where you read an `entry` from it, else the one the item stands at. Its column is in view when the grid opens, and *At a step* opens on it and follows it until the reader picks another. A block that has columns names it. Where its `window` leaves that entry out, name the newest entry it covers.
 - **`stands`** is the entry the item stands at, whatever the block opens on: where a stopped item stopped, the newest of a running one. The grid draws its column in its tone and *At a step* marks it. Leave it out and knobas takes `focus` for it, which is wrong once the address opens the block on another entry. So send it always, also in a block over an earlier part that does not cover it: no column is then drawn so. `focus` and `stands` count in the item's whole record, as the columns do. A timeline's `focus` is a place among the entries it sends.
+- **`keys`** and **`unset`** (1.16.0, #2944) name names for *Step by step*'s panel, each a name once and none blank (clause 44). A name in `keys` is one of the item's keys, and the panel tags it *key*. A name in `unset` is one the item declares that holds no value yet where the block begins: the panel lists it *not set yet* until a write sets it, and from there shows its value. A parameter is never in it. Leave either out where it names nothing.
 - **`window`** says the block covers part of a longer record: `{"first": 27, "last": 526, "total": 527}` for the newest 500 entries of 527, and knobas says *Showing entries 27 to 526 of 527*. Entries stay counted in the whole, so the first column then starts at 27, cut to the window where its pass began before it, and `before` holds what stood there, labelled *Before entry 27*. Leave it out where the block covers everything.
 
 When the watch reads the address again, new columns and writes join and what is drawn stays where it is, so keep the entries a column covers the same from read to read, but for the newest column's and the one a window cuts. The fixture draws one on a transfer's *Variables* tab.

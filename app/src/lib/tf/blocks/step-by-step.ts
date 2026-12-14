@@ -86,18 +86,19 @@ export function openRow(rows: readonly StepRow[], picked: string | null, window?
 
 /**
  * The rows `J` and `K` walk from the row keyed `from` (#2946): every step, and the passes of the loop `from` stands in
- * or on, after it.
+ * or on, after it. With every step open (`all`, #2944), every loop's passes after it: every row drawn.
  */
-export function walkRows(rows: readonly StepRow[], from: string | null, window: ViewWindow | undefined): StepRow[] {
+export function walkRows(rows: readonly StepRow[], from: string | null, window: ViewWindow | undefined, all = false): StepRow[] {
+  if (all) return rows.flatMap((row) => [row, ...passRows(row, window)]);
   const open = openRow(rows, from, window);
   if (open === null) return [...rows];
   const under = passRows(open.step, window);
   return rows.flatMap((row) => (row === open.step ? [row, ...under] : [row]));
 }
 
-/** The row `J` (`by` 1) or `K` (-1) opens from the one keyed `from`: into an open loop's passes and back out; `null` at an end, or where `from` is none of them. */
-export function walk(rows: readonly StepRow[], from: string | null, by: 1 | -1, window: ViewWindow | undefined): StepRow | null {
-  const list = walkRows(rows, from, window);
+/** The row `J` (`by` 1) or `K` (-1) opens from the one keyed `from`: into an open loop's passes and back out, or every row with `all`; `null` at an end, or where `from` is none of them. */
+export function walk(rows: readonly StepRow[], from: string | null, by: 1 | -1, window: ViewWindow | undefined, all = false): StepRow | null {
+  const list = walkRows(rows, from, window, all);
   if (from === null) return (by === 1 ? list[0] : list.at(-1)) ?? null;
   const at = list.findIndex((row) => row.key === from);
   return at < 0 ? null : (list[at + by] ?? null);
@@ -202,3 +203,10 @@ export function lengthWords(ms: number): string {
 
 /** When a step began, said as the time since the run began: `+5 ms`. */
 export const sinceWords = (began: number, run: { from: number }): string => `+${lengthWords(began - run.from)}`;
+
+/** When a step began on the clock, as *Clock times* says it (#2944): `12:59:40.500`, in the reader's zone, 24 hours. */
+export function clockWords(at: number): string {
+  const day = new Date(at);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${two(day.getHours())}:${two(day.getMinutes())}:${two(day.getSeconds())}.${String(day.getMilliseconds()).padStart(3, "0")}`;
+}

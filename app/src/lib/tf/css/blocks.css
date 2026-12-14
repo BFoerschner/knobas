@@ -375,6 +375,32 @@ a.tf-vbs-v { text-decoration: none; }
   .tf-sbs-arrow { display: none; }
   .tf-sbs-run { width: 22%; }
 }
+/* *Step by step*'s switches and panel (#2944). The switches are the toolbar's pill toggles, left; the keys strip keeps the
+   right end. The panel stands beside the table in a side panel's room, in view while the table scrolls, and below 900 px
+   it stacks under the table, as every side panel does. */
+.tf-sbs-bar > .tf-fchips { flex: none; }
+.tf-sbs-paneled { display: grid; grid-template-columns: minmax(0, 1fr) clamp(240px, 26cqi, 340px); gap: 16px; align-items: start; }
+.tf-sbs-panel { position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); overflow-y: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-sbs-panel > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 8px 12px; border-bottom: 1px solid var(--rule-2); background: var(--sheet-2); }
+.tf-sbs-panel h3 { margin: 0; font-size: inherit; font-weight: 600; }
+.tf-sbs-as { color: var(--ink-2); }
+.tf-sbs-panel > .tf-sbs-none { padding: 8px 12px; }
+.tf-sbs-pvalues { margin: 0; padding: 0; list-style: none; }
+.tf-sbs-pvalues > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 12px; border-bottom: 1px solid var(--rule-2); }
+.tf-sbs-pvalues > li:last-child { border-bottom: 0; }
+.tf-sbs-pvalues > li.tf-sbs-here { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-pname { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.tf-sbs-key { color: var(--ink-2); font-family: var(--sans); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: var(--wt-ui, 400); }
+.tf-sbs-since { color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); text-align: right; white-space: nowrap; }
+.tf-sbs-here > .tf-sbs-since { color: var(--ink); font-weight: 600; }
+.tf-sbs-pv, .tf-sbs-was { grid-column: 1 / -1; min-width: 0; }
+.tf-sbs-pv .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
+.tf-sbs-pv .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
+.tf-sbs-was { font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 900px) {
+  .tf-sbs-paneled { grid-template-columns: minmax(0, 1fr); }
+  .tf-sbs-panel { position: static; max-height: none; overflow-y: visible; }
+}
 /* The table of *At a step* and of *Changes*: columns that no row's words move, and a value over as many lines as it takes. */
 .tf-vbs-tbl { table-layout: fixed; }
 .tf-vbs-tbl td { overflow-wrap: anywhere; }
