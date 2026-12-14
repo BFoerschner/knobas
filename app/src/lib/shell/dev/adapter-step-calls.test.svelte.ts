@@ -77,9 +77,11 @@ test("Only problems keeps a warned step too: the tally that failed at the scale,
   await until(() => stepSwitches().includes("Only problems*"), "the switch never took");
   const rows = [...stepByStep.element()!.querySelectorAll<HTMLElement>("tr.tf-sbs-row")];
   expect(rows.length).toBeGreaterThan(0);
-  const lined = rows.flatMap((row) => [...row.querySelectorAll(".tf-sbs-lines > li")].map((li) => li.className));
-  expect(lined, "a warned step stands").toContain("tf-sbs-l-warn");
-  for (const row of rows) expect(row.matches(".tf-sbs-err, .tf-sbs-warn") || row.querySelector(".tf-sbs-lines") !== null, text(row)).toBe(true);
+  // Each line says its tone in words to a screen reader, besides its colour.
+  const lined = rows.flatMap((row) => [...row.querySelectorAll("li")].map(text));
+  expect(lined.some((line) => line.startsWith("Warning: ")), `a warned step stands: ${lined.join(" | ")}`).toBe(true);
+  // A step's own tone, without a line, is said by colour alone: its class is the only reading of it.
+  for (const row of rows) expect(row.matches(".tf-sbs-err, .tf-sbs-warn") || row.querySelector("li") !== null, text(row)).toBe(true);
 });
 
 test("Only problems is kept for the page", async () => {

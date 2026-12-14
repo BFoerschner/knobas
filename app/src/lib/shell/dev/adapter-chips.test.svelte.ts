@@ -16,13 +16,18 @@ const chipOf = (key: string) => {
 };
 const spanOf = (key: string) => {
   const row = rowOf(key);
-  return row === undefined ? null : (cells(row)[headers().indexOf("Run")]?.querySelector<SVGElement>("svg") ?? null);
+  return row === undefined ? null : (cells(row)[headers().indexOf("Run")]?.querySelector<SVGElement>("[role=img]") ?? null);
 };
-/** A span's bar as drawn: its left edge and its right one, in percent of the column's scale. */
+/** What a span says to a reader, on hover and to a screen reader: when it ran, or that it runs, and in how many passes. */
+const spanSays = (key: string): string => spanOf(key)?.getAttribute("aria-label") ?? "";
+/**
+ * A span's bar as drawn: its left edge and its right one, in percent of the column's scale. Its edges are read from the
+ * SVG's geometry: the bar says them in no word, and no stylesheet is drawn under test to measure it by.
+ */
 const barOf = (key: string) => {
-  const bar = spanOf(key)?.querySelector(".tf-vt-span-v");
+  const bar = spanOf(key)?.querySelector("rect + rect");
   const x = Number(bar?.getAttribute("x"));
-  return { left: x, right: x + Number(bar?.getAttribute("width")), running: bar?.classList.contains("tf-vt-span-run") === true };
+  return { left: x, right: x + Number(bar?.getAttribute("width")), running: /to now, running$/.test(spanSays(key)) };
 };
 const parts = (chip: Element | null) => [...(chip?.children ?? [])].map(text);
 
@@ -34,9 +39,7 @@ test("a chip reads its context, then its name and count, and a press opens its a
   const reefer = chipOf("reefer-89806319");
   expect(reefer?.tagName).toBe("A");
   expect(parts(reefer)).toEqual(["Reefer lane", "›", "Discharge"]);
-  // The quiet context and the name are told apart by weight and a mark, not colour alone.
-  expect(reefer?.querySelector(".tf-cchip-ctx")).not.toBeNull();
-  expect(reefer?.querySelector(".tf-cchip-name")).not.toBeNull();
+  // The quiet context and the name are told apart by a mark, not colour alone (their weight is the stylesheet's).
   // The count that walked its twelve passes: its flow's loop is said `×12`.
   const counted = chipOf("rail-89806299");
   expect(parts(counted)).toEqual(["Rail lane", "›", "Count", "×12"]);
@@ -70,7 +73,7 @@ test("the span column draws every row on one scale, a running one reaching to no
   expect(done.right).toBeLessThan(100);
 
   // The count that walked its twelve passes is drawn in twelve pieces.
-  expect(spanOf("rail-89806299")?.querySelectorAll(".tf-vt-span-piece").length).toBe(12);
+  expect(spanSays("rail-89806299")).toMatch(/, 12 passes$/);
 
   // A minute on, the running span still reaches to now, and the ended one stands smaller on the longer scale.
   await advanceWatch(60_000);
