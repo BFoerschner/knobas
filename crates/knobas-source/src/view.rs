@@ -2712,7 +2712,11 @@ fn check_columns(
                 "column {label:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})"
             ));
         }
-        if column.looped.as_ref().is_some_and(|line| line.trim().is_empty()) {
+        if column
+            .looped
+            .as_ref()
+            .is_some_and(|line| line.trim().is_empty())
+        {
             return Err(format!(
                 "column {label:?} says it loops over a blank line: say what it runs over, or leave out `loop`"
             ));

@@ -124,7 +124,10 @@ async fn opening_a_step_and_walking_ten_with_j_ask_the_fixture_nothing() {
     assert!(asked > 0, "the fixture counts its views");
 
     let walked = keys_of(&columns);
-    assert!(walked[..11].iter().any(|key| key.contains('/')), "{walked:?}");
+    assert!(
+        walked[..11].iter().any(|key| key.contains('/')),
+        "{walked:?}"
+    );
     for step in &walked[..11] {
         let view = held(&y, &picked(&key, "variables", Some(step.clone())))
             .await
@@ -261,17 +264,34 @@ async fn a_pass_outside_the_newest_window_answers_the_window_that_holds_it() {
     let (_, older) = steps_of(&y.view(&at(&key, "variables", Some(0))).await);
     let whole = older.iter().find(|column| !column.passes.is_empty());
     let whole = whole.expect("the window before holds the loop's start");
-    assert!(whole.first < cut.first, "the loop began before the newest window");
+    assert!(
+        whole.first < cut.first,
+        "the loop began before the newest window"
+    );
     let pass = &whole.passes[2];
-    assert!(pass.last < cut.first, "the pass is outside the newest window");
+    assert!(
+        pass.last < cut.first,
+        "the pass is outside the newest window"
+    );
 
-    let address = picked(&key, "variables", Some(format!("{}/{}", whole.first, pass.first)));
+    let address = picked(
+        &key,
+        "variables",
+        Some(format!("{}/{}", whole.first, pass.first)),
+    );
     let view = y.view(&address).await;
-    let window = view.every_block().into_iter().find_map(|block| match block {
-        Block::ValuesByStep { window, .. } => *window,
-        _ => None,
-    });
-    assert_eq!(window.map(|w| w.first), Some(0), "the window that holds the pass");
+    let window = view
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::ValuesByStep { window, .. } => *window,
+            _ => None,
+        });
+    assert_eq!(
+        window.map(|w| w.first),
+        Some(0),
+        "the window that holds the pass"
+    );
     let (_, columns) = steps_of(&view);
     let drawn = columns.iter().find(|column| column.first == whole.first);
     let drawn = drawn.expect("the loop is drawn there at its own entry");

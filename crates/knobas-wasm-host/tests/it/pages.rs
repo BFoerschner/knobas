@@ -919,18 +919,25 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         found.expect("the yard holds one").key.clone()
     };
     let columns = async |source: &dyn Source, key: &str| {
-        let view = source.page_view(&variables_tab(key)).await.unwrap().unwrap();
+        let view = source
+            .page_view(&variables_tab(key))
+            .await
+            .unwrap()
+            .unwrap();
         match view.sections[0].blocks.last().cloned() {
-            Some(Block::ValuesByStep { columns, window, .. }) => (columns, window),
+            Some(Block::ValuesByStep {
+                columns, window, ..
+            }) => (columns, window),
             other => panic!("the tab ends in its values: {other:?}"),
         }
     };
-    let said = |columns: &[knobas_source::view::ValueColumn]| -> Vec<(String, Option<String>, usize)> {
-        columns
-            .iter()
-            .map(|c| (c.label.clone(), c.looped.clone(), c.passes.len()))
-            .collect()
-    };
+    let said =
+        |columns: &[knobas_source::view::ValueColumn]| -> Vec<(String, Option<String>, usize)> {
+            columns
+                .iter()
+                .map(|c| (c.label.clone(), c.looped.clone(), c.passes.len()))
+                .collect()
+        };
 
     let (count, _) = columns(source.as_ref(), &one("Count", "done")).await;
     assert_eq!(
@@ -954,7 +961,11 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         "the loop covers its passes"
     );
     assert_eq!(
-        (bays.number.as_deref(), bays.kind.as_deref(), count[2].number.as_deref()),
+        (
+            bays.number.as_deref(),
+            bays.kind.as_deref(),
+            count[2].number.as_deref()
+        ),
         (Some("2"), Some("Subflow"), Some("3")),
         "a loop is one step of the run"
     );
@@ -964,18 +975,34 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         "a loop runs from its first pass's beginning to its last's end"
     );
     assert!(
-        bays.passes.iter().all(|p| p.number.is_none() && p.began.is_some()),
+        bays.passes
+            .iter()
+            .all(|p| p.number.is_none() && p.began.is_some()),
         "a pass has its times and no number"
     );
 
     let (load, _) = columns(source.as_ref(), &one("Load", "done")).await;
-    let lash = load.iter().find(|c| c.label == "Lash").expect("a load lashes");
+    let lash = load
+        .iter()
+        .find(|c| c.label == "Lash")
+        .expect("a load lashes");
     assert_eq!(
-        (lash.looped.as_deref(), lash.passes.len(), (lash.passes[0].first, lash.passes[0].last)),
-        (Some("once for each lashing gang"), 1, (lash.first, lash.last)),
+        (
+            lash.looped.as_deref(),
+            lash.passes.len(),
+            (lash.passes[0].first, lash.passes[0].last)
+        ),
+        (
+            Some("once for each lashing gang"),
+            1,
+            (lash.first, lash.last)
+        ),
         "a loop that ran once"
     );
-    let seal = load.iter().find(|c| c.label == "Seal").expect("a load seals");
+    let seal = load
+        .iter()
+        .find(|c| c.label == "Seal")
+        .expect("a load seals");
     assert_eq!(
         (seal.looped.as_deref(), seal.passes.len()),
         (Some("once for each customs hold"), 0),
@@ -986,7 +1013,11 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
     let window = window.expect("the long tally is a window");
     let boxes = tally.last().expect("the tally ends in its loop");
     assert_eq!(
-        (boxes.first, boxes.passes[0].first, boxes.passes.last().unwrap().last),
+        (
+            boxes.first,
+            boxes.passes[0].first,
+            boxes.passes.last().unwrap().last
+        ),
         (window.first, window.first, window.last),
         "the newest window cuts the loop at its start"
     );
@@ -997,7 +1028,10 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
     );
     let (flat, _) = columns(older.as_ref(), &one("Count", "done")).await;
     assert_eq!(flat.len(), 14, "Open, twelve bays and Close");
-    assert!(flat.iter().all(|c| c.looped.is_none() && c.passes.is_empty()));
+    assert!(
+        flat.iter()
+            .all(|c| c.looped.is_none() && c.passes.is_empty())
+    );
 }
 
 /// Every tab of every transfer of `source`'s yard, where its first step
@@ -1149,9 +1183,15 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     // A loop's nested passes (#2946): several, one, none,
                     // and one the window cuts.
                     let loops = || columns.iter().filter(|c| c.looped.is_some());
-                    case(loops().any(|c| c.passes.len() > 1), "a loop of several passes");
+                    case(
+                        loops().any(|c| c.passes.len() > 1),
+                        "a loop of several passes",
+                    );
                     case(loops().any(|c| c.passes.len() == 1), "a loop of one pass");
-                    case(loops().any(|c| c.passes.is_empty()), "a loop that found nothing");
+                    case(
+                        loops().any(|c| c.passes.is_empty()),
+                        "a loop that found nothing",
+                    );
                     case(
                         loops().any(|c| window.is_some_and(|w| w.first > 0 && c.first == w.first)),
                         "a loop the window cuts",

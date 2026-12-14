@@ -445,8 +445,18 @@ struct RunStep {
 /// flow has it, is a loop that ran once, its one pass the step, and `Seal` a
 /// loop that found nothing, so both show however the trace runs.
 const LOOPS: [(&str, &str, &str, &str); 4] = [
-    (COUNT, "Count bays", "Subflow", "once for each bay of the lane"),
-    (TALLY, "Weigh boxes", "Subflow", "once for each box on the wagon"),
+    (
+        COUNT,
+        "Count bays",
+        "Subflow",
+        "once for each bay of the lane",
+    ),
+    (
+        TALLY,
+        "Weigh boxes",
+        "Subflow",
+        "once for each box on the wagon",
+    ),
     ("Lash", "Lash", "Lashing", "once for each lashing gang"),
     ("Seal", "Seal", "Customs seal", "once for each customs hold"),
 ];
@@ -465,7 +475,10 @@ fn steps(flow: &str, spans: &[Span]) -> Vec<RunStep> {
     let found = |name: &str| LOOPS.iter().find(|(of, ..)| *of == name);
     for span in spans {
         if span.pass.is_some() {
-            if let Some(step) = steps.last_mut().filter(|step| step.passes.last().is_some_and(|p| p.pass.is_some())) {
+            if let Some(step) = steps
+                .last_mut()
+                .filter(|step| step.passes.last().is_some_and(|p| p.pass.is_some()))
+            {
                 (step.span.last, step.span.tone) = (span.last, span.tone);
                 step.passes.push(span.clone());
                 continue;
@@ -526,10 +539,17 @@ impl Run {
         let mut at = 0;
         let (mut placed, mut kinds) = (Vec::new(), Vec::new());
         for step in steps(flow, &spans) {
-            let of = step.passes.iter().filter(|pass| pass.pass.is_some()).count().max(1);
+            let of = step
+                .passes
+                .iter()
+                .filter(|pass| pass.pass.is_some())
+                .count()
+                .max(1);
             placed.push((at, at + of - 1));
             kinds.push(match LOOPS.iter().find(|(name, ..)| *name == flow) {
-                Some((_, _, said, _)) if step.passes.first().is_some_and(|p| p.pass.is_some()) => said,
+                Some((_, _, said, _)) if step.passes.first().is_some_and(|p| p.pass.is_some()) => {
+                    said
+                }
                 _ => kind(trace[step.span.first].step_name),
             });
             at += of;
@@ -564,7 +584,10 @@ impl Run {
 
     /// Adds the pass at entry `first` when it began and ended, where it did.
     fn times(&self, first: usize, column: &mut Json) {
-        let Some(n) = self.spans.iter().position(|span| (span.first..=span.last).contains(&first))
+        let Some(n) = self
+            .spans
+            .iter()
+            .position(|span| (span.first..=span.last).contains(&first))
         else {
             return;
         };
@@ -594,7 +617,10 @@ impl Run {
     /// `at`, none at any other: the container as `unit`, and a pass's place in
     /// its loop.
     fn passed_in(&self, about: &About, at: usize) -> Vec<Json> {
-        let Some(span) = self.spans.iter().find(|span| span.first == at && !found_nothing(span))
+        let Some(span) = self
+            .spans
+            .iter()
+            .find(|span| span.first == at && !found_nothing(span))
         else {
             return Vec::new();
         };
