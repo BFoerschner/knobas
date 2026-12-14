@@ -96,12 +96,31 @@ export function walkRows(rows: readonly StepRow[], from: string | null, window: 
   return rows.flatMap((row) => (row === open.step ? [row, ...under] : [row]));
 }
 
-/** The row `J` (`by` 1) or `K` (-1) opens from the one keyed `from`: into an open loop's passes and back out, or every row with `all`; `null` at an end, or where `from` is none of them. */
-export function walk(rows: readonly StepRow[], from: string | null, by: 1 | -1, window: ViewWindow | undefined, all = false): StepRow | null {
+/**
+ * The row `J` (`by` 1) or `K` (-1) opens from the one keyed `from`: into an open loop's passes and back out, or every row
+ * with `all`; `null` at an end, or where `from` is none of them. It lands only on a row `shows` says is drawn, given the
+ * row and its step (#2944, #2945): a pass of a loop closed with every step open, or a row *Only problems* hides, is
+ * stepped over, and a hidden `from` still moves to the drawn row next to it.
+ */
+export function walk(
+  rows: readonly StepRow[],
+  from: string | null,
+  by: 1 | -1,
+  window: ViewWindow | undefined,
+  all = false,
+  shows: (row: StepRow, step: StepRow) => boolean = () => true,
+): StepRow | null {
   const list = walkRows(rows, from, window, all);
-  if (from === null) return (by === 1 ? list[0] : list.at(-1)) ?? null;
-  const at = list.findIndex((row) => row.key === from);
-  return at < 0 ? null : (list[at + by] ?? null);
+  // A pass comes after its step, so the last step seen is a pass's own.
+  let step = list[0];
+  const drawn = list.map((row) => {
+    if (row.pass === null) step = row;
+    return shows(row, step!);
+  });
+  const at = from === null ? (by === 1 ? -1 : list.length) : list.findIndex((row) => row.key === from);
+  if (at < 0 && from !== null) return null;
+  for (let n = at + by; n >= 0 && n < list.length; n += by) if (drawn[n]) return list[n]!;
+  return null;
 }
 
 /** What an open step shows: its parameters passed in and handed back, and what it set in the item. */

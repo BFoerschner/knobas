@@ -328,7 +328,7 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-fold { width: 28px; color: var(--ink-2); }
 .tf-sbs-fold > svg { display: block; }
 .tf-sbs-num { width: 44px; color: var(--ink-2); }
-.tf-sbs-t { width: 92px; text-align: right; font-variant-numeric: tabular-nums; }
+.tf-sbs-t { width: 104px; text-align: right; font-variant-numeric: tabular-nums; }
 .tf-sbs-table th.tf-sbs-t { text-align: right; }
 .tf-sbs-run { width: 22%; }
 .tf-sbs-row { cursor: pointer; }
@@ -380,7 +380,7 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-call { width: 24%; }
 .tf-sbs-table td.tf-sbs-call { text-overflow: clip; }
 .tf-sbs-call > .tf-cchip + .tf-cchip { margin-left: 4px; }
-.tf-sbs-table tr:has(> th > .tf-sbs-lines) > * { height: auto; padding-top: 6px; padding-bottom: 6px; vertical-align: top; }
+.tf-sbs-table tr:has(> th > .tf-sbs-lines) > :is(th, td) { height: auto; padding-top: 6px; padding-bottom: 6px; vertical-align: top; }
 .tf-sbs-lines { margin: 2px 0 0; padding: 0; list-style: none; font-weight: var(--wt-ui, 400); white-space: normal; }
 .tf-sbs-lines > li { overflow-wrap: anywhere; }
 .tf-sbs-lines > li + li { margin-top: 2px; }

@@ -6,7 +6,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import { LONG } from "./fake/views/adapter-page";
-import { openStepByStep, press, stepByStep, stepCalled, stepLines, stepSwitches, text, until, usePageHarness, YARD } from "./page-harness";
+import { key, openStepByStep, press, stepByStep, stepCalled, stepLines, stepSwitches, text, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => vi.restoreAllMocks());
@@ -57,6 +57,18 @@ test("the failed step's folded row carries its error line in its tone with its c
   expect(stepByStep().map(([n]) => n!.replace("*", ""))).toEqual([number]);
 
   expect(stepSwitches()).toContain("Only problems*");
+});
+
+test("with Only problems on, J moves from an open step it hides to the next one it keeps", async () => {
+  await openStepByStep(FAILED);
+  const failed = text(stepByStep.element()!.querySelector<HTMLElement>("tr.tf-sbs-row.tf-sbs-err")!.querySelectorAll("td")[1]!);
+  const first = stepByStep()[0]![0]!.replace("*", "");
+  expect(first, "the run starts with a step that didn't fail").not.toBe(failed);
+  await stepByStep.press(first);
+  stepSwitches.press("Only problems");
+  await until(() => stepByStep().length === 1, "Only problems kept every row");
+  key("j");
+  await until(() => stepByStep.open() === failed, "J never left the hidden step");
 });
 
 test("Only problems keeps a warned step too: the tally that failed at the scale, three attempts warned", async () => {

@@ -96,6 +96,7 @@
   const rows = $derived(stepRows(block));
   /** The rows drawn: every one, or with *Only problems* those with a problem (#2945). `J` and `K` walk these. */
   const drawn = $derived(problemRows(rows, problems));
+  const shownKeys = $derived(new Set(drawn.map(({ key }) => key)));
   /** A loop's passes drawn under it: with *Only problems*, those with a problem. */
   const passesOf = (row: StepRow): StepRow[] => passRows(row, block.window).filter((pass) => !problems || problem(pass.column));
   /** The open step where the block's pick can't be written to an address: a detail, or a block that names no key. */
@@ -157,9 +158,9 @@
       host.join({
         step: (by) => {
           const from = going.at(-1) ?? openKey;
-          let next = walk(drawn, from, by, block.window, every);
-          // With *Only problems*, a pass that isn't one is not drawn: the keys step over it.
-          while (next !== null && problems && next.pass !== null && !problem(next.column)) next = walk(drawn, next.key, by, block.window, every);
+          // Over every row, landing only on one drawn: a row *Only problems* hides and a pass of a loop closed with every
+          // step open are stepped over, and from a row hidden since it opened the keys still move.
+          const next = walk(rows, from, by, block.window, every, (row, step) => shownKeys.has(step.key) && (row.pass === null || ((!problems || problem(row.column)) && (!every || !closed.has(step.key)))));
           if (next === null) return false;
           closed.delete(next.key);
           going.push(next.key);
