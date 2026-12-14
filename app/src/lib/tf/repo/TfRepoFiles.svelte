@@ -10,9 +10,9 @@
   (#844) opens the file in the checkout, with an application's file command.
 
   *Edit* (#845, R-8.6) is the file's address under `edit/`: the file turns
-  into the shared editor (`TfTextEditor`, #2881) under the banner that the commit goes to
-  the source and the checkout is never written, and *Commit change…* opens
-  `TfCommitFile`. Only a file the source gave a blob sha for (#883) can be
+  into the shared editor (`TfTextEditor`, #2881) under the banner that the
+  commit goes to the source and the checkout is never written, and *Commit
+  change…* opens `TfCommitFile`. Only a file the source gave a blob sha for (#883) can be
   edited, since that is what the commit is checked against; a binary or cut
   file cannot either, and *Edit* says why. A commit queued this session is a
   banner on the file, its echo (`tf/queued.svelte.ts`, #2105): *queued*, then

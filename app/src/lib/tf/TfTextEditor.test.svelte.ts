@@ -1,6 +1,7 @@
 /**
- * The shared text editor (#2881): the Code page's *Edit* and a form field draw
- * it. Mounted alone, as a host does: the text handed in, each edit handed back.
+ * The shared text editor (#2881): the Code page's *Edit* draws it, and a form
+ * field may (spec #2879). Mounted alone, as a host does: the text handed in,
+ * each edit handed back.
  */
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
