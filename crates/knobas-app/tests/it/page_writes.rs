@@ -139,12 +139,18 @@ const MOVABLE_AT: &str = "2026-12-01T12:15:00Z";
 /// transfer forever: a transfer that comes to rest is kept, whatever the
 /// day the test runs.
 pub(crate) async fn movable(name: &str) -> SourcesState {
+    movable_on(knobas_db::test_util::scratch_database(name).await).await
+}
+
+/// [`movable`] over the database `connector` reaches, for a test that reads
+/// it whole too (a backup, #2883).
+pub(crate) async fn movable_on(connector: knobas_db::embedded::Connector) -> SourcesState {
     let adapter = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component());
     let registry = knobas_app::sources::Registry::default();
     registry.add(adapter).expect("the fixture's kind is free");
     let now = MOVABLE_AT;
-    let (state, _heard) = scheduled(
-        name,
+    let (state, _heard) = crate::refresh::scheduled_on(
+        connector,
         registry,
         "wasm-fixture",
         &[(

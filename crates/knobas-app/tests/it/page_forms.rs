@@ -62,6 +62,8 @@ fn value(fields: &[FormField], id: &str) -> String {
         FormKind::OnOff { value } => value.to_string(),
         // A secret holds no value, only whether one is set (#2875).
         FormKind::Secret { set } => set.to_string(),
+        // A loose file's value as read is its key (#2883).
+        FormKind::LooseFile { file } => file.key.clone(),
     }
 }
 
@@ -523,7 +525,7 @@ fn saved_with_code(
             DirectField::Secret { edited, .. } => {
                 *edited = Some(knobas_source::passwords::SecretText::new(code));
             }
-            DirectField::Plain { .. } => {}
+            DirectField::Plain { .. } | DirectField::Bytes { .. } => {}
         }
     }
     action
@@ -535,7 +537,7 @@ fn saved_with_code(
 /// one global subscriber of knobas-app's one `it` binary (ADR-0017): a test
 /// that sets another panics here, and a line read from it is matched to the
 /// test's own source, since every other test writes to it too.
-fn app_log() -> &'static std::path::Path {
+pub(crate) fn app_log() -> &'static std::path::Path {
     static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let dir = tempfile::tempdir().unwrap();
@@ -559,7 +561,7 @@ fn app_log() -> &'static std::path::Path {
 }
 
 /// Every line of the app's log so far ([`app_log`]).
-fn app_log_lines() -> String {
+pub(crate) fn app_log_lines() -> String {
     std::fs::read_dir(app_log())
         .unwrap()
         .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())

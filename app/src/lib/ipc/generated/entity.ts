@@ -1300,10 +1300,17 @@ address?: PageAddress,
 fields: Array<DirectField>, };
 
 /**
+ * The bytes a [`DirectField::Bytes`] carries (#2883): base64 on the wire
+ * (`string` in TypeScript), and a `Debug` that names only how many there
+ * are, so a log line of the action never holds a message.
+ */
+export type DirectBytes = string;
+
+/**
  * One field of the form a direct action is sent from: every field, changed
  * or not, by its id.
  */
-export type DirectField = { "kind": "plain", id: string, read: string, edited: string, } | { "kind": "secret", id: string, set: boolean, edited: SecretText | null, };
+export type DirectField = { "kind": "plain", id: string, read: string, edited: string, } | { "kind": "secret", id: string, set: boolean, edited: SecretText | null, } | { "kind": "bytes", id: string, read: string, edited: DirectBytes | null, };
 
 /**
  * A line a direct action answers with: drawn beside the form in its tone.
@@ -2531,7 +2538,7 @@ kind: FormKind, };
  *   one saves by a source action the descriptor declares direct and no
  *   check (clause 46), since a *Save* that changes it is sent directly.
  */
-export type FormKind = { "type": "text", value: string, } | { "type": "long_text", value: string, } | { "type": "number", value: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, } | { "type": "on_off", value: boolean, } | { "type": "secret", set: boolean, };
+export type FormKind = { "type": "text", value: string, } | { "type": "long_text", value: string, } | { "type": "number", value: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, } | { "type": "on_off", value: boolean, } | { "type": "secret", set: boolean, } | { "type": "loose_file", file: LooseFile, };
 
 /**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
