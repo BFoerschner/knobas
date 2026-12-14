@@ -182,7 +182,7 @@
   {@const times = stepTimes(row.column)}
   {@const loop = row.pass === null && isLoop(row.column)}
   {@const kind = [row.column.kind, loop ? row.column.loop : undefined].filter((said) => said !== undefined).join(", ")}
-  {@const { set, counts } = tally(writes)}
+  {@const { set, counts } = tally(writes, block.columns[row.at]?.keeps)}
   {@const began = when(row.column.began)}
   <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
   <tr class={["tf-sbs-row", "tf-chg-row", `tf-sbs-${row.column.tone}`, { "tf-sbs-on": on, "tf-chg-picked": openKey === row.key, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row, writes)}>

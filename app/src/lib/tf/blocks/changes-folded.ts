@@ -6,6 +6,7 @@
  */
 import type { ValueColumn, ViewWindow, WriteSide } from "../../ipc/entity";
 import { counted, thousands } from "../counted";
+import { keptBy } from "./loop-own";
 import { openRow, passRows, type StepRow } from "./step-by-step";
 import type { Change } from "./values-views";
 
@@ -24,20 +25,21 @@ export const GROUPS: readonly (readonly [Group, string, string])[] = [
 
 /**
  * What a folded row says of its writes: the names of the item's values they set, once each, and each group's count. A
- * name only let go is counted with the writes, and not named: it was set to nothing.
+ * name only let go is counted with the writes, and not named: it was set to nothing. Nor is a name the row's loop keeps
+ * (#2947): it is the loop's, not the item's, and stands among the open row's writes by its full name.
  */
 export interface Tally {
   set: string[];
   counts: Record<Group, number>;
 }
 
-export function tally(writes: readonly Change[]): Tally {
+export function tally(writes: readonly Change[], keeps?: readonly string[]): Tally {
   const counts: Record<Group, number> = { in: 0, out: 0, set: 0 };
   const set = new Set<string>();
   for (const { write } of writes) {
     const group = groupOf(write);
     counts[group] += 1;
-    if (group === "set" && write.after !== undefined) set.add(write.name);
+    if (group === "set" && write.after !== undefined && !keptBy(keeps, write.name)) set.add(write.name);
   }
   return { set: [...set], counts };
 }

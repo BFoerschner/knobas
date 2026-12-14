@@ -370,6 +370,19 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-w > dd .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
 .tf-sbs-w > dd .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .tf-sbs-w > dd.tf-sbs-expr { margin-top: -4px; padding-top: 0; color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* What a loop keeps, and what only repeats (#2947): a repeat is drawn lighter, its heading counts it; the loop's own box is
+   muted, under a pass's groups and on the loop's row before and after its passes. */
+.tf-sbs-again > dt, .tf-sbs-again > dd { opacity: 0.55; }
+.tf-sbs-kept { min-width: 0; padding: 8px 12px 10px; background: var(--sheet-2); border: 1px solid var(--rule); border-radius: 6px; color: var(--ink-2); }
+.tf-sbs-kept h4 { margin: 0 0 6px; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; }
+.tf-sbs-kept .tf-sbs-w > dt { font-weight: var(--wt-ui, 400); }
+.tf-sbs-w > dd.tf-sbs-before { margin-top: -4px; padding-top: 0; font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-sbs-list { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.tf-sbs-entry { white-space: nowrap; }
+.tf-sbs-entry .tf-vbs-v.tf-chip { display: inline-block; vertical-align: bottom; }
+.tf-sbs-own > td { height: auto; padding: 4px 12px 10px 36px; white-space: normal; overflow: visible; background: var(--sheet-2); box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-ploop { margin: 0; padding: 6px 12px; border-top: 1px solid var(--rule); background: var(--sheet-2); color: var(--ink-2); font-size: inherit; font-weight: var(--wt-ui, 400); }
+.tf-sbs-plist { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 /*
  * The folded *Changes* (spec #2939, #2948): *Step by step*'s rows, the last column what a step set and its writes counted
  * in the three groups' tints and signs; open, its writes in a table of their own, each row in its group's tint.

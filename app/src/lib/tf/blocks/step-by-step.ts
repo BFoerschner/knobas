@@ -9,6 +9,7 @@
  */
 import type { ValueColumn, ValueWrite, ViewWindow } from "../../ipc/entity";
 import { thousands } from "../counted";
+import { keptBy, keptRows, loopParts, repeats, type KeptRow, type LoopParts, type Repeat } from "./loop-own";
 import { placedWrites, type ValuesBlock } from "./values-by-step";
 
 /** The block's `view` that draws it *Step by step*, and the one that draws its *Changes* (`knobas_source::view`). */
@@ -129,41 +130,74 @@ export interface StepGroups {
   cameBack: ValueWrite[];
   /** The item's own values it wrote, and those local to one path: never one it let go, since nothing is drawn as gone. */
   set: ValueWrite[];
+  /** A pass's writes of the names its loop keeps (#2947), which its box draws apart from the item's values. */
+  kept: ValueWrite[];
+  /** The parameters drawn lighter, and why (#2947). */
+  repeats: Map<ValueWrite, Repeat>;
 }
 
-/** The groups of the step at place `at`, each in the order it was written. */
+/** `writes` in the three groups and the loop's box, by side and by whether the loop keeps the name. */
+function grouped(writes: Iterable<ValueWrite>, keeps?: readonly string[]): StepGroups {
+  const groups: StepGroups = { passedIn: [], cameBack: [], set: [], kept: [], repeats: new Map() };
+  for (const write of writes) {
+    if (write.after === undefined) continue;
+    if (write.side === "in") groups.passedIn.push(write);
+    else if (write.side === "out") groups.cameBack.push(write);
+    else (keptBy(keeps, write.name) ? groups.kept : groups.set).push(write);
+  }
+  return groups;
+}
+
+/** The groups of the step at place `at`, each in the order it was written; what came back as passed in is a repeat. */
 export function stepGroups(block: Pick<ValuesBlock, "columns" | "writes">, at: number): StepGroups {
-  const groups: StepGroups = { passedIn: [], cameBack: [], set: [] };
-  for (const { write, column } of placedWrites(block)) {
-    if (column !== at || write.after === undefined) continue;
-    (write.side === "in" ? groups.passedIn : write.side === "out" ? groups.cameBack : groups.set).push(write);
-  }
+  const groups = grouped(placedWrites(block).flatMap(({ write, column }) => (column === at ? [write] : [])));
+  groups.repeats = repeats(groups.passedIn, groups.cameBack, null);
   return groups;
 }
 
-/** The groups of what wrote in `column`'s entries, a pass's or a loop's that ran once: by entry, not by column (#2946). */
-export function entryGroups(block: Pick<ValuesBlock, "writes">, column: ValueColumn): StepGroups {
-  const groups: StepGroups = { passedIn: [], cameBack: [], set: [] };
-  for (const write of block.writes) {
-    if (!holds(column, write.entry) || write.after === undefined) continue;
-    (write.side === "in" ? groups.passedIn : write.side === "out" ? groups.cameBack : groups.set).push(write);
-  }
+/** Each loop's writes by where they stand, worked out once a block (#2947): a column is new with every read. */
+const parted = new WeakMap<ValueColumn, LoopParts>();
+export function partsOf(block: Pick<ValuesBlock, "writes">, loop: ValueColumn): LoopParts {
+  let parts = parted.get(loop);
+  if (parts === undefined) parted.set(loop, (parts = loopParts(block, loop)));
+  return parts;
+}
+
+/**
+ * The groups of pass `n` of `loop`, from 0 (#2946, #2947): its writes by entry, the names the loop keeps in its box, and
+ * its parameters that repeat the pass before's, or came back as passed in, drawn lighter. Read beside the pass before
+ * alone, so every pass open costs one pass each.
+ */
+export function passGroups(block: Pick<ValuesBlock, "writes">, loop: ValueColumn, n: number): StepGroups {
+  const parts = partsOf(block, loop);
+  const groups = grouped(parts.passes[n] ?? [], loop.keeps);
+  const before = n > 0 ? grouped(parts.passes[n - 1] ?? [], loop.keeps) : null;
+  groups.repeats = repeats(groups.passedIn, groups.cameBack, before);
   return groups;
 }
+
+/** Nothing in any group: a loop that found nothing ran no pass. */
+const none = (): StepGroups => ({ passedIn: [], cameBack: [], set: [], kept: [], repeats: new Map() });
 
 /**
  * What the open row shows (#2946): a step's groups; a pass's, and those of a loop that ran once, by its one pass; none
  * written in a loop that found nothing, since it ran no pass; `null` for a loop with passes and none open, which lists
- * them instead. A loop's own writes, outside its passes, are #2947's.
+ * them instead. A loop's own writes, outside its passes, stand in its boxes (`loopBoxes`, #2947).
  */
 export function openGroups(block: Pick<ValuesBlock, "columns" | "writes" | "window">, open: OpenRows | null): StepGroups | null {
   if (open === null) return null;
-  if (open.pass !== null) return entryGroups(block, open.pass.column);
   const { column } = open.step;
+  if (open.pass !== null) return passGroups(block, column, open.pass.pass!.n - 1);
   if (!isLoop(column)) return stepGroups(block, open.step.at);
   const passes = column.passes ?? [];
-  if (passes.length === 0) return { passedIn: [], cameBack: [], set: [] };
-  return straight(column, block.window) ? entryGroups(block, passes[0]!) : null;
+  if (passes.length === 0) return none();
+  return straight(column, block.window) ? passGroups(block, column, 0) : null;
+}
+
+/** The rows of a loop's box on its own row (#2947): what it wrote before its passes, and after them. */
+export function loopBoxes(block: Pick<ValuesBlock, "writes">, loop: ValueColumn): { before: KeptRow[]; after: KeptRow[] } {
+  const { before, after } = partsOf(block, loop);
+  return { before: keptRows(before), after: keptRows(after) };
 }
 
 /** The words of the three groups, the third naming the item by its kind's word: *Set in the transfer*. */

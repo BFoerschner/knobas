@@ -51,7 +51,8 @@ test("a loop is one row that says how often it ran, its bar in a piece a pass, a
   expect(stepByStep.open()).toBe("B03");
   expect(state().get("step")).toMatch(new RegExp(`^${loop}/\\d+$`));
   const [passed] = stepByStep.groups();
-  expect(passed).toEqual({ heading: "→ Passed in 2", values: [["unit", expect.any(String), "= $container"], ["pass", "3", "= position()"]] });
+  // The container passed in is the pass before's, drawn lighter (#2947).
+  expect(passed).toEqual({ heading: "→ Passed in 2, 1 as in the pass before", values: [["unit", expect.any(String), "= $container"], ["pass", "3", "= position()"]] });
   // One pass is open at a time.
   await stepByStep.press("B05");
   expect(stepByStep.open()).toBe("B05");
@@ -140,7 +141,8 @@ test("the grid and At a step draw a loop's nested passes as columns, as they dra
   await openVariables(COUNTED, viewPicked("grid"), unfixedViews);
   expect(valuesViews()).toEqual(["Grid*", "At a step", "Changes"]);
   const columns = valuesGrid().columns;
-  expect(columns.slice(1, 4)).toEqual(["Open", "B01", "B02"]);
+  // The loop's own entry before its passes (#2947) is a column of its own ahead of them.
+  expect(columns.slice(1, 4)).toEqual(["Open", "Count bays", "B01"]);
   expect(columns.filter((column) => /^B\d\d/.test(column))).toHaveLength(12);
   valuesViews.show("At a step");
   press(atStep.step("B07"));

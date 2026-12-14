@@ -471,6 +471,17 @@ export const stepByStep = Object.assign(
      * The open step's groups, each its heading with its count, and each value of it as its name, its value and the
      * expression under it, where it has one: `["unit", "C-1", "= $container"]`. A group that holds nothing says so.
      */
+    /**
+     * The loop's own boxes drawn (#2947), in order: on the loop's row before its passes, under an open pass's groups, on
+     * the loop's row after its passes. Each its heading with its count, and each row its name and what it says.
+     */
+    kept: (): { heading: string; values: string[][] }[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-kept") ?? [])].map((box) => ({
+        heading: text(box.querySelector("h4")),
+        values: [...box.querySelectorAll<HTMLElement>(".tf-sbs-w")].map((value) => [...value.querySelectorAll<HTMLElement>(":scope > *")].map(text).filter((words) => words !== "")),
+      })),
+    /** The names drawn lighter in the open step's groups (#2947), each with why: `unit (As in the pass before)`. */
+    again: (): string[] => [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-group .tf-sbs-again > dt") ?? [])].map((name) => `${text(name)} (${name.title})`),
     groups: (): { heading: string; values: string[][] }[] =>
       [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-group") ?? [])].map((group) => ({
         heading: text(group.querySelector("h4")),
@@ -484,12 +495,16 @@ export const stepByStep = Object.assign(
  * is one), what the panel says of it (*since 1 Pick*, *set here*, *not set yet*), its value, and what it was where it is
  * set here.
  */
-export const stepPanel = (): { heading: string; values: string[][] } | null => {
+export const stepPanel = (): { heading: string; values: string[][]; loop: string[][] | null } | null => {
   const panel = stepTable()?.querySelector<HTMLElement>(".tf-sbs-panel");
   if (panel === null || panel === undefined) return null;
+  const said = (list: Iterable<HTMLElement>) => [...list].map((one) => [...one.children].map(text));
+  const loop = panel.querySelector<HTMLElement>(".tf-sbs-pkept");
   return {
     heading: text(panel.querySelector("header")),
-    values: [...panel.querySelectorAll<HTMLElement>(".tf-sbs-pvalues > li")].map((one) => [...one.children].map(text)),
+    values: said(panel.querySelectorAll<HTMLElement>(":scope > .tf-sbs-pvalues > li")),
+    // The loop's own names, kept by the engine (#2947), after the item's; `null` where no such loop is open.
+    loop: loop === null ? null : said(loop.querySelectorAll<HTMLElement>(".tf-sbs-pvalues > li")),
   };
 };
 

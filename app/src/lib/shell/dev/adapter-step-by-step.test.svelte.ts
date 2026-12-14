@@ -131,8 +131,9 @@ test("a pass's parameter holds in its pass alone: no line runs on to the step af
   const columns = valuesGrid().columns;
   expect(columns.at(1)).toBe("Open");
   expect(columns.at(-1)).toMatch(/^Close/);
-  // `pass` is passed into each of the twelve bays, and into neither Open nor Close.
-  expect(valuesGrid.row("pass")).toEqual(["", ...Array.from({ length: 12 }, (_, n) => String(n + 1)), ""]);
+  // `pass` is passed into each of the twelve bays, and into neither Open, the loop's own entry before them (#2947), nor
+  // Close.
+  expect(valuesGrid.row("pass")).toEqual(["", "", ...Array.from({ length: 12 }, (_, n) => String(n + 1)), ""]);
   valuesViews.show("At a step");
   press(atStep.step("Close"));
   expect(atStep().rows.map((row) => row[0]).filter((name) => name?.startsWith("pass"))).toEqual([]);

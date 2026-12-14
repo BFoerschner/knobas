@@ -54,14 +54,21 @@ test("an open row lists its writes in order, and a loop folds once more by pass"
   await changes.press("2");
   const rows = changes();
   expect(rows.map(([number, name]) => `${number} ${name}`.trim())).toEqual(["1 Open Start", "2* Count bays ×12 Subflow, once for each bay of the lane", ...Array.from({ length: 12 }, (_, n) => `pass ${n + 1} of 12 B${String(n + 1).padStart(2, "0")}`), "3 Close End"]);
-  // The loop counts every pass's writes, and each pass its own.
-  expect(rows[1]![4]).toMatch(/ → 24 ← 12 = 76$/);
-  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30 s", "bay, counted, reader, expected → 2 ← 1 = 6"]);
-  expect(changes.writes(), "a loop lists its passes, and opens none").toEqual([]);
+  // The loop counts every pass's writes, and each pass its own: its list, its entry and its counter (#2947) too, but
+  // the names it keeps are not among the item's values it set.
+  expect(rows[1]![4]).toMatch(/ → 24 ← 12 = 101$/);
+  expect(rows[1]![4]).not.toMatch(/bays|\bbay\b|index/);
+  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30 s", "counted, reader, expected → 2 ← 1 = 7"]);
+  // A loop lists its passes, and opens none; its own writes stand before them and after them, its list entry by entry,
+  // each by its full name (#2947).
+  const own = changes.writes().map(([, what, name, value]) => `${what} ${name} ${value}`);
+  expect(own).toEqual([...Array.from({ length: 12 }, (_, n) => `= set bays[${n}] B${String(n + 1).padStart(2, "0")}`), "= set status counting", "= set bay B01", "= set ordersOut ordersOut", "= set reader local to Scan gone", "= set expected local to Compare 7", "= set index 12"]);
   await changes.press("B03");
   expect(changes.open(), "the pass opens under its loop").toEqual(["2", "B03"]);
   const pass = changes.writes("B03");
-  expect(pass.slice(0, 2)).toEqual([
+  // The loop's counter, by its full name (#2947), then the parameters passed in.
+  expect(pass.slice(0, 3)).toEqual([
+    ["+1 min 10 s", "= set", "index", "2", "1"],
     ["+1 min 10 s", "→ passed in", "unit", "QWRU 1392947", ""],
     ["+1 min 10 s", "→ passed in", "pass", "3", ""],
   ]);
