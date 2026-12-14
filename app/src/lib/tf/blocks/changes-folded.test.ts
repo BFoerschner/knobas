@@ -42,3 +42,19 @@ describe("an open loop on Changes", () => {
     expect(keys("1/1", 1)).toBe("1/3");
   });
 });
+
+describe("a step that wrote nothing on Changes", () => {
+  // A step that wrote, one that wrote nothing, a loop whose passes wrote nothing, and a step that wrote.
+  const quiet = [column("Open", 0, 0), column("Seal", 1, 1), column("Each", 2, 6, [column("p1", 2, 3), column("p2", 4, 5)]), column("Close", 7, 7)];
+  const rows = foldedRows(stepRows({ columns: quiet }), [change("a", 0), change("e", 7)], "Before");
+  const from = (picked: string, by: 1 | -1) => walkChanges(rows, picked, by, undefined)?.key ?? null;
+
+  test("has no row, and J and K go to the listed row after it and the one before it, not to the ends", () => {
+    expect(rows.map(({ row }) => row.column.label)).toEqual(["Open", "Close"]);
+    expect(from("1", 1)).toBe("7");
+    expect(from("1", -1)).toBe("0");
+    expect(from("2", -1), "a loop that wrote nothing").toBe("0");
+    expect(from("2/4", 1), "a pass of a loop that wrote nothing").toBe("7");
+    expect(from("8", 1), "past the last listed row").toBeNull();
+  });
+});

@@ -4,7 +4,8 @@
 
   - **The ring** stands on each mark whose every key holds the address's value, a loop's while one of its passes is open
     (`model.ts`); those marks are drawn last, on top. The dialog opens on the first of them picked.
-  - **A press on a mark picks it**: the ring stays, and the pane moves to it, the dialog open.
+  - **A press on a mark picks it**: the ring and the pane move to it, the dialog open. The ring stands on every mark of
+    the step the picked one names (`ringedPick`), as `J` and `K` pick too.
   - **The pane** is the picked mark's `tip` as its heading, then its `detail`: facts as a facts block's, and the chips of
     what it called. A mark with no `detail` draws no pane, and *Go to this step* stands under the picture.
   - ***Go to this step***, or `Enter`, closes it and sets the picked mark's keys over the address, keeping the tab and
@@ -27,7 +28,8 @@
   import type { ViewState } from "../adapter-page/address";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
   import TfDialog from "../settings/TfDialog.svelte";
-  import { goTo, ringed, walkMarks } from "./model";
+  import { goTo, ringed, ringedPick, walkMarks } from "./model";
+  import { chipHref } from "./chip-href";
   import TfChip from "./TfChip.svelte";
   import TfPicture from "./TfPicture.svelte";
 
@@ -60,10 +62,12 @@
   /** The mark the reader picked, by a press or a key; `undefined` until they pick one. */
   let chosen = $state<number | null | undefined>(undefined);
   // Until then, the step the address is on: its first ringed mark, if any.
-  const ring = $derived(ringed(marks, at));
-  const ringedFirst = $derived(marks.findIndex((mark) => ring.has(mark)));
+  const atRing = $derived(ringed(marks, at));
+  const ringedFirst = $derived(marks.findIndex((mark) => atRing.has(mark)));
   const picked = $derived(chosen !== undefined ? chosen : ringedFirst < 0 ? null : ringedFirst);
   const mark = $derived<PictureMark | null>(picked === null ? null : (marks[picked] ?? null));
+  // Once the reader picks, the ring moves with the pick (spec #2939: "the ring and the pane move to it").
+  const ring = $derived(chosen === undefined ? atRing : mark === null ? new Set<PictureMark>() : ringedPick(marks, mark));
 
   function go(): void {
     if (mark === null || mark.state === undefined) return;
@@ -111,7 +115,7 @@
             <p class="tf-model-called">It called</p>
             <ul class="tf-model-chips">
               {#each called as chip, c (c)}
-                <li><TfChip {chip} href={chip.gone || chip.path === undefined || chip.path === null ? null : hrefAt(chip.path, chip.state ?? {})} onopen={onclose} /></li>
+                <li><TfChip {chip} href={chipHref(chip, hrefAt)} onopen={onclose} /></li>
               {/each}
             </ul>
           {/if}
@@ -122,7 +126,7 @@
     <ul class="tf-model-legend" aria-label="What the marks say">
       <li><span class="tf-picture-badge">3</span> a step it reached, by its number</li>
       <li><span class="tf-picture-count">×n</span> ran n times</li>
-      <li><span class="tf-model-ringed" aria-hidden="true"></span> the step you are on</li>
+      <li><span class="tf-model-ringed" aria-hidden="true"></span> the step you are on, then the one you pick</li>
     </ul>
   {/snippet}
 </TfDialog>

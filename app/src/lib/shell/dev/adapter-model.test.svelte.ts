@@ -91,7 +91,7 @@ test("the ring stands on the open step's mark, and on the loop's marks while one
   expect(marks().filter((one) => one.includes("[ring]")).length).toBe(3);
 });
 
-test("a press picks a mark and shows its pane, J and K walk the marks, and Go to this step and Enter open it on the tab that was open", async () => {
+test("a press picks a mark and moves the ring and its pane to it, J and K walk the marks, and Go to this step and Enter open it on the tab that was open", async () => {
   await openPage(at("tab=trace&entry=2"));
   await until(() => opener() !== null, "the head never drew Model");
   await opened("button");
@@ -99,7 +99,8 @@ test("a press picks a mark and shows its pane, J and K walk the marks, and Go to
   expect(marks()).toEqual(["1", "2×3", "2×3", "2×3"]);
   expect(pane()).toBeNull();
   press(mark(4));
-  expect(marks()).toEqual(["1", "2×3", "2×3", "2×3*"]);
+  // The ring moves with the pick, onto every mark of the step it names: the loop's three.
+  expect(marks()).toEqual(["1", "2×3[ring]", "2×3[ring]", "2×3[ring]*"]);
   expect(dialog(), "a press keeps the dialog open").not.toBeNull();
   expect(text(pane()!.querySelector("h3"))).toBe("2×3 Compare, step 4 of 5, pass 3. Compare failed. The bay holds one container more than its plan.");
   const facts = [...pane()!.querySelectorAll("dt")].map((dt) => `${text(dt)}: ${text(dt.nextElementSibling)}`);
@@ -108,14 +109,14 @@ test("a press picks a mark and shows its pane, J and K walk the marks, and Go to
   expect(facts[2]).toBe("Passes: 3");
   expect(text(pane()!.querySelector(".tf-cchip"))).toContain("Count bays");
   keyOn(mark(4), "k");
-  expect(marks()).toEqual(["1", "2×3", "2×3*", "2×3"]);
+  expect(marks()).toEqual(["1", "2×3[ring]", "2×3[ring]*", "2×3[ring]"]);
   key("k");
   key("k");
   key("k");
-  expect(marks(), "K stops at the first").toEqual(["1*", "2×3", "2×3", "2×3"]);
+  expect(marks(), "K stops at the first").toEqual(["1[ring]*", "2×3", "2×3", "2×3"]);
   expect(text(pane()!.querySelector("h3"))).toBe("1 Open, step 1 of 5");
   key("j");
-  expect(marks()).toEqual(["1", "2×3*", "2×3", "2×3"]);
+  expect(marks()).toEqual(["1", "2×3[ring]*", "2×3[ring]", "2×3[ring]"]);
   expect(location.hash, "J and K in the dialog walk no item").toBe(at("tab=trace&entry=2"));
   press(goButton()!);
   await until(() => dialog() === null && state()["step"] === "1", "Go to this step never opened the loop");
@@ -124,6 +125,7 @@ test("a press picks a mark and shows its pane, J and K walk the marks, and Go to
   await opened("m");
   expect(marks(), "the loop's marks ringed now").toEqual(["1", "2×3[ring]*", "2×3[ring]", "2×3[ring]"]);
   keyOn(mark(2), "k");
+  expect(marks(), "the ring left the loop with the pick").toEqual(["1[ring]*", "2×3", "2×3", "2×3"]);
   key("Enter");
   await until(() => dialog() === null && state()["step"] === "0", "Enter never opened the step");
   expect(state()).toEqual({ tab: "trace", entry: "2", step: "0" });

@@ -111,6 +111,7 @@
   import { layers } from "../layers.svelte";
   import { Picks, picking } from "./picks.svelte";
   import { bulkOffers, leftWords, offerDisabled, offerLabel, type BulkOffer } from "./bulk";
+  import { chipHref } from "./chip-href";
   import TfChip from "./TfChip.svelte";
   import { spanBar, spanScale, type SpanScale } from "./span";
 
@@ -474,7 +475,7 @@
   {:else if value.type === "size"}
     {sizeText(value.bytes)}
   {:else if value.type === "chip"}
-    {@const href = value.path === null || value.gone === true ? null : host.hrefOfPath(value.path, value.state ?? {})}
+    {@const href = chipHref(value, host.hrefOfPath)}
     <TfChip
       chip={value}
       {href}

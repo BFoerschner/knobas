@@ -187,3 +187,44 @@ test("an open loop lists its own writes where they fall between its passes, and 
   expect(drawn).toEqual(["Each box", "list", "box 1", "index", "box 2", "index"]);
   expect(changes().slice(1).map(([, name, , , sum]) => `${name} ${sum}`)).toEqual(["pass 1 of 3 box 1 box = 1", "pass 2 of 3 box 2 box = 1"]);
 });
+
+test.for([
+  ["j", "3", "4"],
+  ["k", "1", "2"],
+] as const)("from a step that wrote nothing, %s opens the listed row next to it, not an end", async ([by, lands, row]) => {
+  // Four steps: *Seal* wrote nothing, so *Changes* lists no row for it; *Step by step* opened it, and the address keeps it.
+  const columns = [
+    { label: "Open", tone: "ok" as const, number: 1, first: 0, last: 0 },
+    { label: "Lift", tone: "ok" as const, number: 2, first: 1, last: 1 },
+    { label: "Seal", tone: "ok" as const, number: 3, first: 2, last: 2 },
+    { label: "Close", tone: "ok" as const, number: 4, first: 3, last: 3 },
+  ];
+  const writes = [wrote("unit", 0, { after: said("U1") }), wrote("bay", 1, { after: said("B1") }), wrote("status", 3, { after: said("closed") })];
+  const view = () => withValues(slidingValues(0, 1, 4, () => []), { columns, writes, focus: 3, window: undefined, before: undefined, view: "changes", pick: "step" });
+  await openSliding(view, undefined, "step=2");
+  await until(() => changes().length === 3, "the changes never drew at Seal");
+  expect(changes.open(), "no row is open for a step that wrote nothing").toEqual([]);
+  key(by);
+  await until(() => location.hash.endsWith(`step=${lands}`), `${by} opened ${location.hash}, not step ${lands}`);
+  await until(() => changes.open().join() === row, `${by} opened row ${changes.open().join()}, not ${row}`);
+});
+
+test("on a block without view, J and K walk the items on Changes as on every other view, and no row opens", async () => {
+  // Story 75 and #2943: a block without `view` draws as today, so its *Changes* folds but leaves J and K to the items.
+  await openPage(YARD, (handlers) => viewPicked("changes")(unfixedViews(handlers)));
+  await until(() => rowKeys().includes(LOAD), "the yard never drew the transfer");
+  const keys = rowKeys();
+  const next = keys[keys.indexOf(LOAD) + 1]!;
+  press(drawnRows()[keys.indexOf(LOAD)]!);
+  const tab = () => shown()?.querySelector<HTMLAnchorElement>('.tf-tabs a[href$="tab=variables"]') ?? null;
+  await until(() => location.hash === `${YARD}/transfer/${LOAD}` && tab() !== null, "the transfer never opened");
+  press(tab()!);
+  await until(() => changes().length === 5, "the changes never drew");
+  expect(valuesViews()).toEqual(["Grid", "At a step", "Changes*"]);
+  expect(shown()?.querySelector(".tf-chg .tf-sbs-keys"), "no keys strip: J and K are the items'").toBeNull();
+  key("j");
+  await until(() => location.hash === `${YARD}/transfer/${next}?tab=variables`, `J opened ${location.hash}, not the next transfer`);
+  expect(changes.open(), "J opened no row").toEqual([]);
+  key("k");
+  await until(() => location.hash === `${YARD}/transfer/${LOAD}?tab=variables`, `K opened ${location.hash}, not the transfer before`);
+});

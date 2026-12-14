@@ -46,6 +46,7 @@
   import { SvelteSet } from "svelte/reactivity";
   import type { PageSwitches } from "../adapter-page/page-switches.svelte";
   import { panelOf } from "./step-panel";
+  import { chipHref as hrefOfChip } from "./chip-href";
   import TfChip from "./TfChip.svelte";
   import { problem, problemRows, rowTone } from "./step-calls";
   import type { Chip, ValueLine } from "../../ipc/entity";
@@ -190,7 +191,7 @@
     if (rowPressed(event) !== null) toggle(row);
   }
   /** The address a chip opens on the page, `null` for a gone one or one that names none. */
-  const chipHref = (chip: Chip): string | null => (chip.gone === true || chip.path === null || chip.path === undefined ? null : hrefOf({ label: chip.name, path: chip.path, state: chip.state ?? {} }));
+  const chipHref = (chip: Chip): string | null => hrefOfChip(chip, (path, state) => hrefOf({ label: chip.name, path, state }));
 
   // The open step is brought into view: the one the address names as the table first draws, and each a key opens.
   let table = $state<HTMLElement>();

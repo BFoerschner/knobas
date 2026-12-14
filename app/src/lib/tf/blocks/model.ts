@@ -1,7 +1,7 @@
 /**
  * The picture as a dialog (spec #2939, #2949): a picture block with `dialog` is drawn only in a dialog, opened by its
- * button in the page head or `M`. The ring stands on the marks of the step the address is on, a press or `J` and `K`
- * pick a mark, and *Go to this step* or `Enter` opens the picked one, keeping the tab and every other key.
+ * button in the page head or `M`. The ring stands on the marks of the step the address is on until a press or `J` and `K`
+ * pick a mark and it moves there, and *Go to this step* or `Enter` opens the picked one, keeping the tab and every other key.
  */
 import type { PictureMark } from "../../ipc/entity";
 import type { ViewState } from "../adapter-page/address";
@@ -17,6 +17,14 @@ export function ringed(marks: readonly PictureMark[], state: ViewState): Set<Pic
   const by = (holds: (held: string, value: string) => boolean) => new Set(marks.filter((mark) => rings(mark, state, holds)));
   const equal = by((held, value) => held === value);
   return equal.size > 0 ? equal : by((held, value) => held === value || held.startsWith(`${value}/`));
+}
+
+/**
+ * The marks the ring stands on once the reader picked `mark` (a press, `J` or `K`): it moves with the pick, onto every
+ * mark of the step `mark` names (a loop's three while one is picked), or onto `mark` alone where it names none.
+ */
+export function ringedPick(marks: readonly PictureMark[], mark: PictureMark): Set<PictureMark> {
+  return Object.keys(mark.state ?? {}).length > 0 ? ringed(marks, mark.state!) : new Set([mark]);
 }
 
 /** Whether `mark` opens something and every key it names holds its values at `state`, each by `holds`. */

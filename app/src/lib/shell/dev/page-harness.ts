@@ -600,10 +600,10 @@ export async function openVariables(id: string, change: (handlers: Handlers) => 
   await openPage(`${YARD}/transfer/${id}?tab=variables`, (handlers) => change(older(handlers)));
   await waitUntil(() => valuesViews().length === 3, "the values never drew");
 }
-/** Opens the yard's address `sliding`, each read of it answered by `view`. */
-export async function openSliding(view: () => SourceView, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
+/** Opens the yard's address `sliding`, each read of it answered by `view`, with view state `state` (`step=2`) where given. */
+export async function openSliding(view: () => SourceView, change: (handlers: Handlers) => Handlers = (handlers) => handlers, state = ""): Promise<void> {
   // The fixture's transfers it goes on to draw as before 1.16.0, as the sliding view itself does.
-  await openPage(`${YARD}/sliding`, (fake) => {
+  await openPage(`${YARD}/sliding${state === "" ? "" : `?${state}`}`, (fake) => {
     const handlers = change(pickedViews(fake));
     return { ...handlers, page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view() : handlers["page_view"]!(args)) };
   });

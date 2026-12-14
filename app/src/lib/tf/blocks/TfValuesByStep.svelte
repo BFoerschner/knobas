@@ -44,7 +44,7 @@
     block: ValuesBlock;
     /** The address's view state, where the block's `pick` holds the open step (#2942); `null` on a detail, which has none. */
     place?: ViewStateHost | null;
-    /** The page's keys, which *Step by step* takes `J`, `K`, `↑` and `↓` from (#2943); `null` where none reach it. */
+    /** The page's keys, which *Step by step* and a fixed *Changes* take `J`, `K`, `↑` and `↓` from (#2943); `null` where none reach it. */
     keys?: StepsHost | null;
     /** The word of the item's kind, which *Step by step* names it by: *Set in the transfer*. */
     item?: string;
@@ -157,7 +157,8 @@
         {:else if view === "at_step"}
           <TfValuesAtStep columns={block.columns} {before} {rows} {changes} {at} {stands} onpick={(n) => (picked = block.columns[n]?.last ?? -1)} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
         {:else}
-          <TfChanges block={nested} {changes} {place} {keys} {item} {switches} bind:filter open={history?.key ?? null} onopen={historyOf} {hrefOf} />
+          <!-- The page's keys only where the block fixes *Changes*: elsewhere J and K stay with the items (story 75, #2943; ruled on spec #2939's early review, S3). -->
+          <TfChanges block={nested} {changes} {place} keys={fixed === CHANGES ? keys : null} {item} {switches} bind:filter open={history?.key ?? null} onopen={historyOf} {hrefOf} />
         {/if}
       </div>
       {#if history !== null}

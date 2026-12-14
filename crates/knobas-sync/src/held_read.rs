@@ -132,6 +132,36 @@ pub fn unpicked(
     })
 }
 
+/// The answer held for `address`: the one held under it, else one held
+/// under `address` without one of its keys ([`unpicked`]) whose view draws
+/// it with that key's step open ([`draws_open`]). `fetch` reads the answer
+/// held under an address, and `view` reads the view of one; `None` where it
+/// doesn't parse as one, which then draws nothing open. The page's read and
+/// the write queue's title ([`page_title`]) both take their answer here.
+/// `fetch` takes the address whole, so its future borrows nothing of this
+/// call's and stays `Send` where the caller's must be.
+pub async fn held_read<A, F>(
+    address: &knobas_source::page::PageAddress,
+    fetch: impl Fn(knobas_source::page::PageAddress) -> F,
+    view: impl Fn(&A) -> Option<std::borrow::Cow<'_, knobas_source::view::SourceView>>,
+) -> Option<A>
+where
+    F: std::future::Future<Output = Option<A>>,
+{
+    if let Some(answer) = fetch(address.clone()).await {
+        return Some(answer);
+    }
+    for (key, without) in unpicked(address) {
+        let Some(answer) = fetch(without).await else {
+            continue;
+        };
+        if view(&answer).is_some_and(|view| draws_open(&view, address, key)) {
+            return Some(answer);
+        }
+    }
+    None
+}
+
 /// Whether `view`, the answer held for `address` without `key`
 /// ([`held_addresses`]), draws `address`: a *values by step* block of it picks
 /// by `key` and has a column for the one step `address` opens there, read
@@ -174,32 +204,25 @@ pub async fn page_title(
     source_id: &str,
     address: &knobas_source::page::PageAddress,
 ) -> Option<String> {
-    let held = async |address: &knobas_source::page::PageAddress| -> Option<serde_json::Value> {
-        sqlx::query_scalar(
+    let held = |address: knobas_source::page::PageAddress| async move {
+        sqlx::query_scalar::<_, serde_json::Value>(
             "select answer from sync.held_read where source_id = $1 and entity_id = $2 and ask = $3",
         )
         .bind(source_id)
         .bind(&address.page)
-        .bind(page_ask(address))
+        .bind(page_ask(&address))
         .fetch_optional(pool)
         .await
         .ok()
         .flatten()
     };
-    if let Some(answer) = held(address).await {
-        return head_title(&answer);
-    }
-    for (key, without) in unpicked(address) {
-        let Some(answer) = held(&without).await else {
-            continue;
-        };
-        let draws = serde_json::from_value::<knobas_source::view::SourceView>(answer.clone())
-            .is_ok_and(|view| draws_open(&view, address, key));
-        if draws {
-            return head_title(&answer);
-        }
-    }
-    None
+    let answer = held_read(address, held, |answer| {
+        serde_json::from_value(answer.clone())
+            .ok()
+            .map(std::borrow::Cow::Owned)
+    })
+    .await?;
+    head_title(&answer)
 }
 
 /// The title of `answer`'s page head: the first block of its first
@@ -418,5 +441,81 @@ pub async fn forget(pool: &PgPool, source_id: &str) {
         if let Err(error) = sqlx::query(sql).bind(source_id).execute(pool).await {
             tracing::debug!(%error, "held_read: not forgotten");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    use knobas_source::page::PageAddress;
+    use knobas_source::view::SourceView;
+
+    use super::held_read;
+
+    /// The address of transfer 7's *Variables*, with `step` open where given.
+    fn at(step: Option<&str>) -> PageAddress {
+        let mut state = BTreeMap::from([("tab".to_owned(), vec!["variables".to_owned()])]);
+        if let Some(step) = step {
+            state.insert("step".to_owned(), vec![step.to_owned()]);
+        }
+        PageAddress {
+            page: "yard".to_owned(),
+            path: "transfer/7".to_owned(),
+            state,
+        }
+    }
+
+    /// A view whose values by step block picks by `step` and has a column for
+    /// entry 9 alone, under `title`.
+    fn view(title: &str) -> SourceView {
+        serde_json::from_value(serde_json::json!({
+            "actions": [],
+            "sections": [{ "id": "page", "title": title, "count": null, "deferred": false, "blocks": [{
+                "type": "values_by_step", "pick": "step", "writes": [],
+                "columns": [{ "label": "Lift", "tone": "ok", "first": 9, "last": 9 }],
+            }] }],
+        }))
+        .expect("a values by step view")
+    }
+
+    /// The title of the answer `held_read` finds for `address` where only
+    /// `held` is held, each under its address.
+    async fn found(address: &PageAddress, held: &[(PageAddress, &str)]) -> Option<String> {
+        let fetch = |asked: PageAddress| async move {
+            held.iter()
+                .find(|(at, _)| *at == asked)
+                .map(|(_, title)| view(title))
+        };
+        held_read(address, fetch, |answer| Some(Cow::Borrowed(answer)))
+            .await
+            .map(|answer| answer.sections[0].title.clone())
+    }
+
+    #[tokio::test]
+    async fn the_answer_held_for_the_address_comes_first() {
+        let held = [(at(None), "without"), (at(Some("9")), "with")];
+        assert_eq!(found(&at(Some("9")), &held).await.as_deref(), Some("with"));
+    }
+
+    #[tokio::test]
+    async fn else_the_one_held_without_the_step_where_it_draws_that_step_or_its_pass() {
+        let held = [(at(None), "without")];
+        assert_eq!(
+            found(&at(Some("9")), &held).await.as_deref(),
+            Some("without")
+        );
+        assert_eq!(
+            found(&at(Some("9/27")), &held).await.as_deref(),
+            Some("without"),
+            "a pass's loop, read before the /"
+        );
+        assert_eq!(
+            found(&at(Some("12")), &held).await,
+            None,
+            "a step it has no column for is the source's to answer"
+        );
+        assert_eq!(found(&at(Some("9")), &[]).await, None);
     }
 }
