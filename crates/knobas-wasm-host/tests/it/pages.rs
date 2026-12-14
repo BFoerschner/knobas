@@ -920,7 +920,11 @@ async fn the_panel_s_keys_and_unset_name_cross_and_a_1_15_component_names_neithe
         .key
         .clone();
     let read = async |source: &dyn Source| {
-        let view = source.page_view(&variables_tab(&load)).await.unwrap().unwrap();
+        let view = source
+            .page_view(&variables_tab(&load))
+            .await
+            .unwrap()
+            .unwrap();
         match view.sections[0].blocks.last().cloned() {
             Some(block @ Block::ValuesByStep { .. }) => block,
             other => panic!("the tab ends in its values: {other:?}"),
@@ -941,7 +945,10 @@ async fn the_panel_s_keys_and_unset_name_cross_and_a_1_15_component_names_neithe
     let [name] = &unset[..] else {
         panic!("one name not set yet: {unset:?}")
     };
-    let held = before.iter().flat_map(|b| &b.values).any(|v| &v.name == name);
+    let held = before
+        .iter()
+        .flat_map(|b| &b.values)
+        .any(|v| &v.name == name);
     assert!(!held, "{name} held no value before the first step");
     let set = writes
         .iter()
@@ -959,6 +966,103 @@ async fn the_panel_s_keys_and_unset_name_cross_and_a_1_15_component_names_neithe
     let json = serde_json::to_string(&read(older.as_ref()).await).unwrap();
     for field in ["\"keys\"", "\"unset\""] {
         assert!(!json.contains(field), "{field} in {json}");
+    }
+}
+
+/// What a step called and its lines cross (spec #2939, #2945): a failed
+/// transfer's failed step carries its error line in `err`, naming its lane
+/// and the step in a chip on the page's keys; a rail transfer's `Lift` calls the
+/// lane's `Restow`, which the yard no longer runs, so the call is gone and
+/// leads nowhere. A 1.15.0 component hands neither.
+#[tokio::test]
+async fn what_a_step_called_and_its_lines_cross_and_a_1_15_component_hands_neither() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let columns = async |source: &dyn Source, key: &str| {
+        let view = source
+            .page_view(&variables_tab(key))
+            .await
+            .unwrap()
+            .unwrap();
+        match view.sections[0].blocks.last().cloned() {
+            Some(Block::ValuesByStep { columns, .. }) => columns,
+            other => panic!("the tab ends in its values: {other:?}"),
+        }
+    };
+    let failed = rows
+        .iter()
+        .find(|row| {
+            word(row, 0) == "failed"
+                && ["Load", "Discharge", "Restow"].contains(&word(row, 3).as_str())
+        })
+        .expect("the yard holds a failed transfer")
+        .key
+        .clone();
+    let steps = columns(source.as_ref(), &failed).await;
+    let stopped = steps
+        .iter()
+        .find(|c| !c.lines.is_empty())
+        .expect("a step with a line");
+    let line = &stopped.lines[0];
+    assert_eq!(
+        (stopped.tone, line.tone),
+        (Tone::Err, Tone::Err),
+        "{stopped:?}"
+    );
+    assert!(line.text.contains("failed"), "{line:?}");
+    let chip = &line.chips[0];
+    assert_eq!(
+        (chip.name.as_str(), chip.gone, chip.path.as_deref()),
+        (stopped.label.as_str(), false, Some("")),
+        "the lane and the step it stopped at: {chip:?}"
+    );
+    assert_eq!(
+        chip.state.keys().collect::<Vec<_>>(),
+        ["scope"],
+        "on the page's keys"
+    );
+
+    let rail = rows
+        .iter()
+        .find(|row| {
+            row.key.starts_with("rail-")
+                && ["Load", "Discharge"].contains(&word(row, 3).as_str())
+                && word(row, 0) == "done"
+        })
+        .expect("the yard holds a done rail transfer that lifts")
+        .key
+        .clone();
+    let steps = columns(source.as_ref(), &rail).await;
+    let lift = steps.iter().find(|c| c.label == "Lift").expect("a Lift");
+    assert_eq!(lift.called.len(), 1);
+    let call = &lift.called[0];
+    assert_eq!(
+        (
+            call.name.as_str(),
+            call.gone,
+            call.path.as_deref(),
+            call.state.len()
+        ),
+        ("Restow", true, None, 0)
+    );
+    assert!(
+        steps
+            .iter()
+            .filter(|c| c.label != "Lift")
+            .all(|c| c.called.is_empty())
+    );
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    for key in [&failed, &rail] {
+        let view = older.page_view(&variables_tab(key)).await.unwrap().unwrap();
+        let json = serde_json::to_string(&view).unwrap();
+        for field in ["\"called\"", "\"lines\""] {
+            assert!(!json.contains(field), "{field} in {json}");
+        }
     }
 }
 
@@ -1238,6 +1342,8 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     writes,
                     before,
                     window,
+                    keys,
+                    unset,
                     ..
                 } => {
                     // A loop's nested passes (#2946): several, one, none,
@@ -1266,6 +1372,31 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     case(writes.iter().any(|w| cut(&w.after)), "a value cut");
                     case(before.is_some(), "values before the first column");
                     case(window.is_some(), "the values' window");
+                    // *Step by step*'s panel (#2944) and what a step called
+                    // and its lines (#2945), on a step or a pass.
+                    case(!keys.is_empty(), "the item's keys");
+                    case(!unset.is_empty(), "a name not set yet");
+                    let steps = || columns.iter().chain(columns.iter().flat_map(|c| &c.passes));
+                    let lined = |tone| {
+                        steps().any(|c| {
+                            c.lines
+                                .iter()
+                                .any(|l| l.tone == tone && !l.chips.is_empty())
+                        })
+                    };
+                    case(lined(Tone::Err), "an error line with a chip");
+                    case(
+                        steps().any(|c| c.lines.iter().any(|l| l.tone == Tone::Warn)),
+                        "a warning line",
+                    );
+                    case(
+                        steps().any(|c| c.called.iter().any(|chip| chip.gone)),
+                        "a call that is gone",
+                    );
+                    case(
+                        steps().any(|c| c.called.iter().any(|chip| !chip.gone)),
+                        "a call",
+                    );
                     windows.insert(window.map(|w| (w.first, w.last, w.total)));
                 }
                 Block::Picture { marks, .. } => {
@@ -1280,6 +1411,8 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
     assert_eq!(
         Vec::from_iter(cases),
         [
+            "a call",
+            "a call that is gone",
             "a file list's window",
             "a later link",
             "a local change gone",
@@ -1288,6 +1421,7 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
             "a loop that found nothing",
             "a loop the window cuts",
             "a mark's count",
+            "a name not set yet",
             "a parameter passed in",
             "a parameter that came back",
             "a picture without marks",
@@ -1296,8 +1430,11 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
             "a timeline's focus",
             "a timeline's start",
             "a value cut",
+            "a warning line",
             "an earlier link",
+            "an error line with a chip",
             "an expression",
+            "the item's keys",
             "the values' window",
             "values before the first column",
         ]
@@ -1633,6 +1770,7 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
 /// instants, a loop's passes nested (#2946), and the writes of a step's
 /// parameters with their expressions.
 fn before_1_16(view: &mut SourceView) {
+    panel_and_calls_before_1_16(view);
     for section in &mut view.sections {
         for block in &mut section.blocks {
             if let Block::ValuesByStep {
@@ -1668,6 +1806,31 @@ fn before_1_16(view: &mut SourceView) {
             }
         }
     }
+}
+
+/// [`before_1_16`] of the panel's names (#2944) and what a step called and
+/// its lines (#2945): none of them before 1.16.0.
+fn panel_and_calls_before_1_16(view: &mut SourceView) {
+    view.each_block_mut(|block| {
+        if let Block::ValuesByStep {
+            keys,
+            unset,
+            columns,
+            ..
+        } = block
+        {
+            keys.clear();
+            unset.clear();
+            for column in columns {
+                column.called.clear();
+                column.lines.clear();
+                for pass in &mut column.passes {
+                    pass.called.clear();
+                    pass.lines.clear();
+                }
+            }
+        }
+    });
 }
 
 /// A lane's *Settings* tab (spec #2870, #2872, 1.15.0) draws its settings

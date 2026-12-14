@@ -425,6 +425,66 @@ pub fn values_by_step(
     block
 }
 
+/// What each step of `block`, a transfer's values by step block, called,
+/// and its lines (spec #2939, #2945, from the 1.16.0 build on): a `Lift`
+/// calls its lane's `Restow`, which the rail lane no longer runs
+/// ([`crate::lanes::GONE`]), so there the call is gone; and each `err` or
+/// `warn` entry of a step or a pass, the step's heading aside, is one of its
+/// lines, an error naming the lane and the step it stopped at in a chip that
+/// opens the lane. `lane` is the transfer's lane, by key and name.
+#[cfg(since_1_16)]
+pub fn hand_calls(block: &mut Json, trace: &[Entry], lane: (&str, &str)) {
+    let Some(columns) = block["columns"].as_array_mut() else {
+        return;
+    };
+    for column in columns {
+        calls_of(column, trace, lane);
+        // `get_mut`, not an index: indexing a column without passes would write `"passes": null`.
+        let passes = column.get_mut("passes").and_then(Json::as_array_mut);
+        for pass in passes.into_iter().flatten() {
+            calls_of(pass, trace, lane);
+        }
+    }
+}
+
+/// A chip of `named`, a flow or a step, on `lane`, opening the yard at that
+/// lane: gone where the yard no longer runs the two together (#2941's chip,
+/// its shape).
+#[cfg(since_1_16)]
+fn lane_chip((key, name): (&str, &str), named: &str) -> Json {
+    if (key, named) == crate::lanes::GONE {
+        json!({ "name": named, "gone": true })
+    } else {
+        json!({ "context": name, "name": named, "path": "", "state": { "scope": [key] } })
+    }
+}
+
+#[cfg(since_1_16)]
+fn calls_of(column: &mut Json, trace: &[Entry], lane: (&str, &str)) {
+    let at = |field: &str| column[field].as_u64().and_then(|n| usize::try_from(n).ok());
+    let (Some(first), Some(last)) = (at("first"), at("last")) else {
+        return;
+    };
+    let entries = &trace[first..=last.min(trace.len().saturating_sub(1))];
+    if entries.iter().any(|e| e.heading && e.step_name == "Lift") {
+        column["called"] = json!([lane_chip(lane, "Restow")]);
+    }
+    let lines: Vec<Json> = entries
+        .iter()
+        .filter(|e| !e.heading && matches!(e.tone, "err" | "warn"))
+        .map(|e| {
+            let mut line = json!({ "tone": e.tone, "text": e.text });
+            if e.tone == "err" {
+                line["chips"] = json!([lane_chip(lane, e.step_name)]);
+            }
+            line
+        })
+        .collect();
+    if !lines.is_empty() {
+        column["lines"] = json!(lines);
+    }
+}
+
 /// The names of a transfer's keys, which *Step by step*'s panel tags
 /// *key* (spec #2939, #2944, from the 1.16.0 build on).
 pub const KEYS: [&str; 2] = ["carrier", "container"];
@@ -440,8 +500,15 @@ fn panel_names(block: &mut Json, trace: &[Entry], spans: &[Span], started: Optio
     };
     let held = |name: &str| started.is_some_and(|held| held.iter().any(|v| v.name == name));
     let mut seen: Vec<&str> = Vec::new();
-    for (entry, at) in trace[first.first..=spans.last().map_or(first.last, |s| s.last)].iter().zip(first.first..) {
-        for change in entry.changes.iter().filter(|c| c.local.is_none() && c.after.is_some()) {
+    for (entry, at) in trace[first.first..=spans.last().map_or(first.last, |s| s.last)]
+        .iter()
+        .zip(first.first..)
+    {
+        for change in entry
+            .changes
+            .iter()
+            .filter(|c| c.local.is_none() && c.after.is_some())
+        {
             if at > first.last && !held(change.name) && !seen.contains(&change.name) {
                 block["unset"] = json!([change.name]);
                 return;

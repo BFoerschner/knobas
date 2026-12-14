@@ -28,7 +28,7 @@ test("Variables draws its steps folded, and a press anywhere on a row opens it a
   expect(rows.every(([, , began, took]) => /^\+\d/.test(began!) && /^\d/.test(took!))).toBe(true);
   expect(stepByStep.open()).toBeNull();
   expect(stepByStep.groups()).toEqual([]);
-  expect([...(stepByStep.element()?.querySelectorAll("thead th") ?? [])].map(text).filter((words) => words !== "")).toEqual(["Number", "Step", "Began", "Took", "Of the run"]);
+  expect([...(stepByStep.element()?.querySelectorAll("thead th") ?? [])].map(text).filter((words) => words !== "")).toEqual(["Number", "Step", "Began", "Took", "Of the run", "It called"]);
 
   reads.length = 0;
   await stepByStep.press("2", 2);

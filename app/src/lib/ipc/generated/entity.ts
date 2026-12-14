@@ -6393,7 +6393,34 @@ loop?: string,
  * entries outside every pass are its own. Left out when empty, so a
  * column without passes is as it was.
  */
-passes?: Array<ValueColumn>, };
+passes?: Array<ValueColumn>, 
+/**
+ * What the step called, as chips (spec #2939, #2945, 1.16.0): *Step by
+ * step*'s *It called*. A loop hands each once, with its `count`. Each
+ * worded and on the page's keys, a gone one leading nowhere (battery
+ * clause 44). Left out when empty.
+ */
+called?: Array<Chip>, 
+/**
+ * Its errors and warnings, in order (1.16.0): the folded row shows the
+ * first, the open row all of them. Left out when empty.
+ */
+lines?: Array<ValueLine>, };
+
+/**
+ * An error or a warning of a [`ValueColumn`] (spec #2939, #2945, 1.16.0):
+ * its `tone`, [`Tone::Err`] or [`Tone::Warn`], its words, and the chips it
+ * names, such as the process it failed in (battery clause 44).
+ */
+export type ValueLine = { tone: Tone, 
+/**
+ * Not blank.
+ */
+text: string, 
+/**
+ * Left out when empty.
+ */
+chips?: Array<Chip>, };
 
 /**
  * One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,

@@ -1910,9 +1910,12 @@ fn variables_tab(
     shown: &Shown,
 ) -> Option<Value> {
     let about = lanes::about(&t.key).filter(|_| !trace.is_empty())?;
-    Some(crate::variables::values_by_step(
-        &t.key, &about, trace, entry, shown,
-    ))
+    #[cfg_attr(not(since_1_16), allow(unused_mut))]
+    let mut block = crate::variables::values_by_step(&t.key, &about, trace, entry, shown);
+    // What each step called, and its lines (#2945).
+    #[cfg(since_1_16)]
+    crate::variables::hand_calls(&mut block, trace, (t.lane_key, t.lane));
+    Some(block)
 }
 #[cfg(not(since_1_14))]
 fn variables_tab(

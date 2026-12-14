@@ -745,11 +745,24 @@ mod tests {
             }])
         };
         let mut view = called();
-        trim_view(Version { major: 1, minor: 15, patch: 0 }, &mut view);
-        let Some(knobas_source::view::Block::ValuesByStep { columns, .. }) = view.every_block().pop() else {
+        trim_view(
+            Version {
+                major: 1,
+                minor: 15,
+                patch: 0,
+            },
+            &mut view,
+        );
+        let Some(knobas_source::view::Block::ValuesByStep { columns, .. }) =
+            view.every_block().pop()
+        else {
             panic!("the block");
         };
-        assert_eq!((columns[0].called.len(), columns[0].lines.len()), (0, 0), "dropped before 1.16.0");
+        assert_eq!(
+            (columns[0].called.len(), columns[0].lines.len()),
+            (0, 0),
+            "dropped before 1.16.0"
+        );
         let mut view = called();
         trim_view(STEPS_FROM, &mut view);
         assert_eq!(view, called());
@@ -776,8 +789,17 @@ mod tests {
             }])
         };
         let mut view = panel();
-        trim_view(Version { major: 1, minor: 15, patch: 0 }, &mut view);
-        let Some(knobas_source::view::Block::ValuesByStep { keys, unset, .. }) = view.every_block().pop() else {
+        trim_view(
+            Version {
+                major: 1,
+                minor: 15,
+                patch: 0,
+            },
+            &mut view,
+        );
+        let Some(knobas_source::view::Block::ValuesByStep { keys, unset, .. }) =
+            view.every_block().pop()
+        else {
             panic!("the block");
         };
         assert_eq!((keys.len(), unset.len()), (0, 0), "dropped before 1.16.0");

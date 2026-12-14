@@ -389,8 +389,15 @@ const rowName = (row: HTMLElement): string => {
  * *Step by step*'s rows, each its number, its name with its kind, *Began* and *Took*, the open one's number marked `*`.
  * A loop's passes (#2946) are rows too, with no number. The open step's groups ({@link stepByStep.groups}) follow it.
  */
+/** A cell's words without the step's lines (#2945), which {@link stepLines} reads. */
+const cellWords = (cell: HTMLElement): string => {
+  if (cell.querySelector(".tf-sbs-lines") === null) return text(cell);
+  const bare = cell.cloneNode(true) as HTMLElement;
+  bare.querySelector(".tf-sbs-lines")?.remove();
+  return text(bare);
+};
 export const stepByStep = Object.assign(
-  (): string[][] => stepRowsDrawn().map((row) => stepCells(row).map((cell, at) => `${text(cell)}${at === 0 && row.classList.contains("tf-sbs-on") ? "*" : ""}`)),
+  (): string[][] => stepRowsDrawn().map((row) => stepCells(row).map((cell, at) => `${cellWords(cell)}${at === 0 && row.classList.contains("tf-sbs-on") ? "*" : ""}`)),
   {
     element: stepTable,
     /** The number of the open step, or the label of the open pass (#2946); `null` where none is open. */
@@ -440,6 +447,17 @@ export const stepPanel = (): { heading: string; values: string[][] } | null => {
     values: [...panel.querySelectorAll<HTMLElement>(".tf-sbs-pvalues > li")].map((one) => [...one.children].map(text)),
   };
 };
+
+/**
+ * What *Step by step*'s row numbered `number` (or the pass labelled so) called (#2945): each chip's words, as its title
+ * says them, `→ <href>` after one that leads somewhere.
+ */
+export const stepCalled = (number: string): string[] =>
+  [...stepByStep.row(number).querySelectorAll<HTMLElement>(".tf-sbs-call .tf-cchip")].map((chip) => `${chip.getAttribute("title") ?? ""}${chip instanceof HTMLAnchorElement ? ` → ${chip.getAttribute("href") ?? ""}` : ""}`);
+
+/** The lines under *Step by step*'s row numbered `number` (#2945): each its tone and its words, its chips' titles after. */
+export const stepLines = (number: string): string[] =>
+  [...stepByStep.row(number).querySelectorAll<HTMLElement>(".tf-sbs-lines > li")].map((line) => `${line.className.replace("tf-sbs-l-", "")}: ${text(line)}`);
 
 /** *Step by step*'s switches (#2944): each pill's words, `*` after one that is on; `.press(words)` flips one. */
 export const stepSwitches = Object.assign(

@@ -57,7 +57,7 @@ test("Clock times, Every step open and the panel do what they say, and are kept 
   const withStorage = () => Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
   withStorage();
   await openStepByStep(LOAD);
-  expect(stepSwitches()).toEqual(["Clock times", "Every step open", "Values of the transfer*"]);
+  expect(stepSwitches()).toEqual(["Clock times", "Only problems", "Every step open", "Values of the transfer*"]);
   const since = stepByStep().map(([, , began]) => began);
   expect(since[0]).toBe("+0 ms");
 
@@ -87,7 +87,7 @@ test("Clock times, Every step open and the panel do what they say, and are kept 
   // Another transfer of the page.
   location.hash = `${YARD}/transfer/${DISCHARGE}?tab=variables`;
   await until(() => stepByStep.element() !== null && stepByStep().length > 0 && !stepByStep().some(([, name]) => name!.startsWith("Pick")), "the other transfer never drew");
-  expect(stepSwitches()).toEqual(["Clock times*", "Every step open*", "Values of the transfer"]);
+  expect(stepSwitches()).toEqual(["Clock times*", "Only problems", "Every step open*", "Values of the transfer"]);
   expect(stepByStep()[0]![2]).toMatch(/^\d\d:\d\d:\d\d\.\d{3}$/);
   expect(stepPanel()).toBeNull();
   // A reload: what the window read is gone, and the page reads what the window keeps.
@@ -95,6 +95,6 @@ test("Clock times, Every step open and the panel do what they say, and are kept 
   expect(kept.size).toBe(1);
   location.hash = `${YARD}/transfer/${LOAD}?tab=variables`;
   await until(() => stepByStep().some(([, name]) => name!.startsWith("Pick")), "the transfer never drew again");
-  expect(stepSwitches()).toEqual(["Clock times*", "Every step open*", "Values of the transfer"]);
+  expect(stepSwitches()).toEqual(["Clock times*", "Only problems", "Every step open*", "Values of the transfer"]);
   expect(stepByStep.element()!.querySelectorAll("tr.tf-sbs-open").length).toBeGreaterThanOrEqual(5);
 });

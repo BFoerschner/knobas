@@ -36,7 +36,7 @@
  * pace, drawing the lane's settings as a form (`lane-settings.ts`) with the lane's history beside it (#2876); its *Save*
  * and a version's *Revert…* keep what they set.
  */
-import type { EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { Chip, EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
@@ -268,6 +268,31 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
 
 /** The lane and the flow the yard no longer runs together, as the fixture's `lanes::GONE`: its chip is gone (#2941). */
 export const GONE_CHIP = { lane: "Rail lane", flow: "Restow" };
+
+/** A chip of `named`, a flow or a step, on the lane keyed `lane`, opening the yard at it; gone where the yard no longer runs the two (#2945). */
+function laneChip(lane: string, named: string): Chip {
+  const name = LANES.find((one) => one.split(" ")[0]!.toLowerCase() === lane)!;
+  return name === GONE_CHIP.lane && named === GONE_CHIP.flow ? { context: "", name: named, count: null, path: null, gone: true } : { context: name, name: named, count: null, path: "", state: { scope: [lane] } };
+}
+
+/**
+ * `block`, a transfer's values by step block, with what each step called and its lines (spec #2939, #2945), as the
+ * fixture's `variables::hand_calls`: a `Lift` calls its lane's `Restow`, gone on the rail lane; each `err` or `warn`
+ * entry of a step or a pass, its heading aside, is a line, an error naming the lane and the step it stopped at in a chip.
+ */
+function withCalls(block: ViewBlock, trace: readonly Entry[], lane: string): ViewBlock {
+  if (block.type !== "values_by_step") return block;
+  const calls = (column: ValueColumn): ValueColumn => {
+    const entries = trace.slice(column.first, column.last + 1);
+    const lines = entries.filter((e) => !e.heading && (e.tone === "err" || e.tone === "warn")).map((e) => ({ tone: e.tone, text: e.text, ...(e.tone === "err" ? { chips: [laneChip(lane, e.stepName)] } : {}) }));
+    return {
+      ...column,
+      ...(entries.some((e) => e.heading && e.stepName === "Lift") ? { called: [laneChip(lane, "Restow")] } : {}),
+      ...(lines.length === 0 ? {} : { lines }),
+    };
+  };
+  return { ...block, columns: block.columns.map((column) => ({ ...calls(column), ...(column.passes === undefined ? {} : { passes: column.passes.map(calls) }) })) };
+}
 
 /** An instant in ms as RFC 3339 to the second, as the fixture spells one. */
 const spelled = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -957,7 +982,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         : tab === VARIABLES_TAB
           ? trace === null
             ? []
-            : [valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown))]
+            : [withCalls(valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown)), trace, found.lane)]
           : tab === DIAGRAM_TAB
             ? trace === null
               ? []

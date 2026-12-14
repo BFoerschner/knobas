@@ -781,8 +781,10 @@ impl SourceView {
     /// `side` holding an `after`, and each `expression` at most
     /// [`EXPRESSION`] bytes; and (#2946) a loop's `loop` line not blank, and
     /// its `passes` inside it, apart and in order, labelled, on `keys` and
-    /// with no passes or `loop` of their own; and (#2944) its `keys` and
-    /// `unset` each naming a name once, none blank. Battery clause 44.
+    /// with no passes or `loop` of their own; (#2944) its `keys` and
+    /// `unset` each naming a name once, none blank; and (#2945) on every step
+    /// and pass each of its `lines` `err` or `warn` with words, and every chip
+    /// it `called` or a line names held by [`Chip::check`]. Battery clause 44.
     ///
     /// # Errors
     ///
@@ -5606,19 +5608,62 @@ mod tests {
         assert_eq!(check(&sound), Ok(()));
         let block: Block = serde_json::from_value(sound.clone()).unwrap();
         let back = serde_json::to_value(&block).unwrap();
-        assert_eq!(serde_json::from_value::<Block>(back.clone()).unwrap(), block, "round trip");
+        assert_eq!(
+            serde_json::from_value::<Block>(back.clone()).unwrap(),
+            block,
+            "round trip"
+        );
         assert_eq!(back["columns"][0]["called"][1]["gone"], json!(true));
-        assert_eq!(back["columns"][0]["lines"][1], json!({ "tone": "warn", "text": "Retried twice" }), "chips left out when empty");
-        assert!(back["columns"][1].get("called").is_none(), "left out when empty");
+        assert_eq!(
+            back["columns"][0]["lines"][1],
+            json!({ "tone": "warn", "text": "Retried twice" }),
+            "chips left out when empty"
+        );
+        assert!(
+            back["columns"][1].get("called").is_none(),
+            "left out when empty"
+        );
         for (at, wrong, says) in [
-            ("/columns/0/lines/0/tone", json!("ok"), "line 0 of column \"Pick\" is in tone ok: a line is `err` or `warn`"),
-            ("/columns/0/lines/1/text", json!(" "), "line 1 of column \"Pick\" has no words"),
-            ("/columns/0/called/0/name", json!(""), "a chip of what column \"Pick\" called has no name"),
-            ("/columns/0/called/0/state", json!({ "entry": ["1"] }), "sets key \"entry\", which its page does not name"),
-            ("/columns/0/called/1", json!({ "name": "P:2230/0088", "gone": true, "path": "transfer/1" }), "chip \"P:2230/0088\" of what column \"Pick\" called is gone, yet opens"),
-            ("/columns/0/lines/0/chips/0/context", json!(""), "chip \"Restow\" of line 0 of column \"Pick\" has no context"),
-            ("/columns/1/passes/0/lines/0/tone", json!("info"), "line 0 of column \"box 1\" is in tone info"),
-            ("/columns/1/passes/0/called/0/state", json!({ "step": ["2"] }), "of what column \"box 1\" called sets key \"step\""),
+            (
+                "/columns/0/lines/0/tone",
+                json!("ok"),
+                "line 0 of column \"Pick\" is in tone ok: a line is `err` or `warn`",
+            ),
+            (
+                "/columns/0/lines/1/text",
+                json!(" "),
+                "line 1 of column \"Pick\" has no words",
+            ),
+            (
+                "/columns/0/called/0/name",
+                json!(""),
+                "a chip of what column \"Pick\" called has no name",
+            ),
+            (
+                "/columns/0/called/0/state",
+                json!({ "entry": ["1"] }),
+                "sets key \"entry\", which its page does not name",
+            ),
+            (
+                "/columns/0/called/1",
+                json!({ "name": "P:2230/0088", "gone": true, "path": "transfer/1" }),
+                "chip \"P:2230/0088\" of what column \"Pick\" called is gone, yet opens",
+            ),
+            (
+                "/columns/0/lines/0/chips/0/context",
+                json!(""),
+                "chip \"Restow\" of line 0 of column \"Pick\" has no context",
+            ),
+            (
+                "/columns/1/passes/0/lines/0/tone",
+                json!("info"),
+                "line 0 of column \"box 1\" is in tone info",
+            ),
+            (
+                "/columns/1/passes/0/called/0/state",
+                json!({ "step": ["2"] }),
+                "of what column \"box 1\" called sets key \"step\"",
+            ),
         ] {
             let mut block = sound.clone();
             *block.pointer_mut(at).expect(at) = wrong;

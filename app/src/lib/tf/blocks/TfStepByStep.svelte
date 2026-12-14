@@ -23,7 +23,11 @@
   - **The panel** (#2944, `TfStepPanel.svelte`) stands beside the table, stacked under it below 900 px: the item's own
     values as the row the address holds left them, *at the end* with none.
 
-  A column after *Of the run* takes what a step called (#2945).
+  - **What a step called** (#2945): *It called*, after *Of the run*, its chips (`TfChip.svelte`), each opening its address
+    on the page; a gone one says *no longer on the server* and leads nowhere. A press on a chip is the chip's, never the
+    row's. A step's errors and warnings stand under its name in their tone with their chips, the first on the folded row
+    and all of them open, and an `err` line draws its row and its bar in that tone (`step-calls.ts`). *Only problems*,
+    a switch beside the others, keeps the rows whose column has an `err` or `warn` tone or a line.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -36,6 +40,9 @@
   import { SvelteSet } from "svelte/reactivity";
   import type { PageSwitches } from "../adapter-page/page-switches.svelte";
   import { panelOf } from "./step-panel";
+  import TfChip from "./TfChip.svelte";
+  import { problem, problemRows, rowTone } from "./step-calls";
+  import type { Chip, ValueLine } from "../../ipc/entity";
   import {
     barOf,
     clockWords,
@@ -82,10 +89,15 @@
   const clock = $derived(switches.on("step_by_step.clock", false));
   const every = $derived(switches.on("step_by_step.every", false));
   const paneled = $derived(switches.on("step_by_step.panel", true));
+  const problems = $derived(switches.on("step_by_step.problems", false));
   /** With every step open, the rows a press closed, by key: they open again with the switch. */
   const closed = new SvelteSet<string>();
 
   const rows = $derived(stepRows(block));
+  /** The rows drawn: every one, or with *Only problems* those with a problem (#2945). `J` and `K` walk these. */
+  const drawn = $derived(problemRows(rows, problems));
+  /** A loop's passes drawn under it: with *Only problems*, those with a problem. */
+  const passesOf = (row: StepRow): StepRow[] => passRows(row, block.window).filter((pass) => !problems || problem(pass.column));
   /** The open step where the block's pick can't be written to an address: a detail, or a block that names no key. */
   let own = $state<string | null>(null);
   const writes = $derived(place !== null && block.pick !== undefined);
@@ -145,7 +157,9 @@
       host.join({
         step: (by) => {
           const from = going.at(-1) ?? openKey;
-          const next = walk(rows, from, by, block.window, every);
+          let next = walk(drawn, from, by, block.window, every);
+          // With *Only problems*, a pass that isn't one is not drawn: the keys step over it.
+          while (next !== null && problems && next.pass !== null && !problem(next.column)) next = walk(drawn, next.key, by, block.window, every);
           if (next === null) return false;
           closed.delete(next.key);
           going.push(next.key);
@@ -163,8 +177,12 @@
       node.style.width = `max(3px, ${width * 100}%)`;
     };
   function pressed(event: MouseEvent, row: StepRow) {
+    // A press on a chip is the chip's (#2945): a link opens its address, a gone one leads nowhere.
+    if (event.target instanceof Element && event.target.closest(".tf-cchip") !== null) return;
     if (rowPressed(event) !== null) toggle(row);
   }
+  /** The address a chip opens on the page, `null` for a gone one or one that names none. */
+  const chipHref = (chip: Chip): string | null => (chip.gone === true || chip.path === null || chip.path === undefined ? null : hrefOf({ label: chip.name, path: chip.path, state: chip.state ?? {} }));
 
   // The open step is brought into view: the one the address names as the table first draws, and each a key opens.
   let table = $state<HTMLElement>();
@@ -181,7 +199,7 @@
   {@const pieces = loop ? (row.column.passes ?? []).map(stepTimes) : [times]}
   {@const kind = [row.column.kind, loop ? row.column.loop : undefined].filter((said) => said !== undefined).join(", ")}
   <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
-  <tr class={["tf-sbs-row", `tf-sbs-${row.column.tone}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row)}>
+  <tr class={["tf-sbs-row", `tf-sbs-${rowTone(row.column)}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row)}>
     <!-- A pass's fold stands where a step's number does, set in under its loop. -->
     <td class="tf-sbs-fold" aria-hidden="true">{#if row.pass === null}{@render chevron(unfolded)}{/if}</td>
     <td class="tf-sbs-num tf-mono">{#if row.pass === null}{row.column.number ?? ""}{:else}<span aria-hidden="true">{@render chevron(unfolded)}</span>{/if}</td>
@@ -192,6 +210,7 @@
       {:else}
         <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, block.window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind tf-dim">{kind}</span>{/if}
       {/if}
+      {#if (row.column.lines?.length ?? 0) > 0}{@render lines(unfolded ? row.column.lines! : row.column.lines!.slice(0, 1))}{/if}
     </th>
     <td class="tf-sbs-t tf-mono">{#if times.began !== null && run !== null}<time datetime={row.column.began}>{clock ? clockWords(times.began) : sinceWords(times.began, run)}</time>{/if}</td>
     <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
@@ -206,14 +225,24 @@
         </span>
       {/if}
     </td>
+    <td class="tf-sbs-call">{#each row.column.called ?? [] as chip, n (n)}<TfChip {chip} href={chipHref(chip)} />{/each}</td>
   </tr>
+{/snippet}
+
+<!-- A step's errors and warnings (#2945), each in its tone with its chips. -->
+{#snippet lines(said: readonly ValueLine[])}
+  <ul class="tf-sbs-lines">
+    {#each said as line, n (n)}
+      <li class={`tf-sbs-l-${line.tone}`}><span class="tf-sr">{line.tone === "err" ? "Error: " : "Warning: "}</span>{line.text}{#each line.chips ?? [] as chip, c (c)}{" "}<TfChip {chip} href={chipHref(chip)} />{/each}</li>
+    {/each}
+  </ul>
 {/snippet}
 
 {#snippet chevron(unfolded: boolean)}<svg width="10" height="10" viewBox="0 0 10 10"><path d={unfolded ? "M2 3.5 5 6.5 8 3.5" : "M3.5 2 6.5 5 3.5 8"} fill="none" stroke="currentColor" stroke-width="1.5" /></svg>{/snippet}
 
 {#snippet opened(groups: StepGroups, pass: boolean)}
   <tr class={["tf-sbs-open", { "tf-sbs-pass": pass }]}>
-    <td colspan="6"><TfStepGroups {groups} {item} {hrefOf} /></td>
+    <td colspan="7"><TfStepGroups {groups} {item} {hrefOf} /></td>
   </tr>
 {/snippet}
 
@@ -223,6 +252,7 @@
       {#if rows.length > 0}
         <div class="tf-fchips" role="group" aria-label="Show">
           {@render pill("step_by_step.clock", clock, "Clock times", "Say when each step began on the clock, not since the run began")}
+          {@render pill("step_by_step.problems", problems, "Only problems", "Show only the steps with an error or a warning")}
           {@render pill("step_by_step.every", every, "Every step open", "Open every step and pass")}
           {@render pill("step_by_step.panel", paneled, `Values of the ${item}`, `Show the ${item}'s values beside the steps`)}
         </div>
@@ -246,14 +276,15 @@
           <th class="tf-sbs-t" scope="col">Began</th>
           <th class="tf-sbs-t" scope="col">Took</th>
           <th class="tf-sbs-run" scope="col">Of the run</th>
+          <th class="tf-sbs-call" scope="col">It called</th>
         </tr>
       </thead>
       <tbody>
-        {#each rows as row (row.key)}
+        {#each drawn as row (row.key)}
           {@const shows = unfolded(row)}
           {@render line(row, isOn(row), shows)}
           {#if shows}
-            {@const passes = every || open?.step.key === row.key ? passRows(row, block.window) : []}
+            {@const passes = every || open?.step.key === row.key ? passesOf(row) : []}
             {#each passes as pass (pass.key)}
               {@const passShows = unfolded(pass)}
               {@render line(pass, isOn(pass), passShows)}
