@@ -6419,6 +6419,16 @@ loop?: string,
  */
 passes?: Array<ValueColumn>, 
 /**
+ * The names the engine keeps for a loop (spec #2939, #2947, 1.16.0):
+ * its list, the entry it stands at, its counter. A list is named by its
+ * base, `items` for the writes `items[0]`, `items[1]`. The loop's own
+ * writes, drawn in its box, are those at its entries outside every
+ * pass and those of these names in its passes, which never stand among
+ * the item's values. Only on a column with passes, each name once
+ * (battery clause 44). Left out when empty.
+ */
+keeps?: Array<string>, 
+/**
  * What the step called, as chips (spec #2939, #2945, 1.16.0): *Step by
  * step*'s *It called*. A loop hands each once, with its `count`. Each
  * worded and on the page's keys, a gone one leading nowhere (battery

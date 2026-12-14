@@ -355,7 +355,7 @@ pub fn values_by_step(
     };
     let shown_spans = spans(trace, (first, last));
     let columns: Vec<Json> = if cfg!(since_1_16) {
-        steps(about.flow, &shown_spans)
+        steps(about.flow, &shown_spans, trace)
             .into_iter()
             .map(|step| {
                 let mut column = column_of(&step.span);
@@ -368,6 +368,13 @@ pub fn values_by_step(
                         column
                     };
                     column["passes"] = step.passes.iter().map(pass_of).collect();
+                    if let Some((_, keeps)) = KEEPS
+                        .iter()
+                        .find(|(flow, _)| *flow == about.flow)
+                        .filter(|_| step.passes.len() > 1)
+                    {
+                        column["keeps"] = json!(keeps);
+                    }
                 }
                 column
             })
@@ -384,6 +391,7 @@ pub fn values_by_step(
             write
         };
         if cfg!(since_1_16) {
+            writes.extend(run.kept(at, Kept::Before).into_iter().map(stamp));
             writes.extend(run.passed_in(about, at).into_iter().map(stamp));
         }
         for change in &entry.changes {
@@ -397,6 +405,7 @@ pub fn values_by_step(
         }
         if cfg!(since_1_16) {
             writes.extend(run.came_back(at).into_iter().map(stamp));
+            writes.extend(run.kept(at, Kept::After).into_iter().map(stamp));
         }
     }
     let focus = entry.filter(|at| (first..=last).contains(at));
@@ -418,7 +427,7 @@ pub fn values_by_step(
         panel_names(&mut block, trace, &shown_spans, started.as_deref());
     }
     if let Some(started) = started {
-        let values: Vec<Json> = started
+        let mut values: Vec<Json> = started
             .iter()
             .map(|variable| {
                 let mut one = named(variable.name, variable.local);
@@ -426,6 +435,9 @@ pub fn values_by_step(
                 one
             })
             .collect();
+        if cfg!(since_1_16) && first > 0 {
+            values.extend(run.kept_before(first));
+        }
         block["before"] = json!({ "label": label, "values": values });
     }
     if let Some(part) = shown.part() {
@@ -572,10 +584,23 @@ fn found_nothing(span: &Span) -> bool {
     span.pass.is_none() && span.label == "Seal"
 }
 
+/// The names the engine keeps for each loop of several passes (#2947):
+/// `(flow's step, [its list, the entry it stands at, its counter])`. The
+/// list is named by its base, written `bays[0]`, `bays[1]`; the entry is the
+/// variable that names the pass, which the trace writes.
+const KEEPS: [(&str, [&str; 3]); 2] = [
+    (COUNT, ["bays", "bay", "index"]),
+    (TALLY, ["boxes", "box", "index"]),
+];
+
 /// The steps of a run of flow `flow` from its `spans`, in order (#2946):
 /// consecutive passes are one loop, and a `Lash` and a `Seal` are loops of
-/// one pass and of none.
-fn steps(flow: &str, spans: &[Span]) -> Vec<RunStep> {
+/// one pass and of none. A loop of several passes owns its first entry, where
+/// the engine sets up its list, and, once the run went on past it, its last,
+/// where it counts the last pass (#2947): its first pass begins an entry
+/// after it, and its last ends an entry before it. A window that cuts a pass
+/// leaves it whole.
+fn steps(flow: &str, spans: &[Span], trace: &[Entry]) -> Vec<RunStep> {
     let mut steps: Vec<RunStep> = Vec::new();
     let found = |name: &str| LOOPS.iter().find(|(of, ..)| *of == name);
     for span in spans {
@@ -613,6 +638,21 @@ fn steps(flow: &str, spans: &[Span]) -> Vec<RunStep> {
             passes,
         });
     }
+    for step in &mut steps {
+        if step.passes.len() < 2 || step.passes[0].pass.is_none() {
+            continue;
+        }
+        let head = &mut step.passes[0];
+        let begins = head.first == 0 || trace[head.first - 1].pass != head.pass;
+        if head.pass == Some(1) && begins && head.first < head.last {
+            head.first += 1;
+        }
+        let tail = step.passes.last_mut().expect("passes");
+        let went_on = trace.get(tail.last + 1).is_some_and(|e| e.pass.is_none());
+        if went_on && tail.first < tail.last {
+            tail.last -= 1;
+        }
+    }
     steps
 }
 
@@ -621,99 +661,152 @@ fn steps(flow: &str, spans: &[Span]) -> Vec<RunStep> {
 /// order the run reached it, a loop's passes inside it (#2946), whatever
 /// window the address shows, so its number holds across windows.
 struct Run {
-    /// Each step and pass of the whole trace.
+    /// Each step and pass of the whole trace; a loop's own entries (#2947)
+    /// lie in none.
     spans: Vec<Span>,
-    /// When each began, and when the last ended where the transfer came to
-    /// rest; Unix milliseconds.
-    began: Vec<i64>,
+    /// When each entry of the trace began, and when the last ended where the
+    /// transfer came to rest; Unix milliseconds.
+    at_ms: Vec<i64>,
     rested: Option<i64>,
-    /// The steps the spans make, a loop one, by the place of their first and
-    /// last span.
+    /// The steps, a loop one, by their first and last entry.
     steps: Vec<(usize, usize)>,
     /// What each step is said to be beside its name.
     kinds: Vec<&'static str>,
+    /// Each loop that keeps names (#2947).
+    loops: Vec<KeptLoop>,
+}
+
+/// A loop of several passes and the names it keeps (#2947).
+struct KeptLoop {
+    names: [&'static str; 3],
+    /// Its first and last entry.
+    first: usize,
+    last: usize,
+    /// Whether it owns its first entry, and its last.
+    head: bool,
+    tail: bool,
+    /// Each pass's first entry and label, in order.
+    passes: Vec<(usize, String)>,
+}
+
+/// Where at an entry a loop's own write stands: before its parameters
+/// passed in, or after those that came back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Before,
+    After,
+}
+
+impl KeptLoop {
+    /// The loop's list, one write a pass: `bays[0]` is the first pass's
+    /// label.
+    fn list(&self) -> impl Iterator<Item = (String, &str)> {
+        let base = self.names[0];
+        self.passes
+            .iter()
+            .enumerate()
+            .map(move |(n, (_, label))| (format!("{base}[{n}]"), label.as_str()))
+    }
+
+    /// The counter where entry `at`, inside the loop, stands: the place of
+    /// the last pass begun, from 0; `None` before the first.
+    fn counted(&self, at: usize) -> Option<usize> {
+        self.passes
+            .iter()
+            .rposition(|(first, _)| *first <= at)
+    }
 }
 
 impl Run {
     fn of(flow: &str, trace: &[Entry]) -> Self {
-        let spans = spans(trace, (0, trace.len().saturating_sub(1)));
-        let began = spans.iter().map(|span| trace[span.first].at_ms).collect();
+        let whole = spans(trace, (0, trace.len().saturating_sub(1)));
+        let at_ms = trace.iter().map(|entry| entry.at_ms).collect();
         let rested = crate::lanes::ends(trace)
             .and(trace.last())
             .map(|end| end.at_ms);
-        let mut at = 0;
-        let (mut placed, mut kinds) = (Vec::new(), Vec::new());
-        for step in steps(flow, &spans) {
-            let of = step
-                .passes
-                .iter()
-                .filter(|pass| pass.pass.is_some())
-                .count()
-                .max(1);
-            placed.push((at, at + of - 1));
+        let (mut spans, mut placed, mut kinds, mut loops) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for step in steps(flow, &whole, trace) {
+            let looped = step.passes.first().is_some_and(|p| p.pass.is_some());
+            placed.push((step.span.first, step.span.last));
             kinds.push(match LOOPS.iter().find(|(name, ..)| *name == flow) {
-                Some((_, _, said, _)) if step.passes.first().is_some_and(|p| p.pass.is_some()) => {
-                    said
-                }
+                Some((_, _, said, _)) if looped => said,
                 _ => kind(trace[step.span.first].step_name),
             });
-            at += of;
+            if !looped {
+                spans.push(step.span);
+                continue;
+            }
+            if let Some((_, names)) = KEEPS
+                .iter()
+                .find(|(of, _)| *of == flow)
+                .filter(|_| step.passes.len() > 1)
+            {
+                loops.push(KeptLoop {
+                    names: *names,
+                    first: step.span.first,
+                    last: step.span.last,
+                    head: step.passes[0].first > step.span.first,
+                    tail: step.passes.last().is_some_and(|p| p.last < step.span.last),
+                    passes: step
+                        .passes
+                        .iter()
+                        .map(|p| (p.first, p.label.clone()))
+                        .collect(),
+                });
+            }
+            spans.extend(step.passes);
         }
         Self {
             spans,
-            began,
+            at_ms,
             rested,
             steps: placed,
             kinds,
+            loops,
         }
     }
 
-    /// The step of the whole run entry `at` lies in, by its place.
-    fn at(&self, at: usize) -> Option<usize> {
-        let span = self
-            .spans
-            .iter()
-            .position(|span| (span.first..=span.last).contains(&at))?;
-        self.steps
-            .iter()
-            .position(|(first, last)| (*first..=*last).contains(&span))
-    }
-
-    /// When span `n` ended: as the next began, or where the run came to rest.
-    fn ended(&self, n: usize) -> Option<i64> {
-        self.began
-            .get(n + 1)
+    /// When what ends at entry `last` ended: as the entry after it began, or
+    /// where the run came to rest.
+    fn ended_at(&self, last: usize) -> Option<i64> {
+        self.at_ms
+            .get(last + 1)
             .copied()
-            .or(self.rested.filter(|_| n + 1 == self.spans.len()))
+            .or(self.rested.filter(|_| last + 1 == self.at_ms.len()))
     }
 
     /// Adds the pass at entry `first` when it began and ended, where it did.
     fn times(&self, first: usize, column: &mut Json) {
-        let Some(n) = self
+        let Some(span) = self
             .spans
             .iter()
-            .position(|span| (span.first..=span.last).contains(&first))
+            .find(|span| (span.first..=span.last).contains(&first))
         else {
             return;
         };
-        column["began"] = json!(crate::lanes::spelled_ms(self.began[n]));
-        if let Some(ended) = self.ended(n) {
+        column["began"] = json!(crate::lanes::spelled_ms(self.at_ms[span.first]));
+        if let Some(ended) = self.ended_at(span.last) {
             column["ended"] = json!(crate::lanes::spelled_ms(ended));
         }
     }
 
     /// Adds the column at entry `first` its number in the run, its kind, and
-    /// when it began and ended, where it did: a loop from its first pass to
+    /// when it began and ended, where it did: a loop from its first entry to
     /// its last.
     fn describe(&self, first: usize, column: &mut Json) {
-        let Some(n) = self.at(first) else {
+        let Some(n) = self
+            .steps
+            .iter()
+            .position(|(from, to)| (*from..=*to).contains(&first))
+        else {
             return;
         };
         let (from, to) = self.steps[n];
         column["number"] = json!((n + 1).to_string());
         column["kind"] = json!(self.kinds[n]);
-        column["began"] = json!(crate::lanes::spelled_ms(self.began[from]));
-        if let Some(ended) = self.ended(to) {
+        column["began"] = json!(crate::lanes::spelled_ms(self.at_ms[from]));
+        if let Some(ended) = self.ended_at(to) {
             column["ended"] = json!(crate::lanes::spelled_ms(ended));
         }
     }
@@ -753,7 +846,7 @@ impl Run {
         let Some(n) = self.spans.iter().position(|span| span.last == at) else {
             return Vec::new();
         };
-        if n == 0 || self.ended(n).is_none() || found_nothing(&self.spans[n]) {
+        if n == 0 || self.ended_at(at).is_none() || found_nothing(&self.spans[n]) {
             return Vec::new();
         }
         vec![parameter(
@@ -762,6 +855,61 @@ impl Run {
             rest_word(self.spans[n].tone),
             None,
         )]
+    }
+
+    /// What a loop's engine writes at entry `at`, `when` there (#2947): its
+    /// list where it owns its first entry, before anything; its counter as
+    /// each pass begins, before what is passed in; and, where it owns its
+    /// last entry, the counter of every pass, after the rest.
+    fn kept(&self, at: usize, when: Kept) -> Vec<Json> {
+        let Some(kept) = self.loops.iter().find(|l| (l.first..=l.last).contains(&at)) else {
+            return Vec::new();
+        };
+        let counter = |n: usize| {
+            let mut write = named(kept.names[2], None);
+            write["after"] = json!({ "type": "text", "text": n.to_string() });
+            if n > 0 {
+                write["before"] = json!({ "type": "text", "text": (n - 1).to_string() });
+            }
+            write
+        };
+        let mut writes = Vec::new();
+        if when == Kept::Before && kept.head && at == kept.first {
+            for (name, label) in kept.list() {
+                let mut write = named(&name, None);
+                write["after"] = json!({ "type": "text", "text": label });
+                writes.push(write);
+            }
+        }
+        if let Some(n) = kept.passes.iter().position(|(first, _)| *first == at)
+            && when == Kept::Before
+        {
+            writes.push(counter(n));
+        }
+        if when == Kept::After && kept.tail && at == kept.last {
+            writes.push(counter(kept.passes.len()));
+        }
+        writes
+    }
+
+    /// What a loop's engine kept before entry `at`, where a window begins
+    /// inside the loop (#2947): its list, and its counter once a pass began.
+    fn kept_before(&self, at: usize) -> Vec<Json> {
+        let Some(kept) = self.loops.iter().find(|l| l.first < at && at <= l.last) else {
+            return Vec::new();
+        };
+        let value = |text: &str| json!({ "type": "text", "text": text });
+        let mut values: Vec<Json> = if kept.head {
+            kept.list()
+                .map(|(name, label)| json!({ "name": name, "value": value(label) }))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(n) = kept.counted(at - 1) {
+            values.push(json!({ "name": kept.names[2], "value": value(&n.to_string()) }));
+        }
+        values
     }
 }
 
@@ -773,7 +921,7 @@ impl Run {
 /// is labelled, opens and says it called.
 pub(crate) fn opened(flow: &str, trace: &[Entry], at: usize) -> Option<Opened> {
     let spans = spans(trace, (0, trace.len().saturating_sub(1)));
-    let (n, step) = steps(flow, &spans)
+    let (n, step) = steps(flow, &spans, trace)
         .into_iter()
         .enumerate()
         .find(|(_, step)| (step.span.first..=step.span.last).contains(&at))?;

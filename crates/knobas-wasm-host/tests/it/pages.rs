@@ -1090,8 +1090,11 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
             .unwrap();
         match view.sections[0].blocks.last().cloned() {
             Some(Block::ValuesByStep {
-                columns, window, ..
-            }) => (columns, window),
+                columns,
+                window,
+                writes,
+                ..
+            }) => (columns, window, writes),
             other => panic!("the tab ends in its values: {other:?}"),
         }
     };
@@ -1103,7 +1106,7 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
                 .collect()
         };
 
-    let (count, _) = columns(source.as_ref(), &one("Count", "done")).await;
+    let (count, _, writes) = columns(source.as_ref(), &one("Count", "done")).await;
     assert_eq!(
         said(&count),
         [
@@ -1121,9 +1124,35 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
     assert_eq!(labels[..3], ["B01", "B02", "B03"]);
     assert_eq!(
         (bays.first, bays.last),
-        (bays.passes[0].first, bays.passes[11].last),
-        "the loop covers its passes"
+        (bays.passes[0].first - 1, bays.passes[11].last + 1),
+        "the loop covers its passes, and owns the entry before them and the one after (#2947)"
     );
+    // What the loop keeps (#2947): a list, the entry it stands at and its
+    // counter, its list set up at its own first entry and its counter
+    // counted at its own last.
+    assert_eq!(bays.keeps, ["bays", "bay", "index"]);
+    let text = |write: &knobas_source::view::ValueWrite| match &write.after {
+        Some(knobas_source::view::HeldValue::Text { text, .. }) => text.clone(),
+        other => panic!("a text: {other:?}"),
+    };
+    let at = |entry: u64| -> Vec<(String, String)> {
+        let here = writes.iter().filter(|w| w.entry == entry && w.side.is_none());
+        here.filter(|w| bays.keeps.iter().any(|k| w.name == *k || w.name.starts_with(&format!("{k}["))))
+            .map(|w| (w.name.clone(), text(w)))
+            .collect()
+    };
+    let head = at(bays.first);
+    assert_eq!(head.len(), 13, "twelve entries of the list, and the bay: {head:?}");
+    assert_eq!(
+        (&head[0], &head[11], head.last().unwrap()),
+        (
+            &("bays[0]".to_owned(), "B01".to_owned()),
+            &("bays[11]".to_owned(), "B12".to_owned()),
+            &("bay".to_owned(), "B01".to_owned())
+        )
+    );
+    assert_eq!(at(bays.passes[5].first), [("index".to_owned(), "5".to_owned()), ("bay".to_owned(), "B06".to_owned())]);
+    assert_eq!(at(bays.last), [("index".to_owned(), "12".to_owned())]);
     assert_eq!(
         (
             bays.number.as_deref(),
@@ -1133,10 +1162,9 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         (Some("2"), Some("Subflow"), Some("3")),
         "a loop is one step of the run"
     );
-    assert_eq!(
-        (&bays.began, &bays.ended),
-        (&bays.passes[0].began, &bays.passes[11].ended),
-        "a loop runs from its first pass's beginning to its last's end"
+    assert!(
+        bays.began < bays.passes[0].began && bays.passes[11].ended < bays.ended,
+        "a loop runs from its own first entry to its own last (#2947)"
     );
     assert!(
         bays.passes
@@ -1145,7 +1173,7 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         "a pass has its times and no number"
     );
 
-    let (load, _) = columns(source.as_ref(), &one("Load", "done")).await;
+    let (load, ..) = columns(source.as_ref(), &one("Load", "done")).await;
     let lash = load
         .iter()
         .find(|c| c.label == "Lash")
@@ -1173,7 +1201,7 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         "a loop that found nothing"
     );
 
-    let (tally, window) = columns(source.as_ref(), &one("Tally", "failed")).await;
+    let (tally, window, _) = columns(source.as_ref(), &one("Tally", "failed")).await;
     let window = window.expect("the long tally is a window");
     let boxes = tally.last().expect("the tally ends in its loop");
     assert_eq!(
@@ -1190,7 +1218,7 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
         config,
     );
-    let (flat, _) = columns(older.as_ref(), &one("Count", "done")).await;
+    let (flat, ..) = columns(older.as_ref(), &one("Count", "done")).await;
     assert_eq!(flat.len(), 14, "Open, twelve bays and Close");
     assert!(
         flat.iter()
@@ -1789,16 +1817,34 @@ fn before_1_16(view: &mut SourceView) {
                 pick,
                 columns,
                 writes,
+                before,
                 ..
             } = block
             {
                 (*view, *pick) = (None, None);
+                if let Some(before) = before {
+                    before.values.retain(|held| {
+                        !(held.name == "index" || held.name.contains('['))
+                    });
+                }
                 // A loop's passes were columns of their own (#2946); the
                 // fixture's `Lash`, a loop of one pass, and its `Seal`, of
                 // none, were steps.
+                // A loop's own entries (#2947) were its first pass's and its
+                // last's, and what it keeps was not written.
+                let kept: Vec<String> = columns.iter().flat_map(|c| c.keeps.clone()).collect();
+                writes.retain(|write| {
+                    !(write.name == "index"
+                        || kept.iter().any(|k| write.name.starts_with(&format!("{k}["))))
+                });
                 let flat = std::mem::take(columns).into_iter().flat_map(|mut column| {
-                    let passes = std::mem::take(&mut column.passes);
+                    let mut passes = std::mem::take(&mut column.passes);
                     column.looped = None;
+                    column.keeps.clear();
+                    if let [head, .., tail] = passes.as_mut_slice() {
+                        (head.first, head.state) = (column.first, column.state.clone());
+                        tail.last = column.last;
+                    }
                     if passes.is_empty() || column.label == "Lash" {
                         vec![column]
                     } else {

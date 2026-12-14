@@ -303,8 +303,18 @@ const LOOPS: [string, string, string, string][] = [
 /** Whether `span` is the loop that found nothing (#2946), as the fixture's `variables::found_nothing`: passed nothing, handing nothing back. */
 const foundNothing = (span: Span): boolean => span.pass === null && span.label === "Seal";
 
-/** The steps of a run of flow `flow` from its `spans` (#2946), as the fixture's `variables::steps`. */
-function stepsOf(flow: string, spans: readonly Span[]): RunStep[] {
+/**
+ * The names the engine keeps for each loop of several passes (#2947), as the fixture's `variables::KEEPS`: its list,
+ * named by its base (`bays[0]`), the entry it stands at, its counter.
+ */
+const KEEPS: Record<string, [string, string, string]> = { [COUNT]: ["bays", "bay", "index"], [TALLY]: ["boxes", "box", "index"] };
+
+/**
+ * The steps of a run of flow `flow` from its `spans` (#2946), as the fixture's `variables::steps`. A loop of several
+ * passes owns its first entry and, once the run went on past it, its last (#2947): its passes begin an entry after it and
+ * end one before. A window that cuts a pass leaves it whole.
+ */
+function stepsOf(flow: string, spans: readonly Span[], trace: readonly Entry[]): RunStep[] {
   const steps: RunStep[] = [];
   const found = (name: string) => LOOPS.find(([of]) => of === name);
   for (const span of spans) {
@@ -322,6 +332,15 @@ function stepsOf(flow: string, spans: readonly Span[]): RunStep[] {
     const loop = found(span.label);
     steps.push({ span, loop: loop?.[3], passes: loop === undefined || span.label !== "Lash" ? [] : [{ ...span, label: "gang 1" }] });
   }
+  for (const step of steps) {
+    if (step.passes.length < 2 || step.passes[0]!.pass === null) continue;
+    const head = step.passes[0]!;
+    const begins = head.first === 0 || trace[head.first - 1]!.pass !== head.pass;
+    if (head.pass === 1 && begins && head.first < head.last) step.passes[0] = { ...head, first: head.first + 1 };
+    const tail = step.passes.at(-1)!;
+    const wentOn = trace[tail.last + 1] !== undefined && trace[tail.last + 1]!.pass === null;
+    if (wentOn && tail.first < tail.last) step.passes[step.passes.length - 1] = { ...tail, last: tail.last - 1 };
+  }
   return steps;
 }
 
@@ -331,7 +350,7 @@ function stepsOf(flow: string, spans: readonly Span[]): RunStep[] {
  * it, and for a loop of passes its label and how many passes ran it. `null` past the trace.
  */
 export function openedOf(flow: string, trace: readonly Entry[], at: number): { number: number; first: number; looped: { label: string; passes: number } | null } | null {
-  const steps = stepsOf(flow, spansOf(trace));
+  const steps = stepsOf(flow, spansOf(trace), trace);
   const n = steps.findIndex(({ span }) => span.first <= at && at <= span.last);
   const step = steps[n];
   if (step === undefined) return null;
@@ -348,34 +367,49 @@ export const kindOf = (step: string): string => KINDS[step] ?? "Scale read";
  * ended, and its parameters.
  */
 function runOf(flow: string, trace: readonly Entry[]) {
-  const spans = spansOf(trace);
-  const began = spans.map(({ first }) => trace[first]!.at);
-  const rested = endsOf(trace) === undefined ? undefined : trace.at(-1)?.at;
-  const ended = (n: number) => began[n + 1] ?? (n + 1 === spans.length ? rested : undefined);
   const iso = (ms: number) => new Date(ms).toISOString();
-  const steps: { from: number; to: number; kind: string }[] = [];
-  for (const step of stepsOf(flow, spans)) {
-    const from = steps.at(-1)?.to ?? -1;
-    const of = Math.max(1, step.passes.filter(({ pass }) => pass !== null).length);
-    const looped = step.passes[0]?.pass != null;
-    steps.push({ from: from + 1, to: from + of, kind: looped ? LOOPS.find(([name]) => name === flow)![2] : (KINDS[trace[step.span.first]!.stepName] ?? "Scale read") });
-  }
-  const spanAt = (first: number) => spans.findIndex((span) => span.first <= first && first <= span.last);
+  const rested = endsOf(trace) === undefined ? undefined : trace.at(-1)?.at;
+  /** When what ends at entry `last` ended: as the entry after it began, or where the run came to rest. */
+  const endedAt = (last: number) => trace[last + 1]?.at ?? (last + 1 === trace.length ? rested : undefined);
   const times = (from: number, to: number) => {
-    const end = ended(to);
-    return { began: iso(began[from]!), ...(end === undefined ? {} : { ended: iso(end) }) };
+    const end = endedAt(to);
+    return { began: iso(trace[from]!.at), ...(end === undefined ? {} : { ended: iso(end) }) };
   };
+  // Each step and pass of the whole trace; a loop's own entries (#2947) lie in none.
+  const spans: Span[] = [];
+  const steps: { first: number; last: number; kind: string }[] = [];
+  const loops: { names: [string, string, string]; first: number; last: number; head: boolean; tail: boolean; passes: { first: number; label: string }[] }[] = [];
+  for (const step of stepsOf(flow, spansOf(trace), trace)) {
+    const looped = step.passes[0]?.pass != null;
+    steps.push({ first: step.span.first, last: step.span.last, kind: looped ? LOOPS.find(([name]) => name === flow)![2] : (KINDS[trace[step.span.first]!.stepName] ?? "Scale read") });
+    if (!looped) {
+      spans.push(step.span);
+      continue;
+    }
+    const names = KEEPS[flow];
+    if (names !== undefined && step.passes.length > 1)
+      loops.push({
+        names,
+        first: step.span.first,
+        last: step.span.last,
+        head: step.passes[0]!.first > step.span.first,
+        tail: step.passes.at(-1)!.last < step.span.last,
+        passes: step.passes.map(({ first, label }) => ({ first, label })),
+      });
+    spans.push(...step.passes);
+  }
+  const text = (text: string) => ({ type: "text" as const, text });
+  const list = (kept: (typeof loops)[number]) => kept.passes.map(({ label }, n) => ({ name: `${kept.names[0]}[${n}]`, label }));
   return {
     describe(first: number): Pick<ValueColumn, "number" | "kind" | "began" | "ended"> {
-      const span = spanAt(first);
-      const n = steps.findIndex(({ from, to }) => from <= span && span <= to);
-      if (span < 0 || n < 0) return {};
-      return { number: String(n + 1), kind: steps[n]!.kind, ...times(steps[n]!.from, steps[n]!.to) };
+      const n = steps.findIndex((step) => step.first <= first && first <= step.last);
+      if (n < 0) return {};
+      return { number: String(n + 1), kind: steps[n]!.kind, ...times(steps[n]!.first, steps[n]!.last) };
     },
     /** When the pass at entry `first` began and ended (#2946). */
     times(first: number): Pick<ValueColumn, "began" | "ended"> {
-      const n = spanAt(first);
-      return n < 0 ? {} : times(n, n);
+      const span = spans.find((span) => span.first <= first && first <= span.last);
+      return span === undefined ? {} : times(span.first, span.last);
     },
     passedIn({ container }: About, at: number) {
       const span = spans.find(({ first }) => first === at);
@@ -384,8 +418,32 @@ function runOf(flow: string, trace: readonly Entry[]) {
     },
     cameBack(at: number) {
       const n = spans.findIndex(({ last }) => last === at);
-      if (n <= 0 || ended(n) === undefined || foundNothing(spans[n]!)) return [];
+      if (n <= 0 || endedAt(at) === undefined || foundNothing(spans[n]!)) return [];
       return [parameter("out", "outcome", REST[spans[n]!.tone] ?? "held")];
+    },
+    /**
+     * What a loop's engine writes at entry `at`, `when` there (#2947): its list where it owns its first entry, before
+     * anything; its counter as each pass begins, before what is passed in; and where it owns its last entry, the counter
+     * of every pass, after the rest.
+     */
+    kept(at: number, when: "before" | "after"): Omit<ValueWrite, "entry" | "at">[] {
+      const kept = loops.find(({ first, last }) => first <= at && at <= last);
+      if (kept === undefined) return [];
+      const counter = (n: number) => ({ name: kept.names[2], after: text(String(n)), ...(n > 0 ? { before: text(String(n - 1)) } : {}) });
+      const writes: Omit<ValueWrite, "entry" | "at">[] = [];
+      if (when === "before" && kept.head && at === kept.first) writes.push(...list(kept).map(({ name, label }) => ({ name, after: text(label) })));
+      const n = kept.passes.findIndex(({ first }) => first === at);
+      if (n >= 0 && when === "before") writes.push(counter(n));
+      if (when === "after" && kept.tail && at === kept.last) writes.push(counter(kept.passes.length));
+      return writes;
+    },
+    /** What a loop's engine kept before entry `at`, where a window begins inside the loop (#2947): its list, and its counter once a pass began. */
+    keptBefore(at: number): { name: string; value: { type: "text"; text: string } }[] {
+      const kept = loops.find(({ first, last }) => first < at && at <= last);
+      if (kept === undefined) return [];
+      const values = kept.head ? list(kept).map(({ name, label }) => ({ name, value: text(label) })) : [];
+      const n = kept.passes.findLastIndex(({ first }) => first <= at - 1);
+      return n < 0 ? values : [...values, { name: kept.names[2], value: text(String(n)) }];
     },
   };
 }
@@ -416,22 +474,25 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     type: "values_by_step",
     view: view ?? "step_by_step",
     pick: STEP_PICK,
-    columns: stepsOf(about.flow, spans).map(({ span, loop, passes }) => ({
+    columns: stepsOf(about.flow, spans, trace).map(({ span, loop, passes }) => ({
       ...column(span),
       ...run.describe(span.first),
       ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...column(pass), ...run.times(pass.first) })) }),
+      ...(loop !== undefined && passes.length > 1 && KEEPS[about.flow] !== undefined ? { keeps: [...KEEPS[about.flow]!] } : {}),
     })),
     writes: trace.slice(first, end).flatMap(({ at, changes }, n) => {
       const stamp = (write: Omit<ValueWrite, "entry" | "at">): ValueWrite => ({ ...write, entry: first + n, at: new Date(at).toISOString() });
       return [
+        ...run.kept(first + n, "before").map(stamp),
         ...run.passedIn(about, first + n).map(stamp),
         ...changes.map(({ name, local, before, after }) =>
           stamp({ ...named(name, local), ...(before === null ? {} : { before: value(before) }), ...(after === null ? {} : { after: value(after) }) }),
         ),
         ...run.cameBack(first + n).map(stamp),
+        ...run.kept(first + n, "after").map(stamp),
       ];
     }),
-    ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })) } }),
+    ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: [...started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })), ...(first > 0 ? run.keptBefore(first) : [])] } }),
     focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
     stands: trace.length - 1,
     ...(end - first === trace.length ? {} : { window: { first, last, total: trace.length } }),
