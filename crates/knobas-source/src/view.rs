@@ -797,10 +797,13 @@ impl SourceView {
                 focus,
                 stands,
                 window,
+                keys: named_keys,
+                unset,
             } = block
             else {
                 continue;
             };
+            check_panel_names(named_keys, unset)?;
             if let Some(view) = view
                 .as_ref()
                 .filter(|view| !VALUES_VIEWS.contains(&view.as_str()))
@@ -2109,6 +2112,19 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         window: Option<ViewWindow>,
+        /// Names of the item's keys (spec #2939, #2944, 1.16.0): *Step by
+        /// step*'s panel tags each *key*. Each named once and not blank
+        /// (battery clause 44). Left out when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        keys: Vec<String>,
+        /// Names the item declares and nothing has written yet (1.16.0): the
+        /// panel lists each as *not set yet* until a write sets it. A
+        /// parameter is never one. Each named once and not blank (clause 44).
+        /// Left out when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        unset: Vec<String>,
     },
     Picture {
         /// The image, of one of [`PICTURE_TYPES`] and never changing. Its
@@ -2804,6 +2820,27 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
                 "pass {label:?} of column {of:?} sets key {key:?}, which its page does not name in \
                  `state_keys` ({keys:?})"
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a [`Block::ValuesByStep`]'s `keys` and `unset` each name a name
+/// once, and none blank (spec #2939, #2944). Battery clause 44.
+fn check_panel_names(keys: &[String], unset: &[String]) -> Result<(), String> {
+    for (field, names) in [("keys", keys), ("unset", unset)] {
+        let mut seen = std::collections::BTreeSet::new();
+        for name in names {
+            if name.trim().is_empty() {
+                return Err(format!(
+                    "a values by step block names a blank name in `{field}`: name each by its words"
+                ));
+            }
+            if !seen.insert(name) {
+                return Err(format!(
+                    "a values by step block names {name:?} twice in `{field}`: each is named once"
+                ));
+            }
         }
     }
     Ok(())
@@ -4378,6 +4415,8 @@ mod tests {
                     last: 526,
                     total: 527,
                 }),
+                keys: vec!["container".into()],
+                unset: vec!["sealedBy".into()],
             },
             Block::Picture {
                 file: LooseFile {
@@ -5397,6 +5436,62 @@ mod tests {
             *block.pointer_mut(at).expect(at) = wrong;
             let error = check(&block).expect_err(at);
             assert!(error.contains(says), "{at}: {error}");
+        }
+    }
+
+    /// *Step by step*'s panel (spec #2939, #2944): the block's `keys` and
+    /// `unset` each name a name once, and not a blank one (clause 44).
+    #[test]
+    fn a_values_by_step_block_names_its_keys_and_unset_names_once() {
+        use serde_json::json;
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [{ "label": "Pick", "tone": "ok", "first": 0, "last": 1 }],
+            "writes": [{ "name": "status", "entry": 0, "at": "2026-12-01T11:59:40Z", "after": { "type": "text", "text": "open" } }],
+            "focus": 1,
+            "keys": ["container", "carrier"],
+            "unset": ["sealedBy"],
+        });
+        let check = |block: &serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block.clone()).unwrap()],
+            }])
+            .check_values_by_step(&["tab".to_owned()])
+        };
+        assert_eq!(check(&sound), Ok(()));
+        let block: Block = serde_json::from_value(sound.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&block).unwrap(), sound, "round trip");
+        let mut bare = sound.clone();
+        bare.as_object_mut().unwrap().remove("keys");
+        bare.as_object_mut().unwrap().remove("unset");
+        let block: Block = serde_json::from_value(bare.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&block).unwrap(),
+            bare,
+            "left out when empty"
+        );
+        for (field, names, says) in [
+            (
+                "keys",
+                json!(["container", "container"]),
+                "names \"container\" twice in `keys`",
+            ),
+            (
+                "unset",
+                json!(["sealedBy", "sealedBy"]),
+                "names \"sealedBy\" twice in `unset`",
+            ),
+            ("keys", json!([" "]), "names a blank name in `keys`"),
+            ("unset", json!([""]), "names a blank name in `unset`"),
+        ] {
+            let mut block = sound.clone();
+            block[field] = names;
+            let error = check(&block).expect_err(field);
+            assert!(error.contains(says), "{field}: {error}");
         }
     }
 

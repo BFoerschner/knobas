@@ -340,8 +340,9 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// have drawn: before 1.16.0, every chip and span cell of its tables, each
 /// an empty cell in its place ([`CELLS_FROM`], #2941), and each values by
 /// step block's `view` and `pick`, its columns' `number`, `kind`, `began`
-/// and `ended`, a loop's `loop` and `passes` (#2946), and its writes' `side`
-/// and `expression` ([`STEPS_FROM`], #2942).
+/// and `ended`, a loop's `loop` and `passes` (#2946), its writes' `side`
+/// and `expression` ([`STEPS_FROM`], #2942), and its `keys` and `unset`
+/// (#2944).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     let (cells, steps) = (version.before(CELLS_FROM), version.before(STEPS_FROM));
@@ -371,6 +372,18 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
         }
         _ => {}
     });
+    if steps {
+        view.each_block_mut(trim_panel);
+    }
+}
+
+/// [`trim_view`] of *Step by step*'s panel names before 1.16.0 (spec #2939,
+/// #2944): a values by step block's `keys` and `unset`.
+fn trim_panel(block: &mut knobas_source::view::Block) {
+    if let knobas_source::view::Block::ValuesByStep { keys, unset, .. } = block {
+        keys.clear();
+        unset.clear();
+    }
 }
 
 /// [`trim_view`] for rows read by key: each chip and span cell an empty
@@ -697,5 +710,36 @@ mod tests {
         let mut view = steps_block();
         trim_view(STEPS_FROM, &mut view);
         assert_eq!(view, steps_block());
+    }
+
+    /// *Step by step*'s panel names (spec #2939, #2944): a 1.15.0
+    /// component's block names no keys and nothing unset; a 1.16.0 one keeps
+    /// both.
+    #[test]
+    fn a_component_before_1_16_names_no_keys_and_nothing_unset() {
+        let panel = || {
+            let block = serde_json::json!({
+                "type": "values_by_step",
+                "columns": [{ "label": "Lift", "tone": "ok", "first": 0, "last": 0 }],
+                "writes": [],
+                "keys": ["container"], "unset": ["sealedBy"],
+            });
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Variables".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("a values by step block")],
+            }])
+        };
+        let mut view = panel();
+        trim_view(Version { major: 1, minor: 15, patch: 0 }, &mut view);
+        let Some(knobas_source::view::Block::ValuesByStep { keys, unset, .. }) = view.every_block().pop() else {
+            panic!("the block");
+        };
+        assert_eq!((keys.len(), unset.len()), (0, 0), "dropped before 1.16.0");
+        let mut view = panel();
+        trim_view(STEPS_FROM, &mut view);
+        assert_eq!(view, panel());
     }
 }
