@@ -198,11 +198,14 @@
     </th>
     <td class="tf-sbs-t tf-mono">{#if began !== null}<time datetime={row.column.began}>{began.words}{#if began.ms !== ""}<span class="tf-vbs-ms">{began.ms}</span>{/if}</time>{/if}</td>
     <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
+    <!-- The counts never give way to the names, which end in an ellipsis with all of them in their title. -->
     <td class="tf-chg-sum">
-      {#if set.length > 0}<span class="tf-chg-set tf-mono">{set.join(", ")}</span>{" "}{/if}
-      {#each GROUPS as [group, mark, word] (group)}
-        {#if counts[group] > 0}<span class="tf-chg-n tf-chg-{group}" title="{counts[group]} {word}"><span aria-hidden="true">{mark}</span> {counts[group]}</span>{" "}{/if}
-      {/each}
+      <span class="tf-chg-line">
+        {#if set.length > 0}<span class="tf-chg-set tf-mono" title={set.join(", ")}>{set.join(", ")}</span>{" "}{/if}
+        {#each GROUPS as [group, mark, word] (group)}
+          {#if counts[group] > 0}<span class="tf-chg-n tf-chg-{group}" title="{counts[group]} {word}"><span aria-hidden="true">{mark}</span> {counts[group]}</span>{" "}{/if}
+        {/each}
+      </span>
     </td>
   </tr>
 {/snippet}
@@ -277,7 +280,7 @@
           <th scope="col">Step</th>
           <th class="tf-sbs-t" scope="col">Began</th>
           <th class="tf-sbs-t" scope="col">Took</th>
-          <th scope="col">What it set in the {item}, and its writes</th>
+          <th class="tf-chg-sum" scope="col">What it set in the {item}, and its writes</th>
         </tr>
       </thead>
       <tbody>

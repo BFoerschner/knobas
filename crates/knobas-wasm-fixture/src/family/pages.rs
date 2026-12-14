@@ -1448,7 +1448,7 @@ fn transfer(
             blocks.push(messages);
         } else if cfg!(since_1_14) && tab == Some("variables") {
             blocks.extend(trace.and_then(|trace| variables_tab("step_by_step", t, trace, entry, shown)));
-        } else if cfg!(since_1_16) && tab == Some(crate::variables::CHANGES_TAB) {
+        } else if cfg!(since_1_16) && tab == Some("changes") {
             // The same block as *Variables*, drawn as the folded *Changes* (#2948).
             blocks.extend(trace.and_then(|trace| variables_tab("changes", t, trace, entry, shown)));
         } else if let Some(diagram) = diagram_tab(tab, t, trace) {

@@ -20,6 +20,7 @@ import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
 import { until as waitUntil } from "../test-wait";
+import { forgetSwitches } from "../../tf/blocks/changes-switches";
 import { dialog } from "../test-dom";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
 import { attach as attachMoves } from "./fake/moves";
@@ -158,9 +159,10 @@ function unwatchScrolls(): void {
   else delete (Element.prototype as Partial<Element>).scrollIntoView;
 }
 
-/** Runs {@link closePage} after each test of the calling file. */
+/** Runs {@link closePage} after each test of the calling file, and forgets the switches the run kept (#2948). */
 export function usePageHarness(): void {
   afterEach(closePage);
+  afterEach(forgetSwitches);
 }
 
 /**
@@ -356,8 +358,8 @@ const stepButtons = (): HTMLButtonElement[] => [...(stepList()?.querySelectorAll
 
 /** The folded *Changes* (spec #2939, #2948): a row per step that wrote something, and under an open one its writes. */
 const changeRows = (): HTMLElement[] => [...(changes.element()?.querySelectorAll<HTMLElement>("tr.tf-chg-row") ?? [])];
-/** What names a row of *Changes*: a step's number, or a pass's label, as {@link stepByStep} names its rows. */
-const changeName = (row: HTMLElement): string => (row.classList.contains("tf-sbs-pass") ? text(row.querySelector(".tf-sbs-label")) : text(row.children[1]));
+/** What names a row of *Changes*: a step's number, or a pass's label, as {@link stepByStep} names its rows; a step with no number by its label. */
+const changeName = (row: HTMLElement): string => (row.classList.contains("tf-sbs-pass") ? text(row.querySelector(".tf-sbs-label")) : text(row.children[1]) || text(row.querySelector(".tf-sbs-name")));
 /**
  * The folded *Changes*' rows, each its number (the open ones marked `*`), its name with its kind, *Began*, *Took*, and
  * what it set with its counts: `["1*", "Pick Yard pick", "+0 ms", "8 ms", "status, statusIn → 1 = 2"]`.

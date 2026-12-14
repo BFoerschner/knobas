@@ -5,20 +5,19 @@
  */
 import { afterEach, expect, test, vi } from "vitest";
 
-import { forgetSwitches } from "../../tf/blocks/changes-switches";
 import { COUNTED } from "./fake/views/adapter-page";
-import { cells, changes, drawnRows, key, lines, openChanges, openPage, openVariables, press, reads, shown, text, unfixedViews, until, usePageHarness, valuesViews, viewPicked, YARD } from "./page-harness";
+import { cells, changes, drawnRows, key, lines, openChanges, openPage, openSliding, openVariables, press, reads, said, shown, slidingValues, text, unfixedViews, until, usePageHarness, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
-afterEach(() => {
-  vi.restoreAllMocks();
-  forgetSwitches();
-});
+afterEach(() => vi.restoreAllMocks());
 
 /** A done *Load*: five steps, a loop of one pass and one that found nothing. A done *Discharge*. */
 const [LOAD, DISCHARGE] = ["feeder-89806315", "reefer-89806316"] as const;
 /** The keys of the yard's rows, as drawn. */
 const rowKeys = (): string[] => drawnRows().map((row) => lines(cells(row)[1])[0]!);
+
+/** What a row of *Changes* is called: a step's label, a pass's. */
+const changeLabel = (row: HTMLElement): string => text(row.querySelector(".tf-sbs-label") ?? row.querySelector(".tf-sbs-name"));
 
 /** Presses `name`, and waits until the rows open are `open`, joined by commas. */
 async function walk(name: string, open: string): Promise<void> {
@@ -166,3 +165,18 @@ test("an older adapter's block folds by its columns, each a step with no number 
   expect(changes().map(([number, name, began]) => `${number}${name}${began}`)).toEqual(["Pick", "Lift", "Lash", "Seal", "Sail"]);
 });
 
+
+test("an open loop lists its own writes where they fall between its passes", async () => {
+  const loop = { label: "Each box", tone: "ok" as const, first: 0, last: 9, loop: "once for each box", passes: [{ label: "box 1", tone: "ok" as const, first: 2, last: 4 }, { label: "box 2", tone: "ok" as const, first: 6, last: 7 }] };
+  const writes = [wrote("list", 0, { after: said("1,2") }), wrote("box", 3, { after: said("1") }), wrote("index", 5, { after: said("1") }), wrote("box", 6, { after: said("2") }), wrote("index", 9, { after: said("2") })];
+  await openSliding(() => withValues(slidingValues(0, 1, 10, () => []), { columns: [loop], writes, focus: 9, window: undefined, before: undefined }), viewPicked("changes"));
+  await until(() => changes().length > 0, "the changes never drew");
+  expect(changes()[0]![4]).toBe("list, box, index = 5");
+  press(changes.row("Each box").querySelectorAll("td")[3]!);
+  // The loop's rows in order: its own write before its first pass, a pass, its own between, a pass, its own after.
+  const drawn = [...changes.element()!.querySelectorAll<HTMLElement>(":scope > tbody > tr")].map((row) =>
+    row.matches(".tf-chg-row") ? changeLabel(row) : [...row.querySelectorAll("tr.tf-chg-w")].map((write) => text(write.children[2])).join(),
+  );
+  expect(drawn).toEqual(["Each box", "list", "box 1", "index", "box 2", "index"]);
+  expect(changes().slice(1).map(([, name, , , sum]) => `${name} ${sum}`)).toEqual(["pass 1 of 2 box 1 box = 1", "pass 2 of 2 box 2 box = 1"]);
+});

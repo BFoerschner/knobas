@@ -38,6 +38,7 @@ pub const TAB: &str = "variables";
 /// The value of key `tab` that opens a transfer's *Changes* (spec #2939,
 /// #2948), from the 1.16.0 build on: the same block, drawn as the folded
 /// *Changes* and opening on the same `step`.
+#[cfg_attr(not(since_1_16), allow(dead_code))]
 pub const CHANGES_TAB: &str = "changes";
 
 /// The flow whose transfers keep the values they started with.

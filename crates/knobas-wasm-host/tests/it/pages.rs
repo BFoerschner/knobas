@@ -3055,6 +3055,7 @@ async fn steps_of(
             ("Trace", Some("trace")),
             ("Messages", Some("messages")),
             ("Variables", Some("variables")),
+            ("Changes", Some("changes")),
             ("Diagram", Some("diagram"))
         ]
     );
