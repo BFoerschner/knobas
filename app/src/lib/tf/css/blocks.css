@@ -472,7 +472,7 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-model-keys { display: inline-flex; gap: 4px; align-items: baseline; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-model-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; padding: 10px 16px; list-style: none; border-top: 1px solid var(--rule); color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 .tf-model-legend > li { display: inline-flex; align-items: center; gap: 6px; }
-.tf-model-ringed { display: inline-block; width: 18px; height: 12px; border-radius: 3px; box-shadow: 0 0 0 2px var(--sheet-2), 0 0 0 4px var(--ink); }
+.tf-model-ringed { display: inline-block; width: 18px; height: 12px; margin: 0 4px; border-radius: 3px; box-shadow: 0 0 0 2px var(--sheet-2), 0 0 0 4px var(--ink); }
 button.tf-picture-mark { padding: 0; background: transparent; font: inherit; cursor: pointer; }
 button.tf-picture-mark:not(.tf-picture-frame) { border: 0; }
 button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
