@@ -146,5 +146,5 @@ test("the grid and At a step draw a loop's nested passes as columns, as they dra
   expect(columns.filter((column) => /^B\d\d/.test(column))).toHaveLength(12);
   valuesViews.show("At a step");
   press(atStep.step("B07"));
-  expect(atStep().rows.map((row) => row[0]).filter((name) => name?.startsWith("pass"))).toEqual(["pass passed in"]);
+  expect(atStep().rows.map((row) => row[0]).filter((name) => name?.startsWith("pass"))).toEqual(["pass came back", "pass passed in"]);
 });

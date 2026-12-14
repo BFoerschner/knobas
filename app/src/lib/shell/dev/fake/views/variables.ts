@@ -419,7 +419,9 @@ function runOf(flow: string, trace: readonly Entry[]) {
     cameBack(at: number) {
       const n = spans.findIndex(({ last }) => last === at);
       if (n <= 0 || endedAt(at) === undefined || foundNothing(spans[n]!)) return [];
-      return [parameter("out", "outcome", REST[spans[n]!.tone] ?? "held")];
+      // A pass hands its place back as it was passed in (#2947).
+      const pass = spans[n]!.pass;
+      return [parameter("out", "outcome", REST[spans[n]!.tone] ?? "held"), ...(pass === null ? [] : [parameter("out", "pass", String(pass))])];
     },
     /**
      * What a loop's engine writes at entry `at`, `when` there (#2947): its list where it owns its first entry, before

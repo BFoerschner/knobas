@@ -841,7 +841,8 @@ impl Run {
 
     /// The parameters the step or pass that ends at entry `at` handed back:
     /// how it ended, `outcome`, by every one but a run's first step and one
-    /// still running, which hands nothing back yet.
+    /// still running, which hands nothing back yet; and a pass its place,
+    /// `pass`, as it was passed in (#2947).
     fn came_back(&self, at: usize) -> Vec<Json> {
         let Some(n) = self.spans.iter().position(|span| span.last == at) else {
             return Vec::new();
@@ -849,12 +850,16 @@ impl Run {
         if n == 0 || self.ended_at(at).is_none() || found_nothing(&self.spans[n]) {
             return Vec::new();
         }
-        vec![parameter(
+        let mut params = vec![parameter(
             "out",
             "outcome",
             rest_word(self.spans[n].tone),
             None,
-        )]
+        )];
+        if let Some(pass) = self.spans[n].pass {
+            params.push(parameter("out", "pass", &pass.to_string(), None));
+        }
+        params
     }
 
     /// What a loop's engine writes at entry `at`, `when` there (#2947): its

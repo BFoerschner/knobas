@@ -56,9 +56,9 @@ test("an open row lists its writes in order, and a loop folds once more by pass"
   expect(rows.map(([number, name]) => `${number} ${name}`.trim())).toEqual(["1 Open Start", "2* Count bays ×12 Subflow, once for each bay of the lane", ...Array.from({ length: 12 }, (_, n) => `pass ${n + 1} of 12 B${String(n + 1).padStart(2, "0")}`), "3 Close End"]);
   // The loop counts every pass's writes, and each pass its own: its list, its entry and its counter (#2947) too, but
   // the names it keeps are not among the item's values it set.
-  expect(rows[1]![4]).toMatch(/ → 24 ← 12 = 101$/);
+  expect(rows[1]![4]).toMatch(/ → 24 ← 24 = 101$/);
   expect(rows[1]![4]).not.toMatch(/bays|\bbay\b|index/);
-  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30 s", "counted, reader, expected → 2 ← 1 = 7"]);
+  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30 s", "counted, reader, expected → 2 ← 2 = 7"]);
   // A loop lists its passes, and opens none; its own writes stand before them and after them, its list entry by entry,
   // each by its full name (#2947).
   const own = changes.writes().map(([, what, name, value]) => `${what} ${name} ${value}`);
