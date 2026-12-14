@@ -2513,6 +2513,21 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
             .cloned()
             .collect()
     };
+    let rows_said: Vec<Option<String>> = source
+        .page_view(&on(Some("variables")))
+        .await
+        .unwrap()
+        .unwrap()
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::ValuesByStep { columns, .. } => {
+                Some(columns.iter().map(|c| c.number.clone()).collect())
+            }
+            _ => None,
+        })
+        .expect("Variables draws Step by step");
+    assert_eq!(rows_said, [Some("1".into()), Some("2".into())]);
     let inline = source
         .page_view(&on(Some("diagram")))
         .await
@@ -2546,10 +2561,18 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
         let boxes = |marks: &[knobas_source::view::PictureMark]| -> Vec<_> {
             marks
                 .iter()
-                .map(|m| (m.label.clone(), m.x, m.tone, m.count, m.tip.clone()))
+                .map(|m| (m.x, m.tone, m.count, m.tip.clone()))
                 .collect()
         };
         assert_eq!(boxes(marks), boxes(&drawn_marks), "{tab:?}");
+        // Diagram's marks say the flow's step; the dialog's the run's, as
+        // Step by step's rows say them (spec #2939, *A column*), the loop's
+        // three boxes each the loop's.
+        let numbers = |marks: &[knobas_source::view::PictureMark]| -> Vec<String> {
+            marks.iter().map(|m| m.label.clone()).collect()
+        };
+        assert_eq!(numbers(&drawn_marks), ["1", "2", "3", "4"]);
+        assert_eq!(numbers(marks), ["1", "2", "2", "2"], "{tab:?}");
         let opens: Vec<_> = marks
             .iter()
             .map(|m| m.state.clone().unwrap_or_default())

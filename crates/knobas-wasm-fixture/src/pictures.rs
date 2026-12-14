@@ -126,8 +126,10 @@ const DIALOG: &str = "Model";
 /// is `trace`, as a dialog (spec #2939, #2949), from the 1.16.0 build on:
 /// what every tab of it sends, *Diagram* beside its picture inline. The same
 /// picture under the same key, so its bytes are read once, and the marks of
-/// [`diagram`], in the order the transfer reached them, each opening its
-/// step in *Step by step* (`step`, a loop's three marks the loop) on the tab
+/// [`diagram`], in the order the transfer reached them, each labelled with
+/// its step's number in the run as *Step by step*'s row says it (a loop's
+/// three boxes the loop's one number, where *Diagram* says the flow's step),
+/// opening that step (`step`, a loop's three marks the loop) on the tab
 /// open, and saying in its detail its kind, when it began, and for a loop
 /// how many passes ran it and the loop it called, a chip opening the loop on
 /// *Variables*. Where the boxes don't fit, no marks, as inline. `None` for a
@@ -156,7 +158,12 @@ pub(crate) fn model(transfer: &str, flow: &str, trace: &[lanes::Entry]) -> Optio
                 .as_str()
                 .and_then(|at| at.parse().ok())
                 .unwrap_or(0);
-            let Some((first, looped)) = crate::variables::opened(flow, trace, at) else {
+            let Some(crate::variables::Opened {
+                number,
+                first,
+                looped,
+            }) = crate::variables::opened(flow, trace, at)
+            else {
                 return mark;
             };
             let entry = &trace[at];
@@ -166,6 +173,9 @@ pub(crate) fn model(transfer: &str, flow: &str, trace: &[lanes::Entry]) -> Optio
                 fact("Began", into_the_run(trace[first].at_ms - trace[0].at_ms)),
             ];
             let step = first.to_string();
+            // The step's number in the run, as its row says it (spec #2939,
+            // *A column*): a loop's boxes each carry the loop's.
+            mark["label"] = json!(number.to_string());
             mark["state"] = json!({ crate::variables::PICK: [step] });
             mark["detail"] = match looped {
                 Some((label, passes)) => {

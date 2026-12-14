@@ -325,14 +325,16 @@ function stepsOf(flow: string, spans: readonly Span[]): RunStep[] {
 
 /**
  * Where entry `at` of a run of flow `flow` stands as *Step by step* opens it (#2949), as the fixture's
- * `variables::opened`: the first entry of the step or loop that holds it, and for a loop of passes its label and how many
- * passes ran it. `null` past the trace.
+ * `variables::opened`: the step's number in the run as its column says it, the first entry of the step or loop that holds
+ * it, and for a loop of passes its label and how many passes ran it. `null` past the trace.
  */
-export function openedOf(flow: string, trace: readonly Entry[], at: number): { first: number; looped: { label: string; passes: number } | null } | null {
-  const step = stepsOf(flow, spansOf(trace)).find(({ span }) => span.first <= at && at <= span.last);
+export function openedOf(flow: string, trace: readonly Entry[], at: number): { number: number; first: number; looped: { label: string; passes: number } | null } | null {
+  const steps = stepsOf(flow, spansOf(trace));
+  const n = steps.findIndex(({ span }) => span.first <= at && at <= span.last);
+  const step = steps[n];
   if (step === undefined) return null;
   const looped = step.passes.some((pass) => pass.pass !== null) ? { label: step.span.label, passes: step.passes.length } : null;
-  return { first: step.span.first, looped };
+  return { number: n + 1, first: step.span.first, looped };
 }
 
 /** The kind of the step named `step`, as the fixture's `variables::kind_of`. */

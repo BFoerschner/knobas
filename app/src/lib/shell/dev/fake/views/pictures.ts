@@ -58,7 +58,8 @@ const DIALOG = "Model";
 
 /**
  * The picture of transfer `transfer` as a dialog (#2949), as the fixture's `pictures::model`: what every tab of it sends,
- * the same picture under the same key, and the marks of {@link diagramOf}, each opening its step in *Step by step* and
+ * the same picture under the same key, and the marks of {@link diagramOf}, each labelled with its step's number in the run
+ * as *Step by step*'s row says it (a loop's boxes the loop's one number), each opening its step in *Step by step* and
  * saying in its detail its kind, when it began, and for a loop how many passes ran it and the loop it called. Where the
  * boxes don't fit, no marks. `null` for a flow with no picture.
  */
@@ -87,7 +88,8 @@ export function modelOf(transfer: string, flow: string, trace: readonly Entry[])
         ? []
         : [{ context: flow, name: looped.label, count: looped.passes, path: `transfer/${transfer}`, state: { tab: [VARIABLES_TAB], [STEP_PICK]: [step] } }];
     if (looped !== null) facts.push(fact("Passes", String(looped.passes)));
-    return { ...mark, state: { [STEP_PICK]: [step] }, detail: { facts, ...(called.length === 0 ? {} : { called }) } };
+    // The step's number in the run, as its row says it (spec #2939, *A column*): a loop's boxes each carry the loop's.
+    return { ...mark, label: String(opened.number), state: { [STEP_PICK]: [step] }, detail: { facts, ...(called.length === 0 ? {} : { called }) } };
   });
   return { ...block, marks };
 }
