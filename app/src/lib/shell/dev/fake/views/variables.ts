@@ -10,6 +10,8 @@ import { messageFile, messageName, messageOpens, messagesWrittenAt, type ViewSta
 
 /** The value of key `tab` that opens a transfer's *Variables* (#2862). */
 export const VARIABLES_TAB = "variables";
+/** The value of key `tab` that opens a transfer's *Changes* (spec #2939, #2948), as the fixture's 1.16.0 build names it: the same block, folded. */
+export const CHANGES_TAB = "changes";
 /** The most of a text a block's value has, as `knobas_source::view::VALUE_TEXT` (battery clause 44). */
 const VALUE_TEXT = 64 * 1024;
 
@@ -324,6 +326,23 @@ function stepsOf(flow: string, spans: readonly Span[]): RunStep[] {
 }
 
 /**
+ * Where entry `at` of a run of flow `flow` stands as *Step by step* opens it (#2949), as the fixture's
+ * `variables::opened`: the step's number in the run as its column says it, the first entry of the step or loop that holds
+ * it, and for a loop of passes its label and how many passes ran it. `null` past the trace.
+ */
+export function openedOf(flow: string, trace: readonly Entry[], at: number): { number: number; first: number; looped: { label: string; passes: number } | null } | null {
+  const steps = stepsOf(flow, spansOf(trace));
+  const n = steps.findIndex(({ span }) => span.first <= at && at <= span.last);
+  const step = steps[n];
+  if (step === undefined) return null;
+  const looped = step.passes.some((pass) => pass.pass !== null) ? { label: step.span.label, passes: step.passes.length } : null;
+  return { number: n + 1, first: step.span.first, looped };
+}
+
+/** The kind of the step named `step`, as the fixture's `variables::kind_of`. */
+export const kindOf = (step: string): string => KINDS[step] ?? "Scale read";
+
+/**
  * What the steps of a transfer's run are as *Step by step* draws them (#2942), as the fixture's `variables::Run`: every
  * step of the whole trace, a loop's passes inside it (#2946), so a number holds across windows, when each began and
  * ended, and its parameters.
@@ -386,7 +405,7 @@ export function valueOf(transfer: string, flow: string, held: HeldValue, stay: V
  * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
  * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
  */
-export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>): ViewBlock {
+export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>, view?: "changes"): ViewBlock {
   const last = end - 1;
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
@@ -395,7 +414,7 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
   const spans = spansOf(trace, first, last);
   return {
     type: "values_by_step",
-    view: "step_by_step",
+    view: view ?? "step_by_step",
     pick: STEP_PICK,
     columns: stepsOf(about.flow, spans).map(({ span, loop, passes }) => ({
       ...column(span),

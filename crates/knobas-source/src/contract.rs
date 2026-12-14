@@ -1189,8 +1189,12 @@ pub async fn walk_page_views(
     //     empty and within the width and the height given, its radius, where
     //     given, on a box only and from 0 to half its smaller side (#2902),
     //     opening only keys the page names -- see
-    //     `SourceView::check_pictures`. An item its loose file names is held
-    //     by 43. Held in this loop, the tabs it reads included.
+    //     `SourceView::check_pictures`. A picture drawn as a dialog (spec
+    //     #2939, #2949, interface 1.16.0) has words for its button, and a
+    //     mark's detail has something in it, each fact labelled and each
+    //     chip it called worded and on the page's keys, as clause 48 holds
+    //     a chip. An item its loose file names is held by 43. Held in this
+    //     loop, the tabs it reads included.
     // 46. A form keeps its shape (spec #2870, #2872, interface 1.15.0): each
     //     field labelled, its id not blank and apart from the form's others,
     //     a choice holding a value among its options, a number holding a
@@ -4108,6 +4112,16 @@ mod tests {
         /// the descriptor does not declare (clause 43, #2843).
         DrawsAPictureNamingAnItemOfNoKind,
         /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws its picture as a dialog, *Model*, a mark's
+        /// detail a fact and a chip opening `tab=trace`: conforming (clause
+        /// 45, spec #2939, #2949).
+        DrawsAModelDialog,
+        /// The same, its dialog's words blank (clause 45).
+        DrawsAModelDialogOfNoWords,
+        /// The same, its mark's chip opening `view`, a key the page does not
+        /// name (clause 45).
+        DrawsAModelMarkCallingOffItsKeys,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
         /// first address draws a table of a chip cell opening `tab=trace`, a
         /// gone chip, and a span run in two pieces: conforming (clause 48,
         /// spec #2939, #2941).
@@ -4407,6 +4421,9 @@ mod tests {
                         | Behavior::DrawsAPictureMarkedOnAKeyThePageLacks
                         | Behavior::DrawsAPictureWithARadiusOnAnEllipse
                         | Behavior::DrawsAPictureNamingAnItemOfNoKind
+                        | Behavior::DrawsAModelDialog
+                        | Behavior::DrawsAModelDialogOfNoWords
+                        | Behavior::DrawsAModelMarkCallingOffItsKeys
                         | Behavior::DrawsChipAndSpanCells
                         | Behavior::DrawsAGoneChipThatOpens
                         | Behavior::DrawsAChipOnAKeyThePageLacks
@@ -5443,6 +5460,39 @@ mod tests {
                         ] },
                     ],
                 });
+                let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![block],
+                    },
+                ])));
+            }
+            // The picture as a dialog (spec #2939, #2949): its words, and the
+            // key its mark's chip opens.
+            let dialog = match self.behavior {
+                Behavior::DrawsAModelDialog => Some(("Model", "tab")),
+                Behavior::DrawsAModelDialogOfNoWords => Some((" ", "tab")),
+                Behavior::DrawsAModelMarkCallingOffItsKeys => Some(("Model", "view")),
+                _ => None,
+            };
+            if let Some((words, key)) = dialog
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let block = serde_json::json!({ "type": "picture", "dialog": words,
+                    "file": { "key": "model-1", "path": "Shipping/model", "content_type": "image/png",
+                              "unchanging": true },
+                    "marks": [{ "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok",
+                                "tip": "Weigh, passed", "state": { "tab": ["trace"] },
+                                "detail": {
+                                    "facts": [{ "label": "Took", "value": "4 s", "tone": null }],
+                                    "called": [{ "context": "Yard", "name": "Weigh boxes",
+                                                 "path": "", "state": { key: ["trace"] } }],
+                                } }] });
                 let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
                 return Ok(Some(crate::view::SourceView::new(vec![
                     crate::view::ViewSection {
@@ -6880,6 +6930,35 @@ mod tests {
         rejects(
             Behavior::DrawsAPictureNamingAnItemOfNoKind,
             "clause 43: loose file \"model-1\" names an item of kind \"parcel\"",
+        )
+        .await;
+    }
+
+    // -- clause 45: the picture as a dialog (spec #2939, #2949) -------------
+
+    #[tokio::test]
+    async fn accepts_a_model_dialog_whose_mark_says_what_it_called() {
+        run(Behavior::DrawsAModelDialog)
+            .await
+            .expect("a dialog with words, a mark's detail worded and on the page's keys");
+    }
+
+    /// A blank dialog is a button with nothing on it.
+    #[tokio::test]
+    async fn rejects_a_dialog_of_no_words() {
+        rejects(
+            Behavior::DrawsAModelDialogOfNoWords,
+            "clause 45: picture \"model-1\" has a blank `dialog`",
+        )
+        .await;
+    }
+
+    /// A chip in a mark's detail opens an address of the page, as any chip.
+    #[tokio::test]
+    async fn rejects_a_mark_s_chip_on_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsAModelMarkCallingOffItsKeys,
+            "clause 45: chip \"Weigh boxes\" of mark \"1\" of picture \"model-1\" sets key \"view\"",
         )
         .await;
     }

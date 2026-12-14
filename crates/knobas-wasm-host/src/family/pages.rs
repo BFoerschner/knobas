@@ -67,6 +67,15 @@ pub(crate) const STEPS_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a picture block says its `dialog` and a mark its
+/// `detail` (spec #2939, #2949): a component built [`Version::before`] it
+/// has both dropped ([`trim_pictures`]), so its picture is drawn inline.
+pub(crate) const DIALOG_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -345,6 +354,7 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// (#2944), and its columns' `called` and `lines` (#2945).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
+    trim_pictures(version, view);
     let (cells, steps) = (version.before(CELLS_FROM), version.before(STEPS_FROM));
     if !cells && !steps {
         return;
@@ -396,6 +406,24 @@ fn trim_panel(block: &mut knobas_source::view::Block) {
         keys.clear();
         unset.clear();
     }
+}
+
+/// [`trim_view`] for pictures: before 1.16.0 ([`DIALOG_FROM`], #2949) a
+/// picture's `dialog` and each mark's `detail` are dropped, so the picture
+/// is drawn inline as before.
+fn trim_pictures(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(DIALOG_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| {
+        if let Block::Picture { dialog, marks, .. } = block {
+            *dialog = None;
+            for mark in marks {
+                mark.detail = None;
+            }
+        }
+    });
 }
 
 /// [`trim_view`] for rows read by key: each chip and span cell an empty
@@ -806,5 +834,50 @@ mod tests {
         let mut view = panel();
         trim_view(STEPS_FROM, &mut view);
         assert_eq!(view, panel());
+    }
+
+    /// A picture drawn as a dialog, a mark with a detail (spec #2939, #2949).
+    fn dialog_picture() -> SourceView {
+        let block = serde_json::json!({ "type": "picture", "dialog": "Model",
+            "file": { "key": "model-load", "path": "Load/model", "content_type": "image/png",
+                      "unchanging": true },
+            "marks": [{ "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok",
+                        "state": { "step": ["0"] },
+                        "detail": { "facts": [{ "label": "Kind", "value": "Start", "tone": null }] } }] });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Overview".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![knobas_source::view::Block::Stack {
+                blocks: vec![serde_json::from_value(block).expect("a picture")],
+            }],
+        }])
+    }
+
+    /// A 1.15.0 component's picture has no `dialog` and its marks no
+    /// `detail` (spec #2939, #2949): it is drawn inline, as before 1.16.0.
+    /// A 1.16.0 component keeps both.
+    #[test]
+    fn a_component_before_1_16_draws_its_picture_inline() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut view = dialog_picture();
+        trim_view(older, &mut view);
+        let blocks = view.every_block();
+        let json = serde_json::to_value(blocks.last().expect("the picture")).expect("json");
+        assert_eq!(json.get("dialog"), None, "{json}");
+        assert_eq!(json["marks"][0].get("detail"), None, "{json}");
+        assert_eq!(
+            json["marks"][0]["state"]["step"][0], "0",
+            "the rest kept: {json}"
+        );
+
+        let mut view = dialog_picture();
+        trim_view(DIALOG_FROM, &mut view);
+        assert_eq!(view, dialog_picture());
     }
 }

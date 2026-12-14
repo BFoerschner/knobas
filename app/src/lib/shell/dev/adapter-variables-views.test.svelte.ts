@@ -177,33 +177,32 @@ test("at a step follows a running transfer's newest step until one is picked, an
   expect(valuesViews()).toEqual(["Grid", "At a step*", "Changes"]);
 });
 
-test("changes are every write in order, with its step, its time, what it was and what it is", async () => {
+test("changes fold by step, an open row its writes in order, with when, what it was and what it is", async () => {
   await openVariables(DISCHARGE, viewPicked("changes"));
-  const rows = changes();
+  expect(changes().map(([number, name]) => `${number}${name}`), "an older adapter's columns, each a step").toEqual(["Berth", "Unlash", "Lift", "Stack"]);
+  press(changes.switch("Every step open"));
+  const rows = changes.writes();
   const times = rows.map(([when]) => when);
   expect(times).toEqual([...times].sort());
-  expect(rows[0]![0]).toMatch(/^\d\d:\d\d:\d\d\.\d{3}$/);
-  expect([...new Set(rows.map(([, step]) => step))]).toEqual(["Berth", "Unlash", "Lift", "Stack"]);
-  expect(rows.filter(([, , name]) => name === "crane local to Lift").map((row) => row.slice(1))).toEqual([
-    ["Lift", "crane local to Lift", "", "STS-04"],
-    ["Stack", "crane local to Lift", "STS-04", "gone"],
-  ]);
-  expect(rows.filter(([, , name]) => name === "status").map((row) => row.slice(3)).at(-1)).toEqual(["stacking", "done"]);
+  expect(rows[0]![0], "no step says when it began: the clock's time").toMatch(/^\d\d:\d\d:\d\d\.\d{3}$/);
+  expect(changes.writes("Lift").filter(([, , name]) => name === "crane local to Lift").map((row) => row.slice(1))).toEqual([["= set", "crane local to Lift", "STS-04", ""]]);
+  expect(changes.writes("Stack").filter(([, , name]) => name === "crane local to Lift").map((row) => row.slice(1))).toEqual([["= set", "crane local to Lift", "gone", "STS-04"]]);
+  expect(rows.filter(([, , name]) => name === "status").map((row) => row.slice(3)).at(-1)).toEqual(["done", "stacking"]);
 });
 
 test("the name filter narrows the changes to one name, and says how many it keeps", async () => {
   await openVariables(DISCHARGE, viewPicked("changes"));
-  const all = changes().length;
-  expect(text(shown())).toContain(`${all} writes`);
+  const all = changes.says();
+  expect(all).toMatch(/^\d+ writes$/);
   changes.filter("stat");
-  expect(new Set(changes().map(([, , name]) => name))).toEqual(new Set(["status", "statusIn"]));
+  expect(new Set(changes.writes().map(([, , name]) => name))).toEqual(new Set(["status", "statusIn"]));
   changes.filter("status");
-  expect(new Set(changes().map(([, , name]) => name))).toEqual(new Set(["status"]));
-  expect(text(shown())).toContain(`${changes().length} of ${all} writes`);
+  expect(new Set(changes.writes().map(([, , name]) => name))).toEqual(new Set(["status"]));
+  expect(changes.says()).toBe(`${changes.writes().length} of ${all}`);
   changes.filter("ladder");
   expect(text(shown())).toContain("No write to a name with “ladder” in it.");
   keyOn(changes.field(), "Escape");
-  expect(changes()).toHaveLength(all);
+  expect([changes.says(), changes.open()]).toEqual([all, []]);
 });
 
 test("a watch read lands under the name filter, and leaves its words and the view", async () => {
@@ -212,15 +211,15 @@ test("a watch read lands under the name filter, and leaves its words and the vie
   // Typed and not left: a block that held it back would draw none of the next writes.
   changes.filter("status");
   changes.field().setSelectionRange(2, 4);
-  const before = changes().length;
+  const before = changes.writes().length;
   const first = changes.element()!.querySelector("tbody tr");
   walkOn(1);
   await advanceWatch(2_000);
-  await until(() => changes().filter(([, , name]) => name === "status").length > before, "the read never landed");
+  await until(() => changes.writes().filter(([, , name]) => name === "status").length > before, "the read never landed");
   expect(changes.field().value).toBe("status");
   expect(document.activeElement).toBe(changes.field());
   expect([changes.field().selectionStart, changes.field().selectionEnd], "the caret stays").toEqual([2, 4]);
-  expect(new Set(changes().map(([, , name]) => name))).toEqual(new Set(["status"]));
+  expect(new Set(changes.writes().map(([, , name]) => name))).toEqual(new Set(["status"]));
   expect(changes.element()!.querySelector("tbody tr") === first, "the drawn rows stay").toBe(true);
 });
 
@@ -299,13 +298,12 @@ test("changes keep their drawn rows as a window slides on", async () => {
   let last = 500;
   await openDrawn(() => sliding(last, 12));
   valuesViews.show("Changes");
-  const row = () => [...changes.element()!.querySelectorAll("tbody tr")].find((tr) => text(tr).includes("box 495") && text(tr).includes("gone"));
-  expect(changes()).toHaveLength(24);
-  const stood = row();
-  expect(stood === undefined).toBe(false);
+  expect(changes()).toHaveLength(12);
+  expect(changes.says()).toBe("24 writes");
+  const stood = changes.row("495");
   last = 503;
   await advanceWatch(2_000);
-  await until(() => changes().some(([, step]) => step === "503"), "the next read never landed");
-  expect(changes()).toHaveLength(24);
-  expect(row() === stood).toBe(true);
+  await until(() => changes().some(([, name]) => name === "503"), "the next read never landed");
+  expect(changes()).toHaveLength(12);
+  expect(changes.row("495") === stood).toBe(true);
 });

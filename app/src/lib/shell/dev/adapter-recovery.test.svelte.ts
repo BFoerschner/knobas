@@ -17,8 +17,8 @@ const WAITING = "rail-89806314";
 const FAILED = "rail-89806311";
 const PAUSED = "rail-89806305";
 
-/** The head's buttons that write, by their words: every one but the pace's (*Live 2s*). */
-const writeButtons = (): HTMLButtonElement[] => [...(head()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].filter((el) => !text(el).startsWith("Live "));
+/** The head's buttons that write, by their words: every one but the pace's (*Live 2s*) and the one opening the model (#2949). */
+const writeButtons = (): HTMLButtonElement[] => [...(head()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].filter((el) => !text(el).startsWith("Live ") && !el.classList.contains("tf-model-open"));
 
 /** The head's write buttons as a reader meets them: their words, and why one is disabled. */
 function toolbar(): string[] {

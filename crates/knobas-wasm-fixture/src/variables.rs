@@ -35,6 +35,12 @@ use crate::messages;
 /// The value of key `tab` that opens a transfer's *Variables* (#2862).
 pub const TAB: &str = "variables";
 
+/// The value of key `tab` that opens a transfer's *Changes* (spec #2939,
+/// #2948), from the 1.16.0 build on: the same block, drawn as the folded
+/// *Changes* and opening on the same `step`.
+#[cfg_attr(not(since_1_16), allow(dead_code))]
+pub const CHANGES_TAB: &str = "changes";
+
 /// The flow whose transfers keep the values they started with.
 pub const STARTED: &str = "Load";
 
@@ -328,8 +334,11 @@ fn packing_list(about: &About) -> String {
 /// with *Start* where its flow keeps a start state. It opens on `entry`, the
 /// one the address names, where the block covers it, else on the newest it
 /// covers. The transfer stands or stopped at the trace's last entry, whatever
-/// the address says.
+/// the address says. From the 1.16.0 build on the block names `view` (`TAB`'s
+/// *Step by step*, or [`CHANGES_TAB`]'s *Changes*, #2948) and picks the open
+/// step by [`PICK`].
 pub fn values_by_step(
+    view: &str,
     transfer: &str,
     about: &About,
     trace: &[Entry],
@@ -396,7 +405,7 @@ pub fn values_by_step(
         "focus": focus.unwrap_or(last), "stands": trace.len() - 1,
     });
     if cfg!(since_1_16) {
-        block["view"] = json!("step_by_step");
+        block["view"] = json!(view);
         block["pick"] = json!(PICK);
     }
     let (label, started) = if first == 0 {
@@ -754,6 +763,46 @@ impl Run {
             None,
         )]
     }
+}
+
+/// Where entry `at` of a run of flow `flow` stands as *Step by step* opens
+/// it (spec #2939, #2949, the 1.16.0 build): the step's number in the run,
+/// as its column says it, the first entry of the step or loop that holds it,
+/// its `step` value, and for a loop of passes its label and how many passes
+/// ran it. `None` past the trace. What a mark of the transfer's model dialog
+/// is labelled, opens and says it called.
+pub(crate) fn opened(flow: &str, trace: &[Entry], at: usize) -> Option<Opened> {
+    let spans = spans(trace, (0, trace.len().saturating_sub(1)));
+    let (n, step) = steps(flow, &spans)
+        .into_iter()
+        .enumerate()
+        .find(|(_, step)| (step.span.first..=step.span.last).contains(&at))?;
+    let looped = step
+        .passes
+        .iter()
+        .any(|pass| pass.pass.is_some())
+        .then(|| (step.span.label.clone(), step.passes.len()));
+    Some(Opened {
+        number: n + 1,
+        first: step.span.first,
+        looped,
+    })
+}
+
+/// Where an entry stands as *Step by step* opens it: see [`opened`].
+pub(crate) struct Opened {
+    /// The step's number in the run, as its column's `number` says it.
+    pub(crate) number: usize,
+    /// The first entry of the step, or of the loop, that holds it.
+    pub(crate) first: usize,
+    /// For a loop of passes, its label and how many passes ran it.
+    pub(crate) looped: Option<(String, usize)>,
+}
+
+/// The kind of the step named `step`, as *Step by step* and the model
+/// dialog's pane say it (#2949).
+pub(crate) fn kind_of(step: &str) -> &'static str {
+    kind(step)
 }
 
 /// A parameter of one step, passed `side` (`in` or `out`), with the

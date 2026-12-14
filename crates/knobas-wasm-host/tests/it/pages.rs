@@ -1492,6 +1492,9 @@ async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceVie
 /// the 1.14.0 build draws none of it. Nor is what 1.16.0 adds to a values by
 /// step block (spec #2939, #2942) compared ([`before_1_16`]);
 /// `step_by_step_crosses_typed_and_a_1_15_component_draws_as_before` holds it.
+/// Nor is a transfer's *Changes* tab (#2948), in the current build alone: the
+/// comparison leaves it out of each transfer's head and its addresses out of
+/// the list, as it does a lane's *Settings*.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1521,9 +1524,17 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     }
     now.extend(every_transfer_s_tabs(current.as_ref()).await);
     then.extend(every_transfer_s_tabs(older.as_ref()).await);
+    let changes = |address: &PageAddress| {
+        address.state.get("tab").map(Vec::as_slice) == Some(&["changes".to_owned()])
+    };
+    now.retain(|(address, _)| !changes(address));
     for (_, view) in &mut now {
+        if let Block::PageHead { tabs, .. } = &mut view.sections[0].blocks[0] {
+            tabs.retain(|tab| tab.name != "Changes");
+        }
         as_before_1_16(view);
         before_1_16(view);
+        without_dialogs(view);
     }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
@@ -1831,6 +1842,18 @@ fn panel_and_calls_before_1_16(view: &mut SourceView) {
             }
         }
     });
+}
+
+/// `view` without the pictures it draws as a dialog (spec #2939, #2949),
+/// which a build before 1.16.0 sends on no tab:
+/// `the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none`
+/// holds them.
+fn without_dialogs(view: &mut SourceView) {
+    for section in &mut view.sections {
+        section
+            .blocks
+            .retain(|block| !matches!(block, Block::Picture { dialog, .. } if dialog.is_some()));
+    }
 }
 
 /// A lane's *Settings* tab (spec #2870, #2872, 1.15.0) draws its settings
@@ -2586,6 +2609,7 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
         width,
         height,
         marks,
+        dialog: None,
     }) = view.every_block().pop().cloned()
     else {
         panic!("a picture: {view:?}");
@@ -2609,6 +2633,7 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
             ]
             .into(),
         ),
+        detail: None,
     };
     // Its 11 entries: *Open*, three passes of three steps, and its failure.
     assert_eq!(
@@ -2658,6 +2683,192 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
     assert!(
         !json.contains("picture") && !json.contains("Diagram"),
         "{json}"
+    );
+}
+
+/// The picture as a dialog (spec #2939, #2949, 1.16.0) crosses typed on
+/// every tab of a transfer, *Diagram* too, beside its inline picture: the
+/// same picture keyed the same, so its bytes are read once, words *Model*,
+/// and the marks of *Diagram* in the order the transfer reached them, each
+/// opening the `step` its step's row in *Step by step* opens, keeping the
+/// tab: a *Count* that stopped in its third pass has its loop's three marks
+/// open the loop, at entry 1. Each mark's detail says its kind and when it
+/// began, a loop's also how many passes ran it, and that it called the loop,
+/// a chip opening the loop on *Variables*. The views keep clause 45. A
+/// component built against 1.15.0 sends no dialog on the same addresses,
+/// and its *Diagram* draws its picture inline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none() {
+    use knobas_source::table::Chip;
+    use knobas_source::view::{Fact, MarkDetail};
+
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let descriptor = source.descriptor();
+    let claim = descriptor.roles.iter().find(|claim| claim.role == PAGE);
+    let keys = &claim.unwrap().page.as_ref().unwrap().state_keys;
+    let rows = yard_rows(source.as_ref()).await;
+    let stopped = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a count that stopped");
+    let path = format!("transfer/{}", stopped.key);
+    let on = |tab: Option<&str>| {
+        let mut address = PageAddress::new(PAGE, path.clone());
+        if let Some(tab) = tab {
+            address.state.insert("tab".into(), vec![tab.to_owned()]);
+        }
+        address
+    };
+    let tabs = [
+        None,
+        Some("trace"),
+        Some("messages"),
+        Some("variables"),
+        Some("diagram"),
+    ];
+    let dialogs = async |source: &dyn Source, tab: Option<&str>| -> Vec<Block> {
+        let view = source.page_view(&on(tab)).await.unwrap().unwrap();
+        assert_eq!(view.check_pictures(keys), Ok(()), "{tab:?}");
+        view.every_block()
+            .into_iter()
+            .filter(|block| {
+                matches!(
+                    block,
+                    Block::Picture {
+                        dialog: Some(_),
+                        ..
+                    }
+                )
+            })
+            .cloned()
+            .collect()
+    };
+    let rows_said: Vec<Option<String>> = source
+        .page_view(&on(Some("variables")))
+        .await
+        .unwrap()
+        .unwrap()
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::ValuesByStep { columns, .. } => {
+                Some(columns.iter().map(|c| c.number.clone()).collect())
+            }
+            _ => None,
+        })
+        .expect("Variables draws Step by step");
+    assert_eq!(rows_said, [Some("1".into()), Some("2".into())]);
+    let inline = source
+        .page_view(&on(Some("diagram")))
+        .await
+        .unwrap()
+        .unwrap();
+    let Some(Block::Picture {
+        file: drawn,
+        marks: drawn_marks,
+        dialog: None,
+        ..
+    }) = inline.every_block().pop().cloned()
+    else {
+        panic!("Diagram ends in its picture, inline: {inline:?}");
+    };
+    for tab in tabs {
+        let found = dialogs(source.as_ref(), tab).await;
+        let [
+            Block::Picture {
+                file,
+                marks,
+                dialog,
+                width,
+                ..
+            },
+        ] = found.as_slice()
+        else {
+            panic!("{tab:?}: one dialog: {found:?}");
+        };
+        assert_eq!(dialog.as_deref(), Some("Model"), "{tab:?}");
+        assert_eq!((file, *width), (&drawn, Some(1020)), "{tab:?}");
+        let boxes = |marks: &[knobas_source::view::PictureMark]| -> Vec<_> {
+            marks
+                .iter()
+                .map(|m| (m.x, m.tone, m.count, m.tip.clone()))
+                .collect()
+        };
+        assert_eq!(boxes(marks), boxes(&drawn_marks), "{tab:?}");
+        // Diagram's marks say the flow's step; the dialog's the run's, as
+        // Step by step's rows say them (spec #2939, *A column*), the loop's
+        // three boxes each the loop's.
+        let numbers = |marks: &[knobas_source::view::PictureMark]| -> Vec<String> {
+            marks.iter().map(|m| m.label.clone()).collect()
+        };
+        assert_eq!(numbers(&drawn_marks), ["1", "2", "3", "4"]);
+        assert_eq!(numbers(marks), ["1", "2", "2", "2"], "{tab:?}");
+        let opens: Vec<_> = marks
+            .iter()
+            .map(|m| m.state.clone().unwrap_or_default())
+            .collect();
+        let step = |entry: &str| -> knobas_source::page::ViewState {
+            [("step".to_owned(), vec![entry.to_owned()])].into()
+        };
+        assert_eq!(
+            opens,
+            [step("0"), step("1"), step("1"), step("1")],
+            "{tab:?}"
+        );
+        let said = |m: &knobas_source::view::PictureMark| -> Vec<(String, String)> {
+            let detail = m.detail.as_ref().expect("a detail on every mark");
+            detail
+                .facts
+                .iter()
+                .map(|f| (f.label.clone(), f.value.clone()))
+                .collect()
+        };
+        let labels = |m| {
+            said(m)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(labels(&marks[0]), ["Kind", "Began"], "{tab:?}");
+        assert_eq!(said(&marks[0])[0].1, "Start");
+        assert_eq!(said(&marks[3])[0].1, "Check");
+        assert_eq!(said(&marks[3])[2], ("Passes".to_owned(), "3".to_owned()));
+        assert_eq!(marks[0].detail.as_ref().unwrap().called, []);
+        let looped = Chip {
+            context: "Count".into(),
+            name: "Count bays".into(),
+            count: Some(3),
+            path: Some(path.clone()),
+            state: [
+                ("tab".to_owned(), vec!["variables".to_owned()]),
+                ("step".to_owned(), vec!["1".to_owned()]),
+            ]
+            .into(),
+            gone: false,
+        };
+        for mark in &marks[1..] {
+            let MarkDetail { called, facts } = mark.detail.clone().unwrap();
+            assert_eq!(called, std::slice::from_ref(&looped), "{tab:?}");
+            assert!(matches!(facts.as_slice(), [Fact { .. }, _, _]), "{facts:?}");
+        }
+    }
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    for tab in tabs {
+        assert_eq!(dialogs(older.as_ref(), tab).await, [], "{tab:?}");
+    }
+    let view = older
+        .page_view(&on(Some("diagram")))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(view.every_block().pop(), Some(Block::Picture { dialog: None, marks, .. }) if marks.len() == 4),
+        "{view:?}"
     );
 }
 
@@ -3276,6 +3487,7 @@ async fn steps_of(
             ("Trace", Some("trace")),
             ("Messages", Some("messages")),
             ("Variables", Some("variables")),
+            ("Changes", Some("changes")),
             ("Diagram", Some("diagram"))
         ]
     );
@@ -3409,7 +3621,8 @@ async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
 }
 
 /// A *Problem* block crosses typed (#2793, 1.11.0): a failed transfer's
-/// *Overview* opens with one after its head and steps, headed by the step it
+/// *Overview* opens with one after its head, its steps and the *Model* copy
+/// of its picture (#2949, drawn as a dialog, not inline), headed by the step it
 /// failed at, the fixture's words as the detail, how many others of its
 /// lane stopped there as the context, and *Retry…* naming the transfer; then
 /// its facts, which end with when it started and how long it took, as its
@@ -3436,6 +3649,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
             facts: head_facts, ..
         },
         Block::Steps { .. },
+        Block::Picture {
+            dialog: Some(_), ..
+        },
         Block::Problem {
             heading,
             detail,
@@ -3492,6 +3708,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     let [
         Block::PageHead { .. },
         Block::Steps { .. },
+        Block::Picture {
+            dialog: Some(_), ..
+        },
         Block::Facts { facts },
         Block::FileList { .. },
     ] = &view.sections[0].blocks[..]
