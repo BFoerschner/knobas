@@ -5,7 +5,7 @@
 import { describe, expect, test } from "vitest";
 
 import type { PictureMark } from "../../ipc/entity";
-import { goTo, ringed, walkMarks } from "./model";
+import { goTo, ringed, ringedPick, walkMarks } from "./model";
 
 const mark = (label: string, state?: Record<string, string[]>): PictureMark => ({ x: 0, y: 0, width: 10, height: 10, label, tone: "ok", ...(state === undefined ? {} : { state }) });
 
@@ -35,6 +35,19 @@ describe("ringed", () => {
     const [src, lib] = [mark("1", { folder: ["src"] }), mark("2", { folder: ["src/lib"] })];
     expect(rings(lib, { folder: ["src/lib"] }, [src, lib])).toBe(true);
     expect(rings(src, { folder: ["src/lib"] }, [src, lib]), "no ring beside an equal one").toBe(false);
+  });
+});
+
+describe("ringedPick", () => {
+  test("the ring moves onto every mark of the step the picked one names", () => {
+    const [open, ...loop] = [mark("1", { step: ["0"] }), mark("2", { step: ["1"] }), mark("2", { step: ["1"] }), mark("3", { step: ["2"] })];
+    const ring = ringedPick([open, ...loop], loop[1]!);
+    expect([open, ...loop].map((one) => ring.has(one))).toEqual([false, true, true, false]);
+  });
+
+  test("a picked mark that names no step carries the ring alone", () => {
+    const [bare, other] = [mark("1"), mark("2", { step: ["0"] })];
+    expect([...ringedPick([bare, other], bare)]).toEqual([bare]);
   });
 });
 
