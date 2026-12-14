@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { keptRows, listEntry, loopParts, repeats, repeatWords, same } from "./loop-own";
-import { openGroups, openRow, passGroups, stepGroups, stepRows } from "./step-by-step";
+import { keptOnly, openGroups, openRow, ownGroups, passGroups, stepGroups, stepRows } from "./step-by-step";
 import type { ValuesBlock } from "./values-by-step";
 
 const text = (text: string): HeldValue => ({ type: "text", text });
@@ -78,25 +78,37 @@ describe("a loop's own writes (#2947)", () => {
     expect(listEntry("boxes[x]")).toBeNull();
   });
 
-  it("puts the names it keeps before its passes, in each, and after them; anything else with the pass nearest it", () => {
+  it("puts what it wrote at its own entries on its row, before its passes and after them, and a pass's in the pass", () => {
     const parts = loopParts(block, loop);
-    expect(names(parts.before)).toEqual(["boxes[0]@2", "boxes[1]@2", "boxes[10]@2", "box@2"]);
-    expect(names(parts.after)).toEqual(["index@9"]);
-    // The item's value at the loop's first entry stands with the first pass, the one at its last with the last.
-    expect(names(parts.passes[0]!)).toEqual(["status@2", "index@3", "unit@3", "weight@3", "unit@4", "outcome@4"]);
-    expect(names(parts.passes[2]!)).toContain("status@9");
+    expect(parts.own).toHaveLength(4);
+    expect(names(parts.own[0]!)).toEqual(["boxes[0]@2", "boxes[1]@2", "boxes[10]@2", "box@2", "status@2"]);
+    expect(names(parts.own[3]!)).toEqual(["index@9", "status@9"]);
+    // No pass holds a write it was not written in, as the panel and *Changes* say it.
+    expect(names(parts.passes[0]!)).toEqual(["index@3", "unit@3", "weight@3", "unit@4", "outcome@4"]);
+    expect(names(parts.passes[2]!)).not.toContain("status@9");
     // A name let go is drawn nowhere.
-    expect(names(parts.passes[2]!)).not.toContain("box@9");
-    expect(names(parts.after)).not.toContain("box@9");
+    expect(names(parts.own[3]!)).not.toContain("box@9");
   });
 
-  it("puts a kept write between two passes in the box of the pass before", () => {
+  it("puts a write between two passes on its row after the pass before, not in that pass", () => {
     const gap: ValueColumn = { ...loop, passes: [loop.passes![0]!, { ...loop.passes![1]!, first: 6 }, loop.passes![2]!] };
-    expect(names(loopParts(block, gap).passes[0]!)).toContain("box@5");
+    const parts = loopParts(block, gap);
+    expect(names(parts.own[1]!)).toEqual(["index@5", "box@5", "unit@5", "label@5"]);
+    expect(names(parts.passes[0]!)).not.toContain("box@5");
+  });
+
+  it("draws the names it keeps at its own entries in its box, and the item's values there in the groups", () => {
+    const [before, , , after] = ownGroups(block, loop);
+    expect(names(before!.kept)).toEqual(["boxes[0]@2", "boxes[1]@2", "boxes[10]@2", "box@2"]);
+    expect(names(before!.set)).toEqual(["status@2"]);
+    expect(keptOnly(before!)).toBe(false);
+    expect(names(after!.kept)).toEqual(["index@9"]);
+    expect(ownGroups(block, loop)[1]).toBeNull();
+    expect(ownGroups(block, { ...loop, passes: [] })).toEqual([]);
   });
 
   it("folds a list to one row of its base, each entry once at its place, and says what a name was before", () => {
-    const rows = keptRows([...loopParts(block, loop).before, write(5, "boxes[1]", "B2b", { before: text("B2") }), write(5, "index", "1", { before: text("0") })]);
+    const rows = keptRows([...ownGroups(block, loop)[0]!.kept, write(5, "boxes[1]", "B2b", { before: text("B2") }), write(5, "index", "1", { before: text("0") })]);
     expect(rows).toEqual([
       {
         name: "boxes",
@@ -117,7 +129,12 @@ describe("a loop's own writes (#2947)", () => {
     const groups = passGroups(block, loop, 1);
     expect(names(groups.kept)).toEqual(["index@5", "box@5"]);
     expect(groups.set).toEqual([]);
-    expect(names(passGroups(block, loop, 0).set)).toEqual(["status@2", "weight@3"]);
+    expect(names(passGroups(block, loop, 0).set)).toEqual(["weight@3"]);
+  });
+
+  it("folds no list whose base is also written plain, so no two rows share a name", () => {
+    const rows = keptRows([write(2, "boxes", "all"), write(2, "boxes[0]", "B1")]);
+    expect(rows.map(({ name, list }) => `${name} ${list === null ? "value" : "list"}`)).toEqual(["boxes value", "boxes[0] value"]);
   });
 });
 

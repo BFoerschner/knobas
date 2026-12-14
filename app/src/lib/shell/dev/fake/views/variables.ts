@@ -428,6 +428,11 @@ function runOf(flow: string, trace: readonly Entry[]) {
      * anything; its counter as each pass begins, before what is passed in; and where it owns its last entry, the counter
      * of every pass, after the rest.
      */
+    /** The names the loop of the whole run that holds entry `at` keeps (#2947), as a column says them; none outside one. */
+    keepsAt(at: number): Pick<ValueColumn, "keeps"> {
+      const kept = loops.find(({ first, last }) => first <= at && at <= last);
+      return kept === undefined ? {} : { keeps: [...kept.names] };
+    },
     kept(at: number, when: "before" | "after"): Omit<ValueWrite, "entry" | "at">[] {
       const kept = loops.find(({ first, last }) => first <= at && at <= last);
       if (kept === undefined) return [];
@@ -480,7 +485,8 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
       ...column(span),
       ...run.describe(span.first),
       ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...column(pass), ...run.times(pass.first) })) }),
-      ...(loop !== undefined && passes.length > 1 && KEEPS[about.flow] !== undefined ? { keeps: [...KEEPS[about.flow]!] } : {}),
+      // Whatever passes the window holds: the loop of the whole run keeps them, and writes them in this window too.
+      ...(loop === undefined || passes.length === 0 ? {} : run.keepsAt(span.first)),
     })),
     writes: trace.slice(first, end).flatMap(({ at, changes }, n) => {
       const stamp = (write: Omit<ValueWrite, "entry" | "at">): ValueWrite => ({ ...write, entry: first + n, at: new Date(at).toISOString() });

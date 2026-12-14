@@ -51,6 +51,17 @@ test("a loop's own box stands on its row before its passes and after them, and o
   expect(stepPanel()!.values.map(([name]) => name).filter((name) => KEPT.test(name!))).toEqual([]);
 });
 
+test("what the loop wrote at its own entries stands on its row, in no pass, as the panel says it", async () => {
+  await openStepByStep(COUNTED);
+  await stepByStep.press("2");
+  const own = () => stepByStep.groups(true).map(({ heading, values }) => `${heading}: ${values.map(([name]) => name).join(", ")}`);
+  // Only the groups that hold something, before its passes and after them, each with its box.
+  expect(own()).toEqual(["= Set in the transfer 2: status, ordersOut", "= Set in the transfer 1: expected local to Compare"]);
+  await stepByStep.press("B01");
+  expect(stepByStep.groups().flatMap(({ values }) => values.map(([name]) => name))).not.toContain("status");
+  expect(stepPanel()!.values.find(([name]) => name === "status")).toEqual(["status", "since 2 Count bays", "counting"]);
+});
+
 test("the panel's loop section follows the open pass, with set here on what it changed", async () => {
   await openStepByStep(COUNTED);
   expect(stepPanel()!.loop, "no loop open, no section").toBeNull();

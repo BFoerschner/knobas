@@ -368,10 +368,11 @@ pub fn values_by_step(
                         column
                     };
                     column["passes"] = step.passes.iter().map(pass_of).collect();
-                    if let Some((_, keeps)) = KEEPS
-                        .iter()
-                        .find(|(flow, _)| *flow == about.flow)
-                        .filter(|_| step.passes.len() > 1)
+                    // Whatever passes the window holds: the loop of the whole
+                    // run keeps them, and writes them in this window too.
+                    if let Some(keeps) = run
+                        .keeps_at(step.span.first)
+                        .filter(|_| !step.passes.is_empty())
                     {
                         column["keeps"] = json!(keeps);
                     }
@@ -877,6 +878,15 @@ impl Run {
             params.push(parameter("out", "pass", &pass.to_string(), None));
         }
         params
+    }
+
+    /// The names the loop of the whole run that holds entry `at` keeps
+    /// (#2947); `None` outside every loop of several passes.
+    fn keeps_at(&self, at: usize) -> Option<[&'static str; 3]> {
+        self.loops
+            .iter()
+            .find(|l| (l.first..=l.last).contains(&at))
+            .map(|l| l.names)
     }
 
     /// What a loop's engine writes at entry `at`, `when` there (#2947): its

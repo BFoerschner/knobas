@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
   import type { PageLink } from "../../ipc/entity";
-  import { thousands } from "../counted";
+  import { counted, thousands } from "../counted";
   import { held } from "./TfHeldValue.svelte";
   import type { KeptRow } from "./loop-own";
   import { tipWords, valueWords } from "./values-by-step";
@@ -30,7 +30,7 @@
         <dt class="tf-mono">{row.name}</dt>
         {#if row.list !== null}
           <dd class="tf-sbs-list">
-            <span class="tf-sbs-entries tf-dim">{row.list.length === 1 ? "1 entry" : `${thousands(row.list.length)} entries`}</span>
+            <span class="tf-sbs-entries tf-dim">{counted(row.list.length, "entry", "entries", thousands)}</span>
             {#each row.list as entry (entry.at)}{" "}<span class="tf-sbs-entry" title={tipWords(entry.value)}><span class="tf-mono tf-dim">[{entry.at}]</span>{" "}{@render held(entry.value, hrefOf, DRAWN)}</span>{/each}
           </dd>
         {:else}

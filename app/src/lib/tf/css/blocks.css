@@ -370,9 +370,11 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-w > dd .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
 .tf-sbs-w > dd .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .tf-sbs-w > dd.tf-sbs-expr { margin-top: -4px; padding-top: 0; color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* What a loop keeps, and what only repeats (#2947): a repeat is drawn lighter, its heading counts it; the loop's own box is
+/* What a loop keeps, and what only repeats (#2947): a repeat is drawn lighter, in `--muted` and not bold (not by opacity,
+   which took its text under 4.5:1), its heading counts it; the loop's own box is
    muted, under a pass's groups and on the loop's row before and after its passes. */
-.tf-sbs-again > dt, .tf-sbs-again > dd { opacity: 0.55; }
+.tf-sbs-again > dt, .tf-sbs-again > dd { color: var(--muted); font-weight: var(--wt-ui, 400); }
+.tf-sbs-again .tf-vbs-v.tf-mono { font-weight: var(--wt-ui, 400); }
 .tf-sbs-kept { min-width: 0; padding: 8px 12px 10px; background: var(--sheet-2); border: 1px solid var(--rule); border-radius: 6px; color: var(--ink-2); }
 .tf-sbs-kept h4 { margin: 0 0 6px; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; }
 .tf-sbs-kept .tf-sbs-w > dt { font-weight: var(--wt-ui, 400); }

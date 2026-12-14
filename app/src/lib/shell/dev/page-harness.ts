@@ -468,10 +468,6 @@ export const stepByStep = Object.assign(
       await waitUntil(() => stepByStep.open() !== was, `the press on step ${number} opened nothing`);
     },
     /**
-     * The open step's groups, each its heading with its count, and each value of it as its name, its value and the
-     * expression under it, where it has one: `["unit", "C-1", "= $container"]`. A group that holds nothing says so.
-     */
-    /**
      * The loop's own boxes drawn (#2947), in order: on the loop's row before its passes, under an open pass's groups, on
      * the loop's row after its passes. Each its heading with its count, and each row its name and what it says.
      */
@@ -482,8 +478,13 @@ export const stepByStep = Object.assign(
       })),
     /** The names drawn lighter in the open step's groups (#2947), each with why: `unit (As in the pass before)`. */
     again: (): string[] => [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-group .tf-sbs-again > dt") ?? [])].map((name) => `${text(name)} (${name.title})`),
-    groups: (): { heading: string; values: string[][] }[] =>
-      [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-group") ?? [])].map((group) => ({
+    /**
+     * The open step's groups, each its heading with its count, and each value of it as its name, its value and the
+     * expression under it, where it has one: `["unit", "C-1", "= $container"]`. A group that holds nothing says so.
+     * With `own`, those on an open loop's own row instead, what it wrote at its own entries (#2947).
+     */
+    groups: (own = false): { heading: string; values: string[][] }[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>(own ? "tr.tf-sbs-own .tf-sbs-group" : "tr:not(.tf-sbs-own) .tf-sbs-group") ?? [])].map((group) => ({
         heading: text(group.querySelector("h4")),
         values: [...group.querySelectorAll<HTMLElement>(".tf-sbs-w")].map((value) => [...value.querySelectorAll<HTMLElement>(":scope > *")].map(text).filter((words) => words !== "")),
       })),

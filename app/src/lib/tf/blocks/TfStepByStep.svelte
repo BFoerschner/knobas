@@ -29,9 +29,11 @@
     and all of them open, and an `err` line draws its row and its bar in that tone (`step-calls.ts`). *Only problems*,
     a switch beside the others, keeps the rows whose column has an `err` or `warn` tone or a line.
 
-  - **A loop's own box** (#2947, `TfLoopBox.svelte`): unfolded, a loop's row draws its writes of the names it keeps before
-    its passes in a muted box, and those after them in another; an open pass draws its own in one under its groups. Those names never stand among the item's values. A pass's parameter that repeats
-    the pass before, or came back as passed in, is drawn lighter (`loop-own.ts`).
+  - **A loop's own box** (#2947, `TfLoopBox.svelte`): unfolded, a loop's row draws its writes at its own entries where
+    they fall, before its passes, between two and after them (`ownGroups`): the names it keeps in a muted box, any other
+    write in the three groups above it. An open pass draws its own kept names in a box under its groups. Those names
+    never stand among the item's values. A parameter that repeats the pass before, or came back as passed in, is drawn
+    lighter (`loop-own.ts`).
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -42,7 +44,7 @@
   import TfStepGroups from "./TfStepGroups.svelte";
   import TfStepPanel from "./TfStepPanel.svelte";
   import TfLoopBox from "./TfLoopBox.svelte";
-  import type { KeptRow } from "./loop-own";
+  import { keptRows } from "./loop-own";
   import { SvelteSet } from "svelte/reactivity";
   import type { PageSwitches } from "../adapter-page/page-switches.svelte";
   import { panelOf } from "./step-panel";
@@ -55,9 +57,10 @@
     clockWords,
     isLoop,
     lengthWords,
-    loopBoxes,
+    keptOnly,
     openGroups,
     openRow,
+    ownGroups,
     passRows,
     passWords,
     running,
@@ -293,16 +296,17 @@
           {@const shows = unfolded(row)}
           {@render line(row, isOn(row), shows)}
           {#if shows}
-            {@const boxes = isLoop(row.column) ? loopBoxes(block, row.column) : null}
+            {@const own = isLoop(row.column) ? ownGroups(block, row.column) : []}
             {@const passes = every || open?.step.key === row.key ? passesOf(row) : []}
-            {#if boxes !== null && boxes.before.length > 0}{@render loopBox(boxes.before)}{/if}
+            {@render ownAt(own[0])}
             {#each passes as pass (pass.key)}
               {@const passShows = unfolded(pass)}
               {@render line(pass, isOn(pass), passShows)}
               {#if passShows}{@render groupsOf({ step: row, pass }, true)}{/if}
+              {#if pass.pass!.n < own.length - 1}{@render ownAt(own[pass.pass!.n])}{/if}
             {/each}
             {#if every || open?.pass === null}{@render groupsOf({ step: row, pass: null }, false)}{/if}
-            {#if boxes !== null && boxes.after.length > 0}{@render loopBox(boxes.after)}{/if}
+            {#if own.length > 1}{@render ownAt(own.at(-1))}{/if}
           {/if}
         {/each}
       </tbody>
@@ -316,11 +320,15 @@
   {#if shown !== null}{@render opened(shown, pass)}{/if}
 {/snippet}
 
-<!-- A loop's own box on its row (#2947), before its passes or after them. -->
-{#snippet loopBox(rows: readonly KeptRow[])}
-  <tr class="tf-sbs-own">
-    <td colspan="7"><TfLoopBox {rows} {hrefOf} /></td>
-  </tr>
+<!-- What a loop wrote at its own entries (#2947), on its row where it falls: its box alone, or the groups with it. -->
+{#snippet ownAt(groups: StepGroups | null | undefined)}
+  {#if groups}
+    <tr class="tf-sbs-own">
+      <td colspan="7">
+        {#if keptOnly(groups)}<TfLoopBox rows={keptRows(groups.kept)} {hrefOf} />{:else}<TfStepGroups {groups} {item} {hrefOf} own />{/if}
+      </td>
+    </tr>
+  {/if}
 {/snippet}
 
 {#snippet pill(name: string, on: boolean, words: string, title: string)}

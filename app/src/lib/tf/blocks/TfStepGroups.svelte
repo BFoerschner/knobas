@@ -8,7 +8,8 @@
   Its own component so that a loop's pass (#2946) opens into the same groups under its row.
 
   A parameter that repeats (#2947) is drawn lighter, and its group's heading counts them: *2, 1 as in the pass before*,
-  *1, 1 as passed in*. A pass's writes of the names its loop keeps stand in the loop's box under the groups.
+  *1, 1 as passed in*. A pass's writes of the names its loop keeps stand in the loop's box under the groups. On a loop's
+  own row (`own`), what it wrote at its own entries, only the groups that hold something are drawn.
 -->
 <script lang="ts">
   import type { PageLink, ValueWrite } from "../../ipc/entity";
@@ -23,11 +24,14 @@
     groups,
     item,
     hrefOf,
+    own = false,
   }: {
     groups: StepGroups;
     /** The word of the item's kind: *Set in the transfer*. */
     item: string;
     hrefOf: (opens: PageLink) => string | null;
+    /** What a loop wrote at its own entries, on its row (#2947): an empty group is left out, not said *Nothing.* */
+    own?: boolean;
   } = $props();
 
   const words = $derived(groupWords(item));
@@ -36,7 +40,7 @@
 </script>
 
 <div class="tf-sbs-groups">
-  <div class="tf-sbs-params">
+  {#if !own || groups.passedIn.length + groups.cameBack.length > 0}<div class="tf-sbs-params">
     <section class="tf-sbs-group tf-sbs-in">
       <h4><span class="tf-sbs-sign" aria-hidden="true">→</span> {words.passedIn} {@render count(groups.passedIn)}</h4>
       {@render values(groups.passedIn)}
@@ -46,11 +50,11 @@
       <h4><span class="tf-sbs-sign" aria-hidden="true">←</span> {words.cameBack} {@render count(groups.cameBack)}</h4>
       {@render values(groups.cameBack)}
     </section>
-  </div>
-  <section class="tf-sbs-group tf-sbs-set">
+  </div>{/if}
+  {#if !own || groups.set.length > 0}<section class="tf-sbs-group tf-sbs-set">
     <h4><span class="tf-sbs-sign" aria-hidden="true">=</span> {words.set} {@render count(groups.set)}</h4>
     {@render values(groups.set)}
-  </section>
+  </section>{/if}
   {#if groups.kept.length > 0}<TfLoopBox rows={keptRows(groups.kept)} {hrefOf} />{/if}
 </div>
 

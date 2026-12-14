@@ -12,7 +12,7 @@
  * is one row `base` with its entries, in both.
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
-import { keptBy, listEntry, listed } from "./loop-own";
+import { keptBy, listed, listsOf } from "./loop-own";
 import { isLoop, type OpenRows } from "./step-by-step";
 import { sinceBefore, type ValuesBlock } from "./values-by-step";
 
@@ -99,7 +99,9 @@ export function panelOf(block: Pick<ValuesBlock, "columns" | "writes" | "before"
     const holder = columnOf(block.columns, write.entry);
     const keptHere = holder !== undefined && keptBy(holder.keeps, write.name);
     const into = !keptHere ? item : holder === loop ? kept : null;
-    into?.writes.set(write.name, [...(into.writes.get(write.name) ?? []), write]);
+    const mine = into?.writes.get(write.name);
+    if (mine !== undefined) mine.push(write);
+    else into?.writes.set(write.name, [write]);
   }
   const keys = new Set(block.keys ?? []);
   const section = ({ writes, started }: Written, unset: ReadonlySet<string>): PanelValue[] => {
@@ -132,8 +134,9 @@ export function panelOf(block: Pick<ValuesBlock, "columns" | "writes" | "before"
 function fold(values: readonly { value: PanelValue; by: number }[]): PanelValue[] {
   const rows: PanelValue[] = [];
   const lists = new Map<string, { row: PanelValue; by: number; entries: Map<string, HeldValue> }>();
+  const entryOf = listsOf(values.map(({ value }) => value.name));
   for (const { value, by } of values) {
-    const entry = listEntry(value.name);
+    const entry = entryOf(value.name);
     if (entry === null || value.value === undefined) {
       rows.push(value);
       continue;

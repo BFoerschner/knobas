@@ -9,7 +9,7 @@
  */
 import type { ValueColumn, ValueWrite, ViewWindow } from "../../ipc/entity";
 import { thousands } from "../counted";
-import { keptBy, keptRows, loopParts, repeats, type KeptRow, type LoopParts, type Repeat } from "./loop-own";
+import { keptBy, loopParts, repeats, type LoopParts, type Repeat } from "./loop-own";
 import { placedWrites, type ValuesBlock } from "./values-by-step";
 
 /** The block's `view` that draws it *Step by step*, and the one that draws its *Changes* (`knobas_source::view`). */
@@ -155,11 +155,13 @@ export function stepGroups(block: Pick<ValuesBlock, "columns" | "writes">, at: n
   return groups;
 }
 
-/** Each loop's writes by where they stand, worked out once a block (#2947): a column is new with every read. */
-const parted = new WeakMap<ValueColumn, LoopParts>();
+/** Each loop's writes by where they stand, worked out once a block (#2947): its writes and columns are new with every read. */
+const parted = new WeakMap<readonly ValueWrite[], WeakMap<ValueColumn, LoopParts>>();
 export function partsOf(block: Pick<ValuesBlock, "writes">, loop: ValueColumn): LoopParts {
-  let parts = parted.get(loop);
-  if (parts === undefined) parted.set(loop, (parts = loopParts(block, loop)));
+  let loops = parted.get(block.writes);
+  if (loops === undefined) parted.set(block.writes, (loops = new WeakMap()));
+  let parts = loops.get(loop);
+  if (parts === undefined) loops.set(loop, (parts = loopParts(block, loop)));
   return parts;
 }
 
@@ -182,7 +184,7 @@ const none = (): StepGroups => ({ passedIn: [], cameBack: [], set: [], kept: [],
 /**
  * What the open row shows (#2946): a step's groups; a pass's, and those of a loop that ran once, by its one pass; none
  * written in a loop that found nothing, since it ran no pass; `null` for a loop with passes and none open, which lists
- * them instead. A loop's own writes, outside its passes, stand in its boxes (`loopBoxes`, #2947).
+ * them instead. A loop's own writes, outside its passes, stand on its row (`ownGroups`, #2947).
  */
 export function openGroups(block: Pick<ValuesBlock, "columns" | "writes" | "window">, open: OpenRows | null): StepGroups | null {
   if (open === null) return null;
@@ -194,11 +196,17 @@ export function openGroups(block: Pick<ValuesBlock, "columns" | "writes" | "wind
   return straight(column, block.window) ? passGroups(block, column, 0) : null;
 }
 
-/** The rows of a loop's box on its own row (#2947): what it wrote before its passes, and after them. */
-export function loopBoxes(block: Pick<ValuesBlock, "writes">, loop: ValueColumn): { before: KeptRow[]; after: KeptRow[] } {
-  const { before, after } = partsOf(block, loop);
-  return { before: keptRows(before), after: keptRows(after) };
+/**
+ * What a loop's row draws at its own entries (#2947), as `LoopParts.own` places them: before its passes, after pass `k`,
+ * after them. Each is the names the loop keeps, for its box, and any other write in the three groups; `null` where
+ * nothing was written there.
+ */
+export function ownGroups(block: Pick<ValuesBlock, "writes">, loop: ValueColumn): (StepGroups | null)[] {
+  return partsOf(block, loop).own.map((writes) => (writes.length === 0 ? null : grouped(writes, loop.keeps)));
 }
+
+/** Whether `groups` hold only what a loop keeps: its row draws its box alone, without three empty groups. */
+export const keptOnly = ({ passedIn, cameBack, set }: StepGroups): boolean => passedIn.length + cameBack.length + set.length === 0;
 
 /** The words of the three groups, the third naming the item by its kind's word: *Set in the transfer*. */
 export const groupWords = (item: string) => ({ passedIn: "Passed in", cameBack: "Came back", set: `Set in the ${item}` });
