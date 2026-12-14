@@ -100,6 +100,65 @@ pub enum DirectField {
         #[serde(default)]
         edited: Option<SecretText>,
     },
+    /// A loose-file field (spec #2879, #2883, `knobas:adapter@1.16.0`): its
+    /// loose file's key as the value `read`, and its bytes as `edited`, in
+    /// the character set the reader picked, at most
+    /// [`BYTES_CAP`](crate::view::BYTES_CAP). Unchanged, they are the bytes
+    /// as read, so an adapter needs no second rule for an unchanged file;
+    /// `None` is a file never read whole (too large, no longer there), which
+    /// the reader could not change. A component built against an earlier
+    /// minor is never handed one.
+    Bytes {
+        id: String,
+        read: String,
+        #[serde(default)]
+        edited: Option<DirectBytes>,
+    },
+}
+
+/// The bytes a [`DirectField::Bytes`] carries (#2883): base64 on the wire
+/// (`string` in TypeScript), and a `Debug` that names only how many there
+/// are, so a log line of the action never holds a message.
+#[derive(Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export_to = "entity.ts", type = "string")]
+pub struct DirectBytes(Vec<u8>);
+
+impl DirectBytes {
+    /// Wrap the bytes as edited.
+    #[must_use]
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// The bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for DirectBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+impl Serialize for DirectBytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use base64::Engine as _;
+        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for DirectBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use base64::Engine as _;
+        let text = String::deserialize(deserializer)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(text.as_bytes())
+            .map(Self)
+            .map_err(|error| serde::de::Error::custom(format!("bytes that are no base64: {error}")))
+    }
 }
 
 impl DirectField {
@@ -107,7 +166,9 @@ impl DirectField {
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            DirectField::Plain { id, .. } | DirectField::Secret { id, .. } => id,
+            DirectField::Plain { id, .. }
+            | DirectField::Secret { id, .. }
+            | DirectField::Bytes { id, .. } => id,
         }
     }
 
@@ -122,7 +183,17 @@ impl DirectField {
     pub fn secret(&self) -> Option<&SecretText> {
         match self {
             DirectField::Secret { edited, .. } => edited.as_ref(),
-            DirectField::Plain { .. } => None,
+            DirectField::Plain { .. } | DirectField::Bytes { .. } => None,
+        }
+    }
+
+    /// The bytes as edited of a loose-file field (#2883), where they were
+    /// read whole.
+    #[must_use]
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            DirectField::Bytes { edited, .. } => edited.as_ref().map(DirectBytes::bytes),
+            DirectField::Plain { .. } | DirectField::Secret { .. } => None,
         }
     }
 
@@ -131,7 +202,7 @@ impl DirectField {
     pub fn edited(&self) -> Option<&str> {
         match self {
             DirectField::Plain { edited, .. } => Some(edited),
-            DirectField::Secret { .. } => None,
+            DirectField::Secret { .. } | DirectField::Bytes { .. } => None,
         }
     }
 }
@@ -164,13 +235,23 @@ impl DirectAction {
         self.fields.iter().filter_map(DirectField::secret)
     }
 
-    /// The value as edited of the field `id`, where it is no secret.
+    /// The value as edited of the field `id`, where it is text and no secret.
     #[must_use]
     pub fn edited(&self, id: &str) -> Option<&str> {
         self.fields
             .iter()
             .find(|field| field.id() == id)
             .and_then(DirectField::edited)
+    }
+
+    /// The bytes as edited of the loose-file field `id` (#2883), where they
+    /// were read whole.
+    #[must_use]
+    pub fn bytes(&self, id: &str) -> Option<&[u8]> {
+        self.fields
+            .iter()
+            .find(|field| field.id() == id)
+            .and_then(DirectField::bytes)
     }
 }
 
@@ -313,6 +394,55 @@ mod tests {
             serde_json::from_value(json!({ "kind": "secret", "id": "gate", "set": false }))
                 .unwrap();
         assert_eq!(empty.secret(), None);
+    }
+
+    /// #2883 (1.16.0): a loose-file field crosses as bytes, its key as the
+    /// value read and its bytes as edited in base64; `None` is a file never
+    /// read whole, so unchanged. Its `Debug` names only how many bytes.
+    #[test]
+    fn a_loose_file_field_crosses_as_its_key_and_its_bytes() {
+        let edifact = b"NAD+BY+++M\xfcller GmbH'".to_vec();
+        let action = DirectAction {
+            id: "recover".into(),
+            entity: "yard:T-4711".into(),
+            address: None,
+            fields: vec![
+                DirectField::Bytes {
+                    id: "ordersOut".into(),
+                    read: "T-4711-m2".into(),
+                    edited: Some(DirectBytes::new(edifact.clone())),
+                },
+                DirectField::Bytes {
+                    id: "manifestOut".into(),
+                    read: "T-4711-big".into(),
+                    edited: None,
+                },
+            ],
+        };
+        let wire = serde_json::to_value(&action).unwrap();
+        assert_eq!(
+            wire["fields"],
+            json!([
+                { "kind": "bytes", "id": "ordersOut", "read": "T-4711-m2", "edited": "TkFEK0JZKysrTfxsbGVyIEdtYkgn" },
+                { "kind": "bytes", "id": "manifestOut", "read": "T-4711-big", "edited": null },
+            ])
+        );
+        let back: DirectAction = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, action);
+        assert_eq!(action.bytes("ordersOut"), Some(edifact.as_slice()));
+        assert_eq!(action.bytes("manifestOut"), None);
+        assert_eq!(action.edited("ordersOut"), None, "no text");
+        assert!(!action.fields[0].is_secret());
+        let printed = format!("{action:?}");
+        assert!(!printed.contains("ller") && printed.contains("<21 bytes>"), "{printed}");
+        // Left out, it is unchanged; base64 that doesn't decode is refused.
+        let unread: DirectField =
+            serde_json::from_value(json!({ "kind": "bytes", "id": "a", "read": "k" })).unwrap();
+        assert_eq!(unread, DirectField::Bytes { id: "a".into(), read: "k".into(), edited: None });
+        assert!(
+            serde_json::from_value::<DirectField>(json!({ "kind": "bytes", "id": "a", "read": "k", "edited": "%%" }))
+                .is_err()
+        );
     }
 
     /// #2874: the answer is *done*, with an optional line, or *refused*,

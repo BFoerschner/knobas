@@ -566,6 +566,14 @@ impl SourceView {
                     .filter_map(HeldValue::file)
                     .collect(),
                 Block::Picture { file, .. } => vec![file],
+                // A form's loose-file field (#2883).
+                Block::Form { fields, .. } => fields
+                    .iter()
+                    .filter_map(|field| match &field.kind {
+                        FormKind::LooseFile { file } => Some(file),
+                        _ => None,
+                    })
+                    .collect(),
                 _ => continue,
             };
             for file in files {
@@ -1198,7 +1206,8 @@ impl SourceView {
                     FormKind::Text { .. }
                     | FormKind::LongText { .. }
                     | FormKind::OnOff { .. }
-                    | FormKind::Secret { .. } => {}
+                    | FormKind::Secret { .. }
+                    | FormKind::LooseFile { .. } => {}
                 }
             }
             for (what, action) in [("save", Some(save)), ("test", test.as_ref())] {
@@ -1231,6 +1240,69 @@ impl SourceView {
                     "the test of form {form} is source action {:?}, which the descriptor does not declare \
                      as a direct check: add {{\"id\": {:?}, \"check\": true}} to `direct_actions`",
                     test.id, test.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every loose-file field of the view's forms (spec #2879,
+    /// #2883, `knobas:adapter@1.16.0`) names a loose file by a key and a
+    /// path that are not blank, which the shell hands back to the byte read
+    /// and shows; and whether a form that holds one is saved by an action
+    /// `direct`, the descriptor's
+    /// [`direct_actions`](crate::SourceDescriptor::direct_actions), declares
+    /// and no check, since a changed loose file always goes as a direct
+    /// write and never enters the queue. Battery clause 50.
+    ///
+    /// # Errors
+    ///
+    /// The first field or form that breaks it, in words.
+    pub fn check_loose_fields(&self, direct: &[crate::direct::DirectDecl]) -> Result<(), String> {
+        let mut n = 0;
+        for block in self.every_block() {
+            let Block::Form {
+                title,
+                fields,
+                save,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            n += 1;
+            let form = title
+                .as_ref()
+                .map_or_else(|| n.to_string(), |t| format!("{t:?}"));
+            let mut held = None;
+            for field in fields {
+                let FormKind::LooseFile { file } = &field.kind else {
+                    continue;
+                };
+                let id = &field.id;
+                if file.key.trim().is_empty() {
+                    return Err(format!(
+                        "loose-file field {id:?} of form {form} names a loose file with a blank key: give it \
+                         the key your byte read answers it by"
+                    ));
+                }
+                if file.path.trim().is_empty() {
+                    return Err(format!(
+                        "loose-file field {id:?} of form {form} names loose file {:?} with a blank path: it \
+                         is what the field shows the file as",
+                        file.key
+                    ));
+                }
+                held.get_or_insert(id);
+            }
+            if let Some(id) = held
+                && !direct.iter().any(|decl| decl.id == save.id && !decl.check)
+            {
+                return Err(format!(
+                    "form {form} holds the loose-file field {id:?} and is saved by source action {:?}, which \
+                     the descriptor does not declare as a direct write: a changed loose file is sent \
+                     directly, never queued, so add {{\"id\": {:?}}} to `direct_actions`, with no `check`",
+                    save.id, save.id
                 ));
             }
         }
@@ -3778,6 +3850,19 @@ pub enum FormKind {
     Secret {
         set: bool,
     },
+    /// A loose file (spec #2879, #2883, `knobas:adapter@1.16.0`): a
+    /// message, edited as text and handed back as bytes. The view names it
+    /// and carries none of its bytes; the shell reads them through
+    /// [`Source::loose_bytes`](crate::Source::loose_bytes) when the form is
+    /// drawn on a press, and keeps them for the session where it never
+    /// changes. Its key and path are not blank (battery clause 50), and a
+    /// *Save* that changes it is a direct write, so a form that holds one is
+    /// saved by an action the descriptor declares direct and no check
+    /// (clause 50). A component built against an earlier minor has the
+    /// field dropped by the host.
+    LooseFile {
+        file: LooseFile,
+    },
 }
 
 /// A source action a [`Block::Form`] sends (spec #2870): *Save*, which is
@@ -5084,6 +5169,74 @@ mod tests {
             error.contains("the toolbar offers source action \"recover\", which the descriptor declares direct only"),
             "{error}"
         );
+    }
+
+    /// #2883 (1.16.0, clause 50): a loose-file field carries a loose file,
+    /// `{"type": "loose_file", "file": …}`, which names a key and a path,
+    /// and a form that holds one is saved by a direct write; its item is of
+    /// a kind the source declares (clause 43), as any loose file's is.
+    #[test]
+    fn a_loose_file_field_names_a_loose_file_and_is_saved_direct() {
+        let direct = [crate::direct::DirectDecl::new("recover").only()];
+        let recovery = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut form = serde_json::json!({
+                "type": "form", "item": "yard:T-4711",
+                "fields": [
+                    { "id": "status", "label": "status", "kind": { "type": "text", "value": "held" } },
+                    { "id": "ordersOut", "label": "ordersOut", "kind": { "type": "loose_file",
+                      "file": { "key": "T-4711-m2", "path": "Load/ordersOut", "content_type": "application/edifact",
+                                "size": 185, "unchanging": true } } },
+                ],
+                "save": { "id": "recover", "label": "Recover" },
+            });
+            change(&mut form);
+            SourceView::new(vec![section(vec![serde_json::from_value(form).unwrap()])])
+        };
+        let view = recovery(&|_| {});
+        assert_eq!(view.check_loose_fields(&direct), Ok(()));
+        let Block::Form { fields, .. } = &view.sections[0].blocks[0] else {
+            panic!("a form")
+        };
+        let FormKind::LooseFile { file } = &fields[1].kind else {
+            panic!("a loose-file field: {:?}", fields[1].kind)
+        };
+        assert_eq!((file.key.as_str(), file.size), ("T-4711-m2", Some(185)));
+        assert_eq!(
+            serde_json::to_value(&fields[1].kind).unwrap(),
+            serde_json::json!({ "type": "loose_file", "file": { "key": "T-4711-m2", "path": "Load/ordersOut",
+                "content_type": "application/edifact", "size": 185, "unchanging": true } })
+        );
+        let refused = |change: &dyn Fn(&mut serde_json::Value), direct: &[crate::direct::DirectDecl], why: &str| {
+            let error = recovery(change).check_loose_fields(direct).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        refused(
+            &|f| f["fields"][1]["kind"]["file"]["key"] = " ".into(),
+            &direct,
+            "loose-file field \"ordersOut\" of form 1 names a loose file with a blank key",
+        );
+        refused(
+            &|f| f["fields"][1]["kind"]["file"]["path"] = "".into(),
+            &direct,
+            "loose-file field \"ordersOut\" of form 1 names loose file \"T-4711-m2\" with a blank path",
+        );
+        for queued in [
+            vec![],
+            vec![crate::direct::DirectDecl::new("recover").checking()],
+        ] {
+            refused(
+                &|_| {},
+                &queued,
+                "form 1 holds the loose-file field \"ordersOut\" and is saved by source action \"recover\", \
+                 which the descriptor does not declare as a direct write",
+            );
+        }
+        // Its item, where it names one, is of a kind the source declares.
+        let held = recovery(&|f| {
+            f["fields"][1]["kind"]["file"]["item"] = serde_json::json!({ "kind": "parcel", "key": "p-1" });
+        });
+        let error = held.check_loose_items(&["transfer"]).unwrap_err();
+        assert!(error.contains("loose file \"T-4711-m2\" names an item of kind \"parcel\""), "{error}");
     }
 
     /// #2872: a form whose *Save* the credential can't make is drawn with it
