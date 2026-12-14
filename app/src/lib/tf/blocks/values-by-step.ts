@@ -47,6 +47,21 @@ export const sideWords = (side: WriteSide): string => (side === "in" ? "passed i
 export const lineOf = ({ local, side }: { local?: string | undefined; side?: WriteSide | undefined }): string | undefined =>
   local ?? (side === undefined ? undefined : sideWords(side));
 
+/**
+ * The block as the grid, *At a step* and *Changes* draw it (#2946): a loop's passes as columns of their own, as a block
+ * of flat columns from an older adapter is drawn, each column a step. A loop's entries before its first pass, its own,
+ * are a column of the loop's ahead of them; a loop that found nothing is its own column.
+ */
+export function flatBlock(block: ValuesBlock): ValuesBlock {
+  if (!block.columns.some((column) => (column.passes?.length ?? 0) > 0)) return block;
+  const columns = block.columns.flatMap(({ passes, ...column }): ValueColumn[] => {
+    if (passes === undefined || passes.length === 0) return [column];
+    const lead = passes[0]!.first > column.first ? [{ ...column, last: passes[0]!.first - 1 }] : [];
+    return [...lead, ...passes];
+  });
+  return { ...block, columns };
+}
+
 /** The block's writes, in order, each with the column it falls in. */
 export function placedWrites({ columns, writes }: Pick<ValuesBlock, "columns" | "writes">): PlacedWrite[] {
   let column = -1;

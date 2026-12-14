@@ -317,6 +317,15 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-span > i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-2); }
 .tf-sbs-row.tf-sbs-err .tf-sbs-span > i { background: var(--err); }
 .tf-sbs-row.tf-sbs-info .tf-sbs-span > i { background: var(--info); }
+/* A loop (#2946): how often it ran beside its name, and its passes as rows under it, set in, on the open step's tint. */
+.tf-sbs-times { display: inline-block; padding: 0 5px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; line-height: 16px; vertical-align: 1px; }
+.tf-sbs-row.tf-sbs-pass > * { background: var(--sheet-2); border-bottom-color: transparent; }
+.tf-sbs-row.tf-sbs-pass > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-row.tf-sbs-pass.tf-sbs-on > *, .tf-sbs-row.tf-sbs-pass:hover > * { background: var(--muted-bg); }
+.tf-sbs-row.tf-sbs-pass .tf-sbs-name { font-weight: var(--wt-ui, 400); }
+.tf-sbs-of { font-weight: 600; }
+.tf-sbs-label { color: var(--ink); }
+.tf-sbs-open.tf-sbs-pass > td { padding-left: 60px; }
 .tf-sbs-open > td { height: auto; padding: 4px 12px 14px 36px; white-space: normal; overflow: visible; background: var(--sheet-2); box-shadow: inset 3px 0 0 var(--ink); }
 .tf-sbs-groups { display: grid; gap: 10px; }
 .tf-sbs-params { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); border: 1px dashed var(--muted); border-radius: 6px; overflow: hidden; }

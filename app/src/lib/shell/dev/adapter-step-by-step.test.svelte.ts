@@ -23,7 +23,7 @@ test("Variables draws its steps folded, and a press anywhere on a row opens it a
   await openStepByStep(LOAD);
   expect(valuesViews(), "the block fixes its view: no switch").toEqual([]);
   const rows = stepByStep();
-  expect(rows.map(([number, name]) => `${number} ${name}`)).toEqual(["1 Pick Yard pick", "2 Lift Crane move", "3 Lash Lashing", "4 Seal Customs seal", "5 Sail Departure"]);
+  expect(rows.map(([number, name]) => `${number} ${name}`)).toEqual(["1 Pick Yard pick", "2 Lift Crane move", "3 Lash ×1 Lashing, once for each lashing gang", "4 Seal ×0 Customs seal, once for each customs hold", "5 Sail Departure"]);
   expect(rows[0]![2]).toBe("+0 ms");
   expect(rows.every(([, , began, took]) => /^\+\d/.test(began!) && /^\d/.test(took!))).toBe(true);
   expect(stepByStep.open()).toBeNull();
@@ -114,10 +114,12 @@ test("a block without view keeps the grid, At a step and Changes, and a paramete
   const drawn = [...grid.querySelectorAll(".tf-vbs-params tr")].find((row) => text(row.querySelector("th")?.children[0]) === "unit")!;
   expect(drawn.querySelectorAll(".tf-vbs-line").length, "no line runs on after a parameter").toBe(0);
   expect(drawn.querySelectorAll(".tf-vbs-gone").length, "nor is it gone").toBe(0);
-  expect(unit!.cells.filter((cell) => cell !== "").length, "one value in each step's column").toBe(5);
+  // *Seal*, a loop that found nothing (#2946), is passed nothing.
+  expect(unit!.cells.filter((cell) => cell !== "").length, "one value in each column of a step passed one").toBe(4);
 
   valuesViews.show("At a step");
-  press(atStep.step("Lash"));
+  // *Lash*, a loop of one pass (#2946), is its pass's column here, as a loop's passes are.
+  press(atStep.step("gang 1"));
   const listed = atStep().rows.map((row) => row[0]);
   // Lash's own unit is listed as written there; the one passed into Lift is no value Lash still holds.
   expect(listed.filter((name) => name?.startsWith("unit"))).toEqual(["unit passed in"]);

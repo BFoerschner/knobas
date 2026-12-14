@@ -283,31 +283,89 @@ const parameter = (side: WriteSide, name: string, text: string, expression?: str
   ...(expression === undefined ? {} : { expression }),
 });
 
+/** One step of a run as *Step by step* draws it (#2946), as the fixture's `variables::RunStep`: a span, or a loop over its passes. */
+interface RunStep {
+  span: Span;
+  loop: string | undefined;
+  passes: Span[];
+}
+
+/** Each loop of the yard (#2946), as the fixture's `variables::LOOPS`: `[flow's step, label, kind, loop]`. */
+const LOOPS: [string, string, string, string][] = [
+  [COUNT, "Count bays", "Subflow", "once for each bay of the lane"],
+  [TALLY, "Weigh boxes", "Subflow", "once for each box on the wagon"],
+  ["Lash", "Lash", "Lashing", "once for each lashing gang"],
+  ["Seal", "Seal", "Customs seal", "once for each customs hold"],
+];
+
+/** Whether `span` is the loop that found nothing (#2946), as the fixture's `variables::found_nothing`: passed nothing, handing nothing back. */
+const foundNothing = (span: Span): boolean => span.pass === null && span.label === "Seal";
+
+/** The steps of a run of flow `flow` from its `spans` (#2946), as the fixture's `variables::steps`. */
+function stepsOf(flow: string, spans: readonly Span[]): RunStep[] {
+  const steps: RunStep[] = [];
+  const found = (name: string) => LOOPS.find(([of]) => of === name);
+  for (const span of spans) {
+    if (span.pass !== null) {
+      const open = steps.at(-1);
+      if (open !== undefined && open.passes.at(-1)?.pass != null) {
+        open.span = { ...open.span, last: span.last, tone: span.tone };
+        open.passes.push(span);
+        continue;
+      }
+      const [, label, , loop] = found(flow)!;
+      steps.push({ span: { ...span, label }, loop, passes: [span] });
+      continue;
+    }
+    const loop = found(span.label);
+    steps.push({ span, loop: loop?.[3], passes: loop === undefined || span.label !== "Lash" ? [] : [{ ...span, label: "gang 1" }] });
+  }
+  return steps;
+}
+
 /**
  * What the steps of a transfer's run are as *Step by step* draws them (#2942), as the fixture's `variables::Run`: every
- * step and pass of the whole trace, so a number holds across windows, when each began and ended, and its parameters.
+ * step of the whole trace, a loop's passes inside it (#2946), so a number holds across windows, when each began and
+ * ended, and its parameters.
  */
-function runOf(trace: readonly Entry[]) {
+function runOf(flow: string, trace: readonly Entry[]) {
   const spans = spansOf(trace);
   const began = spans.map(({ first }) => trace[first]!.at);
   const rested = endsOf(trace) === undefined ? undefined : trace.at(-1)?.at;
   const ended = (n: number) => began[n + 1] ?? (n + 1 === spans.length ? rested : undefined);
   const iso = (ms: number) => new Date(ms).toISOString();
+  const steps: { from: number; to: number; kind: string }[] = [];
+  for (const step of stepsOf(flow, spans)) {
+    const from = steps.at(-1)?.to ?? -1;
+    const of = Math.max(1, step.passes.filter(({ pass }) => pass !== null).length);
+    const looped = step.passes[0]?.pass != null;
+    steps.push({ from: from + 1, to: from + of, kind: looped ? LOOPS.find(([name]) => name === flow)![2] : (KINDS[trace[step.span.first]!.stepName] ?? "Scale read") });
+  }
+  const spanAt = (first: number) => spans.findIndex((span) => span.first <= first && first <= span.last);
+  const times = (from: number, to: number) => {
+    const end = ended(to);
+    return { began: iso(began[from]!), ...(end === undefined ? {} : { ended: iso(end) }) };
+  };
   return {
     describe(first: number): Pick<ValueColumn, "number" | "kind" | "began" | "ended"> {
-      const n = spans.findIndex((span) => span.first <= first && first <= span.last);
-      if (n < 0) return {};
-      const end = ended(n);
-      return { number: String(n + 1), kind: KINDS[trace[spans[n]!.first]!.stepName] ?? "Scale read", began: iso(began[n]!), ...(end === undefined ? {} : { ended: iso(end) }) };
+      const span = spanAt(first);
+      const n = steps.findIndex(({ from, to }) => from <= span && span <= to);
+      if (span < 0 || n < 0) return {};
+      return { number: String(n + 1), kind: steps[n]!.kind, ...times(steps[n]!.from, steps[n]!.to) };
+    },
+    /** When the pass at entry `first` began and ended (#2946). */
+    times(first: number): Pick<ValueColumn, "began" | "ended"> {
+      const n = spanAt(first);
+      return n < 0 ? {} : times(n, n);
     },
     passedIn({ container }: About, at: number) {
       const span = spans.find(({ first }) => first === at);
-      if (span === undefined) return [];
+      if (span === undefined || foundNothing(span)) return [];
       return [parameter("in", "unit", container, "$container"), ...(span.pass === null ? [] : [parameter("in", "pass", String(span.pass), "position()")])];
     },
     cameBack(at: number) {
       const n = spans.findIndex(({ last }) => last === at);
-      if (n <= 0 || ended(n) === undefined) return [];
+      if (n <= 0 || ended(n) === undefined || foundNothing(spans[n]!)) return [];
       return [parameter("out", "outcome", REST[spans[n]!.tone] ?? "held")];
     },
   };
@@ -332,12 +390,17 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
   const last = end - 1;
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
-  const run = runOf(trace);
+  const run = runOf(about.flow, trace);
+  const column = ({ label, tone, first, last }: Span): ValueColumn => ({ label, tone, first, last, state: opening(first) });
   return {
     type: "values_by_step",
     view: "step_by_step",
     pick: STEP_PICK,
-    columns: spansOf(trace, first, last).map(({ label, tone, first, last }) => ({ label, tone, first, last, state: opening(first), ...run.describe(first) })),
+    columns: stepsOf(about.flow, spansOf(trace, first, last)).map(({ span, loop, passes }) => ({
+      ...column(span),
+      ...run.describe(span.first),
+      ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...column(pass), ...run.times(pass.first) })) }),
+    })),
     writes: trace.slice(first, end).flatMap(({ at, changes }, n) => {
       const stamp = (write: Omit<ValueWrite, "entry" | "at">): ValueWrite => ({ ...write, entry: first + n, at: new Date(at).toISOString() });
       return [

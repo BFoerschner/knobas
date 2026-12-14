@@ -6342,7 +6342,24 @@ began?: string,
  * When it ended, in RFC 3339 (1.16.0). A running step has none, and its
  * *Took* counts on. Left out when `None`.
  */
-ended?: string, };
+ended?: string, 
+/**
+ * What the step loops over, as a line, such as `once for each
+ * $created_msg/entry` (spec #2939, #2946, 1.16.0): it makes the column
+ * a loop, drawn with how often it ran (`×10`), even one whose `passes`
+ * are empty because it found nothing. Not blank (battery clause 44).
+ * Left out when `None`.
+ */
+loop?: string, 
+/**
+ * The loop's passes, in order (spec #2939, #2946, 1.16.0), each a
+ * column of the same shape with its `label`, as a [`Step`]'s passes are
+ * since 1.14.0. They lie inside the loop's entries, apart and in order,
+ * and a pass has no passes of its own (battery clause 44). The loop's
+ * entries outside every pass are its own. Left out when empty, so a
+ * column without passes is as it was.
+ */
+passes?: Array<ValueColumn>, };
 
 /**
  * One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,

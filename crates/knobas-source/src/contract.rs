@@ -1170,7 +1170,10 @@ pub async fn walk_page_views(
     //     only keys its page names opened; from 1.16.0 (spec #2939, #2942)
     //     its `view` one of `step_by_step` and `changes`, its `pick` a key
     //     its page names, a parameter (a write with a `side`) with an
-    //     `after`, and an `expression` at most `EXPRESSION` bytes -- see
+    //     `after`, an `expression` at most `EXPRESSION` bytes, and
+    //     (#2946) a loop's `loop` line not blank and its nested `passes`
+    //     inside it, apart and in order, labelled, on its page's keys and
+    //     with no passes of their own -- see
     //     `SourceView::check_values_by_step`. On the same addresses,
     //     the tabs among them, and on every item's detail, which names no
     //     keys. An item a held loose file names falls under 43.

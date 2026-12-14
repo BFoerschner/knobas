@@ -30,11 +30,11 @@
   import TfValueHistory from "./TfValueHistory.svelte";
   import { CHANGES, STEP_BY_STEP } from "./step-by-step";
   import TfStepByStep from "./TfStepByStep.svelte";
-  import { focusColumn, lineOf, standsColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
+  import { flatBlock, focusColumn, lineOf, standsColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
   import { BEFORE, changesOf, firstView, narrowed, pickedColumn, VIEWS, type OpenedHistory, type OpenHistory } from "./values-views";
 
   let {
-    block,
+    block: nested,
     kept,
     place = null,
     keys = null,
@@ -57,6 +57,8 @@
     hrefAt: ((state: Record<string, string[]>) => string) | null;
   } = $props();
 
+  /** The block with a loop's passes as columns of their own (#2946), as every view but *Step by step* draws it. */
+  const block = $derived(flatBlock(nested));
   const rows = $derived(valueRows(block));
   const changes = $derived(changesOf(block));
   const focus = $derived(focusColumn(block));
@@ -128,7 +130,7 @@
 
 <div class="tf-vbs" bind:this={root}>
   {#if fixed === STEP_BY_STEP}
-    <TfStepByStep {block} {place} {keys} {item} {hrefOf} />
+    <TfStepByStep block={nested} {place} {keys} {item} {hrefOf} />
   {:else if rows.length === 0}
     <p class="tf-item-meta">No values are recorded.{#if block.window !== undefined}{" "}Showing {windowWords(block.window)}.{/if}</p>
   {:else if view !== undefined}

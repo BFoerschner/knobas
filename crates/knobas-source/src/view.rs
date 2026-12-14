@@ -744,7 +744,9 @@ impl SourceView {
     /// the view state its page names; and (spec #2939, #2942) its `view`
     /// one of [`VALUES_VIEWS`], its `pick` one of `keys`, each write with a
     /// `side` holding an `after`, and each `expression` at most
-    /// [`EXPRESSION`] bytes. Battery clause 44.
+    /// [`EXPRESSION`] bytes; and (#2946) a loop's `loop` line not blank, and
+    /// its `passes` inside it, apart and in order, labelled, on `keys` and
+    /// with no passes of their own. Battery clause 44.
     ///
     /// # Errors
     ///
@@ -2541,6 +2543,23 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ended: Option<String>,
+    /// What the step loops over, as a line, such as `once for each
+    /// $created_msg/entry` (spec #2939, #2946, 1.16.0): it makes the column
+    /// a loop, drawn with how often it ran (`×10`), even one whose `passes`
+    /// are empty because it found nothing. Not blank (battery clause 44).
+    /// Left out when `None`.
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    #[ts(rename = "loop", optional)]
+    pub looped: Option<String>,
+    /// The loop's passes, in order (spec #2939, #2946, 1.16.0), each a
+    /// column of the same shape with its `label`, as a [`Step`]'s passes are
+    /// since 1.14.0. They lie inside the loop's entries, apart and in order,
+    /// and a pass has no passes of its own (battery clause 44). The loop's
+    /// entries outside every pass are its own. Left out when empty, so a
+    /// column without passes is as it was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ValueColumn>>", optional)]
+    pub passes: Vec<ValueColumn>,
 }
 
 /// The [`Block::ValuesByStep`] `view` that draws it *Step by step* (spec
@@ -2691,6 +2710,58 @@ fn check_columns(
         if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
             return Err(format!(
                 "column {label:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})"
+            ));
+        }
+        if column.looped.as_ref().is_some_and(|line| line.trim().is_empty()) {
+            return Err(format!(
+                "column {label:?} says it loops over a blank line: say what it runs over, or leave out `loop`"
+            ));
+        }
+        check_passes(column, keys)?;
+    }
+    Ok(())
+}
+
+/// Whether the passes of `loop_`, a column of a [`Block::ValuesByStep`], lie
+/// inside its entries, apart and in order, each labelled, on the page's keys
+/// and without passes of its own (spec #2939, #2946). Battery clause 44.
+fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
+    let of = &loop_.label;
+    let mut ended: Option<u64> = None;
+    for (n, pass) in loop_.passes.iter().enumerate() {
+        let ValueColumn {
+            label, first, last, ..
+        } = pass;
+        if label.trim().is_empty() {
+            return Err(format!(
+                "pass {n} of column {of:?} (entries {first} to {last}) has a blank label: say what it \
+                 worked on, as a step's passes do"
+            ));
+        }
+        if first > last || *first < loop_.first || *last > loop_.last {
+            return Err(format!(
+                "pass {label:?} of column {of:?} covers entries {first} to {last}, outside its loop ({} to \
+                 {}): a loop's column covers every entry of its passes",
+                loop_.first, loop_.last
+            ));
+        }
+        if let Some(ended) = ended.filter(|ended| first <= ended) {
+            return Err(format!(
+                "pass {label:?} of column {of:?} begins at entry {first}, and the pass before it ends at \
+                 {ended}: passes stand in order and apart"
+            ));
+        }
+        ended = Some(*last);
+        if !pass.passes.is_empty() {
+            return Err(format!(
+                "pass {label:?} of column {of:?} has passes of its own: a loop inside a loop is not drawn"
+            ));
+        }
+        let named = pass.state.iter().flat_map(|state| state.keys());
+        if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
+            return Err(format!(
+                "pass {label:?} of column {of:?} sets key {key:?}, which its page does not name in \
+                 `state_keys` ({keys:?})"
             ));
         }
     }
@@ -4171,6 +4242,20 @@ mod tests {
                     kind: None,
                     began: None,
                     ended: None,
+                    looped: Some("once for each box".into()),
+                    passes: vec![ValueColumn {
+                        label: "box 1".into(),
+                        tone: Tone::Ok,
+                        first: 27,
+                        last: 28,
+                        state: None,
+                        number: None,
+                        kind: None,
+                        began: None,
+                        ended: None,
+                        looped: None,
+                        passes: Vec::new(),
+                    }],
                 }],
                 writes: vec![ValueWrite {
                     name: "statusIn".into(),
@@ -4823,7 +4908,14 @@ mod tests {
                     "number": "6", "kind": "Service call",
                     "began": "2026-12-01T11:59:40.500Z", "ended": "2026-12-01T11:59:41Z",
                 },
-                { "label": "7", "tone": "err", "first": 31, "last": 33 },
+                {
+                    "label": "7", "tone": "err", "first": 31, "last": 33,
+                    "loop": "once for each box on the wagon",
+                    "passes": [
+                        { "label": "box 1", "tone": "ok", "first": 31, "last": 32, "passes": [] },
+                        { "label": "box 2", "tone": "err", "first": 33, "last": 33, "state": { "tab": ["trace"] } },
+                    ],
+                },
             ],
             "writes": [
                 { "name": "status", "entry": 27, "at": "2026-12-01T11:59:40.250Z", "after": text("open") },
@@ -5001,6 +5093,43 @@ mod tests {
                 "/columns/1/label",
                 json!(" "),
                 "column 1 (entries 31 to 33) has a blank label",
+            ),
+            // A loop's passes (#2946): inside it, apart and in order, each
+            // labelled, none a loop of its own.
+            (
+                "/columns/1/passes/1/last",
+                json!(34),
+                "pass \"box 2\" of column \"7\" covers entries 33 to 34, outside its loop (31 to 33)",
+            ),
+            (
+                "/columns/1/passes/1/first",
+                json!(32),
+                "pass \"box 2\" of column \"7\" begins at entry 32, and the pass before it ends at 32",
+            ),
+            (
+                "/columns/1/passes/0/first",
+                json!(30),
+                "pass \"box 1\" of column \"7\" covers entries 30 to 32, outside its loop (31 to 33)",
+            ),
+            (
+                "/columns/1/passes/0/passes",
+                json!([{ "label": "inner", "tone": "ok", "first": 31, "last": 31 }]),
+                "pass \"box 1\" of column \"7\" has passes of its own: a loop inside a loop is not drawn",
+            ),
+            (
+                "/columns/1/passes/1/label",
+                json!(""),
+                "pass 1 of column \"7\" (entries 33 to 33) has a blank label",
+            ),
+            (
+                "/columns/1/passes/1/state",
+                json!({ "entry": ["33"] }),
+                "pass \"box 2\" of column \"7\" sets key \"entry\"",
+            ),
+            (
+                "/columns/1/loop",
+                json!(" "),
+                "column \"7\" says it loops over a blank line",
             ),
             (
                 "/before",

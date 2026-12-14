@@ -337,20 +337,35 @@ pub fn values_by_step(
     shown: &Shown,
 ) -> Json {
     let (first, last) = (shown.first, shown.end - 1);
-    let run = Run::of(trace);
-    let columns: Vec<Json> = spans(trace, (first, last))
-        .into_iter()
-        .map(|span| {
-            let mut column = json!({
-                "label": span.label, "tone": span.tone, "first": span.first, "last": span.last,
-                "state": shown.opening(span.first),
-            });
-            if cfg!(since_1_16) {
-                run.describe(trace, span.first, &mut column);
-            }
-            column
+    let run = Run::of(about.flow, trace);
+    let column_of = |span: &Span| {
+        json!({
+            "label": span.label, "tone": span.tone, "first": span.first, "last": span.last,
+            "state": shown.opening(span.first),
         })
-        .collect();
+    };
+    let shown_spans = spans(trace, (first, last));
+    let columns: Vec<Json> = if cfg!(since_1_16) {
+        steps(about.flow, &shown_spans)
+            .into_iter()
+            .map(|step| {
+                let mut column = column_of(&step.span);
+                run.describe(step.span.first, &mut column);
+                if let Some(line) = step.looped {
+                    column["loop"] = json!(line);
+                    let pass_of = |pass: &Span| {
+                        let mut column = column_of(pass);
+                        run.times(pass.first, &mut column);
+                        column
+                    };
+                    column["passes"] = step.passes.iter().map(pass_of).collect();
+                }
+                column
+            })
+            .collect()
+    } else {
+        shown_spans.iter().map(column_of).collect()
+    };
     let value = |value: &Value| held(transfer, about.flow, value, shown);
     let mut writes: Vec<Json> = Vec::new();
     for (entry, at) in trace[first..=last].iter().zip(first..) {
@@ -412,10 +427,81 @@ pub fn values_by_step(
 /// trace, read as an `entry` is for the window that holds it.
 pub const PICK: &str = "step";
 
+/// One step of a run as *Step by step* draws it (spec #2939, #2946, from the
+/// 1.16.0 build on): a span, or a loop over the spans of its passes.
+struct RunStep {
+    /// The step, or the whole loop: its label, its tone (its last pass's),
+    /// and the entries of its passes.
+    span: Span,
+    /// What a loop runs over; `None` for a step that is none.
+    looped: Option<&'static str>,
+    /// A loop's passes, in order: none where it found nothing.
+    passes: Vec<Span>,
+}
+
+/// What each loop of the yard is called, says it runs over, and the kind
+/// beside its name: `(flow's step, label, kind, loop)` (#2946). A `Count`'s
+/// bays and a `Tally`'s boxes are the passes of its loop. `Lash`, where a
+/// flow has it, is a loop that ran once, its one pass the step, and `Seal` a
+/// loop that found nothing, so both show however the trace runs.
+const LOOPS: [(&str, &str, &str, &str); 4] = [
+    (COUNT, "Count bays", "Subflow", "once for each bay of the lane"),
+    (TALLY, "Weigh boxes", "Subflow", "once for each box on the wagon"),
+    ("Lash", "Lash", "Lashing", "once for each lashing gang"),
+    ("Seal", "Seal", "Customs seal", "once for each customs hold"),
+];
+
+/// Whether `span` is the loop that found nothing (#2946): it is passed
+/// nothing and hands nothing back.
+fn found_nothing(span: &Span) -> bool {
+    span.pass.is_none() && span.label == "Seal"
+}
+
+/// The steps of a run of flow `flow` from its `spans`, in order (#2946):
+/// consecutive passes are one loop, and a `Lash` and a `Seal` are loops of
+/// one pass and of none.
+fn steps(flow: &str, spans: &[Span]) -> Vec<RunStep> {
+    let mut steps: Vec<RunStep> = Vec::new();
+    let found = |name: &str| LOOPS.iter().find(|(of, ..)| *of == name);
+    for span in spans {
+        if span.pass.is_some() {
+            if let Some(step) = steps.last_mut().filter(|step| step.passes.last().is_some_and(|p| p.pass.is_some())) {
+                (step.span.last, step.span.tone) = (span.last, span.tone);
+                step.passes.push(span.clone());
+                continue;
+            }
+            let (_, label, _, line) = found(flow).expect("a flow with a loop names it");
+            let mut whole = span.clone();
+            whole.label = (*label).to_owned();
+            steps.push(RunStep {
+                span: whole,
+                looped: Some(line),
+                passes: vec![span.clone()],
+            });
+            continue;
+        }
+        let (looped, passes) = match found(&span.label) {
+            Some(&(_, _, _, line)) if span.label == "Lash" => {
+                let mut pass = span.clone();
+                pass.label = "gang 1".to_owned();
+                (Some(line), vec![pass])
+            }
+            Some(&(_, _, _, line)) => (Some(line), Vec::new()),
+            None => (None, Vec::new()),
+        };
+        steps.push(RunStep {
+            span: span.clone(),
+            looped,
+            passes,
+        });
+    }
+    steps
+}
+
 /// What a step of a transfer's run is as *Step by step* draws it (spec #2939,
-/// #2942, from the 1.16.0 build on), from its whole trace: every step and
-/// pass in the order the run reached it, whatever window the address shows,
-/// so its number holds across windows.
+/// #2942, from the 1.16.0 build on), from its whole trace: every step in the
+/// order the run reached it, a loop's passes inside it (#2946), whatever
+/// window the address shows, so its number holds across windows.
 struct Run {
     /// Each step and pass of the whole trace.
     spans: Vec<Span>,
@@ -423,27 +509,49 @@ struct Run {
     /// rest; Unix milliseconds.
     began: Vec<i64>,
     rested: Option<i64>,
+    /// The steps the spans make, a loop one, by the place of their first and
+    /// last span.
+    steps: Vec<(usize, usize)>,
+    /// What each step is said to be beside its name.
+    kinds: Vec<&'static str>,
 }
 
 impl Run {
-    fn of(trace: &[Entry]) -> Self {
+    fn of(flow: &str, trace: &[Entry]) -> Self {
         let spans = spans(trace, (0, trace.len().saturating_sub(1)));
         let began = spans.iter().map(|span| trace[span.first].at_ms).collect();
         let rested = crate::lanes::ends(trace)
             .and(trace.last())
             .map(|end| end.at_ms);
+        let mut at = 0;
+        let (mut placed, mut kinds) = (Vec::new(), Vec::new());
+        for step in steps(flow, &spans) {
+            let of = step.passes.iter().filter(|pass| pass.pass.is_some()).count().max(1);
+            placed.push((at, at + of - 1));
+            kinds.push(match LOOPS.iter().find(|(name, ..)| *name == flow) {
+                Some((_, _, said, _)) if step.passes.first().is_some_and(|p| p.pass.is_some()) => said,
+                _ => kind(trace[step.span.first].step_name),
+            });
+            at += of;
+        }
         Self {
             spans,
             began,
             rested,
+            steps: placed,
+            kinds,
         }
     }
 
-    /// The span of the whole run entry `at` lies in, by its place.
+    /// The step of the whole run entry `at` lies in, by its place.
     fn at(&self, at: usize) -> Option<usize> {
-        self.spans
+        let span = self
+            .spans
             .iter()
-            .position(|span| (span.first..=span.last).contains(&at))
+            .position(|span| (span.first..=span.last).contains(&at))?;
+        self.steps
+            .iter()
+            .position(|(first, last)| (*first..=*last).contains(&span))
     }
 
     /// When span `n` ended: as the next began, or where the run came to rest.
@@ -454,16 +562,30 @@ impl Run {
             .or(self.rested.filter(|_| n + 1 == self.spans.len()))
     }
 
+    /// Adds the pass at entry `first` when it began and ended, where it did.
+    fn times(&self, first: usize, column: &mut Json) {
+        let Some(n) = self.spans.iter().position(|span| (span.first..=span.last).contains(&first))
+        else {
+            return;
+        };
+        column["began"] = json!(crate::lanes::spelled_ms(self.began[n]));
+        if let Some(ended) = self.ended(n) {
+            column["ended"] = json!(crate::lanes::spelled_ms(ended));
+        }
+    }
+
     /// Adds the column at entry `first` its number in the run, its kind, and
-    /// when it began and ended, where it did.
-    fn describe(&self, trace: &[Entry], first: usize, column: &mut Json) {
+    /// when it began and ended, where it did: a loop from its first pass to
+    /// its last.
+    fn describe(&self, first: usize, column: &mut Json) {
         let Some(n) = self.at(first) else {
             return;
         };
+        let (from, to) = self.steps[n];
         column["number"] = json!((n + 1).to_string());
-        column["kind"] = json!(kind(trace[self.spans[n].first].step_name));
-        column["began"] = json!(crate::lanes::spelled_ms(self.began[n]));
-        if let Some(ended) = self.ended(n) {
+        column["kind"] = json!(self.kinds[n]);
+        column["began"] = json!(crate::lanes::spelled_ms(self.began[from]));
+        if let Some(ended) = self.ended(to) {
             column["ended"] = json!(crate::lanes::spelled_ms(ended));
         }
     }
@@ -472,7 +594,8 @@ impl Run {
     /// `at`, none at any other: the container as `unit`, and a pass's place in
     /// its loop.
     fn passed_in(&self, about: &About, at: usize) -> Vec<Json> {
-        let Some(span) = self.spans.iter().find(|span| span.first == at) else {
+        let Some(span) = self.spans.iter().find(|span| span.first == at && !found_nothing(span))
+        else {
             return Vec::new();
         };
         let mut params = vec![parameter(
@@ -499,7 +622,7 @@ impl Run {
         let Some(n) = self.spans.iter().position(|span| span.last == at) else {
             return Vec::new();
         };
-        if n == 0 || self.ended(n).is_none() {
+        if n == 0 || self.ended(n).is_none() || found_nothing(&self.spans[n]) {
             return Vec::new();
         }
         vec![parameter(

@@ -325,7 +325,8 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// Drop from `view` what a component built against `version` could not
 /// have drawn: before 1.16.0 ([`STEPS_FROM`]), each values by step block's
 /// `view` and `pick`, its columns' `number`, `kind`, `began` and `ended`,
-/// and its writes' `side` and `expression` (#2942).
+/// a loop's `loop` and `passes` (#2946), and its writes' `side` and
+/// `expression` (#2942).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     if !version.before(STEPS_FROM) {
         return;
@@ -343,6 +344,9 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
             for column in columns {
                 (column.number, column.kind) = (None, None);
                 (column.began, column.ended) = (None, None);
+                // A loop's nested passes (#2946).
+                column.looped = None;
+                column.passes.clear();
             }
             for write in writes {
                 (write.side, write.expression) = (None, None);
@@ -523,7 +527,8 @@ mod tests {
     }
 
     /// A values by step block of one step, saying every field 1.16.0 adds:
-    /// its view and pick, the column's number, kind and instants, and a
+    /// its view and pick, the column's number, kind and instants, its loop
+    /// and two passes (#2946), and a
     /// parameter with an expression beside a write of the item's own.
     fn steps_block() -> SourceView {
         let block = serde_json::json!({
@@ -532,6 +537,10 @@ mod tests {
                 "label": "Lift", "tone": "ok", "first": 0, "last": 1,
                 "number": "1", "kind": "Crane move",
                 "began": "2026-12-01T12:00:00Z", "ended": "2026-12-01T12:00:10Z",
+                "loop": "once for each lift", "passes": [
+                    { "label": "lift 1", "tone": "ok", "first": 0, "last": 0 },
+                    { "label": "lift 2", "tone": "ok", "first": 1, "last": 1 },
+                ],
             }],
             "writes": [
                 { "entry": 0, "name": "unit", "at": "2026-12-01T12:00:00Z",
@@ -553,8 +562,8 @@ mod tests {
     }
 
     /// A 1.15.0 component's values by step block draws as before 1.16.0
-    /// (spec #2939, #2942): no fixed view, no pick, no number, kind or
-    /// instants on a column, and no side or expression on a write, each
+    /// (spec #2939, #2942): no fixed view, no pick, no number, kind,
+    /// instants, loop or passes on a column, and no side or expression on a write, each
     /// write kept. A 1.16.0 component keeps them all.
     #[test]
     fn a_component_before_1_16_draws_its_values_by_step_as_before() {

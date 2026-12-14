@@ -662,8 +662,17 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
         else {
             panic!("the tab ends in its values: {view:?}");
         };
+        // A loop's passes as columns of their own, as the grid draws them
+        // since 1.16.0 (#2946); this test is of the columns before that.
+        let columns = columns.into_iter().flat_map(|column| {
+            if column.passes.len() > 1 {
+                column.passes
+            } else {
+                vec![column]
+            }
+        });
         Values {
-            columns,
+            columns: columns.collect(),
             writes,
             before,
             focus,
@@ -865,14 +874,11 @@ async fn step_by_step_crosses_typed_and_a_1_15_component_draws_as_before() {
         unreachable!()
     };
     assert_eq!(window.map(|w| (w.first, w.last)), Some((0, 499)));
+    let tally_loop = columns.last().unwrap();
     assert_eq!(
-        columns
-            .last()
-            .unwrap()
-            .number
-            .as_deref()
-            .map(|n| n.parse::<u64>().unwrap() > 100),
-        Some(true)
+        (tally_loop.number.as_deref(), tally_loop.passes.len() > 100),
+        (Some("3"), true),
+        "the window cuts the tally's loop, its passes in it"
     );
 
     let older = yard(
@@ -889,9 +895,109 @@ async fn step_by_step_crosses_typed_and_a_1_15_component_draws_as_before() {
         "\"began\"",
         "\"side\"",
         "\"expression\"",
+        "\"loop\"",
+        "\"passes\"",
     ] {
         assert!(!json.contains(field), "{field} in {json}");
     }
+}
+
+/// A loop's passes cross nested under its column (spec #2939, #2946): a
+/// count's twelve bays under one row that says what it runs over, a load's
+/// `Lash` a loop of one pass and its `Seal` one that found nothing, and the
+/// long tally's loop cut at the newest window. A 1.15.0 component draws
+/// every pass as a column of its own, as before.
+#[tokio::test]
+async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let source = yard(&knobas_wasm_host::load_fixture(), config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let one = |flow: &str, state: &str| {
+        let found = rows
+            .iter()
+            .find(|row| word(row, 3) == flow && word(row, 0) == state);
+        found.expect("the yard holds one").key.clone()
+    };
+    let columns = async |source: &dyn Source, key: &str| {
+        let view = source.page_view(&variables_tab(key)).await.unwrap().unwrap();
+        match view.sections[0].blocks.last().cloned() {
+            Some(Block::ValuesByStep { columns, window, .. }) => (columns, window),
+            other => panic!("the tab ends in its values: {other:?}"),
+        }
+    };
+    let said = |columns: &[knobas_source::view::ValueColumn]| -> Vec<(String, Option<String>, usize)> {
+        columns
+            .iter()
+            .map(|c| (c.label.clone(), c.looped.clone(), c.passes.len()))
+            .collect()
+    };
+
+    let (count, _) = columns(source.as_ref(), &one("Count", "done")).await;
+    assert_eq!(
+        said(&count),
+        [
+            ("Open".to_owned(), None, 0),
+            (
+                "Count bays".to_owned(),
+                Some("once for each bay of the lane".to_owned()),
+                12
+            ),
+            ("Close".to_owned(), None, 0),
+        ]
+    );
+    let bays = &count[1];
+    let labels: Vec<_> = bays.passes.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels[..3], ["B01", "B02", "B03"]);
+    assert_eq!(
+        (bays.first, bays.last),
+        (bays.passes[0].first, bays.passes[11].last),
+        "the loop covers its passes"
+    );
+    assert_eq!(
+        (bays.number.as_deref(), bays.kind.as_deref(), count[2].number.as_deref()),
+        (Some("2"), Some("Subflow"), Some("3")),
+        "a loop is one step of the run"
+    );
+    assert_eq!(
+        (&bays.began, &bays.ended),
+        (&bays.passes[0].began, &bays.passes[11].ended),
+        "a loop runs from its first pass's beginning to its last's end"
+    );
+    assert!(
+        bays.passes.iter().all(|p| p.number.is_none() && p.began.is_some()),
+        "a pass has its times and no number"
+    );
+
+    let (load, _) = columns(source.as_ref(), &one("Load", "done")).await;
+    let lash = load.iter().find(|c| c.label == "Lash").expect("a load lashes");
+    assert_eq!(
+        (lash.looped.as_deref(), lash.passes.len(), (lash.passes[0].first, lash.passes[0].last)),
+        (Some("once for each lashing gang"), 1, (lash.first, lash.last)),
+        "a loop that ran once"
+    );
+    let seal = load.iter().find(|c| c.label == "Seal").expect("a load seals");
+    assert_eq!(
+        (seal.looped.as_deref(), seal.passes.len()),
+        (Some("once for each customs hold"), 0),
+        "a loop that found nothing"
+    );
+
+    let (tally, window) = columns(source.as_ref(), &one("Tally", "failed")).await;
+    let window = window.expect("the long tally is a window");
+    let boxes = tally.last().expect("the tally ends in its loop");
+    assert_eq!(
+        (boxes.first, boxes.passes[0].first, boxes.passes.last().unwrap().last),
+        (window.first, window.first, window.last),
+        "the newest window cuts the loop at its start"
+    );
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config,
+    );
+    let (flat, _) = columns(older.as_ref(), &one("Count", "done")).await;
+    assert_eq!(flat.len(), 14, "Open, twelve bays and Close");
+    assert!(flat.iter().all(|c| c.looped.is_none() && c.passes.is_empty()));
 }
 
 /// Every tab of every transfer of `source`'s yard, where its first step
@@ -1034,11 +1140,22 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     windows.insert(window.map(|w| (w.first, w.last, w.total)));
                 }
                 Block::ValuesByStep {
+                    columns,
                     writes,
                     before,
                     window,
                     ..
                 } => {
+                    // A loop's nested passes (#2946): several, one, none,
+                    // and one the window cuts.
+                    let loops = || columns.iter().filter(|c| c.looped.is_some());
+                    case(loops().any(|c| c.passes.len() > 1), "a loop of several passes");
+                    case(loops().any(|c| c.passes.len() == 1), "a loop of one pass");
+                    case(loops().any(|c| c.passes.is_empty()), "a loop that found nothing");
+                    case(
+                        loops().any(|c| window.is_some_and(|w| w.first > 0 && c.first == w.first)),
+                        "a loop the window cuts",
+                    );
                     let side = |side| writes.iter().any(|w| w.side == Some(side));
                     case(side(WriteSide::In), "a parameter passed in");
                     case(side(WriteSide::Out), "a parameter that came back");
@@ -1066,6 +1183,10 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
             "a file list's window",
             "a later link",
             "a local change gone",
+            "a loop of one pass",
+            "a loop of several passes",
+            "a loop that found nothing",
+            "a loop the window cuts",
             "a mark's count",
             "a parameter passed in",
             "a parameter that came back",
@@ -1178,7 +1299,8 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
 
 /// `view` with what 1.16.0 adds to its values by step blocks taken out (spec
 /// #2939, #2942): the block's `view` and `pick`, a column's number, kind and
-/// instants, and the writes of a step's parameters with their expressions.
+/// instants, a loop's passes nested (#2946), and the writes of a step's
+/// parameters with their expressions.
 fn before_1_16(view: &mut SourceView) {
     for section in &mut view.sections {
         for block in &mut section.blocks {
@@ -1191,6 +1313,19 @@ fn before_1_16(view: &mut SourceView) {
             } = block
             {
                 (*view, *pick) = (None, None);
+                // A loop's passes were columns of their own (#2946); the
+                // fixture's `Lash`, a loop of one pass, and its `Seal`, of
+                // none, were steps.
+                let flat = std::mem::take(columns).into_iter().flat_map(|mut column| {
+                    let passes = std::mem::take(&mut column.passes);
+                    column.looped = None;
+                    if passes.is_empty() || column.label == "Lash" {
+                        vec![column]
+                    } else {
+                        passes
+                    }
+                });
+                *columns = flat.collect();
                 for column in columns {
                     (column.number, column.kind, column.began, column.ended) =
                         (None, None, None, None);

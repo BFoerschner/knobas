@@ -27,7 +27,24 @@
   import { runClock } from "../builds/run-clock.svelte";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfStepGroups from "./TfStepGroups.svelte";
-  import { barOf, lengthWords, openRow, running, runLength, sinceWords, stepGroups, stepRows, stepTimes, type StepRow } from "./step-by-step";
+  import {
+    barOf,
+    isLoop,
+    lengthWords,
+    openGroups,
+    openRow,
+    passRows,
+    passWords,
+    running,
+    runLength,
+    sinceWords,
+    stepRows,
+    stepTimes,
+    timesWords,
+    walk,
+    type StepGroups,
+    type StepRow,
+  } from "./step-by-step";
   import { windowWords, type ValuesBlock } from "./values-by-step";
   import { rowPressed } from "./values-views";
 
@@ -52,8 +69,12 @@
   let own = $state<string | null>(null);
   const writes = $derived(place !== null && block.pick !== undefined);
   const picked = $derived(writes ? (place!.values(block.pick!)[0] ?? null) : own);
-  const open = $derived(openRow(rows, picked));
-  const groups = $derived(open === null ? null : stepGroups(block, open.at));
+  const open = $derived(openRow(rows, picked, block.window));
+  /** The key of the open row: the open pass's, else its step's. */
+  const openKey = $derived(open === null ? null : (open.pass ?? open.step).key);
+  const groups = $derived(openGroups(block, open));
+  /** The passes listed under the open loop (#2946): one open at a time, as the steps are. */
+  const under = $derived(open === null ? [] : passRows(open.step, block.window));
 
   /** Whether a step still runs: then the clock moves *Took* and the run's end on, each second. */
   const live = $derived(block.columns.some(running));
@@ -65,9 +86,10 @@
     if (writes) place!.go(block.pick!, key === null ? [] : [key]);
     else own = key;
   }
-  /** Opens `row`, closing the open one, or closes it where it is the open one. */
+  /** Opens `row`, closing the open one, or closes it where it is the open one: a pass closes to its loop. */
   function toggle(row: StepRow) {
-    write(open?.key === row.key ? null : row.key);
+    if (openKey !== row.key) write(row.key);
+    else write(row.pass === null ? null : open!.step.key);
   }
   /**
    * The steps the keys opened that the address does not name yet, oldest first (#2943): a press moves on from the last
@@ -76,7 +98,7 @@
   let going: string[] = [];
   // The address landed: the keys up to the one it names are done, and one it names that no key wrote ends them all.
   $effect(() => {
-    const landed = open?.key ?? null;
+    const landed = openKey;
     untrack(() => {
       const at = landed === null ? -1 : going.indexOf(landed);
       going = at < 0 ? [] : going.slice(at + 1);
@@ -89,10 +111,9 @@
     return untrack(() =>
       host.join({
         step: (by) => {
-          const from = going.at(-1) ?? open?.key ?? null;
-          const at = from === null ? (by === 1 ? -1 : rows.length) : rows.findIndex((row) => row.key === from);
-          const next = at < 0 && from !== null ? undefined : rows[at + by];
-          if (next === undefined) return false;
+          const from = going.at(-1) ?? openKey;
+          const next = walk(rows, from, by, block.window);
+          if (next === null) return false;
           going.push(next.key);
           write(next.key);
           return true;
@@ -118,6 +139,49 @@
     untrack(() => table?.querySelector(".tf-sbs-on")?.scrollIntoView?.({ block: "nearest" }));
   });
 </script>
+
+<!-- A row: `on` where it is the one open, `unfolded` where it shows what is under it, a loop's passes too. -->
+{#snippet line(row: StepRow, on: boolean, unfolded: boolean)}
+  {@const times = stepTimes(row.column)}
+  {@const loop = row.pass === null && isLoop(row.column)}
+  {@const pieces = loop ? (row.column.passes ?? []).map(stepTimes) : [times]}
+  {@const kind = [row.column.kind, loop ? row.column.loop : undefined].filter((said) => said !== undefined).join(", ")}
+  <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
+  <tr class={["tf-sbs-row", `tf-sbs-${row.column.tone}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row)}>
+    <!-- A pass's fold stands where a step's number does, set in under its loop. -->
+    <td class="tf-sbs-fold" aria-hidden="true">{#if row.pass === null}{@render chevron(unfolded)}{/if}</td>
+    <td class="tf-sbs-num tf-mono">{#if row.pass === null}{row.column.number ?? ""}{:else}<span aria-hidden="true">{@render chevron(unfolded)}</span>{/if}</td>
+    <th class="tf-sbs-step" scope="row">
+      {#if row.pass !== null}
+        {@const said = passWords(row.pass)}
+        <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{#if said !== null}<span class="tf-sbs-of">{said}</span>{" "}{/if}<span class="tf-sbs-label tf-mono">{row.column.label}</span></button>
+      {:else}
+        <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, block.window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind tf-dim">{kind}</span>{/if}
+      {/if}
+    </th>
+    <td class="tf-sbs-t tf-mono">{#if times.began !== null && run !== null}<time datetime={row.column.began}>{sinceWords(times.began, run)}</time>{/if}</td>
+    <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
+    <td class="tf-sbs-run">
+      {#if run !== null && times.began !== null}
+        <span class="tf-sbs-span">
+          <!-- A loop's bar is in a piece a pass (#2946); one that found nothing is its own. -->
+          {#each pieces.length > 0 ? pieces : [times] as piece, n (n)}
+            {@const bar = barOf(piece, run, now)}
+            {#if bar !== null}<i {@attach spanAt(bar)}></i>{/if}
+          {/each}
+        </span>
+      {/if}
+    </td>
+  </tr>
+{/snippet}
+
+{#snippet chevron(unfolded: boolean)}<svg width="10" height="10" viewBox="0 0 10 10"><path d={unfolded ? "M2 3.5 5 6.5 8 3.5" : "M3.5 2 6.5 5 3.5 8"} fill="none" stroke="currentColor" stroke-width="1.5" /></svg>{/snippet}
+
+{#snippet opened(groups: StepGroups, pass: boolean)}
+  <tr class={["tf-sbs-open", { "tf-sbs-pass": pass }]}>
+    <td colspan="6"><TfStepGroups {groups} {item} {hrefOf} /></td>
+  </tr>
+{/snippet}
 
 <div class="tf-sbs">
   {#if block.window !== undefined || (keys !== null && rows.length > 0)}
@@ -145,26 +209,14 @@
       </thead>
       <tbody>
         {#each rows as row (row.key)}
-          {@const on = open?.key === row.key}
-          {@const times = stepTimes(row.column)}
-          {@const bar = run === null ? null : barOf(times, run, now)}
-          <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
-          <tr class={["tf-sbs-row", `tf-sbs-${row.column.tone}`, { "tf-sbs-on": on }]} onclick={(event) => pressed(event, row)}>
-            <td class="tf-sbs-fold" aria-hidden="true"><svg width="10" height="10" viewBox="0 0 10 10"><path d={on ? "M2 3.5 5 6.5 8 3.5" : "M3.5 2 6.5 5 3.5 8"} fill="none" stroke="currentColor" stroke-width="1.5" /></svg></td>
-            <td class="tf-sbs-num tf-mono">{row.column.number ?? ""}</td>
-            <th class="tf-sbs-step" scope="row"
-              ><button type="button" class="tf-sbs-name" aria-expanded={on}>{row.column.label}</button>{#if row.column.kind !== undefined}{" "}<span class="tf-sbs-kind tf-dim">{row.column.kind}</span>{/if}</th
-            >
-            <td class="tf-sbs-t tf-mono">{#if times.began !== null && run !== null}<time datetime={row.column.began}>{sinceWords(times.began, run)}</time>{/if}</td>
-            <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
-            <td class="tf-sbs-run">
-              {#if bar !== null}<span class="tf-sbs-span"><i {@attach spanAt(bar)}></i></span>{/if}
-            </td>
-          </tr>
-          {#if on && groups !== null}
-            <tr class="tf-sbs-open">
-              <td colspan="6"><TfStepGroups {groups} {item} {hrefOf} /></td>
-            </tr>
+          {@const on = open?.step.key === row.key}
+          {@render line(row, on && open?.pass === null, on)}
+          {#if on}
+            {#each under as pass (pass.key)}
+              {@render line(pass, open?.pass?.key === pass.key, open?.pass?.key === pass.key)}
+              {#if open?.pass?.key === pass.key && groups !== null}{@render opened(groups, true)}{/if}
+            {/each}
+            {#if open?.pass === null && groups !== null}{@render opened(groups, false)}{/if}
           {/if}
         {/each}
       </tbody>

@@ -378,25 +378,32 @@ const stepTable = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(
 const stepRowsDrawn = (): HTMLElement[] => [...(stepTable()?.querySelectorAll<HTMLElement>("tr.tf-sbs-row") ?? [])];
 /** The cells of a step's row that say it: its number, its name with its kind, *Began*, *Took*. */
 const stepCells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<HTMLElement>(":scope > td, :scope > th")].slice(1, 5);
+/** What names a row: a step's number, or a pass's label, which a pass's row says in place of a number (#2946). */
+const rowName = (row: HTMLElement): string => {
+  const number = text(stepCells(row)[0]);
+  return row.classList.contains("tf-sbs-pass") ? text(row.querySelector(".tf-sbs-label")) : number;
+};
 /**
  * *Step by step*'s rows, each its number, its name with its kind, *Began* and *Took*, the open one's number marked `*`.
- * The open step's groups ({@link stepByStep.groups}) follow it.
+ * A loop's passes (#2946) are rows too, with no number. The open step's groups ({@link stepByStep.groups}) follow it.
  */
 export const stepByStep = Object.assign(
   (): string[][] => stepRowsDrawn().map((row) => stepCells(row).map((cell, at) => `${text(cell)}${at === 0 && row.classList.contains("tf-sbs-on") ? "*" : ""}`)),
   {
     element: stepTable,
-    /** The number of the open step; `null` where none is open. */
+    /** The number of the open step, or the label of the open pass (#2946); `null` where none is open. */
     open: (): string | null => {
       const row = stepRowsDrawn().find((one) => one.classList.contains("tf-sbs-on"));
-      return row === undefined ? null : text(stepCells(row)[0]);
+      return row === undefined ? null : rowName(row);
     },
-    /** The row of the step numbered `number`. */
+    /** The row of the step numbered `number`, or of the pass labelled so (#2946). */
     row: (number: string): HTMLElement => {
-      const found = stepRowsDrawn().find((row) => text(stepCells(row)[0]) === number);
-      if (found === undefined) throw new Error(`no step ${number} among ${JSON.stringify(stepRowsDrawn().map((row) => text(stepCells(row)[0])))}`);
+      const found = stepRowsDrawn().find((row) => rowName(row) === number);
+      if (found === undefined) throw new Error(`no step ${number} among ${JSON.stringify(stepRowsDrawn().map(rowName))}`);
       return found;
     },
+    /** The labels of the passes drawn under the open loop, in order (#2946). */
+    passes: (): string[] => stepRowsDrawn().filter((row) => row.classList.contains("tf-sbs-pass")).map(rowName),
     /**
      * Presses cell `cell` of the step numbered `number` (1 its name, 2 *Began*, 3 *Took*, 4 its bar), and waits for the
      * address it writes to open or close a step.
@@ -441,7 +448,8 @@ export const viewPicked = (view: ValuesView) => (handlers: Handlers): Handlers =
 });
 /**
  * `view` with every values by step block's `view` and `pick` dropped (#2942), and where `older`, everything else
- * 1.16.0 adds too: a column's number, kind and instants, and a step's parameters, as an adapter before 1.16.0 hands it.
+ * 1.16.0 adds too: a column's number, kind and instants, a loop's nested passes (#2946), and a step's parameters, as an
+ * adapter before 1.16.0 hands it.
  */
 function withoutStepByStep<T>(view: T, older: boolean): T {
   if (view === null || typeof view !== "object") return view;
@@ -451,7 +459,10 @@ function withoutStepByStep<T>(view: T, older: boolean): T {
       delete block.view;
       delete block.pick;
       if (!older) continue;
-      block.columns = block.columns.map(({ number: _n, kind: _k, began: _b, ended: _e, ...column }) => column);
+      // A loop's passes were columns of their own (#2946); the fixture's `Lash`, a loop of one pass, and its `Seal`, of
+      // none, were steps.
+      const flat = block.columns.flatMap(({ loop: _l, passes, ...column }) => (passes === undefined || passes.length === 0 || column.label === "Lash" ? [column] : passes));
+      block.columns = flat.map(({ number: _n, kind: _k, began: _b, ended: _e, ...column }) => column);
       block.writes = block.writes.filter((write) => write.side === undefined).map(({ expression: _x, ...write }) => write);
     }
   }
