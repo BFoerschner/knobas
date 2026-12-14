@@ -3075,7 +3075,11 @@ impl MarkDetail {
                 "{on} has a detail with nothing in it: hand facts or what it called, or leave it out"
             ));
         }
-        if let Some(at) = self.facts.iter().position(|fact| fact.label.trim().is_empty()) {
+        if let Some(at) = self
+            .facts
+            .iter()
+            .position(|fact| fact.label.trim().is_empty())
+        {
             return Err(format!("fact {at} of {on} has a blank label"));
         }
         self.called.iter().try_for_each(|chip| chip.check(on, keys))
@@ -4930,8 +4934,22 @@ mod tests {
         };
         stands(&|_| {});
         // Facts alone, or chips alone.
-        stands(&|block| drop(block["marks"][1]["detail"].as_object_mut().unwrap().remove("called")));
-        stands(&|block| drop(block["marks"][1]["detail"].as_object_mut().unwrap().remove("facts")));
+        stands(&|block| {
+            drop(
+                block["marks"][1]["detail"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("called"),
+            )
+        });
+        stands(&|block| {
+            drop(
+                block["marks"][1]["detail"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("facts"),
+            )
+        });
         refused(
             &|block| block["dialog"] = " ".into(),
             r#"picture "model-load" has a blank `dialog`"#,
@@ -4949,7 +4967,10 @@ mod tests {
             r#"a chip of mark "2" of picture "model-load" has no name"#,
         );
         refused(
-            &|block| block["marks"][1]["detail"]["called"][0]["state"] = serde_json::json!({ "view": ["x"] }),
+            &|block| {
+                block["marks"][1]["detail"]["called"][0]["state"] =
+                    serde_json::json!({ "view": ["x"] })
+            },
             r#"chip "Weigh boxes" of mark "2" of picture "model-load" sets key "view""#,
         );
         // A dialog's words and a detail cross as they came, and are left out

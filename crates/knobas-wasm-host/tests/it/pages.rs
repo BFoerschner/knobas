@@ -1619,9 +1619,9 @@ fn before_1_16(view: &mut SourceView) {
 /// holds them.
 fn without_dialogs(view: &mut SourceView) {
     for section in &mut view.sections {
-        section.blocks.retain(
-            |block| !matches!(block, Block::Picture { dialog, .. } if dialog.is_some()),
-        );
+        section
+            .blocks
+            .retain(|block| !matches!(block, Block::Picture { dialog, .. } if dialog.is_some()));
     }
 }
 
@@ -2489,17 +2489,35 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
         }
         address
     };
-    let tabs = [None, Some("trace"), Some("messages"), Some("variables"), Some("diagram")];
+    let tabs = [
+        None,
+        Some("trace"),
+        Some("messages"),
+        Some("variables"),
+        Some("diagram"),
+    ];
     let dialogs = async |source: &dyn Source, tab: Option<&str>| -> Vec<Block> {
         let view = source.page_view(&on(tab)).await.unwrap().unwrap();
         assert_eq!(view.check_pictures(keys), Ok(()), "{tab:?}");
         view.every_block()
             .into_iter()
-            .filter(|block| matches!(block, Block::Picture { dialog: Some(_), .. }))
+            .filter(|block| {
+                matches!(
+                    block,
+                    Block::Picture {
+                        dialog: Some(_),
+                        ..
+                    }
+                )
+            })
             .cloned()
             .collect()
     };
-    let inline = source.page_view(&on(Some("diagram"))).await.unwrap().unwrap();
+    let inline = source
+        .page_view(&on(Some("diagram")))
+        .await
+        .unwrap()
+        .unwrap();
     let Some(Block::Picture {
         file: drawn,
         marks: drawn_marks,
@@ -2511,25 +2529,53 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
     };
     for tab in tabs {
         let found = dialogs(source.as_ref(), tab).await;
-        let [Block::Picture { file, marks, dialog, width, .. }] = found.as_slice() else {
+        let [
+            Block::Picture {
+                file,
+                marks,
+                dialog,
+                width,
+                ..
+            },
+        ] = found.as_slice()
+        else {
             panic!("{tab:?}: one dialog: {found:?}");
         };
         assert_eq!(dialog.as_deref(), Some("Model"), "{tab:?}");
         assert_eq!((file, *width), (&drawn, Some(1020)), "{tab:?}");
         let boxes = |marks: &[knobas_source::view::PictureMark]| -> Vec<_> {
-            marks.iter().map(|m| (m.label.clone(), m.x, m.tone, m.count, m.tip.clone())).collect()
+            marks
+                .iter()
+                .map(|m| (m.label.clone(), m.x, m.tone, m.count, m.tip.clone()))
+                .collect()
         };
         assert_eq!(boxes(marks), boxes(&drawn_marks), "{tab:?}");
-        let opens: Vec<_> = marks.iter().map(|m| m.state.clone().unwrap_or_default()).collect();
+        let opens: Vec<_> = marks
+            .iter()
+            .map(|m| m.state.clone().unwrap_or_default())
+            .collect();
         let step = |entry: &str| -> knobas_source::page::ViewState {
             [("step".to_owned(), vec![entry.to_owned()])].into()
         };
-        assert_eq!(opens, [step("0"), step("1"), step("1"), step("1")], "{tab:?}");
+        assert_eq!(
+            opens,
+            [step("0"), step("1"), step("1"), step("1")],
+            "{tab:?}"
+        );
         let said = |m: &knobas_source::view::PictureMark| -> Vec<(String, String)> {
             let detail = m.detail.as_ref().expect("a detail on every mark");
-            detail.facts.iter().map(|f| (f.label.clone(), f.value.clone())).collect()
+            detail
+                .facts
+                .iter()
+                .map(|f| (f.label.clone(), f.value.clone()))
+                .collect()
         };
-        let labels = |m| said(m).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        let labels = |m| {
+            said(m)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(labels(&marks[0]), ["Kind", "Began"], "{tab:?}");
         assert_eq!(said(&marks[0])[0].1, "Start");
         assert_eq!(said(&marks[3])[0].1, "Check");
@@ -2549,7 +2595,7 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
         };
         for mark in &marks[1..] {
             let MarkDetail { called, facts } = mark.detail.clone().unwrap();
-            assert_eq!(called, [looped.clone()], "{tab:?}");
+            assert_eq!(called, std::slice::from_ref(&looped), "{tab:?}");
             assert!(matches!(facts.as_slice(), [Fact { .. }, _, _]), "{facts:?}");
         }
     }
@@ -2561,7 +2607,11 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
     for tab in tabs {
         assert_eq!(dialogs(older.as_ref(), tab).await, [], "{tab:?}");
     }
-    let view = older.page_view(&on(Some("diagram"))).await.unwrap().unwrap();
+    let view = older
+        .page_view(&on(Some("diagram")))
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
         matches!(view.every_block().pop(), Some(Block::Picture { dialog: None, marks, .. }) if marks.len() == 4),
         "{view:?}"

@@ -762,7 +762,10 @@ mod tests {
         let json = serde_json::to_value(blocks.last().expect("the picture")).expect("json");
         assert_eq!(json.get("dialog"), None, "{json}");
         assert_eq!(json["marks"][0].get("detail"), None, "{json}");
-        assert_eq!(json["marks"][0]["state"]["step"][0], "0", "the rest kept: {json}");
+        assert_eq!(
+            json["marks"][0]["state"]["step"][0], "0",
+            "the rest kept: {json}"
+        );
 
         let mut view = dialog_picture();
         trim_view(DIALOG_FROM, &mut view);

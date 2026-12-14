@@ -654,7 +654,11 @@ async fn the_model_dialog_opened_on_a_second_tab_asks_the_fixture_for_no_bytes()
     for tab in ["messages", "variables"] {
         let (same, _) = dialog(&y.view(&on(tab)).await);
         assert_eq!(same.key, file.key, "{tab}");
-        assert_eq!(y.bytes(&LooseAt::Page(on(tab)), &same).await, bytes, "{tab}");
+        assert_eq!(
+            y.bytes(&LooseAt::Page(on(tab)), &same).await,
+            bytes,
+            "{tab}"
+        );
     }
     assert_eq!(
         y.asked().await,

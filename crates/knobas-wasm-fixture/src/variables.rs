@@ -665,7 +665,11 @@ impl Run {
 /// loop that holds it, its `step` value, and for a loop of passes its label
 /// and how many passes ran it. `None` past the trace. What a mark of the
 /// transfer's model dialog opens and says it called.
-pub(crate) fn opened(flow: &str, trace: &[Entry], at: usize) -> Option<(usize, Option<(String, usize)>)> {
+pub(crate) fn opened(
+    flow: &str,
+    trace: &[Entry],
+    at: usize,
+) -> Option<(usize, Option<(String, usize)>)> {
     let spans = spans(trace, (0, trace.len().saturating_sub(1)));
     let step = steps(flow, &spans)
         .into_iter()
