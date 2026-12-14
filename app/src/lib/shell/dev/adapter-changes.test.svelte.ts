@@ -1,0 +1,168 @@
+/**
+ * The folded *Changes* over the fake (spec #2939, #2948): a transfer's *Changes* tab as a row per step that wrote
+ * something, with what it set and its counts, its writes under it when open, a loop folded once more by pass, the name
+ * filter opening every row that wrote a name, its switches kept for the page, and the keys as on *Step by step*.
+ */
+import { afterEach, expect, test, vi } from "vitest";
+
+import { forgetSwitches } from "../../tf/blocks/changes-switches";
+import { COUNTED } from "./fake/views/adapter-page";
+import { cells, changes, drawnRows, key, lines, openChanges, openPage, openVariables, press, reads, shown, text, unfixedViews, until, usePageHarness, valuesViews, viewPicked, YARD } from "./page-harness";
+
+usePageHarness();
+afterEach(() => {
+  vi.restoreAllMocks();
+  forgetSwitches();
+});
+
+/** A done *Load*: five steps, a loop of one pass and one that found nothing. A done *Discharge*. */
+const [LOAD, DISCHARGE] = ["feeder-89806315", "reefer-89806316"] as const;
+/** The keys of the yard's rows, as drawn. */
+const rowKeys = (): string[] => drawnRows().map((row) => lines(cells(row)[1])[0]!);
+
+/** Presses `name`, and waits until the rows open are `open`, joined by commas. */
+async function walk(name: string, open: string): Promise<void> {
+  key(name);
+  await until(() => changes.open().join() === open, `${name} never opened ${open}: ${changes.open().join()} is open`);
+}
+
+test("Changes draws a folded row per step that wrote something, with the names it set and its counts", async () => {
+  await openChanges(LOAD);
+  expect(changes().map(([number, name, began, , sum]) => [number, name, began, sum])).toEqual([
+    ["1", "Pick Yard pick", "+0 ms", "status, statusIn → 1 = 2"],
+    ["2", "Lift Crane move", "+10 s", "status, bay, ordersOut, crane → 1 ← 1 = 4"],
+    // A local name *Lift* set is let go here: counted, and not named as set.
+    ["3", "Lash ×1 Lashing, once for each lashing gang", "+20 s", "status, invoiceOut, rods → 1 ← 1 = 4"],
+    ["4", "Seal ×0 Customs seal, once for each customs hold", "+30 s", "status, desadvOut = 3"],
+    ["5", "Sail Departure", "+40 s", "status, statusIn → 1 ← 1 = 3"],
+  ]);
+  expect(changes.open()).toEqual([]);
+  expect(changes.writes()).toEqual([]);
+  expect(changes.says()).toBe("23 writes");
+});
+
+test("an open row lists its writes in order, and a loop folds once more by pass", async () => {
+  await openChanges(COUNTED);
+  reads.length = 0;
+  await changes.press("1");
+  const open = changes.writes("1");
+  expect(open.slice(0, 3)).toEqual([
+    ["+0 ms", "→ passed in", "unit", "QWRU 1392947", ""],
+    ["+0 ms", "= set", "status", "opening", ""],
+    ["+0 ms", "= set", "container", "QWRU 1392947", ""],
+  ]);
+  expect(open).toHaveLength(6);
+  await changes.press("2");
+  const rows = changes();
+  expect(rows.map(([number, name]) => `${number} ${name}`.trim())).toEqual(["1 Open Start", "2* Count bays ×12 Subflow, once for each bay of the lane", ...Array.from({ length: 12 }, (_, n) => `pass ${n + 1} of 12 B${String(n + 1).padStart(2, "0")}`), "3 Close End"]);
+  // The loop counts every pass's writes, and each pass its own.
+  expect(rows[1]![4]).toMatch(/ → 24 ← 12 = 76$/);
+  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30 s", "bay, counted, reader, expected → 2 ← 1 = 6"]);
+  expect(changes.writes(), "a loop lists its passes, and opens none").toEqual([]);
+  await changes.press("B03");
+  expect(changes.open(), "the pass opens under its loop").toEqual(["2", "B03"]);
+  const pass = changes.writes("B03");
+  expect(pass.slice(0, 2)).toEqual([
+    ["+1 min 10 s", "→ passed in", "unit", "QWRU 1392947", ""],
+    ["+1 min 10 s", "→ passed in", "pass", "3", ""],
+  ]);
+  expect(pass).toContainEqual(["+1 min 10 s", "= set", "bay", "B03", "B02"]);
+  expect(pass).toContainEqual(["+1 min 30 s", "= set", "reader local to Scan", "gone", "RDR-1"]);
+  // Its writes are in the order they happened.
+  expect(pass.map(([at]) => at)).toEqual([...pass.map(([at]) => at)].sort((a, b) => a!.localeCompare(b!, "en", { numeric: true })));
+  await new Promise((done) => setTimeout(done, 50));
+  expect(reads, "the source is asked nothing").toEqual([]);
+});
+
+test("a name typed opens every row that wrote it, and clearing the filter closes them again", async () => {
+  await openChanges(LOAD);
+  await changes.press("2");
+  changes.filter("statusIn");
+  await until(() => changes.open().join() === "1,5", `the filter opened ${changes.open().join()}`);
+  expect(changes().map(([number]) => number), "the rows that wrote it alone").toEqual(["1*", "5*"]);
+  expect(changes.writes().map(([, , name]) => name)).toEqual(["statusIn", "statusIn"]);
+  expect(changes.says()).toBe("2 of 23 writes");
+  // A press closes a row the filter opened.
+  press(changes.row("5").querySelectorAll("td")[3]!);
+  expect(changes.open()).toEqual(["1"]);
+  changes.filter("");
+  expect(changes().map(([number]) => number), "the step picked before stays open").toEqual(["1", "2*", "3", "4", "5"]);
+  changes.filter("ladder");
+  expect(text(shown())).toContain("No write to a name with “ladder” in it.");
+});
+
+test("Everything against the transfer's values, Clock times and Every step open do what they say, and are kept for the page", async () => {
+  await openChanges(LOAD);
+  press(changes.switch("The transfer's values"));
+  expect(changes()[0]![4], "no parameter is counted").toBe("status, statusIn = 2");
+  expect(changes.says()).toBe("16 of 23 writes");
+  press(changes.switch("Clock times"));
+  expect(changes()[0]![2]).toMatch(/^\d\d:\d\d:\d\d\.\d{3}$/);
+  press(changes.switch("Every step open"));
+  expect(changes.open()).toEqual(["1", "2", "3", "4", "5"]);
+  expect(changes.writes("1").map(([at, what, name]) => [at!.length, what, name])).toEqual([
+    [12, "= set", "status"],
+    [12, "= set", "statusIn"],
+  ]);
+  // With every row open, a press closes one.
+  press(changes.row("2").querySelectorAll("td")[3]!);
+  expect(changes.open()).toEqual(["1", "3", "4", "5"]);
+
+  // Another transfer of the page opens with the same switches.
+  location.hash = `${YARD}/transfer/${DISCHARGE}?tab=changes`;
+  await until(() => changes().some(([, name]) => name!.startsWith("Unlash")), "the next transfer never drew");
+  const pressed = ["The transfer's values", "Clock times", "Every step open"].map((words) => changes.switch(words).getAttribute("aria-pressed"));
+  expect(pressed).toEqual(["true", "true", "true"]);
+  expect(changes.open()).toHaveLength(changes().length);
+  press(changes.switch("Everything"));
+  expect(changes.says()).toMatch(/^\d+ writes$/);
+});
+
+test("J and K walk the folded rows into an open loop's passes, and ⇧J walks the transfers keeping the tab", async () => {
+  await openChanges(COUNTED);
+  reads.length = 0;
+  await walk("j", "1");
+  await walk("j", "2");
+  await walk("j", "2,B01");
+  await walk("ArrowDown", "2,B02");
+  await walk("k", "2,B01");
+  await walk("ArrowUp", "2");
+  await walk("k", "1");
+  expect(new URLSearchParams(location.hash.split("?")[1]).get("tab")).toBe("changes");
+  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step");
+  expect(reads, "a walk asks the source nothing").toEqual([]);
+});
+
+test("⇧J and ⇧K walk the yard's transfers on Changes, keeping the tab", async () => {
+  await openPage(YARD);
+  await until(() => rowKeys().includes(LOAD), "the yard never drew the transfer");
+  const keys = rowKeys();
+  const next = keys[keys.indexOf(LOAD) + 1]!;
+  press(drawnRows()[keys.indexOf(LOAD)]!);
+  const tab = () => shown()?.querySelector<HTMLAnchorElement>('.tf-tabs a[href$="tab=changes"]') ?? null;
+  await until(() => location.hash === `${YARD}/transfer/${LOAD}` && tab() !== null, "the transfer never opened");
+  press(tab()!);
+  await until(() => changes().length === 5, "the changes never drew");
+  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step ⇧J ⇧K row");
+  key("J", { shiftKey: true });
+  expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=changes`);
+  await until(() => changes().length > 0 && location.hash.includes(next) && text(shown()?.querySelector("h1")).length > 0, "the next transfer never drew");
+  key("K", { shiftKey: true });
+  expect(location.hash).toBe(`${YARD}/transfer/${LOAD}?tab=changes`);
+});
+
+test("a block without view draws this Changes as its third view, its columns its rows", async () => {
+  await openVariables(LOAD, viewPicked("changes"), unfixedViews);
+  expect(valuesViews()).toEqual(["Grid", "At a step", "Changes*"]);
+  expect(changes().map(([number, name]) => `${number} ${name}`)).toEqual(["1 Pick Yard pick", "2 Lift Crane move", "3 Lash ×1 Lashing, once for each lashing gang", "4 Seal ×0 Customs seal, once for each customs hold", "5 Sail Departure"]);
+  // A block that picks by no key keeps its open row itself.
+  await changes.press("2");
+  expect(changes.open()).toEqual(["2"]);
+  expect(location.hash).not.toContain("step=");
+});
+
+test("an older adapter's block folds by its columns, each a step with no number nor times", async () => {
+  await openVariables(LOAD, viewPicked("changes"));
+  expect(changes().map(([number, name, began]) => `${number}${name}${began}`)).toEqual(["Pick", "Lift", "Lash", "Seal", "Sail"]);
+});
+

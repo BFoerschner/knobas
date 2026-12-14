@@ -192,6 +192,8 @@
     address: () => string | null;
     /** The word of the kind of the item the address shows, which *Step by step* names it by (#2942): `transfer`. */
     item: () => string;
+    /** The page the folded *Changes* keeps its switches for (#2948), as the view is kept: its role; `null` for none. */
+    page?: () => string | null;
     /** Where the reader stood in the block on the address drawn; `undefined` for nowhere yet. */
     place: () => ValuesPlace | undefined;
     keep: (place: ValuesPlace) => void;

@@ -616,6 +616,7 @@
       },
       address: () => reads.drawn,
       item: () => itemWord(page?.item_paths ?? {}, place.path, (kind) => kindSingular(kind, kindRegistry.info(kind))),
+      page: () => page?.role ?? null,
       place: () => (valuesAt === null ? undefined : placeAt(valuesAt)),
       keep: (place) => {
         if (valuesAt !== null) keepPlace(valuesAt, place);

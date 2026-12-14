@@ -2,8 +2,8 @@
   The *values by step* block (spec #2857, #2862, #2863; CONTEXT.md *values by step*): what an item held as it went, as the
   mockup's *Variables* tab draws it (`mockups/orchestra/`, its README's idea 5). The block carries writes and the columns
   they fall in; what it says of each name is derived here once (`values-by-step.ts`, `values-views.ts`), and three views
-  draw it: the grid (`TfValuesGrid.svelte`), *At a step* (`TfValuesAtStep.svelte`) and *Changes*
-  (`TfValuesChanges.svelte`). All of it is the block's own data, so nothing in it calls anybody.
+  draw it: the grid (`TfValuesGrid.svelte`), *At a step* (`TfValuesAtStep.svelte`) and *Changes*, folded by step and by
+  pass (`TfChanges.svelte`, #2948). All of it is the block's own data, so nothing in it calls anybody.
 
   - **The view** is the one the reader picked on this page, whatever the item (`BlockHost.valuesView`); until they pick
     one, the grid where the block opened with few enough columns, else *At a step*. It's settled as the block first
@@ -19,19 +19,17 @@
   import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
   import type { ValuesView } from "../../ipc/sources";
-  import { counted, thousands } from "../counted";
-  import { filterKeys } from "../filter-keys";
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
   import type { StepsHost, ValuesViewHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfValuesAtStep from "./TfValuesAtStep.svelte";
-  import TfValuesChanges from "./TfValuesChanges.svelte";
+  import TfChanges from "./TfChanges.svelte";
   import TfValuesGrid from "./TfValuesGrid.svelte";
   import TfValueHistory from "./TfValueHistory.svelte";
   import { CHANGES, STEP_BY_STEP } from "./step-by-step";
   import TfStepByStep from "./TfStepByStep.svelte";
   import { flatBlock, focusColumn, lineOf, standsColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
-  import { BEFORE, changesOf, firstView, narrowed, pickedColumn, VIEWS, type OpenedHistory, type OpenHistory } from "./values-views";
+  import { BEFORE, changesOf, firstView, pickedColumn, VIEWS, type OpenedHistory, type OpenHistory } from "./values-views";
 
   let {
     block: nested,
@@ -90,7 +88,6 @@
   const at = $derived(picked === null ? focus : pickedColumn(block, picked));
 
   let filter = $state(left?.filter ?? "");
-  const narrow = $derived(narrowed(changes, filter));
 
   /**
    * The name whose history is open, and the key of the write it was opened at. The name and not its row: a window that
@@ -125,7 +122,6 @@
     if (inside) name?.focus({ preventScroll: true });
   }
 
-  const writes = (n: number) => counted(n, "write", "writes", thousands);
 </script>
 
 <div class="tf-vbs" bind:this={root}>
@@ -134,36 +130,31 @@
   {:else if rows.length === 0}
     <p class="tf-item-meta">No values are recorded.{#if block.window !== undefined}{" "}Showing {windowWords(block.window)}.{/if}</p>
   {:else if view !== undefined}
-    <div class="tf-vbs-bar">
-      {#if fixed === null}
-        <div class="tf-seg" role="group" aria-label="View">
-          {#each VIEWS as [name, words] (name)}<button type="button" aria-pressed={view === name} onclick={() => show(name)}>{words}</button>{/each}
-        </div>
-      {/if}
-      {#if view === "changes"}
-        <!-- Its words are this block's own and narrow what is drawn alone, so a read lands under them (`data-own-words`). -->
-        <label class="tf-fsearch"
-          ><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="7" cy="7" r="5" /><path d="M11 11l3.5 3.5" /></svg
-          ><input bind:value={filter} placeholder="Filter by name" aria-label="Filter by name" autocomplete="off" spellcheck="false" data-own-words {@attach filterKeys()} /></label
-        >
-      {/if}
-      <span class="tf-vbs-says">
-        {#if view === "grid"}A value stands where a step set or changed it, with 2× where it did so twice. A line after it means it still holds, and a bar at its end means it's gone.
-        {:else if view === "at_step"}Every name as one step left it, with what that step changed first.
-        {:else}{filter.trim() === "" ? writes(changes.length) : `${thousands(narrow.length)} of ${writes(changes.length)}`}, in the order they happened.{/if}
-      </span>
-      {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
-    </div>
+    <!-- *Changes* says its window and its count in its own bar, under the reader's switch of views where it has one. -->
+    {#if view !== "changes" || fixed === null}
+      <div class="tf-vbs-bar">
+        {#if fixed === null}
+          <div class="tf-seg" role="group" aria-label="View">
+            {#each VIEWS as [name, words] (name)}<button type="button" aria-pressed={view === name} onclick={() => show(name)}>{words}</button>{/each}
+          </div>
+        {/if}
+        {#if view !== "changes"}
+          <span class="tf-vbs-says">
+            {#if view === "grid"}A value stands where a step set or changed it, with 2× where it did so twice. A line after it means it still holds, and a bar at its end means it's gone.
+            {:else}Every name as one step left it, with what that step changed first.{/if}
+          </span>
+          {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
+        {/if}
+      </div>
+    {/if}
     <div class={["tf-vbs-body", { "tf-vbs-beside": history !== null }]}>
       <div class="tf-vbs-view">
         {#if view === "grid"}
           <TfValuesGrid columns={block.columns} {before} {rows} {focus} {stands} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
         {:else if view === "at_step"}
           <TfValuesAtStep columns={block.columns} {before} {rows} {changes} {at} {stands} onpick={(n) => (picked = block.columns[n]?.last ?? -1)} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
-        {:else if narrow.length > 0}
-          <TfValuesChanges columns={block.columns} {before} changes={narrow} open={history?.key ?? null} onopen={historyOf} {hrefOf} />
         {:else}
-          <p class="tf-item-meta">{changes.length === 0 ? "Nothing was written yet." : `No write to a name with “${filter.trim()}” in it.`}</p>
+          <TfChanges block={nested} {changes} {place} {keys} {item} page={kept?.page?.() ?? null} bind:filter open={history?.key ?? null} onopen={historyOf} {hrefOf} />
         {/if}
       </div>
       {#if history !== null}
