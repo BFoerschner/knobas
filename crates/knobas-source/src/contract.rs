@@ -794,7 +794,7 @@ where
     check_reachable_transitions(&*s, &d).await;
     // 9. The source view (#661, ADR-0020): every entity this adapter emitted
     //    answers the read without failing -- with a view, or with `None`.
-    check_views(&*s, &sink.0).await;
+    check_views(&*s, &sink.0, &d.direct_actions).await;
     // 10. Role claims (#1193, ADR-0029): every role the descriptor claims is
     //     filled to its minimum -- its kinds declared, their paths declared
     //     (and, by clause 6, held to the records above), its reads claimed,
@@ -1206,14 +1206,6 @@ pub async fn walk_page_views(
     //     `SourceView::check_forms`. Held in this
     //     loop, the tabs it reads included, and on the addresses a page's
     //     rail opens, which this loop reads too (a lane's *Settings* tab).
-    // 49. Direct only, the ask and the address after (spec #2879, #2882,
-    //     interface 1.16.0): a direct-only action is declared as one sent
-    //     directly, and as a write, never a check -- see
-    //     `direct::check_only`, held where clause 47 is; no button the shell
-    //     queues offers it, a form's ask has words and its address after
-    //     sets only keys its page names -- see
-    //     `SourceView::check_direct_only`. Held in this loop, the tabs it
-    //     reads included.
     // 48. A table's chip and span cells keep their shape (spec #2939, #2941,
     //     interface 1.16.0): a chip worded, setting only keys the page
     //     names, a gone one leading nowhere; a span whose `to` is not before
@@ -1221,6 +1213,16 @@ pub async fn walk_page_views(
     //     order -- see `SourceView::check_table_cells`. On the same
     //     addresses, the tabs among them, and on every item's detail, which
     //     names no keys.
+    // 49. Direct only, the ask and the address after (spec #2879, #2882,
+    //     interface 1.16.0): a direct-only action is declared as one sent
+    //     directly, and as a write, never a check -- see
+    //     `direct::check_only`, held where clause 47 is; no button the shell
+    //     queues offers it, a form's ask has words and its address after
+    //     sets only keys its page names -- see
+    //     `SourceView::check_direct_only`. Held in this loop, the tabs it
+    //     reads included, and on every item's detail, which names no keys
+    //     and where no form is saved by a direct-only action, since a detail
+    //     sends nothing directly.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -2570,9 +2572,15 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// names no view state (`check_steps`, `check_timelines`,
 /// `check_values_by_step`); its problem blocks
 /// are headed (`check_problems`); and an action naming its items is no row
-/// action (`SourceView::check_named_items`). A deferred section's own read
-/// is held to them as well.
-async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
+/// action (`SourceView::check_named_items`). It is held to clause 49 as
+/// well: no button on it offers a direct-only action, and no form on it is
+/// saved by one, since a detail sends nothing directly (#2882). A deferred
+/// section's own read is held to them as well.
+async fn check_views(
+    s: &dyn crate::Source,
+    items: &[crate::SyncItem],
+    direct: &[crate::direct::DirectDecl],
+) {
     for item in items {
         let id = item.entity.to_string();
         let view = match s.view(&id, None).await {
@@ -2584,7 +2592,7 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             ),
         };
         let Some(view) = view else { continue };
-        hold_a_detail(&view, &id);
+        hold_a_detail(&view, &id, direct);
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
             assert!(
@@ -2613,15 +2621,16 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             // The shell draws a deferred section's blocks as it draws the
             // first answer's, so they are held to the same clauses (#2814).
             if let Ok(Some(one)) = &read {
-                hold_a_detail(one, &format!("{id} (section {:?})", section.id));
+                hold_a_detail(one, &format!("{id} (section {:?})", section.id), direct);
             }
         }
     }
 }
 
-/// Clauses 35 to 39 and 44 on one answer of an item's detail (`check_views`), the
-/// first or a deferred section's: `id` names it in the panic.
-fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
+/// Clauses 35 to 39, 44, 48 and 49 on one answer of an item's detail
+/// (`check_views`), the first or a deferred section's: `id` names it in the
+/// panic, and `direct` is the descriptor's direct actions.
+fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::direct::DirectDecl]) {
     if let Err(error) = view.check_bulk() {
         panic!("the source view of {id}: clause 35: {error}");
     }
@@ -2647,6 +2656,24 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     }
     if let Err(error) = view.check_table_cells(&[]) {
         panic!("the source view of {id}, which names no view state: clause 48: {error}");
+    }
+    if let Err(error) = view.check_direct_only(direct, &[]) {
+        panic!("the source view of {id}, which names no view state: clause 49: {error}");
+    }
+    // A detail sends nothing directly (`TfForm` on a detail has no `direct`),
+    // so a form there saved by a direct-only action could only be queued,
+    // which the write queue refuses (#2882).
+    for block in view.every_block() {
+        if let crate::view::Block::Form { title, save, .. } = block {
+            assert!(
+                !direct.iter().any(|decl| decl.only && decl.id == save.id),
+                "the source view of {id}: clause 49: form {:?} is saved by source action {:?}, which \
+                 the descriptor declares direct only: a detail sends nothing directly, so draw the form on \
+                 a page",
+                title.as_deref().unwrap_or_default(),
+                save.id
+            );
+        }
     }
 }
 
@@ -4193,6 +4220,10 @@ mod tests {
         /// The same, its page head also offering `save_thing` as a button
         /// the shell would queue (clause 49).
         OffersADirectOnlyActionQueued,
+        /// The same as `DrawsARecoveryForm`, its item's detail also drawing a
+        /// form saved by `save_thing`, which a detail can't send directly
+        /// (clause 49).
+        DrawsADirectOnlyFormOnItsDetail,
         /// The same as `DrawsARecoveryForm`, `check_thing` declared direct
         /// only as well as a check (clause 49).
         DeclaresADirectOnlyCheck,
@@ -4339,6 +4370,7 @@ mod tests {
                     | Behavior::DrawsARecoveryForm
                     | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
                     | Behavior::OffersADirectOnlyActionQueued
+                    | Behavior::DrawsADirectOnlyFormOnItsDetail
                     | Behavior::DeclaresADirectOnlyCheck
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
@@ -4471,6 +4503,7 @@ mod tests {
                         | Behavior::DrawsARecoveryForm
                         | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
                         | Behavior::OffersADirectOnlyActionQueued
+                        | Behavior::DrawsADirectOnlyFormOnItsDetail
                         | Behavior::DeclaresADirectOnlyCheck => {
                             vec![
                                 RoleClaim::new("test:thing", [])
@@ -4546,6 +4579,7 @@ mod tests {
                     | Behavior::DrawsARecoveryForm
                     | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
                     | Behavior::OffersADirectOnlyActionQueued
+                    | Behavior::DrawsADirectOnlyFormOnItsDetail
                     | Behavior::DeclaresADirectOnlyCheck
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction => {
@@ -4574,6 +4608,7 @@ mod tests {
                     | Behavior::DrawsARecoveryForm
                     | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
                     | Behavior::OffersADirectOnlyActionQueued
+                    | Behavior::DrawsADirectOnlyFormOnItsDetail
                     | Behavior::DeclaresADirectOnlyCheck => {
                         vec!["save_thing".into(), "check_thing".into()]
                     }
@@ -4604,7 +4639,8 @@ mod tests {
                     // where that is the fault.
                     Behavior::DrawsARecoveryForm
                     | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
-                    | Behavior::OffersADirectOnlyActionQueued => vec![
+                    | Behavior::OffersADirectOnlyActionQueued
+                    | Behavior::DrawsADirectOnlyFormOnItsDetail => vec![
                         crate::direct::DirectDecl::new("save_thing").only(),
                         crate::direct::DirectDecl::new("check_thing").checking(),
                     ],
@@ -5424,6 +5460,7 @@ mod tests {
                 | Behavior::DrawsARecoveryForm
                 | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
                 | Behavior::OffersADirectOnlyActionQueued
+                | Behavior::DrawsADirectOnlyFormOnItsDetail
                 | Behavior::DeclaresADirectOnlyCheck => Some(("mode", "day", "save_thing")),
                 _ => None,
             };
@@ -5458,6 +5495,7 @@ mod tests {
                     let after = match self.behavior {
                         Behavior::DrawsARecoveryForm
                         | Behavior::OffersADirectOnlyActionQueued
+                        | Behavior::DrawsADirectOnlyFormOnItsDetail
                         | Behavior::DeclaresADirectOnlyCheck => Some(serde_json::json!({})),
                         Behavior::DrawsARecoveryFormAfterAKeyThePageLacks => {
                             Some(serde_json::json!({ "step": ["2"] }))
@@ -6184,6 +6222,17 @@ mod tests {
                     }],
                     sections: vec![overview("overview")],
                 })),
+                (Behavior::DrawsADirectOnlyFormOnItsDetail, None) => {
+                    let form = serde_json::json!({ "type": "form", "item": "test:1", "title": "Recover",
+                        "fields": [{ "id": "name", "label": "Name", "kind": { "type": "text", "value": "One" } }],
+                        "save": { "id": "save_thing", "label": "Recover" } });
+                    let mut section = overview("overview");
+                    section.blocks = vec![serde_json::from_value(form).expect("a form")];
+                    Ok(Some(SourceView {
+                        actions: vec![],
+                        sections: vec![section],
+                    }))
+                }
                 (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
                     actions: vec![crate::view::ViewAction {
                         bulk: true,
@@ -7227,6 +7276,16 @@ mod tests {
             Behavior::OffersADirectOnlyActionQueued,
             "clause 49: the page head offers source action \"save_thing\", which the descriptor declares \
              direct only",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_form_on_an_item_detail_saved_by_a_direct_only_action() {
+        rejects(
+            Behavior::DrawsADirectOnlyFormOnItsDetail,
+            "clause 49: form \"Recover\" is saved by source action \"save_thing\", which the descriptor \
+             declares direct only: a detail sends nothing directly",
         )
         .await;
     }

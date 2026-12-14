@@ -1307,7 +1307,25 @@ impl SourceView {
                         ));
                     }
                 }
-                _ => {}
+                // No wildcard arm, as in `check_bulk`: a block that comes to
+                // carry an action is a decision here.
+                Block::Settings { .. }
+                | Block::Diff { .. }
+                | Block::Facts { .. }
+                | Block::Text { .. }
+                | Block::Entities { .. }
+                | Block::Log { .. }
+                | Block::Tree { .. }
+                | Block::File { .. }
+                | Block::Filters { .. }
+                | Block::Columns { .. }
+                | Block::Stack { .. }
+                | Block::SidePanel { .. }
+                | Block::Steps { .. }
+                | Block::Timeline { .. }
+                | Block::FileList { .. }
+                | Block::ValuesByStep { .. }
+                | Block::Picture { .. } => {}
             }
         }
         Ok(())

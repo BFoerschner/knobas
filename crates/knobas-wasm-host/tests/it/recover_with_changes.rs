@@ -136,8 +136,8 @@ async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
         Some(&["recover".to_owned()][..])
     );
     let shown = view(&*source, &at(&link.path, Some("recover"))).await;
-    // Battery clause 49 holds it: the walk reaches no address only a link
-    // opens, so its own check is run on the form here.
+    // Battery clauses 46 and 49 hold it: the walk reaches no address only a
+    // link opens, so their own checks are run on the form here.
     let d = source.descriptor();
     let keys = d
         .roles
@@ -145,6 +145,10 @@ async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
         .find_map(|claim| claim.page.as_ref().filter(|_| claim.role == PAGE))
         .map(|page| page.state_keys.clone())
         .expect("the page names its keys");
+    assert_eq!(
+        shown.check_forms(&d.source_actions, &d.direct_actions),
+        Ok(())
+    );
     assert_eq!(shown.check_direct_only(&d.direct_actions, &keys), Ok(()));
     assert_eq!(knobas_source::direct::check_only(&d), Ok(()));
     let (fields, ask, after, save) = form_of(&shown).expect("the form");
