@@ -963,7 +963,9 @@ mod tests {
         trim(older, &mut descriptor);
         assert_eq!(
             descriptor.direct_actions,
-            [knobas_source::direct::DirectDecl::new("recover_with_changes")]
+            [knobas_source::direct::DirectDecl::new(
+                "recover_with_changes"
+            )]
         );
         let mut descriptor = declaring();
         trim(DIRECT_ONLY_FROM, &mut descriptor);

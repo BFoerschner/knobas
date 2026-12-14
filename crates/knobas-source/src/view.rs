@@ -1254,7 +1254,10 @@ impl SourceView {
         direct: &[crate::direct::DirectDecl],
         keys: &[String],
     ) -> Result<(), String> {
-        fn only<'a>(direct: &[crate::direct::DirectDecl], action: &'a ViewAction) -> Option<&'a String> {
+        fn only<'a>(
+            direct: &[crate::direct::DirectDecl],
+            action: &'a ViewAction,
+        ) -> Option<&'a String> {
             (action.write_op == crate::SOURCE_ACTION)
                 .then(|| action.values.get(crate::SOURCE_ACTION_ID))
                 .flatten()
@@ -5034,14 +5037,20 @@ mod tests {
         assert_eq!(wire["save"]["ask"], "Recover transfer T-4711");
         // Left out when unset, and read back as unset when absent.
         let plain = serde_json::to_value(a_form()).unwrap();
-        assert!(plain.get("after").is_none() && plain["save"].get("ask").is_none(), "{plain}");
+        assert!(
+            plain.get("after").is_none() && plain["save"].get("ask").is_none(),
+            "{plain}"
+        );
         let refused = |change: &dyn Fn(&mut serde_json::Value), why: &str| {
             let error = recovery(change)
                 .check_direct_only(&direct, &keys)
                 .unwrap_err();
             assert!(error.contains(why), "{error}");
         };
-        refused(&|f| f["save"]["ask"] = " ".into(), "has an ask with no words");
+        refused(
+            &|f| f["save"]["ask"] = " ".into(),
+            "has an ask with no words",
+        );
         refused(
             &|f| f["after"] = serde_json::json!({ "step": ["2"] }),
             "names an address after that sets key \"step\", which its page does not name",

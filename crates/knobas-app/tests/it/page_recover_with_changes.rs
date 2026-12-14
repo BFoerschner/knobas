@@ -114,7 +114,11 @@ async fn a_recovery_is_direct_queues_nothing_and_is_followed_until_it_rests() {
         refused.message
     );
 
-    let answer = direct(&state, recovered(&item, &save, &fields, &[(&variable, "released")])).await;
+    let answer = direct(
+        &state,
+        recovered(&item, &save, &fields, &[(&variable, "released")]),
+    )
+    .await;
     assert_eq!(answer, DirectReply::Done { line: None });
     assert_eq!(queued(&state).await, 0, "nothing queued");
     assert_eq!(
@@ -146,7 +150,10 @@ async fn a_recovery_of_a_transfer_that_moved_on_is_refused_with_the_fixture_s_re
     let (key, _) = waiting(&state).await;
     let (item, fields, save) = form_of(&state, &key).await;
     let action = recovered(&item, &save, &fields, &[]);
-    assert_eq!(direct(&state, action.clone()).await, DirectReply::Done { line: None });
+    assert_eq!(
+        direct(&state, action.clone()).await,
+        DirectReply::Done { line: None }
+    );
     let DirectReply::Refused { reason } = direct(&state, action).await else {
         panic!("refused");
     };

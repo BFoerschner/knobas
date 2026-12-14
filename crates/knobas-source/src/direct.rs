@@ -383,7 +383,10 @@ mod tests {
     fn a_direct_only_action_is_a_direct_write_never_queued() {
         let mut d = crate::SourceDescriptor {
             source_actions: vec!["recover".into(), "save_lane".into()],
-            direct_actions: vec![DirectDecl::new("recover").only(), DirectDecl::new("save_lane")],
+            direct_actions: vec![
+                DirectDecl::new("recover").only(),
+                DirectDecl::new("save_lane"),
+            ],
             ..crate::tests::a_descriptor()
         };
         assert_eq!(check(&d), Ok(()));

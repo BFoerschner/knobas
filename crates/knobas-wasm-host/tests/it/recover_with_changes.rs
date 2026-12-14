@@ -46,14 +46,28 @@ async fn first_in(source: &dyn Source, word: &str) -> TableRow {
         .unwrap_or_else(|| panic!("a {word} transfer"))
 }
 
+/// A form as drawn: its fields, its *Save*'s ask, its address after and
+/// the action its *Save* sends.
+type Drawn = (Vec<FormField>, Option<String>, Option<ViewState>, String);
+
 /// The form a view draws, with its *Save*'s ask and its address after.
-fn form_of(view: &SourceView) -> Option<(Vec<FormField>, Option<String>, Option<ViewState>, String)> {
-    view.every_block().into_iter().find_map(|block| match block {
-        Block::Form {
-            fields, save, after, ..
-        } => Some((fields.clone(), save.ask.clone(), after.clone(), save.id.clone())),
-        _ => None,
-    })
+fn form_of(view: &SourceView) -> Option<Drawn> {
+    view.every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::Form {
+                fields,
+                save,
+                after,
+                ..
+            } => Some((
+                fields.clone(),
+                save.ask.clone(),
+                after.clone(),
+                save.id.clone(),
+            )),
+            _ => None,
+        })
 }
 
 /// *Recover* pressed on `fields`, `changed` edited: every field as read and
@@ -98,7 +112,11 @@ async fn state_of(source: &dyn Source, entity: &str) -> serde_json::Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
     let source = movable_yard(NOON);
-    assert!(source.descriptor().direct_only(RECOVER), "{:?}", source.descriptor().direct_actions);
+    assert!(
+        source.descriptor().direct_only(RECOVER),
+        "{:?}",
+        source.descriptor().direct_actions
+    );
     let waiting = first_in(&*source, "waiting").await;
     let overview = view(&*source, &at(&waiting.path.clone().unwrap(), None)).await;
     let links = overview
@@ -113,7 +131,10 @@ async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
         .iter()
         .find(|link| link.label == "Recover with changes…")
         .unwrap_or_else(|| panic!("the link among {links:?}"));
-    assert_eq!(link.state.get("tab").map(Vec::as_slice), Some(&["recover".to_owned()][..]));
+    assert_eq!(
+        link.state.get("tab").map(Vec::as_slice),
+        Some(&["recover".to_owned()][..])
+    );
     let shown = view(&*source, &at(&link.path, Some("recover"))).await;
     // Battery clause 49 holds it: the walk reaches no address only a link
     // opens, so its own check is run on the form here.
@@ -134,7 +155,10 @@ async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
     assert!(fields[0].read_only);
     assert!(
         fields[1..].iter().all(|field| !field.read_only
-            && matches!(field.kind, FormKind::Text { .. } | FormKind::LongText { .. })),
+            && matches!(
+                field.kind,
+                FormKind::Text { .. } | FormKind::LongText { .. }
+            )),
         "{fields:?}"
     );
     assert!(fields.len() > 1, "its variables: {fields:?}");
@@ -149,11 +173,20 @@ async fn a_recovery_is_sent_directly_and_the_transfer_walks_on() {
     let source = movable_yard(NOON);
     let waiting = first_in(&*source, "waiting").await;
     let entity = waiting.entity.clone().unwrap();
-    let (fields, ..) = form_of(&view(&*source, &at(&waiting.path.clone().unwrap(), Some("recover"))).await)
-        .expect("the form");
+    let (fields, ..) = form_of(
+        &view(
+            &*source,
+            &at(&waiting.path.clone().unwrap(), Some("recover")),
+        )
+        .await,
+    )
+    .expect("the form");
     let changed = fields[1].id.clone();
     let action = recovered(&entity, &fields, &[(changed.as_str(), "released")]);
-    let answer = source.direct_action(action.clone()).await.expect("it crosses");
+    let answer = source
+        .direct_action(action.clone())
+        .await
+        .expect("it crosses");
     assert_eq!(answer, DirectAnswer::Done { line: None });
     assert_ne!(state_of(&*source, &entity).await, "waiting");
     let kept = source
@@ -168,7 +201,10 @@ async fn a_recovery_is_sent_directly_and_the_transfer_walks_on() {
     let DirectAnswer::Refused { reason } = again else {
         panic!("refused: {again:?}");
     };
-    assert!(reason.contains("it moved on since the form was read"), "{reason}");
+    assert!(
+        reason.contains("it moved on since the form was read"),
+        "{reason}"
+    );
 }
 
 /// A form read at one step, sent while the transfer waits at another, is
@@ -178,9 +214,14 @@ async fn a_recovery_read_at_another_step_is_refused() {
     let source = movable_yard(NOON);
     let waiting = first_in(&*source, "waiting").await;
     let entity = waiting.entity.clone().unwrap();
-    let (mut fields, ..) =
-        form_of(&view(&*source, &at(&waiting.path.clone().unwrap(), Some("recover"))).await)
-            .expect("the form");
+    let (mut fields, ..) = form_of(
+        &view(
+            &*source,
+            &at(&waiting.path.clone().unwrap(), Some("recover")),
+        )
+        .await,
+    )
+    .expect("the form");
     fields[0].kind = FormKind::Text {
         value: "Some other step".into(),
     };
@@ -201,7 +242,11 @@ async fn a_recovery_read_at_another_step_is_refused() {
 async fn a_transfer_that_is_not_waiting_says_so_on_the_form_s_address() {
     let source = movable_yard(NOON);
     let running = first_in(&*source, "running").await;
-    let shown = view(&*source, &at(&running.path.clone().unwrap(), Some("recover"))).await;
+    let shown = view(
+        &*source,
+        &at(&running.path.clone().unwrap(), Some("recover")),
+    )
+    .await;
     assert!(form_of(&shown).is_none());
     let note = shown
         .every_block()
@@ -229,17 +274,29 @@ async fn a_1_15_component_declares_no_direct_only_action() {
         json!({ "lanes": true, "now": NOON }),
     );
     assert!(
-        older.descriptor().direct_actions.iter().all(|decl| !decl.only),
+        older
+            .descriptor()
+            .direct_actions
+            .iter()
+            .all(|decl| !decl.only),
         "{:?}",
         older.descriptor().direct_actions
     );
-    assert!(!older.descriptor().source_actions.iter().any(|id| id == RECOVER));
+    assert!(
+        !older
+            .descriptor()
+            .source_actions
+            .iter()
+            .any(|id| id == RECOVER)
+    );
     let waiting = first_in(&*older, "waiting").await;
     let overview = view(&*older, &at(&waiting.path.clone().unwrap(), None)).await;
     for block in overview.every_block() {
         if let Block::Problem { links, .. } = block {
             assert!(
-                links.iter().all(|link| link.label != "Recover with changes…"),
+                links
+                    .iter()
+                    .all(|link| link.label != "Recover with changes…"),
                 "{links:?}"
             );
         }

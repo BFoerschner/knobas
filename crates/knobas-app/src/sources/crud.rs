@@ -1678,7 +1678,13 @@ pub async fn installed_pages(
     registry: &dyn AdapterRegistry,
 ) -> Result<Vec<super::InstalledPage>, sqlx::Error> {
     type ItemPaths = std::collections::BTreeMap<String, String>;
-    type Declared = (String, knobas_source::role::RolePage, String, ItemPaths, Vec<String>);
+    type Declared = (
+        String,
+        knobas_source::role::RolePage,
+        String,
+        ItemPaths,
+        Vec<String>,
+    );
     let declared: Vec<Declared> = registry
         .descriptors()
         .into_iter()

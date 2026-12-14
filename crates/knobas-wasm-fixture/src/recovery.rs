@@ -42,7 +42,8 @@ pub(crate) const STEP_FIELD: &str = "waitsAt";
 pub(crate) const KEPT: &str = "recovered-";
 
 /// What the form's address says of a transfer that isn't waiting.
-pub(crate) const NOT_WAITING: &str = "is not waiting at a step, so there is nothing to recover with changes.";
+pub(crate) const NOT_WAITING: &str =
+    "is not waiting at a step, so there is nothing to recover with changes.";
 
 /// The *Problem* block's link to the form of waiting transfer `key`.
 pub(crate) fn link(key: &str) -> Value {
@@ -101,7 +102,11 @@ pub(crate) fn view(source: &str, t: &lanes::Held, trace: &[lanes::Entry], held: 
 /// # Errors
 ///
 /// The kept memory's refusal, as the host words it.
-pub(crate) fn recover(key: &str, now: i64, action: &DirectAction) -> Result<DirectAnswer, SourceError> {
+pub(crate) fn recover(
+    key: &str,
+    now: i64,
+    action: &DirectAction,
+) -> Result<DirectAnswer, SourceError> {
     let refused = |reason: String| Ok(DirectAnswer::Refused { reason });
     let read_at = action.fields.iter().find_map(|field| match field {
         DirectField::Plain { id, read, .. } if id == STEP_FIELD => Some(read.as_str()),
