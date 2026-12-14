@@ -104,9 +104,9 @@
   /** The steps drawn: every one, or with *Only problems* those with a problem (#2945). */
   const drawn = $derived(problemRows(rows, problems));
   /** Whether a row is drawn, a pass under its step too: `J` and `K` land only on these. */
-  const shows = $derived(drawnBy({ problems, every, closed }));
+  const isDrawn = $derived(drawnBy({ problems, every, closed }));
   /** A loop's passes drawn under it: with *Only problems*, those with a problem. */
-  const passesOf = (row: StepRow): StepRow[] => passRows(row, block.window).filter((pass) => shows(pass, row));
+  const passesOf = (row: StepRow): StepRow[] => passRows(row, block.window).filter((pass) => isDrawn(pass, row));
   const pick = stepPick(() => ({ block, place, rows }));
   const open = $derived(pick.open);
   /** The key of the open row: the open pass's, else its step's. */
@@ -144,7 +144,7 @@
   joinStepKeys(
     () => keys,
     pick,
-    (from, by) => walk(rows, from, by, block.window, every, shows),
+    (from, by) => walk(rows, from, by, block.window, every, isDrawn),
     (row) => closed.delete(row.key),
   );
   /** Puts a step's bar at its place on the run's length, through the CSSOM: the CSP refuses an inline `style`. */

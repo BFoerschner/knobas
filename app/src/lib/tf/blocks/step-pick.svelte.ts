@@ -13,9 +13,7 @@ import type { ValuesBlock } from "./values-by-step";
 
 /** The open row as both views read it, and the one way to change it. */
 export interface StepPick {
-  /** What the block's `pick` holds, or the open row's key on a detail; `null` for none. */
-  readonly picked: string | null;
-  /** The step and pass `picked` opens among the block's rows; `null` for none. */
+  /** The step and pass the block's `pick` opens among its rows (on a detail, the row kept here); `null` for none. */
   readonly open: OpenRows | null;
   /** The key of the open row: the open pass's, else its step's. */
   readonly openKey: string | null;
@@ -41,9 +39,6 @@ export function stepPick(of: () => { block: ValuesBlock; place: ViewStateHost | 
   });
   const openKey = $derived(open === null ? null : (open.pass ?? open.step).key);
   return {
-    get picked() {
-      return picked;
-    },
     get open() {
       return open;
     },

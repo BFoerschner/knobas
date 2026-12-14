@@ -27,7 +27,7 @@ const spanSays = (key: string): string => spanOf(key)?.getAttribute("aria-label"
 const barOf = (key: string) => {
   const bar = spanOf(key)?.querySelector("rect + rect");
   const x = Number(bar?.getAttribute("x"));
-  return { left: x, right: x + Number(bar?.getAttribute("width")), running: /to now, running$/.test(spanSays(key)) };
+  return { left: x, right: x + Number(bar?.getAttribute("width")), running: / to now, running(, |$)/.test(spanSays(key)) };
 };
 const parts = (chip: Element | null) => [...(chip?.children ?? [])].map(text);
 
