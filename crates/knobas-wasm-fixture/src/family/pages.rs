@@ -1440,6 +1440,7 @@ fn transfer(
         let facts = blocks[0]["facts"].take();
         blocks[0]["facts"] = json!([]);
         blocks.extend(trace.map(|trace| steps(trace, t, shown)));
+        blocks.extend(trace.and_then(|trace| model_dialog(t, trace)));
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(|trace| timeline(trace, t, entry, shown)));
         } else if tab == Some("messages")
@@ -1939,6 +1940,18 @@ fn diagram_tab(
 }
 #[cfg(not(since_1_14))]
 fn diagram_tab(_: Option<&str>, _: &lanes::Held, _: Option<&[lanes::Entry]>) -> Option<Vec<Value>> {
+    None
+}
+
+/// `t`'s picture as a dialog, *Model* (spec #2939, #2949), on every tab
+/// from the 1.16.0 build on, after the head and its steps bar. `None` in an
+/// older build.
+#[cfg(since_1_14)]
+fn model_dialog(t: &lanes::Held, trace: &[lanes::Entry]) -> Option<Value> {
+    crate::pictures::model(&t.key, t.flow, trace)
+}
+#[cfg(not(since_1_14))]
+fn model_dialog(_: &lanes::Held, _: &[lanes::Entry]) -> Option<Value> {
     None
 }
 

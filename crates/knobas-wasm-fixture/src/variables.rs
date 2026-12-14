@@ -660,6 +660,30 @@ impl Run {
     }
 }
 
+/// Where entry `at` of a run of flow `flow` stands as *Step by step* opens
+/// it (spec #2939, #2949, the 1.16.0 build): the first entry of the step or
+/// loop that holds it, its `step` value, and for a loop of passes its label
+/// and how many passes ran it. `None` past the trace. What a mark of the
+/// transfer's model dialog opens and says it called.
+pub(crate) fn opened(flow: &str, trace: &[Entry], at: usize) -> Option<(usize, Option<(String, usize)>)> {
+    let spans = spans(trace, (0, trace.len().saturating_sub(1)));
+    let step = steps(flow, &spans)
+        .into_iter()
+        .find(|step| (step.span.first..=step.span.last).contains(&at))?;
+    let looped = step
+        .passes
+        .iter()
+        .any(|pass| pass.pass.is_some())
+        .then(|| (step.span.label.clone(), step.passes.len()));
+    Some((step.span.first, looped))
+}
+
+/// The kind of the step named `step`, as *Step by step* and the model
+/// dialog's pane say it (#2949).
+pub(crate) fn kind_of(step: &str) -> &'static str {
+    kind(step)
+}
+
 /// A parameter of one step, passed `side` (`in` or `out`), with the
 /// expression that produced it where there is one.
 fn parameter(side: &str, name: &str, value: &str, expression: Option<&str>) -> Json {

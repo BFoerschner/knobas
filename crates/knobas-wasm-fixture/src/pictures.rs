@@ -118,6 +118,79 @@ pub(crate) fn diagram(flow: &str, trace: &[lanes::Entry]) -> Vec<Value> {
     ]
 }
 
+/// The words of the button that opens a transfer's picture as a dialog
+/// (spec #2939, #2949).
+const DIALOG: &str = "Model";
+
+/// The picture of the transfer keyed `transfer`, of flow `flow`, whose trace
+/// is `trace`, as a dialog (spec #2939, #2949), from the 1.16.0 build on:
+/// what every tab of it sends, *Diagram* beside its picture inline. The same
+/// picture under the same key, so its bytes are read once, and the marks of
+/// [`diagram`], in the order the transfer reached them, each opening its
+/// step in *Step by step* (`step`, a loop's three marks the loop) on the tab
+/// open, and saying in its detail its kind, when it began, and for a loop
+/// how many passes ran it and the loop it called, a chip opening the loop on
+/// *Variables*. Where the boxes don't fit, no marks, as inline. `None` for a
+/// flow with no picture and in an older build.
+pub(crate) fn model(transfer: &str, flow: &str, trace: &[lanes::Entry]) -> Option<Value> {
+    if !cfg!(since_1_16) {
+        return None;
+    }
+    let picture = PICTURES.iter().find(|picture| picture.flow == flow)?;
+    let mut block = json!({
+        "type": "picture", "dialog": DIALOG, "width": picture.width, "height": picture.height,
+        "file": {
+            "key": format!("{KEY}{}", flow.to_lowercase()), "path": format!("{flow}/model"),
+            "content_type": "image/png", "size": picture.bytes.len(), "unchanging": true,
+        },
+    });
+    let steps = lanes::Course::of(flow).map_or(0, |course| course.steps.len());
+    if !fits(picture, steps) {
+        return Some(block);
+    }
+    let path = format!("transfer/{transfer}");
+    let marks: Vec<Value> = marks(picture.top, trace)
+        .into_iter()
+        .map(|mut mark| {
+            let at: usize = mark["state"]["entry"][0]
+                .as_str()
+                .and_then(|at| at.parse().ok())
+                .unwrap_or(0);
+            let Some((first, looped)) = crate::variables::opened(flow, trace, at) else {
+                return mark;
+            };
+            let entry = &trace[at];
+            let fact = |label: &str, value: String| json!({ "label": label, "value": value, "tone": null });
+            let mut facts = vec![
+                fact("Kind", crate::variables::kind_of(entry.step_name).to_owned()),
+                fact("Began", into_the_run(trace[first].at_ms - trace[0].at_ms)),
+            ];
+            let step = first.to_string();
+            mark["state"] = json!({ crate::variables::PICK: [step] });
+            mark["detail"] = match looped {
+                Some((label, passes)) => {
+                    facts.push(fact("Passes", passes.to_string()));
+                    let state = json!({ "tab": [crate::variables::TAB], crate::variables::PICK: [step] });
+                    let chip = json!({
+                        "context": flow, "name": label, "count": passes, "path": path, "state": state,
+                    });
+                    json!({ "facts": facts, "called": [chip] })
+                }
+                None => json!({ "facts": facts }),
+            };
+            mark
+        })
+        .collect();
+    block["marks"] = json!(marks);
+    Some(block)
+}
+
+/// `ms` after a run's first entry, in words: `12.4 s into the run`.
+fn into_the_run(ms: i64) -> String {
+    let tenths = ms.max(0) / 100;
+    format!("{}.{} s into the run", tenths / 10, tenths % 10)
+}
+
 /// Whether the boxes of all `steps` steps lie within `picture`.
 fn fits(picture: &Picture, steps: usize) -> bool {
     let last = u32::try_from(steps.saturating_sub(1)).unwrap_or(u32::MAX);
