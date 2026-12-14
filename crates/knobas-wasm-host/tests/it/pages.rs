@@ -1373,11 +1373,15 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
     );
 
     let read = source
-        .page_rows(&PageAddress::new(PAGE, ""), "", &[count.key.clone()])
+        .page_rows(
+            &PageAddress::new(PAGE, ""),
+            "",
+            std::slice::from_ref(&count.key),
+        )
         .await
         .expect("the read crosses")
         .expect("the fixture reads rows by key");
-    assert_eq!(read, [count.clone()]);
+    assert_eq!(read, std::slice::from_ref(count));
 
     let older = yard(
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),

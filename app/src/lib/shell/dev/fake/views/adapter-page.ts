@@ -277,7 +277,7 @@ const spelled = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 
  * lane on the yard, `×N` for a flow whose loop runs N passes, gone where the yard no longer runs the flow on the lane; and
  * its run from its start to its end, open while it runs, its loop's passes by `place` in pieces, cut at `until`.
  */
-function chipAndSpan(lane: string, flow: string, course: ReturnType<typeof courseOf>, place: number, started: number, ended: number | null, now: number): TableRow["cells"] {
+function chipAndSpan(lane: string, flow: string, course: ReturnType<typeof courseOf>, place: number, started: number, ended: number | null, now: number): [TableRow["cells"][number], TableRow["cells"][number]] {
   const laneKey = lane.split(" ")[0]!.toLowerCase();
   const gone = lane === GONE_CHIP.lane && flow === GONE_CHIP.flow;
   const chip: TableRow["cells"][number] = gone
