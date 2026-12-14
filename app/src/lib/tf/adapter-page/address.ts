@@ -176,7 +176,6 @@ export function onlyPicked(was: string, next: string, drawn: SourceView | null):
   return true;
 }
 
-
 /**
  * The word an item is named by where `path` is the address of one: its kind's singular, of the kind whose `paths` entry
  * (`InstalledPage.item_paths`, `transfer/{key}`) `path` matches, a capital that only starts a sentence put down: *transfer*.
