@@ -79,20 +79,43 @@ describe("a loop's own writes (#2947)", () => {
   });
 
   it("puts what it wrote at its own entries on its row, before its passes and after them, and a pass's in the pass", () => {
-    const parts = loopParts(block, loop);
+    const parts = loopParts(block.writes, loop);
     expect(parts.own).toHaveLength(4);
     expect(names(parts.own[0]!)).toEqual(["boxes[0]@2", "boxes[1]@2", "boxes[10]@2", "box@2", "status@2"]);
-    expect(names(parts.own[3]!)).toEqual(["index@9", "status@9"]);
     // No pass holds a write it was not written in, as the panel and *Changes* say it.
     expect(names(parts.passes[0]!)).toEqual(["index@3", "unit@3", "weight@3", "unit@4", "outcome@4"]);
     expect(names(parts.passes[2]!)).not.toContain("status@9");
-    // A name let go is drawn nowhere.
-    expect(names(parts.own[3]!)).not.toContain("box@9");
+    // A name let go stands where it was let go, for *Changes*, which lists it as gone; *Step by step* draws it nowhere.
+    expect(names(parts.own[3]!)).toEqual(["index@9", "status@9", "box@9"]);
+    expect(names(ownGroups(block, loop)[3]!.kept)).toEqual(["index@9"]);
+  });
+
+  it("puts every write of a loop that found nothing on its row, in its one part (#2947)", () => {
+    const nothing: ValueColumn = { ...loop, passes: [] };
+    const parts = loopParts(block.writes, nothing);
+    expect(parts.passes).toEqual([]);
+    expect(parts.own.map(names)).toEqual([block.writes.filter(({ entry }) => entry >= 2 && entry <= 9).map(({ name, entry }) => `${name}@${entry}`)]);
+    const [own] = ownGroups(block, nothing);
+    expect(names(own!.set)).toContain("status@2");
+    expect(names(own!.kept)).toContain("boxes[0]@2");
+    // Open, it draws them on its row alone: no group under it says *Nothing.* beside them.
+    const found = { ...block, columns: [block.columns[0]!, nothing, block.columns[2]!] };
+    expect(openGroups(found, openRow(stepRows(found), "2"))).toBeNull();
+    const quiet = { ...found, writes: block.writes.filter(({ entry }) => entry < 2 || entry > 9) };
+    expect(ownGroups(quiet, nothing)).toEqual([null]);
+    expect(keptOnly(openGroups(quiet, openRow(stepRows(quiet), "2"))!), "one that wrote nothing says Nothing.").toBe(true);
+  });
+
+  it("splits any list of writes by the loop's entries, as Changes hands its own (#2948)", () => {
+    const held = block.writes.map((write, n) => ({ write, n }));
+    const parts = loopParts(held, loop, ({ write }) => write);
+    expect(parts.own[0]!.map(({ n }) => n)).toEqual([3, 4, 5, 6, 7]);
+    expect(parts.passes.map((pass) => pass.length)).toEqual(loopParts(block.writes, loop).passes.map((pass) => pass.length));
   });
 
   it("puts a write between two passes on its row after the pass before, not in that pass", () => {
     const gap: ValueColumn = { ...loop, passes: [loop.passes![0]!, { ...loop.passes![1]!, first: 6 }, loop.passes![2]!] };
-    const parts = loopParts(block, gap);
+    const parts = loopParts(block.writes, gap);
     expect(names(parts.own[1]!)).toEqual(["index@5", "box@5", "unit@5", "label@5"]);
     expect(names(parts.passes[0]!)).not.toContain("box@5");
   });
@@ -104,7 +127,7 @@ describe("a loop's own writes (#2947)", () => {
     expect(keptOnly(before!)).toBe(false);
     expect(names(after!.kept)).toEqual(["index@9"]);
     expect(ownGroups(block, loop)[1]).toBeNull();
-    expect(ownGroups(block, { ...loop, passes: [] })).toEqual([]);
+    expect(ownGroups(block, { ...loop, passes: [] })).toHaveLength(1);
   });
 
   it("folds a list to one row of its base, each entry once at its place, and says what a name was before", () => {

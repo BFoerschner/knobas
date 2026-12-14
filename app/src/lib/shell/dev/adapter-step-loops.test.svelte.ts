@@ -82,7 +82,7 @@ test("J and K walk into an open loop's passes and back out before going on to th
   await walk("k", "1");
 });
 
-test("a loop that ran once opens straight to its pass, and one that found nothing opens to Nothing. in each group", async () => {
+test("a loop that ran once opens straight to its pass, and one that found nothing draws what it wrote on its row, as Changes lists it", async () => {
   await openStepByStep(LOAD);
   await stepByStep.press("3");
   expect(stepByStep.passes(), "no pass row").toEqual([]);
@@ -91,14 +91,13 @@ test("a loop that ran once opens straight to its pass, and one that found nothin
   expect(passed!.heading).toBe("→ Passed in 1");
   expect(came).toEqual({ heading: "← Came back 1", values: [["outcome", "done"]] });
 
+  // *Seal* ran no pass: every entry of it is its own, so what it wrote stands on its row (#2947), as *Changes* lists
+  // `status` and `desadvOut` under it, and no group under it says *Nothing.* beside them.
   await stepByStep.press("4");
   expect(stepByStep.passes()).toEqual([]);
-  expect(stepByStep.groups().map(({ heading, values }) => [heading, values.length])).toEqual([
-    ["→ Passed in 0", 0],
-    ["← Came back 0", 0],
-    ["= Set in the transfer 0", 0],
-  ]);
-  expect([...(stepByStep.element()?.querySelectorAll(".tf-sbs-none") ?? [])].map(text)).toEqual(["Nothing.", "Nothing.", "Nothing."]);
+  expect(stepByStep.drawn()).toEqual(["1", "2", "3", "4", "own", "5"]);
+  expect(stepByStep.groups(true)).toEqual([{ heading: "= Set in the transfer 2", values: [["status", "sealing"], ["desadvOut", "desadvOut"]] }]);
+  expect(stepByStep.groups()).toEqual([]);
   // `J` goes on past both: neither has a pass row.
   await walk("k", "3");
   await walk("j", "4");

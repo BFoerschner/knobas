@@ -8,7 +8,8 @@
  */
 import { untrack } from "svelte";
 import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
-import { openRow, type OpenRows, type StepRow } from "./step-by-step";
+import { runClock } from "../builds/run-clock.svelte";
+import { openRow, running, runLength, type OpenRows, type StepRow } from "./step-by-step";
 import type { ValuesBlock } from "./values-by-step";
 
 /** The open row as both views read it, and the one way to change it. */
@@ -102,4 +103,22 @@ export function keepInView(table: () => HTMLElement | null | undefined, pick: St
     if (at === undefined || at === null) return;
     untrack(() => at.querySelector(selector)?.scrollIntoView?.({ block: "nearest" }));
   });
+}
+
+/**
+ * The clock both views count by: each second while a step of the block still runs, so *Took* and the run's end move on,
+ * else the time the view drew. `run` is the run's length every bar and *Began* is said on.
+ */
+export function runNow(of: () => Pick<ValuesBlock, "columns">): { readonly now: number; readonly run: { from: number; to: number } | null } {
+  const live = $derived(of().columns.some(running));
+  const now = $derived(live ? runClock.now : Date.now());
+  const run = $derived(runLength(of().columns, now));
+  return {
+    get now() {
+      return now;
+    },
+    get run() {
+      return run;
+    },
+  };
 }

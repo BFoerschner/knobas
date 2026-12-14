@@ -37,7 +37,6 @@
 -->
 <script lang="ts">
   import type { PageLink } from "../../ipc/entity";
-  import { runClock } from "../builds/run-clock.svelte";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfStepGroups from "./TfStepGroups.svelte";
   import TfStepPanel from "./TfStepPanel.svelte";
@@ -49,8 +48,8 @@
   import { chipHref as hrefOfChip } from "./chip-href";
   import TfChip from "./TfChip.svelte";
   import { problemRows, rowTone } from "./step-calls";
-  import { joinStepKeys, keepInView, stepPick } from "./step-pick.svelte";
-  import { stepHead, stepKeys } from "./TfStepRow.svelte";
+  import { joinStepKeys, keepInView, runNow, stepPick } from "./step-pick.svelte";
+  import { stepHead, stepHeads, stepKeys } from "./TfStepRow.svelte";
   import type { Chip, ValueLine } from "../../ipc/entity";
   import {
     barOf,
@@ -60,8 +59,6 @@
     openGroups,
     ownGroups,
     passRows,
-    running,
-    runLength,
     stepRows,
     stepTimes,
     walk,
@@ -119,10 +116,10 @@
   /** Whether `row` shows what is under it: the open one and its loop, or, with every step open, each one not closed. */
   const unfolded = (row: StepRow): boolean => (every ? !closed.has(row.key) : row.pass === null ? open?.step.key === row.key : open?.pass?.key === row.key);
 
-  /** Whether a step still runs: then the clock moves *Took* and the run's end on, each second. */
-  const live = $derived(block.columns.some(running));
-  const now = $derived(live ? runClock.now : Date.now());
-  const run = $derived(runLength(block.columns, now));
+  /** The clock *Took* and the run's end move on by, each second while a step still runs. */
+  const clocked = runNow(() => block);
+  const now = $derived(clocked.now);
+  const run = $derived(clocked.run);
 
   const write = (key: string | null) => pick.write(key);
   /** Opens `row`, closing the open one, or closes it where it is the open one: a pass closes to its loop. */
@@ -200,9 +197,9 @@
   </ul>
 {/snippet}
 
-{#snippet opened(groups: StepGroups, pass: boolean)}
+{#snippet groupsRow(rowGroups: StepGroups, pass: boolean)}
   <tr class={["tf-sbs-open", { "tf-sbs-pass": pass }]}>
-    <td colspan="7"><TfStepGroups {groups} {item} {hrefOf} /></td>
+    <td colspan="7"><TfStepGroups groups={rowGroups} {item} {hrefOf} /></td>
   </tr>
 {/snippet}
 
@@ -225,11 +222,7 @@
     <table class={["tf-sbs-table", { "tf-sbs-clocked": clock }]} bind:this={table}>
       <thead>
         <tr>
-          <th class="tf-sbs-fold" aria-hidden="true"></th>
-          <th class="tf-sbs-num" scope="col"><span class="tf-sr">Number</span></th>
-          <th scope="col">Step</th>
-          <th class="tf-sbs-t tf-sbs-began" scope="col">Began</th>
-          <th class="tf-sbs-t" scope="col">Took</th>
+          {@render stepHeads()}
           <th class="tf-sbs-run" scope="col">Of the run</th>
           <th class="tf-sbs-call" scope="col">It called</th>
         </tr>
@@ -260,15 +253,15 @@
 
 {#snippet groupsOf(at: OpenRows, pass: boolean)}
   {@const shown = every ? openGroups(block, at) : groups}
-  {#if shown !== null}{@render opened(shown, pass)}{/if}
+  {#if shown !== null}{@render groupsRow(shown, pass)}{/if}
 {/snippet}
 
 <!-- What a loop wrote at its own entries (#2947), on its row where it falls: its box alone, or the groups with it. -->
-{#snippet ownAt(groups: StepGroups | null | undefined)}
-  {#if groups}
+{#snippet ownAt(rowGroups: StepGroups | null | undefined)}
+  {#if rowGroups}
     <tr class="tf-sbs-own">
       <td colspan="7">
-        {#if keptOnly(groups)}<TfLoopBox rows={keptRows(groups.kept)} {hrefOf} />{:else}<TfStepGroups {groups} {item} {hrefOf} own />{/if}
+        {#if keptOnly(rowGroups)}<TfLoopBox rows={keptRows(rowGroups.kept)} {hrefOf} />{:else}<TfStepGroups groups={rowGroups} {item} {hrefOf} own />{/if}
       </td>
     </tr>
   {/if}

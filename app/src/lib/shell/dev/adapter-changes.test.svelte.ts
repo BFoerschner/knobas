@@ -54,11 +54,11 @@ test("an open row lists its writes in order, and a loop folds once more by pass"
   await changes.press("2");
   const rows = changes();
   expect(rows.map(([number, name]) => `${number} ${name}`.trim())).toEqual(["1 Open Start", "2* Count bays ×12 Subflow, once for each bay of the lane", ...Array.from({ length: 12 }, (_, n) => `pass ${n + 1} of 12 B${String(n + 1).padStart(2, "0")}`), "3 Close End"]);
-  // The loop counts every pass's writes, and each pass its own: its list, its entry and its counter (#2947) too, but
-  // the names it keeps are not among the item's values it set.
-  expect(rows[1]![4]).toMatch(/ → 24 ← 24 = 101$/);
+  // The loop counts every pass's writes, and each pass its own, but neither names nor counts what it keeps (#2947,
+  // ruling of 2026-12-14): its list, its entry and its counter are the loop's, not the item's.
+  expect(rows[1]![4]).toMatch(/ → 24 ← 24 = 64$/);
   expect(rows[1]![4]).not.toMatch(/bays|\bbay\b|index/);
-  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30 s", "counted, reader, expected → 2 ← 2 = 7"]);
+  expect(rows[4]).toEqual(["", "pass 3 of 12 B03", "+1 min 10 s", "30 s", "counted, reader, expected → 2 ← 2 = 5"]);
   // A loop lists its passes, and opens none; its own writes stand before them and after them, its list entry by entry,
   // each by its full name (#2947).
   const own = changes.writes().map(([, what, name, value]) => `${what} ${name} ${value}`);
@@ -122,6 +122,33 @@ test("Everything against the transfer's values, Clock times and Every step open 
   expect(changes.open()).toHaveLength(changes().length);
   press(changes.switch("Everything"));
   expect(changes.says()).toMatch(/^\d+ writes$/);
+});
+
+test.for(["Every step open", "the filter"] as const)("with %s, K walks back into a loop's drawn passes from the row after it, and J out of them, as on Step by step", async (how) => {
+  await openChanges(COUNTED);
+  if (how === "Every step open") press(changes.switch("Every step open"));
+  else {
+    // Both the loop's passes and *Close* wrote a name with `expected` in it. The keys are the table's once the field lets go.
+    changes.filter("expected");
+    changes.field().blur();
+  }
+  await until(() => changes.open().includes("B12") && changes.open().includes("3"), `${how} never opened the passes and Close: ${changes.open().join()}`);
+  const step = async (by: string, lands: string) => {
+    key(by);
+    await until(() => changes.picked() === lands, `${by} opened ${changes.picked()}, not ${lands}`);
+  };
+  await step("k", "3");
+  await step("k", "B12");
+  await step("k", "B11");
+  await step("j", "B12");
+  await step("j", "3");
+  if (how === "the filter") return;
+  // A press closes the loop: its passes are no longer drawn, and `K` steps over them to it.
+  press(changes.row("2").querySelectorAll("td")[3]!);
+  await until(() => !changes.open().includes("B12"), "the press never closed the loop");
+  await step("k", "2");
+  // Landed on, the loop is the open row, and open: `J` walks into its passes again.
+  await step("j", "B01");
 });
 
 test("J and K walk the folded rows into an open loop's passes, and ⇧J walks the transfers keeping the tab", async () => {

@@ -12,7 +12,7 @@
  * is one row `base` with its entries, in both.
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
-import { keptBy, listed, listsOf } from "./loop-own";
+import { columnOf, keptBy, listed, listsOf, loopKeeps } from "./loop-own";
 import { isLoop, type OpenRows } from "./step-by-step";
 import { sinceBefore, type ValuesBlock } from "./values-by-step";
 
@@ -57,19 +57,6 @@ function headingOf(open: OpenRows | null): string {
 const own = (write: ValueWrite): boolean => write.side === undefined && write.local === undefined;
 const byWords = new Intl.Collator("en").compare;
 
-/** The column of `columns`, in order, whose entries hold `entry`; `undefined` for none. */
-function columnOf(columns: readonly ValueColumn[], entry: number): ValueColumn | undefined {
-  let [low, high] = [0, columns.length - 1];
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    const column = columns[mid]!;
-    if (entry < column.first) high = mid - 1;
-    else if (entry > column.last) low = mid + 1;
-    else return column;
-  }
-  return undefined;
-}
-
 /** What one section lists from: each name's writes up to where the panel stands, and what stood before the first step. */
 interface Written {
   writes: Map<string, ValueWrite[]>;
@@ -97,7 +84,7 @@ export function panelOf(block: Pick<ValuesBlock, "columns" | "writes" | "before"
     if (write.entry > until) break;
     if (!own(write)) continue;
     const holder = columnOf(block.columns, write.entry);
-    const keptHere = holder !== undefined && keptBy(holder.keeps, write.name);
+    const keptHere = loopKeeps(holder, write);
     const into = !keptHere ? item : holder === loop ? kept : null;
     const mine = into?.writes.get(write.name);
     if (mine !== undefined) mine.push(write);

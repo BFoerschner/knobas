@@ -1,10 +1,13 @@
 <!--
   What *Step by step* and the folded *Changes* draw alike of a step's row (spec #2939, #2942, #2948), as snippets, no
-  component: the head of the row and the keys strip above the table. Each view draws the rest of its row after the head.
+  component: the head of the row, the table's head over it, when something happened, and the keys strip above the table.
+  Each view draws the rest of its row after the head, and the rest of the table's head after `stepHeads`.
 
   - **The head**: the fold, the step's number as the adapter hands it (a pass's fold in its place, set in under its
     loop), its name with how often a loop ran and its kind, or a pass's words and name, *Began* and *Took*. `under`
     stands under the name, as *Step by step*'s errors and warnings do.
+  - **The table's head**: the five cells over a row's head, so a cell added to the head is added to both views at once.
+  - **When**: an instant as `whenWords` says it, its milliseconds drawn quieter: a row's *Began*, a write's *At*.
   - **The keys strip**: `J` and `K` walk the steps, and `⇧J` and `⇧K` the rows of the table the page was opened from.
 -->
 <script module lang="ts">
@@ -14,7 +17,7 @@
   import type { StepsHost } from "./TfBlocks.svelte";
   import { isLoop, lengthWords, passWords, stepTimes, timesWords, type StepRow } from "./step-by-step";
 
-  export { stepHead, stepKeys };
+  export { stepHead, stepHeads, stepKeys, when };
 </script>
 
 <!-- `unfolded`: whether the row shows what is under it. `began`: its *Began*, as `whenWords` says it. `now`: the clock *Took* counts to while it runs. -->
@@ -33,9 +36,21 @@
     {/if}
     {@render under?.()}
   </th>
-  <td class="tf-sbs-t tf-mono">{#if began !== null}<time datetime={row.column.began}>{began.words}{#if began.ms !== ""}<span class="tf-vbs-ms">{began.ms}</span>{/if}</time>{/if}</td>
+  <td class="tf-sbs-t tf-mono">{@render when(row.column.began, began)}</td>
   <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
 {/snippet}
+
+<!-- The cells over `stepHead`'s, in its order. -->
+{#snippet stepHeads()}
+  <th class="tf-sbs-fold" aria-hidden="true"></th>
+  <th class="tf-sbs-num" scope="col"><span class="tf-sr">Number</span></th>
+  <th scope="col">Step</th>
+  <th class="tf-sbs-t tf-sbs-began" scope="col">Began</th>
+  <th class="tf-sbs-t" scope="col">Took</th>
+{/snippet}
+
+<!-- `at` as `said` says it, nothing where it says none. -->
+{#snippet when(at: string | undefined, said: { words: string; ms: string } | null)}{#if said !== null}<time datetime={at}>{said.words}{#if said.ms !== ""}<span class="tf-vbs-ms">{said.ms}</span>{/if}</time>{/if}{/snippet}
 
 {#snippet chevron(unfolded: boolean)}<svg width="10" height="10" viewBox="0 0 10 10"><path d={unfolded ? "M2 3.5 5 6.5 8 3.5" : "M3.5 2 6.5 5 3.5 8"} fill="none" stroke="currentColor" stroke-width="1.5" /></svg>{/snippet}
 

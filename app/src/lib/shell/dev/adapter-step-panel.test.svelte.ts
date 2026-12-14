@@ -69,8 +69,8 @@ test("Clock times, Every step open and the panel do what they say, and are kept 
   await until(() => stepPanel() === null, "the panel never hid");
 
   stepSwitches.press("Every step open");
-  await until(() => stepByStep.element()!.querySelectorAll("tr.tf-sbs-open").length >= 5, "every step never opened");
-  const open = () => stepByStep.element()!.querySelectorAll("tr.tf-sbs-open").length;
+  await until(() => stepByStep.unfolded().length >= 5, "every step never opened");
+  const open = () => stepByStep.unfolded().length;
   const all = open();
   stepByStep.row("2").querySelector<HTMLElement>(".tf-sbs-t")!.click();
   await until(() => open() === all - 1, "a press never closed one");
@@ -96,5 +96,5 @@ test("Clock times, Every step open and the panel do what they say, and are kept 
   location.hash = `${YARD}/transfer/${LOAD}?tab=variables`;
   await until(() => stepByStep().some(([, name]) => name!.startsWith("Pick")), "the transfer never drew again");
   expect(stepSwitches()).toEqual(["Clock times*", "Only problems", "Every step open*", "Values of the transfer"]);
-  expect(stepByStep.element()!.querySelectorAll("tr.tf-sbs-open").length).toBeGreaterThanOrEqual(5);
+  expect(stepByStep.unfolded().length).toBeGreaterThanOrEqual(5);
 });

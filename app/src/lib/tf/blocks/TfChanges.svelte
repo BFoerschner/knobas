@@ -10,7 +10,9 @@
   - **The open step** is the block's `pick`, as on *Step by step*, so the two tabs open on the same step, and a press or
     `J` and `K` write it to the address and ask the source nothing. A detail, which has no view state, keeps it here.
   - **The name filter** keeps the writes of a matching name and opens every row that wrote one; cleared, the rows it
-    opened close. **The switches** (*Everything* or the item's values, *Clock times*, *Every step open*) are kept for the
+    opened close. *The item's values* leaves out every parameter and every name a loop keeps (#2947), which are the
+    loop's, not the item's; *Everything* lists them. **The switches** (*Everything* or the item's values, *Clock times*,
+    *Every step open*) are kept for the
     page with *Step by step*'s (`page-switches.svelte.ts`, #2944). With every row open, a press closes one, and `J` and
     `K` move without closing.
   - **A name's history** (#2864) opens from a press on a name or a value, as in the block's other views.
@@ -18,15 +20,15 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
-  import { runClock } from "../builds/run-clock.svelte";
   import { filterKeys } from "../filter-keys";
   import { held, nameButton, wasHeld } from "./TfHeldValue.svelte";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import type { PageSwitches } from "../adapter-page/page-switches.svelte";
-  import { BEFORE_KEY, foldedRows, GROUPS, groupOf, listedBy, loopParts, shownWords, tally, type FoldedRow, type Group } from "./changes-folded";
-  import { isLoop, running, runLength, stepRows, walk, whenWords, type StepRow } from "./step-by-step";
-  import { joinStepKeys, keepInView, stepPick } from "./step-pick.svelte";
-  import { stepHead, stepKeys } from "./TfStepRow.svelte";
+  import { BEFORE_KEY, changesParts, foldedRows, GROUPS, groupOf, listedBy, shownWords, tally, type FoldedRow, type Group } from "./changes-folded";
+  import { columnOf, loopKeeps } from "./loop-own";
+  import { isLoop, stepRows, walk, whenWords, type StepRow } from "./step-by-step";
+  import { joinStepKeys, keepInView, runNow, stepPick } from "./step-pick.svelte";
+  import { stepHead, stepHeads, stepKeys, when as whenCell } from "./TfStepRow.svelte";
   import { columnWords, windowWords, type ValuesBlock } from "./values-by-step";
   import { DRAWN, narrowed, rowPressed, type Change, type OpenHistory } from "./values-views";
 
@@ -65,8 +67,8 @@
   const switches = $derived({ own: kept.on("changes.own", false), clock: kept.on("changes.clock", false), every: kept.on("changes.every", false) });
   const flip = (name: Switch, on: boolean) => kept.set(`changes.${name}`, on);
 
-  /** The writes the switch keeps, then those the filter keeps. */
-  const owned = $derived(switches.own ? changes.filter(({ write }) => write.side === undefined) : changes);
+  /** The writes the switch keeps, then those the filter keeps: the item's own values leave out what a loop keeps (#2947). */
+  const owned = $derived(switches.own ? changes.filter(({ write }) => write.side === undefined && !loopKeeps(columnOf(block.columns, write.entry), write)) : changes);
   const filtering = $derived(filter.trim() !== "");
   const shown = $derived(narrowed(owned, filter));
   /** Every step of the block, as *Step by step* has them: `pick` opens one of these, listed here or not. */
@@ -128,19 +130,19 @@
   }
 
   // `J`, `K`, `↑` and `↓` walk the listed rows while *Changes* is drawn with *Step by step*'s `walk`, over every step and
-  // landing only on a listed one: past a pass that wrote nothing, and from a step that wrote nothing, which *Step by step*
-  // opened and has no row here, to the listed row next to it.
+  // every pass, landing only on a listed row drawn: past a pass that wrote nothing or whose loop is closed, and from a step
+  // that wrote nothing, which *Step by step* opened and has no row here, to the listed row next to it. A loop *Every step
+  // open* or the filter opens is walked into both ways, as on *Step by step*.
+  const listed = $derived(listedBy(folded, isOpen));
   joinStepKeys(
     () => keys,
     pick,
-    (from, by) => walk(steps, from, by, block.window, false, listedBy(folded)),
+    (from, by) => walk(steps, from, by, block.window, true, listed),
   );
 
-  const live = $derived(block.columns.some(running));
-  const now = $derived(live ? runClock.now : Date.now());
-  const run = $derived(runLength(block.columns, now));
+  const clocked = runNow(() => block);
   /** When something happened: since the run began, or the clock's time where *Clock times* is on or the run says no beginning. */
-  const when = (at: string | undefined) => whenWords(at, switches.clock, run);
+  const when = (at: string | undefined) => whenWords(at, switches.clock, clocked.run);
 
   let table = $state<HTMLElement>();
   keepInView(() => table, pick, ".tf-chg-picked");
@@ -150,10 +152,10 @@
 
 {#snippet line({ row, writes }: FoldedRow, on: boolean)}
   {@const loop = row.pass === null && isLoop(row.column)}
-  {@const { set, counts } = tally(writes, block.columns[row.at]?.keeps)}
+  {@const { set, counts } = tally(writes, block.columns[row.at])}
   <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
   <tr class={["tf-sbs-row", "tf-chg-row", `tf-sbs-${row.column.tone}`, { "tf-sbs-on": on, "tf-chg-picked": openKey === row.key, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row, writes)}>
-    {@render stepHead(row, on, block.window, when(row.column.began), now)}
+    {@render stepHead(row, on, block.window, when(row.column.began), clocked.now)}
     <!-- The counts never give way to the names, which end in an ellipsis with all of them in their title. -->
     <td class="tf-chg-sum">
       <span class="tf-chg-line">
@@ -174,19 +176,17 @@
         <thead><tr><th class="tf-chg-at" scope="col">At</th><th scope="col">What</th><th scope="col">Name</th><th scope="col">Value</th><th scope="col">Before</th></tr></thead>
         <tbody>
           {#each writes as change (change.key)}
-            {@const { write } = change}
-            {@const [group, mark, word] = sign(groupOf(write))}
-            {@const at = when(write.at)}
+            {@const [group, mark, word] = sign(groupOf(change.write))}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
             <tr class="tf-chg-w tf-chg-{group}" onclick={(event) => {
                 const on = rowPressed(event);
-                if (on !== null) onopen({ key: change.row, name: write.name, local: write.local, side: write.side }, write, on);
+                if (on !== null) onopen({ key: change.row, name: change.write.name, local: change.write.local, side: change.write.side }, change.write, on);
               }}>
-              <td class="tf-chg-at tf-mono">{#if at !== null}<time datetime={write.at}>{at.words}{#if at.ms !== ""}<span class="tf-vbs-ms">{at.ms}</span>{/if}</time>{/if}</td>
+              <td class="tf-chg-at tf-mono">{@render whenCell(change.write.at, when(change.write.at))}</td>
               <td class="tf-chg-what"><span aria-hidden="true">{mark}</span> {word}</td>
-              <td>{@render nameButton(write.name, write.local, change.row === history)}</td>
-              <td>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
-              <td class="tf-dim">{#if write.before !== undefined}{@render wasHeld(write.before, hrefOf, DRAWN)}{/if}</td>
+              <td>{@render nameButton(change.write.name, change.write.local, change.row === history)}</td>
+              <td>{#if change.write.after !== undefined}{@render held(change.write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
+              <td class="tf-dim">{#if change.write.before !== undefined}{@render wasHeld(change.write.before, hrefOf, DRAWN)}{/if}</td>
             </tr>
           {/each}
         </tbody>
@@ -220,11 +220,7 @@
     <table class="tf-sbs-table tf-chg-table" aria-label="Changes" bind:this={table}>
       <thead>
         <tr>
-          <th class="tf-sbs-fold" aria-hidden="true"></th>
-          <th class="tf-sbs-num" scope="col"><span class="tf-sr">Number</span></th>
-          <th scope="col">Step</th>
-          <th class="tf-sbs-t" scope="col">Began</th>
-          <th class="tf-sbs-t" scope="col">Took</th>
+          {@render stepHeads()}
           <th class="tf-chg-sum" scope="col">What it set in the {item}, and its writes</th>
         </tr>
       </thead>
@@ -233,7 +229,7 @@
           {@const on = isOpen(one.row.key, one.writes)}
           {@render line(one, on)}
           {#if on}
-            {@const parts = loopParts(one, block.window)}
+            {@const parts = changesParts(one, block.window)}
             {#if parts === null}
               {@render list(one.writes, false)}
             {:else}

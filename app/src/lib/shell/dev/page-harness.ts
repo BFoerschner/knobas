@@ -370,6 +370,8 @@ export const changes = Object.assign(
     element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('table[aria-label="Changes"]') ?? null,
     /** The names of the open rows, in order: a step's number, a pass's label. */
     open: (): string[] => changeRows().filter((row) => row.classList.contains("tf-sbs-on")).map(changeName),
+    /** The name of the row the address holds open, where *Changes* lists one: the step or pass `J` and `K` stand on. */
+    picked: (): string | null => changeRows().filter((row) => row.classList.contains("tf-chg-picked")).map(changeName)[0] ?? null,
     /** The row of the step numbered `name`, or of the pass labelled so. */
     row: (name: string): HTMLElement => {
       const found = changeRows().find((row) => changeName(row) === name);
@@ -458,6 +460,23 @@ export const stepByStep = Object.assign(
     },
     /** The labels of the passes drawn under the open loop, in order (#2946). */
     passes: (): string[] => stepRowsDrawn().filter((row) => row.classList.contains("tf-sbs-pass")).map(rowName),
+    /** The names of the rows that show what is under them, as their names' buttons say (`aria-expanded`): open steps and passes. */
+    unfolded: (): string[] => stepRowsDrawn().filter((row) => row.querySelector('.tf-sbs-name[aria-expanded="true"]') !== null).map(rowName),
+    /**
+     * The table's rows in order (#2947): each step by its number, each pass by its label, and what a loop wrote at its own
+     * entries, on its row, as `own`. What an open row shows under it is not listed.
+     */
+    drawn: (): string[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>("tbody > tr") ?? [])].flatMap((row) => {
+        if (row.classList.contains("tf-sbs-own")) return ["own"];
+        return row.classList.contains("tf-sbs-row") ? [rowName(row)] : [];
+      }),
+    /**
+     * Where each of the loop's own boxes (#2947) stands, in the order {@link stepByStep.kept} lists them: on the loop's row
+     * (`loop`), or among an open pass's groups (`pass`).
+     */
+    boxes: (): ("loop" | "pass")[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-kept") ?? [])].map((box) => (box.closest("tr")?.classList.contains("tf-sbs-own") ? "loop" : "pass")),
     /**
      * Presses cell `cell` of the step numbered `number` (1 its name, 2 *Began*, 3 *Took*, 4 its bar), and waits for the
      * address it writes to open or close a step.
@@ -507,6 +526,12 @@ export const stepPanel = (): { heading: string; values: string[][]; loop: string
     // The loop's own names, kept by the engine (#2947), after the item's; `null` where no such loop is open.
     loop: loop === null ? null : said(loop.querySelectorAll<HTMLElement>(".tf-sbs-pvalues > li")),
   };
+};
+
+/** The headings of *Step by step*'s panel's sections (#2944, #2947), in the order they stand: the item's values first. */
+export const stepPanelSections = (): string[] => {
+  const panel = shown()?.querySelector<HTMLElement>('aside[aria-label^="Values of the"]');
+  return [...(panel?.querySelectorAll<HTMLElement>("h3, h4") ?? [])].map(text);
 };
 
 /**

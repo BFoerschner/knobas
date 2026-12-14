@@ -7,8 +7,8 @@
  */
 import type { ValueColumn, ViewWindow, WriteSide } from "../../ipc/entity";
 import { counted, thousands } from "../counted";
-import { keptBy } from "./loop-own";
-import { passRows, type StepRow } from "./step-by-step";
+import { loopKeeps, loopParts } from "./loop-own";
+import { holds, passRows, type StepRow } from "./step-by-step";
 import type { Change } from "./values-views";
 
 /** The three groups a write falls in, as *Step by step* opens them: passed in, came back, and set in the item. */
@@ -26,26 +26,27 @@ export const GROUPS: readonly (readonly [Group, string, string])[] = [
 
 /**
  * What a folded row says of its writes: the names of the item's values they set, once each, and each group's count. A
- * name only let go is counted with the writes, and not named: it was set to nothing. Nor is a name the row's loop keeps
- * (#2947): it is the loop's, not the item's, and stands among the open row's writes by its full name.
+ * name only let go is counted with the writes, and not named: it was set to nothing. A name the row's loop keeps (#2947)
+ * is neither named nor counted: it is the loop's, not the item's, and stands among the open row's writes by its full
+ * name, under *Everything* alone (ruling of 2026-12-14, #2947, #2948).
  */
 export interface Tally {
   set: string[];
   counts: Record<Group, number>;
 }
 
-export function tally(writes: readonly Change[], keeps?: readonly string[]): Tally {
+/** The tally of `writes`, the writes of a row whose step is `holder`: a loop's, a pass's under it. */
+export function tally(writes: readonly Change[], holder: ValueColumn | undefined): Tally {
   const counts: Record<Group, number> = { in: 0, out: 0, set: 0 };
   const set = new Set<string>();
   for (const { write } of writes) {
+    if (loopKeeps(holder, write)) continue;
     const group = groupOf(write);
     counts[group] += 1;
-    if (group === "set" && write.after !== undefined && !keptBy(keeps, write.name)) set.add(write.name);
+    if (group === "set" && write.after !== undefined) set.add(write.name);
   }
   return { set: [...set], counts };
 }
-
-const holds = (column: ValueColumn, entry: number): boolean => column.first <= entry && entry <= column.last;
 
 /** The writes among `changes` in `column`'s entries, in order. */
 export const writesOf = (changes: readonly Change[], column: ValueColumn): Change[] => changes.filter(({ write }) => holds(column, write.entry));
@@ -76,26 +77,22 @@ export type LoopPart = { pass: StepRow; writes: Change[] } | { own: Change[] };
 /**
  * What an open loop lists (#2946): its passes that wrote something, each with its writes, and its own writes, outside
  * every pass, where they fall between them. A pass that wrote nothing has no row, as a step that wrote nothing has none.
- * `null` for a row that opens straight to its writes: a step, a loop that ran once, or one that found nothing.
+ * `null` for a row that opens straight to its writes: a step, a loop that ran once, or one that found nothing. Where
+ * each write stands is `loopParts`'s, as *Step by step* draws it.
  */
-export function loopParts({ row, writes }: FoldedRow, window: ViewWindow | undefined): LoopPart[] | null {
+export function changesParts({ row, writes }: FoldedRow, window: ViewWindow | undefined): LoopPart[] | null {
   const passes = passRows(row, window);
   if (passes.length === 0) return null;
+  const { own, passes: inside } = loopParts(writes, row.column, ({ write }) => write);
   const parts: LoopPart[] = [];
-  let at = 0;
-  const own = (before: number) => {
-    const from = at;
-    while (at < writes.length && writes[at]!.write.entry < before) at += 1;
-    const mine = writes.slice(from, at).filter(({ write }) => !passes.some(({ column }) => holds(column, write.entry)));
-    if (mine.length > 0) parts.push({ own: mine });
+  const ownAt = (k: number) => {
+    if (own[k]!.length > 0) parts.push({ own: own[k]! });
   };
-  for (const pass of passes) {
-    own(pass.column.first);
-    const inside = writesOf(writes.slice(at), pass.column);
-    at += inside.length;
-    if (inside.length > 0) parts.push({ pass, writes: inside });
-  }
-  own(Infinity);
+  passes.forEach((pass, k) => {
+    ownAt(k);
+    if (inside[k]!.length > 0) parts.push({ pass, writes: inside[k]! });
+  });
+  ownAt(passes.length);
   return parts;
 }
 
@@ -104,13 +101,22 @@ export const shownWords = (shown: number, all: number): string => (shown === all
 
 /**
  * Whether *Changes* lists `row`, as *Step by step*'s `walk` asks of the step `step` it stands in: a step that wrote one
- * of the folded rows' writes, and a pass of such a loop that wrote one. `walk` steps over the rest, so `J` and `K` go on
- * from a step or a pass *Step by step* opened that has no row here (it wrote nothing) to the listed row next to it.
+ * of the folded rows' writes, and a pass of such a loop that wrote one, where its loop is drawn open (`opens`, given the
+ * loop's key and its writes). `walk` steps over the rest, so `J` and `K` go on from a step or a pass *Step by step*
+ * opened that has no row here (it wrote nothing) to the listed row next to it. Each loop's passes are read once.
  */
-export function listedBy(folded: readonly FoldedRow[]): (row: StepRow, step: StepRow) => boolean {
+export function listedBy(folded: readonly FoldedRow[], opens: (key: string, writes: readonly Change[]) => boolean): (row: StepRow, step: StepRow) => boolean {
   const steps = new Map(folded.filter(({ row }) => row.key !== BEFORE_KEY).map(({ row, writes }) => [row.key, writes]));
+  const passes = new Set<string>();
+  for (const { row, writes } of folded) {
+    const columns = row.column.passes ?? [];
+    if (row.key === BEFORE_KEY || columns.length === 0) continue;
+    loopParts(writes, row.column, ({ write }) => write).passes.forEach((inside, k) => {
+      if (inside.length > 0) passes.add(`${row.key}/${columns[k]!.first}`);
+    });
+  }
   return (row, step) => {
     const writes = steps.get(step.key);
-    return writes !== undefined && (row.pass === null || writes.some(({ write }) => holds(row.column, write.entry)));
+    return writes !== undefined && (row.pass === null || (passes.has(row.key) && opens(step.key, writes)));
   };
 }

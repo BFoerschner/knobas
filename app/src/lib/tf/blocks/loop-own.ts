@@ -14,7 +14,6 @@
  * a loop of 130 passes costs 130 passes (#2951).
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
-import type { ValuesBlock } from "./values-by-step";
 
 /** A list's entry, `boxes[12]`: its base and its place as written; `null` for any other name. */
 export function listEntry(name: string): { base: string; at: string } | null {
@@ -28,49 +27,71 @@ export function keptBy(keeps: readonly string[] | undefined, name: string): bool
   return keeps.includes(name) || keeps.includes(listEntry(name)?.base ?? "");
 }
 
-/** The first of `writes`, in order by entry, at or after `entry`. */
-function firstAt(writes: readonly ValueWrite[], entry: number): number {
+/** The first of `writes`, in order by entry, at or after `entry`; `writeOf` reads the write of each. */
+function firstAt<T>(writes: readonly T[], entry: number, writeOf: (one: T) => ValueWrite): number {
   let [low, high] = [0, writes.length];
   while (low < high) {
     const mid = (low + high) >> 1;
-    if (writes[mid]!.entry < entry) low = mid + 1;
+    if (writeOf(writes[mid]!).entry < entry) low = mid + 1;
     else high = mid;
   }
   return low;
 }
 
-/** A loop's writes by where they stand (#2947): at its own entries, outside every pass (#2946), and in each pass. */
-export interface LoopParts {
-  /**
-   * Its writes at its own entries, where they fall: `own[0]` before its first pass, `own[k]` after pass `k` (from 1) and
-   * before the next, the last after its last pass. One more than its passes; none for a loop that found nothing.
-   */
-  own: ValueWrite[][];
-  /** Each pass's writes, in the order of the loop's `passes`. */
-  passes: ValueWrite[][];
+/** The column of `columns`, in order, whose entries hold `entry`; `undefined` for none. */
+export function columnOf(columns: readonly ValueColumn[], entry: number): ValueColumn | undefined {
+  let [low, high] = [0, columns.length - 1];
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const column = columns[mid]!;
+    if (entry < column.first) high = mid - 1;
+    else if (entry > column.last) low = mid + 1;
+    else return column;
+  }
+  return undefined;
 }
 
 /**
- * The writes of `loop`, a column of `block`, by where they stand, in one walk over the loop's entries: a write in a pass
- * is that pass's; one at the loop's own entries stands on the loop's row, before its passes, between two, or after them,
- * as *Changes* lists it and the panel says it (`changes-folded.ts`, `step-panel.ts`). Which of them the loop keeps, and
- * so stand in its box, is `keeps`'s (`grouped`). A write nothing holds after (one let go) is left out, as everywhere:
- * nothing is drawn as gone.
+ * Whether `write` is the loop's, not the item's (#2947): a name the loop `holder` keeps, set at its entries, its own or a
+ * pass's, and no parameter. `holder` is the step whose entries hold the write, `undefined` for none: a step keeps nothing.
+ * *Step by step*, its panel and *Changes* each ask this, so none of them counts a kept name among the item's values.
  */
-export function loopParts(block: Pick<ValuesBlock, "writes">, loop: ValueColumn): LoopParts {
+export const loopKeeps = (holder: ValueColumn | undefined, write: Pick<ValueWrite, "name" | "side">): boolean => write.side === undefined && keptBy(holder?.keeps, write.name);
+
+/** A loop's writes by where they stand (#2947): at its own entries, outside every pass (#2946), and in each pass. */
+export interface LoopParts<T = ValueWrite> {
+  /**
+   * Its writes at its own entries, where they fall: `own[0]` before its first pass, `own[k]` after pass `k` (from 1) and
+   * before the next, the last after its last pass. One more than its passes: one for a loop that found nothing, which
+   * holds every write at its entries.
+   */
+  own: T[][];
+  /** Each pass's writes, in the order of the loop's `passes`. */
+  passes: T[][];
+}
+
+/**
+ * The writes among `writes` (in order by entry) at the entries of `loop`, by where they stand, in one walk: a write in a
+ * pass is that pass's; one at the loop's own entries stands on the loop's row, before its passes, between two, or after
+ * them. *Step by step* draws its parts from it (`partsOf`), *Changes* lists its open loop by it (`changesParts`), so the
+ * two place every write alike, as the panel says it. Which of them the loop keeps is {@link loopKeeps}'s. A write let go
+ * stands where it was let go: *Changes* lists it as gone, and *Step by step* draws nothing as gone.
+ *
+ * `writeOf` reads the write of each of `writes`, where they are not writes themselves: *Changes*' are its listed ones.
+ */
+export function loopParts<T = ValueWrite>(writes: readonly T[], loop: ValueColumn, writeOf: (one: T) => ValueWrite = (one) => one as ValueWrite): LoopParts<T> {
   const passes = loop.passes ?? [];
-  if (passes.length === 0) return { own: [], passes: [] };
-  const parts: LoopParts = { own: [[], ...passes.map((): ValueWrite[] => [])], passes: passes.map(() => []) };
+  const parts: LoopParts<T> = { own: [[], ...passes.map((): T[] => [])], passes: passes.map((): T[] => []) };
   const last = passes.length - 1;
   // The last pass begun at the write's entry, `-1` before the first.
   let pass = -1;
-  for (let at = firstAt(block.writes, loop.first); at < block.writes.length; at += 1) {
-    const write = block.writes[at]!;
-    if (write.entry > loop.last) break;
-    while (pass < last && passes[pass + 1]!.first <= write.entry) pass += 1;
-    if (write.after === undefined) continue;
-    if (pass >= 0 && write.entry <= passes[pass]!.last) parts.passes[pass]!.push(write);
-    else parts.own[pass + 1]!.push(write);
+  for (let at = firstAt(writes, loop.first, writeOf); at < writes.length; at += 1) {
+    const one = writes[at]!;
+    const { entry } = writeOf(one);
+    if (entry > loop.last) break;
+    while (pass < last && passes[pass + 1]!.first <= entry) pass += 1;
+    if (pass >= 0 && entry <= passes[pass]!.last) parts.passes[pass]!.push(one);
+    else parts.own[pass + 1]!.push(one);
   }
   return parts;
 }
