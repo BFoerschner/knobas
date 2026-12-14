@@ -1390,6 +1390,16 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                         loops().any(|c| window.is_some_and(|w| w.first > 0 && c.first == w.first)),
                         "a loop the window cuts",
                     );
+                    // What a loop keeps (#2947): a list among its names.
+                    case(
+                        loops().any(|c| {
+                            let list = |k: &String| {
+                                writes.iter().any(|w| w.name.starts_with(&format!("{k}[")))
+                            };
+                            c.keeps.len() > 1 && c.keeps.iter().any(list)
+                        }),
+                        "a loop that keeps names, a list among them",
+                    );
                     let side = |side| writes.iter().any(|w| w.side == Some(side));
                     case(side(WriteSide::In), "a parameter passed in");
                     case(side(WriteSide::Out), "a parameter that came back");
@@ -1447,6 +1457,7 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
             "a loop of one pass",
             "a loop of several passes",
             "a loop that found nothing",
+            "a loop that keeps names, a list among them",
             "a loop the window cuts",
             "a mark's count",
             "a name not set yet",

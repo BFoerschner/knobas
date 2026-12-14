@@ -444,7 +444,7 @@ function runOf(flow: string, trace: readonly Entry[]) {
       const kept = loops.find(({ first, last }) => first < at && at <= last);
       if (kept === undefined) return [];
       const values = kept.head ? list(kept).map(({ name, label }) => ({ name, value: text(label) })) : [];
-      const n = kept.passes.findLastIndex(({ first }) => first <= at - 1);
+      const n = kept.passes.filter(({ first }) => first <= at - 1).length - 1;
       return n < 0 ? values : [...values, { name: kept.names[2], value: text(String(n)) }];
     },
   };
