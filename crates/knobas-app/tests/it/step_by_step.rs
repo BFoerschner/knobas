@@ -12,12 +12,34 @@ use crate::loose_files::{PAGE, Yard, yard};
 
 /// Transfer `key`'s address on tab `tab`, with `step` open where given.
 fn at(key: &str, tab: &str, step: Option<u64>) -> PageAddress {
+    picked(key, tab, step.map(|step| step.to_string()))
+}
+
+/// Transfer `key`'s address on tab `tab`, with `step` open where given: a
+/// step's first entry, or a pass's after its loop's (`9/27`, #2946).
+fn picked(key: &str, tab: &str, step: Option<String>) -> PageAddress {
     let mut address = PageAddress::new(PAGE, format!("transfer/{key}"));
     address.state.insert("tab".into(), vec![tab.into()]);
     if let Some(step) = step {
-        address.state.insert("step".into(), vec![step.to_string()]);
+        address.state.insert("step".into(), vec![step]);
     }
     address
+}
+
+/// What `step` holds for each row *Step by step* draws of `columns`, in
+/// order: each step's first entry, and after a loop's, each of its passes'
+/// as `9/27` (#2946).
+fn keys_of(columns: &[ValueColumn]) -> Vec<String> {
+    columns
+        .iter()
+        .flat_map(|column| {
+            let passes = column
+                .passes
+                .iter()
+                .map(|pass| format!("{}/{}", column.first, pass.first));
+            std::iter::once(column.first.to_string()).chain(passes)
+        })
+        .collect()
 }
 
 /// The pick key and the columns of the *Variables* block of `view`.
@@ -73,7 +95,7 @@ async fn a_long_run(y: &Yard) -> (String, Vec<ValueColumn>) {
     for key in transfers(y).await {
         let (pick, columns) = steps_of(&y.view(&at(&key, "variables", None)).await);
         assert_eq!(pick.as_deref(), Some("step"));
-        if columns.len() > 10 {
+        if keys_of(&columns).len() > 10 {
             return (key, columns);
         }
     }
@@ -89,8 +111,9 @@ async fn held(y: &Yard, address: &PageAddress) -> Option<knobas_source::view::So
         .map(|shown| shown.view)
 }
 
-/// Opening a step, then ten more with `J`, writes `step` each time and asks
-/// the fixture nothing: every one is drawn from what knobas holds. A switch
+/// Opening a step, then ten more with `J`, into a loop's passes (`9/27`,
+/// #2946), writes `step` each time and asks the fixture nothing: every one
+/// is drawn from what knobas holds. A switch
 /// to *Trace* keeps the step in the address, and back on *Variables* the same
 /// step draws, again with no ask.
 #[tokio::test]
@@ -100,10 +123,12 @@ async fn opening_a_step_and_walking_ten_with_j_ask_the_fixture_nothing() {
     let asked = y.counted("page-asks").await;
     assert!(asked > 0, "the fixture counts its views");
 
-    for column in &columns[..11] {
-        let view = held(&y, &at(&key, "variables", Some(column.first)))
+    let walked = keys_of(&columns);
+    assert!(walked[..11].iter().any(|key| key.contains('/')), "{walked:?}");
+    for step in &walked[..11] {
+        let view = held(&y, &picked(&key, "variables", Some(step.clone())))
             .await
-            .unwrap_or_else(|| panic!("step {} draws from what knobas holds", column.first));
+            .unwrap_or_else(|| panic!("step {step} draws from what knobas holds"));
         assert_eq!(steps_of(&view).1.len(), columns.len());
     }
     assert_eq!(
@@ -114,8 +139,8 @@ async fn opening_a_step_and_walking_ten_with_j_ask_the_fixture_nothing() {
 
     // The tab keeps the step: *Trace* is read with it, and *Variables* draws
     // with it on the way back, asking nothing.
-    let open = columns[4].first;
-    let trace = y.view(&at(&key, "trace", Some(open))).await;
+    let open = walked[4].clone();
+    let trace = y.view(&picked(&key, "trace", Some(open.clone()))).await;
     assert!(
         trace
             .every_block()
@@ -123,7 +148,7 @@ async fn opening_a_step_and_walking_ten_with_j_ask_the_fixture_nothing() {
             .any(|block| matches!(block, Block::Timeline { .. }))
     );
     let asked = y.counted("page-asks").await;
-    let back = held(&y, &at(&key, "variables", Some(open))).await;
+    let back = held(&y, &picked(&key, "variables", Some(open))).await;
     assert_eq!(
         back.map(|view| steps_of(&view).0),
         Some(Some("step".to_owned()))
@@ -180,7 +205,7 @@ async fn a_write_with_a_step_open_is_named_by_the_held_page_head() {
             _ => None,
         });
     assert!(title.is_some(), "the transfer opens on a page head");
-    let open = at(&key, "variables", Some(columns[3].first));
+    let open = picked(&key, "variables", keys_of(&columns).get(3).cloned());
     assert_eq!(
         knobas_sync::held_read::page_title(&y.pool, "yard", &open).await,
         title
@@ -221,4 +246,38 @@ async fn a_step_read_in_another_window_leaves_the_address_without_it_its_own() {
         .await
         .expect("the step's address is held");
     assert_eq!(steps_of(&step).1, other);
+}
+
+/// An address naming a pass outside the newest window, by its loop's entry
+/// and its own (`9/27`, spec #2939, #2946), answers the window that holds
+/// it: the fixture reads the part before `/` as an entry, and the loop drawn
+/// there holds the pass, however the newest window cuts that loop.
+#[tokio::test]
+async fn a_pass_outside_the_newest_window_answers_the_window_that_holds_it() {
+    let y = yard("step-by-step-pass").await;
+    let (key, newest) = a_windowed_run(&y).await;
+    let cut = newest.iter().find(|column| !column.passes.is_empty());
+    let cut = cut.expect("the newest window cuts the long tally's loop");
+    let (_, older) = steps_of(&y.view(&at(&key, "variables", Some(0))).await);
+    let whole = older.iter().find(|column| !column.passes.is_empty());
+    let whole = whole.expect("the window before holds the loop's start");
+    assert!(whole.first < cut.first, "the loop began before the newest window");
+    let pass = &whole.passes[2];
+    assert!(pass.last < cut.first, "the pass is outside the newest window");
+
+    let address = picked(&key, "variables", Some(format!("{}/{}", whole.first, pass.first)));
+    let view = y.view(&address).await;
+    let window = view.every_block().into_iter().find_map(|block| match block {
+        Block::ValuesByStep { window, .. } => *window,
+        _ => None,
+    });
+    assert_eq!(window.map(|w| w.first), Some(0), "the window that holds the pass");
+    let (_, columns) = steps_of(&view);
+    let drawn = columns.iter().find(|column| column.first == whole.first);
+    let drawn = drawn.expect("the loop is drawn there at its own entry");
+    assert!(drawn.passes.iter().any(|one| one == pass));
+    assert!(
+        held(&y, &address).await.is_some(),
+        "knobas holds it for the address"
+    );
 }
