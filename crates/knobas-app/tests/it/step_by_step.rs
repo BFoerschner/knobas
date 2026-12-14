@@ -107,9 +107,10 @@ async fn a_long_run(y: &Yard) -> (String, Vec<ValueColumn>) {
 async fn a_whole_loop(y: &Yard) -> (String, Vec<ValueColumn>) {
     for key in transfers(y).await {
         let view = y.view(&at(&key, "variables", None)).await;
-        let whole = view.every_block().into_iter().any(|block| {
-            matches!(block, Block::ValuesByStep { window: None, .. })
-        });
+        let whole = view
+            .every_block()
+            .into_iter()
+            .any(|block| matches!(block, Block::ValuesByStep { window: None, .. }));
         let columns = steps_of(&view).1;
         if whole && columns.iter().any(|column| column.passes.len() > 1) {
             return (key, columns);
@@ -329,12 +330,14 @@ async fn a_switch_from_variables_to_changes_keeps_the_open_step() {
     let y = yard("changes-switch").await;
     let (key, newest) = a_windowed_run(&y).await;
     let drawn = |view: &knobas_source::view::SourceView| {
-        view.every_block().into_iter().find_map(|block| match block {
-            Block::ValuesByStep {
-                view, pick, window, ..
-            } => Some((view.clone(), pick.clone(), window.map(|w| w.first))),
-            _ => None,
-        })
+        view.every_block()
+            .into_iter()
+            .find_map(|block| match block {
+                Block::ValuesByStep {
+                    view, pick, window, ..
+                } => Some((view.clone(), pick.clone(), window.map(|w| w.first))),
+                _ => None,
+            })
     };
 
     // A pass outside the newest window: *Changes* is read for the window
@@ -345,7 +348,10 @@ async fn a_switch_from_variables_to_changes_keeps_the_open_step() {
     let whole = older.iter().find(|column| !column.passes.is_empty());
     let whole = whole.expect("the window before holds the loop's start");
     let pass = &whole.passes[2];
-    assert!(pass.last < cut.first, "the pass is outside the newest window");
+    assert!(
+        pass.last < cut.first,
+        "the pass is outside the newest window"
+    );
     let open = format!("{}/{}", whole.first, pass.first);
     let changes = y.view(&picked(&key, "changes", Some(open))).await;
     assert_eq!(
@@ -363,15 +369,24 @@ async fn a_switch_from_variables_to_changes_keeps_the_open_step() {
     let open = walked[1].clone();
     let variables = y.view(&picked(&key, "variables", Some(open.clone()))).await;
     let changes = y.view(&picked(&key, "changes", Some(open.clone()))).await;
-    assert_eq!(drawn(&changes).map(|(view, ..)| view), Some(Some("changes".to_owned())));
+    assert_eq!(
+        drawn(&changes).map(|(view, ..)| view),
+        Some(Some("changes".to_owned()))
+    );
     assert_eq!(steps_of(&changes).1, steps_of(&variables).1);
     let asked = y.counted("page-asks").await;
     for step in walked.iter().take(6) {
         let view = held(&y, &picked(&key, "changes", Some(step.clone()))).await;
-        assert!(view.is_some(), "step {step} draws on Changes from what knobas holds");
+        assert!(
+            view.is_some(),
+            "step {step} draws on Changes from what knobas holds"
+        );
     }
     let back = held(&y, &picked(&key, "variables", Some(open))).await;
-    assert_eq!(back.map(|view| steps_of(&view).0), Some(Some("step".to_owned())));
+    assert_eq!(
+        back.map(|view| steps_of(&view).0),
+        Some(Some("step".to_owned()))
+    );
     assert_eq!(
         y.counted("page-asks").await,
         asked,

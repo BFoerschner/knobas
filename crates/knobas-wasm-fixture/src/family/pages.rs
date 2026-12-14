@@ -1447,7 +1447,9 @@ fn transfer(
         {
             blocks.push(messages);
         } else if cfg!(since_1_14) && tab == Some("variables") {
-            blocks.extend(trace.and_then(|trace| variables_tab("step_by_step", t, trace, entry, shown)));
+            blocks.extend(
+                trace.and_then(|trace| variables_tab("step_by_step", t, trace, entry, shown)),
+            );
         } else if cfg!(since_1_16) && tab == Some("changes") {
             // The same block as *Variables*, drawn as the folded *Changes* (#2948).
             blocks.extend(trace.and_then(|trace| variables_tab("changes", t, trace, entry, shown)));
@@ -1871,7 +1873,9 @@ fn transfer_tabs() -> Value {
         all.push(json!({ "name": "Variables", "key": "tab", "value": crate::variables::TAB }));
         // The folded *Changes* (spec #2939, #2948), from the 1.16.0 build on.
         #[cfg(since_1_16)]
-        all.push(json!({ "name": "Changes", "key": "tab", "value": crate::variables::CHANGES_TAB }));
+        all.push(
+            json!({ "name": "Changes", "key": "tab", "value": crate::variables::CHANGES_TAB }),
+        );
         all.push(json!({ "name": "Diagram", "key": "tab", "value": crate::pictures::TAB }));
     }
     tabs
