@@ -5,10 +5,10 @@
  * means the same on both tabs, and `J` and `K` walk them with its `walk`, past the ones *Changes* lists no row for
  * ({@link listedBy}). All of it is the block's own data: knobas counts, and the adapter hands nothing for it.
  */
-import type { ValueColumn, ViewWindow, WriteSide } from "../../ipc/entity";
+import type { ValueColumn, ValueWrite, ViewWindow, WriteSide } from "../../ipc/entity";
 import { counted, thousands } from "../counted";
 import { loopKeeps, loopParts } from "./loop-own";
-import { holds, passRows, type StepRow } from "./step-by-step";
+import { holds, passKey, passRows, type StepRow } from "./step-by-step";
 import type { Change } from "./values-views";
 
 /** The three groups a write falls in, as *Step by step* opens them: passed in, came back, and set in the item. */
@@ -48,6 +48,9 @@ export function tally(writes: readonly Change[], holder: ValueColumn | undefined
   return { set: [...set], counts };
 }
 
+/** The write a listed change stands for. */
+const writeOf = ({ write }: Change): ValueWrite => write;
+
 /** The writes among `changes` in `column`'s entries, in order. */
 export const writesOf = (changes: readonly Change[], column: ValueColumn): Change[] => changes.filter(({ write }) => holds(column, write.entry));
 
@@ -83,7 +86,7 @@ export type LoopPart = { pass: StepRow; writes: Change[] } | { own: Change[] };
 export function changesParts({ row, writes }: FoldedRow, window: ViewWindow | undefined): LoopPart[] | null {
   const passes = passRows(row, window);
   if (passes.length === 0) return null;
-  const { own, passes: inside } = loopParts(writes, row.column, ({ write }) => write);
+  const { own, passes: inside } = loopParts(writes, row.column, writeOf);
   const parts: LoopPart[] = [];
   const ownAt = (k: number) => {
     if (own[k]!.length > 0) parts.push({ own: own[k]! });
@@ -103,19 +106,20 @@ export const shownWords = (shown: number, all: number): string => (shown === all
  * Whether *Changes* lists `row`, as *Step by step*'s `walk` asks of the step `step` it stands in: a step that wrote one
  * of the folded rows' writes, and a pass of such a loop that wrote one, where its loop is drawn open (`opens`, given the
  * loop's key and its writes). `walk` steps over the rest, so `J` and `K` go on from a step or a pass *Step by step*
- * opened that has no row here (it wrote nothing) to the listed row next to it. Each loop's passes are read once.
+ * opened that has no row here (it wrote nothing) to the listed row next to it. Each loop's passes are read once a
+ * `folded`; `opens` is asked on each walk, since which loop is open moves with the keys.
  */
-export function listedBy(folded: readonly FoldedRow[], opens: (key: string, writes: readonly Change[]) => boolean): (row: StepRow, step: StepRow) => boolean {
+export function listedBy(folded: readonly FoldedRow[]): (opens: (key: string, writes: readonly Change[]) => boolean) => (row: StepRow, step: StepRow) => boolean {
   const steps = new Map(folded.filter(({ row }) => row.key !== BEFORE_KEY).map(({ row, writes }) => [row.key, writes]));
   const passes = new Set<string>();
   for (const { row, writes } of folded) {
     const columns = row.column.passes ?? [];
     if (row.key === BEFORE_KEY || columns.length === 0) continue;
-    loopParts(writes, row.column, ({ write }) => write).passes.forEach((inside, k) => {
-      if (inside.length > 0) passes.add(`${row.key}/${columns[k]!.first}`);
+    loopParts(writes, row.column, writeOf).passes.forEach((inside, k) => {
+      if (inside.length > 0) passes.add(passKey(row.key, columns[k]!));
     });
   }
-  return (row, step) => {
+  return (opens) => (row, step) => {
     const writes = steps.get(step.key);
     return writes !== undefined && (row.pass === null || (passes.has(row.key) && opens(step.key, writes)));
   };

@@ -79,7 +79,9 @@ export interface LoopParts<T = ValueWrite> {
  *
  * `writeOf` reads the write of each of `writes`, where they are not writes themselves: *Changes*' are its listed ones.
  */
-export function loopParts<T = ValueWrite>(writes: readonly T[], loop: ValueColumn, writeOf: (one: T) => ValueWrite = (one) => one as ValueWrite): LoopParts<T> {
+export function loopParts(writes: readonly ValueWrite[], loop: ValueColumn): LoopParts;
+export function loopParts<T>(writes: readonly T[], loop: ValueColumn, writeOf: (one: T) => ValueWrite): LoopParts<T>;
+export function loopParts<T>(writes: readonly T[], loop: ValueColumn, writeOf: (one: T) => ValueWrite = (one) => one as ValueWrite): LoopParts<T> {
   const passes = loop.passes ?? [];
   const parts: LoopParts<T> = { own: [[], ...passes.map((): T[] => [])], passes: passes.map((): T[] => []) };
   const last = passes.length - 1;

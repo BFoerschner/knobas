@@ -20,7 +20,7 @@ const columns = [column("Open", 0, 0), column("Each", 1, 9, [column("p1", 1, 2),
 const steps = stepRows({ columns });
 const folded = foldedRows(steps, [change("a", 0), change("b", 3), change("c", 7), change("d", 9), change("e", 10)], "Before");
 /** Where `J` (1) or `K` (-1) goes from `from`, with the loop open where `open` says so, as *Changes* walks: over every pass. */
-const keys = (from: string | null, by: 1 | -1, open = (key: string) => from?.split("/")[0] === key) => walk(steps, from, by, undefined, true, listedBy(folded, open))?.key ?? null;
+const keys = (from: string | null, by: 1 | -1, open = (key: string) => from?.split("/")[0] === key) => walk(steps, from, by, undefined, true, listedBy(folded)(open))?.key ?? null;
 
 describe("an open loop on Changes", () => {
   test("lists no row for a pass that wrote nothing", () => {
@@ -70,7 +70,7 @@ describe("a step that wrote nothing on Changes", () => {
   const quiet = [column("Open", 0, 0), column("Seal", 1, 1), column("Each", 2, 6, [column("p1", 2, 3), column("p2", 4, 5)]), column("Close", 7, 7)];
   const all = stepRows({ columns: quiet });
   const rows = foldedRows(all, [change("a", 0), change("e", 7)], "Before");
-  const from = (picked: string, by: 1 | -1) => walk(all, picked, by, undefined, true, listedBy(rows, (key) => picked.split("/")[0] === key))?.key ?? null;
+  const from = (picked: string, by: 1 | -1) => walk(all, picked, by, undefined, true, listedBy(rows)((key) => picked.split("/")[0] === key))?.key ?? null;
 
   test("has no row, and J and K go to the listed row after it and the one before it, not to the ends", () => {
     expect(rows.map(({ row }) => row.column.label)).toEqual(["Open", "Close"]);

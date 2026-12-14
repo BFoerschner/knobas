@@ -59,8 +59,11 @@ export function passRows(row: StepRow, window: ViewWindow | undefined): StepRow[
   const passes = row.column.passes ?? [];
   if (row.pass !== null || straight(row.column, window)) return [];
   const of = cutLoop(row.column, window) ? null : passes.length;
-  return passes.map((column, n) => ({ key: `${row.key}/${column.first}`, at: row.at, column, pass: { n: n + 1, of } }));
+  return passes.map((column, n) => ({ key: passKey(row.key, column), at: row.at, column, pass: { n: n + 1, of } }));
 }
+
+/** The key of the pass `pass` of the loop keyed `step`: `9/27`, its loop's and its first entry. */
+export const passKey = (step: string, pass: ValueColumn): string => `${step}/${pass.first}`;
 
 /** *pass 6 of 10*, where the loop is whole in the block; `null` under a loop the window cuts, which shows the label alone. */
 export const passWords = ({ n, of }: { n: number; of: number | null }): string | null => (of === null ? null : `pass ${thousands(n)} of ${thousands(of)}`);
@@ -141,10 +144,10 @@ export interface Hides {
  */
 export function drawnBy({ problems, every, closed }: Hides): (row: StepRow, step: StepRow) => boolean {
   // Whether a step is a problem, worked out once a step, not once each of its passes (#2951).
-  const steps = new WeakMap<ValueColumn, boolean>();
+  const problemAt = new WeakMap<ValueColumn, boolean>();
   const problemOnce = (column: ValueColumn): boolean => {
-    let found = steps.get(column);
-    if (found === undefined) steps.set(column, (found = problemStep(column)));
+    let found = problemAt.get(column);
+    if (found === undefined) problemAt.set(column, (found = problemStep(column)));
     return found;
   };
   return (row, step) => (!problems || problemOnce(step.column)) && (row.pass === null || ((!problems || problem(row.column)) && (!every || !closed.has(step.key))));

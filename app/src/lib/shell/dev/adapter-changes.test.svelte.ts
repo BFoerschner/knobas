@@ -144,11 +144,22 @@ test.for(["Every step open", "the filter"] as const)("with %s, K walks back into
   await step("j", "3");
   if (how === "the filter") return;
   // A press closes the loop: its passes are no longer drawn, and `K` steps over them to it.
-  press(changes.row("2").querySelectorAll("td")[3]!);
-  await until(() => !changes.open().includes("B12"), "the press never closed the loop");
+  await changes.press("2");
+  expect(changes.open()).not.toContain("B12");
   await step("k", "2");
-  // Landed on, the loop is the open row, and open: `J` walks into its passes again.
-  await step("j", "B01");
+  // Landed on, the loop is open again, as on *Step by step*: `J` walks into its passes, and once the keys leave it, `K`
+  // from the row after it walks back into them.
+  for (let n = 1; n <= 12; n += 1) await step("j", `B${String(n).padStart(2, "0")}`);
+  await step("j", "3");
+  await step("k", "B12");
+});
+
+test("on Changes, presses faster than the address lands go on from the row the last one opened, into its loop's passes", async () => {
+  await openChanges(COUNTED);
+  await changes.press("3");
+  key("k");
+  key("j");
+  await until(() => changes.picked() === "B01", `K then J opened ${String(changes.picked())}, not the loop's first pass`);
 });
 
 test("J and K walk the folded rows into an open loop's passes, and ⇧J walks the transfers keeping the tab", async () => {

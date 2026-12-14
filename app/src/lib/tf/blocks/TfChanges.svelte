@@ -12,9 +12,8 @@
   - **The name filter** keeps the writes of a matching name and opens every row that wrote one; cleared, the rows it
     opened close. *The item's values* leaves out every parameter and every name a loop keeps (#2947), which are the
     loop's, not the item's; *Everything* lists them. **The switches** (*Everything* or the item's values, *Clock times*,
-    *Every step open*) are kept for the
-    page with *Step by step*'s (`page-switches.svelte.ts`, #2944). With every row open, a press closes one, and `J` and
-    `K` move without closing.
+    *Every step open*) are kept for the page with *Step by step*'s (`page-switches.svelte.ts`, #2944). With every row
+    open, a press closes one, and `J` and `K` move without closing; a row a key lands on is open again.
   - **A name's history** (#2864) opens from a press on a name or a value, as in the block's other views.
 -->
 <script lang="ts">
@@ -26,7 +25,7 @@
   import type { PageSwitches } from "../adapter-page/page-switches.svelte";
   import { BEFORE_KEY, changesParts, foldedRows, GROUPS, groupOf, listedBy, shownWords, tally, type FoldedRow, type Group } from "./changes-folded";
   import { columnOf, loopKeeps } from "./loop-own";
-  import { isLoop, stepRows, walk, whenWords, type StepRow } from "./step-by-step";
+  import { isLoop, openRow, stepRows, walk, whenWords, type StepRow } from "./step-by-step";
   import { joinStepKeys, keepInView, runNow, stepPick } from "./step-pick.svelte";
   import { stepHead, stepHeads, stepKeys, when as whenCell } from "./TfStepRow.svelte";
   import { columnWords, windowWords, type ValuesBlock } from "./values-by-step";
@@ -132,12 +131,19 @@
   // `J`, `K`, `↑` and `↓` walk the listed rows while *Changes* is drawn with *Step by step*'s `walk`, over every step and
   // every pass, landing only on a listed row drawn: past a pass that wrote nothing or whose loop is closed, and from a step
   // that wrote nothing, which *Step by step* opened and has no row here, to the listed row next to it. A loop *Every step
-  // open* or the filter opens is walked into both ways, as on *Step by step*.
-  const listed = $derived(listedBy(folded, isOpen));
+  // open* or the filter opens is walked into both ways, as on *Step by step*. The loop the keys stand in is open, landed
+  // or not, so presses faster than the address go on into its passes; and a row a key lands on is no longer closed.
+  const listed = $derived(listedBy(folded));
   joinStepKeys(
     () => keys,
     pick,
-    (from, by) => walk(steps, from, by, block.window, true, listed),
+    (from, by) => {
+      const at = openRow(steps, from, block.window)?.step.key;
+      return walk(steps, from, by, block.window, true, listed((key, writes) => key === at || isOpen(key, writes)));
+    },
+    ({ key }) => {
+      if (shut.has(key)) shut = new Set([...shut].filter((one) => one !== key));
+    },
   );
 
   const clocked = runNow(() => block);
