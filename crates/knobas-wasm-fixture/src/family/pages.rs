@@ -1448,7 +1448,12 @@ fn transfer(
         {
             blocks.push(messages);
         } else if cfg!(since_1_14) && tab == Some("variables") {
-            blocks.extend(trace.and_then(|trace| variables_tab(t, trace, entry, shown)));
+            blocks.extend(
+                trace.and_then(|trace| variables_tab("step_by_step", t, trace, entry, shown)),
+            );
+        } else if cfg!(since_1_16) && tab == Some("changes") {
+            // The same block as *Variables*, drawn as the folded *Changes* (#2948).
+            blocks.extend(trace.and_then(|trace| variables_tab("changes", t, trace, entry, shown)));
         } else if let Some(diagram) = diagram_tab(tab, t, trace) {
             blocks.extend(diagram);
         } else {
@@ -1702,14 +1707,19 @@ fn named_entry(address: &PageAddress) -> Option<usize> {
     address.state.get("entry")?.first()?.parse().ok()
 }
 
-/// The entry the step *Step by step* opens on a transfer's *Variables*
+/// The entry the step *Step by step* opens on a transfer's *Variables*, and
+/// the folded *Changes* on its *Changes* (#2948),
 /// names (spec #2939, #2942, from the 1.16.0 build on): the part of its
 /// `step` before any `/`, read as an `entry` is, for the window that holds
 /// it. `None` on any other tab.
 #[cfg(since_1_16)]
 fn step_of(address: &PageAddress) -> Option<usize> {
     let tab = address.state.get("tab").and_then(|tab| tab.first());
-    if tab.map(String::as_str) != Some(crate::variables::TAB) {
+    // *Changes* (#2948) opens on the same step as *Variables*.
+    if !matches!(
+        tab.map(String::as_str),
+        Some(crate::variables::TAB | crate::variables::CHANGES_TAB)
+    ) {
         return None;
     }
     let step = address.state.get(crate::variables::PICK)?.first()?;
@@ -1848,7 +1858,7 @@ fn wrote(_: Option<&lanes::Held>, _: &[lanes::Entry]) -> Vec<usize> {
 /// A transfer's tabs (#2792), *Overview* and *Trace*, from the 1.13.0 build
 /// on *Messages* (`tab=messages`, #2842), and from the 1.14.0 build on
 /// *Variables* (`tab=variables`, #2862) and *Diagram* (`tab=diagram`,
-/// #2866), and no other: a tab a later slice
+/// #2866), from the 1.16.0 build on *Changes* (`tab=changes`, #2948), and no other: a tab a later slice
 /// brings is not drawn before it opens something.
 fn transfer_tabs() -> Value {
     let mut tabs = json!([
@@ -1862,6 +1872,11 @@ fn transfer_tabs() -> Value {
     #[cfg(since_1_14)]
     if let Some(all) = tabs.as_array_mut() {
         all.push(json!({ "name": "Variables", "key": "tab", "value": crate::variables::TAB }));
+        // The folded *Changes* (spec #2939, #2948), from the 1.16.0 build on.
+        #[cfg(since_1_16)]
+        all.push(
+            json!({ "name": "Changes", "key": "tab", "value": crate::variables::CHANGES_TAB }),
+        );
         all.push(json!({ "name": "Diagram", "key": "tab", "value": crate::pictures::TAB }));
     }
     tabs
@@ -1869,13 +1884,14 @@ fn transfer_tabs() -> Value {
 
 /// The tabs of a transfer drawn from the record knobas kept (#2808):
 /// [`transfer_tabs`] without *Messages* (story 2, #2869), which would open on
-/// nothing, and *Variables* (#2862), whose values open those messages.
+/// nothing, and *Variables* (#2862) and *Changes* (#2948), whose values open
+/// those messages.
 #[cfg_attr(not(since_1_11), allow(dead_code))]
 fn kept_tabs() -> Value {
     let mut tabs = transfer_tabs();
     if let Some(all) = tabs.as_array_mut() {
         all.retain(|tab| {
-            !["messages", "variables"]
+            !["messages", "variables", "changes"]
                 .iter()
                 .any(|gone| tab["value"] == *gone)
         });
@@ -1901,10 +1917,11 @@ fn messages_tab(_: &lanes::Held, _: &Shown) -> Option<Value> {
 }
 
 /// A transfer's *Variables* tab (#2862), from the 1.14.0 build on: what
-/// `trace` wrote, as a *values by step* block, opening on `entry`. Nothing in
-/// an older build.
+/// `trace` wrote, as a *values by step* block drawn as `view`, opening on
+/// `entry`. Nothing in an older build.
 #[cfg(since_1_14)]
 fn variables_tab(
+    view: &str,
     t: &lanes::Held,
     trace: &[lanes::Entry],
     entry: Option<usize>,
@@ -1912,11 +1929,12 @@ fn variables_tab(
 ) -> Option<Value> {
     let about = lanes::about(&t.key).filter(|_| !trace.is_empty())?;
     Some(crate::variables::values_by_step(
-        &t.key, &about, trace, entry, shown,
+        view, &t.key, &about, trace, entry, shown,
     ))
 }
 #[cfg(not(since_1_14))]
 fn variables_tab(
+    _: &str,
     _: &lanes::Held,
     _: &[lanes::Entry],
     _: Option<usize>,

@@ -71,6 +71,12 @@ test("the page scrolls nowhere as a history opens, through a read and as it clos
   const boxes = { Grid: () => valuesGrid.element(), "At a step": () => atStep.element(), Changes: () => shown()!.querySelector(".tf-vbs-view") };
   for (const [view, box] of Object.entries(boxes)) {
     valuesViews.show(view);
+    // The folded *Changes* (#2948) draws a name in a row the filter opens.
+    // The folded *Changes* (#2948) draws a name in a row the filter opens; left, the field takes no `Esc`.
+    if (view === "Changes") {
+      changes.filter("status");
+      changes.field().blur();
+    }
     // By `Esc`, by a second press on the name, and by its button, each after a read that added to it.
     for (const close of [() => key("Escape"), () => press(nameIn(box(), "status")), () => press(valueHistory.element()!.querySelector("button")!)]) {
       press(nameIn(box(), "status"));
@@ -177,7 +183,8 @@ test("back from a message the picked step, the filter and the open history are a
   history.back();
   await until(() => valuesViews().length === 3, "the values never drew again");
   expect(changes.field().value).toBe("statusIn");
-  expect(changes().every(([, , name]) => name === "statusIn")).toBe(true);
+  const listed = changes.writes();
+  expect(listed.length > 0 && listed.every(([, , name]) => name === "statusIn")).toBe(true);
   expect([valueHistory()?.name, steps()]).toEqual(["box", at]);
   valuesViews.show("At a step");
   expect(atStep.picked()).toBe("47");
@@ -262,7 +269,8 @@ test("a value the adapter cut says so where it is the one before too, in every v
   press(nameIn(atStep.element(), "list"));
   expect(valueHistory()!.writes.map((row) => row.at(-1))).toEqual(["00001; cut → short"]);
   valuesViews.show("Changes");
-  expect(changes().map((row) => row.slice(2))).toEqual([["list", "00001; cut", "short"]]);
+  changes.filter("list");
+  expect(changes.writes().map((row) => row.slice(1))).toEqual([["= set", "list", "short", "00001; cut"]]);
 });
 
 test("in a windowed block it begins with what stood before the window", async () => {

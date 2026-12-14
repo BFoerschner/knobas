@@ -102,6 +102,23 @@ async fn a_long_run(y: &Yard) -> (String, Vec<ValueColumn>) {
     panic!("the yard holds a count or a tally at noon");
 }
 
+/// A transfer of the yard at noon whose record is whole and runs a loop of
+/// passes, with its columns, read once.
+async fn a_whole_loop(y: &Yard) -> (String, Vec<ValueColumn>) {
+    for key in transfers(y).await {
+        let view = y.view(&at(&key, "variables", None)).await;
+        let whole = view
+            .every_block()
+            .into_iter()
+            .any(|block| matches!(block, Block::ValuesByStep { window: None, .. }));
+        let columns = steps_of(&view).1;
+        if whole && columns.iter().any(|column| column.passes.len() > 1) {
+            return (key, columns);
+        }
+    }
+    panic!("the yard holds a whole count or tally at noon");
+}
+
 /// The view knobas draws `address` with before the source answers, as the
 /// page asks for it.
 async fn held(y: &Yard, address: &PageAddress) -> Option<knobas_source::view::SourceView> {
@@ -299,5 +316,80 @@ async fn a_pass_outside_the_newest_window_answers_the_window_that_holds_it() {
     assert!(
         held(&y, &address).await.is_some(),
         "knobas holds it for the address"
+    );
+}
+
+/// A switch from *Variables* to *Changes* (spec #2939, #2948) keeps the open
+/// step: the address keeps `step`, *Changes* names the same pick over the
+/// same columns, and the fixture answers the window that holds the step, a
+/// pass outside the newest window too. Walking *Changes* and going back to
+/// *Variables* then ask the fixture nothing: both draw from what knobas
+/// holds.
+#[tokio::test]
+async fn a_switch_from_variables_to_changes_keeps_the_open_step() {
+    let y = yard("changes-switch").await;
+    let (key, newest) = a_windowed_run(&y).await;
+    let drawn = |view: &knobas_source::view::SourceView| {
+        view.every_block()
+            .into_iter()
+            .find_map(|block| match block {
+                Block::ValuesByStep {
+                    view, pick, window, ..
+                } => Some((view.clone(), pick.clone(), window.map(|w| w.first))),
+                _ => None,
+            })
+    };
+
+    // A pass outside the newest window: *Changes* is read for the window
+    // that holds it, as *Variables* is.
+    let cut = newest.iter().find(|column| !column.passes.is_empty());
+    let cut = cut.expect("the newest window cuts the long tally's loop");
+    let (_, older) = steps_of(&y.view(&at(&key, "variables", Some(0))).await);
+    let whole = older.iter().find(|column| !column.passes.is_empty());
+    let whole = whole.expect("the window before holds the loop's start");
+    let pass = &whole.passes[2];
+    assert!(
+        pass.last < cut.first,
+        "the pass is outside the newest window"
+    );
+    let open = format!("{}/{}", whole.first, pass.first);
+    let changes = y.view(&picked(&key, "changes", Some(open))).await;
+    assert_eq!(
+        drawn(&changes),
+        Some((Some("changes".to_owned()), Some("step".to_owned()), Some(0))),
+        "Changes draws the same block, picked by the same key, in the window that holds the pass"
+    );
+    assert_eq!(steps_of(&changes).1, older);
+
+    // A transfer whose record is whole: the switch reads *Changes* once,
+    // and a walk on it into a loop's passes and the way back to *Variables*
+    // ask nothing.
+    let (key, columns) = a_whole_loop(&y).await;
+    let walked = keys_of(&columns);
+    let open = walked[1].clone();
+    let variables = y.view(&picked(&key, "variables", Some(open.clone()))).await;
+    let changes = y.view(&picked(&key, "changes", Some(open.clone()))).await;
+    assert_eq!(
+        drawn(&changes).map(|(view, ..)| view),
+        Some(Some("changes".to_owned()))
+    );
+    assert_eq!(steps_of(&changes).1, steps_of(&variables).1);
+    let asked = y.counted("page-asks").await;
+    for step in walked.iter().take(6) {
+        let view = held(&y, &picked(&key, "changes", Some(step.clone()))).await;
+        assert!(
+            view.is_some(),
+            "step {step} draws on Changes from what knobas holds"
+        );
+    }
+    let back = held(&y, &picked(&key, "variables", Some(open))).await;
+    assert_eq!(
+        back.map(|view| steps_of(&view).0),
+        Some(Some("step".to_owned()))
+    );
+    assert_eq!(
+        y.counted("page-asks").await,
+        asked,
+        "a walk on Changes and the way back ask nothing"
     );
 }

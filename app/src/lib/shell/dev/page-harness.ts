@@ -19,6 +19,7 @@ import { viewStateQuery } from "../../tf/adapter-page/address";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { pageSwitches } from "../../tf/adapter-page/page-switches.svelte";
 import { until as waitUntil } from "../test-wait";
 import { dialog } from "../test-dom";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
@@ -119,6 +120,7 @@ export function closePage(): void {
   zoom.reset();
   vi.useRealTimers();
   forgetWalk();
+  pageSwitches.forget();
   unwatchScrolls();
   // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
   Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
@@ -354,24 +356,69 @@ export const atStep = Object.assign(
 const stepList = (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=group][aria-label="Pick a step"]') ?? null;
 const stepButtons = (): HTMLButtonElement[] => [...(stepList()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
 
-/** The *Changes* view's drawn rows (#2863), each its time, its column, its name with its line, what it was and what it is. */
-export const changes = Object.assign((): string[][] => tableRows(changes.element()), {
-  element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('table[aria-label="Changes"]') ?? null,
-  /** The name filter's field. */
-  field: (): HTMLInputElement => {
-    const found = shown()?.querySelector<HTMLInputElement>('input[aria-label="Filter by name"]');
-    if (!found) throw new Error("no name filter is drawn");
-    return found;
+/** The folded *Changes* (spec #2939, #2948): a row per step that wrote something, and under an open one its writes. */
+const changeRows = (): HTMLElement[] => [...(changes.element()?.querySelectorAll<HTMLElement>("tr.tf-chg-row") ?? [])];
+/** What names a row of *Changes*: a step's number, or a pass's label, as {@link stepByStep} names its rows; a step with no number by its label. */
+const changeName = (row: HTMLElement): string => (row.classList.contains("tf-sbs-pass") ? text(row.querySelector(".tf-sbs-label")) : text(row.children[1]) || text(row.querySelector(".tf-sbs-name")));
+/**
+ * The folded *Changes*' rows, each its number (the open ones marked `*`), its name with its kind, *Began*, *Took*, and
+ * what it set with its counts: `["1*", "Pick Yard pick", "+0 ms", "8 ms", "status, statusIn → 1 = 2"]`.
+ */
+export const changes = Object.assign(
+  (): string[][] => changeRows().map((row) => [...row.querySelectorAll<HTMLElement>(":scope > td, :scope > th")].slice(1).map((cell, at) => `${text(cell)}${at === 0 && row.classList.contains("tf-sbs-on") ? "*" : ""}`)),
+  {
+    element: (): HTMLTableElement | null => shown()?.querySelector<HTMLTableElement>('table[aria-label="Changes"]') ?? null,
+    /** The names of the open rows, in order: a step's number, a pass's label. */
+    open: (): string[] => changeRows().filter((row) => row.classList.contains("tf-sbs-on")).map(changeName),
+    /** The row of the step numbered `name`, or of the pass labelled so. */
+    row: (name: string): HTMLElement => {
+      const found = changeRows().find((row) => changeName(row) === name);
+      if (found === undefined) throw new Error(`no row ${name} among ${JSON.stringify(changeRows().map(changeName))}`);
+      return found;
+    },
+    /** Presses the *Took* cell of the row named `name`, and waits for the rows open to change. */
+    press: async (name: string): Promise<void> => {
+      const was = changes.open().join();
+      press(changes.row(name).querySelectorAll(":scope > td, :scope > th")[4]!);
+      await waitUntil(() => changes.open().join() !== was, `the press on ${name} opened nothing`);
+    },
+    /**
+     * The writes listed under the row named `name`, or under every open row, each its *At*, *What*, *Name*, *Value* and
+     * *Before*.
+     */
+    writes: (name?: string): string[][] => {
+      const lists = name === undefined ? [...(changes.element()?.querySelectorAll("tr.tf-chg-open") ?? [])] : [changes.row(name).nextElementSibling].filter((row) => row?.matches("tr.tf-chg-open"));
+      return lists.flatMap((list) => [...list!.querySelectorAll("tr.tf-chg-w")].map((row) => [...row.children].map(text)));
+    },
+    /** Every write drawn, open or not, as a count: what the bar says it shows. */
+    says: (): string => text(shown()?.querySelector(".tf-chg-count")),
+    /** The switch called `words` on *Changes*' bar: a pill, or a choice of *Everything* and the item's values. */
+    switch: (words: string): HTMLElement => {
+      const found = [...(shown()?.querySelectorAll<HTMLElement>(".tf-chg-bar label, .tf-chg-bar button") ?? [])].find((one) => text(one) === words);
+      if (!found) throw new Error(`no switch "${words}" on Changes`);
+      return found;
+    },
+    /** The name filter's field. */
+    field: (): HTMLInputElement => {
+      const found = shown()?.querySelector<HTMLInputElement>('input[aria-label="Filter by name"]');
+      if (!found) throw new Error("no name filter is drawn");
+      return found;
+    },
+    /** Types `words` into the name filter, which keeps the focus as a reader's typing leaves it. */
+    filter: (words: string): void => {
+      const field = changes.field();
+      field.focus();
+      field.value = words;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+    },
   },
-  /** Types `words` into the name filter, which keeps the focus as a reader's typing leaves it. */
-  filter: (words: string): void => {
-    const field = changes.field();
-    field.focus();
-    field.value = words;
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    flushSync();
-  },
-});
+);
+/** Opens transfer `id`'s *Changes* tab (#2948), `state` set beside its tab, once its rows are drawn. */
+export async function openChanges(id: string, state = "", change?: (handlers: Handlers) => Handlers): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?${state === "" ? "" : `${state}&`}tab=changes`, change);
+  await waitUntil(() => changes().length > 0, "the changes never drew");
+}
 
 /** The shown page's *Step by step* (spec #2939, #2942): a values by step block drawn as a table of folded steps. */
 const stepTable = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-sbs") ?? null;

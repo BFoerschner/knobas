@@ -35,6 +35,12 @@ use crate::messages;
 /// The value of key `tab` that opens a transfer's *Variables* (#2862).
 pub const TAB: &str = "variables";
 
+/// The value of key `tab` that opens a transfer's *Changes* (spec #2939,
+/// #2948), from the 1.16.0 build on: the same block, drawn as the folded
+/// *Changes* and opening on the same `step`.
+#[cfg_attr(not(since_1_16), allow(dead_code))]
+pub const CHANGES_TAB: &str = "changes";
+
 /// The flow whose transfers keep the values they started with.
 pub const STARTED: &str = "Load";
 
@@ -328,8 +334,11 @@ fn packing_list(about: &About) -> String {
 /// with *Start* where its flow keeps a start state. It opens on `entry`, the
 /// one the address names, where the block covers it, else on the newest it
 /// covers. The transfer stands or stopped at the trace's last entry, whatever
-/// the address says.
+/// the address says. From the 1.16.0 build on the block names `view` (`TAB`'s
+/// *Step by step*, or [`CHANGES_TAB`]'s *Changes*, #2948) and picks the open
+/// step by [`PICK`].
 pub fn values_by_step(
+    view: &str,
     transfer: &str,
     about: &About,
     trace: &[Entry],
@@ -396,7 +405,7 @@ pub fn values_by_step(
         "focus": focus.unwrap_or(last), "stands": trace.len() - 1,
     });
     if cfg!(since_1_16) {
-        block["view"] = json!("step_by_step");
+        block["view"] = json!(view);
         block["pick"] = json!(PICK);
     }
     let (label, started) = if first == 0 {

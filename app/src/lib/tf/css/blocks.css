@@ -370,12 +370,43 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-w > dd .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
 .tf-sbs-w > dd .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .tf-sbs-w > dd.tf-sbs-expr { margin-top: -4px; padding-top: 0; color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/*
+ * The folded *Changes* (spec #2939, #2948): *Step by step*'s rows, the last column what a step set and its writes counted
+ * in the three groups' tints and signs; open, its writes in a table of their own, each row in its group's tint.
+ */
+.tf-chg-bar { position: static; flex-wrap: wrap; gap: 6px var(--control-gap); margin: 0 0 8px; padding: 0; border: 0; background: none; }
+.tf-chg-bar .tf-vbs-says, .tf-chg-bar .tf-vbs-part { margin: 0; padding: 0; }
+.tf-chg-sum { width: 44%; color: var(--ink-2); }
+.tf-chg-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.tf-chg-set { flex: 0 1 auto; min-width: 0; margin-right: 4px; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.tf-chg-n { flex: none; display: inline-block; padding: 0 6px; border-radius: 4px; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 18px; }
+.tf-chg-n.tf-chg-in { background: var(--info-bg); }
+.tf-chg-n.tf-chg-out { background: var(--warn-bg); }
+.tf-chg-n.tf-chg-set { border: 1px solid var(--rule); border-left: 3px solid var(--ink); background: var(--sheet); line-height: 16px; }
+.tf-chg-open > td { padding-top: 0; }
+.tf-chg-writes { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.tf-chg-writes :is(th, td) { height: auto; padding: 4px 8px; border-bottom: 1px solid var(--rule-2); vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+.tf-chg-writes thead th { background: none; color: var(--ink-2); font-weight: 600; }
+.tf-chg-writes th:nth-child(2) { width: 110px; } .tf-chg-writes th:nth-child(3) { width: var(--vbs-name, 180px); } .tf-chg-writes th:nth-child(5) { width: var(--vbs-was, 160px); }
+/* Inside *Step by step*'s table, whose cell rule would set them left. */
+.tf-chg-writes .tf-chg-at { width: 104px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A pass begins minutes into a run: *+1 min 10 s* is wider than a step's *+10 s*. */
+.tf-chg-table .tf-sbs-t { width: 104px; }
+.tf-chg-w { cursor: pointer; }
+.tf-chg-w.tf-chg-in > td { background: var(--info-bg); }
+.tf-chg-w.tf-chg-out > td { background: var(--warn-bg); }
+.tf-chg-w.tf-chg-set > td { background: var(--sheet); }
+.tf-chg-w.tf-chg-set > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-chg-w:hover > td { background: var(--sheet-2); }
+.tf-chg-what { color: var(--ink-2); white-space: nowrap; }
+.tf-chg-writes .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
+.tf-chg-writes .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 @container vbs (max-width: 640px) {
   .tf-sbs-params { grid-template-columns: minmax(0, 1fr); }
   .tf-sbs-arrow { display: none; }
   .tf-sbs-run { width: 22%; }
 }
-/* The table of *At a step* and of *Changes*: columns that no row's words move, and a value over as many lines as it takes. */
+/* The table of *At a step*: columns that no row's words move, and a value over as many lines as it takes. */
 .tf-vbs-tbl { table-layout: fixed; }
 .tf-vbs-tbl td { overflow-wrap: anywhere; }
 .tf-vbs-tbl tbody tr:not(.tf-vbs-g, .tf-wgap):hover > td { background: var(--sheet-2); }
@@ -385,12 +416,11 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-was { white-space: normal; overflow-wrap: anywhere; }
 /* By the block's width, so that a value has all the room the rest leaves. */
 .tf-vbs-c-name { width: var(--vbs-name); } .tf-vbs-c-was { width: var(--vbs-was); }
-.tf-vbs-c-when { width: 120px; } .tf-vbs-c-step { width: var(--vbs-step); }
 .tf-vbs-writes { margin-left: 6px; white-space: nowrap; }
 .tf-vbs-ms { color: var(--muted); }
 /* A name's history (#2864), beside the view or over its foot and as long as the window gives it: each write its column and
    its time over what it was and what it became. */
-.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); --vbs-step: clamp(90px, 14cqi, 190px); display: flex; flex-direction: column; gap: 18px; }
+.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); display: flex; flex-direction: column; gap: 18px; }
 .tf-vbs-view { min-width: 0; }
 /* Its room is after the view, so neither opening nor closing it moves a row: it stands at the window's foot until the view's
    own end is in sight. */

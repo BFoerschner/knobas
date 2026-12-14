@@ -1297,6 +1297,9 @@ async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceVie
 /// the 1.14.0 build draws none of it. Nor is what 1.16.0 adds to a values by
 /// step block (spec #2939, #2942) compared ([`before_1_16`]);
 /// `step_by_step_crosses_typed_and_a_1_15_component_draws_as_before` holds it.
+/// Nor is a transfer's *Changes* tab (#2948), in the current build alone: the
+/// comparison leaves it out of each transfer's head and its addresses out of
+/// the list, as it does a lane's *Settings*.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1326,7 +1329,14 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     }
     now.extend(every_transfer_s_tabs(current.as_ref()).await);
     then.extend(every_transfer_s_tabs(older.as_ref()).await);
+    let changes = |address: &PageAddress| {
+        address.state.get("tab").map(Vec::as_slice) == Some(&["changes".to_owned()])
+    };
+    now.retain(|(address, _)| !changes(address));
     for (_, view) in &mut now {
+        if let Block::PageHead { tabs, .. } = &mut view.sections[0].blocks[0] {
+            tabs.retain(|tab| tab.name != "Changes");
+        }
         as_before_1_16(view);
         before_1_16(view);
         without_dialogs(view);
@@ -3256,6 +3266,7 @@ async fn steps_of(
             ("Trace", Some("trace")),
             ("Messages", Some("messages")),
             ("Variables", Some("variables")),
+            ("Changes", Some("changes")),
             ("Diagram", Some("diagram"))
         ]
     );

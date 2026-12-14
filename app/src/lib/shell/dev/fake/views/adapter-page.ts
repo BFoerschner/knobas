@@ -45,7 +45,7 @@ import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, 
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
-import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -705,11 +705,12 @@ function shownOf(trace: Entry[], one: Transfer, state: PageAddress["state"]): Sh
 
 /**
  * The entry the view state `state` leads to, as the fixture's `entry_of`: on *Variables* the step *Step by step* opens
- * (#2942), the part of its `step` before any `/`, else the `entry` it names.
+ * (#2942), and on *Changes* the same one (#2948), the part of its `step` before any `/`, else the `entry` it names.
  */
 function entryOf(state: PageAddress["state"]): number | undefined {
   const number = (said: string | undefined) => (/^\d+$/.test(said ?? "") ? Number(said) : undefined);
-  const step = state["tab"]?.[0] === VARIABLES_TAB ? number(state[STEP_PICK]?.[0]?.split("/")[0]) : undefined;
+  const tab = state["tab"]?.[0];
+  const step = tab === VARIABLES_TAB || tab === CHANGES_TAB ? number(state[STEP_PICK]?.[0]?.split("/")[0]) : undefined;
   return step ?? number(state["entry"]?.[0]);
 }
 
@@ -944,6 +945,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Messages", key: "tab", value: MESSAGES_TAB },
         // What it held by step (#2862), as the fixture's 1.14.0 build names it.
         { name: "Variables", key: "tab", value: VARIABLES_TAB },
+        // The same block folded (#2948), as the fixture's 1.16.0 build names it.
+        { name: "Changes", key: "tab", value: CHANGES_TAB },
         // Its flow's picture (#2866), as the fixture's 1.14.0 build names it.
         { name: "Diagram", key: "tab", value: DIAGRAM_TAB },
       ] }),
@@ -956,10 +959,10 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         : [timelineOf(trace, found, entry, shown)]
       : tab === MESSAGES_TAB
         ? [messagesOf(key, flowOf(found), found.steps, chip === "failed", shown.part)]
-        : tab === VARIABLES_TAB
+        : tab === VARIABLES_TAB || tab === CHANGES_TAB
           ? trace === null
             ? []
-            : [valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown))]
+            : [valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown), tab === CHANGES_TAB ? "changes" : undefined)]
           : tab === DIAGRAM_TAB
             ? trace === null
               ? []

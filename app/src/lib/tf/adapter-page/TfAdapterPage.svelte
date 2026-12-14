@@ -102,6 +102,7 @@
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
+  import { ownSwitches, pageSwitches } from "./page-switches.svelte";
   import TfLive from "./TfLive.svelte";
   import { pageRefresh } from "../page-refresh.svelte";
 
@@ -635,6 +636,7 @@
       keep: (place) => {
         if (valuesAt !== null) keepPlace(valuesAt, place);
       },
+      switches: () => (page === undefined ? ownSwitches() : pageSwitches(page.role)),
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {

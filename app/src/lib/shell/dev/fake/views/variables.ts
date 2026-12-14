@@ -10,6 +10,8 @@ import { messageFile, messageName, messageOpens, messagesWrittenAt, type ViewSta
 
 /** The value of key `tab` that opens a transfer's *Variables* (#2862). */
 export const VARIABLES_TAB = "variables";
+/** The value of key `tab` that opens a transfer's *Changes* (spec #2939, #2948), as the fixture's 1.16.0 build names it: the same block, folded. */
+export const CHANGES_TAB = "changes";
 /** The most of a text a block's value has, as `knobas_source::view::VALUE_TEXT` (battery clause 44). */
 const VALUE_TEXT = 64 * 1024;
 
@@ -403,7 +405,7 @@ export function valueOf(transfer: string, flow: string, held: HeldValue, stay: V
  * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
  * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
  */
-export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>): ViewBlock {
+export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>, view?: "changes"): ViewBlock {
   const last = end - 1;
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
@@ -411,7 +413,7 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
   const column = ({ label, tone, first, last }: Span): ValueColumn => ({ label, tone, first, last, state: opening(first) });
   return {
     type: "values_by_step",
-    view: "step_by_step",
+    view: view ?? "step_by_step",
     pick: STEP_PICK,
     columns: stepsOf(about.flow, spansOf(trace, first, last)).map(({ span, loop, passes }) => ({
       ...column(span),
