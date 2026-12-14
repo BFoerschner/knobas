@@ -1071,12 +1071,23 @@ fn as_before_1_16(view: &mut SourceView) {
                             kind: ColumnKind::Instant,
                             width: px(84),
                         },
+                        ("Transfer", _) => TableColumn {
+                            width: Some(Size::Between {
+                                least: 150,
+                                most: Some(210),
+                            }),
+                            ..column.clone()
+                        },
                         ("Container", _) => TableColumn {
                             width: px(128),
                             ..column.clone()
                         },
-                        ("Manifest" | "Took", _) => TableColumn {
+                        ("Step" | "Manifest" | "Took", _) => TableColumn {
                             width: px(84),
+                            ..column.clone()
+                        },
+                        ("Bay", _) => TableColumn {
+                            width: px(56),
                             ..column.clone()
                         },
                         _ => column.clone(),

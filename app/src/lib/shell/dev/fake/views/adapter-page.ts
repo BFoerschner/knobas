@@ -246,16 +246,18 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
     type: "table",
     columns: [
       column("", "state", px(26)),
-      column("Transfer", "key", { type: "between", least: 150, most: 210 }),
+      column("Transfer", "key", { type: "between", least: 140, most: 210 }),
       column("Container", "mono", px(116)),
       // The lane and the flow as a chip in the flow's place, and the transfer's run on one scale in its start's (spec
       // #2939, #2941), as the 1.16.0 fixture: every other column keeps its place, and the table is as wide as before.
-      column("Lane and flow", "chip", { type: "between", least: 120, most: 240 }),
-      column("Step", "steps", px(84)),
+      // The chip's least holds a flow's whole name and count, and a part of its lane, at 1440 px: its room comes from
+      // *Transfer*, *Step*, *Bay* and *Run*, each drawn as narrow as what it holds.
+      column("Lane and flow", "chip", { type: "between", least: 162, most: 240 }),
+      column("Step", "steps", px(72)),
       column("At", "text", { type: "wrap", px: 64 }),
-      column("Bay", "number", px(56)),
+      column("Bay", "number", px(44)),
       column("Manifest", "size", px(68)),
-      column("Run", "span", px(76)),
+      column("Run", "span", px(68)),
       column("Took", "duration", px(68)),
     ],
     rows,

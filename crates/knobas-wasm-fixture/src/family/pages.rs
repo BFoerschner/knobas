@@ -1299,14 +1299,18 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
     // a chip in the flow's place, and the transfer's run on one scale in
     // its start's (a span says when it started): every other column keeps
     // its place, and the chip's room comes from columns drawn narrower, so
-    // the table is as wide as before.
+    // the table is as wide as before. At 1440 px the chip's least holds a
+    // flow's whole name and count, and a part of its lane.
     #[cfg(since_1_16)]
     {
+        table["columns"][1]["width"]["least"] = json!(140);
         table["columns"][2]["width"] = px(116);
         table["columns"][3] = json!({ "label": "Lane and flow", "kind": "chip",
-            "width": { "type": "between", "least": 120, "most": 240 } });
+            "width": { "type": "between", "least": 162, "most": 240 } });
+        table["columns"][4]["width"] = px(72);
+        table["columns"][6]["width"] = px(44);
         table["columns"][7]["width"] = px(68);
-        table["columns"][8] = json!({ "label": "Run", "kind": "span", "width": px(76) });
+        table["columns"][8] = json!({ "label": "Run", "kind": "span", "width": px(68) });
         table["columns"][9]["width"] = px(68);
     }
     table
