@@ -393,6 +393,8 @@ a.tf-vbs-v { text-decoration: none; }
    right end. The panel stands beside the table in a side panel's room, in view while the table scrolls, and below 900 px
    it stacks under the table, as every side panel does. */
 .tf-sbs-bar > .tf-fchips { flex: none; }
+/* *Clock times* says *Began* to the millisecond, `12:59:40.500`: its column takes the room. */
+.tf-sbs-clocked .tf-sbs-began { width: 116px; }
 .tf-sbs-paneled { display: grid; grid-template-columns: minmax(0, 1fr) clamp(240px, 26cqi, 340px); gap: 16px; align-items: start; }
 .tf-sbs-panel { position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); overflow-y: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-sbs-panel > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 8px 12px; border-bottom: 1px solid var(--rule-2); background: var(--sheet-2); }

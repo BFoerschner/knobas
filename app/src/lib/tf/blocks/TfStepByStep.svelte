@@ -267,13 +267,13 @@
     </div>
   {/if}
   <div class={["tf-sbs-body", { "tf-sbs-paneled": panel !== null }]}>
-    <table class="tf-sbs-table" bind:this={table}>
+    <table class={["tf-sbs-table", { "tf-sbs-clocked": clock }]} bind:this={table}>
       <thead>
         <tr>
           <th class="tf-sbs-fold" aria-hidden="true"></th>
           <th class="tf-sbs-num" scope="col"><span class="tf-sr">Number</span></th>
           <th scope="col">Step</th>
-          <th class="tf-sbs-t" scope="col">Began</th>
+          <th class="tf-sbs-t tf-sbs-began" scope="col">Began</th>
           <th class="tf-sbs-t" scope="col">Took</th>
           <th class="tf-sbs-run" scope="col">Of the run</th>
           <th class="tf-sbs-call" scope="col">It called</th>
