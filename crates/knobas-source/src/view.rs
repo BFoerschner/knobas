@@ -961,11 +961,19 @@ impl SourceView {
                 width,
                 height,
                 marks,
+                dialog,
             } = block
             else {
                 continue;
             };
             let LooseFile { key, path, .. } = file;
+            if dialog.as_ref().is_some_and(|words| words.trim().is_empty()) {
+                return Err(format!(
+                    "picture {:?} has a blank `dialog`: give the words of its button, such as \"Model\", or \
+                     leave it out to draw the picture inline",
+                    file.key
+                ));
+            }
             if key.trim().is_empty() {
                 return Err(format!(
                     "the picture at {path:?} has a blank key: give it one that names this picture and no \
@@ -1082,6 +1090,9 @@ impl SourceView {
                         "mark {label:?} of picture {key:?} sets key {state:?}, which its page does not name \
                          in `state_keys` ({keys:?})"
                     ));
+                }
+                if let Some(detail) = &mark.detail {
+                    detail.check(&format!("mark {label:?} of picture {key:?}"), keys)?;
                 }
             }
         }
@@ -2132,6 +2143,16 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(as = "Option<Vec<PictureMark>>", optional)]
         marks: Vec<PictureMark>,
+        /// The words of the button that opens it as a dialog, such as
+        /// *Model* (spec #2939, #2949, `knobas:adapter@1.16.0` and later).
+        /// Such a picture is drawn only as the dialog, never inline: knobas
+        /// draws the button in the page head and binds `M` while the view
+        /// holds one. Not blank (battery clause 45). A component built
+        /// against an earlier minor has it dropped by the host, and its
+        /// picture is drawn inline. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        dialog: Option<String>,
     },
     Form {
         /// The item *Save* targets, as an entity id. `None`, the default, is
@@ -3012,6 +3033,53 @@ pub struct PictureMark {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "Record<string, string[]>")]
     pub state: Option<crate::page::ViewState>,
+    /// What the dialog's pane says of the mark once it is picked (spec
+    /// #2939, #2949, `knobas:adapter@1.16.0` and later), under its `tip`.
+    /// `None` draws no pane. A component built against an earlier minor has
+    /// it dropped by the host. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub detail: Option<MarkDetail>,
+}
+
+/// What a [`PictureMark`] says in the dialog's pane (spec #2939, #2949):
+/// facts, as a facts block's, and the chips of what it called. Not empty,
+/// each fact labelled, each chip worded and on the page's keys (battery
+/// clause 45). The adapter hands it, so the dialog says what a step did on
+/// a tab with no values by step block.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct MarkDetail {
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<Fact>>", optional)]
+    pub facts: Vec<Fact>,
+    /// Absent on the wire reads as empty; left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<crate::table::Chip>>", optional)]
+    pub called: Vec<crate::table::Chip>,
+}
+
+impl MarkDetail {
+    /// Whether it keeps its shape on a page that names `keys` (battery clause
+    /// 45): something in it, each fact labelled, each chip as
+    /// [`crate::table::Chip::check`] holds it. `on` names the mark, for the
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// The first rule it breaks, in words.
+    pub fn check(&self, on: &str, keys: &[String]) -> Result<(), String> {
+        if self.facts.is_empty() && self.called.is_empty() {
+            return Err(format!(
+                "{on} has a detail with nothing in it: hand facts or what it called, or leave it out"
+            ));
+        }
+        if let Some(at) = self.facts.iter().position(|fact| fact.label.trim().is_empty()) {
+            return Err(format!("fact {at} of {on} has a blank label"));
+        }
+        self.called.iter().try_for_each(|chip| chip.check(on, keys))
+    }
 }
 
 /// What a view that names a loose file answered for (spec #2838, #2842): an
@@ -4403,7 +4471,17 @@ mod tests {
                     count: Some(6),
                     tip: Some("Load, step 1 of 2".into()),
                     state: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
+                    detail: Some(MarkDetail {
+                        facts: vec![Fact {
+                            label: "Took".into(),
+                            value: "4 s".into(),
+                            tone: None,
+                            account: None,
+                        }],
+                        called: Vec::new(),
+                    }),
                 }],
+                dialog: Some("Model".into()),
             },
             Block::Form {
                 item: Some("yard:lane-reefer".into()),
@@ -4812,6 +4890,74 @@ mod tests {
             },
             r#"picture "model-load" names no content type"#,
         );
+    }
+
+    /// The picture as a dialog (spec #2939, #2949, clause 45): its button's
+    /// words not blank, and a mark's `detail` worded, every fact labelled and
+    /// every chip it called keeping a chip's shape on the page's keys.
+    #[test]
+    fn a_dialog_picture_has_words_and_its_marks_details_are_worded() {
+        let view = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut block = serde_json::json!({ "type": "picture", "dialog": "Model",
+                "file": { "key": "model-load", "path": "Load/model", "content_type": "image/png",
+                          "unchanging": true },
+                "marks": [
+                    { "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok" },
+                    { "x": 624, "y": 72, "width": 96, "height": 48, "label": "2", "tone": "err",
+                      "tip": "Weigh, failed", "state": { "step": ["9"] },
+                      "detail": {
+                          "facts": [{ "label": "Took", "value": "4 s", "tone": null }],
+                          "called": [{ "context": "Yard", "name": "Weigh boxes", "count": 6,
+                                       "path": "flow/weigh", "state": { "tab": ["trace"] } }],
+                      } },
+                ] });
+            change(&mut block);
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).unwrap()],
+            }])
+        };
+        let keys = ["tab".to_owned(), "step".to_owned()];
+        let stands = |change: &dyn Fn(&mut serde_json::Value)| {
+            assert_eq!(view(change).check_pictures(&keys), Ok(()));
+        };
+        let refused = |change: &dyn Fn(&mut serde_json::Value), why: &str| {
+            let error = view(change).check_pictures(&keys).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        stands(&|_| {});
+        // Facts alone, or chips alone.
+        stands(&|block| drop(block["marks"][1]["detail"].as_object_mut().unwrap().remove("called")));
+        stands(&|block| drop(block["marks"][1]["detail"].as_object_mut().unwrap().remove("facts")));
+        refused(
+            &|block| block["dialog"] = " ".into(),
+            r#"picture "model-load" has a blank `dialog`"#,
+        );
+        refused(
+            &|block| block["marks"][1]["detail"] = serde_json::json!({}),
+            r#"mark "2" of picture "model-load" has a detail with nothing in it"#,
+        );
+        refused(
+            &|block| block["marks"][1]["detail"]["facts"][0]["label"] = " ".into(),
+            r#"fact 0 of mark "2" of picture "model-load" has a blank label"#,
+        );
+        refused(
+            &|block| block["marks"][1]["detail"]["called"][0]["name"] = "".into(),
+            r#"a chip of mark "2" of picture "model-load" has no name"#,
+        );
+        refused(
+            &|block| block["marks"][1]["detail"]["called"][0]["state"] = serde_json::json!({ "view": ["x"] }),
+            r#"chip "Weigh boxes" of mark "2" of picture "model-load" sets key "view""#,
+        );
+        // A dialog's words and a detail cross as they came, and are left out
+        // where there are none.
+        let block = serde_json::to_value(view(&|_| {}).every_block()[0]).unwrap();
+        assert_eq!(block["dialog"], "Model");
+        assert_eq!(block["marks"][1]["detail"]["called"][0]["count"], 6);
+        assert!(block["marks"][0].get("detail").is_none(), "{block}");
     }
 
     /// A picture with no size and no marks reads as one, and writes neither
