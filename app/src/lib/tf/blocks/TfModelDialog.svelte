@@ -27,7 +27,7 @@
   import type { ViewState } from "../adapter-page/address";
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
   import TfDialog from "../settings/TfDialog.svelte";
-  import { goTo, rings, walkMarks } from "./model";
+  import { goTo, ringed, walkMarks } from "./model";
   import TfChip from "./TfChip.svelte";
   import TfPicture from "./TfPicture.svelte";
 
@@ -60,7 +60,8 @@
   /** The mark the reader picked, by a press or a key; `undefined` until they pick one. */
   let chosen = $state<number | null | undefined>(undefined);
   // Until then, the step the address is on: its first ringed mark, if any.
-  const ringedFirst = $derived(marks.findIndex((mark) => rings(mark, at)));
+  const ring = $derived(ringed(marks, at));
+  const ringedFirst = $derived(marks.findIndex((mark) => ring.has(mark)));
   const picked = $derived(chosen !== undefined ? chosen : ringedFirst < 0 ? null : ringedFirst);
   const mark = $derived<PictureMark | null>(picked === null ? null : (marks[picked] ?? null));
 
@@ -88,8 +89,10 @@
 <TfDialog title={block.dialog ?? ""} subtitle="A numbered mark is a step this {item} reached. Press one to pick it." {onclose} className="tf-viewer tf-model" actions={hint}>
   {#snippet body()}
     <div class="tf-model-body">
-      <div class="tf-model-picture">
-        <TfPicture file={block.file} width={block.width ?? null} height={block.height ?? null} {marks} {reads} hrefAt={(to) => hrefAt("", to) ?? ""} {picked} onpick={(n) => (chosen = n)} ringed={(one) => rings(one, at)} />
+      <!-- Focus arrives on the picture, not on ×, so `Enter` straight after `M` goes to the step (spec #2939). -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller takes focus so the arrows scroll it (arrival focus, design system Dialogs) -->
+      <div class="tf-model-picture" tabindex="0" data-arrive role="region" aria-label="The picture">
+        <TfPicture file={block.file} width={block.width ?? null} height={block.height ?? null} {marks} {reads} hrefAt={(to) => hrefAt("", to) ?? ""} {picked} onpick={(n) => (chosen = n)} ringed={(one) => ring.has(one)} />
         {#if mark?.detail === undefined}{@render goes()}{/if}
       </div>
       {#if mark !== null && mark.detail !== undefined}

@@ -5,11 +5,14 @@
 import { describe, expect, test } from "vitest";
 
 import type { PictureMark } from "../../ipc/entity";
-import { goTo, rings, walkMarks } from "./model";
+import { goTo, ringed, walkMarks } from "./model";
 
 const mark = (label: string, state?: Record<string, string[]>): PictureMark => ({ x: 0, y: 0, width: 10, height: 10, label, tone: "ok", ...(state === undefined ? {} : { state }) });
 
-describe("rings", () => {
+/** Whether the ring stands on mark `one` among `marks` at `state`. */
+const rings = (one: PictureMark, state: Record<string, string[]>, marks: PictureMark[] = [one]): boolean => ringed(marks, state).has(one);
+
+describe("ringed", () => {
   test("a mark whose every key holds the address's value", () => {
     expect(rings(mark("1", { step: ["9"] }), { tab: ["variables"], step: ["9"] })).toBe(true);
     expect(rings(mark("1", { step: ["9"] }), { step: ["12"] })).toBe(false);
@@ -26,6 +29,12 @@ describe("rings", () => {
     expect(rings(mark("1"), { step: ["9"] })).toBe(false);
     expect(rings(mark("1", {}), { step: ["9"] })).toBe(false);
     expect(rings(mark("1", { step: ["9"] }), {})).toBe(false);
+  });
+
+  test("a value equal to a mark's rings that mark alone, though another's is a part of it before a slash", () => {
+    const [src, lib] = [mark("1", { folder: ["src"] }), mark("2", { folder: ["src/lib"] })];
+    expect(rings(lib, { folder: ["src/lib"] }, [src, lib])).toBe(true);
+    expect(rings(src, { folder: ["src/lib"] }, [src, lib]), "no ring beside an equal one").toBe(false);
   });
 });
 

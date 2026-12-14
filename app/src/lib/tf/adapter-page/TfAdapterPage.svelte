@@ -463,6 +463,10 @@
   /** The picture the view drawn holds as a dialog (spec #2939, #2949), which its button in the head and `M` open. */
   const model = $derived(drawnBlocks().find((block): block is Extract<typeof block, { type: "picture" }> => block.type === "picture" && block.dialog !== undefined) ?? null);
   let modelOpen = $state(false);
+  // A view that holds none closes it, so the next that does never opens it unasked.
+  $effect(() => {
+    if (model === null) modelOpen = false;
+  });
   /** The model dialog while it is open: its keys win over every other key of the page (#2949). */
   let modelKeys: ModelKeys | null = null;
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
@@ -703,7 +707,8 @@
       const arrow = steps !== undefined && (event.key === "ArrowDown" || event.key === "ArrowUp");
       const key = event.key.toLowerCase();
       // The model dialog's keys win while it is open (#2949): `J` and `K` walk its marks and `Enter` goes to the picked
-      // one, unless it is pressed on a button of its own; `Esc` is the dialog's, and closes it.
+      // one, from a mark or the picture focus arrives on, unless it is pressed on a button or link of the dialog's own
+      // (×, a chip, *Go to this step*), which does its own; `Esc` is the dialog's, and closes it.
       if (modelKeys !== null) {
         if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
         const on = document.activeElement;

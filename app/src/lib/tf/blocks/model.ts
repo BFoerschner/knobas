@@ -7,18 +7,22 @@ import type { PictureMark } from "../../ipc/entity";
 import type { ViewState } from "../adapter-page/address";
 
 /**
- * Whether the ring stands on `mark` at an address of view state `state`: the mark opens something, and every key it
- * names holds its value there. A pass's value, `9/27`, holds the value of its loop's entry, `9`, so a loop's mark keeps
- * its ring while one of its passes is open. knobas compares; the adapter sends nothing for it.
+ * The marks of `marks` the ring stands on at an address of view state `state`: each that opens something and whose every
+ * key holds the address's value. Where no mark's keys equal the address's, a pass's value, `9/27`, holds the value of its
+ * loop's entry, `9`, so a loop's marks keep the ring while one of its passes is open. Equal first: a key whose values
+ * hold a slash for another reason (`src/lib`) rings its own mark, never the one of `src` beside it. knobas compares; the
+ * adapter sends nothing for it.
  */
-export function rings(mark: PictureMark, state: ViewState): boolean {
-  const named = Object.entries(mark.state ?? {});
-  return named.length > 0 && named.every(([key, values]) => holds(state[key] ?? [], values));
+export function ringed(marks: readonly PictureMark[], state: ViewState): Set<PictureMark> {
+  const by = (holds: (held: string, value: string) => boolean) => new Set(marks.filter((mark) => rings(mark, state, holds)));
+  const equal = by((held, value) => held === value);
+  return equal.size > 0 ? equal : by((held, value) => held === value || held.startsWith(`${value}/`));
 }
 
-/** Whether `held`, an address's values of a key, are `values`, each one or a pass under it. */
-function holds(held: readonly string[], values: readonly string[]): boolean {
-  return held.length === values.length && values.every((value, n) => held[n] === value || held[n]!.startsWith(`${value}/`));
+/** Whether `mark` opens something and every key it names holds its values at `state`, each by `holds`. */
+function rings(mark: PictureMark, state: ViewState, holds: (held: string, value: string) => boolean): boolean {
+  const named = Object.entries(mark.state ?? {});
+  return named.length > 0 && named.every(([key, values]) => (state[key] ?? []).length === values.length && values.every((value, n) => holds(state[key]![n]!, value)));
 }
 
 /** The mark `J` (`by` 1) or `K` (-1) picks after mark `from` of `count`, in the order the adapter sent them, stopping at the ends; with none picked, the first or the last. */
