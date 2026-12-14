@@ -380,6 +380,7 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-list { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .tf-sbs-entry { white-space: nowrap; }
 .tf-sbs-entry .tf-vbs-v.tf-chip { display: inline-block; vertical-align: bottom; }
+.tf-sbs-entry .tf-vbs-v:not(.tf-chip) { display: inline; white-space: nowrap; }
 .tf-sbs-own > td { height: auto; padding: 4px 12px 10px 36px; white-space: normal; overflow: visible; background: var(--sheet-2); box-shadow: inset 3px 0 0 var(--ink); }
 .tf-sbs-ploop { margin: 0; padding: 6px 12px; border-top: 1px solid var(--rule); background: var(--sheet-2); color: var(--ink-2); font-size: inherit; font-weight: var(--wt-ui, 400); }
 .tf-sbs-plist { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
