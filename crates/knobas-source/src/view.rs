@@ -2877,8 +2877,8 @@ fn check_keeps(column: &ValueColumn) -> Result<(), String> {
 
 /// Whether the passes of `loop_`, a column of a [`Block::ValuesByStep`], lie
 /// inside its entries, apart and in order, each labelled, on the page's keys
-/// and without passes or a `loop` of its own (spec #2939, #2946). Battery
-/// clause 44.
+/// and without passes, a `loop` or `keeps` of its own (spec #2939, #2946,
+/// #2947). Battery clause 44.
 fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
     let of = &loop_.label;
     let mut ended: Option<u64> = None;

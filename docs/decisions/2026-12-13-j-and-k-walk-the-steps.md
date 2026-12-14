@@ -17,7 +17,7 @@ On *Step by step* the reader works down one item's run, step after step. That is
 
 ## Reversing it
 
-Small: the page's key handler routes `J`, `K` and the arrows to the drawn *Step by step* (`TfAdapterPage.svelte`), and `TfStepByStep.svelte` says the keys in its strip. Giving `J` and `K` back to items means dropping that route and picking other keys for the steps. This is a ruling, not an ADR: it fixes no shape the code keeps.
+Small: the page's key handler routes `J`, `K` and the arrows to the drawn *Step by step* (`TfAdapterPage.svelte`), and `stepKeys` in `TfStepRow.svelte` says the keys in the strip that *Step by step* and *Changes* both draw. Giving `J` and `K` back to items means dropping that route and picking other keys for the steps. This is a ruling, not an ADR: it fixes no shape the code keeps.
 
 ## Checked by
 
