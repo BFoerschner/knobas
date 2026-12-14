@@ -189,8 +189,14 @@ const PLACES = [
   // from the first row's address, which `Esc` leaves for the yard and the row's press opens again before the return.
   { name: "adapter-trace", fixture: true, fake: "fake-page", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=trace"]`, hash: `${YARD}/`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
   // A transfer's *Variables* (spec #2857, #2862): its grid comes in under the head, a column widened for a chip in the
-  // frame it draws, and the watch's reads while the place records move no column drawn.
-  { name: "adapter-variables", fixture: true, fake: "fake-page", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=variables"]`, hash: `${YARD}/`, ready: `${shown} .tf-vbs-view`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
+  // frame it draws, and the watch's reads while the place records move no column drawn. From the fixture's 1.16.0 build
+  // the tab draws *Step by step* (spec #2939, #2942), its table of steps in place of the grid's view.
+  { name: "adapter-variables", fixture: true, fake: "fake-page", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=variables"]`, hash: `${YARD}/`, ready: `${shown} .tf-sbs, ${shown} .tf-vbs-view`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
+  // A transfer's *Changes* (spec #2939, #2948): a row for each step that wrote, folded with its counts, comes in under the head.
+  { name: "adapter-changes", fixture: true, fake: "fake-page", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=changes"]`, hash: `${YARD}/`, ready: `${shown} .tf-chg`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },
+  // The model as a dialog (spec #2939, #2949): `M` on a transfer's address opens it over the page, the picture's plate at
+  // its size from the first frame and its bytes (300 ms late) landing in the room kept for them, as on *Diagram*.
+  { name: "adapter-model", fixture: true, fake: "fake-page", late: "loose_bytes:300", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, key: { key: "m", code: "KeyM", windowsVirtualKeyCode: 77 }, hash: null, ready: ".tf-model .tf-model-picture", anywhere: true, away: "Escape" },
   // A transfer's *Messages* (spec #2838, #2842): the file list comes in under the head, and the viewer on the first
   // message, gzip, waits for its bytes (300 ms late) and lands with its offer in one frame, as `offer-gzip` does on Code.
   { name: "adapter-messages", fixture: true, fake: "fake-page", late: "loose_bytes:300", start: YARD, setup: `${shown} .tf-vt-body [role=row].tf-row`, setupOnce: true, press: `${shown} .tf-tabs a[href*="tab=messages"]`, hash: `${YARD}/`, ready: `${shown} .tf-loose .tf-suggest`, away: "Escape", beforeReturn: [{ press: `${shown} .tf-vt-body [role=row].tf-row` }] },

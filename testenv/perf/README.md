@@ -99,6 +99,16 @@ that lands between two keys is in no key's time, so `gapMax`, the worst gap betw
 the same targets: a key pressed at its start waited that long. The fixture's own form is `"form_fields": 40` in its
 config (`lane_settings::widen`), which the keys budget types into.
 
+**Step by step on the long transfer** (`adapter-steps`, `adapter-steps-every`, spec #2939, #2951) opens the yard's
+Tally on *Variables*: 527 trace entries over a loop of 130 passes (`LONG` in the fake's `adapter-page.ts`). Its newest
+window, entries 27 to 526, is one row, *Weigh boxes ×125+*, since the window starts inside the loop, so no window holds
+all 130 passes. `adapter-steps` presses the loop open, with its 125 passes listed folded under it.
+`adapter-steps-every` turns *Every step open* on, which draws every pass open with its groups and the loop's own box
+between them: about 19,000 elements, a box 54,000 px tall. Both scroll the page's box and hold `adapter-trace`'s lines.
+The switch is kept for the page, so each case sets it as it needs it. The fixture's only, as the yard's. At load 8 to
+15, `adapter-steps-every` went over the 60 ms line in about one run in three (108 to 120 ms at 4x or 6x). Each of those
+runs had a major GC in a scroll frame, as on #2772. `adapter-trace` did the same in 3 of 4 runs at 6x (111 to 124 ms).
+
 It prints the table it checked and leaves the run, the scrollers and `budget.md` in the folder it names. The lines are
 what the branch measured on the Mac (M2 Pro) with margin; a slower machine reads higher, so read a failure against the
 line's measure, then measure the same commit before the change to see what the change cost.
@@ -755,6 +765,9 @@ real one is in the open budget's places. `adapter-trace` (#2806) presses a trans
 comes in under the head and its steps bar, and `adapter-picked` ticks a row's box, which brings the bulk bar over the
 table's header; nothing else may move. `adapter-problem` (#2817) narrows the yard to *Failed* and presses its first row,
 drawn once the *Overview*'s problem block is (`.tf-problem`); its return goes back by the narrowed yard's address.
+`adapter-variables` presses a transfer's *Variables* tab, which draws *Step by step* from the fixture's 1.16.0 build on,
+`adapter-changes` its *Changes* tab, folded by step, and `adapter-model` presses `M` on the transfer, which opens the
+model as a dialog over the page, its picture's bytes 300 ms late (spec #2939, #2951).
 
 **The anchor case** (`anchor.mjs`, #2773, the final review of spec #2719): #2745's *scrolled down, new rows join above and
 the rows in view keep their place*, which nothing saw before. On the fixture, after the places: the fake yard at 3,000
@@ -851,6 +864,16 @@ and a text field a bay after them). Each press starts from a field holding an ed
 says what it now holds (`was crane … → is …`). The key reads nothing, and the mark is drawn in the first frame after
 it. A form's fields (`.tf-bform-f`) count as rows, so `moved` holds no field moving after the key. Its lines are
 Björn's key targets, 100, 200 and 200 ms. The watch read landing under the edit is the frame budget's `adapter-form`.
+
+**`J` held through Step by step** (`adapter-steps-j`, `adapter-steps-every-j`, spec #2939, #2951) stands on the yard's
+long transfer: a Tally that failed in its last pass, 527 entries over 130 passes. The fixture walks a Tally on each rail
+transfer whose number is 14 of twenty (`lanes.rs`, `LOOPED`), and the yard's drawn rows may not hold one. So the setup
+takes the newest such number at or under a drawn rail row's, and the two before it, and opens the first whose window
+says *of 527*. Each press stands on the loop's row or one of its passes, with the passes listed folded
+(`adapter-steps-j`) or with every step open (`adapter-steps-every-j`). It then holds `J` (`held`): six key-downs
+33 ms apart, about the Mac's fastest key repeat, each sent without waiting for the page to handle the one before.
+The press is timed from the last repeat to the first frame that opens the row six on: a walk that cannot keep up with
+the key shows as a late last row. The key reads nothing. Their lines are Björn's key targets, 100, 200 and 200 ms.
 
 **A `ready` case is timed when its frame runs** (#2878): `rows` is `performance.now()` in the first frame callback
 that finds the answer drawn, not that frame's rAF time. The rAF time is when the frame began, stamped before a key
