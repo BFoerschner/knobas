@@ -498,7 +498,7 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
     stands: trace.length - 1,
     ...(end - first === trace.length ? {} : { window: { first, last, total: trace.length } }),
-    ...panelNames(trace, spans, started),
+    ...panelNames(trace, spans, started, KEEPS[about.flow] ?? []),
   };
 }
 
@@ -509,13 +509,14 @@ export const KEYS = ["carrier", "container"];
  * The block's {@link KEYS} and its one name not set yet (#2944), as the fixture's `panel_names`: the first of the
  * transfer's own names the window writes after its first step that held no value before it.
  */
-function panelNames(trace: readonly Entry[], spans: readonly Span[], started: readonly Variable[] | null): { keys: string[]; unset?: string[] } {
+function panelNames(trace: readonly Entry[], spans: readonly Span[], started: readonly Variable[] | null, kept: readonly string[]): { keys: string[]; unset?: string[] } {
   const head = spans[0];
   if (head === undefined) return { keys: KEYS };
   const seen = new Set<string>();
   for (let at = head.first; at <= spans.at(-1)!.last; at += 1)
     for (const { name, local, after } of trace[at]!.changes) {
-      if (local !== null || after === null) continue;
+      // A name the flow's loop keeps is the loop's, never one of the item's (#2947).
+      if (local !== null || after === null || kept.includes(name)) continue;
       if (at > head.last && !seen.has(name) && !(started ?? []).some((held) => held.name === name)) return { keys: KEYS, unset: [name] };
       seen.add(name);
     }

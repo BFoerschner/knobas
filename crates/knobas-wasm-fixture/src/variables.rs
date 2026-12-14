@@ -424,7 +424,12 @@ pub fn values_by_step(
         (format!("Before entry {first}"), Some(before))
     };
     if cfg!(since_1_16) {
-        panel_names(&mut block, trace, &shown_spans, started.as_deref());
+        panel_names(
+            &mut block,
+            (about.flow, trace),
+            &shown_spans,
+            started.as_deref(),
+        );
     }
     if let Some(started) = started {
         let mut values: Vec<Json> = started
@@ -514,8 +519,15 @@ pub const KEYS: [&str; 2] = ["carrier", "container"];
 /// #2939, #2944): the first of its own names the window writes after its
 /// first step that held no value before it. The panel lists it *not set
 /// yet* until the step that sets it. A parameter is never one.
-fn panel_names(block: &mut Json, trace: &[Entry], spans: &[Span], started: Option<&[Variable]>) {
+fn panel_names(
+    block: &mut Json,
+    (flow, trace): (&str, &[Entry]),
+    spans: &[Span],
+    started: Option<&[Variable]>,
+) {
     block["keys"] = json!(KEYS);
+    // A name the flow's loop keeps is the loop's, never one of the item's (#2947).
+    let kept = |name: &str| KEEPS.iter().any(|(of, names)| *of == flow && names.contains(&name));
     let Some(first) = spans.first() else {
         return;
     };
@@ -530,6 +542,9 @@ fn panel_names(block: &mut Json, trace: &[Entry], spans: &[Span], started: Optio
             .iter()
             .filter(|c| c.local.is_none() && c.after.is_some())
         {
+            if kept(change.name) {
+                continue;
+            }
             if at > first.last && !held(change.name) && !seen.contains(&change.name) {
                 block["unset"] = json!([change.name]);
                 return;

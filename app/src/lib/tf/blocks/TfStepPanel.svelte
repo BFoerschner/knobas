@@ -59,7 +59,7 @@
         <span class="tf-sbs-since">{one.list === null ? since : `${one.list.length === 1 ? "1 entry" : `${thousands(one.list.length)} entries`}, ${since}`}</span>
         {#if one.list !== null}
           <div class="tf-sbs-plist">
-            {#each one.list as entry (entry.at)}<span class="tf-sbs-entry" title={tipWords(entry.value)}><span class="tf-mono tf-dim">[{entry.at}]</span>{" "}{@render held(entry.value, hrefOf, DRAWN)}</span>{/each}
+            {#each one.list as entry, n (entry.at)}{#if n > 0}{" "}{/if}<span class="tf-sbs-entry" title={tipWords(entry.value)}><span class="tf-mono tf-dim">[{entry.at}]</span>{" "}{@render held(entry.value, hrefOf, DRAWN)}</span>{/each}
           </div>
         {:else if one.value !== undefined}
           <div class="tf-sbs-pv" title={tipWords(one.value)}>{@render held(one.value, hrefOf, DRAWN)}</div>
