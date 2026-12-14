@@ -24,7 +24,9 @@ pub use crate::diff::{
 pub use crate::filters::{
     FilterPill, FilterRange, FilterSearch, RangeOption, SearchField, SearchFieldOption,
 };
-pub use crate::table::{ColumnKind, Size, TableColumn, TableOlder, TableRow, ViewValue};
+pub use crate::table::{
+    Chip, ColumnKind, Size, SpanPiece, TableColumn, TableOlder, TableRow, ViewValue,
+};
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
 /// it, so an age an adapter writes into a row's `meta` reads the same as a
@@ -620,6 +622,39 @@ impl SourceView {
                     }
                 }
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every chip and span cell of the view's tables, those an
+    /// arrangement holds too, keeps its shape (spec #2939, #2941, interface
+    /// 1.16.0): a chip worded and setting only `keys`, the view state its
+    /// page names, a gone one leading nowhere ([`Chip::check`]); a span whose
+    /// `to` is not before its `from`, its pieces inside it and in order
+    /// ([`crate::table::check_span`]). Battery clause 48.
+    ///
+    /// [`Chip::check`]: crate::table::Chip::check
+    ///
+    /// # Errors
+    ///
+    /// The first cell that breaks it, in words.
+    pub fn check_table_cells(&self, keys: &[String]) -> Result<(), String> {
+        for block in self.every_block() {
+            let Block::Table { rows, .. } = block else {
+                continue;
+            };
+            for row in rows {
+                for (n, cell) in row.cells.iter().enumerate() {
+                    let on = || format!("row {:?} (cell {n})", row.key);
+                    match cell {
+                        Some(ViewValue::Chip(chip)) => chip.check(&on(), keys)?,
+                        Some(ViewValue::Span { from, to, pieces }) => {
+                            crate::table::check_span(&on(), from, to.as_deref(), pieces)?;
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         Ok(())
@@ -3918,6 +3953,16 @@ mod tests {
                         kind: ColumnKind::Size,
                         width: None,
                     },
+                    TableColumn {
+                        label: "Called".into(),
+                        kind: ColumnKind::Chip,
+                        width: None,
+                    },
+                    TableColumn {
+                        label: "Ran".into(),
+                        kind: ColumnKind::Span,
+                        width: None,
+                    },
                 ],
                 rows: vec![TableRow {
                     key: "reefer-89806319".into(),
@@ -3951,6 +3996,30 @@ mod tests {
                         }),
                         Some(ViewValue::Size { bytes: 2048 }),
                         None,
+                        Some(ViewValue::Chip(Chip {
+                            context: "Inbound".into(),
+                            name: "Weigh".into(),
+                            count: Some(10),
+                            path: Some("transfer/reefer-89806319".into()),
+                            state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
+                            gone: false,
+                        })),
+                        Some(ViewValue::Chip(Chip {
+                            context: String::new(),
+                            name: "Retired".into(),
+                            count: None,
+                            path: None,
+                            state: crate::page::ViewState::new(),
+                            gone: true,
+                        })),
+                        Some(ViewValue::Span {
+                            from: "2026-12-01T11:59:40Z".into(),
+                            to: None,
+                            pieces: vec![SpanPiece {
+                                from: "2026-12-01T11:59:40Z".into(),
+                                to: "2026-12-01T11:59:50Z".into(),
+                            }],
+                        }),
                     ],
                     path: Some("transfer/reefer-89806319".into()),
                     entity: Some("yard:reefer-89806319".into()),
@@ -4850,6 +4919,133 @@ mod tests {
             .check_problem_links(&[])
             .unwrap_err();
         assert!(error.contains(r#"sets key "tab""#), "{error}");
+    }
+
+    /// A table's chip and span cells keep their shape (spec #2939, #2941,
+    /// interface 1.16.0, clause 48): a chip worded and on the page's keys, a
+    /// gone one leading nowhere; a span whose `to` is not before its `from`,
+    /// its pieces inside it and in order. Each shape is read off the wire.
+    #[test]
+    fn a_table_s_chip_and_span_cells_keep_their_shape() {
+        let table = |cell: serde_json::Value| {
+            let block: Block = serde_json::from_value(serde_json::json!({
+                "type": "table", "columns": [], "empty": "None.", "no_match": null,
+                "rows": [{ "key": "rail-1", "cells": [null, cell] }],
+            }))
+            .unwrap();
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: vec![block],
+                }],
+            }])
+        };
+        let keys = ["tab".to_owned()];
+        let fault = |cell: serde_json::Value| table(cell).check_table_cells(&keys).unwrap_err();
+        let chip = |fields: serde_json::Value| {
+            let mut chip = serde_json::json!({ "type": "chip", "context": "Inbound",
+                "name": "Weigh", "count": 10, "path": "transfer/rail-1", "state": { "tab": ["trace"] } });
+            chip.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            chip
+        };
+        assert_eq!(
+            table(chip(serde_json::json!({}))).check_table_cells(&keys),
+            Ok(())
+        );
+        let gone = serde_json::json!({ "type": "chip", "name": "Weigh", "gone": true });
+        assert_eq!(table(gone).check_table_cells(&keys), Ok(()));
+        let error = fault(chip(serde_json::json!({ "name": " " })));
+        assert!(
+            error.starts_with(r#"a chip of row "rail-1" (cell 1) has no name"#),
+            "{error}"
+        );
+        let error = fault(chip(serde_json::json!({ "context": "" })));
+        assert!(
+            error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) has no context"#),
+            "{error}"
+        );
+        let error = fault(chip(serde_json::json!({ "state": { "view": ["x"] } })));
+        assert!(
+            error.starts_with(r#"chip "Weigh" of row "rail-1" (cell 1) sets key "view""#),
+            "{error}"
+        );
+        let error = fault(chip(serde_json::json!({ "gone": true })));
+        assert!(
+            error.starts_with(
+                r#"chip "Weigh" of row "rail-1" (cell 1) is gone, yet opens "transfer/rail-1""#
+            ),
+            "{error}"
+        );
+        let error = fault(
+            serde_json::json!({ "type": "chip", "name": "Weigh", "gone": true,
+            "state": { "tab": ["trace"] } }),
+        );
+        assert!(error.contains("is gone, yet opens"), "{error}");
+
+        let span = |from: &str, to: Option<&str>, pieces: &[(&str, &str)]| {
+            let pieces: Vec<_> = pieces
+                .iter()
+                .map(|(from, to)| serde_json::json!({ "from": from, "to": to }))
+                .collect();
+            serde_json::json!({ "type": "span", "from": from, "to": to, "pieces": pieces })
+        };
+        let (t0, t1, t2, t3) = (
+            "2026-12-01T12:00:00Z",
+            "2026-12-01T12:00:10Z",
+            "2026-12-01T12:00:20Z",
+            "2026-12-01T12:00:30Z",
+        );
+        assert_eq!(
+            table(span(t0, Some(t3), &[(t0, t1), (t2, t3)])).check_table_cells(&keys),
+            Ok(())
+        );
+        assert_eq!(
+            table(span(t0, None, &[(t0, t1), (t1, t2)])).check_table_cells(&keys),
+            Ok(())
+        );
+        assert_eq!(
+            table(span(t0, Some(t0), &[])).check_table_cells(&keys),
+            Ok(())
+        );
+        let error = fault(span("noon", Some(t1), &[]));
+        assert!(
+            error.starts_with(r#"span of row "rail-1" (cell 1) starts at "noon", not RFC 3339"#),
+            "{error}"
+        );
+        let error = fault(span(t1, Some(t0), &[]));
+        assert!(
+            error.starts_with(
+                r#"span of row "rail-1" (cell 1) ends at "2026-12-01T12:00:00Z", before it starts"#
+            ),
+            "{error}"
+        );
+        let error = fault(span(t1, Some(t3), &[(t0, t2)]));
+        assert!(
+            error.starts_with(r#"piece 0 of the span of row "rail-1" (cell 1) is not inside it"#),
+            "{error}"
+        );
+        let error = fault(span(t0, Some(t2), &[(t1, t3)]));
+        assert!(
+            error.contains("piece 0 of the span") && error.contains("not inside it"),
+            "{error}"
+        );
+        let error = fault(span(t0, None, &[(t2, t1)]));
+        assert!(
+            error.contains("piece 0 of the span") && error.contains("ends before it starts"),
+            "{error}"
+        );
+        let error = fault(span(t0, Some(t3), &[(t1, t2), (t0, t1)]));
+        assert!(
+            error.starts_with(
+                r#"piece 1 of the span of row "rail-1" (cell 1) starts before piece 0 ends"#
+            ),
+            "{error}"
+        );
     }
 
     /// A list cut at a limit says how many the source holds (spec #2838,

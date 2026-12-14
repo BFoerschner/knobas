@@ -395,6 +395,8 @@ fn word(row: &knobas_source::table::TableRow, at: usize) -> String {
     match &row.cells[at] {
         Some(knobas_source::view::ViewValue::State { word, .. }) => word.clone(),
         Some(knobas_source::view::ViewValue::Text { text }) => text.clone(),
+        // From 1.16.0 the flow is a chip's name (#2941).
+        Some(knobas_source::view::ViewValue::Chip(chip)) => chip.name.clone(),
         other => panic!("a word: {other:?}"),
     }
 }
@@ -1325,6 +1327,7 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     now.extend(every_transfer_s_tabs(current.as_ref()).await);
     then.extend(every_transfer_s_tabs(older.as_ref()).await);
     for (_, view) in &mut now {
+        as_before_1_16(view);
         before_1_16(view);
     }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
@@ -1335,6 +1338,236 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     for ((address, view), (_, before)) in now.iter().zip(&then) {
         assert_eq!(before, view, "{address:?}");
     }
+}
+
+/// `view` as a build before 1.16.0 draws it (spec #2939, #2941): the yard's
+/// chip back to the *Flow* text it stands for, its span back to the
+/// *Started* instant it starts at, and the columns drawn narrower for them
+/// as wide as they were.
+fn as_before_1_16(view: &mut SourceView) {
+    use knobas_source::table::{ColumnKind, Size, TableColumn};
+    use knobas_source::view::ViewValue;
+    for section in &mut view.sections {
+        for block in &mut section.blocks {
+            block.each_block_mut(&mut |block| {
+                let Block::Table { columns, rows, .. } = block else {
+                    return;
+                };
+                if !columns.iter().any(|c| c.kind == ColumnKind::Chip) {
+                    return;
+                }
+                let px = |px| Some(Size::Pixels { px });
+                for column in columns.iter_mut() {
+                    *column = match (column.label.as_str(), column.kind) {
+                        (_, ColumnKind::Chip) => TableColumn {
+                            label: "Flow".into(),
+                            kind: ColumnKind::Text,
+                            width: Some(Size::Wrap { px: 64 }),
+                        },
+                        (_, ColumnKind::Span) => TableColumn {
+                            label: "Started".into(),
+                            kind: ColumnKind::Instant,
+                            width: px(84),
+                        },
+                        ("Transfer", _) => TableColumn {
+                            width: Some(Size::Between {
+                                least: 150,
+                                most: Some(210),
+                            }),
+                            ..column.clone()
+                        },
+                        ("Container", _) => TableColumn {
+                            width: px(128),
+                            ..column.clone()
+                        },
+                        ("Step" | "Manifest" | "Took", _) => TableColumn {
+                            width: px(84),
+                            ..column.clone()
+                        },
+                        ("Bay", _) => TableColumn {
+                            width: px(56),
+                            ..column.clone()
+                        },
+                        _ => column.clone(),
+                    };
+                }
+                for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+                    *cell = match cell.take() {
+                        Some(ViewValue::Chip(chip)) => Some(ViewValue::Text { text: chip.name }),
+                        Some(ViewValue::Span { from, .. }) => Some(ViewValue::Instant { at: from }),
+                        other => other,
+                    };
+                }
+            });
+        }
+    }
+}
+
+/// The yard's table draws a chip and a span cell (spec #2939, #2941,
+/// 1.16.0), each crossing typed: a transfer's lane and flow as a chip that
+/// opens the lane, `×12` for a flow whose loop runs twelve passes, gone and
+/// leading nowhere where the yard no longer runs the flow on the lane; and
+/// the transfer's run, open while it runs, a loop's passes in pieces. The
+/// view keeps clause 48, and a row read by key is the row the view drew. A
+/// component built against 1.15.0 draws neither on the same address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither() {
+    use knobas_source::table::{Chip, SpanPiece};
+    use knobas_source::view::{ColumnKind, ViewValue};
+
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let view = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let descriptor = source.descriptor();
+    let claim = descriptor.roles.iter().find(|claim| claim.role == PAGE);
+    let keys = &claim.unwrap().page.as_ref().unwrap().state_keys;
+    assert_eq!(view.check_table_cells(keys), Ok(()));
+    let Some(Block::Table { columns, .. }) = view.sections[0].blocks.last() else {
+        panic!("a table: {view:?}");
+    };
+    let labels: Vec<&str> = columns.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "",
+            "Transfer",
+            "Container",
+            "Lane and flow",
+            "Step",
+            "At",
+            "Bay",
+            "Manifest",
+            "Run",
+            "Took"
+        ],
+        "the chip in the flow's place and the run in its start's"
+    );
+    let (chip_at, span_at) = (3, 8);
+    assert_eq!(
+        (columns[chip_at].kind, columns[span_at].kind),
+        (ColumnKind::Chip, ColumnKind::Span)
+    );
+    let rows = rows_of(&view);
+    let chip = |row: &knobas_source::table::TableRow| match &row.cells[chip_at] {
+        Some(ViewValue::Chip(chip)) => chip.clone(),
+        other => panic!("a chip: {other:?}"),
+    };
+    let span = |row: &knobas_source::table::TableRow| match &row.cells[span_at] {
+        Some(ViewValue::Span { from, to, pieces }) => (from.clone(), to.clone(), pieces.clone()),
+        other => panic!("a span: {other:?}"),
+    };
+
+    let reefer = rows
+        .iter()
+        .find(|row| row.key.starts_with("reefer-") && word(row, 3) == "Load")
+        .expect("a reefer load");
+    assert_eq!(
+        chip(reefer),
+        Chip {
+            context: "Reefer lane".into(),
+            name: "Load".into(),
+            count: None,
+            path: Some(String::new()),
+            state: [("scope".to_owned(), vec!["reefer".to_owned()])].into(),
+            gone: false,
+        }
+    );
+    let gone = rows
+        .iter()
+        .find(|row| row.key.starts_with("rail-") && word(row, 3) == "Restow")
+        .expect("a rail restow");
+    assert_eq!(
+        chip(gone),
+        Chip {
+            context: String::new(),
+            name: "Restow".into(),
+            count: None,
+            path: None,
+            state: knobas_source::page::ViewState::new(),
+            gone: true,
+        }
+    );
+
+    let running = rows
+        .iter()
+        .find(|row| word(row, 0) == "running")
+        .expect("a running one");
+    let (from, to, _) = span(running);
+    assert_eq!(to, None, "a running span has no end");
+    assert!(from.as_str() <= "2026-12-01T12:00:00Z", "{from}");
+
+    // A count that stopped in its third pass (`LOOPED`): its loop runs
+    // twelve passes, and it ran three, ten steps of 10 s from its start.
+    let count = rows
+        .iter()
+        .find(|row| word(row, 3) == "Count" && word(row, 0) == "failed")
+        .expect("a count that stopped");
+    assert_eq!(chip(count).count, Some(12));
+    let (from, to, pieces) = span(count);
+    let to = to.expect("a stopped span ends");
+    let at = |secs: i64| {
+        let from = chrono::DateTime::parse_from_rfc3339(&from).unwrap();
+        (from + chrono::Duration::seconds(secs))
+            .to_utc()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    assert_eq!(
+        pieces,
+        [
+            SpanPiece {
+                from: at(10),
+                to: at(40)
+            },
+            SpanPiece {
+                from: at(40),
+                to: at(70)
+            },
+            SpanPiece {
+                from: at(70),
+                to: to.clone().min(at(100))
+            },
+        ],
+        "{count:?}"
+    );
+
+    let read = source
+        .page_rows(
+            &PageAddress::new(PAGE, ""),
+            "",
+            std::slice::from_ref(&count.key),
+        )
+        .await
+        .expect("the read crosses")
+        .expect("the fixture reads rows by key");
+    assert_eq!(read, std::slice::from_ref(count));
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        at_noon(),
+    );
+    let view = older
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
+    let Some(Block::Table { columns, rows, .. }) = view.sections[0].blocks.last() else {
+        panic!("a table: {view:?}");
+    };
+    assert!(
+        columns
+            .iter()
+            .all(|c| !matches!(c.kind, ColumnKind::Chip | ColumnKind::Span)),
+        "{columns:?}"
+    );
+    assert!(
+        rows.iter()
+            .flat_map(|row| &row.cells)
+            .all(|cell| !matches!(cell, Some(ViewValue::Chip(_) | ViewValue::Span { .. }))),
+        "a 1.15.0 row holds no chip and no span"
+    );
 }
 
 /// `view` with what 1.16.0 adds to its values by step blocks taken out (spec
@@ -3061,7 +3294,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
 /// and its *Took* in an *Overview*'s words, `so far` where it counts on.
 fn times_of(row: &knobas_source::table::TableRow) -> (String, String) {
     use knobas_source::view::ViewValue;
-    let Some(ViewValue::Instant { at }) = &row.cells[8] else {
+    // From 1.16.0 the run's span stands where *Started* stood (#2941).
+    let (Some(ViewValue::Instant { at }) | Some(ViewValue::Span { from: at, .. })) = &row.cells[8]
+    else {
         panic!("Started: {row:?}");
     };
     let Some(ViewValue::Duration { seconds, since }) = &row.cells[9] else {

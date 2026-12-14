@@ -1276,7 +1276,8 @@ fn lanes_tab(all: &[lanes::Held], closed: bool, gate_action: Value) -> Value {
 /// `rows`, and the line it draws with none.
 fn table(rows: Vec<Value>, empty: &str) -> Value {
     let px = |px: u32| json!({ "type": "pixels", "px": px });
-    json!({
+    #[cfg_attr(not(since_1_16), allow(unused_mut))]
+    let mut table = json!({
         "type": "table",
         "columns": [
             { "label": "", "kind": "state", "width": px(26) },
@@ -1293,7 +1294,49 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
         "rows": rows,
         "empty": empty,
         "no_match": null,
-    })
+    });
+    // From the 1.16.0 build on (spec #2939, #2941), the lane and the flow as
+    // a chip in the flow's place, and the transfer's run on one scale in
+    // its start's (a span says when it started): every other column keeps
+    // its place, and the chip's room comes from columns drawn narrower, so
+    // the table is as wide as before. At 1440 px the chip's least holds a
+    // flow's whole name and count, and a part of its lane.
+    #[cfg(since_1_16)]
+    {
+        table["columns"][1]["width"]["least"] = json!(140);
+        table["columns"][2]["width"] = px(116);
+        table["columns"][3] = json!({ "label": "Lane and flow", "kind": "chip",
+            "width": { "type": "between", "least": 162, "most": 240 } });
+        table["columns"][4]["width"] = px(72);
+        table["columns"][6]["width"] = px(44);
+        table["columns"][7]["width"] = px(68);
+        table["columns"][8] = json!({ "label": "Run", "kind": "span", "width": px(68) });
+        table["columns"][9]["width"] = px(68);
+    }
+    table
+}
+
+/// Transfer `t`'s chip and span cells at `now` (spec #2939, #2941): its lane
+/// and its flow, opening the lane on the yard, and gone where the yard no
+/// longer runs the flow on the lane ([`lanes::GONE`]); and its run from its
+/// start to its end, reaching on while it has none, a loop's passes in
+/// pieces.
+#[cfg(since_1_16)]
+fn chip_and_span(t: &lanes::Held, now: i64) -> [Value; 2] {
+    let chip = if (t.lane_key, t.flow) == lanes::GONE {
+        json!({ "type": "chip", "name": t.flow, "gone": true })
+    } else {
+        json!({ "type": "chip", "context": t.lane, "name": t.flow, "count": t.loops(),
+                "path": "", "state": { "scope": [t.lane_key] } })
+    };
+    let pieces: Vec<Value> = t
+        .passes(now)
+        .into_iter()
+        .map(|(from, to)| json!({ "from": lanes::spelled(from), "to": lanes::spelled(to) }))
+        .collect();
+    let span = json!({ "type": "span", "from": lanes::spelled(t.started),
+        "to": t.finished.map(lanes::spelled), "pieces": pieces });
+    [chip, span]
 }
 
 /// One transfer's row at `now`. A transfer that has not ended counts its
@@ -1328,6 +1371,12 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
     #[cfg(since_1_13)]
     if lanes::logged(&t.key, now).is_some() {
         row["links"] = json!([crate::messages::row_link(&t.key)]);
+    }
+    #[cfg(since_1_16)]
+    {
+        let [chip, span] = chip_and_span(t, now);
+        row["cells"][3] = chip;
+        row["cells"][8] = span;
     }
     row
 }

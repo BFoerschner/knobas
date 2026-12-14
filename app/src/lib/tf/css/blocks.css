@@ -77,6 +77,31 @@
 .tf-vt-prog-muted .tf-vt-prog-v { fill: var(--ink-2); opacity: 1; }
 .tf-vt-nth { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 @media (prefers-reduced-motion: reduce) { .tf-vt-pips .tf-vt-pip-info { animation: none; } }
+/* A span (spec #2939, #2941): a bar on its column's one scale over a faint track. One that ended is solid; one that runs
+   is an outline that fills faintly, so the two differ by shape, not by colour alone; a loop's passes are solid pieces
+   with a gap between, in the outline of the whole. */
+.tf-vt-span { display: block; width: 100%; height: 8px; }
+.tf-vt-span-t { fill: var(--rule); }
+.tf-vt-span-v { fill: var(--ink-2); }
+.tf-vt-span-v.tf-vt-span-run { fill: color-mix(in srgb, var(--info) 18%, transparent); stroke: var(--info); stroke-width: 1px; }
+.tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
+.tf-vt-span-piece { fill: var(--ink-2); }
+/* A chip in two parts (spec #2939, #2941, `TfChip.svelte`): its context quiet and upright in the text's weight, a mark,
+   then its name in the chip's weight, and its count in tabular figures (a count is the interface face, not code's). A gone one is slanted with a dashed edge. */
+.tf-cchip {
+  display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; padding: 1px 7px; border: 1px solid var(--rule);
+  border-radius: 3px; background: var(--sheet-2); color: var(--ink); font-size: calc(var(--t-xs) * var(--fs)); white-space: nowrap;
+  text-decoration: none; vertical-align: middle;
+}
+a.tf-cchip:hover { border-color: var(--ink-2); }
+/* Short of room, the quiet context gives way first, so the name stays read the longest. */
+.tf-cchip-ctx { flex: 0 1000 auto; min-width: 1.5em; color: var(--ink-2); font-weight: 400; }
+.tf-cchip-mark { flex: none; color: var(--ink-2); }
+.tf-cchip-name { flex: 0 1 auto; min-width: 0; font-weight: 600; }
+.tf-cchip-n { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.tf-cchip.tf-cchip-gone { border-style: dashed; background: transparent; }
+/* The slant leans past the box, and the cut clips it: room for the last letter's lean. */
+.tf-cchip-gone .tf-cchip-ctx { font-style: italic; padding-inline-end: 0.2em; }
 
 /* ---------- An adapter page's filters (#2734, `TfBlockFilters.svelte`): the page's filter bar, as every list's ---------- */
 /* In the page's body, under its head: a band of its own, not the sticky one a list page holds at its top. */

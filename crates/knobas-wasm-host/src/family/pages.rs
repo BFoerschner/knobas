@@ -47,6 +47,15 @@ pub(crate) const WITH_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a page table holds chip and span cells (spec
+/// #2939, #2941): a component built [`Version::before`] it has every such
+/// cell dropped ([`trim_view`], [`trim_rows`]), so it draws as before.
+pub(crate) const CELLS_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
 /// The version from which a values by step block says its `view` and
 /// `pick`, a column its `number`, `kind`, `began` and `ended`, and a write
 /// its `side` and `expression` (spec #2939, #2942): a component built
@@ -305,16 +314,21 @@ pub(crate) async fn page_rows(
             (instance, address, table, keys)
         })
         .await?;
-    source.decode_named(
+    let mut rows: Option<Vec<TableRow>> = source.decode_named(
         answer.map_err(convert::error_from(source.needles()))?,
         "page rows",
-    )
+    )?;
+    if let Some(rows) = &mut rows {
+        trim_rows(source.adapter().version(), rows);
+    }
+    Ok(rows)
 }
 
 /// `view`, `source`'s answer, held to its version ([`trim_view`]): what
 /// every view the host decodes passes, an item's and a mirror's as a
-/// page's, so a component built before 1.16.0 draws no *Step by step* and
-/// no parameter wherever a values by step block stands (#2942).
+/// page's, so a component built before 1.16.0 draws no chip, no span, no
+/// *Step by step* and no parameter wherever a table or a values by step
+/// block stands (#2941, #2942).
 pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Option<SourceView> {
     if let Some(view) = &mut view {
         trim_view(source.adapter().version(), view);
@@ -323,23 +337,26 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 }
 
 /// Drop from `view` what a component built against `version` could not
-/// have drawn: before 1.16.0 ([`STEPS_FROM`]), each values by step block's
-/// `view` and `pick`, its columns' `number`, `kind`, `began` and `ended`,
-/// a loop's `loop` and `passes` (#2946), and its writes' `side` and
-/// `expression` (#2942).
+/// have drawn: before 1.16.0, every chip and span cell of its tables, each
+/// an empty cell in its place ([`CELLS_FROM`], #2941), and each values by
+/// step block's `view` and `pick`, its columns' `number`, `kind`, `began`
+/// and `ended`, a loop's `loop` and `passes` (#2946), and its writes' `side`
+/// and `expression` ([`STEPS_FROM`], #2942).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
-    if !version.before(STEPS_FROM) {
+    use knobas_source::view::Block;
+    let (cells, steps) = (version.before(CELLS_FROM), version.before(STEPS_FROM));
+    if !cells && !steps {
         return;
     }
-    view.each_block_mut(|block| {
-        if let knobas_source::view::Block::ValuesByStep {
+    view.each_block_mut(|block| match block {
+        Block::Table { rows, .. } if cells => trim_rows(version, rows),
+        Block::ValuesByStep {
             view,
             pick,
             columns,
             writes,
             ..
-        } = block
-        {
+        } if steps => {
             (*view, *pick) = (None, None);
             for column in columns {
                 (column.number, column.kind) = (None, None);
@@ -352,7 +369,23 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
                 (write.side, write.expression) = (None, None);
             }
         }
+        _ => {}
     });
+}
+
+/// [`trim_view`] for rows read by key: each chip and span cell an empty
+/// cell in its place, before 1.16.0, so a row lines up with its view's
+/// columns.
+pub(crate) fn trim_rows(version: Version, rows: &mut [TableRow]) {
+    use knobas_source::view::ViewValue;
+    if !version.before(CELLS_FROM) {
+        return;
+    }
+    for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
+        if matches!(cell, Some(ViewValue::Chip(_) | ViewValue::Span { .. })) {
+            *cell = None;
+        }
+    }
 }
 
 /// `page-draws.page-draw` of `address` from `records` (#2738), a pure
@@ -524,6 +557,74 @@ mod tests {
         let mut descriptor = handing();
         trim(WITH_FROM, &mut descriptor);
         assert_eq!(with_of(&descriptor), ["trace"]);
+    }
+
+    /// A table of a column of each kind before 1.16.0, then a chip column
+    /// and a span column, its row holding a cell of each, and a stray chip
+    /// under the text column.
+    fn table_of_chips() -> SourceView {
+        let block = serde_json::json!({
+            "type": "table", "empty": "None.", "no_match": null,
+            "columns": [
+                { "label": "Flow", "kind": "text" },
+                { "label": "Called", "kind": "chip" },
+                { "label": "Bay", "kind": "number" },
+                { "label": "Ran", "kind": "span" },
+            ],
+            "rows": [{ "key": "1", "cells": [
+                { "type": "chip", "context": "Inbound", "name": "Weigh" },
+                { "type": "chip", "context": "Inbound", "name": "Weigh" },
+                { "type": "number", "number": 4 },
+                { "type": "span", "from": "2026-12-01T12:00:00Z", "to": null },
+            ] }],
+        });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Yard".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![knobas_source::view::Block::Stack {
+                blocks: vec![serde_json::from_value(block).expect("a table")],
+            }],
+        }])
+    }
+
+    /// A 1.15.0 component's page draws neither a chip nor a span (spec
+    /// #2939, #2941): each such cell is an empty one wherever it stands, in
+    /// its view and in its rows read by key, and every column keeps its
+    /// place, so a row read by key lines up with the view's. A 1.16.0
+    /// component keeps them.
+    #[test]
+    fn a_component_before_1_16_draws_no_chip_and_no_span() {
+        use knobas_source::view::{Block, ViewValue};
+
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let rows_of = |view: &SourceView| match view.every_block().pop().cloned() {
+            Some(Block::Table { columns, rows, .. }) => (columns, rows),
+            _ => panic!("a table: {view:?}"),
+        };
+        let mut view = table_of_chips();
+        trim_view(older, &mut view);
+        let (columns, mut rows) = rows_of(&view);
+        assert_eq!(columns, rows_of(&table_of_chips()).0);
+        let bare = [None, None, Some(ViewValue::Number { number: 4 }), None];
+        assert_eq!(rows[0].cells, bare);
+
+        let (_, mut read) = rows_of(&table_of_chips());
+        trim_rows(older, &mut read);
+        assert_eq!(read[0].cells, bare);
+
+        let mut view = table_of_chips();
+        trim_view(CELLS_FROM, &mut view);
+        assert_eq!(view, table_of_chips());
+        let (_, mut read) = rows_of(&table_of_chips());
+        trim_rows(CELLS_FROM, &mut read);
+        rows = rows_of(&table_of_chips()).1;
+        assert_eq!(read, rows);
     }
 
     /// A values by step block of one step, saying every field 1.16.0 adds:
