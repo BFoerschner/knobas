@@ -57,9 +57,11 @@ pub(crate) const CELLS_FROM: Version = Version {
 };
 
 /// The version from which a values by step block says its `view` and
-/// `pick`, a column its `number`, `kind`, `began` and `ended`, and a write
-/// its `side` and `expression` (spec #2939, #2942): a component built
-/// [`Version::before`] it has each dropped ([`trim_view`]), so it draws as
+/// `pick` (#2942), `keys` and `unset` (#2944); a column its `number`,
+/// `kind`, `began` and `ended` (#2942), `loop` and `passes` (#2946),
+/// `keeps` (#2947), `called` and `lines` (#2945); and a write its `side`
+/// and `expression` (#2942), all of spec #2939. A component built
+/// [`Version::before`] it has each dropped ([`trim_steps`]), so it draws as
 /// before.
 pub(crate) const STEPS_FROM: Version = Version {
     major: 1,
@@ -347,66 +349,58 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 
 /// Drop from `view` what a component built against `version` could not
 /// have drawn: before 1.16.0, every chip and span cell of its tables, each
-/// an empty cell in its place ([`CELLS_FROM`], #2941), and each values by
-/// step block's `view` and `pick`, its columns' `number`, `kind`, `began`
-/// and `ended`, a loop's `loop` and `passes` (#2946), its writes' `side`
-/// and `expression` ([`STEPS_FROM`], #2942), its `keys` and `unset`
-/// (#2944), and its columns' `called` and `lines` (#2945).
+/// an empty cell in its place ([`CELLS_FROM`], #2941), every field
+/// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]), and
+/// a picture's dialog ([`trim_pictures`]).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     trim_pictures(version, view);
-    let (cells, steps) = (version.before(CELLS_FROM), version.before(STEPS_FROM));
-    if !cells && !steps {
+    trim_steps(version, view);
+    if version.before(CELLS_FROM) {
+        view.each_block_mut(|block| {
+            if let Block::Table { rows, .. } = block {
+                trim_rows(version, rows);
+            }
+        });
+    }
+}
+
+/// [`trim_view`] for values by step blocks: before [`STEPS_FROM`], every
+/// field it names, so the block draws as before. A loop's passes go with
+/// it, and what they would say with them.
+fn trim_steps(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(STEPS_FROM) {
         return;
     }
-    view.each_block_mut(|block| match block {
-        Block::Table { rows, .. } if cells => trim_rows(version, rows),
-        Block::ValuesByStep {
+    view.each_block_mut(|block| {
+        if let Block::ValuesByStep {
             view,
             pick,
+            keys,
+            unset,
             columns,
             writes,
             ..
-        } if steps => {
+        } = block
+        {
             (*view, *pick) = (None, None);
+            keys.clear();
+            unset.clear();
             for column in columns {
                 (column.number, column.kind) = (None, None);
                 (column.began, column.ended) = (None, None);
-                // A loop's nested passes (#2946), and what it keeps (#2947).
                 column.looped = None;
                 column.passes.clear();
                 column.keeps.clear();
+                column.called.clear();
+                column.lines.clear();
             }
             for write in writes {
                 (write.side, write.expression) = (None, None);
             }
         }
-        _ => {}
     });
-    if steps {
-        view.each_block_mut(trim_panel);
-        view.each_block_mut(trim_calls);
-    }
-}
-
-/// [`trim_view`] of what a step called and its lines before 1.16.0 (spec
-/// #2939, #2945): each column's `called` and `lines`.
-fn trim_calls(block: &mut knobas_source::view::Block) {
-    if let knobas_source::view::Block::ValuesByStep { columns, .. } = block {
-        for column in columns {
-            column.called.clear();
-            column.lines.clear();
-        }
-    }
-}
-
-/// [`trim_view`] of *Step by step*'s panel names before 1.16.0 (spec #2939,
-/// #2944): a values by step block's `keys` and `unset`.
-fn trim_panel(block: &mut knobas_source::view::Block) {
-    if let knobas_source::view::Block::ValuesByStep { keys, unset, .. } = block {
-        keys.clear();
-        unset.clear();
-    }
 }
 
 /// [`trim_view`] for pictures: before 1.16.0 ([`DIALOG_FROM`], #2949) a
