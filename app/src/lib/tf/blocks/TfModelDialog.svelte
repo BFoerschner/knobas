@@ -29,6 +29,7 @@
   import type { LooseReads } from "../render/TfLooseDraw.svelte";
   import TfDialog from "../settings/TfDialog.svelte";
   import { goTo, ringed, ringedPick, walkMarks } from "./model";
+  import { chipHref } from "./chip-href";
   import TfChip from "./TfChip.svelte";
   import TfPicture from "./TfPicture.svelte";
 
@@ -114,7 +115,7 @@
             <p class="tf-model-called">It called</p>
             <ul class="tf-model-chips">
               {#each called as chip, c (c)}
-                <li><TfChip {chip} href={chip.gone || chip.path === undefined || chip.path === null ? null : hrefAt(chip.path, chip.state ?? {})} onopen={onclose} /></li>
+                <li><TfChip {chip} href={chipHref(chip, hrefAt)} onopen={onclose} /></li>
               {/each}
             </ul>
           {/if}
