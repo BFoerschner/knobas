@@ -7115,11 +7115,13 @@ view?: string,
 /**
  * The view-state key that holds the open step in *Step by step*
  * (spec #2939, #2942, 1.16.0): its first entry in the whole record,
- * such as `9`. knobas writes it on a press and reads nothing for
- * it: the adapter reads it as it reads an `entry`, to answer the
- * window that holds that entry. One of the keys the page names
- * (battery clause 44). `None`, the default, opens no step. Left out
- * when `None`.
+ * such as `9`. An open pass (#2946) is its loop's first entry, `/`
+ * and the pass's first entry, such as `9/27`; a loop of one pass is
+ * its loop's entry alone. knobas writes it on a press and reads
+ * nothing for it: the adapter reads the part before any `/` as it
+ * reads an `entry`, to answer the window that holds that entry. One
+ * of the keys the page names (battery clause 44). `None`, the
+ * default, opens no step. Left out when `None`.
  */
 pick?: string, 
 /**
