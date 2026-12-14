@@ -3400,7 +3400,8 @@ async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
 }
 
 /// A *Problem* block crosses typed (#2793, 1.11.0): a failed transfer's
-/// *Overview* opens with one after its head and steps, headed by the step it
+/// *Overview* opens with one after its head, its steps and the *Model* copy
+/// of its picture (#2949, drawn as a dialog, not inline), headed by the step it
 /// failed at, the fixture's words as the detail, how many others of its
 /// lane stopped there as the context, and *Retry…* naming the transfer; then
 /// its facts, which end with when it started and how long it took, as its
@@ -3427,6 +3428,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
             facts: head_facts, ..
         },
         Block::Steps { .. },
+        Block::Picture {
+            dialog: Some(_), ..
+        },
         Block::Problem {
             heading,
             detail,
@@ -3483,6 +3487,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     let [
         Block::PageHead { .. },
         Block::Steps { .. },
+        Block::Picture {
+            dialog: Some(_), ..
+        },
         Block::Facts { facts },
         Block::FileList { .. },
     ] = &view.sections[0].blocks[..]
