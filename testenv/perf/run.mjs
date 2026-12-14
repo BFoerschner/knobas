@@ -94,6 +94,12 @@ window.__s = {
 };
 1`;
 
+/**
+ * The long transfer's *Step by step* drawn (#2951): its *Variables* tab, no step open, and `every`, the *Every step open*
+ * switch. The fake's transfer of 527 entries is `rail-89806245`, the log's 74th (`LONG`, `keyAt(74, "rail")`).
+ */
+const STEPS_LONG = `await __s.go("#/wasm-fixture.survey-desk/yard/transfer/rail-89806245?tab=variables", 2500); if (!(await __s.until(() => __s.vis(".tf-sbs-row.tf-sbs-loop").length > 0, 20000))) throw new Error("the long transfer's Step by step never drew"); const every = __s.vis(".tf-sbs-bar button").find((b) => b.textContent.trim() === "Every step open"); if (!every) throw new Error("no Every step open");`;
+
 // The lists of both reports, on the scale database's data (a fixture run finds the same pages by their routes).
 const SCROLL = [
   { name: "tickets-board", setup: `await __s.board(); await __s.expand(); return ".tf-cols";` },
@@ -117,6 +123,14 @@ const SCROLL = [
   // (`input-modality.ts`), so when the scroll takes the ticked row out of the window and the list holds its focus, the
   // keyboard's focus ring came and went on `<html>`, three passes over about 1,700 elements that no mouse press makes.
   { name: "adapter-picked", fixture: true, setup: `await window.__TAURI_INTERNALS__.invoke("set_page_pace", { id: "yard", pace: "2s" }); await __s.go("#/wasm-fixture.survey-desk/yard", 2500); await __s.until(() => __s.vis(".tf-vt-body [role=row]").length > 10, 20000); await __fr.sleep(1000); for (const box of __s.vis(".tf-vt-body [role=row] input[type=checkbox]").slice(0, 3)) { box.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); box.click(); await __fr.sleep(100); } if (!(await __s.until(() => __s.vis("[role=toolbar][aria-label='Picked rows']").length > 0, 5000))) throw new Error("no bulk bar"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-pv .tf-bmain";` },
+  // *Step by step* on the long transfer (spec #2939, #2951): the yard's Tally, 527 trace entries over a loop of 130 passes
+  // (`LONG` in the fake's `adapter-page.ts`), opened on *Variables*. Its newest window, entries 27 to 526, is one row,
+  // *Weigh boxes ×125+*. `adapter-steps` presses the loop open, its 125 passes listed folded under it; `adapter-steps-every`
+  // turns *Every step open* on, every pass drawn open with its groups and the loop's own box between them (about 19,000
+  // elements, 54,000 px). Both scroll the page's box. The switch is kept for the page, so each sets it as it needs it.
+  // The fixture's only: the saved database holds no adapter.
+  { name: "adapter-steps", fixture: true, setup: `${STEPS_LONG} if (every.getAttribute("aria-pressed") === "true") { every.click(); await __fr.sleep(800); } if (__s.vis(".tf-sbs-row.tf-sbs-pass").length === 0) __s.vis(".tf-sbs-row.tf-sbs-loop .tf-sbs-name")[0].click(); if (!(await __s.until(() => __s.vis(".tf-sbs-row.tf-sbs-pass").length >= 120, 20000))) throw new Error("the loop's passes never drew"); await __fr.sleep(1500); return ".tf-kept:not([hidden]) .tf-pv .tf-bmain";` },
+  { name: "adapter-steps-every", fixture: true, setup: `${STEPS_LONG} if (every.getAttribute("aria-pressed") !== "true") every.click(); if (!(await __s.until(() => __s.vis(".tf-sbs-row.tf-sbs-pass").length >= 120 && document.querySelectorAll(".tf-kept:not([hidden]) .tf-sbs-open").length >= 120, 30000))) throw new Error("every pass never opened"); await __fr.sleep(2000); return ".tf-kept:not([hidden]) .tf-pv .tf-bmain";` },
   // The board in lanes by assignee, four presses of *Show N more lanes* in, scrolled down the lanes (the list-scroll
   // pass, 2026-11-17).
   { name: "tickets-laned", setup: `await __s.board(); const pick = __s.vis("select[aria-label='Lanes']")[0]; pick.value = "assignee"; pick.dispatchEvent(new Event("change", { bubbles: true })); await __s.until(() => __s.vis(".tf-lane").length > 1, 20000); for (let i = 0; i < 4; i++) { if (!(await __s.click(/^Show \\d+ more lanes?$/))) break; await __fr.sleep(900); } await __fr.sleep(800); return ".tf-board-wrap";` },

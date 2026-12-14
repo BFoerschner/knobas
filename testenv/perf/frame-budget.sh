@@ -26,7 +26,7 @@ root=$(cd "$here/../.." && pwd)
 real="" throttle="1,4,6" out="" sizes="1920x1080@2 2560x1440@1.25"
 # `adapter-messages` belongs here and is left out until #2887 is fixed: it misses its 4x and 6x lines, as the XML view
 # does on the Code page, and a run that always fails says nothing about the rest. `--only adapter-messages` runs it.
-default="monitors,code-prs,code-repos,tickets-list,inbox,builds-main,pipeline-history,code-filter,monitors-filter,adapter-table,adapter-trace,adapter-picked,adapter-form,#/inbox,#/code,#/monitors,#/docs,#/settings,drag-"
+default="monitors,code-prs,code-repos,tickets-list,inbox,builds-main,pipeline-history,code-filter,monitors-filter,adapter-table,adapter-trace,adapter-picked,adapter-steps,adapter-form,#/inbox,#/code,#/monitors,#/docs,#/settings,drag-"
 only=$default
 while [ $# -gt 0 ]; do
   case $1 in

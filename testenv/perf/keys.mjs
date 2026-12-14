@@ -79,7 +79,8 @@ const PAGE = `
     return p;
   };
   let run = null;
-  addEventListener("keydown", (e) => { if (run && run.key === null && e.key === run.expect) run.key = e.timeStamp; }, true);
+  // A held key (\`held\`, #2951) is timed from its last repeat: each repeat moves the key's time on.
+  addEventListener("keydown", (e) => { if (run && (run.key === null || run.held) && e.key === run.expect) run.key = e.timeStamp; }, true);
   const frames = [];
   // A form's fields count as rows (#2878), so \`moved\` holds a form's key too.
   const ROWS = "[data-entity], [role=option], .tf-vt-body > [role=row], .tf-bform-f";
@@ -128,11 +129,11 @@ const PAGE = `
     requestAnimationFrame(tick);
   };
   window.__keys = {
-    arm(expect, root, reads, ready = null, joins = null) {
+    arm(expect, root, reads, ready = null, joins = null, held = false) {
       calls.length = 0;
       frames.length = 0;
       const el = root.split(", ").map((sel) => document.querySelector(sel)).find(Boolean);
-      run = { expect, key: null, changes: [], done: false, reads, el: el ?? document.body, snap: null, movedFrames: 0, ready: ready ? new Function("return (" + ready + ")") : null, readyAt: null, readyFrame: null, joins };
+      run = { expect, key: null, changes: [], done: false, reads, el: el ?? document.body, snap: null, movedFrames: 0, ready: ready ? new Function("return (" + ready + ")") : null, readyAt: null, readyFrame: null, joins, held };
       const r = run;
       const name = (n) => { const e = n.nodeType === 1 ? n : n.parentElement; return e ? e.tagName.toLowerCase() + (e.className && typeof e.className === "string" ? "." + e.className.trim().split(/\s+/).join(".") : "") : "?"; };
       r.what = [];
@@ -478,6 +479,56 @@ const FORM_TYPED = `(() => { const box = document.querySelector("[data-perf-type
 // an answer off the change it makes, would count as a press that drew nothing.
 const ADAPTER_READS = [["page_held"]];
 const ADAPTER_ROOT = ".tf-kept:not([hidden]) .tf-pv";
+/**
+ * *Step by step* on the yard's long transfer (spec #2939, #2951): a Tally that failed in its last pass, its trace 527
+ * entries over a loop of 130 passes, whose newest window draws one row, *Weigh boxes ×125+*. It is found once by its
+ * number, a Tally whose window says *of 527*, and its address kept.
+ */
+const STEPS_ROOT = ".tf-kept:not([hidden]) .tf-sbs";
+const STEP_ROWS = `${STEPS_ROOT} .tf-sbs-row`;
+/** How many key-downs a held `J` sends, the first and its repeats ({@link hold}). */
+const HELD = 6;
+/** The row the address stands on, by its place among the table's rows (the loop's first, its passes after it). */
+const STEP_ON = `[...document.querySelectorAll(${JSON.stringify(STEP_ROWS)})].findIndex((r) => r.classList.contains("tf-sbs-on"))`;
+/**
+ * The long transfer's *Step by step* standing on its row `before` (0 the loop, n its pass n), with *Every step open* as
+ * `every` says, the keys on the page: a held `J` walks from there. The pass is opened with the switch off, since with it
+ * on a press closes a row, and the switch then turned on keeps the address.
+ */
+const stepsAt = (every) => (before) => `
+  if (!window.__stepsAt) {
+    ${yard}
+    // The fixture walks a Tally on each rail transfer numbered 14 of twenty (lanes.rs, \`LOOPED\`), which the drawn rows
+    // may not hold: the newest such number at or under a rail row's, and the two before it, by their addresses.
+    const rail = Math.max(...[...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((row) => /^rail-(\\d+)$/.exec(row.dataset.key ?? "")?.[1]).filter(Boolean).map(Number));
+    if (!Number.isFinite(rail)) throw new Error("no rail transfer among the yard's rows");
+    const newest = rail - (((rail - 14) % 20) + 20) % 20;
+    const keys = [0, 1, 2].map((back) => "rail-" + (newest - 20 * back));
+    for (const key of keys) {
+      location.hash = ${JSON.stringify(`${YARD}/transfer/`)} + key + "?tab=variables";
+      const t0 = performance.now();
+      while (performance.now() - t0 < 8000 && !/of 527/.test(document.querySelector(${JSON.stringify(STEPS_ROOT)})?.textContent ?? "")) ${sleepIn(50)}
+      if (/of 527/.test(document.querySelector(${JSON.stringify(STEPS_ROOT)})?.textContent ?? "")) { window.__stepsAt = location.hash; break; }
+    }
+    if (!window.__stepsAt) throw new Error("no Tally of 527 entries among the yard's rows: " + keys.join(" "));
+  }
+  if (location.hash !== window.__stepsAt) location.hash = window.__stepsAt;
+  ${until(`document.querySelector(${JSON.stringify(`${STEPS_ROOT} .tf-sbs-loop`)}) && !document.querySelector(${JSON.stringify(`${STEPS_ROOT} .tf-sbs-on`)})`)}
+  const pill = [...document.querySelectorAll(${JSON.stringify(`${STEPS_ROOT} .tf-sbs-bar button`)})].find((b) => b.textContent.trim() === "Every step open");
+  if (pill.getAttribute("aria-pressed") === "true") pill.click();
+  ${until(`!document.querySelector(${JSON.stringify(`${STEPS_ROOT} .tf-sbs-pass`)})`)}
+  document.querySelector(${JSON.stringify(`${STEPS_ROOT} .tf-sbs-loop .tf-sbs-name`)}).click();
+  ${until(`document.querySelectorAll(${JSON.stringify(STEP_ROWS)}).length > ${Number(before)} && ${STEP_ON} === 0`)}
+  const n = ${Number(before)};
+  if (n > 0) document.querySelectorAll(${JSON.stringify(STEP_ROWS)})[n].querySelector(".tf-sbs-name").click();
+  ${until(`${STEP_ON} === ${Number(before)}`)}
+  ${every ? `pill.click(); ${until(`document.querySelectorAll(${JSON.stringify(`${STEPS_ROOT} .tf-sbs-open`)}).length >= 120 && ${STEP_ON} === ${Number(before)}`, 30000)}` : ""}
+  ${sleepIn(1200)}
+  document.activeElement?.blur?.();
+  window.__stepTo = ${Number(before)} + ${HELD};
+  return true;`;
+/** The held `J` landed: the address stands on the row {@link HELD} rows on from where it started. */
+const STEPPED = `${STEP_ON} === window.__stepTo`;
 
 const CASES = [
   { name: "adapter-pill", presses: [["Running", "Enter"], ["Waiting", "Enter"], ["Failed", "Enter"], ["Paused", "Enter"], ["Done", "Enter"]], setup: yardPill, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: PILLED, joins: ".tf-vt-body" },
@@ -491,6 +542,11 @@ const CASES = [
   { name: "adapter-message-walk-j", presses: [["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"]], setup: messageWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: MESSAGE_WALKED },
   // A letter typed into a field of a lane's 40-field *Settings* form (#2878): the form names the change in the field's mark.
   { name: "adapter-form-letter", presses: [["quay c", "r"], ["gantry", "s"], ["reach ", "a"], ["night shif", "t"], ["spare", "d"], ["swappe", "d"], ["harbou", "r"]], setup: formField, root: FORM_ROOT, reads: [], ready: FORM_TYPED },
+  // `J` held through *Step by step* on the long transfer (#2951): six key-downs from the loop's row or one of its 125 passes,
+  // with the passes listed folded (`adapter-steps-j`) and with every step open (`adapter-steps-every-j`). Timed from the
+  // last repeat to the frame that opens the row six on; the key reads nothing.
+  { name: "adapter-steps-j", presses: [["0", "j"], ["40", "j"], ["80", "j"], ["20", "j"], ["100", "j"], ["60", "j"], ["110", "j"]], setup: stepsAt(false), root: STEPS_ROOT, reads: [], ready: STEPPED, held: HELD },
+  { name: "adapter-steps-every-j", presses: [["0", "j"], ["40", "j"], ["80", "j"], ["20", "j"], ["100", "j"], ["60", "j"], ["110", "j"]], setup: stepsAt(true), root: STEPS_ROOT, reads: [], ready: STEPPED, held: HELD },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
   { name: "tickets-not-project", presses: [["-project:PA", "Y"], ["-project:OP", "S"], ["-project:SCLDAT", "A"], ["-project:SCLMO", "B"], ["-project:SCLSE", "C"], ["-project:SCLWE", "B"], ["-project:SCLOP", "S"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
@@ -601,6 +657,25 @@ async function press(key) {
   await c.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
 }
 
+/**
+ * `key` held down for `times` key-downs (#2951): the first, then the system's repeats a key-repeat interval apart
+ * (`HOLD_EVERY_MS`, about the Mac's fastest), then let go. Each repeat is sent on time without waiting for the page to
+ * answer the one before, as a held key keeps sending: the protocol answers an input once the page has handled it, so
+ * waiting would slow the repeats to the page's pace.
+ */
+const HOLD_EVERY_MS = 33;
+async function hold(key, times) {
+  const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key;
+  const vk = key.toUpperCase().charCodeAt(0);
+  const sent = [];
+  for (let i = 0; i < times; i++) {
+    if (i > 0) await sleep(HOLD_EVERY_MS);
+    sent.push(c.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, text: key, unmodifiedText: key, windowsVirtualKeyCode: vk, autoRepeat: i > 0 }));
+  }
+  await Promise.all(sent);
+  await c.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: vk });
+}
+
 // The backend plans each of the launcher's statements once on each of its five connections and keeps the plan (the
 // long-words pass, 2026-11-16): a first use is 10 to 30 ms of planning, once for the app's life. The lines are held to
 // the keys after it, so each statement is asked here until every connection has its plan: a letter, a word few rows
@@ -636,8 +711,8 @@ for (const rate of throttles) {
           await js(`(async () => { ${k.setup(before)} })()`);
           await cpu(rate);
           await sleep(400);
-          if (!(await js(`__keys.arm(${JSON.stringify(key)}, ${JSON.stringify(k.root)}, ${JSON.stringify(k.reads)}, ${JSON.stringify(k.ready ?? null)}, ${JSON.stringify(k.joins ?? null)})`))) throw new Error("no root");
-          await press(key);
+          if (!(await js(`__keys.arm(${JSON.stringify(key)}, ${JSON.stringify(k.root)}, ${JSON.stringify(k.reads)}, ${JSON.stringify(k.ready ?? null)}, ${JSON.stringify(k.joins ?? null)}, ${!!k.held})`))) throw new Error("no root");
+          if (k.held) await hold(key, k.held); else await press(key);
           await sleep(settleMs);
           const r = await js("__keys.result()");
           await cpu(1);
