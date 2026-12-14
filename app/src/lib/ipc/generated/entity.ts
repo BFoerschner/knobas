@@ -2466,7 +2466,17 @@ label?: string,
  * the source's answer, drawn as the button's tooltip. Left out when
  * `None`.
  */
-disabled?: string, };
+disabled?: string, 
+/**
+ * *Save*'s **ask** (spec #2879, #2882, `knobas:adapter@1.16.0` and
+ * later): the head of the sentence the shell asks once on the press,
+ * in the adapter's words, such as *Recover transfer T-4711*. The shell
+ * completes it with the changed fields by their labels: *Recover
+ * transfer T-4711 with changes to status?* Not blank (battery clause
+ * 49). `None`, the default, asks nothing. A component built against an
+ * earlier minor has it dropped by the host. Left out when `None`.
+ */
+ask?: string, };
 
 /**
  * One field of a [`Block::Form`] (spec #2870, #2872): an id, a label, what it
@@ -7248,7 +7258,17 @@ save: FormAction,
  * The source action *Test* sends (#2874). `None`, the default, draws
  * no *Test*. Left out when `None`.
  */
-test?: FormAction, };
+test?: FormAction, 
+/**
+ * The **address after** (spec #2879, #2882, `knobas:adapter@1.16.0`
+ * and later): a view state on the page and path the form is drawn
+ * on, which the shell opens once a *Save* sent as a direct write is
+ * done, such as `{}` for a page's first tab. Sets only keys the page
+ * names (battery clause 49). `None`, the default, keeps the form,
+ * read again. A component built against an earlier minor has it
+ * dropped by the host. Left out when `None`.
+ */
+after?: { [key in string]: Array<string> }, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

@@ -95,6 +95,7 @@ mod page_catch_up;
 mod page_channels;
 mod page_forms;
 mod page_nav;
+mod page_recover_with_changes;
 mod page_recovery;
 mod page_writes;
 mod passwords;
