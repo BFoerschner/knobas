@@ -41,15 +41,25 @@ pub struct DirectDecl {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub check: bool,
+    /// **Direct only** (spec #2879, #2882, `knobas:adapter@1.16.0` and
+    /// later): never queued. A form whose *Save* it is always sends it as a
+    /// direct write, whatever changed, and the write queue refuses it. A
+    /// write, never a check (battery clause 49). A component built against
+    /// an earlier minor has it dropped by the host. Left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub only: bool,
 }
 
 impl DirectDecl {
-    /// `id`, declared direct; [`Self::checking`] makes it a check.
+    /// `id`, declared direct; [`Self::checking`] makes it a check and
+    /// [`Self::only`] direct only.
     #[must_use]
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             check: false,
+            only: false,
         }
     }
 
@@ -57,6 +67,13 @@ impl DirectDecl {
     #[must_use]
     pub fn checking(mut self) -> Self {
         self.check = true;
+        self
+    }
+
+    /// This declaration as direct only (#2882): never queued.
+    #[must_use]
+    pub fn only(mut self) -> Self {
+        self.only = true;
         self
     }
 }
@@ -221,6 +238,25 @@ pub fn check(d: &crate::SourceDescriptor) -> Result<(), String> {
     Ok(())
 }
 
+/// The direct-only declaration's rule (battery clause 49, #2882): a
+/// direct-only action is declared as one sent directly, which its place in
+/// `direct_actions` makes it, and as a write: a check is never queued
+/// anyway, so one marked direct only says two things at once.
+///
+/// # Errors
+///
+/// The first declaration that breaks it, in words.
+pub fn check_only(d: &crate::SourceDescriptor) -> Result<(), String> {
+    match d.direct_actions.iter().find(|decl| decl.only && decl.check) {
+        Some(decl) => Err(format!(
+            "direct action {:?} is declared direct only and a check: direct only is a write that is \
+             never queued, and a check changes nothing, so drop `only` or `check`",
+            decl.id
+        )),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +373,33 @@ mod tests {
             check(&d)
                 .unwrap_err()
                 .starts_with("direct action \"test_lane\" is declared twice")
+        );
+    }
+
+    /// #2882 (1.16.0): a direct-only action is declared as one sent
+    /// directly, `only` on the wire, and is no check (clause 49); a plain
+    /// declaration leaves `only` off the wire and reads as not direct only.
+    #[test]
+    fn a_direct_only_action_is_a_direct_write_never_queued() {
+        let mut d = crate::SourceDescriptor {
+            source_actions: vec!["recover".into(), "save_lane".into()],
+            direct_actions: vec![DirectDecl::new("recover").only(), DirectDecl::new("save_lane")],
+            ..crate::tests::a_descriptor()
+        };
+        assert_eq!(check(&d), Ok(()));
+        assert_eq!(check_only(&d), Ok(()));
+        assert_eq!(
+            serde_json::to_value(&d.direct_actions).unwrap(),
+            json!([{ "id": "recover", "only": true }, { "id": "save_lane" }])
+        );
+        assert!(d.direct_only("recover"));
+        assert!(!d.direct_only("save_lane"));
+        assert!(!d.direct_only("no_such_action"));
+        d.direct_actions[0] = DirectDecl::new("recover").only().checking();
+        assert!(
+            check_only(&d)
+                .unwrap_err()
+                .starts_with("direct action \"recover\" is declared direct only and a check"),
         );
     }
 

@@ -1237,6 +1237,79 @@ impl SourceView {
         Ok(())
     }
 
+    /// Whether the view holds to direct only, the ask and the address after
+    /// (spec #2879, #2882, `knobas:adapter@1.16.0`): a form's *Save* that
+    /// asks has words to ask with, and its address after sets only `keys`,
+    /// the keys its page names; and no button the shell queues (on the
+    /// toolbar, an actions block, a page head, a note, a problem block or a
+    /// table row) offers a source action `direct` declares direct only,
+    /// since such an action is never queued: only a form's *Save* sends it.
+    /// Battery clause 49.
+    ///
+    /// # Errors
+    ///
+    /// The first form or button that breaks it, in words.
+    pub fn check_direct_only(
+        &self,
+        direct: &[crate::direct::DirectDecl],
+        keys: &[String],
+    ) -> Result<(), String> {
+        fn only<'a>(direct: &[crate::direct::DirectDecl], action: &'a ViewAction) -> Option<&'a String> {
+            (action.write_op == crate::SOURCE_ACTION)
+                .then(|| action.values.get(crate::SOURCE_ACTION_ID))
+                .flatten()
+                .filter(|id| direct.iter().any(|decl| decl.only && decl.id == **id))
+        }
+        let queued = |place: &str, actions: &[ViewAction]| {
+            actions.iter().find_map(|action| only(direct, action)).map_or(Ok(()), |id| {
+                Err(format!(
+                    "{place} offers source action {id:?}, which the descriptor declares direct only: such an \
+                     action is never queued, so only a form's save sends it"
+                ))
+            })
+        };
+        queued("the toolbar", &self.actions)?;
+        let mut n = 0;
+        for block in self.every_block() {
+            match block {
+                Block::Actions { actions } => queued("an actions block", actions)?,
+                Block::PageHead { actions, .. } => queued("the page head", actions)?,
+                Block::Note { actions, .. } => queued("a note", actions)?,
+                Block::Problem { actions, .. } => queued("a problem block", actions)?,
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        queued(&format!("row {:?}", row.key), &row.actions)?;
+                    }
+                }
+                Block::Form {
+                    title, save, after, ..
+                } => {
+                    n += 1;
+                    let form = title
+                        .as_ref()
+                        .map_or_else(|| n.to_string(), |t| format!("{t:?}"));
+                    if save.ask.as_ref().is_some_and(|ask| ask.trim().is_empty()) {
+                        return Err(format!(
+                            "the save of form {form} has an ask with no words: leave it out to ask nothing"
+                        ));
+                    }
+                    if let Some(key) = after
+                        .iter()
+                        .flat_map(|state| state.keys())
+                        .find(|key| !keys.contains(key))
+                    {
+                        return Err(format!(
+                            "form {form} names an address after that sets key {key:?}, which its page does \
+                             not name in `state_keys` ({keys:?})"
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Whether only the view's table rows carry a bulk-able action (spec
     /// #2784, #2799): [`ViewAction::bulk`] picks rows to act on together, so
     /// on the toolbar, an actions block, a page head, a note or a problem
@@ -2201,6 +2274,16 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         test: Option<FormAction>,
+        /// The **address after** (spec #2879, #2882, `knobas:adapter@1.16.0`
+        /// and later): a view state on the page and path the form is drawn
+        /// on, which the shell opens once a *Save* sent as a direct write is
+        /// done, such as `{}` for a page's first tab. Sets only keys the page
+        /// names (battery clause 49). `None`, the default, keeps the form,
+        /// read again. A component built against an earlier minor has it
+        /// dropped by the host. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        after: Option<crate::page::ViewState>,
     },
 }
 
@@ -3696,6 +3779,16 @@ pub struct FormAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub disabled: Option<String>,
+    /// *Save*'s **ask** (spec #2879, #2882, `knobas:adapter@1.16.0` and
+    /// later): the head of the sentence the shell asks once on the press,
+    /// in the adapter's words, such as *Recover transfer T-4711*. The shell
+    /// completes it with the changed fields by their labels: *Recover
+    /// transfer T-4711 with changes to status?* Not blank (battery clause
+    /// 49). `None`, the default, asks nothing. A component built against an
+    /// earlier minor has it dropped by the host. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ask: Option<String>,
 }
 
 /// One label and its value.
@@ -4668,12 +4761,15 @@ mod tests {
                     id: "save_lane".into(),
                     label: Some("Store".into()),
                     disabled: Some("Not now".into()),
+                    ask: Some("Store the reefer lane".into()),
                 },
                 test: Some(FormAction {
                     id: "test_lane".into(),
                     label: None,
                     disabled: None,
+                    ask: None,
                 }),
+                after: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
             },
         ];
         for block in &probes {
@@ -4899,10 +4995,67 @@ mod tests {
                 save: FormAction {
                     id: "save_lane".into(),
                     label: None,
-                    disabled: None
+                    disabled: None,
+                    ask: None,
                 },
-                test: None
+                test: None,
+                after: None,
             }
+        );
+    }
+
+    /// #2882 (1.16.0, clause 49): a form's *Save* may carry an ask and the
+    /// form an address after, each left out when unset; the ask has words,
+    /// the address after sets only keys its page names, and no button the
+    /// shell would queue offers a direct-only action.
+    #[test]
+    fn a_direct_only_action_is_offered_only_by_a_form() {
+        let direct = [crate::direct::DirectDecl::new("recover").only()];
+        let keys = ["tab".to_owned()];
+        let recovery = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut form = serde_json::json!({
+                "type": "form", "item": "yard:T-4711",
+                "fields": [{ "id": "status", "label": "status", "kind": { "type": "text", "value": "held" } }],
+                "save": { "id": "recover", "label": "Recover", "ask": "Recover transfer T-4711" },
+                "after": {},
+            });
+            change(&mut form);
+            SourceView::new(vec![section(vec![serde_json::from_value(form).unwrap()])])
+        };
+        let view = recovery(&|_| {});
+        assert_eq!(view.check_direct_only(&direct, &keys), Ok(()));
+        let Block::Form { save, after, .. } = &view.sections[0].blocks[0] else {
+            panic!("a form")
+        };
+        assert_eq!(save.ask.as_deref(), Some("Recover transfer T-4711"));
+        assert_eq!(after.as_ref(), Some(&crate::page::ViewState::new()));
+        let wire = serde_json::to_value(&view.sections[0].blocks[0]).unwrap();
+        assert_eq!(wire["after"], serde_json::json!({}));
+        assert_eq!(wire["save"]["ask"], "Recover transfer T-4711");
+        // Left out when unset, and read back as unset when absent.
+        let plain = serde_json::to_value(a_form()).unwrap();
+        assert!(plain.get("after").is_none() && plain["save"].get("ask").is_none(), "{plain}");
+        let refused = |change: &dyn Fn(&mut serde_json::Value), why: &str| {
+            let error = recovery(change)
+                .check_direct_only(&direct, &keys)
+                .unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        refused(&|f| f["save"]["ask"] = " ".into(), "has an ask with no words");
+        refused(
+            &|f| f["after"] = serde_json::json!({ "step": ["2"] }),
+            "names an address after that sets key \"step\", which its page does not name",
+        );
+        // A direct-only action on a button the shell would queue.
+        let mut queued = recovery(&|_| {});
+        queued.actions.push(ViewAction {
+            values: [("id".to_owned(), "recover".to_owned())].into(),
+            ..ViewAction::new(crate::SOURCE_ACTION, "Recover with changes")
+        });
+        let error = queued.check_direct_only(&direct, &keys).unwrap_err();
+        assert!(
+            error.contains("the toolbar offers source action \"recover\", which the descriptor declares direct only"),
+            "{error}"
         );
     }
 
