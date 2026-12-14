@@ -781,7 +781,9 @@ impl SourceView {
     /// `side` holding an `after`, and each `expression` at most
     /// [`EXPRESSION`] bytes; and (#2946) a loop's `loop` line not blank, and
     /// its `passes` inside it, apart and in order, labelled, on `keys` and
-    /// with no passes or `loop` of their own; (#2944) its `keys` and
+    /// with no passes, `loop` or `keeps` of their own; (#2947) a column's
+    /// `keeps` only on one with passes, each name once, none blank; (#2944)
+    /// its `keys` and
     /// `unset` each naming a name once, none blank; and (#2945) on every step
     /// and pass each of its `lines` `err` or `warn` with words, and every chip
     /// it `called` or a line names held by [`Chip::check`]. Battery clause 44.
@@ -955,7 +957,10 @@ impl SourceView {
     /// given, its radius, where given, on a [`MarkShape::Box`] only and from
     /// 0 to half the box's smaller side (#2902), opening only keys of
     /// `keys`, the view state its page names. A source that can't place its
-    /// marks hands none and says why in a [`Block::Note`]. Battery clause 45.
+    /// marks hands none and says why in a [`Block::Note`]. And (spec #2939,
+    /// #2949) a `dialog`, where given, not blank, and each mark's `detail`
+    /// with facts or chips, each fact labelled and each chip held by
+    /// [`Chip::check`]. Battery clause 45.
     ///
     /// # Errors
     ///

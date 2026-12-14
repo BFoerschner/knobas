@@ -9,8 +9,8 @@ The worked example is knobas' own fixture component, `crates/knobas-wasm-fixture
 ## What you cannot do
 
 - **Ship markup, style or script.** Every string you write is text, which knobas interpolates and never renders as markup; a text block you mark `markdown` is drawn by knobas' Markdown component, which builds no markup from it. A size is a typed number, never a CSS length. There is no frame to load a page of your own into.
-- **Name a key.** The keys are knobas': `↑` `↓` and `Enter` in a table, `J` and `K` between rows' addresses, `/` to the search, `R` and `⌘R` to read now, `L` to pause, `Esc` back. No block carries a shortcut.
-- **Read the reader's settings.** Whether the page's nav entry is hidden, the pace a reader chose, which view of a [values by step](#values-by-step) block they picked, whether a source counts on the nav, *Ask before every write*, how long finished items are kept: knobas keeps each and your adapter never sees it.
+- **Name a key.** The keys are knobas': `↑` `↓` and `Enter` in a table, `J` and `K` between rows' addresses, `/` to the search, `R` and `⌘R` to read now, `L` to pause, `Esc` back. On a tab whose view draws [*Step by step*](#its-views), or a block fixed to *Changes*, `J` and `K` (and `↓` and `↑`) open the next and the previous row, a step or a pass, and stop at the ends; `⇧J` and `⇧K` then walk the list the page was opened from, keeping the tab, as `J` and `K` do on every other tab ([the ruling of 2026-12-13](../decisions/2026-12-13-j-and-k-walk-the-steps.md)). `M` opens a [picture marked `dialog`](#the-picture-as-a-dialog), and while it is open its keys win: `J` and `K` walk its marks, `Enter` goes to the picked one, `Esc` closes it. No block carries a shortcut, and `pick` names only the key that holds the open step.
+- **Read the reader's settings.** Whether the page's nav entry is hidden, the pace a reader chose, which view of a [values by step](#values-by-step) block they picked and the switches of *Step by step* and *Changes*, whether a source counts on the nav, *Ask before every write*, how long finished items are kept: knobas keeps each and your adapter never sees it.
 - **Keep the view state.** The pills, the search, the range, the open tab and the scope are knobas', held in the address and handed to each read. Keep nothing of them between two calls.
 
 ## The declaration
@@ -128,7 +128,7 @@ knobas draws the page's name and the source's before your `crumbs`; each crumb's
 ```
 
 - A value is typed and knobas says it in its own words, as Builds says it: `state` (`word`, `tone`), `text`, `mono`, `key` (with a quiet `second` line), `number`, `instant` (RFC 3339), `duration` (`seconds`; with `since`, it counts on from that instant), `size` (`bytes`), `steps` (marks up to ten, a bar that fills past that). Write no formatted time, length or size into a text cell.
-- From 1.16.0 (#2941) two more: `chip` and `span`. A **chip** is in two parts, `context` first and quiet (a scenario), then `name` (a process), with an optional `count` said `×10`; `path` and `state` are the address it opens on the same page, as a row's link: `{"type": "chip", "context": "Rail lane", "name": "Count", "count": 12, "path": "", "state": {"scope": ["rail"]}}`. A press on it is the chip's, and one on the row's own `path` opens it as the row does. With `"gone": true` the source no longer has what it names: knobas keeps `name`, says *no longer on the server* in place of `context`, and the chip leads nowhere, so give it no `path` and no `state`. A **span** is `from` and `to`, RFC 3339 instants, `to` left out (`null`) while it runs, and optional `pieces`, each `{"from", "to"}`, for a loop's passes: `{"type": "span", "from": "2026-12-01T11:58:20Z", "to": "2026-12-01T11:59:50Z", "pieces": [{"from": "2026-12-01T11:58:30Z", "to": "2026-12-01T11:59:00Z"}]}`. A table's span column draws every row on one scale, from the earliest `from` to the latest `to` among its rows, a running span reaching to now and moving on; hand no scale. Clause 48 holds both: a chip worded and setting only `state_keys`, a gone one with no address; a span whose `to` is not before its `from`, its pieces inside it, each ending not before it starts and starting not before the one before it ends. knobas drops both cells from a component built against 1.15.0 or earlier, which draws an empty cell in their place.
+- From 1.16.0 (#2941) two more: `chip` and `span`. A **chip** is in two parts, `context` first and quiet (a scenario), then `name` (a process), with an optional `count` said `×10`; `path` and `state` are the address it opens on the same page, as a row's link: `{"type": "chip", "context": "Rail lane", "name": "Count", "count": 12, "path": "", "state": {"scope": ["rail"]}}`. A press on it is the chip's, and one on the row's own `path` opens it as the row does. With `"gone": true` the source no longer has what it names: knobas keeps `name`, says *no longer on the server* in place of `context`, and the chip leads nowhere, so give it no `path` and no `state`. A **span** is `from` and `to`, RFC 3339 instants, `to` left out (`null`) while it runs, and optional `pieces`, each `{"from", "to"}`, for a loop's passes: `{"type": "span", "from": "2026-12-01T11:58:20Z", "to": "2026-12-01T11:59:50Z", "pieces": [{"from": "2026-12-01T11:58:30Z", "to": "2026-12-01T11:59:00Z"}]}`. A table's span column draws every row on one scale, from the earliest `from` to the latest `to` among its rows, a running span reaching to now and moving on; hand no scale. Clause 48 holds both: a chip worded and setting only `state_keys`, a gone one with no address; a span whose `to` is not before its `from`, its pieces inside it, each ending not before it starts and starting not before the one before it ends. knobas drops both cells from a component built against 1.15.0 or earlier, which draws an empty cell in their place. The same chip is what a [values by step](#columns) column `called` and its `lines` name, and what a [dialog](#the-picture-as-a-dialog) mark's `detail` called: clauses 44 and 45 hold those as clause 48 holds a cell. *Step by step* draws its own span for each step from the column's `began` and `ended`, so hand no span there.
 - A column's `kind` is one of those types; numbers, instants, durations and sizes align right. `width` is a typed size ([below](#sizes)). knobas draws at most 24 columns.
 - A view may hold several tables, one in a side panel and one in the main block, say. Give every table but one an `id`, each its own: `"id": "steps"`. `page-rows` and `page-older` name the table they read by its `id`, empty for the table that names none, and knobas lands the rows in that table alone. A view whose tables share an `id`, or where two name none, fails its read, and the battery's clause 33 fails. The table that names none is the list the filters narrow: `Enter` in their search opens or picks in it.
 - A row's `key` is its identity, and is unique within its table: of two rows with one key knobas draws the first and drops the other, and `page-rows` answers by key. knobas keeps a row that stays where the reader has it and lands new ones by its own rule. `path` is the address the row opens, where `J` and `K` walk the table's rows. `entity` is the item it is, the id your sync emits. `actions` are its writes ([Writes](#writes)). `links` (1.13.0, #2869) are drawn before them, each a `{"label", "path", "state"}` as a problem block's link is: the fixture's yard links each transfer's *Messages* tab, `{"label": "Messages", "path": "transfer/feeder-39913917", "state": {"tab": ["messages"]}}`, so reading what it sent is one press from the list. A link on the row's own `path` opens it as the row does, and `J` and `K` walk on from there keeping the tab. A link writes nothing. Clause 37 holds a row's links as it holds a problem block's.
@@ -257,16 +257,23 @@ Leave out `before` where the name had no value and `after` where it is gone, but
 ### Values by step
 
 ```json
-{"type": "values_by_step",
+{"type": "values_by_step", "view": "step_by_step", "pick": "step",
  "columns": [
-   {"label": "Open", "tone": "ok", "first": 0, "last": 0, "state": {"tab": ["trace"], "entry": ["0"]}},
+   {"label": "Open", "tone": "ok", "first": 0, "last": 0, "state": {"tab": ["trace"], "entry": ["0"]},
+    "number": "1", "kind": "Start", "began": "2026-12-01T11:39:00.487Z", "ended": "2026-12-01T11:39:10.184Z"},
    {"label": "Count bays", "tone": "err", "first": 1, "last": 10, "state": {"tab": ["trace"], "entry": ["1"]},
+    "number": "2", "kind": "Subflow", "began": "2026-12-01T11:39:10.184Z", "ended": "2026-12-01T11:40:40.750Z",
     "loop": "once for each bay of the lane", "keeps": ["bays", "bay", "index"],
+    "lines": [{"tone": "err", "text": "Compare failed. The bay holds one container more than its plan.",
+               "chips": [{"context": "Rail lane", "name": "Compare", "path": "", "state": {"scope": ["rail"]}}]}],
     "passes": [
-      {"label": "B01", "tone": "ok", "first": 2, "last": 3, "state": {"tab": ["trace"], "entry": ["2"]}},
+      {"label": "B01", "tone": "ok", "first": 2, "last": 3, "state": {"tab": ["trace"], "entry": ["2"]},
+       "began": "2026-12-01T11:39:20.214Z", "ended": "2026-12-01T11:39:40.162Z"},
       {"label": "B02", "tone": "ok", "first": 4, "last": 6, "state": {"tab": ["trace"], "entry": ["4"]}},
       {"label": "B03", "tone": "err", "first": 7, "last": 10, "state": {"tab": ["trace"], "entry": ["7"]}}]}],
  "writes": [
+   {"name": "unit", "side": "in", "expression": "$container", "entry": 0, "at": "2026-12-01T11:39:00.487Z",
+    "after": {"type": "text", "text": "HBRU 7742258"}},
    {"name": "statusIn", "entry": 0, "at": "2026-12-01T11:39:00.487Z",
     "after": {"type": "file",
               "file": {"key": "rail-19956946-m1", "path": "Count/statusIn", "size": 213, "unchanging": true},
@@ -276,38 +283,101 @@ Leave out `before` where the name had no value and `after` where it is gone, but
    {"name": "status", "entry": 1, "at": "2026-12-01T11:39:10.184Z",
     "before": {"type": "text", "text": "opening"}, "after": {"type": "text", "text": "counting"}},
    {"name": "index", "entry": 2, "at": "2026-12-01T11:39:20.214Z", "after": {"type": "text", "text": "0"}},
+   {"name": "pass", "side": "in", "expression": "position()", "entry": 2, "at": "2026-12-01T11:39:20.214Z",
+    "after": {"type": "text", "text": "1"}},
    {"name": "reader", "local": "local to Scan", "entry": 2, "at": "2026-12-01T11:39:20.214Z",
     "after": {"type": "text", "text": "RDR-2"}},
    {"name": "reader", "local": "local to Scan", "entry": 3, "at": "2026-12-01T11:39:30.492Z",
-    "before": {"type": "text", "text": "RDR-2"}}],
+    "before": {"type": "text", "text": "RDR-2"}},
+   {"name": "outcome", "side": "out", "entry": 3, "at": "2026-12-01T11:39:30.492Z",
+    "after": {"type": "text", "text": "done"}},
+   {"name": "pass", "side": "out", "entry": 3, "at": "2026-12-01T11:39:30.492Z",
+    "after": {"type": "text", "text": "1"}}],
+ "keys": ["carrier", "container"], "unset": ["ordersOut"],
  "focus": 10, "stands": 10}
 ```
 
-This transfer keeps no start state. One that does sends it as `before` in the same block, with the names its panel tags and lists as not set yet:
+This transfer keeps no start state. One that does sends it as `before` in the same block. This one also called another flow from its *Lift*, lashed with one gang and found no customs hold to seal:
 
 ```json
 {"type": "values_by_step",
  "before": {"label": "Start", "values": [
    {"name": "carrier", "value": {"type": "text", "text": "Nordhafen Feeder"}},
    {"name": "status", "value": {"type": "text", "text": "booked"}}]},
+ "columns": [
+   {"label": "Lift", "tone": "ok", "number": "2", "kind": "Crane move", "first": 1, "last": 1,
+    "called": [{"context": "Reefer lane", "name": "Restow", "path": "", "state": {"scope": ["reefer"]}}]},
+   {"label": "Lash", "tone": "ok", "number": "3", "first": 2, "last": 2, "loop": "once for each lashing gang",
+    "passes": [{"label": "gang 1", "tone": "ok", "first": 2, "last": 2}]},
+   {"label": "Seal", "tone": "muted", "number": "4", "kind": "Customs seal", "first": 3, "last": 4, "loop": "once for each customs hold"}],
  "keys": ["carrier", "container"], "unset": ["bay"]}
 ```
 
-What an item held as it went (1.14.0, #2862), such as a process's variables. You send what changed, not every entry's state, and knobas builds three views from it. The *grid* has a row for each name and a column for each of your columns, with a value where a write in that column set it and a line after it while it holds. *At a step* lists your columns down its side and, for the picked one, each name it wrote once, with the value it left, what the name held before it and how many writes there were past one. Every other name that holds a value then comes after. *Changes* lists every write in order, with a filter by name. The grid comes first for up to nine columns and *At a step* for more, until the reader picks a view for your page. A press on a name or a value opens that name's history beside the view, or over its foot where the block is narrow: every write of it, with your column's label, its instant and what it was. knobas asks you nothing for any of it.
+What an item held as it went (1.14.0, #2862), such as a process's variables. You send what changed, not every entry's state, and knobas builds its views from it. A press on a name or a value opens that name's history beside the view, or over its foot where the block is narrow: every write of it, with your column's label, its instant and what it was. knobas asks you nothing for any of it. The fixture draws the block on a transfer's *Variables* tab as *Step by step*, and the same block on its *Changes* tab as *Changes* (`variables.rs`, `family/pages.rs`).
 
-- **`columns`**, in order: a step, or one pass of a loop, which you label. From 1.16.0 a loop is one column with its `passes` nested in it, each a column of the same shape with its `label`, and `loop`, a line on what it runs over (#2946): the passes lie inside the loop's entries, apart and in order, and a pass has no passes or `loop` of its own. A loop's entries outside every pass are its own. `keeps`, on a loop with passes, names what your engine keeps for it, each name once (#2947): its list by its base (`bays` for `bays[0]`, `bays[1]`), the entry it stands at, its counter. Their writes are drawn in the loop's own box, apart from the item's values: in each pass, and on the loop's row at its own entries, before its passes, between two and after them. Anything else written at the loop's own entries is drawn on the loop's row where it falls, never in a pass. An older adapter's flat columns still draw, each a step. `first` and `last` are the first and last entry it covers, counted from 0 in the item's whole record, and the columns may not overlap. A `label` may not be blank. `tone` colours its header. A press on the header opens its `state` in place of the address's own, as a step's does; leave `state` out and the header is not pressable. A label of up to three characters, as a pass often has, gets a narrow column, a little wider where a file's chip needs the room and the grid has it. Two columns may share a label, and then only their place tells them apart: where an item runs two loops, say which in the label.
+#### Its views
+
+`view` (1.16.0, #2942) fixes the block to one view and hides the reader's pick. It is `step_by_step` or `changes`, and clause 44 refuses any other word. Leave it out and the reader picks among three views, as before 1.16.0:
+
+- The **grid** has a row for each name and a column for each of your columns, with a value where a write in that column set it and a line after it while it holds.
+- ***At a step*** lists your columns down its side and, for the picked one, each name it wrote once, with the value it left, what the name held before it and how many writes there were past one. Every other name that holds a value then comes after.
+- ***Changes*** folds the writes by column: a row for each column that wrote something, open to its writes in order.
+
+The grid comes first for up to nine columns and *At a step* for more, until the reader picks a view for your page. A loop's passes are drawn there as flat columns. On such a block `J` and `K` keep walking the list's items, on *Changes* too, and knobas keeps the open row itself where the block has no `pick`.
+
+***Step by step*** (`"view": "step_by_step"`, #2942 to #2947) is a table of your columns, one row each, in order: its `number`, its label with its `kind` (and a loop's `loop` line), *Began*, *Took*, a bar on the run's length, and *It called*. A loop says `×3` beside its label and draws its bar in a piece per pass. Every row is folded, one open at a time, and a press anywhere on a row toggles it. An open step shows *Passed in* and *Came back* in one dashed box, then *Set in the transfer* (the item's own values, named after your kind's word). A panel beside the table lists the item's values as the open step left them, or at the end with none open, each with the step it was set in and what it was before. The reader switches *Clock times*, *Only problems* (rows with an `err` or `warn` tone or a line), *Every step open* and the panel.
+
+***Changes*** (`"view": "changes"`, #2948) is a row for each column that wrote something, with its number, label and kind, *Began*, *Took*, the names of the item's values it set and its writes counted in the three groups. Open, it lists its writes in order: *At*, *What* (*passed in*, *came back*, *set*), *Name*, *Value* and *Before*. A loop opens to its passes that wrote something, each folded again. A name typed in the filter opens every row that wrote it. The reader switches *Everything* or the item's own values, *Clock times* and *Every step open*.
+
+knobas keeps the reader's switches per page on their machine. They are not in the address, and your adapter never sees them, as it never sees which view a reader picked.
+
+#### The open step: `pick`
+
+`pick` (1.16.0, #2942) names one of your `state_keys`, which holds the open step or pass. Clause 44 refuses a key your page does not name. knobas writes it: on a press on a row, on `J` and `K`, and from the [model's dialog](#the-picture-as-a-dialog). A press on a tab keeps it, as it keeps every key, so the fixture's *Variables* and *Changes* open on the same step.
+
+- A step is its `first` entry, in the item's whole record: `9`.
+- A pass is its loop's entry and its own first entry: `9/27`. A copied link holds however a window moves.
+- A loop open with no pass open is its entry alone. A loop that ran once is its entry alone, and opens straight to its one pass.
+
+knobas opens the row whose entries hold the part before `/`, and in a loop the pass whose entries hold the part after it. Read the part before `/` as you read an `entry`: it is the block's `focus`, and where you send a [window](#a-long-item) you answer the one that holds it. Read nothing else from it. Where the drawn block has a row for the step, knobas asks you nothing, and its watch goes on reading the address it read before, with the step that was open then. So answer the same block for every step of one window, but for its `focus`.
+
+#### Columns
+
+- **`columns`**, in order: a step, or one pass of a loop, which you label. `first` and `last` are the first and last entry it covers, counted from 0 in the item's whole record, and the columns may not overlap. A `label` may not be blank. `tone` colours its header and *Step by step*'s row. A press on the header opens its `state` in place of the address's own, as a step's does; leave `state` out and the header is not pressable. A label of up to three characters, as a pass often has, gets a narrow column in the grid, a little wider where a file's chip needs the room and the grid has it. Two columns may share a label, and then only their place tells them apart: where an item runs two loops, say which in the label.
+- **`number`**, **`kind`**, **`began`** and **`ended`** (1.16.0, #2942) are what *Step by step* says of a step. `number` is a short text, the order the run reached it in, so a window cannot break it: knobas counts nothing. Hand a mark for the step in a [dialog picture](#the-picture-as-a-dialog) the same text as its `label`. `kind` is the step's kind as a word, such as *Crane move*. `began` and `ended` are RFC 3339 instants. A running step has no `ended`, and its *Took* counts on. The run's length, on which every bar is drawn, is the first column's `began` to the last one's `ended`, or now while the item runs. No clause reads these four: send `ended` no earlier than `began`.
+- **A loop** (1.16.0, #2946) is one column with its **`passes`** nested in it, each a column of the same shape with its `label`, and **`loop`**, a line on what it runs over: *once for each bay of the lane*. The passes lie inside the loop's entries, apart and in order. A pass needs no `number`, and knobas draws none for it. It has no passes, `loop` or `keeps` of its own, and clause 44 refuses one that has any of those three. A loop that found nothing has `loop` and no passes, and draws `×0`. One that ran once has one pass and draws `×1`. An older adapter's flat columns still draw, each a step.
+- **A loop's own entries** are its entries outside every pass. Whatever is written there is drawn on the loop's row where it falls, before its passes, between two or after them, and never in a pass. The fixture's Count writes its list and `status` at its first entry, before pass `B01`.
+- **`keeps`** (1.16.0, #2947), on a loop with passes, names what your engine keeps for it, each name once: its list by its base (`bays` for `bays[0]`, `bays[1]`), the entry it stands at, its counter. Their writes go in a muted box, *The loop's own, set by the engine*: in each pass, and on the loop's row at its own entries. They are never among the item's values, and the panel lists them apart while the loop or one of its passes is open. Clause 44 refuses `keeps` on a column with no passes and on a pass.
+- **`called`** and **`lines`** (1.16.0, #2945). `called` is what the step called, as [chips](#table) in two parts, which *Step by step* draws under *It called*, each opening its address on your page. Hand a loop's call once with its `count`, and mark one your server no longer has `gone`, with no `path` or `state`: the fixture's rail lane has no *Restow*, so a rail *Lift* hands `{"name": "Restow", "gone": true}`. `lines` are its errors and warnings in order, each `{"tone": "err" or "warn", "text", "chips"}`: the folded row shows the first, the open row all of them, and an `err` line draws the row and its bar in that tone. A loop's column carries the lines of its passes too, so it shows the first problem inside it while folded. Clause 44 holds the tone, a text that isn't blank, and every chip as clause 48 holds a table's.
+
+#### Writes and values
+
 - **`writes`**, in the order they happened: a `name`, the `entry` it happened at, that entry's instant `at` in RFC 3339, and what the name held `before` and `after`. Leave `before` out where it had no value, and `after` where it is gone, as a local one is when its path ends. A write has at least one of them. `local` is the line of a name that only one path of the item sees, such as `local to Scan`. It is drawn beside the name, in a dashed row under the item's own names. Two paths may each hold a local `tries`: a name together with its line is one row, so give every write of it the same line, the one that drops it too. Send the drop at the entry where you first see the name missing. A local name you never drop is drawn as held to the last column.
+- **`side`** (1.16.0, #2942) makes a write a parameter: `in` for one passed into the step, `out` for one it handed back. Without it the write sets the item's own value, as before. A parameter belongs to its column. In every view it holds only inside the column it was written in: no line after it, never in the panel, never drawn as gone. So send no write that drops one, and clause 44 refuses a parameter without `after`. A parameter is not a `local`.
+- **`expression`** (1.16.0, #2942) is what produced the value, such as `$container`, at most 1 KiB (`view::EXPRESSION`). knobas draws it on one line under the value, whole on hover. Without one, nothing stands in its place.
 - **A value** is text or a [loose file](#loose-files). A text has at most 64 KiB (`view::VALUE_TEXT`): cut a longer one and set `"cut": true`, and knobas says it is cut. A file names the loose file and what its chip `opens`: the chip's words, a path and a view state, for a message the tab that lists it with it picked. The same file may stand in several values of a view. knobas reads none of its bytes for this block.
+- **`keys`** and **`unset`** (1.16.0, #2944) name names for *Step by step*'s panel, each a name once and none blank (clause 44). A name in `keys` is one of the item's keys, and the panel tags it *key*. A name in `unset` is one the item declares that holds no value yet where the block begins: the panel lists it *not set yet* until a write sets it, and from there shows its value. A parameter is never in it, and neither is a name a loop keeps, which the panel never lists among the item's values. Leave either out where it names nothing.
+
+#### What knobas works out
+
+Hand none of these. knobas works each out from the columns and writes, so a window or an older read can't make them disagree:
+
+- **Repeats.** A pass's parameter is drawn lighter where it equals the same name on the same side in the pass before, and a parameter that came back equal to what was passed in, in a pass or a step. Equal is the same text, cut alike, or the same loose file `key`. The group's heading counts them: *2, 1 as in the pass before*. The fixture's passes hand `pass` back as it was passed in.
+- **Counts.** The folded row's `→ 5 ← 1 = 1` on *Changes*, a group's count, a list's entries, *pass 2 of 3* and `×3`.
+- **Lists.** Names of the form `base[digits]` are one row `base` with its count, in the panel and in the loop's box. *Changes* and a name's history list each entry by its full name.
+- ***pass N of M*** where the window holds the whole loop. Under a loop the window cuts, at either end, a pass shows its label alone and the loop `×125+` ([A long item](#a-long-item)).
+- **The run's length**, from the columns' `began` and `ended`.
+
+#### Where it begins, opens and stands
+
 - **`before`** holds the values that stood before the first column, under your label: `Start` where you know what the item started with. Each is a `name` and its `value`, and for a local name the `local` line its writes have, or it is drawn as another name. Leave `before` out where the block begins at the item's first entry and you don't know what it started with, and no column is drawn for it. The label may not be blank, and a name with its line stands there once. Put every name that held a value then in it, also one whose first write says so in its own `before`: without it here, no view draws the name in the columns before that write. A write at an entry before your first column counts as what stood there, so its value takes the earlier one's place under that label, and clause 44 fails one where you send no `before` to draw it in: give an entry that writes something a column of its own.
-- **`focus`** is the entry the block opens on: the one the address names, where you read an `entry` from it, else the one the item stands at. Its column is in view when the grid opens, and *At a step* opens on it and follows it until the reader picks another. A block that has columns names it. Where its `window` leaves that entry out, name the newest entry it covers.
+- **`focus`** is the entry the block opens on: the one the address names, where you read an `entry` or a `pick` from it, else the one the item stands at. Its column is in view when the grid opens, and *At a step* opens on it and follows it until the reader picks another. A block that has columns names it. Where its `window` leaves that entry out, name the newest entry it covers.
 - **`stands`** is the entry the item stands at, whatever the block opens on: where a stopped item stopped, the newest of a running one. The grid draws its column in its tone and *At a step* marks it. Leave it out and knobas takes `focus` for it, which is wrong once the address opens the block on another entry. So send it always, also in a block over an earlier part that does not cover it: no column is then drawn so. `focus` and `stands` count in the item's whole record, as the columns do. A timeline's `focus` is a place among the entries it sends.
-- **`called`** and **`lines`** on a column (1.16.0, #2945): `called` is what the step called, as [chips](#table) in two parts, which *Step by step* draws under *It called*, each opening its address on your page; hand a loop's call once with its `count`, and mark one your server no longer has `gone`, with no `path` or `state`. `lines` are its errors and warnings in order, each `{"tone": "err" or "warn", "text", "chips"}`: the folded row shows the first, the open row all of them, and an `err` line draws the row and its bar in that tone. Clause 44 holds the tone, a text that isn't blank, and every chip as clause 48 holds a table's.
-- **`keys`** and **`unset`** (1.16.0, #2944) name names for *Step by step*'s panel, each a name once and none blank (clause 44). A name in `keys` is one of the item's keys, and the panel tags it *key*. A name in `unset` is one the item declares that holds no value yet where the block begins: the panel lists it *not set yet* until a write sets it, and from there shows its value. A parameter is never in it. Leave either out where it names nothing.
 - **`window`** says the block covers part of a longer record: `{"first": 27, "last": 526, "total": 527}` for the newest 500 entries of 527, and knobas says *Showing entries 27 to 526 of 527*. Entries stay counted in the whole, so the first column then starts at 27, cut to the window where its pass began before it, and `before` holds what stood there, labelled *Before entry 27*. Leave it out where the block covers everything.
 
-When the watch reads the address again, new columns and writes join and what is drawn stays where it is, so keep the entries a column covers the same from read to read, but for the newest column's and the one a window cuts. The fixture draws one on a transfer's *Variables* tab.
+When the watch reads the address again, new columns and writes join and what is drawn stays where it is, so keep the entries a column covers the same from read to read, but for the newest column's and the one a window cuts.
 
-The battery's clause 44 holds the block's shape ([testing.md](testing.md#the-batterys-clauses)). It cannot see whether every write of a local name has the same line, whether `at` is the entry's own instant, whether a text you cut says so, or whether a column covers the same entries on the next read. Nothing limits how many columns and writes you send, but knobas reads and parses the whole view again at every pace, and each write carries its value before and after. 500 writes of a 64 KiB text are a view of 62 MiB. So where a block has many writes, cut a text far below the limit, to a few KiB, and hand a large value as a [loose file](#loose-files), whose bytes cross only when the reader opens it.
+The battery's clause 44 holds the block's shape ([testing.md](testing.md#the-batterys-clauses)). It cannot see whether every write of a local name has the same line, whether `at` is the entry's own instant, whether a text you cut says so, whether a column covers the same entries on the next read, or whether `began` and `ended` are instants in order. Nothing limits how many columns and writes you send, but knobas reads and parses the whole view again at every pace, and each write carries its value before and after. 500 writes of a 64 KiB text are a view of 62 MiB. So where a block has many writes, cut a text far below the limit, to a few KiB, and hand a large value as a [loose file](#loose-files), whose bytes cross only when the reader opens it.
 
 ### Picture
 
@@ -329,13 +399,38 @@ An image with marks on it (1.14.0, #2866), such as your server's picture of a pr
 
 An SVG may be one you write yourself. Give its root a `width`, a `height` and a `viewBox` of the size your marks are measured in, and send the same `width` and `height` in the block. knobas takes out what is not plain drawing and loads the rest as an image. Scripts, `<use>`, `<foreignObject>` and animations are gone, so draw a repeated shape again where it stands. `<style>`, markers, gradients, `<text>` and an `<image>` whose data is in the file stay. Nothing outside the file is loaded, so a text is drawn in a font of the reader's machine: name a generic family, and give a text that must fit its box a `textLength`.
 
-A mark is a box in the image's pixels, measured from its top-left corner, with `label` on a badge. Its `x`, `y`, `width` and `height` are whole numbers from 0 up. A fraction or a minus does not parse and fails the whole view, so round them first. knobas draws the mark in `tone`, and it stays on its item as the picture is scaled. `count` says how often what it marks happened, at least 1, and is drawn beside the label as *×3*: mark a loop's step once with how many passes ran it. `tip` is said on hover and is the mark's name to a screen reader, as a step's is: name the step and its state. Without one, the mark is called by its label and count, and hovering says nothing. `state` is the view state a press opens on the same path, as a step's is, and every key it sets must be one of your `state_keys`. `shape`, `radius`, `count`, `tip` and `state` may be left out. Marks are drawn in your order, so send the one that matters most last.
+A mark is a box in the image's pixels, measured from its top-left corner, with `label` on a badge. Its `x`, `y`, `width` and `height` are whole numbers from 0 up. A fraction or a minus does not parse and fails the whole view, so round them first. knobas draws the mark in `tone`, and it stays on its item as the picture is scaled. `count` says how often what it marks happened, at least 1, and is drawn beside the label as *×3*: mark a loop's step once with how many passes ran it. `tip` is said on hover and is the mark's name to a screen reader, as a step's is: name the step and its state. Without one, the mark is called by its label and count, and hovering says nothing. `state` is the view state a press opens on the same path, as a step's is, and every key it sets must be one of your `state_keys`. `shape`, `radius`, `count`, `tip` and `state` may be left out. Send the marks in the order the item reached them: knobas draws them in that order, and in the [dialog](#the-picture-as-a-dialog) `J` and `K` walk them so. The mark the ring stands on is drawn last, on top.
 
 `shape` says what the item in that box looks like, and knobas draws the mark as it (#2902): the line is 2 px wide at every scale and the shape is filled with a light tint of the tone. `box` is the box itself, its corners rounded by `radius`. `ellipse` fills the box, so an event drawn as a circle is an `ellipse` in a square box. `diamond` runs through the middles of the box's four sides, for a gateway. The badge stands where the shape begins: on a box's top-left corner, on an ellipse's outline at its upper left, on the middle of a diamond's upper-left side. A mark with no `shape` is its box's outline with no tint, which puts a square around a circle, so name the shape wherever you know it. `radius` is in the image's pixels, as the box is, and goes with `box` alone. Leave it out for square corners. It is a whole number from 0 to half the box's smaller side, and clause 45 refuses any other, or one on a mark that is no `box`.
 
 Where your boxes don't fit the picture you have, send no marks and say why in a [note](#note) above it. A wrong mark misleads. knobas adds no line of its own. Where the picture is too large or gone, knobas says so in its place and the rest of your view stands. Where your `loose_bytes` fails, it says *Could not read the picture*, your error's words and *Read again*, so name in the error what did not answer. An item's detail draws no picture, only a line saying so: hand the block on your page.
 
-The battery's clause 45 holds the file, the sizes and the marks. `SourceView::check_pictures(&state_keys)` is the same check for a unit test ([What knobas checks](#what-knobas-checks)). The battery reads only the first item of each kind, so call it on the items whose marks are unusual: one in a loop, one with no marks.
+#### The picture as a dialog
+
+```json
+{"type": "picture", "dialog": "Model", "width": 1020, "height": 148,
+ "file": {"key": "model-count", "path": "Count/model", "content_type": "image/png", "unchanging": true},
+ "marks": [
+   {"x": 60, "y": 66, "width": 148, "height": 48, "shape": "box", "radius": 5, "label": "1", "tone": "ok",
+    "tip": "Open, step 1 of 5", "state": {"step": ["0"]},
+    "detail": {"facts": [{"label": "Kind", "value": "Start", "tone": null}]}},
+   {"x": 248, "y": 66, "width": 148, "height": 48, "shape": "box", "radius": 5, "label": "2", "tone": "ok", "count": 3,
+    "tip": "Locate, step 2 of 5, pass 3", "state": {"step": ["1"]},
+    "detail": {"facts": [{"label": "Kind", "value": "Lookup", "tone": null},
+                         {"label": "Passes", "value": "3", "tone": null}],
+               "called": [{"context": "Count", "name": "Count bays", "count": 3,
+                           "path": "transfer/rail-19956946", "state": {"tab": ["variables"], "step": ["1"]}}]}}]}
+```
+
+A picture with `dialog` (1.16.0, #2949) is the item's model, drawn over the page and never inline. `dialog` is the words of its button, such as *Model*, and may not be blank. knobas draws the button in the page head and binds `M` while the tab's view holds such a picture. So send the copy on every tab's view where the reader should reach the model. Give it the same file `key` as the picture another tab draws inline, and knobas reads its bytes once a session for both. The fixture sends a *Model* copy on every tab of a transfer and keeps the picture inline on *Diagram* (`pictures.rs`).
+
+- **The ring** stands on each mark whose every state key matches the address, so set only the keys that name the mark's step, as the fixture sets `step`. A pass's `pick` value, `9/27`, matches a mark that names its loop's entry, `9`. Where a mark's key equals the address's, that match comes first. A press on a mark picks it: the ring, on every mark of the picked step, and the pane move to it, and the dialog stays. `J` and `K` walk the marks in the order you sent them. *Go to this step*, or `Enter`, closes the dialog and sets the picked mark's `state` over the address, keeping the tab and every other key. `Esc` closes it and changes nothing.
+- **`detail`** on a mark is what the dialog's pane draws under the mark's `tip`: `facts`, each a `label`, a `value` and a `tone` as a facts block's, and `called`, chips of what the step called, as a [table's](#table). A mark without `detail` draws no pane, and *Go to this step* stands under the picture. Clause 45 refuses a detail with neither, a fact with a blank label, and a chip clause 48 would refuse.
+- **Numbers.** A dialog mark's `label` is the `number` of the [column](#columns) it opens, so the mark and *Step by step*'s row say the same: the fixture's Count is step `2`, and each of its loop's three boxes says `2` with `count` 3. The fixture's inline picture on *Diagram* keeps 1.14.0's numbers, the flow's own steps `1` to `4`, because its marks open *Trace* at an entry and not a step. Choose one numbering for each picture and keep it.
+
+knobas drops `dialog` and `detail` from a component built against 1.15.0 or earlier, whose picture is drawn inline as before.
+
+The battery's clause 45 holds the file, the sizes and the marks, and a dialog's words and each detail. `SourceView::check_pictures(&state_keys)` is the same check for a unit test ([What knobas checks](#what-knobas-checks)). The battery reads only the first item of each kind, so call it on the items whose marks are unusual: one in a loop, one with no marks, one whose marks carry details.
 
 ### Form
 
@@ -489,6 +584,8 @@ A [steps](#steps) bar, a [timeline](#timeline), [values by step](#values-by-step
 - In an address, count an entry in the whole trace. A link then leads to the same entry however far the trace has grown. Take the window's start off it for a timeline's `focus`, and for nothing else.
 - A press on a tab changes the tab's key and keeps the rest of the view state, so `entry` and `from` reach every tab: answer each for the same window. A press on anything else that has a `state` (a step, a pass, a column, a mark, a chip, a value, a link) puts it in place of the whole view state. So while an earlier window is shown, name `from` in each of them but `later`, or the press may lead out of it. A link to another tab, such as a message's, names the address's `entry` too, or the step the reader chose is lost on the way back.
 - A loop's pass is a tick on the bar and a column in values by step. knobas does not match one with the other, so give a pass the same label and tone in both. Leave out the steps and passes that ended before the window. The fixture cuts the pass the window begins in and keeps it as a pass. You may draw what is left of it as steps instead, if both blocks do.
+- A loop the window cuts, at its start or its end, is drawn as far as the window holds it. knobas then says each pass by its label alone, with no *pass N of M*, and the loop `×125+`: the passes drawn, and more. It works the cut out from the window, so a loop that truly begins on the window's first entry is taken as cut too. The fixture's transfer of 527 entries cuts its *Weigh boxes* loop at the newest window's start, and at the end of the window before.
+- A values by step block's [`pick`](#the-open-step-pick) counts in the whole trace, as `entry` does. Read the part before `/` as the entry, and answer the window that holds it: `9/27`, a pass of a loop at 9, opens the window holding entry 9 (`step_of` in the fixture's `family/pages.rs`). knobas then opens the row whose entries hold 9, and in it the pass whose entries hold 27. A link to a pass in a loop longer than one window may therefore open the loop without the pass, since the window holding the loop's entry need not hold the pass. That is a known limit, not a fault of yours.
 - What the window's first entry wrote is known only beside the entry before it. Read that one too, or put what the first entry held in `before`, under a label that says so, and send no write and no change for it.
 - A value in `before` may name a message an entry before the window wrote, which the file list of that window does not hold. Where the address picks a file outside the newest window, answer the window its entry stands in, as the fixture does for its *Messages* tab. A pick the list does not hold draws *This list holds no file* in the viewer's place.
 - A [picture](#picture) has no window of its own. Where its marks come from a part of the trace, say so in a note above it.
@@ -798,14 +895,14 @@ What your blocks say is in your views, which no install check reads. The battery
 | a search's `field` | 41 | `check_search_fields(&state_keys)` | no |
 | a `file_list` and its `window` | 43 | `check_file_lists(&state_keys)` | no |
 | the `item` a loose file names, in whichever block | 43 | `check_loose_items(&kinds)` | no |
-| a `values_by_step` block | 44 | `check_values_by_step(&state_keys)` | yes |
-| a `picture` and its `marks` | 45 | `check_pictures(&state_keys)` | no |
+| a `values_by_step` block: its `view` and `pick`, a loop's `passes` and `keeps`, a parameter's `after`, an `expression`, what a step `called`, its `lines`, `keys` and `unset` | 44 | `check_values_by_step(&state_keys)` | yes |
+| a `picture`, its `marks`, its `dialog` and each mark's `detail` | 45 | `check_pictures(&state_keys)` | no |
 | a `form`, its fields and its `save` and `test` actions | 46 | `check_forms(&source_actions, &direct_actions)` | no |
 | a table's `chip` and `span` cells | 48 | `check_table_cells(&state_keys)` | yes |
 
 Each answers the first fault in words. `state_keys` are your page's, and an item's detail has none: hand `&[]` for one, so a step, a chip or a column that sets a key fails there.
 
-The battery reads each page's first address, the address each row of its rail opens, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the page of a kind's second item, nor follows a link that sets any key but a tab's. So a loop, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the JSON of each address as your `page_view` does, from a recorded answer, read it into the SDK's `SourceView`, and call the functions of the blocks you draw.
+The battery reads each page's first address, the address each row of its rail opens, the address of the first item of each kind that [opens on your page](#a-kinds-address), and every tab a page head of those names. It never opens the page of a kind's second item, nor follows a link that sets any key but a tab's. So a loop, a cut loop, a step that called something gone, a window or a picture without marks passes unseen unless the first item happens to have one. Hold those in a unit test: build the JSON of each address as your `page_view` does, from a recorded answer, read it into the SDK's `SourceView`, and call the functions of the blocks you draw.
 
 ```rust
 use knobas_adapter_sdk::spi::view::SourceView;
@@ -820,13 +917,14 @@ for held in [
     view.check_loose_items(&["transfer", "message"]),
     view.check_values_by_step(&state_keys),
     view.check_pictures(&state_keys),
+    view.check_table_cells(&state_keys),
     view.check_forms(&descriptor.source_actions, &descriptor.direct_actions),
 ] {
     assert_eq!(held, Ok(()), "{address:?}");
 }
 ```
 
-The fixture is held so on every tab of every transfer of its yard, and on every tab of the window before where a trace has one (`every_tab_of_every_transfer_keeps_its_blocks_clauses` in `crates/knobas-wasm-host/tests/it/pages.rs`). Take at least these: an item that stopped and one that still runs, one with a loop, one longer than you send and its earlier window, one with a value past 64 KiB, and one whose marks don't fit its picture.
+The fixture is held so on every tab of every transfer of its yard, and on every tab of the window before where a trace has one (`every_tab_of_every_transfer_keeps_its_blocks_clauses` in `crates/knobas-wasm-host/tests/it/pages.rs`). Take at least these: an item that stopped and one that still runs, one with a loop of several passes, one that ran once and one that found nothing, one whose step called something gone, one longer than you send and its earlier window, one with a value past 64 KiB, and one whose marks don't fit its picture.
 
 Run the local check over your release before you publish it ([testing.md](testing.md#static-what-install-checks)):
 
@@ -860,7 +958,12 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] A kind whose items move after a write declares where they rest and is refreshed by id ([writes.md](writes.md#followed-until-it-rests)).
 - [ ] Each loose file has a key of your own and a path that is the same on every read and every item, marks `unchanging` only a file that never changes, names an `item` only of a kind you declare and `follows` only a file of the same list, and `loose_bytes` answers it whole or not at all; clause 43 passes ([Loose files](#loose-files)).
 - [ ] A `values_by_step` block counts its entries in the item's whole record, gives every write of a local name the same `local` line, cuts a text past 64 KiB and says `cut`, and names its `focus` and where the item `stands`; clause 44 passes.
+- [ ] From 1.16.0, a block drawn as *Step by step* or *Changes* says so in `view` and names its `pick` among `state_keys`; your read takes the part of `pick` before `/` as an entry, for `focus` and the window, and draws the same block for every step of one window ([The open step](#the-open-step-pick)).
+- [ ] Each column says its `number` (the same text as its dialog mark's `label`), `kind`, `began` and, once it ended, `ended`; a loop is one column with `loop` and its `passes`, `keeps` on the loop alone, and no `number`, `loop`, `passes` or `keeps` on a pass ([Columns](#columns)).
+- [ ] A parameter is a write with `side` and an `after`, at the step it belongs to, never dropped, never in `unset`; an `expression` is at most 1 KiB; `keys` and `unset` name each name once; a call your server no longer has is a `gone` chip with no address; clause 44 passes.
+- [ ] No repeat, count, *pass N of M*, list folding or run length is handed: knobas works each out ([What knobas works out](#what-knobas-works-out)).
 - [ ] A `picture` block's file has a key that names one picture in your whole source and says `unchanging`, its width and height go out together or not at all, each mark's box lies within them and its `radius` is on a `box` alone, and a picture your marks don't fit goes out without them under a note; clause 45 passes.
+- [ ] A picture the reader opens with `M` says `dialog`, goes out on every tab's view under the key its inline copy has, sets in each mark's `state` only the keys that name its step, sends its marks in the order the item reached them and a `detail` with facts or chips where you have them; clause 45 passes ([The picture as a dialog](#the-picture-as-a-dialog)).
 - [ ] A `form`'s fields each have an `id` of your own, apart from the others and never `id` or `knobas:…`, a label, and the value your server holds; a `secret` field says only whether one is `set`, and no view, payload or log line holds the secret ([Form](#form)).
 - [ ] A queued *Save* reads only the fields it is handed; a form's `test` is declared in `direct_actions` as a check and changes nothing; a form with a `secret` field has its `save` declared there too, without `check`, and checks inside the action that the item hasn't moved; clauses 46 and 47 pass.
 - [ ] `direct_action` answers each action you declare direct and refuses every other by name, `protocol` with no status; after a direct *Save*, a refresh of the item says whether a secret is set and never what it is.
