@@ -1,7 +1,7 @@
 <!--
   **A chip in two parts** (spec #2939, #2941): what a step called, say. Its `context` comes first and quiet (a
   scenario), then a mark, then its `name` (a process) in the chip's weight, then its `count` where given, said `×10` in
-  figures. The parts are told apart by weight, the mark between them and the face of the count, not by colour alone,
+  figures. The parts are told apart by weight, the mark between them and the count's `×`, not by colour alone,
   so they read the same in both themes and in colour-blind mode.
 
   With `href` it is a link to the address it opens, on the same page and source; `onopen` takes the press first, as a

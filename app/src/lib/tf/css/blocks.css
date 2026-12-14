@@ -87,7 +87,7 @@
 .tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
 .tf-vt-span-piece { fill: var(--ink-2); }
 /* A chip in two parts (spec #2939, #2941, `TfChip.svelte`): its context quiet and upright in the text's weight, a mark,
-   then its name in the chip's weight, and its count in figures. A gone one is slanted with a dashed edge. */
+   then its name in the chip's weight, and its count in tabular figures (a count is the interface face, not code's). A gone one is slanted with a dashed edge. */
 .tf-cchip {
   display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; padding: 1px 7px; border: 1px solid var(--rule);
   border-radius: 3px; background: var(--sheet-2); color: var(--ink); font-size: calc(var(--t-xs) * var(--fs)); white-space: nowrap;
@@ -98,7 +98,7 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-cchip-ctx { flex: 0 1000 auto; min-width: 1.5em; color: var(--ink-2); font-weight: 400; }
 .tf-cchip-mark { flex: none; color: var(--ink-2); }
 .tf-cchip-name { flex: 0 1 auto; min-width: 0; font-weight: 600; }
-.tf-cchip-n { flex: none; --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); color: var(--ink-2); }
+.tf-cchip-n { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); }
 .tf-cchip.tf-cchip-gone { border-style: dashed; background: transparent; }
 /* The slant leans past the box, and the cut clips it: room for the last letter's lean. */
 .tf-cchip-gone .tf-cchip-ctx { font-style: italic; padding-inline-end: 0.2em; }

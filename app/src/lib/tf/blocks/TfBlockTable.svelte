@@ -490,8 +490,9 @@
     {@const scale = spanScales.get(c) ?? null}
     {@const bar = scale === null ? null : spanBar(value, scale, value.to === null ? runClock.now : scale.to)}
     {#if bar !== null}
-      <svg class="tf-vt-span" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label={spanWords(value)}
-        ><title>{spanWords(value)}</title><rect class="tf-vt-span-t" x="0" y="3" width="100" height="2" /><rect
+      {@const words = spanWords(value)}
+      <svg class="tf-vt-span" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label={words}
+        ><title>{words}</title><rect class="tf-vt-span-t" x="0" y="3" width="100" height="2" /><rect
           class={["tf-vt-span-v", bar.running && "tf-vt-span-run", bar.pieces.length > 0 && "tf-vt-span-cut"]}
           x={Math.min(bar.left, 99.5)}
           y="1"
