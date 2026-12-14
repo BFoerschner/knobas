@@ -399,13 +399,38 @@ An image with marks on it (1.14.0, #2866), such as your server's picture of a pr
 
 An SVG may be one you write yourself. Give its root a `width`, a `height` and a `viewBox` of the size your marks are measured in, and send the same `width` and `height` in the block. knobas takes out what is not plain drawing and loads the rest as an image. Scripts, `<use>`, `<foreignObject>` and animations are gone, so draw a repeated shape again where it stands. `<style>`, markers, gradients, `<text>` and an `<image>` whose data is in the file stay. Nothing outside the file is loaded, so a text is drawn in a font of the reader's machine: name a generic family, and give a text that must fit its box a `textLength`.
 
-A mark is a box in the image's pixels, measured from its top-left corner, with `label` on a badge. Its `x`, `y`, `width` and `height` are whole numbers from 0 up. A fraction or a minus does not parse and fails the whole view, so round them first. knobas draws the mark in `tone`, and it stays on its item as the picture is scaled. `count` says how often what it marks happened, at least 1, and is drawn beside the label as *×3*: mark a loop's step once with how many passes ran it. `tip` is said on hover and is the mark's name to a screen reader, as a step's is: name the step and its state. Without one, the mark is called by its label and count, and hovering says nothing. `state` is the view state a press opens on the same path, as a step's is, and every key it sets must be one of your `state_keys`. `shape`, `radius`, `count`, `tip` and `state` may be left out. Marks are drawn in your order, so send the one that matters most last.
+A mark is a box in the image's pixels, measured from its top-left corner, with `label` on a badge. Its `x`, `y`, `width` and `height` are whole numbers from 0 up. A fraction or a minus does not parse and fails the whole view, so round them first. knobas draws the mark in `tone`, and it stays on its item as the picture is scaled. `count` says how often what it marks happened, at least 1, and is drawn beside the label as *×3*: mark a loop's step once with how many passes ran it. `tip` is said on hover and is the mark's name to a screen reader, as a step's is: name the step and its state. Without one, the mark is called by its label and count, and hovering says nothing. `state` is the view state a press opens on the same path, as a step's is, and every key it sets must be one of your `state_keys`. `shape`, `radius`, `count`, `tip` and `state` may be left out. Send the marks in the order the item reached them: knobas draws them in that order, and in the [dialog](#the-picture-as-a-dialog) `J` and `K` walk them so. The mark the ring stands on is drawn last, on top.
 
 `shape` says what the item in that box looks like, and knobas draws the mark as it (#2902): the line is 2 px wide at every scale and the shape is filled with a light tint of the tone. `box` is the box itself, its corners rounded by `radius`. `ellipse` fills the box, so an event drawn as a circle is an `ellipse` in a square box. `diamond` runs through the middles of the box's four sides, for a gateway. The badge stands where the shape begins: on a box's top-left corner, on an ellipse's outline at its upper left, on the middle of a diamond's upper-left side. A mark with no `shape` is its box's outline with no tint, which puts a square around a circle, so name the shape wherever you know it. `radius` is in the image's pixels, as the box is, and goes with `box` alone. Leave it out for square corners. It is a whole number from 0 to half the box's smaller side, and clause 45 refuses any other, or one on a mark that is no `box`.
 
 Where your boxes don't fit the picture you have, send no marks and say why in a [note](#note) above it. A wrong mark misleads. knobas adds no line of its own. Where the picture is too large or gone, knobas says so in its place and the rest of your view stands. Where your `loose_bytes` fails, it says *Could not read the picture*, your error's words and *Read again*, so name in the error what did not answer. An item's detail draws no picture, only a line saying so: hand the block on your page.
 
-The battery's clause 45 holds the file, the sizes and the marks. `SourceView::check_pictures(&state_keys)` is the same check for a unit test ([What knobas checks](#what-knobas-checks)). The battery reads only the first item of each kind, so call it on the items whose marks are unusual: one in a loop, one with no marks.
+#### The picture as a dialog
+
+```json
+{"type": "picture", "dialog": "Model", "width": 1020, "height": 148,
+ "file": {"key": "model-count", "path": "Count/model", "content_type": "image/png", "unchanging": true},
+ "marks": [
+   {"x": 60, "y": 66, "width": 148, "height": 48, "shape": "box", "radius": 5, "label": "1", "tone": "ok",
+    "tip": "Open, step 1 of 5", "state": {"step": ["0"]},
+    "detail": {"facts": [{"label": "Kind", "value": "Start", "tone": null}]}},
+   {"x": 248, "y": 66, "width": 148, "height": 48, "shape": "box", "radius": 5, "label": "2", "tone": "ok", "count": 3,
+    "tip": "Locate, step 2 of 5, pass 3", "state": {"step": ["1"]},
+    "detail": {"facts": [{"label": "Kind", "value": "Lookup", "tone": null},
+                         {"label": "Passes", "value": "3", "tone": null}],
+               "called": [{"context": "Count", "name": "Count bays", "count": 3,
+                           "path": "transfer/rail-19956946", "state": {"tab": ["variables"], "step": ["1"]}}]}}]}
+```
+
+A picture with `dialog` (1.16.0, #2949) is the item's model, drawn over the page and never inline. `dialog` is the words of its button, such as *Model*, and may not be blank. knobas draws the button in the page head and binds `M` while the tab's view holds such a picture. So send the copy on every tab's view where the reader should reach the model. Give it the same file `key` as the picture another tab draws inline, and knobas reads its bytes once a session for both. The fixture sends a *Model* copy on every tab of a transfer and keeps the picture inline on *Diagram* (`pictures.rs`).
+
+- **The ring** stands on each mark whose every state key matches the address, so set only the keys that name the mark's step, as the fixture sets `step`. A pass's `pick` value, `9/27`, matches a mark that names its loop's entry, `9`. Where a mark's key equals the address's, that match comes first. A press on a mark picks it: the ring, on every mark of the picked step, and the pane move to it, and the dialog stays. `J` and `K` walk the marks in the order you sent them. *Go to this step*, or `Enter`, closes the dialog and sets the picked mark's `state` over the address, keeping the tab and every other key. `Esc` closes it and changes nothing.
+- **`detail`** on a mark is what the dialog's pane draws under the mark's `tip`: `facts`, each a `label`, a `value` and a `tone` as a facts block's, and `called`, chips of what the step called, as a [table's](#table). A mark without `detail` draws no pane, and *Go to this step* stands under the picture. Clause 45 refuses a detail with neither, a fact with a blank label, and a chip clause 48 would refuse.
+- **Numbers.** A dialog mark's `label` is the `number` of the [column](#columns) it opens, so the mark and *Step by step*'s row say the same: the fixture's Count is step `2`, and each of its loop's three boxes says `2` with `count` 3. The fixture's inline picture on *Diagram* keeps 1.14.0's numbers, the flow's own steps `1` to `4`, because its marks open *Trace* at an entry and not a step. Choose one numbering for each picture and keep it.
+
+knobas drops `dialog` and `detail` from a component built against 1.15.0 or earlier, whose picture is drawn inline as before.
+
+The battery's clause 45 holds the file, the sizes and the marks, and a dialog's words and each detail. `SourceView::check_pictures(&state_keys)` is the same check for a unit test ([What knobas checks](#what-knobas-checks)). The battery reads only the first item of each kind, so call it on the items whose marks are unusual: one in a loop, one with no marks, one whose marks carry details.
 
 ### Form
 
