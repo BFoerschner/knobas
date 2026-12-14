@@ -16,7 +16,7 @@
   - An SVG is drawn as an image, sanitized, never inline (`render/image.ts`).
   - **In the model dialog** (spec #2939, #2949; `TfModelDialog.svelte`) a press on a mark picks it (`onpick`) and opens
     nothing: each mark is a button, the picked one pressed. The ring (`ringed`) stands on the marks of the step the
-    address is on, which are drawn last, on top.
+    address is on until the reader picks one, then on the picked step's; ringed marks are drawn last, on top.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -54,7 +54,7 @@
     onpick?: ((n: number) => void) | undefined;
     /** The mark picked in the dialog, by its place in `marks`. */
     picked?: number | null;
-    /** Whether the ring stands on a mark: the dialog's, on the step the address is on. */
+    /** Whether the ring stands on a mark: the dialog's, on the step the address is on, then on the one the reader picked. */
     ringed?: (mark: PictureMark) => boolean;
   } = $props();
 

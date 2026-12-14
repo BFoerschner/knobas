@@ -126,7 +126,7 @@
     <ul class="tf-model-legend" aria-label="What the marks say">
       <li><span class="tf-picture-badge">3</span> a step it reached, by its number</li>
       <li><span class="tf-picture-count">×n</span> ran n times</li>
-      <li><span class="tf-model-ringed" aria-hidden="true"></span> the step you are on</li>
+      <li><span class="tf-model-ringed" aria-hidden="true"></span> the step you are on, then the one you pick</li>
     </ul>
   {/snippet}
 </TfDialog>
