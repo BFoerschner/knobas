@@ -20,6 +20,7 @@
   import type { PageLink } from "../../ipc/entity";
   import type { ValuesView } from "../../ipc/sources";
   import { pageVisible } from "../kept-pages.svelte";
+  import { ownSwitches } from "../adapter-page/page-switches.svelte";
   import { layers } from "../layers.svelte";
   import type { StepsHost, ValuesViewHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfValuesAtStep from "./TfValuesAtStep.svelte";
@@ -88,6 +89,8 @@
   const at = $derived(picked === null ? focus : pickedColumn(block, picked));
 
   let filter = $state(left?.filter ?? "");
+  /** The switches of *Changes*' toolbar (#2948): the page's (#2944), or this block's own on a detail. */
+  const switches = $derived(kept?.switches() ?? ownSwitches());
 
   /**
    * The name whose history is open, and the key of the write it was opened at. The name and not its row: a window that
@@ -154,7 +157,7 @@
         {:else if view === "at_step"}
           <TfValuesAtStep columns={block.columns} {before} {rows} {changes} {at} {stands} onpick={(n) => (picked = block.columns[n]?.last ?? -1)} open={history?.key ?? null} onopen={historyOf} {hrefOf} {hrefAt} />
         {:else}
-          <TfChanges block={nested} {changes} {place} {keys} {item} page={kept?.page?.() ?? null} bind:filter open={history?.key ?? null} onopen={historyOf} {hrefOf} />
+          <TfChanges block={nested} {changes} {place} {keys} {item} {switches} bind:filter open={history?.key ?? null} onopen={historyOf} {hrefOf} />
         {/if}
       </div>
       {#if history !== null}

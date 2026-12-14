@@ -19,8 +19,8 @@ import { viewStateQuery } from "../../tf/adapter-page/address";
 import { colourBlind } from "../../tf/colour-blind.svelte";
 import { zoom } from "../../tf/zoom.svelte";
 import { forgetWalk } from "../../tf/adapter-page/walk.svelte";
+import { pageSwitches } from "../../tf/adapter-page/page-switches.svelte";
 import { until as waitUntil } from "../test-wait";
-import { forgetSwitches } from "../../tf/blocks/changes-switches";
 import { dialog } from "../test-dom";
 import { demoHandlers, installFakeTauri, type Handler } from "./fake-tauri";
 import { attach as attachMoves } from "./fake/moves";
@@ -120,6 +120,7 @@ export function closePage(): void {
   zoom.reset();
   vi.useRealTimers();
   forgetWalk();
+  pageSwitches.forget();
   unwatchScrolls();
   // This runner has no `localStorage` (`test-no-storage.ts`); a test that keeps something gives the window its own.
   Object.defineProperty(window, "localStorage", { value: undefined, configurable: true, writable: true });
@@ -159,10 +160,9 @@ function unwatchScrolls(): void {
   else delete (Element.prototype as Partial<Element>).scrollIntoView;
 }
 
-/** Runs {@link closePage} after each test of the calling file, and forgets the switches the run kept (#2948). */
+/** Runs {@link closePage} after each test of the calling file. */
 export function usePageHarness(): void {
   afterEach(closePage);
-  afterEach(forgetSwitches);
 }
 
 /**
@@ -392,7 +392,7 @@ export const changes = Object.assign(
     },
     /** Every write drawn, open or not, as a count: what the bar says it shows. */
     says: (): string => text(shown()?.querySelector(".tf-chg-count")),
-    /** The switch called `words` on *Changes*' bar: a checkbox, or a choice of *Everything* and the item's values. */
+    /** The switch called `words` on *Changes*' bar: a pill, or a choice of *Everything* and the item's values. */
     switch: (words: string): HTMLElement => {
       const found = [...(shown()?.querySelectorAll<HTMLElement>(".tf-chg-bar label, .tf-chg-bar button") ?? [])].find((one) => text(one) === words);
       if (!found) throw new Error(`no switch "${words}" on Changes`);

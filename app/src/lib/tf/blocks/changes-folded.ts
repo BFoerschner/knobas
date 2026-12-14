@@ -1,12 +1,12 @@
 /**
  * What the folded *Changes* draws of a *values by step* block (spec #2939, #2948; CONTEXT.md *values by step*), apart
  * from how `TfChanges.svelte` lays it out: a row per step that wrote something, what it set and its counts, and an open
- * loop's passes between its own writes. The rows are *Step by step*'s (`step-by-step.ts`), so `pick`, `J` and `K` mean
- * the same on both tabs. All of it is the block's own data: knobas counts, and the adapter hands nothing for it.
+ * loop's passes that wrote something between its own writes. The rows are *Step by step*'s (`step-by-step.ts`), so `pick`
+ * means the same on both tabs, and `J` and `K` walk them, past the ones *Changes* lists no row for. All of it is the block's own data: knobas counts, and the adapter hands nothing for it.
  */
 import type { ValueColumn, ViewWindow, WriteSide } from "../../ipc/entity";
 import { counted, thousands } from "../counted";
-import { passRows, type StepRow } from "./step-by-step";
+import { openRow, passRows, type StepRow } from "./step-by-step";
 import type { Change } from "./values-views";
 
 /** The three groups a write falls in, as *Step by step* opens them: passed in, came back, and set in the item. */
@@ -71,9 +71,9 @@ export function foldedRows(rows: readonly StepRow[], changes: readonly Change[],
 export type LoopPart = { pass: StepRow; writes: Change[] } | { own: Change[] };
 
 /**
- * What an open loop lists (#2946): its passes, each with its writes, and its own writes, outside every pass, where they
- * fall between them. `null` for a row that opens straight to its writes: a step, a loop that ran once, or one that
- * found nothing.
+ * What an open loop lists (#2946): its passes that wrote something, each with its writes, and its own writes, outside
+ * every pass, where they fall between them. A pass that wrote nothing has no row, as a step that wrote nothing has none.
+ * `null` for a row that opens straight to its writes: a step, a loop that ran once, or one that found nothing.
  */
 export function loopParts({ row, writes }: FoldedRow, window: ViewWindow | undefined): LoopPart[] | null {
   const passes = passRows(row, window);
@@ -90,7 +90,7 @@ export function loopParts({ row, writes }: FoldedRow, window: ViewWindow | undef
     own(pass.column.first);
     const inside = writesOf(writes.slice(at), pass.column);
     at += inside.length;
-    parts.push({ pass, writes: inside });
+    if (inside.length > 0) parts.push({ pass, writes: inside });
   }
   own(Infinity);
   return parts;
@@ -98,3 +98,27 @@ export function loopParts({ row, writes }: FoldedRow, window: ViewWindow | undef
 
 /** How many writes the bar says are shown: *50 writes*, or *12 of 50 writes* where a switch or the filter keeps fewer. */
 export const shownWords = (shown: number, all: number): string => (shown === all ? counted(all, "write", "writes", thousands) : `${thousands(shown)} of ${counted(all, "write", "writes", thousands)}`);
+
+/**
+ * The row `J` (`by` 1) or `K` (-1) opens from the one keyed `from`, as *Step by step*'s `walk` does over the rows
+ * *Changes* lists: every step that wrote something, and the passes listed under the loop `from` stands in or on. From a
+ * pass that has no row here (it wrote nothing, and *Step by step* opened it), the walk goes on from where it stands.
+ * `null` at an end; the first or the last row from none.
+ */
+export function walkChanges(folded: readonly FoldedRow[], from: string | null, by: 1 | -1, window: ViewWindow | undefined): StepRow | null {
+  const steps = folded.filter(({ row }) => row.key !== BEFORE_KEY);
+  const open = openRow(
+    steps.map(({ row }) => row),
+    from,
+    window,
+  );
+  const list = steps.flatMap((one) => (one.row === open?.step ? [one.row, ...(loopParts(one, window) ?? []).flatMap((part) => ("pass" in part ? [part.pass] : []))] : [one.row]));
+  if (from === null) return (by === 1 ? list[0] : list.at(-1)) ?? null;
+  const at = list.findIndex(({ key }) => key === from);
+  if (at >= 0) return list[at + by] ?? null;
+  if (open === null || open.pass === null) return null;
+  const { first } = open.pass.column;
+  if (by === 1) return list.find(({ column }) => column.first > first) ?? null;
+  // Back to the listed pass before it, else to its loop.
+  return list.filter((row) => row.pass !== null && row.column.first < first).at(-1) ?? open.step;
+}

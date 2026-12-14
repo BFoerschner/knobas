@@ -165,18 +165,18 @@ test("an older adapter's block folds by its columns, each a step with no number 
   expect(changes().map(([number, name, began]) => `${number}${name}${began}`)).toEqual(["Pick", "Lift", "Lash", "Seal", "Sail"]);
 });
 
-
-test("an open loop lists its own writes where they fall between its passes", async () => {
-  const loop = { label: "Each box", tone: "ok" as const, first: 0, last: 9, loop: "once for each box", passes: [{ label: "box 1", tone: "ok" as const, first: 2, last: 4 }, { label: "box 2", tone: "ok" as const, first: 6, last: 7 }] };
+test("an open loop lists its own writes where they fall between its passes, and no row for a pass that wrote nothing", async () => {
+  const passes = [{ label: "box 1", tone: "ok" as const, first: 2, last: 4 }, { label: "box 2", tone: "ok" as const, first: 6, last: 7 }, { label: "box 3", tone: "ok" as const, first: 8, last: 8 }];
+  const loop = { label: "Each box", tone: "ok" as const, first: 0, last: 9, loop: "once for each box", passes };
   const writes = [wrote("list", 0, { after: said("1,2") }), wrote("box", 3, { after: said("1") }), wrote("index", 5, { after: said("1") }), wrote("box", 6, { after: said("2") }), wrote("index", 9, { after: said("2") })];
   await openSliding(() => withValues(slidingValues(0, 1, 10, () => []), { columns: [loop], writes, focus: 9, window: undefined, before: undefined }), viewPicked("changes"));
   await until(() => changes().length > 0, "the changes never drew");
   expect(changes()[0]![4]).toBe("list, box, index = 5");
   press(changes.row("Each box").querySelectorAll("td")[3]!);
-  // The loop's rows in order: its own write before its first pass, a pass, its own between, a pass, its own after.
+  // The loop's rows in order: its own write before its first pass, a pass, its own between, a pass, its own after. *box 3* wrote nothing.
   const drawn = [...changes.element()!.querySelectorAll<HTMLElement>(":scope > tbody > tr")].map((row) =>
     row.matches(".tf-chg-row") ? changeLabel(row) : [...row.querySelectorAll("tr.tf-chg-w")].map((write) => text(write.children[2])).join(),
   );
   expect(drawn).toEqual(["Each box", "list", "box 1", "index", "box 2", "index"]);
-  expect(changes().slice(1).map(([, name, , , sum]) => `${name} ${sum}`)).toEqual(["pass 1 of 2 box 1 box = 1", "pass 2 of 2 box 2 box = 1"]);
+  expect(changes().slice(1).map(([, name, , , sum]) => `${name} ${sum}`)).toEqual(["pass 1 of 3 box 1 box = 1", "pass 2 of 3 box 2 box = 1"]);
 });
