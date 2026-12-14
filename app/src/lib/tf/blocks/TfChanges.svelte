@@ -144,7 +144,8 @@
     return untrack(() =>
       host.join({
         step: (by) => {
-          const next = walkChanges(folded, going.at(-1) ?? openKey, by, block.window);
+          // From a step that wrote nothing, which has no row here, the walk goes on from the step `pick` names.
+          const next = walkChanges(folded, going.at(-1) ?? openKey ?? picked, by, block.window);
           if (next === null) return false;
           going.push(next.key);
           write(next.key);

@@ -102,8 +102,9 @@ export const shownWords = (shown: number, all: number): string => (shown === all
 /**
  * The row `J` (`by` 1) or `K` (-1) opens from the one keyed `from`, as *Step by step*'s `walk` does over the rows
  * *Changes* lists: every step that wrote something, and the passes listed under the loop `from` stands in or on. From a
- * pass that has no row here (it wrote nothing, and *Step by step* opened it), the walk goes on from where it stands.
- * `null` at an end; the first or the last row from none.
+ * step or a pass that has no row here (it wrote nothing, and *Step by step* opened it), the walk goes on from where it
+ * stands, by its entry: the next listed row after it or the one before it. `null` at an end; the first or the last row
+ * from none.
  */
 export function walkChanges(folded: readonly FoldedRow[], from: string | null, by: 1 | -1, window: ViewWindow | undefined): StepRow | null {
   const steps = folded.filter(({ row }) => row.key !== BEFORE_KEY);
@@ -116,7 +117,13 @@ export function walkChanges(folded: readonly FoldedRow[], from: string | null, b
   if (from === null) return (by === 1 ? list[0] : list.at(-1)) ?? null;
   const at = list.findIndex(({ key }) => key === from);
   if (at >= 0) return list[at + by] ?? null;
-  if (open === null || open.pass === null) return null;
+  if (open === null) {
+    // A step that wrote nothing, or a pass of a loop that wrote nothing: `pick`'s entry, or its loop's before the `/`.
+    const entry = Number(from.split("/")[0]);
+    if (!Number.isFinite(entry)) return null;
+    return (by === 1 ? list.find(({ column }) => column.first > entry) : list.filter(({ column }) => column.first < entry).at(-1)) ?? null;
+  }
+  if (open.pass === null) return null;
   const { first } = open.pass.column;
   if (by === 1) return list.find(({ column }) => column.first > first) ?? null;
   // Back to the listed pass before it, else to its loop.
