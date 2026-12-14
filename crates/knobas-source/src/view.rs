@@ -2635,6 +2635,15 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ValueColumn>>", optional)]
     pub passes: Vec<ValueColumn>,
+    /// The names the engine keeps for a loop (spec #2939, #2947, 1.16.0):
+    /// its list, the entry it stands at, its counter. A list is named by its
+    /// base, `items` for the writes `items[0]`, `items[1]`. Their writes
+    /// inside the loop are the loop's own, drawn in its box and apart from
+    /// the item's values. Only on a column with passes, each name once
+    /// (battery clause 44). Left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub keeps: Vec<String>,
     /// What the step called, as chips (spec #2939, #2945, 1.16.0): *Step by
     /// step*'s *It called*. A loop hands each once, with its `count`. Each
     /// worded and on the page's keys, a gone one leading nowhere (battery
@@ -2823,8 +2832,38 @@ fn check_columns(
                 "column {label:?} says it loops over a blank line: say what it runs over, or leave out `loop`"
             ));
         }
+        check_keeps(column)?;
         check_passes(column, keys)?;
         check_calls(column, keys)?;
+    }
+    Ok(())
+}
+
+/// Whether what `column`, a column of a [`Block::ValuesByStep`], keeps
+/// stands only on a loop with passes, each name once and none blank (spec
+/// #2939, #2947). Battery clause 44.
+fn check_keeps(column: &ValueColumn) -> Result<(), String> {
+    let ValueColumn { label, keeps, .. } = column;
+    if keeps.is_empty() {
+        return Ok(());
+    }
+    if column.passes.is_empty() {
+        return Err(format!(
+            "column {label:?} keeps {keeps:?} and has no passes: only a loop that ran keeps names"
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for name in keeps {
+        if name.trim().is_empty() {
+            return Err(format!(
+                "column {label:?} keeps a blank name: name each by its words"
+            ));
+        }
+        if !seen.insert(name) {
+            return Err(format!(
+                "column {label:?} keeps {name:?} twice: each name once"
+            ));
+        }
     }
     Ok(())
 }
@@ -2860,6 +2899,12 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
             ));
         }
         ended = Some(*last);
+        if !pass.keeps.is_empty() {
+            return Err(format!(
+                "pass {label:?} of column {of:?} keeps {:?}: a loop's names stand on the loop",
+                pass.keeps
+            ));
+        }
         if !pass.passes.is_empty() || pass.looped.is_some() {
             return Err(format!(
                 "pass {label:?} of column {of:?} has passes of its own or says it loops: a loop inside a \
@@ -4497,6 +4542,7 @@ mod tests {
                         ended: None,
                         looped: None,
                         passes: Vec::new(),
+                        keeps: Vec::new(),
                         called: Vec::new(),
                         lines: vec![ValueLine {
                             tone: Tone::Warn,
@@ -4504,6 +4550,7 @@ mod tests {
                             chips: Vec::new(),
                         }],
                     }],
+                    keeps: vec!["boxes".into(), "box".into()],
                     called: vec![Chip {
                         context: "Lane rail".into(),
                         name: "Restow".into(),
@@ -5392,6 +5439,7 @@ mod tests {
                 {
                     "label": "7", "tone": "err", "first": 31, "last": 33,
                     "loop": "once for each box on the wagon",
+                    "keeps": ["boxes", "box", "index"],
                     "passes": [
                         { "label": "box 1", "tone": "ok", "first": 31, "last": 32, "passes": [] },
                         { "label": "box 2", "tone": "err", "first": 33, "last": 33, "state": { "tab": ["trace"] } },
@@ -5619,6 +5667,28 @@ mod tests {
                 "/columns/1/loop",
                 json!(" "),
                 "column \"7\" says it loops over a blank line",
+            ),
+            // What a loop keeps (#2947): only on a column with passes,
+            // each name once and none blank.
+            (
+                "/columns/0",
+                json!({ "label": "6", "tone": "ok", "first": 28, "last": 30, "keeps": ["box"] }),
+                "column \"6\" keeps [\"box\"] and has no passes: only a loop that ran keeps names",
+            ),
+            (
+                "/columns/1/passes/0",
+                json!({ "label": "box 1", "tone": "ok", "first": 31, "last": 32, "keeps": ["box"] }),
+                "pass \"box 1\" of column \"7\" keeps [\"box\"]: a loop's names stand on the loop",
+            ),
+            (
+                "/columns/1/keeps/2",
+                json!("box"),
+                "column \"7\" keeps \"box\" twice: each name once",
+            ),
+            (
+                "/columns/1/keeps/0",
+                json!(" "),
+                "column \"7\" keeps a blank name",
             ),
             (
                 "/before",

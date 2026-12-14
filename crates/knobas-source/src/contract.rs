@@ -1173,7 +1173,9 @@ pub async fn walk_page_views(
     //     `after`, an `expression` at most `EXPRESSION` bytes, and
     //     (#2946) a loop's `loop` line not blank and its nested `passes`
     //     inside it, apart and in order, labelled, on its page's keys and
-    //     with no passes or `loop` of their own, (#2944) its `keys`
+    //     with no passes, `loop` or `keeps` of their own, (#2947) a
+    //     column's `keeps` only on one with passes, each name once and
+    //     none blank, (#2944) its `keys`
     //     and `unset` each naming a name once, none blank, and (#2945) on
     //     every step and pass a `lines` tone `err` or `warn` with words, and
     //     every chip it `called` or a line names worded and on its page's

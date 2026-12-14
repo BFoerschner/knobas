@@ -372,9 +372,10 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
             for column in columns {
                 (column.number, column.kind) = (None, None);
                 (column.began, column.ended) = (None, None);
-                // A loop's nested passes (#2946).
+                // A loop's nested passes (#2946), and what it keeps (#2947).
                 column.looped = None;
                 column.passes.clear();
+                column.keeps.clear();
             }
             for write in writes {
                 (write.side, write.expression) = (None, None);
@@ -691,7 +692,7 @@ mod tests {
                 "label": "Lift", "tone": "ok", "first": 0, "last": 1,
                 "number": "1", "kind": "Crane move",
                 "began": "2026-12-01T12:00:00Z", "ended": "2026-12-01T12:00:10Z",
-                "loop": "once for each lift", "passes": [
+                "loop": "once for each lift", "keeps": ["lifts", "lift"], "passes": [
                     { "label": "lift 1", "tone": "ok", "first": 0, "last": 0 },
                     { "label": "lift 2", "tone": "ok", "first": 1, "last": 1 },
                 ],
