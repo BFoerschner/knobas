@@ -39,8 +39,9 @@
   nowhere.
 
   **Direct only, the ask and the address after** (spec #2879, #2882). A *Save* the page's adapter declares direct only
-  (`host.directOnly`) is always sent directly, whatever changed, as a direct write: *Recovering…* in its button's words
-  where *Saving…* stands, and its answer in them (*Not recovered: <reason>*). A *Save* that carries an ask asks once on
+  (`host.directOnly`) is always sent directly, whatever changed, as a direct write: *Recover, sending…*, its button's
+  words as the adapter wrote them, where *Saving…* stands, and its answer in them (*Recover refused: <reason>*), since
+  the shell never inflects a source's words. A *Save* that carries an ask asks once on
   the press, its sentence head completed with the changed fields by their labels (*Recover transfer 4711 with changes
   to status?*): in the page's dialog (`host.confirm`) where it goes directly, as the queued write's own sentence
   otherwise.
@@ -54,7 +55,7 @@
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { askOf, changedLine, changedValues, directFields, directShape, doingOf, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, writeWords, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, changedValues, directFields, directShape, directWordsOf, doingOf, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -93,8 +94,8 @@
   /** Whether the ask of a *Save* sent directly is open: a second press asks nothing more. */
   let asking = false;
   /** A direct write's words: its button's where it is direct only (#2882), else slice 5's *Save* (#2875). */
-  const saveWords = $derived(directOnly ? writeWords(saveLabel) : SAVE_WORDS);
-  /** What stands while a direct write is out: *Recovering…*, *Saving…*. */
+  const saveWords = $derived(directOnly ? directWordsOf(saveLabel) : SAVE_WORDS);
+  /** What stands while a direct write is out: *Recover, sending…*, *Saving…*. */
   const doing = $derived(directOnly ? doingOf(saveLabel) : SAVING);
   const changed = $derived(changedValues(block.fields, edits));
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
@@ -172,7 +173,7 @@
    */
   async function callDirect(direct: (call: DirectCall) => Promise<DirectReply>, id: string, words: DirectWords): Promise<{ answer: Said; done: boolean }> {
     try {
-      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: words.writes, signal: waiting.signal });
+      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: words.writes, unsent: words.unsent, signal: waiting.signal });
       return { answer: saidOfReply(reply, words), done: reply.kind === "done" };
     } catch (error) {
       return { answer: saidOfFailure(error, words), done: false };

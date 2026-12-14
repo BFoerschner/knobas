@@ -228,6 +228,8 @@ export interface DirectWords {
   failed: string;
   /** What a call that got no answer says, in place of the source's words; absent: the source's. */
   unanswered?: string;
+  /** What was not sent while the source is silent, after *so*: absent, *nothing was saved* (or *tested*). */
+  unsent?: string;
 }
 
 /** *Test*'s words (#2874): it passed, *The test failed: <reason>*, *Could not test: <error>*. */
@@ -237,35 +239,30 @@ export const TEST_WORDS: DirectWords = { writes: false, done: "The test passed. 
 export const SAVE_WORDS: DirectWords = { writes: true, done: "Saved.", refused: "Not saved", failed: "Could not save" };
 
 /**
- * `label`, a button's words, with its first word, the verb, made `-ing` or `-ed`: *Recover* as *Recovering* or
- * *Recovered*, *Save* as *Saving* or *Saved* (a final `e` after another letter dropped first). The shell says a
- * direct write in its button's words this way (#2882); a verb that doesn't take the regular endings reads oddly.
+ * What the form says while a direct write by a button labelled `label` is out (#2882): *Saving…* for *Save*, slice 5's,
+ * else the button's words as the adapter wrote them, *Recover, sending…*. The shell never inflects a source's words
+ * (the design system's press rule, F-261): a source's own action keeps its button's words, as in *Add label backport,
+ * sent*.
  */
-function inflected(label: string, ending: "ing" | "ed"): string {
-  const [verb = "", ...rest] = label.split(" ");
-  const stem = /[^e]e$/i.test(verb) ? verb.slice(0, -1) : verb;
-  return [`${stem}${ending}`, ...rest].join(" ");
-}
-
-/** What the form says while a direct write by a button labelled `label` is out: *Saving…*, *Recovering…* (#2882). */
 export function doingOf(label: string): Said {
-  return { tone: "muted", text: `${inflected(label, "ing")}…` };
+  return label === "Save" ? SAVING : { tone: "muted", text: `${label}, sending…` };
 }
 
 /**
- * A direct write's words for a button labelled `label` (#2882): *Recovered.*, *Not recovered: <reason>*, *Could not
- * recover: <error>*, and with no answer that it may have been recovered, so it is not sent again. *Save*'s are
+ * A direct write's words for a button labelled `label` (#2882), the label kept as the adapter wrote it: *Recover,
+ * done.*, *Recover refused: <reason>*, *Could not send Recover: <error>*, with no answer that *Recover* may have gone
+ * through and is not sent again, and while the source is silent that *Recover* was not sent. *Save*'s are
  * {@link SAVE_WORDS}, slice 5's.
  */
-export function writeWords(label: string): DirectWords {
+export function directWordsOf(label: string): DirectWords {
   if (label === "Save") return SAVE_WORDS;
-  const done = inflected(label, "ed");
   return {
     writes: true,
-    done: `${done}.`,
-    refused: `Not ${done.toLowerCase()}`,
-    failed: `Could not ${label.toLowerCase()}`,
-    unanswered: `No answer from the source: it may have been ${done.toLowerCase()}, so it is not sent again.`,
+    done: `${label}, done.`,
+    refused: `${label} refused`,
+    failed: `Could not send ${label}`,
+    unanswered: `No answer from the source: ${label} may have gone through, so it is not sent again.`,
+    unsent: `${label} was not sent`,
   };
 }
 

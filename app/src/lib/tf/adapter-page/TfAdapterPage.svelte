@@ -522,7 +522,7 @@
     const action: DirectAction = call.item === null ? { id: call.id, entity: addressTarget(one.id, at), address: at, fields: call.fields } : { id: call.id, entity: call.item, fields: call.fields };
     const send = async (): Promise<DirectReply> => {
       const why = reads.failed ?? unanswered.get(one.id) ?? null;
-      if (why !== null) throw new NotSent(`${one.display_name || one.id} did not answer, so nothing was ${call.writes === true ? "saved" : "tested"}: ${why}`);
+      if (why !== null) throw new NotSent(`${one.display_name || one.id} did not answer, so ${call.unsent ?? `nothing was ${call.writes === true ? "saved" : "tested"}`}: ${why}`);
       return ports.directAction(action);
     };
     const reply = await heldInFlight(one.id, send, call.signal);

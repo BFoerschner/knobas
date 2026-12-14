@@ -1,11 +1,12 @@
 /**
  * Direct only, the ask and the address after (spec #2879, #2882): a form's *Save* that asks completes the adapter's
- * sentence head with the changed fields by their labels; a direct write is said in its button's own words, *Recovering…*
- * and *Not recovered*, and one with no answer says it may have happened and is not sent again.
+ * sentence head with the changed fields by their labels; a direct write is said in its button's words as the adapter
+ * wrote them, never inflected (*Recover, sending…*, *Recover refused*), and one with no answer says it may have gone
+ * through and is not sent again.
  */
 import { describe, expect, test } from "vitest";
 
-import { askOf, doingOf, SAVE_WORDS, saidOfReply, writeWords, type FormBlock } from "./form";
+import { askOf, directWordsOf, doingOf, SAVE_WORDS, saidOfReply, type FormBlock } from "./form";
 
 const form: FormBlock = {
   type: "form",
@@ -34,19 +35,20 @@ describe("the ask", () => {
 });
 
 describe("a direct write's words", () => {
-  test("are its button's: Recovering…, Recovered., Not recovered, Could not recover", () => {
-    expect(doingOf("Recover")).toEqual({ tone: "muted", text: "Recovering…" });
-    const words = writeWords("Recover");
-    expect(words).toMatchObject({ writes: true, done: "Recovered.", refused: "Not recovered", failed: "Could not recover" });
-    expect(saidOfReply({ kind: "refused", reason: "reefer-4711 waits at Lash now" }, words)).toEqual({ tone: "err", text: "Not recovered: reefer-4711 waits at Lash now" });
+  test("keep its button's words as written, never inflected: a verb with no regular ending reads right too", () => {
+    expect(doingOf("Recover")).toEqual({ tone: "muted", text: "Recover, sending…" });
+    expect(doingOf("Stop")).toEqual({ tone: "muted", text: "Stop, sending…" });
+    const words = directWordsOf("Recover");
+    expect(words).toMatchObject({ writes: true, done: "Recover, done.", refused: "Recover refused", failed: "Could not send Recover", unsent: "Recover was not sent" });
+    expect(saidOfReply({ kind: "refused", reason: "reefer-4711 waits at Lash now" }, words)).toEqual({ tone: "err", text: "Recover refused: reefer-4711 waits at Lash now" });
     expect(saidOfReply({ kind: "unanswered", message: "No answer from the source: it may have been stored" }, words)).toEqual({
       tone: "warn",
-      text: "No answer from the source: it may have been recovered, so it is not sent again.",
+      text: "No answer from the source: Recover may have gone through, so it is not sent again.",
     });
   });
 
   test("Save's are slice 5's", () => {
-    expect(writeWords("Save")).toEqual(SAVE_WORDS);
+    expect(directWordsOf("Save")).toEqual(SAVE_WORDS);
     expect(doingOf("Save")).toEqual({ tone: "muted", text: "Saving…" });
   });
 });

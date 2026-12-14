@@ -70,6 +70,8 @@
     item: string | null;
     fields: DirectField[];
     writes?: boolean;
+    /** What the page says was not sent while the source is silent, after *so*; absent, *nothing was saved* (or *tested*). */
+    unsent?: string | undefined;
     signal?: AbortSignal;
   }
 

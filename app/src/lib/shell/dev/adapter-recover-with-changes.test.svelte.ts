@@ -1,7 +1,7 @@
 /**
  * *Recover with changes…* over the fake (spec #2879, #2882): a waiting transfer's *Problem* block links its form on the
  * transfer's own page. *Recover*, the fixture's direct-only action, asks once with the changed fields by their labels,
- * says *Recovering…*, is sent directly and never queued, and once it's done the page goes to *Overview*. A transfer that
+ * says *Recover, sending…* in its button's words, is sent directly and never queued, and once it's done the page goes to *Overview*. A transfer that
  * moved on is refused with the fixture's reason and the edit stays; with the source silent it fails at once and keeps
  * the edit; one with no answer says it may have happened and isn't sent again. A transfer that isn't waiting shows the
  * note on the form's address.
@@ -98,7 +98,7 @@ test("the Problem block's link opens the form on the transfer's page: the step i
   expect(button("Recover").getAttribute("aria-disabled"), "nothing changed").toBe("true");
 });
 
-test("Recover asks with the changed labels, says Recovering…, is sent directly, never queued, and the page goes to Overview", async () => {
+test("Recover asks with the changed labels, says Recover, sending…, is sent directly, never queued, and the page goes to Overview", async () => {
   await openForm();
   const name = variable();
   type(field(name), "released");
@@ -109,7 +109,7 @@ test("Recover asks with the changed labels, says Recovering…, is sent directly
   expect(text(dialog())).toContain(`Recover transfer ${WAITING} with changes to ${name}?`);
   expect(sent, "nothing sent before the answer").toEqual([]);
   press(dialogButton("Recover"));
-  await until(() => said() === "Recovering…", "Recovering… never stood");
+  await until(() => said() === "Recover, sending…", "Recover, sending… never stood");
   expect(field(name).value, "the edit kept while it is out").toBe("released");
   land!();
   await until(() => !location.hash.includes("tab=recover"), "the page never went to Overview");
@@ -141,8 +141,8 @@ test("a transfer that moved on is refused with the fixture's reason, and the edi
   press(button("Recover"));
   await until(() => dialog() !== null, "Recover asked nothing");
   press(dialogButton("Recover"));
-  await until(() => said() !== null && said() !== "Recovering…", "the recovery never answered");
-  expect(said()).toBe(`Not recovered: ${WAITING} is running now, not waiting: it moved on since the form was read.`);
+  await until(() => said() !== null && said() !== "Recover, sending…", "the recovery never answered");
+  expect(said()).toBe(`Recover refused: ${WAITING} is running now, not waiting: it moved on since the form was read.`);
   expect(field(name).value, "the edit stays").toBe("released");
   expect(location.hash).toContain("tab=recover");
 });
@@ -154,8 +154,8 @@ test("with the source silent Recover fails at once and keeps the edit; one with 
   answer = () => ({ kind: "unanswered", message: "No answer from the source: it may have been stored" }) satisfies DirectReply;
   press(button("Recover"));
   press(dialogButton("Recover"));
-  await until(() => said() !== null && said() !== "Recovering…", "the recovery never answered");
-  expect(said()).toBe("No answer from the source: it may have been recovered, so it is not sent again.");
+  await until(() => said() !== null && said() !== "Recover, sending…", "the recovery never answered");
+  expect(said()).toBe("No answer from the source: Recover may have gone through, so it is not sent again.");
   expect(sent, "sent once").toHaveLength(1);
   expect(field(name).value).toBe("released");
 
@@ -166,7 +166,7 @@ test("with the source silent Recover fails at once and keeps the edit; one with 
   press(button("Recover"));
   press(dialogButton("Recover"));
   await until(() => said()?.startsWith("Harbour yard did not answer") === true, "Recover waited for a silent yard");
-  expect(said()).toBe("Harbour yard did not answer, so nothing was saved: the yard did not answer within 30 s");
+  expect(said()).toBe("Harbour yard did not answer, so Recover was not sent: the yard did not answer within 30 s");
   expect(sent, "nothing sent to a silent yard").toHaveLength(1);
   expect(field(name).value).toBe("released again");
 });
