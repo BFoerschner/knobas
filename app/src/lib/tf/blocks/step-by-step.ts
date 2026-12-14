@@ -11,6 +11,8 @@ import type { ValueColumn, ValueWrite, ViewWindow } from "../../ipc/entity";
 import { thousands } from "../counted";
 import { keptBy, loopParts, repeats, type LoopParts, type Repeat } from "./loop-own";
 import { placedWrites, type ValuesBlock } from "./values-by-step";
+import { problem, problemStep } from "./step-calls";
+import { entryClock } from "./timeline";
 
 /** The block's `view` that draws it *Step by step*, and the one that draws its *Changes* (`knobas_source::view`). */
 export const STEP_BY_STEP = "step_by_step";
@@ -123,6 +125,23 @@ export function walk(
   for (let n = at + by; n >= 0 && n < list.length; n += by) if (drawn[n]) return list[n]!;
   return null;
 }
+
+/** *Step by step*'s switches that hide rows (#2944, #2945): *Only problems*, *Every step open*, and the rows a press closed with it on. */
+export interface Hides {
+  problems: boolean;
+  every: boolean;
+  closed: ReadonlySet<string>;
+}
+
+/**
+ * Whether *Step by step* draws `row`, a pass of `step` or `step` itself, as `walk` asks it: with *Only problems*, a step
+ * that is a problem or holds a pass that is one, and of a loop only its passes that are; with *Every step open*, no pass
+ * of a loop a press closed (#2944, #2945).
+ */
+export const drawnBy =
+  ({ problems, every, closed }: Hides) =>
+  (row: StepRow, step: StepRow): boolean =>
+    (!problems || problemStep(step.column)) && (row.pass === null || ((!problems || problem(row.column)) && (!every || !closed.has(step.key))));
 
 /** What an open step shows: its parameters passed in and handed back, and what it set in the item. */
 export interface StepGroups {
@@ -265,9 +284,17 @@ export function lengthWords(ms: number): string {
 /** When a step began, said as the time since the run began: `+5 ms`. */
 export const sinceWords = (began: number, run: { from: number }): string => `+${lengthWords(began - run.from)}`;
 
-/** When a step began on the clock, as *Clock times* says it (#2944): `12:59:40.500`, in the reader's zone, 24 hours. */
-export function clockWords(at: number): string {
-  const day = new Date(at);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${two(day.getHours())}:${two(day.getMinutes())}:${two(day.getSeconds())}.${String(day.getMilliseconds()).padStart(3, "0")}`;
+/**
+ * When something happened, as *Step by step*'s and *Changes*' *Began* and *Changes*' *At* say it: the time since the run
+ * began (`+5 ms`), or on the clock where *Clock times* is on or the run says no beginning, as the timeline says it
+ * (`entryClock`, #2944): `12:59:40` and its milliseconds, `.500`, drawn quieter. `null` for no instant.
+ */
+export function whenWords(at: string | undefined, clock: boolean, run: { from: number } | null): { words: string; ms: string } | null {
+  const instant = at === undefined ? NaN : Date.parse(at);
+  if (Number.isNaN(instant)) return null;
+  if (clock || run === null) {
+    const { clock: words, ms } = entryClock(at!);
+    return { words, ms };
+  }
+  return { words: sinceWords(instant, run), ms: "" };
 }

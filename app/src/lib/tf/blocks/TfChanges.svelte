@@ -18,15 +18,15 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
-  import { keyHint } from "../../shell/platform";
   import { runClock } from "../builds/run-clock.svelte";
   import { filterKeys } from "../filter-keys";
   import { held, nameButton, wasHeld } from "./TfHeldValue.svelte";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import type { PageSwitches } from "../adapter-page/page-switches.svelte";
-  import { BEFORE_KEY, foldedRows, GROUPS, groupOf, loopParts, shownWords, tally, walkChanges, type FoldedRow, type Group } from "./changes-folded";
-  import { isLoop, lengthWords, openRow, passWords, running, runLength, sinceWords, stepRows, stepTimes, timesWords, type StepRow } from "./step-by-step";
-  import { entryClock } from "./timeline";
+  import { BEFORE_KEY, foldedRows, GROUPS, groupOf, listedBy, loopParts, shownWords, tally, type FoldedRow, type Group } from "./changes-folded";
+  import { isLoop, running, runLength, stepRows, walk, whenWords, type StepRow } from "./step-by-step";
+  import { joinStepKeys, keepInView, stepPick } from "./step-pick.svelte";
+  import { stepHead, stepKeys } from "./TfStepRow.svelte";
   import { columnWords, windowWords, type ValuesBlock } from "./values-by-step";
   import { DRAWN, narrowed, rowPressed, type Change, type OpenHistory } from "./values-views";
 
@@ -69,15 +69,16 @@
   const owned = $derived(switches.own ? changes.filter(({ write }) => write.side === undefined) : changes);
   const filtering = $derived(filter.trim() !== "");
   const shown = $derived(narrowed(owned, filter));
-  const folded = $derived(foldedRows(stepRows(block), shown, columnWords({ columns: [], before: block.before?.label }, -1)));
-  /** The rows `pick`, `J` and `K` reach: every step listed, not what stood before the first. */
-  const rows = $derived(folded.map(({ row }) => row).filter(({ key }) => key !== BEFORE_KEY));
+  /** Every step of the block, as *Step by step* has them: `pick` opens one of these, listed here or not. */
+  const steps = $derived(stepRows(block));
+  const folded = $derived(foldedRows(steps, shown, columnWords({ columns: [], before: block.before?.label }, -1)));
+  /** Whether a step is listed, not what stood before the first: the keys strip shows where one is. */
+  const listing = $derived(folded.some(({ row }) => row.key !== BEFORE_KEY));
 
-  let own = $state<string | null>(null);
-  const writes = $derived(place !== null && block.pick !== undefined);
-  const picked = $derived(writes ? (place!.values(block.pick!)[0] ?? null) : own);
-  const opened = $derived(openRow(rows, picked, block.window));
-  const openKey = $derived(opened === null ? null : (opened.pass ?? opened.step).key);
+  const pick = stepPick(() => ({ block, place, rows: steps }));
+  /** The open step and pass, among every step: one that wrote nothing is open and has no row (#2948, S2). */
+  const opened = $derived(pick.open);
+  const openKey = $derived(pick.openKey);
 
   /**
    * The rows a press closed that *Every step open* or the filter opened; the row of the writes before the first step,
@@ -99,10 +100,7 @@
   }
 
   /** Opens the step keyed `key`, closing the picked one; `null` closes it. */
-  function write(key: string | null) {
-    if (writes) place!.go(block.pick!, key === null ? [] : [key]);
-    else own = key;
-  }
+  const write = (key: string | null) => pick.write(key);
   function toggle(row: StepRow, writes: readonly Change[]) {
     const { key } = row;
     if (key === BEFORE_KEY) {
@@ -129,77 +127,33 @@
     if (rowPressed(event) !== null) toggle(row, writes);
   }
 
-  /** The steps the keys opened that the address does not name yet, oldest first, as on *Step by step* (#2943). */
-  let going: string[] = [];
-  $effect(() => {
-    const landed = openKey;
-    untrack(() => {
-      const at = landed === null ? -1 : going.indexOf(landed);
-      going = at < 0 ? [] : going.slice(at + 1);
-    });
-  });
-  // `J`, `K`, `↑` and `↓` walk the listed rows while *Changes* is drawn, as they walk *Step by step*'s, past a pass that wrote nothing.
-  $effect(() => {
-    if (keys === null) return;
-    const host = keys;
-    return untrack(() =>
-      host.join({
-        step: (by) => {
-          // From a step that wrote nothing, which has no row here, the walk goes on from the step `pick` names.
-          const next = walkChanges(folded, going.at(-1) ?? openKey ?? picked, by, block.window);
-          if (next === null) return false;
-          going.push(next.key);
-          write(next.key);
-          return true;
-        },
-      }),
-    );
-  });
+  // `J`, `K`, `↑` and `↓` walk the listed rows while *Changes* is drawn with *Step by step*'s `walk`, over every step and
+  // landing only on a listed one: past a pass that wrote nothing, and from a step that wrote nothing, which *Step by step*
+  // opened and has no row here, to the listed row next to it.
+  joinStepKeys(
+    () => keys,
+    pick,
+    (from, by) => walk(steps, from, by, block.window, false, listedBy(folded)),
+  );
 
   const live = $derived(block.columns.some(running));
   const now = $derived(live ? runClock.now : Date.now());
   const run = $derived(runLength(block.columns, now));
   /** When something happened: since the run began, or the clock's time where *Clock times* is on or the run says no beginning. */
-  function when(at: string | undefined): { words: string; ms: string } | null {
-    if (at === undefined) return null;
-    const instant = Date.parse(at);
-    if (Number.isNaN(instant)) return null;
-    if (switches.clock || run === null) {
-      const { clock, ms } = entryClock(at);
-      return { words: clock, ms };
-    }
-    return { words: sinceWords(instant, run), ms: "" };
-  }
+  const when = (at: string | undefined) => whenWords(at, switches.clock, run);
 
   let table = $state<HTMLElement>();
-  $effect(() => {
-    if (opened === null || table === undefined) return;
-    untrack(() => table?.querySelector(".tf-chg-picked")?.scrollIntoView?.({ block: "nearest" }));
-  });
+  keepInView(() => table, pick, ".tf-chg-picked");
 
   const sign = (group: Group) => GROUPS.find(([one]) => one === group)!;
 </script>
 
 {#snippet line({ row, writes }: FoldedRow, on: boolean)}
-  {@const times = stepTimes(row.column)}
   {@const loop = row.pass === null && isLoop(row.column)}
-  {@const kind = [row.column.kind, loop ? row.column.loop : undefined].filter((said) => said !== undefined).join(", ")}
   {@const { set, counts } = tally(writes, block.columns[row.at]?.keeps)}
-  {@const began = when(row.column.began)}
   <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
   <tr class={["tf-sbs-row", "tf-chg-row", `tf-sbs-${row.column.tone}`, { "tf-sbs-on": on, "tf-chg-picked": openKey === row.key, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row, writes)}>
-    <td class="tf-sbs-fold" aria-hidden="true">{#if row.pass === null}{@render chevron(on)}{/if}</td>
-    <td class="tf-sbs-num tf-mono">{#if row.pass === null}{row.column.number ?? ""}{:else}<span aria-hidden="true">{@render chevron(on)}</span>{/if}</td>
-    <th class="tf-sbs-step" scope="row">
-      {#if row.pass !== null}
-        {@const said = passWords(row.pass)}
-        <button type="button" class="tf-sbs-name" aria-expanded={on}>{#if said !== null}<span class="tf-sbs-of">{said}</span>{" "}{/if}<span class="tf-sbs-label tf-mono">{row.column.label}</span></button>
-      {:else}
-        <button type="button" class="tf-sbs-name" aria-expanded={on}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, block.window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind tf-dim">{kind}</span>{/if}
-      {/if}
-    </th>
-    <td class="tf-sbs-t tf-mono">{#if began !== null}<time datetime={row.column.began}>{began.words}{#if began.ms !== ""}<span class="tf-vbs-ms">{began.ms}</span>{/if}</time>{/if}</td>
-    <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
+    {@render stepHead(row, on, block.window, when(row.column.began), now)}
     <!-- The counts never give way to the names, which end in an ellipsis with all of them in their title. -->
     <td class="tf-chg-sum">
       <span class="tf-chg-line">
@@ -211,8 +165,6 @@
     </td>
   </tr>
 {/snippet}
-
-{#snippet chevron(unfolded: boolean)}<svg width="10" height="10" viewBox="0 0 10 10"><path d={unfolded ? "M2 3.5 5 6.5 8 3.5" : "M3.5 2 6.5 5 3.5 8"} fill="none" stroke="currentColor" stroke-width="1.5" /></svg>{/snippet}
 
 <!-- An open row's writes, in order, or a loop's own between its passes. -->
 {#snippet list(writes: readonly Change[], pass: boolean)}
@@ -259,12 +211,7 @@
       <button type="button" aria-pressed={switches.every} onclick={() => flip("every", !switches.every)}>Every step open</button>
     </div>
     <span class="tf-vbs-says tf-chg-count">{shownWords(shown.length, changes.length)}</span>
-    {#if keys !== null && rows.length > 0}
-      <p class="tf-sbs-keys">
-        <span title="Open the next and the previous step"><kbd>J</kbd> <kbd>K</kbd> step</span>
-        {#if keys.walks()}<span title="The next and the previous row of the table this was opened from"><kbd>{keyHint("⇧J")}</kbd> <kbd>{keyHint("⇧K")}</kbd> row</span>{/if}
-      </p>
-    {/if}
+    {#if keys !== null && listing}{@render stepKeys(keys)}{/if}
     {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
   </div>
   {#if folded.length === 0}

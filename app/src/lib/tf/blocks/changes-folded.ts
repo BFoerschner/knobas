@@ -2,12 +2,13 @@
  * What the folded *Changes* draws of a *values by step* block (spec #2939, #2948; CONTEXT.md *values by step*), apart
  * from how `TfChanges.svelte` lays it out: a row per step that wrote something, what it set and its counts, and an open
  * loop's passes that wrote something between its own writes. The rows are *Step by step*'s (`step-by-step.ts`), so `pick`
- * means the same on both tabs, and `J` and `K` walk them, past the ones *Changes* lists no row for. All of it is the block's own data: knobas counts, and the adapter hands nothing for it.
+ * means the same on both tabs, and `J` and `K` walk them with its `walk`, past the ones *Changes* lists no row for
+ * ({@link listedBy}). All of it is the block's own data: knobas counts, and the adapter hands nothing for it.
  */
 import type { ValueColumn, ViewWindow, WriteSide } from "../../ipc/entity";
 import { counted, thousands } from "../counted";
 import { keptBy } from "./loop-own";
-import { openRow, passRows, type StepRow } from "./step-by-step";
+import { passRows, type StepRow } from "./step-by-step";
 import type { Change } from "./values-views";
 
 /** The three groups a write falls in, as *Step by step* opens them: passed in, came back, and set in the item. */
@@ -102,32 +103,14 @@ export function loopParts({ row, writes }: FoldedRow, window: ViewWindow | undef
 export const shownWords = (shown: number, all: number): string => (shown === all ? counted(all, "write", "writes", thousands) : `${thousands(shown)} of ${counted(all, "write", "writes", thousands)}`);
 
 /**
- * The row `J` (`by` 1) or `K` (-1) opens from the one keyed `from`, as *Step by step*'s `walk` does over the rows
- * *Changes* lists: every step that wrote something, and the passes listed under the loop `from` stands in or on. From a
- * step or a pass that has no row here (it wrote nothing, and *Step by step* opened it), the walk goes on from where it
- * stands, by its entry: the next listed row after it or the one before it. `null` at an end; the first or the last row
- * from none.
+ * Whether *Changes* lists `row`, as *Step by step*'s `walk` asks of the step `step` it stands in: a step that wrote one
+ * of the folded rows' writes, and a pass of such a loop that wrote one. `walk` steps over the rest, so `J` and `K` go on
+ * from a step or a pass *Step by step* opened that has no row here (it wrote nothing) to the listed row next to it.
  */
-export function walkChanges(folded: readonly FoldedRow[], from: string | null, by: 1 | -1, window: ViewWindow | undefined): StepRow | null {
-  const steps = folded.filter(({ row }) => row.key !== BEFORE_KEY);
-  const open = openRow(
-    steps.map(({ row }) => row),
-    from,
-    window,
-  );
-  const list = steps.flatMap((one) => (one.row === open?.step ? [one.row, ...(loopParts(one, window) ?? []).flatMap((part) => ("pass" in part ? [part.pass] : []))] : [one.row]));
-  if (from === null) return (by === 1 ? list[0] : list.at(-1)) ?? null;
-  const at = list.findIndex(({ key }) => key === from);
-  if (at >= 0) return list[at + by] ?? null;
-  if (open === null) {
-    // A step that wrote nothing, or a pass of a loop that wrote nothing: `pick`'s entry, or its loop's before the `/`.
-    const entry = Number(from.split("/")[0]);
-    if (!Number.isFinite(entry)) return null;
-    return (by === 1 ? list.find(({ column }) => column.first > entry) : list.filter(({ column }) => column.first < entry).at(-1)) ?? null;
-  }
-  if (open.pass === null) return null;
-  const { first } = open.pass.column;
-  if (by === 1) return list.find(({ column }) => column.first > first) ?? null;
-  // Back to the listed pass before it, else to its loop.
-  return list.filter((row) => row.pass !== null && row.column.first < first).at(-1) ?? open.step;
+export function listedBy(folded: readonly FoldedRow[]): (row: StepRow, step: StepRow) => boolean {
+  const steps = new Map(folded.filter(({ row }) => row.key !== BEFORE_KEY).map(({ row, writes }) => [row.key, writes]));
+  return (row, step) => {
+    const writes = steps.get(step.key);
+    return writes !== undefined && (row.pass === null || writes.some(({ write }) => holds(row.column, write.entry)));
+  };
 }

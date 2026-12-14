@@ -14,8 +14,11 @@ export const rowTone = (column: ValueColumn): Tone => (column.lines?.some(({ ton
 /** Whether a column is a problem: its tone is `err` or `warn`, or it has a line. */
 export const problem = (column: ValueColumn): boolean => column.tone === "err" || column.tone === "warn" || (column.lines?.length ?? 0) > 0;
 
+/** Whether *Only problems* keeps a step's row: it is a problem, or it is a loop one of whose passes is. */
+export const problemStep = (column: ValueColumn): boolean => problem(column) || (column.passes ?? []).some(problem);
+
 /** The rows *Only problems* keeps where `only`: a problem step, and a loop where it or one of its passes is one. */
 export function problemRows(rows: readonly StepRow[], only: boolean): StepRow[] {
   if (!only) return [...rows];
-  return rows.filter(({ column }) => problem(column) || (column.passes ?? []).some(problem));
+  return rows.filter(({ column }) => problemStep(column));
 }

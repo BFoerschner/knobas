@@ -36,9 +36,7 @@
     lighter (`loop-own.ts`).
 -->
 <script lang="ts">
-  import { untrack } from "svelte";
   import type { PageLink } from "../../ipc/entity";
-  import { keyHint } from "../../shell/platform";
   import { runClock } from "../builds/run-clock.svelte";
   import type { StepsHost, ViewStateHost } from "./TfBlocks.svelte";
   import TfStepGroups from "./TfStepGroups.svelte";
@@ -50,26 +48,24 @@
   import { panelOf } from "./step-panel";
   import { chipHref as hrefOfChip } from "./chip-href";
   import TfChip from "./TfChip.svelte";
-  import { problem, problemRows, rowTone } from "./step-calls";
+  import { problemRows, rowTone } from "./step-calls";
+  import { joinStepKeys, keepInView, stepPick } from "./step-pick.svelte";
+  import { stepHead, stepKeys } from "./TfStepRow.svelte";
   import type { Chip, ValueLine } from "../../ipc/entity";
   import {
     barOf,
-    clockWords,
+    drawnBy,
     isLoop,
-    lengthWords,
     keptOnly,
     openGroups,
-    openRow,
     ownGroups,
     passRows,
-    passWords,
     running,
     runLength,
-    sinceWords,
     stepRows,
     stepTimes,
-    timesWords,
     walk,
+    whenWords,
     type OpenRows,
     type StepGroups,
     type StepRow,
@@ -105,18 +101,16 @@
   const closed = new SvelteSet<string>();
 
   const rows = $derived(stepRows(block));
-  /** The rows drawn: every one, or with *Only problems* those with a problem (#2945). `J` and `K` walk these. */
+  /** The steps drawn: every one, or with *Only problems* those with a problem (#2945). */
   const drawn = $derived(problemRows(rows, problems));
-  const shownKeys = $derived(new Set(drawn.map(({ key }) => key)));
+  /** Whether a row is drawn, a pass under its step too: `J` and `K` land only on these. */
+  const shows = $derived(drawnBy({ problems, every, closed }));
   /** A loop's passes drawn under it: with *Only problems*, those with a problem. */
-  const passesOf = (row: StepRow): StepRow[] => passRows(row, block.window).filter((pass) => !problems || problem(pass.column));
-  /** The open step where the block's pick can't be written to an address: a detail, or a block that names no key. */
-  let own = $state<string | null>(null);
-  const writes = $derived(place !== null && block.pick !== undefined);
-  const picked = $derived(writes ? (place!.values(block.pick!)[0] ?? null) : own);
-  const open = $derived(openRow(rows, picked, block.window));
+  const passesOf = (row: StepRow): StepRow[] => passRows(row, block.window).filter((pass) => shows(pass, row));
+  const pick = stepPick(() => ({ block, place, rows }));
+  const open = $derived(pick.open);
   /** The key of the open row: the open pass's, else its step's. */
-  const openKey = $derived(open === null ? null : (open.pass ?? open.step).key);
+  const openKey = $derived(pick.openKey);
   const groups = $derived(openGroups(block, open));
   /** What the panel lists, as the open row left the item (#2944). */
   const panel = $derived(paneled ? panelOf(block, open) : null);
@@ -130,11 +124,7 @@
   const now = $derived(live ? runClock.now : Date.now());
   const run = $derived(runLength(block.columns, now));
 
-  /** Opens the step keyed `key`, closing the open one; `null` closes every one. */
-  function write(key: string | null) {
-    if (writes) place!.go(block.pick!, key === null ? [] : [key]);
-    else own = key;
-  }
+  const write = (key: string | null) => pick.write(key);
   /** Opens `row`, closing the open one, or closes it where it is the open one: a pass closes to its loop. */
   function toggle(row: StepRow) {
     if (every) {
@@ -148,39 +138,15 @@
     if (openKey !== row.key) write(row.key);
     else write(row.pass === null ? null : open!.step.key);
   }
-  /**
-   * The steps the keys opened that the address does not name yet, oldest first (#2943): a press moves on from the last
-   * of them, so presses faster than the address lands each move one step.
-   */
-  let going: string[] = [];
-  // The address landed: the keys up to the one it names are done, and one it names that no key wrote ends them all.
-  $effect(() => {
-    const landed = openKey;
-    untrack(() => {
-      const at = landed === null ? -1 : going.indexOf(landed);
-      going = at < 0 ? [] : going.slice(at + 1);
-    });
-  });
-  // `J`, `K`, `↑` and `↓` reach the steps while they are drawn (#2943): the page's keys, never the adapter's.
-  $effect(() => {
-    if (keys === null) return;
-    const host = keys;
-    return untrack(() =>
-      host.join({
-        step: (by) => {
-          const from = going.at(-1) ?? openKey;
-          // Over every row, landing only on one drawn: a row *Only problems* hides and a pass of a loop closed with every
-          // step open are stepped over, and from a row hidden since it opened the keys still move.
-          const next = walk(rows, from, by, block.window, every, (row, step) => shownKeys.has(step.key) && (row.pass === null || ((!problems || problem(row.column)) && (!every || !closed.has(step.key)))));
-          if (next === null) return false;
-          closed.delete(next.key);
-          going.push(next.key);
-          write(next.key);
-          return true;
-        },
-      }),
-    );
-  });
+  // `J`, `K`, `↑` and `↓` reach the steps while they are drawn (#2943), over every row, landing only on one drawn: a row
+  // *Only problems* hides and a pass of a loop closed with every step open are stepped over, and from a row hidden since
+  // it opened the keys still move. The row a key opens is no longer closed.
+  joinStepKeys(
+    () => keys,
+    pick,
+    (from, by) => walk(rows, from, by, block.window, every, shows),
+    (row) => closed.delete(row.key),
+  );
   /** Puts a step's bar at its place on the run's length, through the CSSOM: the CSP refuses an inline `style`. */
   const spanAt =
     ({ left, width }: { left: number; width: number }) =>
@@ -198,10 +164,7 @@
 
   // The open step is brought into view: the one the address names as the table first draws, and each a key opens.
   let table = $state<HTMLElement>();
-  $effect(() => {
-    if (open === null || table === undefined) return;
-    untrack(() => table?.querySelector(".tf-sbs-on")?.scrollIntoView?.({ block: "nearest" }));
-  });
+  keepInView(() => table, pick, ".tf-sbs-on");
 </script>
 
 <!-- A row: `on` where it is the one open, `unfolded` where it shows what is under it, a loop's passes too. -->
@@ -209,23 +172,10 @@
   {@const times = stepTimes(row.column)}
   {@const loop = row.pass === null && isLoop(row.column)}
   {@const pieces = loop ? (row.column.passes ?? []).map(stepTimes) : [times]}
-  {@const kind = [row.column.kind, loop ? row.column.loop : undefined].filter((said) => said !== undefined).join(", ")}
   <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
   <tr class={["tf-sbs-row", `tf-sbs-${rowTone(row.column)}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row)}>
-    <!-- A pass's fold stands where a step's number does, set in under its loop. -->
-    <td class="tf-sbs-fold" aria-hidden="true">{#if row.pass === null}{@render chevron(unfolded)}{/if}</td>
-    <td class="tf-sbs-num tf-mono">{#if row.pass === null}{row.column.number ?? ""}{:else}<span aria-hidden="true">{@render chevron(unfolded)}</span>{/if}</td>
-    <th class="tf-sbs-step" scope="row">
-      {#if row.pass !== null}
-        {@const said = passWords(row.pass)}
-        <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{#if said !== null}<span class="tf-sbs-of">{said}</span>{" "}{/if}<span class="tf-sbs-label tf-mono">{row.column.label}</span></button>
-      {:else}
-        <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, block.window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind tf-dim">{kind}</span>{/if}
-      {/if}
-      {#if (row.column.lines?.length ?? 0) > 0}{@render lines(unfolded ? row.column.lines! : row.column.lines!.slice(0, 1))}{/if}
-    </th>
-    <td class="tf-sbs-t tf-mono">{#if times.began !== null && run !== null}<time datetime={row.column.began}>{clock ? clockWords(times.began) : sinceWords(times.began, run)}</time>{/if}</td>
-    <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
+    {#snippet under()}{#if (row.column.lines?.length ?? 0) > 0}{@render lines(unfolded ? row.column.lines! : row.column.lines!.slice(0, 1))}{/if}{/snippet}
+    {@render stepHead(row, unfolded, block.window, run === null ? null : whenWords(row.column.began, clock, run), now, under)}
     <td class="tf-sbs-run">
       {#if run !== null && times.began !== null}
         <span class="tf-sbs-span">
@@ -250,8 +200,6 @@
   </ul>
 {/snippet}
 
-{#snippet chevron(unfolded: boolean)}<svg width="10" height="10" viewBox="0 0 10 10"><path d={unfolded ? "M2 3.5 5 6.5 8 3.5" : "M3.5 2 6.5 5 3.5 8"} fill="none" stroke="currentColor" stroke-width="1.5" /></svg>{/snippet}
-
 {#snippet opened(groups: StepGroups, pass: boolean)}
   <tr class={["tf-sbs-open", { "tf-sbs-pass": pass }]}>
     <td colspan="7"><TfStepGroups {groups} {item} {hrefOf} /></td>
@@ -269,12 +217,7 @@
           {@render pill("step_by_step.panel", paneled, `Values of the ${item}`, `Show the ${item}'s values beside the steps`)}
         </div>
       {/if}
-      {#if keys !== null && rows.length > 0}
-        <p class="tf-sbs-keys">
-          <span title="Open the next and the previous step"><kbd>J</kbd> <kbd>K</kbd> step</span>
-          {#if keys.walks()}<span title="The next and the previous row of the table this was opened from"><kbd>{keyHint("⇧J")}</kbd> <kbd>{keyHint("⇧K")}</kbd> row</span>{/if}
-        </p>
-      {/if}
+      {#if keys !== null && rows.length > 0}{@render stepKeys(keys)}{/if}
       {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
     </div>
   {/if}
