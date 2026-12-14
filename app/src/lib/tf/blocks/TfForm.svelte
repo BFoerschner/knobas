@@ -37,6 +37,14 @@
   lives in this component alone and goes with it: *Discard*, or the form gone, drops a *Save* or *Test* still waiting
   behind the source's four reads in flight, never sent, and frees the form at once; the answer of one already out lands
   nowhere.
+
+  **Direct only, the ask and the address after** (spec #2879, #2882). A *Save* the page's adapter declares direct only
+  (`host.directOnly`) is always sent directly, whatever changed, as a direct write: *Recovering…* in its button's words
+  where *Saving…* stands, and its answer in them (*Not recovered: <reason>*). A *Save* that carries an ask asks once on
+  the press, its sentence head completed with the changed fields by their labels (*Recover transfer 4711 with changes
+  to status?*): in a dialog of the form's own where it goes directly, as the queued write's own sentence otherwise.
+  Where the form names an address after, a direct write that is done drops the edit, which the source now holds, and
+  the page opens that view state (`viewState.openAt`), its *Overview*; without one the form stays and is read again.
 -->
 <script lang="ts">
   import { onMount } from "svelte";
@@ -44,8 +52,9 @@
   import type { DirectReply } from "../../ipc/sources";
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
+  import TfDialog from "../settings/TfDialog.svelte";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { changedLine, changedValues, directFields, directShape, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, changedValues, directFields, directShape, doingOf, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, writeWords, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -72,9 +81,21 @@
 
   const id = $props.id();
   const saveLabel = $derived(block.save.label ?? "Save");
-  /** A secret is typed: *Save* is a direct write (#2875). */
-  const writesDirect = $derived(secretChanged(block.fields, edits));
-  const blocked = $derived(saveBlocked(block, edits) ?? (writesDirect && host.direct === undefined ? "A secret is saved from its page." : null));
+  /** The page's adapter declares *Save* direct only (#2882): it is always sent directly, never queued. */
+  const directOnly = $derived(host.directOnly?.(block.save.id) ?? false);
+  /** A secret is typed (#2875), or *Save* is direct only (#2882): *Save* is a direct write. */
+  const writesDirect = $derived(directOnly || secretChanged(block.fields, edits));
+  const blocked = $derived(
+    saveBlocked(block, edits) ?? (writesDirect && host.direct === undefined ? (directOnly ? `${saveLabel} is sent from its page.` : "A secret is saved from its page.") : null),
+  );
+  /** What *Save* asks once on the press (#2882); `null` where it carries no ask. */
+  const ask = $derived(askOf(block, edits));
+  /** Whether the ask of a *Save* sent directly is open. */
+  let asking = $state(false);
+  /** A direct write's words: its button's where it is direct only (#2882), else slice 5's *Save* (#2875). */
+  const saveWords = $derived(directOnly ? writeWords(saveLabel) : SAVE_WORDS);
+  /** What stands while a direct write is out: *Recovering…*, *Saving…*. */
+  const doing = $derived(directOnly ? doingOf(saveLabel) : SAVING);
   const changed = $derived(changedValues(block.fields, edits));
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
   const countLine = $derived(changedLine(edits.size));
@@ -83,7 +104,8 @@
     write_op: "source_action",
     label: saveLabel,
     fields: [],
-    confirm: null,
+    // A queued *Save* that asks (#2882) asks in the write's own dialog.
+    confirm: ask,
     primary: true,
     danger: false,
     entity: block.item ?? null,
@@ -204,8 +226,9 @@
 
   function save(): void {
     if (blocked !== null || saving) return;
-    if (writesDirect) void saveDirect();
-    else host.act(action, on);
+    if (!writesDirect) host.act(action, on);
+    else if (ask !== null) asking = true;
+    else void saveDirect();
   }
 
   /**
@@ -218,12 +241,26 @@
     forgetSaid();
     const round = discards;
     saving = true;
-    said = SAVING;
+    said = doing;
     saidFor = "save";
-    const { answer, done } = await callDirect(direct, block.save.id, SAVE_WORDS);
+    const { answer, done } = await callDirect(direct, block.save.id, saveWords);
     // Discarded while it was out: nothing of the edit is left to keep or drop, the form was freed then, and nobody waits
     // for the answer.
     if (round !== discards) return;
+    // Done, with an address after (#2882): the source holds the edit now, so nothing of it is kept, and the page opens
+    // that view state.
+    const after = block.after;
+    const openAt = host.viewState?.openAt;
+    if (done && after !== undefined && openAt !== undefined) {
+      edits = new Map();
+      began = new Map();
+      shown = new Set();
+      saving = false;
+      said = answer;
+      saidFor = "save";
+      openAt(after);
+      return;
+    }
     if (done) {
       const secret = new Set(block.fields.filter((field) => field.kind.type === "secret").map((field) => field.id));
       edits = new Map([...edits].filter(([field]) => !secret.has(field)));
@@ -349,12 +386,30 @@
         type="button"
         class="tf-btn tf-sm tf-ghost"
         aria-disabled={edits.size === 0 || saving ? "true" : undefined}
-        title={edits.size === 0 ? "Nothing to reset." : saving ? "Saving…" : undefined}
+        title={edits.size === 0 ? "Nothing to reset." : saving ? doing.text : undefined}
         onclick={() => {
           if (edits.size > 0) reset();
         }}>Reset</button
       >
-      <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null || saving ? "true" : undefined} title={blocked ?? (saving ? "Saving…" : undefined)} onclick={save}>{saveLabel}</button>
+      <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null || saving ? "true" : undefined} title={blocked ?? (saving ? doing.text : undefined)} onclick={save}>{saveLabel}</button>
     </span>
   </div>
 </section>
+
+{#if asking && ask !== null}
+  <!-- The ask of a *Save* sent directly (#2882), asked once: confirmed, it goes; *Cancel* keeps the edit. -->
+  <TfDialog title={saveLabel} onclose={() => (asking = false)}>
+    {#snippet body()}<p>{ask}</p>{/snippet}
+    {#snippet footer()}
+      <button type="button" class="tf-btn tf-ghost" onclick={() => (asking = false)}>Cancel</button>
+      <button
+        type="button"
+        class="tf-btn tf-primary"
+        onclick={() => {
+          asking = false;
+          void saveDirect();
+        }}>{saveLabel}</button
+      >
+    {/snippet}
+  </TfDialog>
+{/if}

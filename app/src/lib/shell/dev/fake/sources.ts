@@ -15,7 +15,7 @@ import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PipeStep, Sho
 import { fakeLaneDirect, widenLaneForms } from "./views/lane-settings";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
-import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, fakeYardCounts, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -659,6 +659,8 @@ function installedPages(hidden: ReadonlySet<string>): InstalledPage[] {
                 .sort((a, b) => a.id.localeCompare(b.id)),
               // Where its kinds' items open (#2740): the fixture's transfers, on the fixture's own page.
               item_paths: claim.role === FIXTURE_PAGE_ROLE ? { ...FIXTURE_ITEM_PATHS } : {},
+              // What its adapter declares direct only (#2882): a waiting transfer's recovery with changes.
+              direct_only: claim.role === FIXTURE_PAGE_ROLE ? [RECOVER_WITH_CHANGES] : [],
               hidden: hidden.has(claim.role),
             },
           ]
@@ -1019,7 +1021,8 @@ export function handlers(): Handlers {
       return view;
     },
     // A form's *Test* (#2874): sent directly, answered at once, kept nowhere, as the fixture answers it.
-    direct_action: (args) => fakeLaneDirect(args["action"] as DirectAction),
+    // A transfer's *Recover with changes…* (#2882), else a lane's *Test* or direct *Save*.
+    direct_action: (args) => fakeYardDirect(args["action"] as DirectAction) ?? fakeLaneDirect(args["action"] as DirectAction),
     // A transfer's message (#2842): its bytes, and the steps the fake knows run on them, as the fixture's.
     loose_bytes: (args) => {
       const at = args["at"] as LooseAt;

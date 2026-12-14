@@ -540,6 +540,7 @@
       href: (key, values) => pageHash(section, source?.id ?? sourceId ?? "", place.path, withState(place.state, key, values)),
       go: (key, values, replace = false) => go(withState(place.state, key, values), replace),
       hrefAt: (state) => pageHash(section, source?.id ?? sourceId ?? "", place.path, state),
+      openAt: (state) => go(state, false),
       enter: (key, values, replace = false) => {
         const state = withState(place.state, key, values);
         if (page !== undefined && source !== undefined) entered = JSON.stringify([source.id, { page: page.role, path: place.path, state }]);
@@ -555,6 +556,7 @@
     act: (action, on) => writes.act(action, on),
     echo: (actions, on) => writes.echoAt(actions, on),
     direct: sendDirect,
+    directOnly: (id) => page?.direct_only.includes(id) ?? false,
     bulk: (action, items, picked, queued) => writes.actAll(action, items, picked, queued),
     openRow: (rows, at, table, state = {}) => {
       const row = rows[at];

@@ -43,6 +43,8 @@
     enter: (key: string, values: readonly string[], replace?: boolean) => void;
     /** The address with view state `state` in place of its own, as a link's `href`: a *Steps* block's step (#2792). */
     hrefAt: (state: ViewState) => string;
+    /** Go to the address with view state `state` in place of its own: a form's address after (#2882). */
+    openAt?: (state: ViewState) => void;
   }
 
   /**
@@ -184,6 +186,11 @@
      * source is silent. Absent on a detail, which draws no *Test* and saves no secret.
      */
     direct?: ((call: DirectCall) => Promise<DirectReply>) | undefined;
+    /**
+     * Whether the page's adapter declares source action `id` **direct only** (spec #2879, #2882): never queued, so a
+     * form whose *Save* it is sends it directly whatever changed. Absent on a detail, which sends nothing directly.
+     */
+    directOnly?: ((id: string) => boolean) | undefined;
   }
 
   /** What the page keeps of a *values by step* block: the view the reader picked (#2863), for every item of it, and where they stood, per address. */

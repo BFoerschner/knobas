@@ -94,6 +94,28 @@ export function changedLine(changed: number): string | null {
   return `${changed} ${changed === 1 ? "value" : "values"} changed. Nothing is sent until you save.`;
 }
 
+/** The labels of the fields the reader changed, a typed secret's too, in the form's order (#2882). */
+export function changedLabels(fields: readonly FormField[], edits: Edits): string[] {
+  return fields.filter((field) => field.read_only !== true && markOf(field, edits) !== null).map((field) => field.label);
+}
+
+/** `words` as a reader says a list of them: *status*, *status and note*, *status, note and Gate code*. */
+function spokenList(words: readonly string[]): string {
+  return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
+}
+
+/**
+ * What *Save* asks once on the press (spec #2879, #2882): the adapter's sentence head completed with the changed fields
+ * by their labels, *Recover transfer 4711 with changes to status?*, or the head alone where none changed; `null` where
+ * *Save* carries no ask, which asks nothing, as in slice 5.
+ */
+export function askOf(block: FormBlock, edits: Edits): string | null {
+  const head = block.save.ask;
+  if (head === undefined) return null;
+  const labels = changedLabels(block.fields, edits);
+  return labels.length === 0 ? `${head}?` : `${head} with changes to ${spokenList(labels)}?`;
+}
+
 /** Why field `field` holds what can't be saved, said under it: a number that doesn't parse. `null` for none. */
 export function fieldProblem(field: FormField, edits: Edits): string | null {
   return field.kind.type === "number" && !isNumber(shownValue(field, edits)) ? "Not a number." : null;
@@ -204,6 +226,8 @@ export interface DirectWords {
   done: string;
   refused: string;
   failed: string;
+  /** What a call that got no answer says, in place of the source's words; absent: the source's. */
+  unanswered?: string;
 }
 
 /** *Test*'s words (#2874): it passed, *The test failed: <reason>*, *Could not test: <error>*. */
@@ -211,6 +235,39 @@ export const TEST_WORDS: DirectWords = { writes: false, done: "The test passed. 
 
 /** A direct *Save*'s words (#2875): *Saved.*, *Not saved: <reason>*, *Could not save: <error>*. */
 export const SAVE_WORDS: DirectWords = { writes: true, done: "Saved.", refused: "Not saved", failed: "Could not save" };
+
+/**
+ * `label`, a button's words, with its first word, the verb, made `-ing` or `-ed`: *Recover* as *Recovering* or
+ * *Recovered*, *Save* as *Saving* or *Saved* (a final `e` after another letter dropped first). The shell says a
+ * direct write in its button's words this way (#2882); a verb that doesn't take the regular endings reads oddly.
+ */
+function inflected(label: string, ending: "ing" | "ed"): string {
+  const [verb = "", ...rest] = label.split(" ");
+  const stem = /[^e]e$/i.test(verb) ? verb.slice(0, -1) : verb;
+  return [`${stem}${ending}`, ...rest].join(" ");
+}
+
+/** What the form says while a direct write by a button labelled `label` is out: *Saving…*, *Recovering…* (#2882). */
+export function doingOf(label: string): Said {
+  return { tone: "muted", text: `${inflected(label, "ing")}…` };
+}
+
+/**
+ * A direct write's words for a button labelled `label` (#2882): *Recovered.*, *Not recovered: <reason>*, *Could not
+ * recover: <error>*, and with no answer that it may have been recovered, so it is not sent again. *Save*'s are
+ * {@link SAVE_WORDS}, slice 5's.
+ */
+export function writeWords(label: string): DirectWords {
+  if (label === "Save") return SAVE_WORDS;
+  const done = inflected(label, "ed");
+  return {
+    writes: true,
+    done: `${done}.`,
+    refused: `Not ${done.toLowerCase()}`,
+    failed: `Could not ${label.toLowerCase()}`,
+    unanswered: `No answer from the source: it may have been ${done.toLowerCase()}, so it is not sent again.`,
+  };
+}
 
 /**
  * What a direct call answered, as the form says it in `words`, where the mockup's status line stands: the source's line,
@@ -224,7 +281,7 @@ export function saidOfReply(reply: DirectReply, words: DirectWords): Said {
     case "refused":
       return { tone: "err", text: `${words.refused}: ${reply.reason}` };
     case "unanswered":
-      return { tone: "warn", text: reply.message };
+      return { tone: "warn", text: words.unanswered ?? reply.message };
   }
 }
 
