@@ -47,6 +47,17 @@ test("J, K, ↓ and ↑ open the next and the previous step, stop at the ends, w
   expect(strip(), "opened from no list: the step keys alone").toBe("J K step");
 });
 
+test("presses faster than the address lands each move one step", async () => {
+  await openStepByStep(LOAD);
+  key("j");
+  key("j");
+  key("j");
+  await until(() => stepByStep.open() === "3", `three presses opened ${String(stepByStep.open())}`);
+  key("k");
+  key("k");
+  await until(() => stepByStep.open() === "1", `two back opened ${String(stepByStep.open())}`);
+});
+
 test("⇧J and ⇧K walk the yard's transfers on Variables and keep the tab; on Trace and Messages J and K still do", async () => {
   await openPage(YARD);
   await until(() => rowKeys().includes(LOAD), "the yard never drew the transfer");
