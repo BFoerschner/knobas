@@ -201,3 +201,23 @@ test.for([
   await until(() => location.hash.endsWith(`step=${lands}`), `${by} opened ${location.hash}, not step ${lands}`);
   await until(() => changes.open().join() === row, `${by} opened row ${changes.open().join()}, not ${row}`);
 });
+
+test("on a block without view, J and K walk the items on Changes as on every other view, and no row opens", async () => {
+  // Story 75 and #2943: a block without `view` draws as today, so its *Changes* folds but leaves J and K to the items.
+  await openPage(YARD, (handlers) => viewPicked("changes")(unfixedViews(handlers)));
+  await until(() => rowKeys().includes(LOAD), "the yard never drew the transfer");
+  const keys = rowKeys();
+  const next = keys[keys.indexOf(LOAD) + 1]!;
+  press(drawnRows()[keys.indexOf(LOAD)]!);
+  const tab = () => shown()?.querySelector<HTMLAnchorElement>('.tf-tabs a[href$="tab=variables"]') ?? null;
+  await until(() => location.hash === `${YARD}/transfer/${LOAD}` && tab() !== null, "the transfer never opened");
+  press(tab()!);
+  await until(() => changes().length === 5, "the changes never drew");
+  expect(valuesViews()).toEqual(["Grid", "At a step", "Changes*"]);
+  expect(shown()?.querySelector(".tf-chg .tf-sbs-keys"), "no keys strip: J and K are the items'").toBeNull();
+  key("j");
+  await until(() => location.hash === `${YARD}/transfer/${next}?tab=variables`, `J opened ${location.hash}, not the next transfer`);
+  expect(changes.open(), "J opened no row").toEqual([]);
+  key("k");
+  await until(() => location.hash === `${YARD}/transfer/${LOAD}?tab=variables`, `K opened ${location.hash}, not the transfer before`);
+});
