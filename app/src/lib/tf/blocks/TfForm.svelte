@@ -42,7 +42,8 @@
   (`host.directOnly`) is always sent directly, whatever changed, as a direct write: *Recovering…* in its button's words
   where *Saving…* stands, and its answer in them (*Not recovered: <reason>*). A *Save* that carries an ask asks once on
   the press, its sentence head completed with the changed fields by their labels (*Recover transfer 4711 with changes
-  to status?*): in a dialog of the form's own where it goes directly, as the queued write's own sentence otherwise.
+  to status?*): in the page's dialog (`host.confirm`) where it goes directly, as the queued write's own sentence
+  otherwise.
   Where the form names an address after, a direct write that is done drops the edit, which the source now holds, and
   the page opens that view state (`viewState.openAt`), its *Overview*; without one the form stays and is read again.
 -->
@@ -52,7 +53,6 @@
   import type { DirectReply } from "../../ipc/sources";
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
-  import TfDialog from "../settings/TfDialog.svelte";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
   import { askOf, changedLine, changedValues, directFields, directShape, doingOf, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, writeWords, type DirectWords, type FormBlock, type Said } from "./form";
 
@@ -90,8 +90,8 @@
   );
   /** What *Save* asks once on the press (#2882); `null` where it carries no ask. */
   const ask = $derived(askOf(block, edits));
-  /** Whether the ask of a *Save* sent directly is open. */
-  let asking = $state(false);
+  /** Whether the ask of a *Save* sent directly is open: a second press asks nothing more. */
+  let asking = false;
   /** A direct write's words: its button's where it is direct only (#2882), else slice 5's *Save* (#2875). */
   const saveWords = $derived(directOnly ? writeWords(saveLabel) : SAVE_WORDS);
   /** What stands while a direct write is out: *Recovering…*, *Saving…*. */
@@ -225,10 +225,19 @@
   onMount(() => () => waiting.abort());
 
   function save(): void {
-    if (blocked !== null || saving) return;
+    if (blocked !== null || saving || asking) return;
     if (!writesDirect) host.act(action, on);
-    else if (ask !== null) asking = true;
+    else if (ask !== null) void askThenSave(ask);
     else void saveDirect();
+  }
+
+  /** A *Save* sent directly that asks (#2882): asked once in the page's dialog, sent only once confirmed. */
+  async function askThenSave(sentence: string): Promise<void> {
+    const confirm = host.confirm;
+    if (confirm === undefined) return;
+    asking = true;
+    const yes = await confirm({ title: saveLabel, sentence, primary: saveLabel }).finally(() => (asking = false));
+    if (yes) await saveDirect();
   }
 
   /**
@@ -396,20 +405,3 @@
   </div>
 </section>
 
-{#if asking && ask !== null}
-  <!-- The ask of a *Save* sent directly (#2882), asked once: confirmed, it goes; *Cancel* keeps the edit. -->
-  <TfDialog title={saveLabel} onclose={() => (asking = false)}>
-    {#snippet body()}<p>{ask}</p>{/snippet}
-    {#snippet footer()}
-      <button type="button" class="tf-btn tf-ghost" onclick={() => (asking = false)}>Cancel</button>
-      <button
-        type="button"
-        class="tf-btn tf-primary"
-        onclick={() => {
-          asking = false;
-          void saveDirect();
-        }}>{saveLabel}</button
-      >
-    {/snippet}
-  </TfDialog>
-{/if}

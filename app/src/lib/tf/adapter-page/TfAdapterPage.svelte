@@ -92,6 +92,7 @@
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
+  import TfDialog from "../settings/TfDialog.svelte";
   import TfRailBar from "../TfRailBar.svelte";
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
@@ -529,6 +530,15 @@
     return reply;
   }
 
+  /** A form's ask while it is open (#2882): what it says and how the form hears the answer. */
+  let formAsk = $state<{ title: string; sentence: string; primary: string; answer: (yes: boolean) => void } | null>(null);
+
+  /** Close the ask with the reader's answer. */
+  function answerAsk(yes: boolean): void {
+    formAsk?.answer(yes);
+    formAsk = null;
+  }
+
   const host: BlockHost = {
     hrefOf: (entityId) => `#/entity/${encodeURIComponent(entityId)}`,
     hrefOfPath: (path, state = {}) => (source === undefined ? null : pageHash(section, source.id, path, state)),
@@ -557,6 +567,7 @@
     echo: (actions, on) => writes.echoAt(actions, on),
     direct: sendDirect,
     directOnly: (id) => page?.direct_only.includes(id) ?? false,
+    confirm: (ask) => new Promise((answer) => (formAsk = { ...ask, answer })),
     bulk: (action, items, picked, queued) => writes.actAll(action, items, picked, queued),
     openRow: (rows, at, table, state = {}) => {
       const row = rows[at];
@@ -859,6 +870,18 @@
     onqueued={(write) => writes.queued(open, write)}
     onclose={() => (writes.dialog = null)}
   />
+{/if}
+
+{#if formAsk !== null}
+  {@const ask = formAsk}
+  <!-- A form's ask (#2882), drawn by the page as a write's dialog is: confirmed, the form sends; *Cancel* keeps the edit. -->
+  <TfDialog title={ask.title} onclose={() => answerAsk(false)}>
+    {#snippet body()}<p>{ask.sentence}</p>{/snippet}
+    {#snippet footer()}
+      <button type="button" class="tf-btn tf-ghost" onclick={() => answerAsk(false)}>Cancel</button>
+      <button type="button" class="tf-btn tf-primary" onclick={() => answerAsk(true)}>{ask.primary}</button>
+    {/snippet}
+  </TfDialog>
 {/if}
 
 {#if writes.bulk !== null}

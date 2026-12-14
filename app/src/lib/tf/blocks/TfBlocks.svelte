@@ -191,6 +191,12 @@
      * form whose *Save* it is sends it directly whatever changed. Absent on a detail, which sends nothing directly.
      */
     directOnly?: ((id: string) => boolean) | undefined;
+    /**
+     * Ask the reader once, in a dialog of the page's (#2882): `title` over `sentence`, *Cancel* and `primary`. Answers
+     * whether they confirmed. A form's *Save* sent directly asks so where it carries an ask; a dialog drawn inside a
+     * block would be held to the block's box. Absent on a detail, which sends nothing directly.
+     */
+    confirm?: ((ask: { title: string; sentence: string; primary: string }) => Promise<boolean>) | undefined;
   }
 
   /** What the page keeps of a *values by step* block: the view the reader picked (#2863), for every item of it, and where they stood, per address. */
