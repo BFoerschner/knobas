@@ -6389,7 +6389,7 @@ loop?: string,
  * The loop's passes, in order (spec #2939, #2946, 1.16.0), each a
  * column of the same shape with its `label`, as a [`Step`]'s passes are
  * since 1.14.0. They lie inside the loop's entries, apart and in order,
- * and a pass has no passes of its own (battery clause 44). The loop's
+ * and a pass has no passes or `loop` of its own (clause 44). The loop's
  * entries outside every pass are its own. Left out when empty, so a
  * column without passes is as it was.
  */

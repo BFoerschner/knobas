@@ -781,7 +781,7 @@ impl SourceView {
     /// `side` holding an `after`, and each `expression` at most
     /// [`EXPRESSION`] bytes; and (#2946) a loop's `loop` line not blank, and
     /// its `passes` inside it, apart and in order, labelled, on `keys` and
-    /// with no passes of their own. Battery clause 44.
+    /// with no passes or `loop` of their own. Battery clause 44.
     ///
     /// # Errors
     ///
@@ -2589,7 +2589,7 @@ pub struct ValueColumn {
     /// The loop's passes, in order (spec #2939, #2946, 1.16.0), each a
     /// column of the same shape with its `label`, as a [`Step`]'s passes are
     /// since 1.14.0. They lie inside the loop's entries, apart and in order,
-    /// and a pass has no passes of its own (battery clause 44). The loop's
+    /// and a pass has no passes or `loop` of its own (clause 44). The loop's
     /// entries outside every pass are its own. Left out when empty, so a
     /// column without passes is as it was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2763,7 +2763,8 @@ fn check_columns(
 
 /// Whether the passes of `loop_`, a column of a [`Block::ValuesByStep`], lie
 /// inside its entries, apart and in order, each labelled, on the page's keys
-/// and without passes of its own (spec #2939, #2946). Battery clause 44.
+/// and without passes or a `loop` of its own (spec #2939, #2946). Battery
+/// clause 44.
 fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
     let of = &loop_.label;
     let mut ended: Option<u64> = None;
@@ -2791,9 +2792,10 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
             ));
         }
         ended = Some(*last);
-        if !pass.passes.is_empty() {
+        if !pass.passes.is_empty() || pass.looped.is_some() {
             return Err(format!(
-                "pass {label:?} of column {of:?} has passes of its own: a loop inside a loop is not drawn"
+                "pass {label:?} of column {of:?} has passes of its own or says it loops: a loop inside a \
+                 loop is not drawn"
             ));
         }
         let named = pass.state.iter().flat_map(|state| state.keys());
@@ -5314,7 +5316,15 @@ mod tests {
             (
                 "/columns/1/passes/0/passes",
                 json!([{ "label": "inner", "tone": "ok", "first": 31, "last": 31 }]),
-                "pass \"box 1\" of column \"7\" has passes of its own: a loop inside a loop is not drawn",
+                "pass \"box 1\" of column \"7\" has passes of its own or says it loops: a loop inside a \
+                 loop is not drawn",
+            ),
+            // A pass that says it loops is a loop inside a loop too, one
+            // that found nothing.
+            (
+                "/columns/1/passes/0",
+                json!({ "label": "box 1", "tone": "ok", "first": 31, "last": 32, "loop": "once for each lid" }),
+                "pass \"box 1\" of column \"7\" has passes of its own or says it loops",
             ),
             (
                 "/columns/1/passes/1/label",
