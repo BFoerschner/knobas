@@ -453,6 +453,36 @@ a.tf-vbs-v { text-decoration: none; }
 a.tf-picture-frame:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
 a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
 
+/* The picture as a dialog (spec #2939, #2949, `TfModelDialog.svelte`): a viewer as wide as the window allows, the picture
+   on its plate left and the picked mark's pane right, stacked under 900 px as every side panel is; the legend under both.
+   A mark is a button there: a press picks it. The ring stands on the step the address is on, a white gap and the ink
+   round the mark, so it reads on any tone; the picked mark is filled deeper. */
+.tf-dialog.tf-viewer.tf-model { width: min(1240px, calc(100vw - 32px)); }
+.tf-model-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+.tf-model-picture { min-width: 0; padding: 16px; overflow: auto; }
+.tf-model-picture > .tf-picture { margin: 0 auto; }
+.tf-model-pane { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-left: 1px solid var(--rule); background: var(--sheet); }
+.tf-model-pane > h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: calc(var(--t-md) * var(--fs)); font-weight: 600; }
+.tf-model-pane .tf-item-facts { margin: 0; }
+.tf-model-called { margin: 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -6px 0 0; padding: 0; list-style: none; }
+.tf-model-go { align-self: flex-start; }
+.tf-model-picture > .tf-model-go { display: flex; margin: 12px auto 0; }
+.tf-model-pane .tf-picture-badge, .tf-model-legend .tf-picture-badge { --tone: var(--ink); position: static; flex: none; transform: none; background: var(--tone); color: var(--sheet); }
+.tf-model-keys { display: inline-flex; gap: 4px; align-items: baseline; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-model-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; padding: 10px 16px; list-style: none; border-top: 1px solid var(--rule); color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-model-legend > li { display: inline-flex; align-items: center; gap: 6px; }
+.tf-model-ringed { display: inline-block; width: 18px; height: 12px; border-radius: 3px; box-shadow: 0 0 0 2px var(--sheet-2), 0 0 0 4px var(--ink); }
+button.tf-picture-mark { padding: 0; background: transparent; font: inherit; cursor: pointer; }
+button.tf-picture-mark:not(.tf-picture-frame) { border: 0; }
+button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
+.tf-picture-mark.tf-picture-ring { box-shadow: 0 0 0 3px var(--tf-plate), 0 0 0 5px var(--ink-light, #17212B); }
+.tf-picture-mark.tf-picture-picked > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 32%, transparent); stroke-width: 3px; }
+@media (max-width: 900px) {
+  .tf-model-body { grid-template-columns: minmax(0, 1fr); }
+  .tf-model-pane { border-left: 0; border-top: 1px solid var(--rule); }
+}
+
 /* A form block (#2872), drawn as the mockup's landscape entry (#2907): a panel, its title above it (Heading steps), its
    fields on the one form grid (Controls, *Forms*) and a foot band under them, what the form says at its start and the
    buttons at its end. A short field has its label beside it, then its hint, then the room where it says what changed

@@ -3597,6 +3597,23 @@ item?: LooseItem, };
 export type LooseItem = { kind: string, key: string, };
 
 /**
+ * What a [`PictureMark`] says in the dialog's pane (spec #2939, #2949):
+ * facts, as a facts block's, and the chips of what it called. Not empty,
+ * each fact labelled, each chip worded and on the page's keys (battery
+ * clause 45). The adapter hands it, so the dialog says what a step did on
+ * a tab with no values by step block.
+ */
+export type MarkDetail = { 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+facts?: Array<Fact>, 
+/**
+ * Absent on the wire reads as empty; left out when empty.
+ */
+called?: Array<Chip>, };
+
+/**
  * What a *Mark … as read* covers (ADR-0063): every run, the runs of a set of
  * pipelines, runs by id, or any union of them. *Everything* needs no list
  * from the page, so a press before the pipeline list has loaded marks what
@@ -4278,7 +4295,14 @@ tip?: string,
  * the page names (battery clause 45). `None` draws a mark no press
  * reaches. Left out when `None`.
  */
-state?: Record<string, string[]>, };
+state?: Record<string, string[]>, 
+/**
+ * What the dialog's pane says of the mark once it is picked (spec
+ * #2939, #2949, `knobas:adapter@1.16.0` and later), under its `tip`.
+ * `None` draws no pane. A component built against an earlier minor has
+ * it dropped by the host. Left out when `None`.
+ */
+detail?: MarkDetail, };
 
 /**
  * A step that gave no output.
@@ -7139,7 +7163,17 @@ height?: number,
  * Drawn in order, a later one over an earlier. Absent on the wire
  * reads as empty; left out when empty: the picture alone.
  */
-marks?: Array<PictureMark>, } | { "type": "form", 
+marks?: Array<PictureMark>, 
+/**
+ * The words of the button that opens it as a dialog, such as
+ * *Model* (spec #2939, #2949, `knobas:adapter@1.16.0` and later).
+ * Such a picture is drawn only as the dialog, never inline: knobas
+ * draws the button in the page head and binds `M` while the view
+ * holds one. Not blank (battery clause 45). A component built
+ * against an earlier minor has it dropped by the host, and its
+ * picture is drawn inline. Left out when `None`.
+ */
+dialog?: string, } | { "type": "form", 
 /**
  * The item *Save* targets, as an entity id. `None`, the default, is
  * the page address the form is drawn on, as a source action pressed

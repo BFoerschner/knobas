@@ -66,6 +66,7 @@
   import { everyBlock } from "../blocks/arrange";
   import { NotSent } from "../blocks/form";
   import TfBlocks, { type BlockHost, type DirectCall, type FileListKeys, type StepKeys } from "../blocks/TfBlocks.svelte";
+  import TfModelDialog, { type ModelKeys } from "../blocks/TfModelDialog.svelte";
   import type { DirectAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
   import TfEntityAction from "../TfEntityAction.svelte";
@@ -459,6 +460,11 @@
   const drawnBlocks = () => view?.sections.flatMap((s) => s.blocks).flatMap(everyBlock) ?? [];
   /** The address drawn, where its view has one *values by step* block: of two, one place would be the other's too. */
   const valuesAt = $derived(drawnBlocks().filter((block) => block.type === "values_by_step").length === 1 ? reads.drawn : null);
+  /** The picture the view drawn holds as a dialog (spec #2939, #2949), which its button in the head and `M` open. */
+  const model = $derived(drawnBlocks().find((block): block is Extract<typeof block, { type: "picture" }> => block.type === "picture" && block.dialog !== undefined) ?? null);
+  let modelOpen = $state(false);
+  /** The model dialog while it is open: its keys win over every other key of the page (#2949). */
+  let modelKeys: ModelKeys | null = null;
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(pageHead(view) !== null);
 
@@ -607,6 +613,11 @@
         return () => stepLists.splice(stepLists.indexOf(steps), 1);
       },
     },
+    // The picture as a dialog (#2949): the head's button opens it.
+    model: {
+      words: () => model?.dialog ?? null,
+      open: () => (modelOpen = true),
+    },
     // The view of a *values by step* block (#2863) is the page's, whatever the item and its source; where the reader stood is the address's.
     valuesView: {
       picked: () => valuesView,
@@ -691,12 +702,27 @@
       const steps = stepLists.at(-1);
       const arrow = steps !== undefined && (event.key === "ArrowDown" || event.key === "ArrowUp");
       const key = event.key.toLowerCase();
+      // The model dialog's keys win while it is open (#2949): `J` and `K` walk its marks and `Enter` goes to the picked
+      // one, unless it is pressed on a button of its own; `Esc` is the dialog's, and closes it.
+      if (modelKeys !== null) {
+        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
+        const on = document.activeElement;
+        const own = on instanceof HTMLElement && on.closest("button, a") !== null && on.closest(".tf-picture-mark") === null;
+        if (key === "j" || key === "k") {
+          event.preventDefault();
+          modelKeys.step(key === "j" ? 1 : -1);
+        } else if (event.key === "Enter" && !own) {
+          event.preventDefault();
+          modelKeys.go();
+        }
+        return;
+      }
       // Shift is `⇧J` and `⇧K` beside *Step by step*, and no key anywhere else.
       const shifted = event.shiftKey && (steps === undefined || (key !== "j" && key !== "k"));
       if (event.metaKey || event.ctrlKey || (event.altKey && !bracket) || shifted || event.defaultPrevented) return;
-      if ((!["j", "k", "r", "l", "[", "]"].includes(key) && !arrow) || !shown()) return;
-      // A held `R` or `L` is one press; a held `J` or `K` walks on, as before.
-      if (event.repeat && (key === "r" || key === "l")) return;
+      if ((!["j", "k", "r", "l", "m", "[", "]"].includes(key) && !arrow) || !shown()) return;
+      // A held `R`, `L` or `M` is one press; a held `J` or `K` walks on, as before.
+      if (event.repeat && (key === "r" || key === "l" || key === "m")) return;
       const at = document.activeElement;
       if (at instanceof HTMLElement && (inTextField(at) || at.closest(".tf-dialog, select, [role='menu']") !== null)) return;
       // `R` reads now and `L` pauses or goes on (ADR-0067): the address in front, and nothing else.
@@ -705,6 +731,13 @@
         event.preventDefault();
         if (key === "r") watch.press();
         else watch.toggle();
+        return;
+      }
+      // `M` opens the picture the view holds as a dialog (#2949), on whichever tab.
+      if (key === "m") {
+        if (model === null) return;
+        event.preventDefault();
+        modelOpen = true;
         return;
       }
       if (bracket) {
@@ -777,6 +810,27 @@
     </div>
   </TfScroller>
 </div>
+{#if modelOpen && model !== null && host.loose !== undefined}
+  <!-- The picture as a dialog (#2949): *Go to this step* keeps the tab and every other key. -->
+  <TfModelDialog
+    block={model}
+    at={place.state}
+    reads={host.loose}
+    hrefAt={(path, state) => host.hrefOfPath(path === "" ? place.path : path, state)}
+    item={host.valuesView?.item() ?? "item"}
+    join={(keys) => {
+      modelKeys = keys;
+      return () => {
+        if (modelKeys === keys) modelKeys = null;
+      };
+    }}
+    onclose={() => (modelOpen = false)}
+    ongo={(state) => {
+      modelOpen = false;
+      go(state, false);
+    }}
+  />
+{/if}
 {#if keeping !== null}
   <TfKeepDialog source={keeping.source} parent={keeping.parent} label={keeping.label} onclose={() => (keeping = null)} />
 {/if}

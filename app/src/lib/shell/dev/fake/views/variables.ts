@@ -324,6 +324,21 @@ function stepsOf(flow: string, spans: readonly Span[]): RunStep[] {
 }
 
 /**
+ * Where entry `at` of a run of flow `flow` stands as *Step by step* opens it (#2949), as the fixture's
+ * `variables::opened`: the first entry of the step or loop that holds it, and for a loop of passes its label and how many
+ * passes ran it. `null` past the trace.
+ */
+export function openedOf(flow: string, trace: readonly Entry[], at: number): { first: number; looped: { label: string; passes: number } | null } | null {
+  const step = stepsOf(flow, spansOf(trace)).find(({ span }) => span.first <= at && at <= span.last);
+  if (step === undefined) return null;
+  const looped = step.passes.some((pass) => pass.pass !== null) ? { label: step.span.label, passes: step.passes.length } : null;
+  return { first: step.span.first, looped };
+}
+
+/** The kind of the step named `step`, as the fixture's `variables::kind_of`. */
+export const kindOf = (step: string): string => KINDS[step] ?? "Scale read";
+
+/**
  * What the steps of a transfer's run are as *Step by step* draws them (#2942), as the fixture's `variables::Run`: every
  * step of the whole trace, a loop's passes inside it (#2946), so a number holds across windows, when each began and
  * ended, and its parameters.

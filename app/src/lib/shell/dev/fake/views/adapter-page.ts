@@ -43,7 +43,7 @@ import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
-import { DIAGRAM_TAB, diagramOf } from "./pictures";
+import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
 import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
@@ -948,6 +948,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         { name: "Diagram", key: "tab", value: DIAGRAM_TAB },
       ] }),
     ...(trace === null ? [] : [stepsOf(trace, found, shown)]),
+    // Its picture as a dialog (#2949), on every tab, as the fixture's 1.16.0 build sends it.
+    ...(trace === null ? [] : [modelOf(key, found.about.flow, trace)].filter((block) => block !== null)),
     ...(tab === "trace"
       ? trace === null
         ? []

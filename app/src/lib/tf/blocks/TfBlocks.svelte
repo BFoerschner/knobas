@@ -175,6 +175,8 @@
     valuesView?: ValuesViewHost | undefined;
     /** The page's keys on *Step by step* (#2943): `J`, `K`, `↑` and `↓` walk its steps. Absent on a detail, which has none. */
     steps?: StepsHost | undefined;
+    /** The picture the view draws as a dialog (#2949), which a page head's button opens. Absent on a detail, which draws none. */
+    model?: ModelHost | undefined;
     /**
      * Send a form's *Test*, or its *Save* where a secret changed (#2875), directly to the source the page stands on
      * (#2874): at once, never queued, one of the source's four in flight, and refused at once, saying why, while the
@@ -201,6 +203,13 @@
   export interface StepKeys {
     /** Opens the step `by` rows on, closing the open one, stopping at the ends: writes it to the address, and answers whether it moved. */
     step: (by: 1 | -1) => boolean;
+  }
+
+  /** The picture as a dialog (spec #2939, #2949), as a page head's button reaches it. */
+  export interface ModelHost {
+    /** The words of its button, *Model*: `null` where the view holds no picture drawn as a dialog. */
+    words: () => string | null;
+    open: () => void;
   }
 
   /** What *Step by step* asks of its page (#2943). */
@@ -339,6 +348,7 @@
     <!-- An adapter page's head (#2726): its crumbs after the page's and the source's, then the header a page draws. -->
     {@const parts = pageCrumbs(host.place?.lead ?? [], block.crumbs, host.hrefOfPath)}
     {@const echo = host.echo?.(block.actions, { entity: null, title: block.title, place: "head" }) ?? null}
+    {@const model = host.model?.words() ?? null}
     {#if parts.length > 0}<TfCrumbs {parts} back={host.place?.back ?? null} />{/if}
     <!-- Builds' run header, as the mockup's page head is: the title and its chip, the toolbar right, the sub line under. -->
     <header class="tf-fhead tf-bhead">
@@ -347,8 +357,12 @@
         <h1>{block.title}{#if block.chip !== null}{" "}<TfStateChip text={block.chip} tone={block.tone} class="tf-run-chip" />{/if}{#if echo !== null}{" "}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}</h1>
         {#if block.sub !== null}<div class="tf-sub">{block.sub}</div>{/if}
       </div>
-      {#if block.actions.length > 0 || host.live !== undefined}
-        <div class="tf-acts"><TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={(action) => host.act(action, { entity: null, title: block.title, place: "head" })} />{@render host.live?.()}</div>
+      {#if block.actions.length > 0 || host.live !== undefined || model !== null}
+        <div class="tf-acts">
+          <!-- The picture as a dialog (#2949): its button first, as the mockup's *Model* stands before the actions. -->
+          {#if model !== null}<button type="button" class="tf-btn tf-model-open" aria-keyshortcuts="M" title="{model} (M)" onclick={() => host.model?.open()}>{model}</button>{/if}
+          <TfActionButtons actions={inHeaderOrder(block.actions)} small={false} onpress={(action) => host.act(action, { entity: null, title: block.title, place: "head" })} />{@render host.live?.()}
+        </div>
       {/if}
     </header>
     {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
@@ -430,9 +444,12 @@
       <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
     {/key}
   {:else if block.type === "picture"}
-    <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. -->
+    <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. One
+         drawn as a dialog (#2949) is drawn there alone, opened from the page head. -->
     {@const [state, reads] = [host.viewState, host.loose]}
-    {#if state !== null && reads !== undefined}
+    {#if block.dialog !== undefined}
+      <!-- Drawn only as the dialog. -->
+    {:else if state !== null && reads !== undefined}
       <TfPicture file={block.file} width={block.width ?? null} height={block.height ?? null} marks={block.marks ?? []} {reads} hrefAt={(to) => state.hrefAt(to)} />
     {:else}
       <p class="tf-item-meta">A picture block is drawn on an adapter's page, not here.</p>
