@@ -13,7 +13,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, vi } from "vitest";
 
 import App from "../../../App.svelte";
-import type { NamedValue, PageAddress, SourceView, ValueWrite } from "../../ipc/entity";
+import type { NamedValue, PageAddress, SourceView, ValueWrite, ViewBlock } from "../../ipc/entity";
 import type { ValuesView } from "../../ipc/sources";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { colourBlind } from "../../tf/colour-blind.svelte";
@@ -373,6 +373,51 @@ export const changes = Object.assign((): string[][] => tableRows(changes.element
   },
 });
 
+/** The shown page's *Step by step* (spec #2939, #2942): a values by step block drawn as a table of folded steps. */
+const stepTable = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-sbs") ?? null;
+const stepRowsDrawn = (): HTMLElement[] => [...(stepTable()?.querySelectorAll<HTMLElement>("tr.tf-sbs-row") ?? [])];
+/** The cells of a step's row that say it: its number, its name with its kind, *Began*, *Took*. */
+const stepCells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<HTMLElement>(":scope > td, :scope > th")].slice(1, 5);
+/**
+ * *Step by step*'s rows, each its number, its name with its kind, *Began* and *Took*, the open one's number marked `*`.
+ * The open step's groups ({@link stepByStep.groups}) follow it.
+ */
+export const stepByStep = Object.assign(
+  (): string[][] => stepRowsDrawn().map((row) => stepCells(row).map((cell, at) => `${text(cell)}${at === 0 && row.classList.contains("tf-sbs-on") ? "*" : ""}`)),
+  {
+    element: stepTable,
+    /** The number of the open step; `null` where none is open. */
+    open: (): string | null => {
+      const row = stepRowsDrawn().find((one) => one.classList.contains("tf-sbs-on"));
+      return row === undefined ? null : text(stepCells(row)[0]);
+    },
+    /** The row of the step numbered `number`. */
+    row: (number: string): HTMLElement => {
+      const found = stepRowsDrawn().find((row) => text(stepCells(row)[0]) === number);
+      if (found === undefined) throw new Error(`no step ${number} among ${JSON.stringify(stepRowsDrawn().map((row) => text(stepCells(row)[0])))}`);
+      return found;
+    },
+    /**
+     * Presses cell `cell` of the step numbered `number` (1 its name, 2 *Began*, 3 *Took*, 4 its bar), and waits for the
+     * address it writes to open or close a step.
+     */
+    press: async (number: string, cell = 2): Promise<void> => {
+      const was = stepByStep.open();
+      press(stepByStep.row(number).querySelectorAll(":scope > td, :scope > th")[cell + 1]!);
+      await waitUntil(() => stepByStep.open() !== was, `the press on step ${number} opened nothing`);
+    },
+    /**
+     * The open step's groups, each its heading with its count, and each value of it as its name, its value and the
+     * expression under it, where it has one: `["unit", "C-1", "= $container"]`. A group that holds nothing says so.
+     */
+    groups: (): { heading: string; values: string[][] }[] =>
+      [...(stepTable()?.querySelectorAll<HTMLElement>(".tf-sbs-group") ?? [])].map((group) => ({
+        heading: text(group.querySelector("h4")),
+        values: [...group.querySelectorAll<HTMLElement>(".tf-sbs-w")].map((value) => [...value.querySelectorAll<HTMLElement>(":scope > *")].map(text).filter((words) => words !== "")),
+      })),
+  },
+);
+
 /**
  * The history open beside a values by step view (#2864), `null` where none is: its name with its line, and each write in
  * order, its step, its time and what it was and became, the one it was opened at marked `*`.
@@ -394,15 +439,52 @@ export const viewPicked = (view: ValuesView) => (handlers: Handlers): Handlers =
   ...handlers,
   page_values_view: (args: Record<string, unknown>) => (args["page"] === "wasm-fixture:survey-desk" ? view : null),
 });
-/** Opens transfer `id`'s *Variables* tab (#2862) once its values are drawn. */
-export async function openVariables(id: string, change?: (handlers: Handlers) => Handlers): Promise<void> {
-  await openPage(`${YARD}/transfer/${id}?tab=variables`, change);
+/**
+ * `view` with every values by step block's `view` and `pick` dropped (#2942), and where `older`, everything else
+ * 1.16.0 adds too: a column's number, kind and instants, and a step's parameters, as an adapter before 1.16.0 hands it.
+ */
+function withoutStepByStep<T>(view: T, older: boolean): T {
+  if (view === null || typeof view !== "object") return view;
+  for (const section of (view as { sections?: { blocks: ViewBlock[] }[] }).sections ?? []) {
+    for (const block of section.blocks) {
+      if (block.type !== "values_by_step") continue;
+      delete block.view;
+      delete block.pick;
+      if (!older) continue;
+      block.columns = block.columns.map(({ number: _n, kind: _k, began: _b, ended: _e, ...column }) => column);
+      block.writes = block.writes.filter((write) => write.side === undefined).map(({ expression: _x, ...write }) => write);
+    }
+  }
+  return view;
+}
+/** The fake's page with `change` made to every view the page reads and draws held. */
+const answering = (change: <T>(view: T) => T) => (handlers: Handlers): Handlers => ({
+  ...handlers,
+  page_view: async (args: Record<string, unknown>) => change(await handlers["page_view"]!(args)),
+  page_held: async (args: Record<string, unknown>) => change(await handlers["page_held"]!(args)),
+});
+/**
+ * The fake's page as an adapter before 1.16.0 draws it (#2942): every values by step block offers the reader's pick
+ * among the grid, *At a step* and *Changes*, and carries no parameter, as an older build of the fixture draws *Variables*.
+ */
+export const pickedViews = answering((view) => withoutStepByStep(view, true));
+/** The fake's page with its values by step blocks naming no `view` nor `pick`, but all else 1.16.0 adds (#2942). */
+export const unfixedViews = answering((view) => withoutStepByStep(view, false));
+/** Opens transfer `id`'s *Variables* tab in *Step by step* (#2942), `state` set beside its tab, once its steps are drawn. */
+export async function openStepByStep(id: string, state = "", change?: (handlers: Handlers) => Handlers): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?${state === "" ? "" : `${state}&`}tab=variables`, change);
+  await waitUntil(() => stepByStep().length > 0, "the steps never drew");
+}
+/** Opens transfer `id`'s *Variables* tab (#2862) once its values are drawn, as an adapter before 1.16.0 draws it ({@link pickedViews}). */
+export async function openVariables(id: string, change: (handlers: Handlers) => Handlers = (handlers) => handlers, older: (handlers: Handlers) => Handlers = pickedViews): Promise<void> {
+  await openPage(`${YARD}/transfer/${id}?tab=variables`, (handlers) => change(older(handlers)));
   await waitUntil(() => valuesViews().length === 3, "the values never drew");
 }
 /** Opens the yard's address `sliding`, each read of it answered by `view`. */
 export async function openSliding(view: () => SourceView, change: (handlers: Handlers) => Handlers = (handlers) => handlers): Promise<void> {
+  // The fixture's transfers it goes on to draw as before 1.16.0, as the sliding view itself does.
   await openPage(`${YARD}/sliding`, (fake) => {
-    const handlers = change(fake);
+    const handlers = change(pickedViews(fake));
     return { ...handlers, page_view: (args: Record<string, unknown>) => ((args["address"] as { path: string }).path === "sliding" ? view() : handlers["page_view"]!(args)) };
   });
 }

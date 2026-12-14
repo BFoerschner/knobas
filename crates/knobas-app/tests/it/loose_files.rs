@@ -22,7 +22,7 @@ use sqlx::PgPool;
 
 use crate::external_adapter_install::{add_source, install_fixture, scratch};
 
-const PAGE: &str = "wasm-fixture:survey-desk";
+pub(crate) const PAGE: &str = "wasm-fixture:survey-desk";
 
 pub(crate) struct Yard {
     pub(crate) pool: PgPool,
@@ -192,12 +192,19 @@ impl Yard {
     /// How many byte reads the fixture was asked so far, as its kept memory
     /// counts them.
     async fn asked(&self) -> u64 {
+        self.counted("loose-asks").await
+    }
+
+    /// How many asks the fixture counted under `name` so far in its kept
+    /// memory: `loose-asks` for its byte reads, `page-asks` for its page's
+    /// views (#2942).
+    pub(crate) async fn counted(&self, name: &str) -> u64 {
         let kept = knobas_app::sources::crud::reachable_transitions(
             &self.pool,
             &self.secrets,
             &self.registry,
             &self.live,
-            "yard:kept:get loose-asks",
+            &format!("yard:kept:get {name}"),
         )
         .await
         .expect("the script runs");

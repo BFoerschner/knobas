@@ -26,6 +26,7 @@ An external adapter can sync the items of a system no built-in role fits, such a
 - **Values and sizes are typed.** A value is an instant, a duration, a size, a count or a tone from the five, never a string the adapter formatted. A size is a typed number: a fraction, pixels, a least and a most, a wrap width. The shell applies sizes in its one sanctioned way and stacks columns on a narrow window, so no adapter's layout breaks the reader's. No string of an adapter's reaches markup or a style. ADR-0020's rule 5 already keeps one out of markup.
 - **The rail is its own answer, per source**, not a block inside a view: rows with a label, a fold, a tone mark, up to three counts by tone, and the address each opens. An adapter answers it for one source at a time and never learns its sibling sources.
 - **The *Live* control, the echo, the held line and the keys are the shell's** and no block's. `/`, `J`, `K`, `R` and `L` mean the same on every adapter page. An adapter declares no keys.
+  *Amended 2026-12-13 (spec #2939, #2943, [the ruling of that day](../decisions/2026-12-13-j-and-k-walk-the-steps.md)): on a tab whose view draws *Step by step*, `J` and `K`, and `↓` and `↑`, open the next and the previous step, and `⇧J` and `⇧K` walk the list the page was opened from, keeping the tab, as `J` and `K` do on every other tab. They are still the shell's: no block carries a key, and the block's `pick` names only the view-state key that holds the open step.*
 
 ### Addresses and view state
 

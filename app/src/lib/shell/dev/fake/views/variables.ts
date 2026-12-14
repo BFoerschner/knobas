@@ -5,7 +5,7 @@
  * fake's own transfers, so a number differs from the fixture's where its transfers do. {@link valuesByStepOf} draws them
  * as a transfer's *Variables* tab (#2862), and {@link valueOf} one value of a trace entry's change (#2860).
  */
-import type { HeldValue as BlockValue, Tone, ViewBlock } from "../../../../ipc/entity";
+import type { HeldValue as BlockValue, Tone, ValueColumn, ValueWrite, ViewBlock, WriteSide } from "../../../../ipc/entity";
 import { messageFile, messageName, messageOpens, messagesWrittenAt, type ViewState } from "./messages";
 
 /** The value of key `tab` that opens a transfer's *Variables* (#2862). */
@@ -253,6 +253,66 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
     .map((span) => ({ ...span, last: Math.min(span.last, last) }));
 }
 
+/** The view-state key that holds the step *Step by step* opens (#2942), as the fixture's `variables::PICK`. */
+export const STEP_PICK = "step";
+
+/** The kind of the step named `step`, as the fixture's `variables::kind`. */
+const KINDS: Record<string, string> = {
+  Berth: "Berthing",
+  Unlash: "Lashing",
+  Lash: "Lashing",
+  Lift: "Crane move",
+  Unload: "Crane move",
+  Stack: "Stacking",
+  Pick: "Yard pick",
+  Seal: "Customs seal",
+  Sail: "Departure",
+  Open: "Start",
+  Locate: "Lookup",
+  Scan: "Scanner read",
+  Compare: "Check",
+  Close: "End",
+  Zero: "Scale reset",
+};
+
+/** A parameter of one step, as the fixture's `variables::parameter`. */
+const parameter = (side: WriteSide, name: string, text: string, expression?: string): Omit<ValueWrite, "entry" | "at"> => ({
+  name,
+  side,
+  after: { type: "text", text },
+  ...(expression === undefined ? {} : { expression }),
+});
+
+/**
+ * What the steps of a transfer's run are as *Step by step* draws them (#2942), as the fixture's `variables::Run`: every
+ * step and pass of the whole trace, so a number holds across windows, when each began and ended, and its parameters.
+ */
+function runOf(trace: readonly Entry[]) {
+  const spans = spansOf(trace);
+  const began = spans.map(({ first }) => trace[first]!.at);
+  const rested = endsOf(trace) === undefined ? undefined : trace.at(-1)?.at;
+  const ended = (n: number) => began[n + 1] ?? (n + 1 === spans.length ? rested : undefined);
+  const iso = (ms: number) => new Date(ms).toISOString();
+  return {
+    describe(first: number): Pick<ValueColumn, "number" | "kind" | "began" | "ended"> {
+      const n = spans.findIndex((span) => span.first <= first && first <= span.last);
+      if (n < 0) return {};
+      const end = ended(n);
+      return { number: String(n + 1), kind: KINDS[trace[spans[n]!.first]!.stepName] ?? "Scale read", began: iso(began[n]!), ...(end === undefined ? {} : { ended: iso(end) }) };
+    },
+    passedIn({ container }: About, at: number) {
+      const span = spans.find(({ first }) => first === at);
+      if (span === undefined) return [];
+      return [parameter("in", "unit", container, "$container"), ...(span.pass === null ? [] : [parameter("in", "pass", String(span.pass), "position()")])];
+    },
+    cameBack(at: number) {
+      const n = spans.findIndex(({ last }) => last === at);
+      if (n <= 0 || ended(n) === undefined) return [];
+      return [parameter("out", "outcome", REST[spans[n]!.tone] ?? "held")];
+    },
+  };
+}
+
 /** A name with the line of a local one, as the fixture's `variables::named`: in the block's writes and values and a trace entry's changes. */
 export const named = (name: string, local: string | null) => ({ name, ...(local === null ? {} : { local: `local to ${local}` }) });
 
@@ -272,18 +332,22 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
   const last = end - 1;
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
+  const run = runOf(trace);
   return {
     type: "values_by_step",
-    columns: spansOf(trace, first, last).map(({ label, tone, first, last }) => ({ label, tone, first, last, state: opening(first) })),
-    writes: trace.slice(first, end).flatMap(({ at, changes }, n) =>
-      changes.map(({ name, local, before, after }) => ({
-        ...named(name, local),
-        entry: first + n,
-        at: new Date(at).toISOString(),
-        ...(before === null ? {} : { before: value(before) }),
-        ...(after === null ? {} : { after: value(after) }),
-      })),
-    ),
+    view: "step_by_step",
+    pick: STEP_PICK,
+    columns: spansOf(trace, first, last).map(({ label, tone, first, last }) => ({ label, tone, first, last, state: opening(first), ...run.describe(first) })),
+    writes: trace.slice(first, end).flatMap(({ at, changes }, n) => {
+      const stamp = (write: Omit<ValueWrite, "entry" | "at">): ValueWrite => ({ ...write, entry: first + n, at: new Date(at).toISOString() });
+      return [
+        ...run.passedIn(about, first + n).map(stamp),
+        ...changes.map(({ name, local, before, after }) =>
+          stamp({ ...named(name, local), ...(before === null ? {} : { before: value(before) }), ...(after === null ? {} : { after: value(after) }) }),
+        ),
+        ...run.cameBack(first + n).map(stamp),
+      ];
+    }),
     ...(started === null ? {} : { before: { label: first === 0 ? "Start" : `Before entry ${first}`, values: started.map((one) => ({ ...named(one.name, one.local), value: value(one.value) })) } }),
     focus: entry !== undefined && entry >= first && entry <= last ? entry : last,
     stands: trace.length - 1,

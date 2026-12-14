@@ -45,7 +45,7 @@ import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, 
 import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
-import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -59,7 +59,7 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
 }
 
 /** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in", MESSAGE_PICK, "from"];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -694,13 +694,23 @@ function shownOf(trace: Entry[], one: Transfer, state: PageAddress["state"]): Sh
   const newest = Math.max(0, trace.length - TIMELINE_ENTRIES);
   let first = Math.min(number("from") ?? newest, newest);
   const picked = state["tab"]?.[0] === MESSAGES_TAB ? state[MESSAGE_PICK]?.[0] : undefined;
-  const at = picked === undefined ? number("entry") : messageEntry(picked, one.row.key, one.about.flow, trace);
+  const at = picked === undefined ? entryOf(state) : messageEntry(picked, one.row.key, one.about.flow, trace);
   if (at !== undefined && at < trace.length && (at < first || at >= first + TIMELINE_ENTRIES)) first = Math.min(at - (at % TIMELINE_ENTRIES), newest);
   const end = Math.min(trace.length, first + TIMELINE_ENTRIES);
   const chosen = number("entry");
   const stay = { ...(chosen === undefined ? {} : { entry: [String(chosen)] }), ...(end === trace.length ? {} : { from: [String(first)] }) };
   const places = trace.slice(first, end).flatMap((entry) => (entry.heading ? messagesWrittenAt(one.about.flow, entry.step, entry.pass) : []));
   return { first, end, part: end - first < trace.length ? { window: { first, last: end - 1, total: trace.length }, places } : null, stay };
+}
+
+/**
+ * The entry the view state `state` leads to, as the fixture's `entry_of`: on *Variables* the step *Step by step* opens
+ * (#2942), the part of its `step` before any `/`, else the `entry` it names.
+ */
+function entryOf(state: PageAddress["state"]): number | undefined {
+  const number = (said: string | undefined) => (/^\d+$/.test(said ?? "") ? Number(said) : undefined);
+  const step = state["tab"]?.[0] === VARIABLES_TAB ? number(state[STEP_PICK]?.[0]?.split("/")[0]) : undefined;
+  return step ?? number(state["entry"]?.[0]);
 }
 
 /** The view state that opens *Trace* at entry `at` in the window `shown`, as the fixture's `Shown::opening`. */
@@ -911,7 +921,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   }
   const { title, chip, sub, facts } = found.head;
   const trace = traced ? traceOf(found) : null;
-  const entry = /^\d+$/.test(state["entry"]?.[0] ?? "") ? Number(state["entry"]![0]) : undefined;
+  const entry = entryOf(state);
   // The mirror's record draws no trace, but says which entries its messages come from, as the fixture's does.
   const shown = shownOf(trace ?? traceOf(found), found, state);
   // Its row's actions, each naming the transfer, since the address is no item (#2748).

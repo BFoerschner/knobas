@@ -6353,7 +6353,30 @@ first: number, last: number,
  * names is one the page names (battery clause 44). `None` draws a header
  * no press reaches. Left out when `None`.
  */
-state?: Record<string, string[]>, };
+state?: Record<string, string[]>, 
+/**
+ * A short text, the order the run reached the step in, such as `9`
+ * (spec #2939, #2942, 1.16.0): *Step by step* draws it before the
+ * name. The picture's mark for the step carries the same text as its
+ * `label`. knobas counts nothing, so a window can't break it. Left out
+ * when `None`.
+ */
+number?: string, 
+/**
+ * The step's kind as a word, such as `Service call` (1.16.0): drawn
+ * beside its name. Left out when `None`.
+ */
+kind?: string, 
+/**
+ * When it began, in RFC 3339 (1.16.0): *Step by step*'s *Began*, and
+ * where its bar starts on the run's length. Left out when `None`.
+ */
+began?: string, 
+/**
+ * When it ended, in RFC 3339 (1.16.0). A running step has none, and its
+ * *Took* counts on. Left out when `None`.
+ */
+ended?: string, };
 
 /**
  * One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
@@ -6390,7 +6413,21 @@ before?: HeldValue,
  * What it holds from here on; `None` where it is gone, as a local one is
  * with its path. Left out when `None`.
  */
-after?: HeldValue, };
+after?: HeldValue, 
+/**
+ * A parameter of its column's step, passed in or handed back (spec
+ * #2939, #2942, 1.16.0): it holds only inside that column, in every
+ * view, and is never drawn as gone, so it has an `after` (battery
+ * clause 44). `None`, the default, sets the item's own value. Left out
+ * when `None`.
+ */
+side?: WriteSide, 
+/**
+ * What produced the value, such as `count(//entry)` (1.16.0): drawn on
+ * one line under it, whole on hover. At most [`EXPRESSION`] bytes
+ * (battery clause 44). Left out when `None`.
+ */
+expression?: string, };
 
 /**
  * The values that stood before a [`Block::ValuesByStep`]'s first column (spec
@@ -7000,6 +7037,24 @@ total?: number,
  */
 window?: ViewWindow, } | { "type": "values_by_step", 
 /**
+ * The view the block is drawn in, which the reader can't switch
+ * (spec #2939, #2942, `knobas:adapter@1.16.0` and later): one of
+ * [`VALUES_VIEWS`], [`STEP_BY_STEP`] or [`VALUES_CHANGES`] (battery
+ * clause 44). `None`, the default, offers the reader the grid, *At
+ * a step* and *Changes*, as before. Left out when `None`.
+ */
+view?: string, 
+/**
+ * The view-state key that holds the open step in *Step by step*
+ * (spec #2939, #2942, 1.16.0): its first entry in the whole record,
+ * such as `9`. knobas writes it on a press and reads nothing for
+ * it: the adapter reads it as it reads an `entry`, to answer the
+ * window that holds that entry. One of the keys the page names
+ * (battery clause 44). `None`, the default, opens no step. Left out
+ * when `None`.
+ */
+pick?: string, 
+/**
  * In order and apart: each begins after the one before it ends
  * (battery clause 44).
  */
@@ -7275,3 +7330,9 @@ op: string,
  * cannot make carries no field.
  */
 field?: string, };
+
+/**
+ * Which way a parameter of one step went (spec #2939, #2942, 1.16.0): a
+ * [`ValueWrite`] with a side is the step's own, not the item's.
+ */
+export type WriteSide = "in" | "out";

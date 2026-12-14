@@ -1677,6 +1677,11 @@ fn banners(
         .collect()
 }
 
+/// What the kept memory counts the page's views under, where the config says
+/// `"kept_script": true` (#2942): a test reads it back with `kept:get`, to
+/// see a step opened in *Step by step* ask nothing.
+pub(crate) const PAGE_ASKS: &str = "page-asks";
+
 /// The value of key `tab` that opens a transfer's *Trace* (#2792).
 pub(crate) const TRACE_TAB: &str = "trace";
 
@@ -1684,7 +1689,30 @@ pub(crate) const TRACE_TAB: &str = "trace";
 /// entry in the trace a step's press names. `None` where it names none or
 /// no place.
 fn entry_of(address: &PageAddress) -> Option<usize> {
+    #[cfg(since_1_16)]
+    if let Some(step) = step_of(address) {
+        return Some(step);
+    }
+    named_entry(address)
+}
+
+/// The `entry` `address` names, whatever its tab.
+fn named_entry(address: &PageAddress) -> Option<usize> {
     address.state.get("entry")?.first()?.parse().ok()
+}
+
+/// The entry the step *Step by step* opens on a transfer's *Variables*
+/// names (spec #2939, #2942, from the 1.16.0 build on): the part of its
+/// `step` before any `/`, read as an `entry` is, for the window that holds
+/// it. `None` on any other tab.
+#[cfg(since_1_16)]
+fn step_of(address: &PageAddress) -> Option<usize> {
+    let tab = address.state.get("tab").and_then(|tab| tab.first());
+    if tab.map(String::as_str) != Some(crate::variables::TAB) {
+        return None;
+    }
+    let step = address.state.get(crate::variables::PICK)?.first()?;
+    step.split('/').next()?.parse().ok()
 }
 
 /// Which entries of its trace a transfer's address shows (#2861), at most
@@ -1737,7 +1765,7 @@ impl Shown {
         let end = total.min(first + TIMELINE_ENTRIES);
         let mut stay = json!({});
         if cfg!(since_1_14) {
-            if let Some(entry) = entry_of(address) {
+            if let Some(entry) = named_entry(address) {
                 stay["entry"] = json!([entry.to_string()]);
             }
             if end < total {

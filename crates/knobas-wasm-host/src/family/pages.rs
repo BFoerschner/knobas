@@ -56,6 +56,17 @@ pub(crate) const CELLS_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a values by step block says its `view` and
+/// `pick`, a column its `number`, `kind`, `began` and `ended`, and a write
+/// its `side` and `expression` (spec #2939, #2942): a component built
+/// [`Version::before`] it has each dropped ([`trim_view`]), so it draws as
+/// before.
+pub(crate) const STEPS_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -315,8 +326,9 @@ pub(crate) async fn page_rows(
 
 /// `view`, `source`'s answer, held to its version ([`trim_view`]): what
 /// every view the host decodes passes, an item's and a mirror's as a
-/// page's, so a component built before 1.16.0 draws no chip and no span
-/// wherever a table stands (#2941).
+/// page's, so a component built before 1.16.0 draws no chip, no span, no
+/// *Step by step* and no parameter wherever a table or a values by step
+/// block stands (#2941, #2942).
 pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Option<SourceView> {
     if let Some(view) = &mut view {
         trim_view(source.adapter().version(), view);
@@ -325,21 +337,37 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 }
 
 /// Drop from `view` what a component built against `version` could not
-/// have drawn: every chip and span cell of its tables, before 1.16.0
-/// ([`CELLS_FROM`]), each an empty cell in its place.
+/// have drawn: before 1.16.0, every chip and span cell of its tables, each
+/// an empty cell in its place ([`CELLS_FROM`], #2941), and each values by
+/// step block's `view` and `pick`, its columns' `number`, `kind`, `began`
+/// and `ended`, and its writes' `side` and `expression` ([`STEPS_FROM`],
+/// #2942).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
-    if !version.before(CELLS_FROM) {
+    use knobas_source::view::Block;
+    let (cells, steps) = (version.before(CELLS_FROM), version.before(STEPS_FROM));
+    if !cells && !steps {
         return;
     }
-    for section in &mut view.sections {
-        for block in &mut section.blocks {
-            block.each_block_mut(&mut |block| {
-                if let knobas_source::view::Block::Table { rows, .. } = block {
-                    trim_rows(version, rows);
-                }
-            });
+    view.each_block_mut(|block| match block {
+        Block::Table { rows, .. } if cells => trim_rows(version, rows),
+        Block::ValuesByStep {
+            view,
+            pick,
+            columns,
+            writes,
+            ..
+        } if steps => {
+            (*view, *pick) = (None, None);
+            for column in columns {
+                (column.number, column.kind) = (None, None);
+                (column.began, column.ended) = (None, None);
+            }
+            for write in writes {
+                (write.side, write.expression) = (None, None);
+            }
         }
-    }
+        _ => {}
+    });
 }
 
 /// [`trim_view`] for rows read by key: each chip and span cell an empty
@@ -594,5 +622,72 @@ mod tests {
         trim_rows(CELLS_FROM, &mut read);
         rows = rows_of(&table_of_chips()).1;
         assert_eq!(read, rows);
+    }
+
+    /// A values by step block of one step, saying every field 1.16.0 adds:
+    /// its view and pick, the column's number, kind and instants, and a
+    /// parameter with an expression beside a write of the item's own.
+    fn steps_block() -> SourceView {
+        let block = serde_json::json!({
+            "type": "values_by_step", "view": "step_by_step", "pick": "step",
+            "columns": [{
+                "label": "Lift", "tone": "ok", "first": 0, "last": 1,
+                "number": "1", "kind": "Crane move",
+                "began": "2026-12-01T12:00:00Z", "ended": "2026-12-01T12:00:10Z",
+            }],
+            "writes": [
+                { "entry": 0, "name": "unit", "at": "2026-12-01T12:00:00Z",
+                  "after": { "type": "text", "text": "QWRU 1" },
+                  "side": "in", "expression": "$container" },
+                { "entry": 1, "name": "bay", "at": "2026-12-01T12:00:05Z",
+                  "after": { "type": "text", "text": "B29" } },
+            ],
+        });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Variables".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![knobas_source::view::Block::Stack {
+                blocks: vec![serde_json::from_value(block).expect("a values by step block")],
+            }],
+        }])
+    }
+
+    /// A 1.15.0 component's values by step block draws as before 1.16.0
+    /// (spec #2939, #2942): no fixed view, no pick, no number, kind or
+    /// instants on a column, and no side or expression on a write, each
+    /// write kept. A 1.16.0 component keeps them all.
+    #[test]
+    fn a_component_before_1_16_draws_its_values_by_step_as_before() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut view = steps_block();
+        trim_view(older, &mut view);
+        let bare = serde_json::json!({
+            "type": "values_by_step",
+            "columns": [{ "label": "Lift", "tone": "ok", "first": 0, "last": 1 }],
+            "writes": [
+                { "entry": 0, "name": "unit", "at": "2026-12-01T12:00:00Z",
+                  "after": { "type": "text", "text": "QWRU 1" } },
+                { "entry": 1, "name": "bay", "at": "2026-12-01T12:00:05Z",
+                  "after": { "type": "text", "text": "B29" } },
+            ],
+        });
+        let blocks = view.every_block();
+        assert_eq!(
+            serde_json::to_value(blocks.last().expect("the block")).expect("json"),
+            serde_json::to_value(
+                serde_json::from_value::<knobas_source::view::Block>(bare).expect("bare")
+            )
+            .expect("json"),
+        );
+
+        let mut view = steps_block();
+        trim_view(STEPS_FROM, &mut view);
+        assert_eq!(view, steps_block());
     }
 }

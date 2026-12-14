@@ -75,26 +75,131 @@ pub fn page_ask(address: &knobas_source::page::PageAddress) -> String {
     format!("{PAGE_ASK}{at}")
 }
 
+/// The view-state keys `view`'s *values by step* blocks pick their open
+/// step by (spec #2939, #2942): the page writes them and asks the source
+/// nothing.
+fn picks(view: &knobas_source::view::SourceView) -> impl Iterator<Item = &str> {
+    view.every_block()
+        .into_iter()
+        .filter_map(|block| match block {
+            knobas_source::view::Block::ValuesByStep { pick, .. } => pick.as_deref(),
+            _ => None,
+        })
+}
+
+/// The addresses `view`, the answer read for `address`, is held under
+/// (#2942): `address` itself, and `address` without the keys `view` picks a
+/// step by where it names one and no values by step block of `view` is a
+/// window of a longer record. Such an answer is the same whichever step is
+/// open, so it draws the address with any of them open ([`draws_open`]). A
+/// window moves with the step it opens on, and is held for its own address
+/// alone.
+#[must_use]
+pub fn held_addresses(
+    address: &knobas_source::page::PageAddress,
+    view: &knobas_source::view::SourceView,
+) -> Vec<knobas_source::page::PageAddress> {
+    let windowed = view.every_block().into_iter().any(|block| {
+        matches!(
+            block,
+            knobas_source::view::Block::ValuesByStep {
+                window: Some(_),
+                ..
+            }
+        )
+    });
+    let mut unpicked = address.clone();
+    for pick in picks(view) {
+        unpicked.state.remove(pick);
+    }
+    if windowed || unpicked == *address {
+        vec![address.clone()]
+    } else {
+        vec![address.clone(), unpicked]
+    }
+}
+
+/// Where an answer that draws `address` with a step open may be held
+/// besides under `address` itself: `address` without one of its keys, with
+/// that key. The one held there draws it where [`draws_open`] says so.
+pub fn unpicked(
+    address: &knobas_source::page::PageAddress,
+) -> impl Iterator<Item = (&str, knobas_source::page::PageAddress)> {
+    address.state.keys().map(|key| {
+        let mut without = address.clone();
+        without.state.remove(key);
+        (key.as_str(), without)
+    })
+}
+
+/// Whether `view`, the answer held for `address` without `key`
+/// ([`held_addresses`]), draws `address`: a *values by step* block of it picks
+/// by `key` and has a column for the one step `address` opens there, read
+/// before a `/` (a pass's `9/27`). A step it has no column for, such as one
+/// in another window of a long record, is not drawn from it: the source
+/// answers that window. The shell's `onlyPicked` holds the same rule.
+#[must_use]
+pub fn draws_open(
+    view: &knobas_source::view::SourceView,
+    address: &knobas_source::page::PageAddress,
+    key: &str,
+) -> bool {
+    let [open] = address
+        .state
+        .get(key)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    else {
+        return false;
+    };
+    let step = open.split('/').next().unwrap_or_default();
+    view.every_block().into_iter().any(|block| match block {
+        knobas_source::view::Block::ValuesByStep { pick, columns, .. } => {
+            pick.as_deref() == Some(key)
+                && columns
+                    .iter()
+                    .any(|column| column.first.to_string() == step)
+        }
+        _ => false,
+    })
+}
+
 /// The title of the page head of the answer last held for `address` on
 /// `source_id`'s page (#2749), whatever recipe it was read under: what the
-/// write queue names a write to the address by. `None` where none is held
-/// or it opens on no page head ([`head_title`]).
+/// write queue names a write to the address by. An address with a step open
+/// takes the answer held without it where that draws it ([`draws_open`]).
+/// `None` where none is held or it opens on no page head ([`head_title`]).
 pub async fn page_title(
     pool: &PgPool,
     source_id: &str,
     address: &knobas_source::page::PageAddress,
 ) -> Option<String> {
-    let answer: Option<serde_json::Value> = sqlx::query_scalar(
-        "select answer from sync.held_read where source_id = $1 and entity_id = $2 and ask = $3",
-    )
-    .bind(source_id)
-    .bind(&address.page)
-    .bind(page_ask(address))
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    head_title(&answer?)
+    let held = async |address: &knobas_source::page::PageAddress| -> Option<serde_json::Value> {
+        sqlx::query_scalar(
+            "select answer from sync.held_read where source_id = $1 and entity_id = $2 and ask = $3",
+        )
+        .bind(source_id)
+        .bind(&address.page)
+        .bind(page_ask(address))
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+    };
+    if let Some(answer) = held(address).await {
+        return head_title(&answer);
+    }
+    for (key, without) in unpicked(address) {
+        let Some(answer) = held(&without).await else {
+            continue;
+        };
+        let draws = serde_json::from_value::<knobas_source::view::SourceView>(answer.clone())
+            .is_ok_and(|view| draws_open(&view, address, key));
+        if draws {
+            return head_title(&answer);
+        }
+    }
+    None
 }
 
 /// The title of `answer`'s page head: the first block of its first

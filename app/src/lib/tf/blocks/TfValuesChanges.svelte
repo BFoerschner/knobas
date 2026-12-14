@@ -9,7 +9,7 @@
   import TfWindowedRows from "../TfWindowedRows.svelte";
   import { held, nameButton, wasHeld } from "./TfHeldValue.svelte";
   import { entryClock } from "./timeline";
-  import { columnWords } from "./values-by-step";
+  import { columnWords, lineOf } from "./values-by-step";
   import { DRAWN, rowPressed, type Change, type OpenHistory } from "./values-views";
 
   let {
@@ -35,7 +35,7 @@
 
   function pressed(event: MouseEvent, { row: key, write }: Change) {
     const on = rowPressed(event);
-    if (on !== null) onopen({ key, name: write.name, local: write.local }, write, on);
+    if (on !== null) onopen({ key, name: write.name, local: write.local, side: write.side }, write, on);
   }
 </script>
 
@@ -50,7 +50,7 @@
       <tr class={{ "tf-vbs-local": write.local !== undefined, "tf-vbs-open": key === open }} onclick={(event) => pressed(event, change)} {@attach attach}>
         <td class="tf-num"><time datetime={write.at}>{when.clock}<span class="tf-vbs-ms">{when.ms}</span></time></td>
         <td>{columnWords({ columns, before }, column)}</td>
-        <td>{@render nameButton(write.name, write.local, key === open)}</td>
+        <td>{@render nameButton(write.name, lineOf(write), key === open)}</td>
         <td class="tf-dim">{#if write.before !== undefined}{@render wasHeld(write.before, hrefOf, DRAWN)}{/if}</td>
         <td>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
       </tr>

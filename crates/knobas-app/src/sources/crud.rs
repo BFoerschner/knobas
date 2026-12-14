@@ -1792,14 +1792,16 @@ pub async fn page_view(
         return Ok(None);
     };
     if let Ok(answer) = serde_json::to_value(&view) {
-        live.hold_page(
-            &lent,
-            &address.page,
-            &super::held::page_ask(&address),
-            read_at,
-            &answer,
-        )
-        .await;
+        for held in knobas_sync::held_read::held_addresses(&address, &view) {
+            live.hold_page(
+                &lent,
+                &address.page,
+                &super::held::page_ask(&held),
+                read_at,
+                &answer,
+            )
+            .await;
+        }
     }
     finish(pool, registry, view)
         .await
@@ -2140,14 +2142,28 @@ pub async fn page_held(
         .source_of(pool, secrets, registry, source_id.to_owned())
         .await?;
     let address = kept_address(lent.source.as_ref(), address);
-    let held = live
-        .held_answer(&lent, &address.page, &super::held::page_ask(&address))
-        .await
-        .and_then(|(held_at, answer)| {
-            serde_json::from_value::<knobas_source::view::SourceView>(answer)
-                .ok()
-                .map(|view| (held_at, view))
-        });
+    let held_for = async |address: &knobas_source::page::PageAddress| {
+        live.held_answer(&lent, &address.page, &super::held::page_ask(address))
+            .await
+            .and_then(|(held_at, answer)| {
+                serde_json::from_value::<knobas_source::view::SourceView>(answer)
+                    .ok()
+                    .map(|view| (held_at, view))
+            })
+    };
+    let mut held = held_for(&address).await;
+    // A step open in *Step by step* (#2942) is the page's to write: the answer
+    // held for the address without the key its block picks by draws it with
+    // that step open, where it has the step's column
+    // (`knobas_sync::held_read::held_addresses`).
+    for (key, without) in knobas_sync::held_read::unpicked(&address) {
+        if held.is_some() {
+            break;
+        }
+        held = held_for(&without)
+            .await
+            .filter(|(_, view)| knobas_sync::held_read::draws_open(view, &address, key));
+    }
     let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
     let changed = if draws {
         let caught = live.caught().of(source_id);
