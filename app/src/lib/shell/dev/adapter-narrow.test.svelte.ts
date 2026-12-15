@@ -116,7 +116,7 @@ test("the foot says how many of the rows held match and what the server holds, a
   const before = reads.length;
   press(button("Ask the server for a transfer"));
   await until(() => reads.slice(before).some((read) => read.includes("ask=rail")), `a read that asks: ${JSON.stringify(reads.slice(before))}`);
-  await until(() => text(foot()?.querySelector("p")) === 'The server was asked for "rail" in Key. 13 of its 13 match.', `the asked foot: ${text(foot())}`);
+  await until(() => text(foot()?.querySelector("p")) === 'The server was asked for "rail" in Key. 13 of its newest 13 match.', `the asked foot: ${text(foot())}`);
   press(button("Show the list again"));
   await until(() => !location.hash.includes("ask="), "the ask unset");
   await until(() => text(foot()?.querySelector("p")) === "13 of the newest 39 match. The server holds 40.", `the list again: ${text(foot())}`);
@@ -172,4 +172,30 @@ test("an address with words narrows the rows held as it opens", async () => {
   await until(() => drawnRows().length === 13, `the rail transfers: ${drawnRows().length}`);
   expect(searchField()?.value).toBe("rail");
   expect(reads.every((read) => !read.includes("ask=")), "nothing asked of the server").toBe(true);
+});
+
+test("while the pointer is on the table a read moves no row: one that newly matches waits until it leaves", async () => {
+  await openYard();
+  const last = drawnRows().at(-1)!;
+  const number = text(cells(last)[2]).split(" ")[1]!;
+  typeSearch(number);
+  await until(() => keys().length === 1, `one row has ${number}: ${keys().length}`);
+  table()!.dispatchEvent(new Event("pointerenter"));
+  joinYard(1);
+  await advanceWatch(5_000);
+  await until(() => reads.length > 1, "a watch read");
+  await advanceWatch(0);
+  expect(keys(), "the row that joined waits while the reader is on the table").toEqual([keyOf(last)]);
+  table()!.dispatchEvent(new Event("pointerleave"));
+  await until(() => keys().length === 2, `it joins once the reader leaves: ${keys().join(", ")}`);
+  expect(keys()).toContain("joined-1");
+});
+
+test("an asked answer with no row says the adapter's own line, and the foot what was asked", async () => {
+  await openYard();
+  typeSearch("no-such-transfer");
+  await until(() => drawnRows().length === 0, "nothing held matches");
+  press(button("Ask the server for a transfer"));
+  await until(() => text(foot()?.querySelector("p")) === 'The server was asked for "no-such-transfer" in Key.', `the asked foot: ${text(foot())}`);
+  await until(() => text(shown()?.querySelector(".tf-vt-none")) === "Searched every transfer of the last 30 minutes: none matches.", "the adapter's line");
 });

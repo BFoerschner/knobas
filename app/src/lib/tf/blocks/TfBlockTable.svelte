@@ -203,18 +203,36 @@
     // No words: the ask only drops an answer still coming, so it needs no rows.
     ranking.ask(typed, typed === "" ? NONE : held, searchedOf);
   });
-  /** The words whose order a read keeps, and that order by key: set once the ranking answered them. */
-  let rankedFor: string | null = null;
-  let rankedKeys: string[] | null = null;
-  /** The rows drawn: those held, or those the words keep, best first. */
+  /** The words whose answer ordered the rows drawn: `null` until the ranking answered the words typed. */
+  let orderFor: string | null = null;
+  /** The keys of the rows last drawn, in their order. */
+  let drawnKeys: string[] = [];
+  /**
+   * The rows drawn: those held, or those the words keep, best first. Between letters the order holds: a read whose
+   * ranking is out keeps the rows drawn by key, and once it answers a row drawn keeps its place among them and a row
+   * that joined stands where it ranks. While the reader is on the table a read moves no row: a row that newly matches
+   * waits, one that no longer does stays, unmarked, until the reader leaves the table or types.
+   */
   const rows = $derived.by(() => {
+    const byKey = (keys: readonly string[]) => {
+      const now = new Map(held.map((row) => [row.key, row]));
+      return keys.flatMap((key) => now.get(key) ?? []);
+    };
+    let out: readonly TableRow[];
     if (typed === "") {
-      [rankedFor, rankedKeys] = [null, null];
-      return held;
+      orderFor = null;
+      out = held;
+    } else {
+      const settled = ranking.settled(typed, held);
+      const ranked = ranking.rows(typed, held, searchedOf);
+      if (orderFor === typed) out = onList || !settled ? byKey(drawnKeys) : heldRank(ranked, (row) => row.key, drawnKeys);
+      else if (settled) {
+        orderFor = typed;
+        out = ranked;
+      } else out = byKey(drawnKeys);
     }
-    const ranked = heldRank(ranking.rows(typed, held, searchedOf), (row) => row.key, rankedFor === typed ? rankedKeys : null);
-    if (ranking.settled(typed, held)) [rankedFor, rankedKeys] = [typed, ranked.map((row) => row.key)];
-    return ranked;
+    drawnKeys = out.map((row) => row.key);
+    return out;
   });
   /** The letters matched in row `row`'s cells, by column and part. */
   const marksOf = (row: TableRow) => {
@@ -756,7 +774,8 @@
       </div>
     {/if}
   </div>
-  {#if rows.length === 0 && !footed}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
+  <!-- With words typed the foot's line is the answer; an asked answer that holds no row says the adapter's own line. -->
+  {#if rows.length === 0 && (!footed || (asked !== null && held.length === 0))}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
   {#snippet olderWay(more: string, start: string)}
     {#if typeof olderState === "object"}
       <p class="tf-dim">Older rows could not be read: {olderState.failed}</p>
@@ -774,9 +793,11 @@
   {#if footed}
     <!-- What the words narrowed (#2974): how many of the rows held match, what the server holds past them, and the ways on. -->
     {@const server = serverLine(block.total, held.length)}
-    <div class="tf-older tf-vt-foot">
+    <!-- Older rows are read on a press only while words are typed; with the box cleared, as the reader nears the end. -->
+    <div class="tf-older tf-vt-foot" {@attach nearEnd(() => typed === "" && reach(), () => (typed === "" && olderState === "more" ? held.length : -1))}>
       {#if asked !== null && ask !== null}
-        <p>{askedWords}{#if typed !== ""}{" "}{askedLine(rows.length, held.length)}{/if}</p>
+        <p>{askedWords}{#if typed !== "" && held.length > 0}{" "}{askedLine(rows.length, held.length, older !== null && olderState === "more")}{/if}</p>
+        {#if older !== null && block.older !== undefined}{@render olderWay(block.older.more, block.older.start)}{/if}
         <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => host.viewState?.go(ask.key, [])}>Show the list again</button>
       {:else}
         <p>{matchLine(rows.length, held.length, older !== null && olderState === "more")}{#if server !== null}{" "}{server}{/if}</p>

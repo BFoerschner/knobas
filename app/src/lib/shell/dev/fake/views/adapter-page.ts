@@ -277,15 +277,15 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
       // #2939, #2941), as the 1.16.0 fixture: every other column keeps its place, and the table is as wide as before.
       // The chip's least holds a flow's whole name and count, and a part of its lane, at 1440 px: its room comes from
       // *Transfer*, *Container*, *Step*, *Bay*, *Manifest*, *Run* and *Took*, each drawn as narrow as what it holds.
-      column("Lane and flow", "chip", { type: "between", least: 162, most: 240 }),
-      column("Step", "steps", px(72)),
+      // As the 1.17.0 fixture (#2974), a transfer's seal and gang as named pairs in the manifest's place, their room from
+      // *Lane and flow*, *Step* and *Run*, drawn narrower, so the table is as wide as before at 1440 px.
+      column("Lane and flow", "chip", { type: "between", least: 150, most: 240 }),
+      column("Step", "steps", px(64)),
       column("At", "text", { type: "wrap", px: 64 }),
       column("Bay", "number", px(44)),
-      column("Manifest", "size", px(68)),
-      column("Run", "span", px(68)),
+      column("Seal and gang", "pairs", { type: "between", least: 100, most: 160 }),
+      column("Run", "span", px(56)),
       column("Took", "duration", px(68)),
-      // A transfer's seal and gang as named pairs, last, as the fixture's 1.17.0 build (#2974).
-      column("Seal and gang", "pairs", { type: "between", least: 132, most: 180 }),
     ],
     rows,
     empty,
@@ -294,11 +294,11 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
 }
 
 /** The columns of the yard's table the reader's words are matched against (#2974), as the fixture's 1.17.0 build marks them. */
-export const SEARCHED_COLUMNS = [1, 2, 3, 5, 10];
+export const SEARCHED_COLUMNS = [1, 2, 3, 5, 7];
 
-/** Transfer's seal and gang as named pairs (#2974), as the fixture's `seal_and_gang`: its seal from its container's digits, no gang while it waits. */
+/** Transfer's seal and gang as named pairs (#2974), as the fixture's `seal_and_gang`: its seal the last four digits of its container's backwards, no gang while it waits. */
 function sealAndGang(container: string, bay: number, state: State): TableRow["cells"][number] {
-  const digits = [...container.replace(/\D/g, "")].reverse().join("");
+  const digits = [...container.replace(/\D/g, "")].reverse().slice(0, 4).join("");
   return { type: "pairs", pairs: [
     { name: "seal", value: `SL-${digits}` },
     { name: "gang", value: state === "waiting" ? "" : `Gang ${(bay % 6) + 1}` },
@@ -598,10 +598,9 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "steps", step, of: steps.length, tone: TONE[state] },
         { type: "text", text: steps[step - 1]! },
         { type: "number", number: bay },
-        { type: "size", bytes: 800 + i * 3071 },
+        sealAndGang(container, bay, state),
         span,
         { type: "duration", seconds: took, since: ended ? null : at },
-        sealAndGang(container, bay, state),
       ],
     };
     return [

@@ -32,7 +32,8 @@ export function cellParts(value: ViewValue | null | undefined): string[] {
     case "key":
       return value.second === null ? [value.key] : [value.key, value.second];
     case "chip":
-      return [value.context, value.name];
+      // A gone chip draws *no longer on the server* in its context's place: a word there would keep a row for nothing drawn.
+      return [value.gone === true ? "" : value.context, value.name];
     case "pairs":
       return value.pairs.map((pair) => pair.value);
     default:
@@ -106,10 +107,11 @@ export function matchLine(matched: number, held: number, newest: boolean): strin
   return `${thousands(matched)} of ${of} ${matched === 1 ? "matches" : "match"}.`;
 }
 
-/** The foot's line once the server was asked (#2974): *7 of its 12 match.* */
-export function askedLine(matched: number, answered: number): string {
-  if (matched === 0) return `None of its ${thousands(answered)} match.`;
-  return `${thousands(matched)} of its ${thousands(answered)} ${matched === 1 ? "matches" : "match"}.`;
+/** The foot's line once the server was asked (#2974): *7 of its 12 match.*, *7 of its newest 12 match.* while older rows can be read. */
+export function askedLine(matched: number, answered: number, newest: boolean): string {
+  const of = `its ${newest ? "newest " : ""}${thousands(answered)}`;
+  if (matched === 0) return `None of ${of} match.`;
+  return `${thousands(matched)} of ${of} ${matched === 1 ? "matches" : "match"}.`;
 }
 
 /** What the server holds past the rows held (#2974): *The server holds about 3,000.*; `null` where it holds no more. */

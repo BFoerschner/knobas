@@ -1233,7 +1233,7 @@ fn yard(
         // hold for the view state.
         #[cfg(since_1_17)]
         {
-            for column in [1, 2, 3, 5, 10] {
+            for column in [1, 2, 3, 5, 7] {
                 table["columns"][column]["searched"] = json!(true);
             }
             table["total"] = json!(held + older_count(source, now, &narrow));
@@ -1371,11 +1371,17 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
         table["columns"][9]["width"] = px(68);
     }
     // From the 1.17.0 build on (#2974), a transfer's seal and gang as named
-    // pairs, last, so every other column keeps its place.
+    // pairs in the manifest's place, as the 1.16.0 chip took the flow's: every
+    // other column keeps its place, and the pairs' room comes from *Step*,
+    // *Lane and flow* and *Run*, drawn narrower, so the table is as wide as
+    // before at 1440 px. Five steps' marks still fit in *Step*.
     #[cfg(since_1_17)]
-    if let Some(columns) = table["columns"].as_array_mut() {
-        columns.push(json!({ "label": "Seal and gang", "kind": "pairs",
-            "width": { "type": "between", "least": 132, "most": 180 } }));
+    {
+        table["columns"][3]["width"]["least"] = json!(150);
+        table["columns"][4]["width"] = px(64);
+        table["columns"][7] = json!({ "label": "Seal and gang", "kind": "pairs",
+            "width": { "type": "between", "least": 100, "most": 160 } });
+        table["columns"][8]["width"] = px(56);
     }
     table
 }
@@ -1393,11 +1399,18 @@ fn older_count(source: &str, now: i64, narrow: &Narrow) -> usize {
     })
 }
 
-/// Transfer `t`'s seal and gang as named pairs (#2974): its seal's number
-/// read from its container's, and the gang at its bay, none while it waits.
+/// Transfer `t`'s seal and gang as named pairs (#2974): its seal's number,
+/// the last four digits of its container's backwards, and the gang at its
+/// bay, none while it waits.
 #[cfg(since_1_17)]
 fn seal_and_gang(t: &lanes::Held) -> Value {
-    let digits: String = t.container.chars().filter(char::is_ascii_digit).rev().collect();
+    let digits: String = t
+        .container
+        .chars()
+        .filter(char::is_ascii_digit)
+        .rev()
+        .take(4)
+        .collect();
     let gang = if t.state == "waiting" {
         String::new()
     } else {
@@ -1472,8 +1485,8 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
         row["cells"][8] = span;
     }
     #[cfg(since_1_17)]
-    if let Some(cells) = row["cells"].as_array_mut() {
-        cells.push(seal_and_gang(t));
+    {
+        row["cells"][7] = seal_and_gang(t);
     }
     row
 }

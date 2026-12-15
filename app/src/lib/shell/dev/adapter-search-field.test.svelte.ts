@@ -6,7 +6,7 @@
  */
 import { expect, test } from "vitest";
 
-import { advanceWatch, button, choice, choose, cells, drawnRows, lines, openYard, pills, press, reads, searchField, table, text, typeSearch, until, usePageHarness } from "./page-harness";
+import { button, choice, choose, cells, drawnRows, lines, openYard, pills, press, reads, searchField, table, text, typeSearch, until, usePageHarness } from "./page-harness";
 
 usePageHarness();
 
@@ -28,7 +28,7 @@ test("the search's choice of field stands in the foot, and the server is asked i
 
   press(button("Ask the server for a transfer"));
   await until(() => reads.at(-1)?.includes(`ask=${number}`) === true, `a read that asks: ${JSON.stringify(reads.slice(-2))}`);
-  await until(() => text(table()?.querySelector(".tf-vt-foot p")) === `The server was asked for "${number}" in Container. 1 of its 1 matches.`, `the asked foot: ${text(table()?.querySelector(".tf-vt-foot"))}`);
+  await until(() => text(table()?.querySelector(".tf-vt-foot p")) === `The server was asked for "${number}" in Container. 1 of its newest 1 matches.`, `the asked foot: ${text(table()?.querySelector(".tf-vt-foot"))}`);
   expect(lines(cells(drawnRows()[0]!)[1])[0]).toBe(key);
   expect(table()).toBe(drawn);
 });

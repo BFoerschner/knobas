@@ -1730,6 +1730,9 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         without_narrowing(view);
     }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
+    for (_, view) in &mut then {
+        without_manifest(view);
+    }
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
         all.iter().map(|(address, _)| address.clone()).collect()
     };
@@ -1740,9 +1743,11 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
 }
 
 /// `view` without what the 1.17.0 build adds for a list narrowed as the
-/// reader types (#2974): the columns' `searched`, the table's `total` and its
-/// *Seal and gang* pairs column, last, the search's `ask`, and its note back
-/// to the words of a search whose field stands before it.
+/// reader types (#2974): the columns' `searched`, the table's `total`, the
+/// search's `ask`, and its note back to the words of a search whose field
+/// stands before it. The yard's *Seal and gang* pairs column stands in
+/// *Manifest*'s place, so both sides go without that column
+/// ([`without_manifest`]); [`as_before_1_16`] draws the widths as before.
 fn without_narrowing(view: &mut SourceView) {
     use knobas_source::table::ColumnKind;
     view.each_block_mut(|block| match block {
@@ -1753,11 +1758,8 @@ fn without_narrowing(view: &mut SourceView) {
             ..
         } => {
             *total = None;
-            if columns.last().is_some_and(|c| c.kind == ColumnKind::Pairs) {
-                columns.pop();
-                for row in rows.iter_mut() {
-                    row.cells.pop();
-                }
+            if let Some(at) = columns.iter().position(|c| c.kind == ColumnKind::Pairs) {
+                without_column(columns, rows, at);
             }
             columns.iter_mut().for_each(|column| column.searched = false);
         }
@@ -1771,6 +1773,32 @@ fn without_narrowing(view: &mut SourceView) {
             }
         }
         _ => {}
+    });
+}
+
+/// The table's column `at` and every row's cell there taken out.
+fn without_column(
+    columns: &mut Vec<knobas_source::table::TableColumn>,
+    rows: &mut [knobas_source::table::TableRow],
+    at: usize,
+) {
+    columns.remove(at);
+    for row in rows.iter_mut() {
+        if at < row.cells.len() {
+            row.cells.remove(at);
+        }
+    }
+}
+
+/// `view`, a build's before 1.17.0, without the yard's *Manifest* column
+/// (#2974), whose place the 1.17.0 build's *Seal and gang* takes.
+fn without_manifest(view: &mut SourceView) {
+    view.each_block_mut(|block| {
+        if let Block::Table { columns, rows, .. } = block
+            && let Some(at) = columns.iter().position(|c| c.label == "Manifest")
+        {
+            without_column(columns, rows, at);
+        }
     });
 }
 
@@ -1901,12 +1929,11 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
             "Step",
             "At",
             "Bay",
-            "Manifest",
+            "Seal and gang",
             "Run",
-            "Took",
-            "Seal and gang"
+            "Took"
         ],
-        "the chip in the flow's place and the run in its start's, the seal and gang last (1.17.0)"
+        "the chip in the flow's place, the run in its start's, and from 1.17.0 the seal and gang in the manifest's"
     );
     let (chip_at, span_at) = (3, 8);
     assert_eq!(
@@ -4767,8 +4794,12 @@ async fn the_yard_s_list_narrows_as_the_reader_types_from_1_17() {
         searched,
         ["Transfer", "Container", "Lane and flow", "At", "Seal and gang"]
     );
-    let pairs_at = columns.len() - 1;
-    assert_eq!(columns[pairs_at].kind, ColumnKind::Pairs);
+    // In *Manifest*'s place.
+    let pairs_at = 7;
+    assert_eq!(
+        (columns[pairs_at].label.as_str(), columns[pairs_at].kind),
+        ("Seal and gang", ColumnKind::Pairs)
+    );
     let pairs = |row: &knobas_source::table::TableRow| match &row.cells[pairs_at] {
         Some(ViewValue::Pairs { pairs }) => pairs
             .iter()
@@ -4794,16 +4825,36 @@ async fn the_yard_s_list_narrows_as_the_reader_types_from_1_17() {
         assert_eq!(said[1].1.is_empty(), gang.is_none(), "{} {said:?}", row.key);
     }
     assert_eq!(*total, Some(rows.len() as u64), "the yard's range holds no log row");
-    let (all, _, _) = narrowed(source.as_ref(), &[("range", &["2h"])]).await;
-    let longer = read(source.as_ref(), &[("range", &["2h"])]).await;
-    let Some(Block::Table { total, .. }) = longer.sections[0].blocks.last() else {
-        panic!("a table");
-    };
-    assert!(
-        total.is_some_and(|total| total > all.len() as u64),
-        "two hours reach into the log: {total:?} of {}",
-        all.len()
-    );
+    // Read to the log's start, the rows held and those past them are the total, with words asked of the server and
+    // without.
+    for state in [
+        &[("range", &["2h"][..])][..],
+        &[("range", &["2h"][..]), ("ask", &["rail"][..])][..],
+    ] {
+        let longer = read(source.as_ref(), state).await;
+        let Some(Block::Table { rows, total, .. }) = longer.sections[0].blocks.last() else {
+            panic!("a table");
+        };
+        let mut address = PageAddress::new(PAGE, "");
+        for (key, values) in state {
+            address.state.insert(
+                (*key).to_owned(),
+                values.iter().map(|v| (*v).to_owned()).collect(),
+            );
+        }
+        let last = rows.last().map_or("", |row| row.key.as_str());
+        let past = source
+            .page_older(&address, "", last, 10_000)
+            .await
+            .expect("the read crosses")
+            .expect("the yard reads its log");
+        assert!(!past.is_empty(), "two hours reach into the log: {state:?}");
+        assert_eq!(
+            *total,
+            Some((rows.len() + past.len()) as u64),
+            "the rows held and the log's past them: {state:?}"
+        );
+    }
 
     let key = &rows[5].key;
     let (asked, _, _) = narrowed(source.as_ref(), &[("ask", &[key.as_str()])]).await;
