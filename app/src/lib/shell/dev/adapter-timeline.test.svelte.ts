@@ -21,7 +21,7 @@ const TRACE = `${AT}?tab=trace`;
 const FAILURE = "Lift failed. The crane did not answer within 30 s.";
 
 /** The tabs the shown page's head draws, the open one marked `*`. */
-const tabs = () => [...(shown()?.querySelectorAll('nav:has(a[href$="tab=trace"]) a') ?? [])].map((a) => `${text(a)}${a.getAttribute("aria-current") === "page" ? "*" : ""}`);
+const tabs = () => [...(shown()?.querySelectorAll("nav.tf-tabs a") ?? [])].map((a) => `${text(a)}${a.getAttribute("aria-current") === "page" ? "*" : ""}`);
 
 test("a transfer has the tabs Overview, Trace, Messages, Variables, Changes and Diagram, and its trace stands on Trace alone", async () => {
   await openPage(AT);

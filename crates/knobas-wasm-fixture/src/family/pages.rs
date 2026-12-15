@@ -908,7 +908,7 @@ fn page(blocks: Vec<Value>) -> Value {
 
 /// The tone a state's chip and fact take, as the transfer kind's state map
 /// declares them.
-fn tone(state: &str) -> &'static str {
+pub(crate) fn tone(state: &str) -> &'static str {
     match state {
         "running" => "info",
         "waiting" => "warn",
@@ -1569,6 +1569,11 @@ fn transfer(
     })];
     if cfg!(since_1_11) {
         blocks[0]["tabs"] = transfer_tabs();
+        // The keys under the title, on every tab (#2972).
+        #[cfg(since_1_17)]
+        {
+            blocks[0]["keys"] = crate::way_in::keys(t);
+        }
         let facts = blocks[0]["facts"].take();
         blocks[0]["facts"] = json!([]);
         blocks.extend(trace.map(|trace| on_changes(steps(trace, t, shown), tab, t, trace)));
@@ -1591,23 +1596,79 @@ fn transfer(
         } else if let Some(form) = recovery(source, tab, t, trace, held, lines) {
             blocks.push(form);
         } else {
-            blocks.extend(problem(source, t, (yard, held), channels).map(|mut p| {
+            let problem = problem(source, t, (yard, held), channels).map(|mut p| {
                 linked(&mut p, t, shown);
                 recover_with_changes(&mut p, t, held);
                 p
-            }));
+            });
             let mut facts = facts;
             if let Some(facts) = facts.as_array_mut() {
                 facts.extend(times(t, now));
             }
-            blocks.push(json!({ "type": "facts", "facts": facts }));
-            blocks.extend(short_messages(t, shown));
+            let facts = json!({ "type": "facts", "facts": facts });
+            let messages = short_messages(t, shown);
             // What started it and what it started (#2982), from the 1.17.0 build on.
             #[cfg(since_1_17)]
-            blocks.extend(now.map(|now| crate::calls::tree(t, now)));
+            let calls = now.map(|now| crate::calls::tree(t, now));
+            #[cfg(not(since_1_17))]
+            let calls: Option<Value> = None;
+            match way_in(t, trace, entry, shown, yard, (&problem, &messages, &calls)) {
+                // The way in holds the call tree in its main column.
+                Some(way_in) => blocks.extend(way_in),
+                None => {
+                    blocks.extend(problem);
+                    blocks.push(facts);
+                    blocks.extend(messages);
+                    blocks.extend(calls);
+                }
+            }
         }
     }
     page(blocks)
+}
+
+/// `t`'s *Overview* as the way in (#2972), from the 1.17.0 build on, once
+/// its trace is read: `None` on a draw from the mirror, which reads none, and
+/// in an older build, which draws its problem, facts and messages as before,
+/// and the call tree under them.
+#[cfg(since_1_17)]
+fn way_in(
+    t: &lanes::Held,
+    trace: Option<&[lanes::Entry]>,
+    entry: Option<usize>,
+    shown: &Shown,
+    yard: &[lanes::Held],
+    (problem, messages, calls): (&Option<Value>, &Option<Value>, &Option<Value>),
+) -> Option<Vec<Value>> {
+    let trace = trace.filter(|trace| !trace.is_empty())?;
+    let steps = variables_tab("step_by_step", t, trace, entry, shown)?;
+    // The lead says how many messages it wrote: the short list's count.
+    let written = messages.as_ref().map_or(0, |list| {
+        list["total"].as_u64().map_or_else(
+            || list["files"].as_array().map_or(0, Vec::len),
+            |n| usize::try_from(n).unwrap_or(0),
+        )
+    });
+    let parts = crate::way_in::Parts {
+        steps,
+        model: model_dialog(t, trace),
+        problem: problem.clone(),
+        written,
+        calls: calls.clone(),
+        log: crate::way_in::server_log(trace, &format!("{TRANSFER}{}", t.key)),
+    };
+    Some(crate::way_in::overview(t, yard, parts))
+}
+#[cfg(not(since_1_17))]
+fn way_in(
+    _: &lanes::Held,
+    _: Option<&[lanes::Entry]>,
+    _: Option<usize>,
+    _: &Shown,
+    _: &[lanes::Held],
+    _: (&Option<Value>, &Option<Value>, &Option<Value>),
+) -> Option<Vec<Value>> {
+    None
 }
 
 /// When `t` started and how long it took, as an *Overview*'s facts (story

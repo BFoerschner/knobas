@@ -3,7 +3,8 @@
   mockup's *Variables* tab draws it (`mockups/orchestra/`, its README's idea 5). The block carries writes and the columns
   they fall in; what it says of each name is derived here once (`values-by-step.ts`, `values-views.ts`), and three views
   draw it: the grid (`TfValuesGrid.svelte`), *At a step* (`TfValuesAtStep.svelte`) and *Changes*, folded by step and by
-  pass (`TfChanges.svelte`, #2948). All of it is the block's own data, so nothing in it calls anybody.
+  pass (`TfChanges.svelte`, #2948); and fixed by the block alone, each name's life (`TfValueLives.svelte`, #2972). All of
+  it is the block's own data, so nothing in it calls anybody.
 
   - **The view** is the one the reader picked on this page, whatever the item (`BlockHost.valuesView`); until they pick
     one, the grid where the block opened with few enough columns, else *At a step*. It's settled as the block first
@@ -30,7 +31,9 @@
   import TfValueDialog from "./TfValueDialog.svelte";
   import TfValuesGrid from "./TfValuesGrid.svelte";
   import { askOfOpen, type DialogAsk } from "./value-dialog";
-  import { CHANGES, STEP_BY_STEP } from "./step-by-step";
+  import { CHANGES, LIVES, STEP_BY_STEP } from "./step-by-step";
+  import TfValueLives from "./TfValueLives.svelte";
+  import { lives } from "./lives";
   import TfStepByStep from "./TfStepByStep.svelte";
   import TfWindowPart from "./TfWindowPart.svelte";
   import { ownSwitches } from "../adapter-page/page-switches.svelte";
@@ -79,7 +82,7 @@
   const opened = $derived(rows.length === 0 ? firstView(block) : (settled ??= firstView(block)));
   let own = $state<ValuesView | null>(null);
   /** The view the block fixes (#2942), which the reader can't switch; `null` where they pick among the three. */
-  const fixed = $derived(block.view === STEP_BY_STEP || block.view === CHANGES ? block.view : null);
+  const fixed = $derived(block.view === STEP_BY_STEP || block.view === CHANGES || block.view === LIVES ? block.view : null);
   /** `undefined` until the page's pick is read: drawn then, so no other view flashes before it. */
   const view = $derived.by(() => {
     if (fixed === CHANGES) return "changes";
@@ -131,6 +134,12 @@
 <div class="tf-vbs">
   {#if fixed === STEP_BY_STEP}
     <TfStepByStep block={nested} {place} {keys} {item} {hrefOf} {switches} {onvalue} />
+  {:else if fixed === LIVES && (rows.length > 0 || (nested.unset ?? []).length > 0)}
+    <!-- Each name's life (#2972); a name opens the value dialog, as in the other views. -->
+    {#if block.window !== undefined}<div class="tf-vbs-bar"><TfWindowPart part={block.window} earlier={block.earlier} later={block.later} {hrefAt} /></div>{/if}
+    <div class="tf-vbs-body">
+      <div class="tf-vbs-view"><TfValueLives lives={lives(nested)} {before} {onvalue} {hrefOf} {hrefAt} /></div>
+    </div>
   {:else if rows.length === 0}
     <p class="tf-item-meta">No values are recorded.{#if block.window !== undefined}{" "}<TfWindowPart part={block.window} earlier={block.earlier} later={block.later} {hrefAt} />{/if}</p>
   {:else if view !== undefined}

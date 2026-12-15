@@ -83,10 +83,14 @@ function holdBlock(block: ViewBlock): ViewBlock {
     case "picture":
     // A row's press opens an address, and a branch is read on a press (#2982): it writes nothing.
     case "call_tree":
+    // A lead says; a link opens an address (#2972): neither writes.
+    case "lead":
+    case "links":
     // What it arranges is walked on its own.
     case "columns":
     case "stack":
     case "side_panel":
+    case "panel":
       return block;
     default:
       return unnamed(block);

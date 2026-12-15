@@ -298,7 +298,11 @@ fn check_quiet(at: &str, value: &ViewValue) -> Result<(), String> {
         | ViewValue::Steps { .. }
         | ViewValue::Chip(_)
         | ViewValue::Span { .. }
-        | ViewValue::Pairs { .. } => Err(format!(
+        | ViewValue::Pairs { .. }
+        // A length to the millisecond and several chips (#2972) are a run's
+        // table's, not a tree row's.
+        | ViewValue::Length { .. }
+        | ViewValue::Chips { .. } => Err(format!(
             "{at} has a quiet value knobas does not draw on a tree's row: hand text, a monospaced \
              id, a number, an instant, a length or a size"
         )),

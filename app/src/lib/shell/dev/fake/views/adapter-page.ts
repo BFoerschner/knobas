@@ -56,6 +56,7 @@ import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
+import { overview as wayIn, serverLog } from "./way-in";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF, type YardAnswer } from "./lane-settings";
 import { AT_ONCE, COUNT, TALLY, courseOf, loopLine, openedOf, endsOf, filled, heldBefore, named, OPEN_VALUE, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
@@ -1147,10 +1148,45 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   const actions = takes ? own : letGo(own, key);
   // The others it counts are what the yard holds, or on a draw from the mirror what the mirror keeps.
   const problem = problemOf(found, yard, actions, sourceId, takes, shown.stay);
-  const overview: ViewBlock[] = [...(problem === null ? [] : [problem]), { type: "facts", facts: [...facts, ...timesOf(found.row)].map(([label, value]) => ({ label, value, tone: null })) }];
+  const factsBlock: ViewBlock = { type: "facts", facts: [...facts, ...timesOf(found.row)].map(([label, value]) => ({ label, value, tone: null })) };
+  const fact = (label: string) => facts.find(([named]) => named === label)?.[1] ?? "";
+  // Once its trace is read, the way in (#2972), as the fixture's 1.17.0 build draws it; a draw from the mirror keeps the facts.
+  const stepByStep = () =>
+    trace === null ? null : withCalls(valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown)), trace, found.lane, {});
+  // Built for *Overview* alone: another tab, a trace of 500 entries among them, pays nothing for it.
+  const overview = (): ViewBlock[] => {
+    const messages = shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part);
+    // What started it and what it started (#2982), as the fixture's 1.17.0 build draws it; not from the mirror.
+    const calls = traced ? callTreeOf(found, held) : null;
+    const steps = stepByStep();
+    return trace === null || trace.length === 0 || steps?.type !== "values_by_step"
+      ? [...(problem === null ? [] : [problem]), factsBlock, messages, ...(calls === null ? [] : [calls])]
+      : wayIn({
+          key,
+          flow: found.about.flow,
+          lane: fact("Lane"),
+          finished: chip !== "running" && chip !== "waiting" && chip !== "paused",
+          steps,
+          model: modelOf(key, found.about.flow, trace),
+          problem,
+          // The lead says how many messages it wrote: the short list's count.
+          written: messages.type === "file_list" ? (messages.total ?? messages.files.length) : 0,
+          // The way in holds the call tree in its main column.
+          calls,
+          log: serverLog(trace, `transfer/${key}`),
+          others: yard
+            .filter((one) => one.lane === found.lane && one.row.key !== key)
+            .map((one) => ({ key: one.row.key, flow: flowOf(one), state: one.state, tone: TONE[one.state], started: one.started })),
+        });
+  };
   return page([
     // A transfer's address names a pace of its own (#2743), as the fixture's does.
     head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], pace: "2s",
+      // The keys under the title, on every tab (#2972), as the fixture's 1.17.0 build names them.
+      keys: [
+        { name: "Container", value: fact("Container") },
+        { name: "Bay", value: fact("Bay") },
+      ],
       actions: toolbar(found, takes),
       tabs: [
         { name: "Overview", key: "tab", value: null },
@@ -1193,12 +1229,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
               ? trace === null
                 ? []
                 : [recoveryOf(sourceId, found, trace, takes)]
-            : [
-                ...overview,
-                shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part),
-                // What started it and what it started (#2982), as the fixture's 1.17.0 build draws it; not from the mirror.
-                ...(traced ? [callTreeOf(found, held)] : []),
-              ]),
+            : overview()),
   ]);
 }
 

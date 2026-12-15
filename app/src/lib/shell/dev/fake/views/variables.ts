@@ -519,7 +519,7 @@ export function unnamed<T extends { label?: string; number?: string }>(flow: str
  * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
  * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
  */
-export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>, view?: "changes"): ViewBlock {
+export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>, view?: "changes" | "lives"): ViewBlock {
   const last = end - 1;
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);

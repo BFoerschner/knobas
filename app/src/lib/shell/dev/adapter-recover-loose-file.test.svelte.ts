@@ -89,7 +89,8 @@ const watching = (handlers: Handlers): Handlers => ({
   ...handlers,
   loose_bytes: async (args) => {
     const key = (args["file"] as { key: string }).key;
-    asked.push(key);
+    // The model *Overview* draws inline (#2972) is no loose file of the form.
+    if (!key.startsWith("model-")) asked.push(key);
     if (key === tooLarge) return frameLoose({ outcome: "too_large", size: 3 * 1024 * 1024, cap: null });
     if (key === gone) return frameLoose({ outcome: "gone" });
     const answer = await handlers["loose_bytes"]!(args);

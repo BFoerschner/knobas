@@ -5,7 +5,7 @@
  */
 import type { ViewBlock } from "../../ipc/entity";
 
-/** The blocks `block` arranges, in reading order: each column's, a stack's, a side panel's panel then its main block. */
+/** The blocks `block` arranges, in reading order: each column's, a stack's, a side panel's panel then its main block, a panel's one (#2972). */
 export function arrangedIn(block: ViewBlock): ViewBlock[] {
   switch (block.type) {
     case "columns":
@@ -14,6 +14,8 @@ export function arrangedIn(block: ViewBlock): ViewBlock[] {
       return block.blocks;
     case "side_panel":
       return [block.panel, block.main];
+    case "panel":
+      return [block.block];
     // Every block that arranges none, by name (#2773): a block that comes to arrange others fails the type check here,
     // where `holdsNone` would otherwise let every walk skip what it holds.
     case "facts":
@@ -38,6 +40,8 @@ export function arrangedIn(block: ViewBlock): ViewBlock[] {
     case "form":
     // A call tree's rows are its own, never blocks (#2982).
     case "call_tree":
+    case "lead":
+    case "links":
       return [];
     default:
       return holdsNone(block);
@@ -59,6 +63,8 @@ export function rearranged(block: ViewBlock, inner: readonly ViewBlock[]): ViewB
       return { ...block, blocks: block.blocks.map((one, n) => inner[n] ?? one) };
     case "side_panel":
       return { ...block, panel: inner[0] ?? block.panel, main: inner[1] ?? block.main };
+    case "panel":
+      return { ...block, block: inner[0] ?? block.block };
     // A block that arranges none is as it is, each by name (#2773): a new arrangement fails the type check here too.
     default:
       return asItIs(block);
@@ -66,7 +72,7 @@ export function rearranged(block: ViewBlock, inner: readonly ViewBlock[]): ViewB
 }
 
 /** The blocks that arrange none, as {@link arrangedIn} names them. */
-type ArrangesNone = "facts" | "text" | "entities" | "diff" | "log" | "settings" | "actions" | "tree" | "file" | "page_head" | "table" | "filters" | "note" | "steps" | "problem" | "timeline" | "file_list" | "values_by_step" | "picture" | "form" | "call_tree";
+type ArrangesNone = "facts" | "text" | "entities" | "diff" | "log" | "settings" | "actions" | "tree" | "file" | "page_head" | "table" | "filters" | "note" | "steps" | "problem" | "timeline" | "file_list" | "values_by_step" | "picture" | "form" | "call_tree" | "lead" | "links";
 
 /** A block that arranges none, as it is; any other is a type error at the caller. */
 function asItIs(block: Extract<ViewBlock, { type: ArrangesNone }>): ViewBlock {

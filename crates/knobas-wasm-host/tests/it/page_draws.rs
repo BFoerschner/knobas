@@ -76,7 +76,8 @@ fn keys(rows: &[TableRow]) -> Vec<&str> {
 
 /// A long transfer's messages drawn from its record come from the entries a
 /// read shows (#2861), so the read lands over the same list: the record keeps
-/// no trace, and the one it walks says which messages the window holds.
+/// no trace, and the one it walks says which messages the window holds. On
+/// its *Messages* tab: the read's *Overview*, the way in (#2972), lists none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_long_transfer_s_messages_are_drawn_from_the_window_a_read_shows() {
     let source = yard(&knobas_wasm_host::load_fixture());
@@ -91,16 +92,14 @@ async fn a_long_transfer_s_messages_are_drawn_from_the_window_a_read_shows() {
         let mut lists = blocks.filter(|block| matches!(block, Block::FileList { .. }));
         lists.next().expect("its messages").clone()
     };
-    for state in [&[][..], &[("tab", &["messages"][..])]] {
-        let address = at(&path, state);
-        let drawn = source.page_draw(&address, &records).expect("a draw");
-        let read = source.page_view(&address).await.unwrap().unwrap();
-        let Block::FileList { window, .. } = list(&read) else {
-            unreachable!("a file list");
-        };
-        assert!(window.is_some(), "the read says its window: {state:?}");
-        assert_eq!(list(&drawn), list(&read), "{state:?}");
-    }
+    let address = at(&path, &[("tab", &["messages"][..])]);
+    let drawn = source.page_draw(&address, &records).expect("a draw");
+    let read = source.page_view(&address).await.unwrap().unwrap();
+    let Block::FileList { window, .. } = list(&read) else {
+        unreachable!("a file list");
+    };
+    assert!(window.is_some(), "the read says its window");
+    assert_eq!(list(&drawn), list(&read));
 }
 
 /// The yard's first address drawn from the transfers a full sync kept: a

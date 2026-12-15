@@ -1444,6 +1444,8 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
             view.check_loose_items(&kinds),
             view.check_values_by_step(&keys),
             view.check_pictures(&keys),
+            view.check_table_cells(&keys),
+            view.check_page_parts(&keys),
         ] {
             assert_eq!(held, Ok(()), "{address:?}");
         }
@@ -1473,7 +1475,11 @@ async fn every_tab_of_every_transfer_keeps_its_blocks_clauses() {
                     ..
                 } => {
                     let end = |start: u64| (start + entries.len() as u64).saturating_sub(1);
-                    windows.insert(start.zip(*total).map(|(s, of)| (s, end(s), of)));
+                    // One that says no start is the first entries of the
+                    // whole, as *Overview*'s log (#2972), and names no window.
+                    if start.is_some() {
+                        windows.insert(start.zip(*total).map(|(s, of)| (s, end(s), of)));
+                    }
                     case(focus.is_some(), "a timeline's focus");
                     case(start.is_some(), "a timeline's start");
                     case(earlier.is_some(), "an earlier link");
@@ -1719,7 +1725,8 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         address.state.get("tab").map(Vec::as_slice) == Some(&["changes".to_owned()])
     };
     now.retain(|(address, _)| !changes(address));
-    for (_, view) in &mut now {
+    let mut ways_in: Vec<PageAddress> = Vec::new();
+    for (address, view) in &mut now {
         if let Block::PageHead { tabs, .. } = &mut view.sections[0].blocks[0] {
             tabs.retain(|tab| tab.name != "Changes");
         }
@@ -1730,11 +1737,21 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         without_window_links(view);
         without_narrowing(view);
         without_call_trees(view);
+        // An *Overview* the 1.17.0 build draws as its way in (#2972).
+        if as_before_1_17(view) {
+            ways_in.push(address.clone());
+        }
+        without_a_failed_problem(view);
         without_value_dialog(view);
     }
+    assert!(!ways_in.is_empty(), "a way in among the transfers' tabs");
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
-    for (_, view) in &mut then {
+    for (address, view) in &mut then {
         without_manifest(view);
+        without_a_failed_problem(view);
+        if ways_in.contains(address) {
+            without_facts_and_messages(view);
+        }
     }
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
         all.iter().map(|(address, _)| address.clone()).collect()
@@ -1862,6 +1879,58 @@ fn without_call_trees(view: &mut SourceView) {
     }
 }
 
+/// `view` as an *Overview* was before the way in (#2972), which only the
+/// 1.17.0 build hands: no keys in its head, and in place of its lead or
+/// problem, links and panels, the problem alone. The way in holds no facts
+/// and no messages, which an older build's *Overview* draws after the
+/// problem ([`without_facts_and_messages`] leaves them out there). The
+/// model's dialog is the upright picture from 1.17.0 on, which
+/// [`without_dialogs`] leaves out of the comparison, and a failed
+/// transfer's problem is headed otherwise ([`without_a_failed_problem`]).
+/// `a_transfer_s_overview_is_its_way_in` reads the way in itself. Returns
+/// whether `view` held a way in.
+fn as_before_1_17(view: &mut SourceView) -> bool {
+    let blocks = &mut view.sections[0].blocks;
+    if let Some(Block::PageHead { keys, .. }) = blocks.first_mut() {
+        keys.clear();
+    }
+    let Some(links) = blocks.iter().position(|b| matches!(b, Block::Links { .. })) else {
+        return false;
+    };
+    let way_in = blocks.split_off(links - 1);
+    blocks.extend(
+        way_in
+            .into_iter()
+            .next()
+            .filter(|b| matches!(b, Block::Problem { .. })),
+    );
+    true
+}
+
+/// `view`, an older build's *Overview*, without the facts and the short list
+/// of messages its problem is followed by, which the way in (#2972) draws
+/// none of.
+fn without_facts_and_messages(view: &mut SourceView) {
+    view.sections[0]
+        .blocks
+        .retain(|b| !matches!(b, Block::Facts { .. } | Block::FileList { .. }));
+}
+
+/// `view` without a failed transfer's problem, which from 1.17.0 on its
+/// *Overview* heads by the step that failed and hands with no action and no
+/// link (#2972): its *Retry…* stands in the head's toolbar, its links among
+/// the ways in. `a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts`
+/// reads both shapes.
+fn without_a_failed_problem(view: &mut SourceView) {
+    let failed = matches!(view.sections[0].blocks.first(),
+        Some(Block::PageHead { chip: Some(chip), .. }) if chip == "failed");
+    if failed {
+        view.sections[0]
+            .blocks
+            .retain(|block| !matches!(block, Block::Problem { .. }));
+    }
+}
+
 /// `view` without a values by step block's `earlier` and `later` (#2959),
 /// which only the 1.17.0 build hands.
 fn without_window_links(view: &mut SourceView) {
@@ -1911,6 +1980,7 @@ fn as_before_1_16(view: &mut SourceView) {
                             width: Some(Size::Wrap { px: 64 }),
                             grain: None,
                             searched: false,
+                            since: None,
                         },
                         (_, ColumnKind::Span) => TableColumn {
                             label: "Started".into(),
@@ -1918,6 +1988,7 @@ fn as_before_1_16(view: &mut SourceView) {
                             width: px(84),
                             grain: None,
                             searched: false,
+                            since: None,
                         },
                         ("Transfer", _) => TableColumn {
                             width: Some(Size::Between {
@@ -3196,14 +3267,29 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
             panic!("{tab:?}: one dialog: {found:?}");
         };
         assert_eq!(dialog.as_deref(), Some("Model"), "{tab:?}");
-        assert_eq!((file, *width), (&drawn, Some(1020)), "{tab:?}");
+        // From 1.17.0 the dialog is the flow's upright picture (#2972), its
+        // boxes one under the other; *Diagram* keeps the wide one.
+        assert_eq!(drawn.key, "model-count");
+        assert_eq!(
+            (file.key.as_str(), *width),
+            ("model-count-upright", Some(300)),
+            "{tab:?}"
+        );
         let boxes = |marks: &[knobas_source::view::PictureMark]| -> Vec<_> {
             marks
                 .iter()
-                .map(|m| (m.x, m.tone, m.count, m.tip.clone()))
+                .map(|m| (m.tone, m.count, m.tip.clone()))
                 .collect()
         };
         assert_eq!(boxes(marks), boxes(&drawn_marks), "{tab:?}");
+        // The same steps' boxes: the nth across stands nth down.
+        let across: Vec<u32> = drawn_marks.iter().map(|m| (m.x - 60) / 188).collect();
+        let down: Vec<(u32, u32)> = marks.iter().map(|m| (m.x, (m.y - 44) / 80)).collect();
+        assert_eq!(
+            down,
+            across.iter().map(|n| (76, *n)).collect::<Vec<_>>(),
+            "{tab:?}"
+        );
         // Diagram's marks say the flow's step; the dialog's the run's, as
         // Step by step's rows say them (spec #2939, *A column*), the loop's
         // three boxes each the loop's.
@@ -3284,7 +3370,8 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
 /// failed transfer's *Problem* block links the message its step read and the
 /// answer it got, its *Overview* lists its messages short, each row opening
 /// the *Messages* tab, cut at the first four with how many there are in
-/// `total` (#2869), its row of the yard links its *Messages* tab (#2869),
+/// `total` (#2869) (up to 1.16.0: the way in, from 1.17.0, lists none,
+/// #2972), its row of the yard links its *Messages* tab (#2869),
 /// and the trace entry that heads each step carries a
 /// chip for each message the step wrote, opening it. A component built
 /// against 1.12.0 draws its *Problem* block as before, with no links, and
@@ -3319,13 +3406,27 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
     };
     let view = source.page_view(&overview).await.unwrap().unwrap();
     let blocks = view.every_block();
-    let links = blocks
+    let mut links = blocks
         .iter()
         .find_map(|b| match b {
             Block::Problem { links, heading, .. } => Some((heading.clone(), links.clone())),
             _ => None,
         })
         .unwrap_or_else(|| panic!("a problem block: {view:?}"));
+    // From 1.17.0 a failed transfer's *Overview* moves its problem's links
+    // among the ways in, after the step that failed (#2972).
+    if links.1.is_empty() {
+        links.1 = blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Links { links } => Some(links.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| l.label.starts_with("Message read: ") || l.label.starts_with("Answer: "))
+            .collect();
+    }
     // The step it stopped at, from its head's sub line (`At Lift, step 2 of
     // 3`): the step before it wrote the message it read, and it wrote the
     // answer, the messages being written by the steps in turn.
@@ -3359,7 +3460,18 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
         .collect();
     assert!(step >= 2, "a failed transfer read a message: step {step}");
     assert_eq!(drawn, expected, "{}'s links at step {step}", links.0);
-    let short = blocks
+    // The way in lists no messages (#2972): the 1.16.0 build's *Overview* does.
+    assert!(
+        !blocks.iter().any(|b| matches!(b, Block::FileList { .. })),
+        "the way in lists no messages: {view:?}"
+    );
+    let listed = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_16()),
+        config.clone(),
+    );
+    let view = listed.page_view(&overview).await.unwrap().unwrap();
+    let short = view
+        .every_block()
         .iter()
         .find_map(|b| match b {
             Block::FileList {
@@ -4209,10 +4321,12 @@ async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
 /// *Overview* opens with one after its head, its steps and the *Model* copy
 /// of its picture (#2949, drawn as a dialog, not inline), headed by the step it
 /// failed at, the fixture's words as the detail, how many others of its
-/// lane stopped there as the context, and *Retry…* naming the transfer; then
-/// its facts, which end with when it started and how long it took, as its
-/// row says (story 10, #2817). A running one has no problem and has taken
-/// its time so far; nor has its *Trace* tab a problem.
+/// lane stopped there as the context, and *Retry…* naming the transfer in
+/// the head. The way in (#2972, 1.17.0) holds no facts and no messages; an
+/// older build, which draws no way in, follows the problem with its facts,
+/// which end with when it started and how long it took, as its row says
+/// (story 10, #2817). A running one has no problem and has taken its time
+/// so far; nor has its *Trace* tab a problem.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     let source = movable_yard("2026-12-01T12:00:00Z");
@@ -4227,11 +4341,25 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
         }
     };
     let failed = first_in(source.as_ref(), "failed").await;
-    let view = read(PageAddress::new(PAGE, format!("transfer/{}", failed.key))).await;
+    let overview = PageAddress::new(PAGE, format!("transfer/{}", failed.key));
+    let mut view = read(overview.clone()).await;
+    let held = |view: &SourceView| {
+        view.every_block()
+            .iter()
+            .any(|b| matches!(b, Block::Facts { .. } | Block::FileList { .. }))
+    };
+    assert!(
+        !held(&view),
+        "the way in holds no facts or messages: {view:?}"
+    );
+    // Its problem, out of the way in (#2972).
+    as_before_1_17(&mut view);
     let blocks = &view.sections[0].blocks;
     let [
         Block::PageHead {
-            facts: head_facts, ..
+            facts: head_facts,
+            actions: head_actions,
+            ..
         },
         Block::Steps { .. },
         Block::Picture {
@@ -4244,18 +4372,17 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
             actions,
             ..
         },
-        Block::Facts { facts },
-        Block::FileList { opens: Some(_), .. },
-        Block::CallTree { .. },
     ] = &blocks[..]
     else {
-        panic!(
-            "a head, its steps, a problem, its facts, its messages short, then its call tree: \
-             {view:?}"
-        );
+        panic!("a head, its steps, its model, then a problem: {view:?}");
     };
-    assert!(head_facts.is_empty(), "the facts are the Overview's");
-    assert_eq!(*heading, word(&failed, 5), "the step it failed at");
+    assert!(head_facts.is_empty(), "the head holds keys, not facts");
+    // Headed by the step it failed at, by its number, and how long it ran (#2972).
+    let step = word(&failed, 5);
+    assert!(
+        heading.starts_with("Step ") && heading.contains(&format!(", {step}, failed after ")),
+        "the step it failed at: {heading}"
+    );
     let detail = detail.as_deref().expect("the fixture's words");
     assert!(
         trace_of(source.as_ref(), &failed.key)
@@ -4266,23 +4393,18 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     );
     let context = context.as_deref().expect("how many others stopped there");
     assert!(
-        context.contains("of the ") && context.ends_with(&format!("at {heading}.")),
+        context.contains("of the ") && context.ends_with(&format!("at {step}.")),
         "{context}"
     );
-    let labels: Vec<(&str, Option<&str>)> = actions
-        .iter()
-        .map(|a| (a.label.as_str(), a.entity.as_deref()))
-        .collect();
+    // Its *Retry…* stands in the head's toolbar, naming the transfer; the problem hands none (#2972).
+    assert!(actions.is_empty(), "{actions:?}");
     let entity = failed.entity.clone().unwrap();
-    assert_eq!(labels, [("Retry…", Some(entity.as_str()))]);
-    let labels: Vec<&str> = facts.iter().map(|f| f.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        ["Lane", "Flow", "Container", "Bay", "Started", "Took"]
+    assert!(
+        head_actions
+            .iter()
+            .any(|a| a.label == "Retry…" && a.entity.as_deref() == Some(entity.as_str())),
+        "{head_actions:?}"
     );
-    let (started, took) = times_of(&failed);
-    assert_eq!(facts[4].value, started, "Started as its row says");
-    assert_eq!(facts[5].value, took, "Took as its row says");
 
     let traced = read(trace_tab(&failed.key)).await;
     assert!(
@@ -4293,20 +4415,63 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
         "the Trace tab has no problem: {traced:?}"
     );
     let running = first_in(source.as_ref(), "running").await;
-    let view = read(PageAddress::new(PAGE, format!("transfer/{}", running.key))).await;
-    let [
-        Block::PageHead { .. },
-        Block::Steps { .. },
-        Block::Picture {
-            dialog: Some(_), ..
-        },
-        Block::Facts { facts },
-        Block::FileList { .. },
-        Block::CallTree { .. },
-    ] = &view.sections[0].blocks[..]
-    else {
-        panic!("a running one has no problem: {view:?}");
+    let running_at = PageAddress::new(PAGE, format!("transfer/{}", running.key));
+    let view = read(running_at.clone()).await;
+    assert!(
+        !held(&view),
+        "the way in holds no facts or messages: {view:?}"
+    );
+    assert!(
+        !view
+            .every_block()
+            .iter()
+            .any(|b| matches!(b, Block::Problem { .. })),
+        "a running one has no problem: {view:?}"
+    );
+
+    // An older build draws no way in: its problem, then its facts and its messages.
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14()),
+        at_noon(),
+    );
+    let read_older = async |address: &PageAddress| {
+        older
+            .page_view(address)
+            .await
+            .expect("the read crosses")
+            .expect("the fixture has the page")
     };
+    let view = read_older(&overview).await;
+    let after_problem: Vec<&Block> = view.sections[0]
+        .blocks
+        .iter()
+        .skip_while(|b| !matches!(b, Block::Problem { .. }))
+        .collect();
+    let [
+        Block::Problem { .. },
+        Block::Facts { facts },
+        Block::FileList { opens: Some(_), .. },
+    ] = &after_problem[..]
+    else {
+        panic!("a problem, its facts, its messages short: {view:?}");
+    };
+    let labels: Vec<&str> = facts.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Lane", "Flow", "Container", "Bay", "Started", "Took"]
+    );
+    let (started, took) = times_of(&failed);
+    assert_eq!(facts[4].value, started, "Started as its row says");
+    assert_eq!(facts[5].value, took, "Took as its row says");
+    let view = read_older(&running_at).await;
+    let facts = view.sections[0]
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Facts { facts } => Some(facts),
+            _ => None,
+        })
+        .expect("its facts");
     let (started, took) = times_of(&running);
     let times: Vec<(&str, &str)> = facts[4..]
         .iter()
@@ -4318,6 +4483,259 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
         "the clock stands still, so its time so far is its row's"
     );
     assert!(took.ends_with(" so far"), "{took}");
+}
+
+/// A transfer's *Overview* is its way in (#2972, 1.17.0), laid out as the
+/// mockup's: its head names its keys on every tab; a failed one opens with
+/// its problem, headed by the step that failed and handing no action or
+/// link, and a done one with a lead of plain words; then the ways in, the
+/// step that failed first with the problem's links after it. Then a main
+/// column of the run, its call tree (#2982) and what the server logged,
+/// beside a side column of the model (the dialog's upright copy) and the
+/// lane; nothing under them. The run's table has a row a step that opens
+/// *Trace* at that step, its number in the monospaced face, *Began* said
+/// from the run's start, *Took* to the millisecond, the failed step in the
+/// error's tone, a lift's two calls in one cell, and what each step set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_s_overview_is_its_way_in() {
+    use knobas_source::table::{ColumnKind, ViewValue};
+    let source = movable_yard("2026-12-01T12:00:00Z");
+    let read = |address: PageAddress| {
+        let source = &source;
+        async move {
+            source
+                .page_view(&address)
+                .await
+                .expect("the read crosses")
+                .expect("the page")
+        }
+    };
+    let failed = first_in(source.as_ref(), "failed").await;
+    let path = format!("transfer/{}", failed.key);
+    let view = read(PageAddress::new(PAGE, path.clone())).await;
+    let keys_of = |view: &SourceView| match &view.sections[0].blocks[0] {
+        Block::PageHead { keys, .. } => keys.iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
+        other => panic!("a head first: {other:?}"),
+    };
+    assert_eq!(keys_of(&view), ["Container", "Bay"]);
+    assert_eq!(
+        keys_of(&read(trace_tab(&failed.key)).await),
+        ["Container", "Bay"],
+        "on every tab"
+    );
+    let blocks = &view.sections[0].blocks;
+    assert!(
+        !blocks.iter().any(|b| matches!(b, Block::Lead { .. })),
+        "its problem says what a lead would"
+    );
+    let links_at = blocks
+        .iter()
+        .position(|b| matches!(b, Block::Links { .. }))
+        .expect("the ways in");
+    let Block::Problem {
+        heading,
+        actions,
+        links: moved,
+        ..
+    } = &blocks[links_at - 1]
+    else {
+        panic!("its problem opens the way in: {:?}", blocks[links_at - 1]);
+    };
+    assert!(
+        heading.starts_with("Step ") && heading.contains(", failed after "),
+        "{heading}"
+    );
+    assert!(
+        actions.is_empty() && moved.is_empty(),
+        "the head holds Retry…, the ways its links"
+    );
+    let Block::Links { links } = &blocks[links_at] else {
+        unreachable!()
+    };
+    let words: Vec<&str> = links.iter().map(|l| l.label.as_str()).collect();
+    assert_eq!(words.len(), 5, "{words:?}");
+    assert_eq!(words[0], "Open the step that failed");
+    assert!(
+        words[1].starts_with("Message read: ") && words[2].starts_with("Answer: "),
+        "the problem's links: {words:?}"
+    );
+    assert_eq!(words[3..], ["Step through it", "What it changed"]);
+    let panels: Vec<&Block> = view
+        .every_block()
+        .into_iter()
+        .filter(|b| matches!(b, Block::Panel { .. }))
+        .collect();
+    let headings: Vec<&str> = panels
+        .iter()
+        .map(|b| match b {
+            Block::Panel { heading, .. } => heading.as_str(),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            "The run, step by step",
+            "What started it and what it started",
+            "What the server logged for it",
+            headings[3],
+            headings[4],
+        ],
+        "every block in a panel, each headed"
+    );
+    assert!(
+        headings[3].starts_with("The ") && headings[3].ends_with(" flow"),
+        "{headings:?}"
+    );
+    assert!(
+        headings[4].starts_with("With the same lane, "),
+        "{headings:?}"
+    );
+    // The two columns end the page: nothing stands under them, and the call
+    // tree stands in its panel alone.
+    assert!(
+        matches!(view.sections[0].blocks.last(), Some(Block::Columns { .. })),
+        "the columns last: {view:?}"
+    );
+    let trees: Vec<&Block> = view
+        .every_block()
+        .into_iter()
+        .filter(|b| matches!(b, Block::CallTree { .. }))
+        .collect();
+    assert_eq!(trees.len(), 1, "one call tree");
+    let named = |heading: &str| {
+        panels.iter().find_map(|b| match b {
+            Block::Panel {
+                heading: h,
+                sub,
+                link,
+                foot,
+                block,
+            } if h == heading => Some((sub, link, foot, block)),
+            _ => None,
+        })
+    };
+    let (sub, _, _, run) = named("The run, step by step").expect("the run's panel");
+    assert_eq!(sub.as_deref(), Some("a row opens the step in the trace"));
+    let Block::Table {
+        id, columns, rows, ..
+    } = &**run
+    else {
+        panic!("the run's table: {run:?}");
+    };
+    assert_eq!(id, "run");
+    let kinds: Vec<ColumnKind> = columns.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ColumnKind::Mono,
+            ColumnKind::Text,
+            ColumnKind::Instant,
+            ColumnKind::Length,
+            ColumnKind::Span,
+            ColumnKind::Chip,
+            ColumnKind::Mono
+        ]
+    );
+    assert!(
+        columns[2].since.is_some(),
+        "Began is said from the run's start"
+    );
+    assert_eq!(columns[6].label, "It set");
+    for row in rows {
+        assert_eq!(row.path.as_deref(), Some(path.as_str()), "{row:?}");
+        assert_eq!(
+            row.state.get("tab").map(Vec::as_slice),
+            Some(&["trace".to_owned()][..])
+        );
+        assert!(row.state.contains_key("entry"), "at its step: {row:?}");
+        assert!(
+            matches!(row.cells[3], Some(ViewValue::Length { .. })),
+            "{row:?}"
+        );
+        assert!(
+            matches!(&row.cells[6], Some(ViewValue::Mono { text }) if !text.is_empty()),
+            "what it set: {row:?}"
+        );
+    }
+    assert!(
+        rows.iter()
+            .any(|row| row.tone == Some(knobas_source::Tone::Err)),
+        "the failed step in its tone: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(
+            |row| matches!(&row.cells[5], Some(ViewValue::Chips { chips }) if chips.len() == 2)
+        ),
+        "a lift's two calls: {rows:?}"
+    );
+    let (_, link, foot, log) = named("What the server logged for it").expect("the log's panel");
+    assert_eq!(link.as_ref().map(|l| l.label.as_str()), Some("every entry"));
+    assert!(foot.is_none(), "knobas says its count line");
+    let Block::Timeline { entries, .. } = &**log else {
+        panic!("the log is a timeline: {log:?}");
+    };
+    assert!(!entries.is_empty() && entries.len() <= 12, "{entries:?}");
+    assert!(
+        entries.iter().all(|e| e.label.starts_with("step ")),
+        "{entries:?}"
+    );
+    let dialog = view.every_block().into_iter().find_map(|b| match b {
+        Block::Picture {
+            dialog: Some(_),
+            file,
+            ..
+        } => Some(file.key.clone()),
+        _ => None,
+    });
+    let inline = view.every_block().into_iter().find_map(|b| match b {
+        Block::Picture {
+            dialog: None, file, ..
+        } => Some(file.key.clone()),
+        _ => None,
+    });
+    assert!(
+        dialog.is_some() && dialog == inline,
+        "the model inline, the dialog's copy: {dialog:?} {inline:?}"
+    );
+    assert!(
+        dialog.is_some_and(|key| key.ends_with("-upright")),
+        "the upright picture"
+    );
+    let (sub, link, foot, calls) =
+        named("What started it and what it started").expect("the call tree's panel");
+    assert!(sub.is_none() && link.is_none() && foot.is_none());
+    assert!(
+        matches!(&**calls, Block::CallTree { rows } if !rows.is_empty()),
+        "{calls:?}"
+    );
+    let lane = view.every_block().into_iter().find_map(|b| match b {
+        Block::Table { id, rows, .. } if id == "lane" => Some(rows.clone()),
+        _ => None,
+    });
+    let lane = lane.expect("the lane's table");
+    assert!(!lane.is_empty(), "other transfers of the lane");
+    for row in &lane {
+        assert_ne!(
+            row.path.as_deref(),
+            Some(path.as_str()),
+            "each another transfer"
+        );
+        assert_eq!(
+            row.state.get("tab").map(Vec::as_slice),
+            Some(&["trace".to_owned()][..])
+        );
+    }
+
+    // A done one opens with a lead of plain words.
+    let done = first_in(source.as_ref(), "done").await;
+    let view = read(PageAddress::new(PAGE, format!("transfer/{}", done.key))).await;
+    let lead = view.sections[0].blocks.iter().find_map(|b| match b {
+        Block::Lead { text } => Some(text.clone()),
+        _ => None,
+    });
+    let lead = lead.expect("a lead");
+    assert!(lead.ends_with("No step reported a problem."), "{lead}");
 }
 
 /// What a transfer's row says of its times (#2817): its *Started* instant,

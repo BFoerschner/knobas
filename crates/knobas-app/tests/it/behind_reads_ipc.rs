@@ -151,6 +151,8 @@ impl Source for Fake {
                     entity: None,
                     actions: Vec::new(),
                     links: Vec::new(),
+                    state: Default::default(),
+                    tone: None,
                 })
                 .collect(),
         ))

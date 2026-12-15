@@ -1018,7 +1018,7 @@ export type Column = { width: Size | null, block: ViewBlock, };
  * header reads. A cell holding another kind of value is drawn as its own
  * value says.
  */
-export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps" | "chip" | "span" | "pairs";
+export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps" | "chip" | "span" | "pairs" | "length";
 
 /**
  * How a reader comments on a [`Block::Diff`]'s lines (issue #709).
@@ -4294,8 +4294,9 @@ counts: Array<RailCount>, };
 export type PageTab = { name: string, key: string, value: string | null, };
 
 /**
- * One pair of a [`ViewValue::Pairs`] cell (#2974): a name, such as a
- * business key's (`orderNo`), and the value it holds, `""` for none.
+ * One pair of a [`ViewValue::Pairs`] cell (#2974), and of a page head's
+ * `keys` (#2972): a name, such as a business key's (`orderNo`), and the
+ * value it holds, `""` for none.
  */
 export type Pair = { name: string, value: string, };
 
@@ -5945,7 +5946,9 @@ export type TableCell = { header: boolean, blocks: Array<DocBlock>, colspan: num
  */
 export type TableColumn = { 
 /**
- * The header. Empty draws none, as a state column's.
+ * The header. Empty draws none, as a state column's; a table none of
+ * whose columns has a label, and which picks no rows, draws no header
+ * row (#2972).
  */
 label: string, kind: ColumnKind, 
 /**
@@ -5959,8 +5962,8 @@ width: Size | null,
  * second, `11:30:12`, as a server's log needs where five events share
  * a minute. Only on an `instant` column, and only that word (battery
  * clause 48). `None`, the default, says the minute, as Builds does. A
- * table never says the millisecond: a record read that finely is a
- * timeline. Left out when `None`.
+ * table says a clock time to the millisecond only in a column said from
+ * a start (`since`, #2972). Left out when `None`.
  */
 grain?: string, 
 /**
@@ -5971,7 +5974,17 @@ grain?: string,
  * no `id`, in a view whose filters block has a search (battery clause
  * 48). Left out when `false`.
  */
-searched?: boolean, };
+searched?: boolean, 
+/**
+ * The start an `instant` column says its times from (#2972,
+ * `knobas:adapter@1.17.0` and later), RFC 3339, such as a run's first
+ * entry: its cells are said as *Step by step* says a step's *Began*,
+ * `+40 ms`, each with its clock time to the millisecond in its title.
+ * Only on an `instant` column and never beside `grain` (battery clause
+ * 48). `None`, the default, says each on the clock. Left out when
+ * `None`.
+ */
+since?: string, };
 
 /**
  * That a [`Block::Table`](crate::view::Block::Table) reads its rows past
@@ -6045,7 +6058,28 @@ actions?: Array<ViewAction>,
  * names (battery clause 37). On an item's detail, which has no view
  * state, none is drawn. Left out when empty.
  */
-links?: Array<PageLink>, };
+links?: Array<PageLink>, 
+/**
+ * The view state the row opens with (#2972, `knobas:adapter@1.17.0` and
+ * later), in place of the address's own, as a link's: a step's row opens
+ * its item's *Trace* at that step. Only beside a `path`, and naming only
+ * keys its page names (battery clause 37). A row whose address is the
+ * one its table stands on opens as a tab does, and starts no walk. A
+ * component built against an earlier minor has it dropped by the host.
+ * Left out when empty.
+ */
+state?: Record<string, string[]>, 
+/**
+ * The row's tone (#2972, `knobas:adapter@1.17.0` and later), drawn as
+ * *Step by step* draws a step's: `err` and `warn` mark its start, its
+ * first words and its span, `info` its span, `muted` quiets its words,
+ * and `ok` draws nothing. Where it marks the row, knobas says *Error:*
+ * or *Warning:* to a screen reader before its first words, so a table
+ * needs no `state` cell for it; hand one where you have a word of your
+ * own. A component built against an earlier minor has it dropped by the
+ * host. Left out when `None`.
+ */
+tone?: Tone, };
 
 /**
  * How [`PipeStep::Take`] reads the bytes it cuts out of the file.
@@ -7012,6 +7046,19 @@ items?: Array<string>, };
  *   says so, with their number where known, and the shell reads them when
  *   it is opened ([`Source::page_branch`](crate::Source::page_branch)). At
  *   most one a view. Battery clause 51. `knobas:adapter@1.17.0` and later.
+ * - `panel`: One block in a box (#2972; CONTEXT.md *panel*), its heading
+ *   in the box on the table head's tint: `heading`, a quiet `sub` beside
+ *   it, a `link` at its right end that opens an address on the page, the
+ *   block, and a quiet `foot` under it on the same tint. It arranges its one
+ *   block, as a column does. Battery clause 52. `knobas:adapter@1.17.0` and
+ *   later.
+ * - `lead`: The one sentence an item's first tab opens with (#2972), plain
+ *   words larger than body text and in no box. Battery clause 52.
+ *   `knobas:adapter@1.17.0` and later.
+ * - `links`: The ways in (#2972; CONTEXT.md *links block*): a row of
+ *   buttons, each a [`PageLink`] to an address on the page, the first the
+ *   primary one. A link is no write. Battery clause 52.
+ *   `knobas:adapter@1.17.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -7109,6 +7156,18 @@ commit: string | null, } | { "type": "page_head",
  * draws those two alone.
  */
 crumbs: Array<PageCrumb>, title: string, 
+/**
+ * The item's keys (#2972, `knobas:adapter@1.17.0` and later), such as
+ * a process's business keys: drawn as one row of chips that wraps,
+ * under the title and before `sub`, each its name quiet and its value
+ * strong, an empty value said *empty*. At most
+ * [`PAIRS_MOST`](crate::table::PAIRS_MOST), each name not blank and
+ * apart (battery clause 52). A key text that cannot be cut into pairs
+ * is one pair, the source's word for it as its name. A component
+ * built against an earlier minor has it dropped by the host. Left out
+ * when empty.
+ */
+keys?: Array<Pair>, 
 /**
  * The state word drawn as a chip beside the title. `None` draws none.
  */
@@ -7317,8 +7376,10 @@ window?: ViewWindow, } | { "type": "values_by_step",
 /**
  * The view the block is drawn in, which the reader can't switch
  * (spec #2939, #2942, `knobas:adapter@1.16.0` and later): one of
- * [`VALUES_VIEWS`], [`STEP_BY_STEP`] or [`VALUES_CHANGES`] (battery
- * clause 44). `None`, the default, offers the reader the grid, *At
+ * [`VALUES_VIEWS`], [`STEP_BY_STEP`], [`VALUES_CHANGES`] or, from
+ * 1.17.0, [`VALUES_LIVES`] (#2972) (battery clause 44). A component
+ * built against an earlier minor that names `lives` has it dropped
+ * by the host. `None`, the default, offers the reader the grid, *At
  * a step* and *Changes*, as before. Left out when `None`.
  */
 view?: string, 
@@ -7510,7 +7571,46 @@ after?: { [key in string]: Array<string> }, } | { "type": "call_tree",
  * The tops, in the source's order, each with the rows it started
  * (battery clause 51).
  */
-rows: Array<CallRow>, };
+rows: Array<CallRow>, } | { "type": "panel", 
+/**
+ * Not blank, at most [`PANEL_HEADING_MOST`] characters (battery
+ * clause 52).
+ */
+heading: string, 
+/**
+ * A quiet line beside the heading, such as *a row opens the step in
+ * the trace*. Not blank. Left out when `None`.
+ */
+sub?: string, 
+/**
+ * Words at the heading's right end that open an address on the same
+ * page and source, such as *every write*: worded, naming only keys
+ * its page names (battery clause 52). `None`, where the block is the
+ * inline copy of the view's dialog picture (one file `key`), draws
+ * the shell's *Larger*, which opens the dialog. Left out when `None`.
+ */
+link?: PageLink, 
+/**
+ * A quiet line under the block, such as *The first 8 of 21, in the
+ * order they were written.* Not blank. Left out when `None`.
+ */
+foot?: string, 
+/**
+ * Any block but a page head or a panel, a stack for several; no
+ * panel stands inside it at any depth (battery clause 52).
+ */
+block: ViewBlock, } | { "type": "lead", 
+/**
+ * Not blank, at most [`LEAD_MOST`] characters (battery clause 52).
+ * Plain words with no mark before them: the head's state chip and
+ * steps bar say how it stands (ruled 2026-12-15).
+ */
+text: string, } | { "type": "links", 
+/**
+ * One to [`LINKS_MOST`], each worded and naming only keys its page
+ * names (battery clause 52); the first is drawn as the primary.
+ */
+links: Array<PageLink>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell
@@ -7591,7 +7691,11 @@ export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type
 /**
  * Left out when empty.
  */
-pieces?: Array<SpanPiece>, } | { "type": "pairs", pairs: Array<Pair>, };
+pieces?: Array<SpanPiece>, } | { "type": "pairs", pairs: Array<Pair>, } | { "type": "length", ms: number, 
+/**
+ * Left out when `None`.
+ */
+since?: string, } | { "type": "chips", chips: Array<Chip>, };
 
 /**
  * Which part of a longer whole a block covers (spec #2857), both ends from 0

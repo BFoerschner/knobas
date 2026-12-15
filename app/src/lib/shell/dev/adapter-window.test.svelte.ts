@@ -109,9 +109,6 @@ test("the steps bar and the Messages list say which entries they are drawn from,
   await until(() => text(shown()?.querySelector(".tf-filelist [aria-current]")).includes("invoiceOut"), "the other message was never picked");
   expect(files()).toEqual(["statusIn", "ordersOut", "invoiceOut", "desadvOut"]);
   expect(listNote()).toBe("From entries 0 to 499 of 527.");
-  // *Overview*'s short list too.
-  location.hash = AT;
-  await until(() => listNote() === "From entries 27 to 526 of 527.", "the short list never said its window");
 });
 
 test("a step's press marks its entry and brings it into view inside the window", async () => {

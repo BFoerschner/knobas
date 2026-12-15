@@ -264,6 +264,8 @@ mod tickets;
 mod traces;
 #[cfg(since_1_14)]
 mod variables;
+#[cfg(since_1_17)]
+mod way_in;
 
 use chrono::{TimeZone, Utc};
 use knobas_adapter_sdk::log::{Level, log};

@@ -23,7 +23,7 @@ const picking = (n: number, transfer = TRANSFER) => `${YARD}/transfer/${transfer
 
 /** The list's rows by name, the picked one marked `*`. */
 const files = () =>
-  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-filelist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
+  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-filelist-name :is(b, .tf-filelist-chip)"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
 const picked = () => files().find((row) => row.endsWith(" *"))?.slice(0, -2) ?? null;
 const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
 /** The crumbs of the page drawn, the transfer's key last of them. */
@@ -267,9 +267,10 @@ test("[ and ] do nothing where no file list is drawn, nor in a text field", asyn
   await until(() => crumbs().includes(`›${TRANSFER}`) && shown()?.querySelector(".tf-tl-chip") != null, "the transfer's Trace never drew");
   expect(unmoved("]") && unmoved("["), "the keys are left to others").toBe(true);
   expect(location.hash).toBe(`${AT}?tab=trace`);
-  // *Overview*'s short list has no viewer, so the keys pass it by too.
+  // *Overview*, the way in (#2972), lists no messages, so the keys pass it by too.
   location.hash = AT;
-  await until(() => shown()?.querySelector(".tf-item-facts") != null && files().length === 4, "the transfer's Overview never drew");
+  await until(() => shown()?.querySelector(".tf-bpanel") != null, "the transfer's Overview never drew");
+  expect(files()).toEqual([]);
   expect(unmoved("]"), "the key is left to others").toBe(true);
   expect(location.hash).toBe(AT);
 

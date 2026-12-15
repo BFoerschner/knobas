@@ -81,7 +81,10 @@
   export const MAX_STEP_MARKS = 10;
 
   /** Whether a column of `kind` aligns right: figures, read down a column by their last digit. */
-  export const alignsRight = (kind: ColumnKind) => kind === "number" || kind === "instant" || kind === "duration" || kind === "size";
+  export const alignsRight = (kind: ColumnKind) => kind === "number" || kind === "instant" || kind === "duration" || kind === "size" || kind === "length";
+
+  /** The most chips of a chips cell drawn (#2972); the rest are said `+n`, and every chip is named in the cell's title. */
+  export const CHIPS_DRAWN = 3;
 
   /**
    * The width of a table's column of row actions (#2748): fixed, so the column stands where it stood whatever a row's
@@ -121,6 +124,8 @@
   import { Picks, picking } from "./picks.svelte";
   import { bulkOffers, leftWords, offerDisabled, offerLabel, type BulkOffer } from "./bulk";
   import { chipHref } from "./chip-href";
+  import { lengthWords, sinceWords } from "./step-by-step";
+  import { entryClock } from "./timeline";
   import TfChip from "./TfChip.svelte";
   import { isPlain, plainValue } from "./TfPlainValue.svelte";
   import { spanBar, spanScale, type SpanScale } from "./span";
@@ -330,6 +335,23 @@
   const opens = (row: TableRow) => (row.path !== null && host.openRow !== null && host.hrefOfPath(row.path) !== null ? row.path : null);
 
   /**
+   * Whether a row opens the address its table stands on (#2972), by its path: it opens there with the view state pressed
+   * as a tab or a step of the steps bar does, and starts no walk, so the keys there stay that tab's.
+   */
+  function inPlace(row: TableRow): boolean {
+    const state = host.viewState;
+    return state !== null && row.path !== null && host.hrefOfPath(row.path) === state.hrefAt({});
+  }
+
+  /** The first column of words, `text`, `mono` or `key` (#2972): what a row's `err` or `warn` tone draws in its tone. */
+  const leadColumn = $derived(columns.findIndex((column) => column.kind === "text" || column.kind === "mono" || column.kind === "key"));
+  /**
+   * The column of names drawn strong (#2972, ruled 2026-12-15): in a table with a column said from a start (`since`), a
+   * run's table, its first `text` column, as *Step by step* draws a step's name. `-1` in any other table.
+   */
+  const strongColumn = $derived(columns.some((column) => column.since !== undefined) ? columns.findIndex((column) => column.kind === "text") : -1);
+
+  /**
    * The picked row's key (#2733): what the arrows move and `Enter` opens, drawn in the frame after the key. Picking calls
    * nobody. `null` until the reader picks, when the first row is the one `Tab` reaches.
    */
@@ -497,11 +519,21 @@
    * Opens `row`'s address, with `state` (a link's, #2869), with the rows that have one as the list `J` and `K` step
    * through.
    */
-  function open(row: TableRow, state: Record<string, string[]> = {}) {
+  function open(row: TableRow, state: Record<string, string[]> = row.state ?? {}) {
     if (opens(row) === null || host.openRow === null) return;
+    // A row on the table's own address opens there with the state pressed, its own or its link's or chip's, as a tab
+    // does, and starts no walk (#2972).
+    const place = host.viewState;
+    if (place !== null && inPlace(row)) {
+      if (place.openAt !== undefined) place.openAt(state);
+      else location.href = place.hrefAt(state);
+      return;
+    }
+    // Each row that opens another address, with the view state it names (#2972), which a step to it opens as a press does.
     const walk = rows.flatMap((one) => {
       const path = opens(one);
-      return path === null ? [] : [{ key: one.key, path }];
+      if (path === null || inPlace(one)) return [];
+      return [one.state === undefined ? { key: one.key, path } : { key: one.key, path, state: one.state }];
     });
     host.openRow(
       walk,
@@ -578,6 +610,35 @@
             >{/if}</span
         >{/each}</span
     >
+  {:else if value.type === "instant" && columns[c]?.since !== undefined}
+    <!-- Said from its column's start (#2972), as *Step by step* says a *Began*: `+40 ms`, the clock time in its title. -->
+    {@const since = columns[c]?.since ?? value.at}
+    {@const clock = entryClock(value.at)}
+    <time datetime={value.at} title="{clock.clock}{clock.ms}">{sinceWords(Date.parse(value.at), { from: Date.parse(since) })}</time>
+  {:else if value.type === "length"}
+    <!-- To the millisecond, in *Step by step*'s words (#2972); one still running counts on from its start. -->
+    {#if value.since !== undefined}
+      <span class="tf-vt-running">{lengthWords(Math.max(value.ms, runClock.now - Date.parse(value.since)))}</span>
+    {:else}
+      {lengthWords(value.ms)}
+    {/if}
+  {:else if value.type === "chips"}
+    <!-- Several chips (#2972): the first three, then how many more, every chip named in the cell's title. -->
+    {@const more = value.chips.length - CHIPS_DRAWN}
+    <span class="tf-vt-chips" title={value.chips.map((one) => [one.context, one.name].filter((part) => part !== "").join(" · ")).join(", ")}>
+      {#each value.chips.slice(0, CHIPS_DRAWN) as one, n (n)}
+        <TfChip
+          chip={one}
+          href={chipHref(one, host.hrefOfPath)}
+          onopen={(event) => {
+            if (one.path !== opens(row) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            picked = row.key;
+            open(row, one.state ?? {});
+          }}
+        />
+      {/each}{#if more > 0}<span class="tf-vt-more">+{more}</span>{/if}
+    </span>
   {:else if isPlain(value)}
     <!-- A state, a figure, a time, a length or a size, said as a call tree's row says it too (#2982). -->
     {@render plainValue(value, columns[c]?.grain ?? null, maxPx(columns[c]?.width))}
@@ -602,7 +663,7 @@
       {@const words = spanWords(value)}
       <svg class="tf-vt-span" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-label={words}
         ><title>{words}</title><rect class="tf-vt-span-t" x="0" y="3" width="100" height="2" /><rect
-          class={["tf-vt-span-v", bar.running && "tf-vt-span-run", bar.pieces.length > 0 && "tf-vt-span-cut"]}
+          class={["tf-vt-span-v", bar.running && "tf-vt-span-run", bar.pieces.length > 0 && "tf-vt-span-cut", row.tone !== undefined && `tf-vt-span-${row.tone}`]}
           x={Math.min(bar.left, 99.5)}
           y="1"
           width={Math.max(0.5, bar.width)}
@@ -640,7 +701,7 @@
   {@const tint = lit.get(row.key)}
   {@const marked = marksOf(row)}
   <div
-    class={["tf-vt-row", tint !== undefined && `tf-vt-lit-${tint % 2}`]}
+    class={["tf-vt-row", tint !== undefined && `tf-vt-lit-${tint % 2}`, row.tone !== undefined && `tf-vt-tone-${row.tone}`]}
     class:tf-row={path !== null}
     class:tf-vt-gone={muted(row.key)}
     class:tf-vt-picked={row.key === picked}
@@ -665,7 +726,10 @@
       </div>
     {/if}
     {#each columns as column, c (c)}
-      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c], row, c, marked)}</div>
+      <!-- A row in the error's or the warning's tone says its word before its first words (#2972), as *Step by step*'s line does. -->
+      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} class:tf-vt-lead={c === leadColumn} class:tf-vt-strong={c === strongColumn} role="gridcell"
+        >{#if c === leadColumn && (row.tone === "err" || row.tone === "warn")}<span class="tf-sr">{row.tone === "err" ? "Error: " : "Warning: "}</span>{/if}{@render cell(row.cells[c], row, c, marked)}</div
+      >
     {/each}
     {#if linking}
       <!-- A press on a link is the link's: one on the row's own path opens it as the row does, so `J` and `K` walk on. -->
@@ -712,7 +776,8 @@
   onfocusout={(event) => (focusIn = event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))}
 >
   <div role="grid" aria-rowcount={rows.length + 1}>
-    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={bulking} role="row" aria-rowindex={1}>
+    <!-- A table none of whose columns has a label draws no header row (#2972): it stays for the grid's count, out of sight. -->
+    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={bulking} class:tf-vt-headless={!bulking && columns.every((column) => column.label === "")} role="row" aria-rowindex={1}>
       {#if bulking}
         <div class="tf-vt-cell tf-vt-pick" role="columnheader">
           <input

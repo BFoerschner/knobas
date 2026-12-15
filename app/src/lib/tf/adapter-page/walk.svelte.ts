@@ -14,11 +14,35 @@
  * file list shows the same message: the walk holds it for the row the step went to, and only there.
  */
 import { arrivalAt } from "../opener";
+import type { ViewState } from "./address";
 
-/** One row on a walk: its key in its table, and the path of the address it opens. */
+/**
+ * One row on a walk: its key in its table, the path of the address it opens, and the view state it opens with (#2972),
+ * in place of the address's own; absent, a step keeps the tab the reader is on.
+ */
 export interface WalkRow {
   key: string;
   path: string;
+  state?: ViewState;
+}
+
+/** Whether every key `row`'s view state names holds the same values in `state`, the address's (#2972). */
+function holdsWhole(row: WalkRow, state: ViewState): boolean {
+  return Object.entries(row.state ?? {}).every(([key, values]) => {
+    const there = state[key] ?? [];
+    return there.length === values.length && values.every((value) => there.includes(value));
+  });
+}
+
+/**
+ * The row of `on` at the address at `path` with view state `state` (#2972): by path first; among rows of one path the
+ * row the walk stands at, else the one whose state the address holds whole, else the first. `-1` for none.
+ */
+function rowAt(on: Walk, path: string, state: ViewState | undefined): number {
+  const of = on.rows.flatMap((row, n) => (row.path === path ? [n] : []));
+  if (of.length === 0) return -1;
+  if (of.includes(on.at)) return on.at;
+  return (state === undefined ? undefined : of.find((n) => holdsWhole(on.rows[n]!, state))) ?? of[0]!;
 }
 
 /** The list a row was opened from. */
@@ -92,10 +116,11 @@ export function walkOn(section: string, source: string, path: string): Walk | nu
 }
 
 /**
- * The page arrived at the address `hash`, on `section` and `source` at `path`: the walk follows it there when the walk
- * took the step, or history stepped back or forth to one of its rows or its list, and ends on any other arrival.
+ * The page arrived at the address `hash`, on `section` and `source` at `path` with view state `state`: the walk follows
+ * it there when the walk took the step, or history stepped back or forth to one of its rows or its list, and ends on
+ * any other arrival.
  */
-export function settleWalk(section: string, source: string, path: string, hash: string): void {
+export function settleWalk(section: string, source: string, path: string, hash: string, state?: ViewState): void {
   const at = walk;
   const own = going === hash;
   going = before = null;
@@ -106,7 +131,7 @@ export function settleWalk(section: string, source: string, path: string, hash: 
     if (!returned) walk = null;
     return;
   }
-  const index = at.section === section && at.source === source ? at.rows.findIndex((row) => row.path === path) : -1;
+  const index = at.section === section && at.source === source ? rowAt(at, path, state) : -1;
   // A press on the row it stands at for another tab or pick stays on that row (#2846): the walk holds. The launcher and
   // a nav entry come from outside, to that row as to any (as Docs' rail tells them apart).
   const outside = arrival?.how === "launched" || arrival?.how === "unopened";
