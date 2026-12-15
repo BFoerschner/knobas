@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { cellTip, columnEdges, columnWidth, gridCells, gridWidth, NAMES, scrolledOver, scrolledTo, widened } from "./values-grid";
-import { focusColumn, heldAt, sinceBefore, valueRows, writesIn, type ValueRow } from "./values-by-step";
+import { focusColumn, heldAt, sinceBefore, valueRows, windowLinks, writesIn, type ValueRow } from "./values-by-step";
 
 const said = (words: string): HeldValue => ({ type: "text", text: words });
 const column = (label: string, first: number, last = first): ValueColumn => ({ label, tone: "ok", first, last });
@@ -137,4 +137,17 @@ test("a column is wider for a chip only as long as the grid still fits its box",
 
 test("what stood before the first column is said since when, in the label's words", () => {
   expect(["Start", "Before entry 27", "SAP start", "B03", undefined].map(sinceBefore)).toEqual(["since start", "since before entry 27", "since SAP start", "since B03", "since before"]);
+});
+
+test("a window's links lead to the address with each one's state, earlier first, and nowhere off a page (#2959)", () => {
+  const hrefAt = (state: Record<string, string[]>): string => `#/page?${new URLSearchParams(Object.entries(state).map(([key, [value]]) => [key, value!])).toString()}`;
+  const earlier = { label: "Read the 500 before", state: { tab: ["variables"], from: ["0"] } };
+  const later = { label: "Read the newest" };
+  expect(windowLinks({ earlier, later }, hrefAt)).toEqual([
+    { label: "Read the 500 before", href: "#/page?tab=variables&from=0" },
+    { label: "Read the newest", href: "#/page?" },
+  ]);
+  expect(windowLinks({ later }, hrefAt)).toEqual([{ label: "Read the newest", href: "#/page?" }]);
+  expect(windowLinks({}, hrefAt)).toEqual([]);
+  expect(windowLinks({ earlier, later }, null), "a detail has no view state to lead by").toEqual([]);
 });

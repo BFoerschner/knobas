@@ -305,7 +305,7 @@
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
-  import { windowTitle } from "./values-by-step";
+  import { windowLinks, windowTitle } from "./values-by-step";
   import TfBlocks from "./TfBlocks.svelte";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
@@ -415,8 +415,7 @@
     </div>
   {:else if block.type === "timeline"}
     <!-- An item's history entry by entry (#2794): its filter is its own; a chip opens an address on the page. -->
-    {@const state = host.viewState}
-    {@const others = state === null ? [] : [block.earlier, block.later].flatMap((link) => (link === undefined ? [] : [{ label: link.label, href: state.hrefAt(link.state ?? {}) }]))}
+    {@const others = windowLinks(block, host.viewState?.hrefAt ?? null)}
     <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
   {:else if block.type === "columns"}
     <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->

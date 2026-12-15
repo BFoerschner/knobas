@@ -26,7 +26,7 @@
  * table in a scope that holds them stands a note for the channel with *Start REEFER_PLUG_OUT* and *Recover all 2…*;
  * their problem block names the channel and offers the same, and *Recover* is on a waiting transfer's toolbar.
  *
- * Two paths at once (#2964), as the fixture's 1.16.0 build has one: {@link PAIRED} walks a *Discharge* whose *Lift*
+ * Two paths at once (#2964), as the fixture's 1.17.0 build has one: {@link PAIRED} walks a *Discharge* whose *Lift*
  * begins while its *Unlash* runs, so the two steps' trace entries interleave and each is one column of two runs.
  *
  * Loops (#2859, spec #2857), as the fixture's 1.14.0 build has them: {@link COUNTED} walked twelve passes over three
@@ -48,7 +48,7 @@
  * values and each changed message as a new version (`messages.ts`' `fakeRewrite`). A transfer that isn't waiting
  * answers the form's address with a note.
  */
-import type { Chip, DirectAction, EntryChange, FormField, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { Chip, DirectAction, EarlierLink, EntryChange, FormField, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { DirectReply, Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
@@ -295,8 +295,9 @@ function laneChip(lane: string, named: string): Chip {
  * `block`, a transfer's values by step block, with what each step called and its lines (spec #2939, #2945), as the
  * fixture's `variables::hand_calls`: a `Lift` calls its lane's `Restow`, gone on the rail lane; each `err` or `warn`
  * entry of a step or a pass, its heading aside, is a line, an error naming the lane and the step it stopped at in a chip.
+ * And its ways to the window before and back to the newest, `links` (#2959).
  */
-function withCalls(block: ViewBlock, trace: readonly Entry[], lane: string): ViewBlock {
+function withCalls(block: ViewBlock, trace: readonly Entry[], lane: string, links: { earlier?: EarlierLink; later?: EarlierLink }): ViewBlock {
   if (block.type !== "values_by_step") return block;
   const calls = (column: ValueColumn): ValueColumn => {
     // Its entries, its runs where it has them (#2964).
@@ -308,7 +309,7 @@ function withCalls(block: ViewBlock, trace: readonly Entry[], lane: string): Vie
       ...(lines.length === 0 ? {} : { lines }),
     };
   };
-  return { ...block, columns: block.columns.map((column) => ({ ...calls(column), ...(column.passes === undefined ? {} : { passes: column.passes.map(calls) }) })) };
+  return { ...block, ...links, columns: block.columns.map((column) => ({ ...calls(column), ...(column.passes === undefined ? {} : { passes: column.passes.map(calls) }) })) };
 }
 
 /** An instant in ms as RFC 3339 to the second, as the fixture spells one. */
@@ -803,6 +804,17 @@ function stepsOf(trace: Entry[], one: Transfer, shown: Shown): ViewBlock {
 }
 
 /**
+ * The ways from the window `shown` of a trace of `total` entries to the 500 before it and back to the newest, on tab
+ * `tab`, as the fixture's `Shown::earlier` and `Shown::later`: a timeline's (#2861), and a values by step block's (#2959).
+ */
+function windowLinksOf(shown: Shown, tab: string, total: number): { earlier?: EarlierLink; later?: EarlierLink } {
+  return {
+    ...(shown.first === 0 ? {} : { earlier: { label: `Read the ${TIMELINE_ENTRIES} before`, state: { tab: [tab], from: [String(Math.max(0, shown.first - TIMELINE_ENTRIES))] } } }),
+    ...(shown.part === null || shown.end === total ? {} : { later: { label: "Read the newest", state: { tab: [tab] } } }),
+  };
+}
+
+/**
  * A transfer's trace as a *Timeline* (#2794), as the fixture's `timeline`: an entry each, a step's start a heading, the
  * step its label; where it failed or waits, a chip of its lane that opens the yard's table scoped to it. It leads to
  * `entry` (#2810), the place a step's press names, where the trace holds it. Of a long trace, the entries `shown`, with
@@ -822,8 +834,7 @@ function timelineOf(trace: Entry[], one: Transfer, entry: number | undefined, sh
       ...changesOf(entry, one, shown.stay),
     })),
     ...(shown.part === null ? {} : { total: trace.length, start: shown.first }),
-    ...(shown.first === 0 ? {} : { earlier: { label: `Read the ${TIMELINE_ENTRIES} before`, state: { tab: ["trace"], from: [String(Math.max(0, shown.first - TIMELINE_ENTRIES))] } } }),
-    ...(shown.part === null || shown.end === trace.length ? {} : { later: { label: "Read the newest", state: { tab: ["trace"] } } }),
+    ...windowLinksOf(shown, "trace", trace.length),
     // The entry the address leads to (#2810), where it is one the timeline sends.
     ...(entry !== undefined && entry >= shown.first && entry < shown.end ? { focus: entry - shown.first } : {}),
   };
@@ -1096,6 +1107,8 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
                   valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown), tab === CHANGES_TAB ? "changes" : undefined),
                   trace,
                   found.lane,
+                  // The ways to the window before and back to the newest, on this tab (#2959).
+                  windowLinksOf(shown, tab, trace.length),
                 ),
               ]
           : tab === DIAGRAM_TAB

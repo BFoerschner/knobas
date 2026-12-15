@@ -1833,6 +1833,25 @@ impl Shown {
         self.end == self.total
     }
 
+    /// The way to the [`TIMELINE_ENTRIES`] before them on tab `tab` (#2861),
+    /// as a block's `earlier`; `None` where they begin at the trace's start.
+    pub(crate) fn earlier(&self, tab: &str) -> Option<Value> {
+        (self.first > 0).then(|| {
+            let before = self.first.saturating_sub(TIMELINE_ENTRIES);
+            json!({
+                "label": format!("Read the {TIMELINE_ENTRIES} before"),
+                "state": { "tab": [tab], "from": [before.to_string()] },
+            })
+        })
+    }
+
+    /// The way back to the newest on tab `tab` (#2861), as a block's
+    /// `later`; `None` where they end at the trace's last entry.
+    pub(crate) fn later(&self, tab: &str) -> Option<Value> {
+        (self.part().is_some() && !self.to_the_end())
+            .then(|| json!({ "label": "Read the newest", "state": { "tab": [tab] } }))
+    }
+
     /// The view state that opens *Trace* at entry `at`, one of them, in this
     /// same window.
     pub(crate) fn opening(&self, at: usize) -> Value {
@@ -1993,7 +2012,9 @@ fn messages_tab(_: &lanes::Held, _: &Shown) -> Option<Value> {
 
 /// A transfer's *Variables* tab (#2862), from the 1.14.0 build on: what
 /// `trace` wrote, as a *values by step* block drawn as `view`, opening on
-/// `entry`. Nothing in an older build.
+/// `entry`, and from the 1.17.0 build on with the ways to the window before
+/// and back to the newest where `shown` is a part (#2959). Nothing in an
+/// older build.
 #[cfg(since_1_14)]
 fn variables_tab(
     view: &str,
@@ -2008,6 +2029,22 @@ fn variables_tab(
     // What each step called, and its lines (#2945).
     #[cfg(since_1_16)]
     crate::variables::hand_calls(&mut block, trace, (t.lane_key, t.lane));
+    // The ways to the window before and back to the newest, on the tab the
+    // block is drawn on (#2959).
+    #[cfg(since_1_17)]
+    {
+        let tab = if view == "changes" {
+            crate::variables::CHANGES_TAB
+        } else {
+            crate::variables::TAB
+        };
+        if let Some(earlier) = shown.earlier(tab) {
+            block["earlier"] = earlier;
+        }
+        if let Some(later) = shown.later(tab) {
+            block["later"] = later;
+        }
+    }
     Some(block)
 }
 #[cfg(not(since_1_14))]
@@ -2295,15 +2332,11 @@ fn timeline(trace: &[lanes::Entry], t: &lanes::Held, entry: Option<usize>, shown
     if shown.part().is_some() {
         block["start"] = json!(shown.first);
     }
-    if shown.first > 0 {
-        let before = shown.first.saturating_sub(TIMELINE_ENTRIES);
-        block["earlier"] = json!({
-            "label": format!("Read the {TIMELINE_ENTRIES} before"),
-            "state": { "tab": [TRACE_TAB], "from": [before.to_string()] },
-        });
+    if let Some(earlier) = shown.earlier(TRACE_TAB) {
+        block["earlier"] = earlier;
     }
-    if shown.part().is_some() && !shown.to_the_end() {
-        block["later"] = json!({ "label": "Read the newest", "state": { "tab": [TRACE_TAB] } });
+    if let Some(later) = shown.later(TRACE_TAB) {
+        block["later"] = later;
     }
     if let Some(at) = entry.filter(|at| (shown.first..shown.end).contains(at)) {
         block["focus"] = json!(at - shown.first);

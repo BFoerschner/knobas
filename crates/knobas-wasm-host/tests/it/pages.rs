@@ -617,7 +617,8 @@ fn variables_tab(key: &str) -> PageAddress {
 /// fixture's transfer that walks two paths at once hands its `Unlash` and its
 /// `Lift` each as one column of two runs, the second's between the first's,
 /// a write of each in the column whose runs hold it, and the block keeps
-/// clause 44.
+/// clause 44. Runs cross from 1.17.0: the fixture's 1.16.0 build walks no
+/// two paths at once, and the same transfer hands no column with runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_column_of_two_paths_at_once_crosses_as_its_runs() {
     use knobas_source::view::ValueRun;
@@ -674,6 +675,27 @@ async fn a_column_of_two_paths_at_once_crosses_as_its_runs() {
     // between Unlash's, and Lift alone calls the lane's Restow.
     let called: Vec<usize> = columns.iter().map(|c| c.called.len()).collect();
     assert_eq!(called, [0, 0, 1, 0]);
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_16()),
+        at_noon(),
+    );
+    let view = older
+        .page_view(&variables_tab(PAIRED_AT_NOON))
+        .await
+        .expect("the read crosses")
+        .expect("a view");
+    assert_eq!(view.check_values_by_step(&keys), Ok(()));
+    let Some(Block::ValuesByStep { columns, .. }) = view.sections[0].blocks.last() else {
+        panic!("the tab ends in its values: {view:?}");
+    };
+    assert!(
+        !columns.is_empty()
+            && columns
+                .iter()
+                .all(|c| c.runs.is_empty() && c.passes.iter().all(|pass| pass.runs.is_empty())),
+        "a 1.16.0 build hands each column as one run: {columns:?}"
+    );
 }
 
 /// The *values by step* block crosses typed from a 1.14.0 component (#2862)
@@ -1622,7 +1644,7 @@ async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceVie
 }
 
 /// The rail transfer of the yard at noon whose `Unlash` and `Lift` run at
-/// once from the fixture's 1.16.0 build on (#2964): the one numbered 17 of
+/// once from the fixture's 1.17.0 build on (#2964): the one numbered 17 of
 /// twenty.
 const PAIRED_AT_NOON: &str = "rail-19956957";
 
@@ -1648,6 +1670,10 @@ const PAIRED_AT_NOON: &str = "rail-19956957";
 /// of the two did in turn, so every tab of it differs, and the comparison
 /// leaves its addresses out of both lists;
 /// `every_tab_of_every_transfer_keeps_its_blocks_clauses` reads them.
+/// Nor are a values by step block's `earlier` and `later` (#2959), from the
+/// 1.17.0 build on ([`without_window_links`]);
+/// `a_long_trace_s_values_lead_between_windows_and_a_1_16_component_hands_no_link`
+/// holds that an older build hands neither.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1696,6 +1722,7 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         before_1_16(view);
         without_dialogs(view);
         without_recovery_links(view);
+        without_window_links(view);
     }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
@@ -1705,6 +1732,16 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     for ((address, view), (_, before)) in now.iter().zip(&then) {
         assert_eq!(before, view, "{address:?}");
     }
+}
+
+/// `view` without a values by step block's `earlier` and `later` (#2959),
+/// which only the 1.17.0 build hands.
+fn without_window_links(view: &mut SourceView) {
+    view.each_block_mut(|block| {
+        if let Block::ValuesByStep { earlier, later, .. } = block {
+            (*earlier, *later) = (None, None);
+        }
+    });
 }
 
 /// `view` without the *Problem* block's *Recover with changes…* link
@@ -3532,6 +3569,100 @@ fn windows_of(view: &SourceView) -> Vec<Option<(u64, u64, u64)>> {
             _ => None,
         })
         .collect()
+}
+
+/// The `earlier` and `later` links of `view`'s values by step block, each as
+/// its words and view state.
+type Links = (
+    Option<(String, knobas_source::page::ViewState)>,
+    Option<(String, knobas_source::page::ViewState)>,
+);
+fn window_links(view: &SourceView) -> Links {
+    let blocks = view.every_block();
+    let Some(Block::ValuesByStep { earlier, later, .. }) = blocks
+        .into_iter()
+        .find(|block| matches!(block, Block::ValuesByStep { .. }))
+    else {
+        panic!("a values by step block: {view:?}");
+    };
+    let said = |link: &Option<knobas_source::view::EarlierLink>| {
+        link.clone().map(|link| (link.label, link.state))
+    };
+    (said(earlier), said(later))
+}
+
+/// A long trace's *Variables* and *Changes* lead between their windows as
+/// *Trace* does (#2959, 1.17.0): the newest window to the 500 before, that
+/// one back to the newest, one between both ways, each on the tab it is
+/// drawn on, and clause 44 holds every one. A component built against 1.16.0
+/// says its window and hands neither link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_trace_s_values_lead_between_windows_and_a_1_16_component_hands_no_link() {
+    let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
+    let adapter = knobas_wasm_host::load_fixture();
+    let keys = adapter.template().roles[0].page.clone().unwrap().state_keys;
+    let source = yard(&adapter, config.clone());
+    let rows = yard_rows(source.as_ref()).await;
+    let long = rows
+        .iter()
+        .find(|row| word(row, 3) == "Tally")
+        .expect("a Tally")
+        .key
+        .clone();
+    let read = async |source: &dyn Source, pairs: &[(&str, &str)]| {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{long}"));
+        address.state = state_of(pairs);
+        let view = source.page_view(&address).await.unwrap().unwrap();
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{pairs:?}");
+        view
+    };
+    for tab in ["variables", "changes"] {
+        let before = state_of(&[("tab", tab), ("from", "0")]);
+        let back = state_of(&[("tab", tab)]);
+        let newest = read(source.as_ref(), &[("tab", tab)]).await;
+        assert_eq!(windows_of(&newest).last(), Some(&Some((27, 526, 527))));
+        assert_eq!(
+            window_links(&newest),
+            (
+                Some(("Read the 500 before".to_owned(), before.clone())),
+                None
+            ),
+            "{tab}: the newest leads to the 500 before"
+        );
+        let older = read(source.as_ref(), &[("tab", tab), ("from", "0")]).await;
+        assert_eq!(windows_of(&older).last(), Some(&Some((0, 499, 527))));
+        assert_eq!(
+            window_links(&older),
+            (None, Some(("Read the newest".to_owned(), back.clone()))),
+            "{tab}: the first 500 lead back to the newest"
+        );
+        let between = read(source.as_ref(), &[("tab", tab), ("from", "10")]).await;
+        let (earlier, later) = window_links(&between);
+        assert_eq!(
+            (
+                earlier.map(|(_, state)| state),
+                later.map(|(_, state)| state)
+            ),
+            (Some(before), Some(back)),
+            "{tab}: one between leads both ways"
+        );
+    }
+
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_16()),
+        config,
+    );
+    for pairs in [
+        &[("tab", "variables")][..],
+        &[("tab", "changes"), ("from", "0")],
+    ] {
+        let view = read(older.as_ref(), pairs).await;
+        assert!(
+            windows_of(&view).last().is_some_and(Option::is_some),
+            "{pairs:?}: a 1.16.0 component still says its window"
+        );
+        assert_eq!(window_links(&view), (None, None), "{pairs:?}");
+    }
 }
 
 /// A long trace is read from its newest end (#2861, 1.14.0): the Tally of

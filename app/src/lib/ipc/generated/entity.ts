@@ -1802,12 +1802,14 @@ export type DownloadTarget = { "kind": "log" } | { "kind": "file", path: string,
 /**
  * The way to another part of a [`Block::Timeline`] than the one it shows, the
  * one before it (`earlier`) or one after it (`later`) (spec #2857, #2861,
- * `knobas:adapter@1.14.0` and later): words, such as *Read the 500 before*
- * or *Read the newest*, and the view state a press opens, on the same page, source
- * and path in place of the address's own. Every key it names is one the page
- * names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and
- * an `earlier` link names at least one; a `later` link's empty state is the
- * plain address (battery clause 38).
+ * `knobas:adapter@1.14.0` and later), and from 1.17.0 of a
+ * [`Block::ValuesByStep`]'s window (#2959): words, such as *Read the 500
+ * before* or *Read the newest*, and the view state a press opens, on the
+ * same page, source and path in place of the address's own. Every key it
+ * names is one the page names
+ * ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and an
+ * `earlier` link names at least one; a `later` link's empty state is the
+ * plain address (battery clauses 38 and 44).
  */
 export type EarlierLink = { label: string, 
 /**
@@ -6472,14 +6474,15 @@ called?: Array<Chip>,
  */
 lines?: Array<ValueLine>, 
 /**
- * Its entries where they are not one run (#2964, 1.16.0), as an engine
+ * Its entries where they are not one run (#2964, 1.17.0), as an engine
  * that runs two paths of an item at once hands them: one path's step
  * holds entries 4, 8, 12 and 13, the other's 6, 7, 9 and 10. In order
  * and apart, the first beginning at `first` and the last ending at
  * `last`; the runs of all a block's columns stand apart, and so do those
  * of a loop's passes, each inside its loop's runs (battery clause 44).
  * A write belongs to the column one of whose runs holds its entry. A
- * window cuts a column to the runs it holds. Left out when empty: a
+ * window cuts a column to the runs it holds. A component built against
+ * an earlier minor has them dropped by the host. Left out when empty: a
  * column without runs is one run, `first` to `last`.
  */
 runs?: Array<ValueRun>, };
@@ -6500,7 +6503,7 @@ text: string,
 chips?: Array<Chip>, };
 
 /**
- * One run of a [`ValueColumn`]'s entries (#2964, 1.16.0): from `first` to
+ * One run of a [`ValueColumn`]'s entries (#2964, 1.17.0): from `first` to
  * `last`, both inclusive, from 0 in the item's whole record.
  */
 export type ValueRun = { first: number, last: number, };
@@ -7230,6 +7233,24 @@ stands?: number,
  * them all. Left out when `None`.
  */
 window?: ViewWindow, 
+/**
+ * The way to the entries before the window (#2959,
+ * `knobas:adapter@1.17.0` and later), as a [`Block::Timeline`]'s
+ * `earlier`: drawn after the words that say the window. Only beside
+ * a `window` whose `first` is past 0, and its `state` names a key
+ * (battery clause 44). A component built against an earlier minor
+ * has it dropped by the host. Left out when `None`.
+ */
+earlier?: EarlierLink, 
+/**
+ * The way back to the newest entries (#2959, 1.17.0), as a
+ * [`Block::Timeline`]'s `later`, drawn after `earlier`. Only beside
+ * a `window` that ends before the last entry (battery clause 44).
+ * Its `state` is empty where the plain address shows the newest
+ * end. A component built against an earlier minor has it dropped
+ * by the host. Left out when `None`.
+ */
+later?: EarlierLink, 
 /**
  * Names of the item's keys (spec #2939, #2944, 1.16.0): *Step by
  * step*'s panel tags each *key*. Each named once and not blank

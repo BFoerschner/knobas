@@ -353,14 +353,14 @@ fn a_tally_the_yard_let_go_still_failed_its_last_step() {
 }
 
 /// The transfer of the yard whose two paths run at once at noon (#2964).
-#[cfg(since_1_16)]
+#[cfg(since_1_17)]
 const PAIRED_AT_NOON: &str = "rail-19956957";
 
-/// A transfer whose two paths run at once (#2964, the 1.16.0 build on): a
+/// A transfer whose two paths run at once (#2964, the 1.17.0 build on): a
 /// `Discharge` whose `Lift` begins while its `Unlash` runs, so their entries
 /// interleave and each step's span is two runs. `Unlash`'s gang is not let
 /// go when `Lift` begins, only when `Stack` does.
-#[cfg(since_1_16)]
+#[cfg(since_1_17)]
 #[test]
 fn a_paired_discharge_unlashes_and_lifts_at_once() {
     assert_eq!(about(PAIRED_AT_NOON).flow, "Discharge");

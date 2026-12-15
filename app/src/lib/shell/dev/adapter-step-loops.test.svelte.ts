@@ -132,7 +132,7 @@ test("a copied address of a pass opens that pass in another window of the record
   // The window that holds the pass begins before the loop the newest one cut: the loop's entry there is another.
   location.hash = `${YARD}/transfer/${LONG}?from=0&step=${encodeURIComponent(step)}&tab=variables`;
   const part = () => text(shown()?.querySelector(".tf-vbs-part"));
-  await until(() => part() === "Showing entries 0 to 499 of 527.", `the window that holds the pass never drew: ${part()}`);
+  await until(() => part() === "Showing entries 0 to 499 of 527. Read the newest", `the window that holds the pass never drew: ${part()}`);
   expect(stepByStep.open(), "the copied pass is open there").toBe(label);
   expect(state().get("step")).toBe(step);
   expect(stepByStep.row(label).classList.contains("tf-sbs-on")).toBe(true);

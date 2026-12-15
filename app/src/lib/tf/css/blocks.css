@@ -244,6 +244,9 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 /* Their first line is level with the switch's words, and the rest goes under it. */
 .tf-vbs-says, .tf-vbs-part { line-height: 18px; padding-top: calc((var(--control-h-sm) - 18px) / 2); }
 .tf-vbs-part { margin-left: auto; color: var(--ink); }
+.tf-vbs-part a { text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+/* In the line that says no values are recorded, the window and its links read as the rest of that line (#2959). */
+.tf-item-meta .tf-vbs-part { margin: 0; padding: 0; color: inherit; line-height: inherit; }
 /* The grid's last column goes by the width of this box (`drawnWidth`). */
 .tf-vbs-wrap { container-type: inline-size; position: relative; overflow-x: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; }
 .tf-vbs-grid { position: relative; table-layout: fixed; width: 100%; border-collapse: separate; border-spacing: 0; font-size: calc(var(--t-sm) * var(--fs)); }

@@ -59,14 +59,36 @@ pub(crate) const CELLS_FROM: Version = Version {
 /// The version from which a values by step block says its `view` and
 /// `pick` (#2942), `keys` and `unset` (#2944); a column its `number`,
 /// `kind`, `began` and `ended` (#2942), `loop` and `passes` (#2946),
-/// `keeps` (#2947), `called` and `lines` (#2945), and `runs` (#2964); and a
-/// write its `side` and `expression` (#2942), of spec #2939 but `runs`. From it too a steps bar's
+/// `keeps` (#2947), `called` and `lines` (#2945); and a write its `side`
+/// and `expression` (#2942), all of spec #2939. From it too a steps bar's
 /// tick may leave out its `label` and hand its `number` (#2962). A
 /// component built [`Version::before`] it has each dropped
 /// ([`trim_steps`]), so it draws as before.
 pub(crate) const STEPS_FROM: Version = Version {
     major: 1,
     minor: 16,
+    patch: 0,
+};
+
+/// The version from which a values by step column, or a loop's pass, says
+/// its entries as several `runs` (#2964), merged after v3.4.0-rc9 released
+/// 1.16.0: a component built [`Version::before`] it has them dropped
+/// ([`trim_runs`]), each column read as one run from `first` to `last`, as
+/// an rc9 knobas reads the same bytes. Nothing is repaired: columns whose
+/// runs interleaved then overlap, which clause 44 names.
+pub(crate) const RUNS_FROM: Version = Version {
+    major: 1,
+    minor: 17,
+    patch: 0,
+};
+
+/// The version from which a values by step block says its `earlier` and
+/// `later`, the ways to the entries before its window and back to the newest
+/// (#2959): a component built [`Version::before`] it has both dropped
+/// ([`trim_window_links`]), so the block draws as before, its window said.
+pub(crate) const WINDOW_LINKS_FROM: Version = Version {
+    major: 1,
+    minor: 17,
     patch: 0,
 };
 
@@ -407,11 +429,14 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// an empty cell in its place ([`CELLS_FROM`], #2941), every field
 /// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]),
 /// a picture's dialog ([`trim_pictures`]), and a form's ask and address
-/// after ([`trim_forms`]).
+/// after ([`trim_forms`]); before 1.17.0, a values by step block's window
+/// links ([`trim_window_links`]).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     trim_pictures(version, view);
     trim_steps(version, view);
+    trim_runs(version, view);
+    trim_window_links(version, view);
     trim_forms(version, view);
     if version.before(CELLS_FROM) {
         view.each_block_mut(|block| {
@@ -455,7 +480,6 @@ fn trim_steps(version: Version, view: &mut SourceView) {
                 (column.began, column.ended) = (None, None);
                 column.looped = None;
                 column.passes.clear();
-                column.runs.clear();
                 column.keeps.clear();
                 column.called.clear();
                 column.lines.clear();
@@ -463,6 +487,39 @@ fn trim_steps(version: Version, view: &mut SourceView) {
             for write in writes {
                 (write.side, write.expression) = (None, None);
             }
+        }
+    });
+}
+
+/// [`trim_view`] for a values by step column's `runs`: before [`RUNS_FROM`]
+/// (#2964) each column's and each pass's are dropped, and nothing else.
+fn trim_runs(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(RUNS_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| {
+        if let Block::ValuesByStep { columns, .. } = block {
+            for column in columns {
+                column.runs.clear();
+                for pass in &mut column.passes {
+                    pass.runs.clear();
+                }
+            }
+        }
+    });
+}
+
+/// [`trim_view`] for a values by step block's `earlier` and `later`: before
+/// [`WINDOW_LINKS_FROM`] (#2959) both are dropped and its `window` kept.
+fn trim_window_links(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(WINDOW_LINKS_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| {
+        if let Block::ValuesByStep { earlier, later, .. } = block {
+            (*earlier, *later) = (None, None);
         }
     });
 }
@@ -780,8 +837,8 @@ mod tests {
 
     /// A values by step block of one step, saying every field 1.16.0 adds:
     /// its view and pick, the column's number, kind and instants, its loop
-    /// and two passes (#2946), its runs (#2964), and a
-    /// parameter with an expression beside a write of the item's own.
+    /// and two passes (#2946), and a parameter with an expression beside a
+    /// write of the item's own.
     fn steps_block() -> SourceView {
         let block = serde_json::json!({
             "type": "values_by_step", "view": "step_by_step", "pick": "step",
@@ -789,7 +846,6 @@ mod tests {
                 "label": "Lift", "tone": "ok", "first": 0, "last": 1,
                 "number": "1", "kind": "Crane move",
                 "began": "2026-12-01T12:00:00Z", "ended": "2026-12-01T12:00:10Z",
-                "runs": [{ "first": 0, "last": 0 }, { "first": 1, "last": 1 }],
                 "loop": "once for each lift", "keeps": ["lifts", "lift"], "passes": [
                     { "label": "lift 1", "tone": "ok", "first": 0, "last": 0 },
                     { "label": "lift 2", "tone": "ok", "first": 1, "last": 1 },
@@ -816,7 +872,7 @@ mod tests {
 
     /// A 1.15.0 component's values by step block draws as before 1.16.0
     /// (spec #2939, #2942): no fixed view, no pick, no number, kind,
-    /// instants, loop, passes or runs on a column, and no side or expression on a write, each
+    /// instants, loop or passes on a column, and no side or expression on a write, each
     /// write kept. A 1.16.0 component keeps them all.
     #[test]
     fn a_component_before_1_16_draws_its_values_by_step_as_before() {
@@ -1115,5 +1171,115 @@ mod tests {
         let mut view = with_message();
         trim_view(LOOSE_FIELDS_FROM, &mut view);
         assert_eq!(view, with_message());
+    }
+
+    /// A values by step block's window links (#2959): a 1.16.0 component's
+    /// block keeps its window and loses both links, so it draws as before; a
+    /// 1.17.0 component keeps them.
+    #[test]
+    fn a_component_before_1_17_hands_its_values_by_step_no_window_links() {
+        let linked = || {
+            let block = serde_json::json!({
+                "type": "values_by_step",
+                "columns": [{ "label": "Lift", "tone": "ok", "first": 26, "last": 525 }],
+                "writes": [{ "entry": 26, "name": "unit", "at": "2026-12-01T12:00:00Z",
+                             "after": { "type": "text", "text": "QWRU 1" } }],
+                "focus": 525,
+                "window": { "first": 26, "last": 525, "total": 600 },
+                "earlier": { "label": "Read the 500 before", "state": { "from": ["0"] } },
+                "later": { "label": "Read the newest" },
+            });
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Variables".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("a values by step block")],
+            }])
+        };
+        let older = Version {
+            major: 1,
+            minor: 16,
+            patch: 0,
+        };
+        let mut view = linked();
+        trim_view(older, &mut view);
+        let drawn = serde_json::to_value(view.every_block()[0]).expect("json");
+        assert_eq!(drawn.get("earlier"), None, "{drawn}");
+        assert_eq!(drawn.get("later"), None, "{drawn}");
+        assert_eq!(
+            drawn["window"],
+            serde_json::json!({ "first": 26, "last": 525, "total": 600 }),
+            "the window stays"
+        );
+
+        let mut view = linked();
+        trim_view(WINDOW_LINKS_FROM, &mut view);
+        assert_eq!(view, linked());
+    }
+
+    /// A column's runs (#2964) cross from 1.17.0: a 1.16.0 component's
+    /// columns and passes lose their `runs` and keep the rest, each read as
+    /// one run, as an rc9 knobas reads the same bytes. The host repairs
+    /// nothing: two columns whose runs interleaved then overlap, and clause
+    /// 44 names it. A 1.17.0 component keeps every run.
+    #[test]
+    fn a_component_before_1_17_hands_each_column_as_one_run() {
+        let paired = || {
+            let block = serde_json::json!({
+                "type": "values_by_step",
+                "columns": [
+                    { "label": "Unlash", "tone": "ok", "first": 1, "last": 5, "number": "1",
+                      "runs": [{ "first": 1, "last": 2 }, { "first": 5, "last": 5 }] },
+                    { "label": "Lift", "tone": "ok", "first": 3, "last": 6, "number": "2",
+                      "runs": [{ "first": 3, "last": 4 }, { "first": 6, "last": 6 }],
+                      "loop": "once for each lift", "passes": [
+                        { "label": "lift 1", "tone": "ok", "first": 3, "last": 6,
+                          "runs": [{ "first": 3, "last": 4 }, { "first": 6, "last": 6 }] },
+                    ] },
+                ],
+                "writes": [
+                    { "entry": 5, "name": "lashed", "at": "2026-12-01T12:00:05Z",
+                      "after": { "type": "text", "text": "no" } },
+                ],
+                "focus": 6,
+            });
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Variables".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("a values by step block")],
+            }])
+        };
+        assert_eq!(paired().check_values_by_step(&[]), Ok(()));
+        let older = Version {
+            major: 1,
+            minor: 16,
+            patch: 0,
+        };
+        let mut view = paired();
+        trim_view(older, &mut view);
+        let knobas_source::view::Block::ValuesByStep { columns, .. } = view.every_block()[0] else {
+            panic!("a values by step block");
+        };
+        assert!(
+            columns.iter().all(|column| column.runs.is_empty()
+                && column.passes.iter().all(|pass| pass.runs.is_empty())),
+            "{columns:?}"
+        );
+        assert_eq!(columns[1].passes.len(), 1, "its passes stay");
+        assert_eq!(columns[1].number.as_deref(), Some("2"), "its number stays");
+        let refused = view
+            .check_values_by_step(&[])
+            .expect_err("one run each, the two paths overlap");
+        assert!(
+            refused.contains("the runs of all columns stand apart"),
+            "{refused}"
+        );
+
+        let mut view = paired();
+        trim_view(RUNS_FROM, &mut view);
+        assert_eq!(view, paired());
     }
 }

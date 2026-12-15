@@ -1183,7 +1183,11 @@ pub async fn walk_page_views(
     //     and `unset` each naming a name once, none blank, and (#2945) on
     //     every step and pass a `lines` tone `err` or `warn` with words, and
     //     every chip it `called` or a line names worded and on its page's
-    //     keys, a gone one leading nowhere (`Chip::check`) -- see
+    //     keys, a gone one leading nowhere (`Chip::check`); from 1.17.0
+    //     (#2959) its `earlier` and `later` held as 38 holds a timeline's:
+    //     each beside a `window`, worded and on its page's keys, no
+    //     `earlier` at the first entry or with no view state, no `later` at
+    //     the last -- see
     //     `SourceView::check_values_by_step`. On the same addresses,
     //     the tabs among them, and on every item's detail, which names no
     //     keys. An item a held loose file names falls under 43.
