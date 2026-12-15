@@ -322,7 +322,11 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-vbs-v.tf-mono { font-weight: 600; }
 a.tf-vbs-v { text-decoration: none; }
 /* A file's chip that opens the value dialog (#2973): a button drawn as the chip. */
-button.tf-vbs-v.tf-chip { border: 0; font-family: inherit; line-height: inherit; text-align: left; cursor: pointer; }
+/* `.tf button` sets the font to the words around it, which would take the chip's own size and weight. */
+button.tf-vbs-v.tf-chip, button.tf-tl-chip { border: 0; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; line-height: inherit; text-align: left; cursor: pointer; }
+/* A trace's change (#2973): its name the button that opens it, its chip a button drawn as the chip. */
+button.tf-tl-name { padding: 0; border: 0; background: none; color: inherit; font-size: inherit; line-height: inherit; text-align: left; cursor: pointer; }
+button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px; }
 /* A file's tag (#2973), quiet after the chip's words. */
 .tf-vbs-tag { font-weight: var(--wt-ui, 400); opacity: .75; }
 /* A value's text is marked with the pointer where it stands, and copied (#2973): a press that marks nothing opens it. */

@@ -2,10 +2,10 @@
  * The *Timeline* block's own reading (spec #2784, #2794): which of its entries a filter keeps, and how an entry's instant
  * is said. The filter is the block's and calls nobody: a press answers in the frame after it, with no read.
  */
-import type { HeldValue, TimelineEntry } from "../../ipc/entity";
+import type { EntryChange, HeldValue, TimelineEntry, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { scrollerOf } from "../../shell/near-view";
 import { thousands } from "../counted";
-import { windowWords } from "./values-by-step";
+import { windowWords, type ValuesBlock } from "./values-by-step";
 
 /** What the timeline shows: every entry, the headings, or the problems under their headings. */
 export type TimelineShow = "all" | "steps" | "problems";
@@ -130,4 +130,31 @@ export function shownLine(shown: number, sent: number, total: number | undefined
   const of = held === null ? null : `the first ${thousands(sent)} of ${thousands(held)} entries`;
   if (shown === sent) return of === null ? null : `Showing ${of}.`;
   return `${thousands(shown)} of ${of ?? `${thousands(sent)} entries`}.`;
+}
+
+/** Change `change` of the entry at `entry` in the whole, at instant `at`, as a write of a values by step block (#2973). */
+export const changeWrite = ({ name, local, before, after }: EntryChange, entry: number, at: string): ValueWrite => ({
+  name,
+  entry,
+  at,
+  ...(local === undefined ? {} : { local }),
+  ...(before === undefined ? {} : { before }),
+  ...(after === undefined ? {} : { after }),
+});
+
+/**
+ * A timeline's changes as the writes of a values by step block (#2973), so the value dialog lists a name's writes, or
+ * where a message stands, from a trace as it does from the block: a column an entry that changed something, by its
+ * label and tone, at its place in the whole (`first` the place of the first entry); a write each of its changes.
+ */
+export function timelineValues(entries: readonly TimelineEntry[], first: number): ValuesBlock {
+  const columns: ValueColumn[] = [];
+  const writes: ValueWrite[] = [];
+  entries.forEach((entry, at) => {
+    if (entry.changes === undefined || entry.changes.length === 0) return;
+    const place = first + at;
+    columns.push({ label: entry.label, tone: entry.tone, first: place, last: place });
+    for (const change of entry.changes) writes.push(changeWrite(change, place, entry.at));
+  });
+  return { type: "values_by_step", columns, writes };
 }

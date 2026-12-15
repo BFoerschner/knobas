@@ -8,7 +8,7 @@ import { expect, test } from "vitest";
 
 import type { SourceView, TimelineEntry } from "../../ipc/entity";
 import { lengthenTraces, STOPPED_COUNT } from "./fake/views/adapter-page";
-import { advanceWatch, changesOf, fakeClock, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, watchScrolls, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, changesOf, fakeClock, key, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, valueDialog, watchScrolls, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -180,8 +180,8 @@ test("at the frame budget's scale (`?fake-page-trace=500`) a transfer's trace ho
 
 /** What each entry of the failed *Restow* changed, as its lines say it; a local one is marked `~`. */
 const CHANGED = [
-  ["status = unlashing", "container = QWRU 1297919", "statusIn = statusIn", "desadvOut = desadvOut", "~gang = Gang 3"],
-  ["~gang Gang 3 → gone", "status unlashing → lifting", "bay = B17", "ordersOut = ordersOut", "statusIn statusIn → statusIn · written again", "~crane = STS-01"],
+  ["status = unlashing", "container = QWRU 1297919", "statusIn = statusIn m1", "desadvOut = desadvOut m4", "~gang = Gang 3"],
+  ["~gang Gang 3 → gone", "status unlashing → lifting", "bay = B17", "ordersOut = ordersOut m2", "statusIn statusIn m1 → statusIn · written again m5", "~crane = STS-01"],
   ["status lifting → stopped"],
 ];
 
@@ -194,14 +194,39 @@ test("Trace names under each entry what it changed, a line each: before and afte
   expect(says).toEqual(["gang, local to Unlash", "status", "bay", "ordersOut", "statusIn", "crane, local to Lift"]);
 });
 
-test("a message an entry wrote is a chip in its change that opens it on Messages, and no chip beside the entry names it twice", async () => {
+test("a message an entry wrote is a chip in its change that opens it in the value dialog with the way to Messages, and no chip beside the entry names it twice", async () => {
   await openPage(TRACE);
   await until(() => timeline().length === 3, "the trace never drew");
   const again = changesOf(timeline.elements()[1]).find((change) => text(change).startsWith("statusIn"))!;
-  expect([...again.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([1, 5].map((n) => `${AT}?message=${FAILED}-m${n}&tab=messages`));
-  press(again.querySelectorAll("a")[1]!);
+  const chips = [...again.querySelectorAll<HTMLElement>("button.tf-chip")];
+  expect(chips.map((chip) => chip.querySelector(".tf-vbs-tag")?.textContent)).toEqual(["m1", "m5"]);
+  press(chips[1]!);
+  expect(valueDialog()?.title).toMatch(/ m5$/);
+  const open = valueDialog.element()!.querySelector<HTMLAnchorElement>("a.tf-btn")!;
+  expect(open.getAttribute("href")).toBe(`${AT}?message=${FAILED}-m5&tab=messages`);
+  press(open);
   await until(() => location.hash === `${AT}?message=${FAILED}-m5&tab=messages`, "the message never opened");
   await until(() => shown()?.querySelector(".tf-loose") != null, "the viewer never drew");
+});
+
+test("a change's name or value opens every write of the name the trace holds, at the one pressed, and marked words open nothing (#2973)", async () => {
+  await openPage(TRACE);
+  await until(() => timeline().length === 3, "the trace never drew");
+  const status = changesOf(timeline.elements()[1]).find((change) => text(change).startsWith("status ") || text(change).startsWith("status="))!;
+  const value = status.querySelector<HTMLElement>(".tf-tl-value:not(.tf-tl-was)")!;
+  getSelection()!.selectAllChildren(value);
+  press(value);
+  expect(valueDialog(), "the press marked words").toBeNull();
+  getSelection()!.removeAllRanges();
+  press(value);
+  const dialog = valueDialog()!;
+  expect([dialog.title, dialog.heading]).toEqual(["status", "Every write"]);
+  expect(dialog.writes.filter(([step]) => step!.endsWith("*"))).toHaveLength(1);
+  key("Escape");
+  expect(valueDialog()).toBeNull();
+  press(status.querySelector<HTMLElement>("button.tf-tl-name")!);
+  expect(valueDialog()?.title).toBe("status");
+  key("Escape");
 });
 
 test("a value longer than its line is drawn cut, with its whole on hover", async () => {

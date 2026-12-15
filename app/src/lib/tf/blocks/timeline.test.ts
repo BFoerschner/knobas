@@ -1,7 +1,8 @@
 /** The *Timeline* block's own reading (#2794, #2860, #2861), where the page tests over the fake draw no layout. */
 import { expect, test } from "vitest";
 
-import { holdInView, valueLine } from "./timeline";
+import { buildValueDialog } from "./value-dialog";
+import { holdInView, timelineValues, valueLine } from "./timeline";
 
 test("a value's line ends in an ellipsis where the source cut it, however short it is", () => {
   expect(valueLine({ type: "text", text: "a\n  b" })).toBe("a b");
@@ -35,4 +36,21 @@ test("a list held in view read after read does not creep by the part of a px its
     putBack();
     expect(Math.abs(read.getBoundingClientRect().top - stood)).toBeLessThan(1);
   }
+});
+
+test("a trace's changes open in the value dialog as a block's writes, an entry a column at its place in the whole (#2973)", () => {
+  const text = (words: string) => ({ type: "text" as const, text: words });
+  const order = { type: "file" as const, file: { key: "m-412", path: "Order/orderMessage" }, opens: { label: "orderMessage", path: "transfer/7", state: {} }, tag: "412" };
+  const entries = [
+    { at: "2026-12-01T12:00:00.000Z", tone: "ok" as const, label: "Pick", text: "Step 1", changes: [{ name: "status", after: text("picking") }] },
+    { at: "2026-12-01T12:00:01.000Z", tone: "ok" as const, label: "Log", text: "Nothing changed" },
+    { at: "2026-12-01T12:00:02.000Z", tone: "ok" as const, label: "Lift", text: "Step 2", changes: [{ name: "status", before: text("picking"), after: text("lifting") }, { name: "orderMessage", after: order }, { name: "body", local: "local to Lift", after: order }] },
+  ];
+  const block = timelineValues(entries, 27);
+  expect(block.columns.map(({ label, first }) => [label, first])).toEqual([["Pick", 27], ["Lift", 29]]);
+  const status = buildValueDialog(block, { kind: "name", name: "status", write: block.writes[1]! }, "transfer");
+  expect(status.entries.map(({ step }) => step)).toEqual(["Pick", "Lift"]);
+  expect(status.picked).toBe(1);
+  const message = buildValueDialog(block, { kind: "file", file: order, write: block.writes[2]! }, "transfer");
+  expect([message.title, message.tag, message.entries.map(({ role }) => role)]).toEqual(["orderMessage", "412", ["set orderMessage", "set body"]]);
 });
