@@ -7,7 +7,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { maxPx, NARROW, PANEL, PX_BOUNDS, SIDE_GAP, SIDE_MAIN_MIN, sidePanel, sidePanelMinWidth } from "./size";
+import type { ViewBlock } from "../../ipc/entity";
+import { foldedSidePanel, maxPx, NARROW, PANEL, PX_BOUNDS, SIDE_GAP, SIDE_MAIN_MIN, sidePanel, sidePanelMinWidth } from "./size";
 
 const originalMatchMedia = window.matchMedia;
 const originalResizeObserver = globalThis.ResizeObserver;
@@ -137,6 +138,53 @@ test("blocks.css unsticks a stacked side panel, gives a long-text label its own 
   expect(css).toMatch(/\.tf-bside\.tf-bside-stacked\s*>\s*\.tf-bside-panel\s*\{[^}]*position:\s*static;/);
   expect(css).toMatch(/\.tf-bform-row\.tf-bform-above\s*>\s*:first-child\s*\{[^}]*min-width:\s*0;/);
   expect(css).toMatch(/@container\s+bform\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.tf-bform-secret-tail\s*\{[^}]*flex:\s*1 0 100%;/);
+});
+
+test("blocks.css bounds a folded form-and-table side panel to 816 px, gives form fields 420 px, and flows head facts (#3003)", () => {
+  const css = readFileSync(resolve("src/lib/tf/css/blocks.css"), "utf8");
+  expect(css).toMatch(/\.tf-bside-folded\s*\{[^}]*max-width:\s*816px;/);
+  expect(css).toMatch(/\.tf-bform-f\s*>\s*:is\(input,\s*select\)\s*\{[^}]*flex:\s*1 1 420px;[^}]*max-width:\s*420px;/);
+  expect(css).toMatch(/\.tf-fhead\s*\+\s*\.tf-facts-flow\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/);
+  expect(css).toMatch(/\.tf-pv\s+\.tf-fhead\.tf-bhead::after\s*\{[^}]*flex-basis:\s*100%;/);
+});
+
+describe("foldedSidePanel (#3003)", () => {
+  const table = (rows: number, total?: number): ViewBlock =>
+    ({
+      type: "table",
+      columns: [{ label: "Version", kind: "key", width: null }],
+      rows: Array.from({ length: rows }, (_, n) => ({ key: `v${n + 1}`, path: null, cells: [] })),
+      empty: "None.",
+      no_match: null,
+      ...(total === undefined ? {} : { total }),
+    }) as ViewBlock;
+  const form: ViewBlock = {
+    type: "form",
+    title: "Lane settings",
+    fields: [],
+    save: { id: "save" },
+  };
+  const textBlock: ViewBlock = { type: "text", text: "Note", markdown: false };
+
+  test("folds a bare table panel beside a form under 'History' with its row count or total", () => {
+    const one = table(1);
+    expect(foldedSidePanel(one, form)).toEqual({ label: "History", count: 1, block: one, unwrapped: false });
+
+    const many = table(3, 12);
+    expect(foldedSidePanel(many, form)).toEqual({ label: "History", count: 12, block: many, unwrapped: false });
+  });
+
+  test("folds a panel-wrapped table beside a form using the panel heading", () => {
+    const inner = table(2);
+    const wrapped: ViewBlock = { type: "panel", heading: "Versions", block: inner };
+    expect(foldedSidePanel(wrapped, form)).toEqual({ label: "Versions", count: 2, block: inner, unwrapped: true });
+  });
+
+  test("does not fold when main is not a form or panel holds no table", () => {
+    expect(foldedSidePanel(table(1), textBlock)).toBeNull();
+    expect(foldedSidePanel(textBlock, form)).toBeNull();
+    expect(foldedSidePanel({ type: "panel", heading: "Info", block: textBlock }, form)).toBeNull();
+  });
 });
 
 describe("maxPx", () => {

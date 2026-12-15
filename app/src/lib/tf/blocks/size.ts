@@ -10,7 +10,7 @@
  */
 import type { Attachment } from "svelte/attachments";
 
-import type { Size } from "../../ipc/entity";
+import type { Size, ViewBlock } from "../../ipc/entity";
 
 /** The least and most pixels a length may take: a hair of a column, and a wide screen's width. */
 export const PX_BOUNDS = [0, 3840] as const;
@@ -169,4 +169,31 @@ export function sidePanel(width: Size | null | undefined): Attachment<HTMLElemen
       for (const stop of cleanups) stop();
     };
   };
+}
+
+/**
+ * A `side_panel` whose main block is a form and whose panel holds a table (directly or inside a `panel` block), folded
+ * beneath the form under a collapsible bar (#3003) as the Orchestra Landscape mockup draws version history.
+ */
+export interface FoldedSidePanel {
+  label: string;
+  count: number;
+  block: ViewBlock;
+  /** Whether an outer `panel` wrapper was unwrapped so its heading sits on the `<summary>` alone. */
+  unwrapped: boolean;
+}
+
+/**
+ * Decides whether a `side_panel` folds its `panel` beneath `main` instead of splitting into two columns (#3003): `null`
+ * for any side panel other than a table paired with a form.
+ */
+export function foldedSidePanel(panel: ViewBlock, main: ViewBlock): FoldedSidePanel | null {
+  if (main.type !== "form") return null;
+  if (panel.type === "table") {
+    return { label: "History", count: panel.total ?? panel.rows.length, block: panel, unwrapped: false };
+  }
+  if (panel.type === "panel" && panel.block.type === "table") {
+    return { label: panel.heading, count: panel.block.total ?? panel.block.rows.length, block: panel.block, unwrapped: true };
+  }
+  return null;
 }

@@ -164,7 +164,9 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-pv section > .tf-blk > :not(.tf-crumbs, .tf-fhead, .tf-tabs), .tf-pv section > .tf-heldnote, .tf-pv .tf-full > :is(.tf-heldnote, .tf-cfail) { margin-inline: var(--page-inset); }
 .tf-pv section > .tf-blk > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt) { margin-block: 12px; }
 .tf-pv section > .tf-blk > :is(.tf-bpanel, .tf-bcols) { margin-block: 14px; }
-.tf-pv section > .tf-blk > .tf-fhead + .tf-item-facts { margin-block: 0 4px; }
+.tf-pv section > .tf-blk > .tf-fhead + :is(.tf-item-facts, .tf-facts-flow) { margin-block: 0 6px; }
+/* A page head's subline starts its own line whatever the actions take, as the mockup does (Builds' `.tf-bhead` relies on a long title). */
+.tf-pv .tf-fhead.tf-bhead::after { content: ""; order: 1; flex-basis: 100%; height: 0; }
 @media (max-width: 900px) { .tf-pv { --page-inset: 16px; } }
 .tf-main.tf-zen .tf-pv:has(.tf-filelist-view, .tf-bform-open) { --page-inset: 0px; }
 .tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
@@ -235,6 +237,15 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 @media (max-width: 900px) { .tf-bside-panel { position: static; max-height: none; overflow-y: visible; } }
 .tf-bside.tf-bside-stacked > .tf-bside-panel { position: static; max-height: none; overflow-y: visible; }
 .tf-bcols > .tf-bcol > :first-child, .tf-bside > div > :first-child { margin-top: 0; }
+/* A side panel whose main block is a form and whose panel holds a table (#3003): the form takes the reading column
+   (capped to 816 px, what #2994 gave at 1,100 px and near the mockup's 760 px), and the table folds beneath it. */
+.tf-bside-folded { display: flex; flex-direction: column; gap: 14px; max-width: 816px; margin: 12px 0; min-width: 0; }
+.tf-bside-folded > .tf-bside-main > .tf-bform { margin: 0; }
+.tf-bside-fold { margin: 0; background: var(--sheet); overflow: clip; }
+.tf-bside-fold > summary { padding: 4px 12px; }
+.tf-bside-fold > .tf-bside-panel { position: static; max-height: none; overflow-y: visible; padding: 0; background: none; }
+.tf-bside-fold > .tf-bside-panel > :last-child { margin-bottom: 0; }
+.tf-bside-fold .tf-vt { border: 0; border-top: 1px solid var(--rule-2); border-radius: 0; background: none; }
 /* A note (#2731): the app's banner as a line of its own in a page's body, in its tone; none is the neutral line. */
 .tf-bnote { border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); flex-wrap: wrap; }
 .tf-bnote.tf-ok { background: var(--ok-bg); color: var(--ok); }
@@ -700,9 +711,9 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
    greyed box where the others stand. On a narrow form the room is a line held under each field it can change, and the
    foot puts its buttons first, then why *Save* is off under them, then what the form says. */
 .tf-bform { margin: 12px 0; container: bform / inline-size; }
-.tf-bform-grid { --tf-label: calc(150px * var(--size-ui)); padding: 14px 16px; }
+.tf-bform-grid { --tf-label: calc(140px * var(--size-ui)); padding: 14px 16px; }
 .tf-bform-f { display: flex; gap: 8px; align-items: center; min-width: 0; }
-.tf-bform-f > :is(input, select) { flex: 3 1 0; min-width: 0; max-width: 420px; }
+.tf-bform-f > :is(input, select) { flex: 1 1 420px; min-width: 0; max-width: 420px; }
 .tf-bform-f > textarea { flex: 1; min-width: 0; }
 .tf-bform-grid .tf-bform-f > input.tf-bform-num { flex: none; width: 110px; font-variant-numeric: tabular-nums; }
 .tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > select:disabled { background: var(--sheet-2); color: var(--ink-2); }
@@ -710,7 +721,7 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 /* A secret's *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key (#2875). */
 .tf-bform-f .tf-bform-unshown { visibility: hidden; }
 .tf-bform-slot {
-  flex: 2 1 0; min-width: 0; align-self: center; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  flex: 1 1 120px; min-width: 0; align-self: center; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere; font-size: calc(var(--t-xs) * var(--fs)); line-height: 1.2;
 }
 .tf-bform-slot > .tf-bform-bad { color: var(--err); font-weight: 600; }
@@ -833,6 +844,10 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-facts-flow dt { color: var(--ink-2); }
 .tf-facts-flow dd { margin: 0; overflow-wrap: anywhere; }
 .tf-facts-flow dd.tf-err { color: var(--err); } .tf-facts-flow dd.tf-warn { color: var(--warn); } .tf-facts-flow dd.tf-ok { color: var(--ok); }
+/* A page head's facts (#3003): one compact wrapping row under the subline so the tabs stay near the top. */
+.tf-fhead + .tf-facts-flow { display: flex; flex-wrap: wrap; gap: 4px 20px; padding: 0; }
+.tf-fhead + .tf-facts-flow > .tf-fact { display: inline-flex; align-items: baseline; gap: 6px; padding-block: 0; }
+.tf-fhead + .tf-facts-flow dd { font-variant-numeric: tabular-nums; font-weight: 500; }
 /* The lead: one sentence of plain words, larger than body text and in no box. */
 .tf-blead { margin: 0; font-size: calc(var(--t-xl) * var(--fs)); font-weight: 400; color: var(--ink); line-height: 1.4; }
 .tf-pv section > .tf-blk > .tf-blead { margin-block: 16px 4px; }

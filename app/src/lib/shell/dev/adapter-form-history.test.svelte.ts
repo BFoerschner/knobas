@@ -14,7 +14,9 @@ usePageHarness();
 const SETTINGS = `${YARD}?scope=reefer&tab=settings`;
 
 const form = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-bform") ?? null;
-/** The side panel beside the form, where the history stands. */
+/** The folded history under the form (#3003). */
+const historyFold = (): HTMLDetailsElement | null => shown()?.querySelector<HTMLDetailsElement>("details.tf-collapse.tf-bside-fold") ?? null;
+/** The history panel inside the fold. */
 const panel = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-bside-panel") ?? null;
 
 /** Each version as drawn, newest first: its key's lines, what changed, its row's buttons. */
@@ -57,14 +59,22 @@ async function saveSpeed(speed: string): Promise<void> {
   await advanceWatch(2_800);
 }
 
-test("beside the form, the lane's versions stand newest first, the newest marked current and offering no Revert…", async () => {
+test("under the form, the lane's versions fold with their count, stand newest first, and the newest is marked current and offers no Revert…", async () => {
   fakeClock();
   await openPage(SETTINGS);
   await until(() => form() !== null && panel() !== null, "the lane's form and its history never drew");
-  expect(panel()?.contains(form()), "the history is beside the form, not around it").toBe(false);
+  expect(panel()?.contains(form()), "the history is apart from the form, not around it").toBe(false);
+  const fold = historyFold();
+  expect(fold, "the history sits in a fold under the form").not.toBeNull();
+  expect(fold!.open, "folded by default").toBe(false);
+  expect(text(fold!.querySelector("summary"))).toBe("History 1");
+  expect(form()!.compareDocumentPosition(fold!) & Node.DOCUMENT_POSITION_FOLLOWING, "the history stands under the form").toBeTruthy();
+  press(fold!.querySelector<HTMLElement>("summary")!);
+  expect(fold!.open, "one press opens the history").toBe(true);
   expect(versions(), "before any save, the first settings alone").toEqual([["Version 1", "current", "First settings", ""]]);
 
   await saveSpeed("30");
+  expect(text(historyFold()?.querySelector("summary"))).toBe("History 2");
   expect(versions()).toEqual([
     ["Version 2", "current", "Speed limit 30", ""],
     ["Version 1", "First settings", "Revert"],

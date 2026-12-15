@@ -137,6 +137,96 @@ test("a side_panel stacks when its box cannot leave its main block enough room (
   }
 });
 
+test("a side_panel pairing a table panel with a form draws the form first and folds the table under it with its count (#3003)", () => {
+  draw([
+    {
+      type: "side_panel",
+      width: { type: "wrap", px: 440 },
+      panel: {
+        type: "table",
+        columns: [{ label: "Version", kind: "key", width: null }],
+        rows: [
+          { key: "v2", path: null, cells: [{ type: "key", key: "Version 2", second: "current" }] },
+          { key: "v1", path: null, cells: [{ type: "key", key: "Version 1", second: null }] },
+        ],
+        empty: "No version kept.",
+        no_match: null,
+      },
+      main: {
+        type: "form",
+        title: "Lane settings",
+        fields: [{ id: "name", label: "Name", kind: { type: "text", value: "Reefer" } }],
+        save: { id: "save" },
+      },
+    },
+  ]);
+
+  const folded = target.querySelector<HTMLElement>(".tf-bside-folded");
+  expect(folded).not.toBeNull();
+  expect(target.querySelector(".tf-bside")).toBeNull();
+  const main = folded!.querySelector<HTMLElement>(".tf-bside-main[data-block='1']")!;
+  const details = folded!.querySelector<HTMLDetailsElement>("details.tf-collapse.tf-bside-fold")!;
+  expect(details.open, "folded by default").toBe(false);
+  expect(details.querySelector("summary")?.textContent?.replace(/\s+/g, " ").trim()).toBe("History 2");
+  expect(details.querySelector("summary .tf-count")?.textContent?.trim()).toBe("2");
+  expect(main.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING, "the form stands before the folded history").toBeTruthy();
+  const panel = details.querySelector<HTMLElement>(".tf-bside-panel[data-block='0']");
+  expect(panel).not.toBeNull();
+  expect(panel!.querySelectorAll("[role=row]").length).toBeGreaterThan(0);
+});
+
+test("a side_panel with a panel-wrapped table beside a form uses its heading and total in the fold summary (#3003)", () => {
+  draw([
+    {
+      type: "side_panel",
+      width: null,
+      panel: {
+        type: "panel",
+        heading: "Versions",
+        block: {
+          type: "table",
+          columns: [{ label: "Version", kind: "key", width: null }],
+          rows: [{ key: "v1", path: null, cells: [{ type: "key", key: "Version 1", second: null }] }],
+          total: 5,
+          empty: "None.",
+          no_match: null,
+        },
+      },
+      main: {
+        type: "form",
+        title: "Lane settings",
+        fields: [{ id: "name", label: "Name", kind: { type: "text", value: "Reefer" } }],
+        save: { id: "save" },
+      },
+    },
+  ]);
+  const wrapped = target.querySelector<HTMLDetailsElement>("details.tf-collapse.tf-bside-fold")!;
+  expect(wrapped.querySelector("summary")?.textContent?.replace(/\s+/g, " ").trim()).toBe("Versions 5");
+  expect(wrapped.querySelector(".tf-bpanel")).toBeNull();
+});
+
+test("a page_head draws its facts in tf-facts-flow rather than a tall single column (#3003)", () => {
+  draw([
+    {
+      ...HEAD,
+      facts: [
+        { label: "running", value: "3", tone: null },
+        { label: "failed", value: "1", tone: "err" },
+      ],
+    },
+  ]);
+
+  const flow = target.querySelector<HTMLElement>(".tf-fhead + dl.tf-facts-flow");
+  expect(flow).not.toBeNull();
+  expect(target.querySelector(".tf-fhead + dl.tf-item-facts")).toBeNull();
+  const pairs = [...flow!.querySelectorAll(".tf-fact")].map((one) => [one.querySelector("dt")?.textContent, one.querySelector("dd")?.textContent]);
+  expect(pairs).toEqual([
+    ["running", "3"],
+    ["failed", "1"],
+  ]);
+  expect(flow!.querySelectorAll("dd")[1]?.classList.contains("tf-err")).toBe(true);
+});
+
 /**
  * A values by step block fixed to `lives` (#2972): a row a name, its values in the order written with the step under
  * each, a list as one row of its entries, and a life of more than five writes cut in its middle, how many between.

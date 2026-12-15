@@ -350,7 +350,7 @@
   import TfCallTree from "./TfCallTree.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
-  import { arranged, sidePanel } from "./size";
+  import { arranged, foldedSidePanel, sidePanel } from "./size";
   import { windowLinks, windowTitle, windowWords } from "./values-by-step";
   import { shownLine } from "./timeline";
   import { thousands } from "../counted";
@@ -487,7 +487,7 @@
         </div>
       {/if}
     </header>
-    {#if block.facts.length > 0}{@render factList(block.facts)}{/if}
+    {#if block.facts.length > 0}{@render factColumns(block.facts)}{/if}
     <!-- A *Steps* block right after the head is the head's (#2792), drawn above its tabs as the run page's bar is. -->
     {@const next = blocks[n + 1]}
     {#if next?.type === "steps"}{@render stepsBar(next)}{/if}
@@ -533,11 +533,25 @@
       {/each}
     </div>
   {:else if block.type === "side_panel"}
-    <!-- The panel stays in view while the main block scrolls beside it; on a narrow window or where the main block would be crowded it stands above it (#2914). -->
-    <div class="tf-bside" {@attach sidePanel(block.width)}>
-      <div class="tf-bside-panel" data-block="0"><TfBlocks blocks={[block.panel]} {host} /></div>
-      <div class="tf-bside-main" data-block="1"><TfBlocks blocks={[block.main]} {host} /></div>
-    </div>
+    <!-- A table beside a form folds under the form under a collapsible bar (#3003), matching the mockup; any other side
+         panel stays in view beside its main block, stacking on a narrow window or where the main block would be crowded (#2914). -->
+    {@const folded = foldedSidePanel(block.panel, block.main)}
+    {#if folded !== null}
+      <div class="tf-bside-folded">
+        <div class="tf-bside-main" data-block="1"><TfBlocks blocks={[block.main]} {host} /></div>
+        <details class="tf-collapse tf-bside-fold">
+          <summary>{folded.label} <span class="tf-count">{folded.count}</span></summary>
+          <div class="tf-bside-panel" data-block="0">
+            {#if folded.unwrapped}<div data-block="0"><TfBlocks blocks={[folded.block]} {host} /></div>{:else}<TfBlocks blocks={[folded.block]} {host} />{/if}
+          </div>
+        </details>
+      </div>
+    {:else}
+      <div class="tf-bside" {@attach sidePanel(block.width)}>
+        <div class="tf-bside-panel" data-block="0"><TfBlocks blocks={[block.panel]} {host} /></div>
+        <div class="tf-bside-main" data-block="1"><TfBlocks blocks={[block.main]} {host} /></div>
+      </div>
+    {/if}
   {:else if block.type === "steps"}
     <!-- Right after a page head it is drawn in that head, above the tabs; anywhere else, where it stands. -->
     {#if !headHoldsSteps(blocks, n - 1)}{@render stepsBar(block)}{/if}
