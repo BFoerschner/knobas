@@ -17,9 +17,9 @@
     it is marked once that is known.
   - **No image**: too large, gone, refused or no image at all is a line in its place saying why, as the viewer's.
   - An SVG is drawn as an image, sanitized, never inline (`render/image.ts`).
-  - **In the model dialog** (spec #2939, #2949, #2977; `TfModelDialog.svelte`) each mark is a button, the one picked
-    with the keys pressed: a press is the dialog's (`onpick`), and so is the pointer coming onto a mark and leaving it
-    (`onhover`). The ring (`ringed`) stands on the marks of the step the address is on until the reader picks one with
+  - **In the model dialog** (spec #2939, #2949, #2977; `TfModelDialog.svelte`) each mark is a button, the picked one
+    pressed (the step the address is on until the keys pick): a press is the dialog's (`onpick`), and so is the pointer
+    coming onto a mark and leaving it (`onhover`). The ring (`ringed`) stands on the marks of the step the address is on until the reader picks one with
     the keys, then on the picked step's; ringed marks are drawn last, on top.
 -->
 <script lang="ts">

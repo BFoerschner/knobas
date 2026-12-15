@@ -11,7 +11,8 @@
 
   It registers itself with the shell's layer stack while it is open, so the
   window's `Esc` closes it as rung 1 of the ladder (`escape.ts`) even when focus
-  is outside it, and history stays put under it (#1086, #1527). An `Esc` pressed
+  is outside it, and history stays put under it (#1086, #1527), unless it
+  `travels`: the model's dialog, which history steps under (#2981). An `Esc` pressed
   inside it closes it here and stops there, so the shell never unwinds a second
   ladder on the same press. `Tab` stays inside it.
 
