@@ -45,6 +45,8 @@
  *   radius): a filter in a menu has one look, the small control's height (#2983);
  * - (t) a rule outside `dialogs.css` sizes a dialog's way down (`.tf-dway`, its parts and steps: a height, padding, font
  *   size or radius): it is the sub line's, at the sub line's size (#2983);
+ * - (u) a rule outside `chrome.css` shapes a long wait's bar (`.tf-prog` and its parts: a height, a radius or a
+ *   background): every wait's bar is `TfProgress`, one look (#2980);
  * - (d) an allowlist entry has no reason;
  * - (e) an allowlist entry matches nothing.
  *
@@ -70,7 +72,7 @@ const ALLOWLIST = join(ROOT, "lib/tf/controls/style-gate-exceptions");
 const CONTROLS_SHEET = "lib/tf/css/chrome.css";
 const SECTION = "docs/specs/2026-10-15-ticket-first-design-system.md, section Controls";
 
-type Rule = "a" | "b" | "c" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p" | "r" | "s" | "t";
+type Rule = "a" | "b" | "c" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p" | "r" | "s" | "t" | "u";
 /** One breach: the rule, the file under `app/src/`, and the selector (a, c) or class (b) it is keyed on. */
 type Violation = { rule: Rule; file: string; key: string; detail: string };
 type Entry = { list: string; line: number; rule: string; file: string; key: string; reason: string };
@@ -318,6 +320,10 @@ const MENU_FILTER = /\.tf-ctx-filter(?![\w-])/;
 /** The one stylesheet that draws a dialog's way down, and the way down with its parts (rule t). */
 const WAY_DOWN_SHEET = "lib/tf/css/dialogs.css";
 const WAY_DOWN = /\.tf-dway(?:-[a-z]+)?(?![\w-])/;
+/** The one stylesheet that draws a long wait's bar, the bar with its parts, and what shapes it (rule u). */
+const WAIT_BAR_SHEET = "lib/tf/css/chrome.css";
+const WAIT_BAR = /\.tf-prog(?:-[a-z]+)?(?![\w-])/;
+const WAIT_BAR_SHAPE = /^(?:(?:min-|max-)?height|border(?:-[a-z]+)*-radius|background(?:-color)?)$/;
 /** What a shared layout rule may not set on `*` (rule k). */
 const LAYOUT = /^(?:(?:min-|max-)?(?:width|height)|overflow(?:-[xy])?|position)$/;
 
@@ -405,6 +411,10 @@ function scan(root: string): Violation[] {
         }
         if (file !== WAY_DOWN_SHEET && filterSized.length > 0 && WAY_DOWN.test(selector)) {
           add({ rule: "t", file, key: selector, detail: `sets ${filterSized.join(", ")} on a dialog's way down outside ${WAY_DOWN_SHEET}` });
+        }
+        const barShaped = decls.filter(([prop]) => WAIT_BAR_SHAPE.test(prop)).map(([prop]) => prop);
+        if (file !== WAIT_BAR_SHEET && barShaped.length > 0 && WAIT_BAR.test(selector)) {
+          add({ rule: "u", file, key: selector, detail: `sets ${barShaped.join(", ")} on a long wait's bar outside ${WAIT_BAR_SHEET}` });
         }
         const disabled = DISABLED.test(compounds(selector).at(-1) ?? "");
         const sizing = decls.filter(([prop]) => SIZING.test(prop) || (disabled && DISABLED_LOOK.test(prop))).map(([prop]) => prop);
@@ -627,6 +637,13 @@ test("(t) a dialog's way down sized outside dialogs.css fails; its own styleshee
   expect(rulesFor("lib/x/Y.svelte", "<style>.tf-dway { font-size: 12px; }</style>")).toContain("t");
   expect(rulesFor("lib/tf/css/xml.css", ".tf-dway-here { color: red; }")).toEqual([]);
   expect(rulesFor(WAY_DOWN_SHEET, ".tf-dway-part { padding: 0; }")).toEqual([]);
+});
+
+test("(u) a long wait's bar shaped outside chrome.css fails; its own stylesheet passes", () => {
+  expect(rulesFor("lib/tf/css/settings.css", ".tf-x .tf-prog-track { height: 8px; }")).toEqual(["u"]);
+  expect(rulesFor("lib/x/Y.svelte", "<style>.tf-prog-fill { background: red; }</style>")).toEqual(["u"]);
+  expect(rulesFor("lib/tf/css/settings.css", ".tf-prog-n { color: red; }")).toEqual([]);
+  expect(rulesFor(WAIT_BAR_SHEET, ".tf-prog-track { height: 4px; border-radius: 2px; background: var(--rule-2); }")).toEqual([]);
 });
 
 test("(m) a hand-drawn missing line in a dialog, a second markup and *(needed)* fail; the page's one markup and `TfDialog`'s own pass", () => {

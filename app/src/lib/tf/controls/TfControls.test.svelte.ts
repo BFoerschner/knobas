@@ -71,6 +71,8 @@ test("the dialog footer is the extra action, then a ghost Cancel, then the prima
 
 test("every icon-only button has a name, and the specimen sets no style of its own", () => {
   for (const icon of target.querySelectorAll(".tf-iconbtn")) expect(icon.getAttribute("aria-label")).toBeTruthy();
-  expect(target.querySelector("[style]")).toBeNull();
+  // A long wait's bar sets its fill's width through the element's style object, the control's own and not the
+  // specimen's (`TfProgress.svelte`).
+  expect(target.querySelector("[style]:not(.tf-prog-fill)")).toBeNull();
   expect(target.querySelector("style")).toBeNull();
 });

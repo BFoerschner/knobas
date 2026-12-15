@@ -10,6 +10,7 @@
   import TfMenu from "../TfMenu.svelte";
   import TfStateChip from "../TfStateChip.svelte";
   import TfPath from "../TfPath.svelte";
+  import TfProgress from "../TfProgress.svelte";
   import TfCloneSign from "../repo/TfCloneSign.svelte";
   import { createApps } from "../openin/apps.svelte";
   import { filterKeys } from "../filter-keys";
@@ -320,6 +321,12 @@
         <button type="button" class="tf-btn tf-lg tf-no">Not related <kbd>N</kbd></button>
         <button type="button" class="tf-btn tf-lg tf-ghost">Decide later <kbd>S</kbd></button>
       </div>
+    </section>
+
+    <section aria-labelledby="tf-ctl-wait">
+      <h2 id="tf-ctl-wait" class="tf-pane-h">A long wait's bar</h2>
+      <TfProgress done={62_000} total={148_000} label="Reading the items again" />
+      <TfProgress label="Reading the files" reading="No total yet: the track walks" />
     </section>
 
     <TfForm block={specimenForm} host={specimenHost} />
