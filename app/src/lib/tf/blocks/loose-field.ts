@@ -12,7 +12,6 @@
  */
 import type { LooseGot } from "../../ipc/sources";
 import { isBinary, knownByHead } from "../../render/pipeline";
-import { unreadWhy } from "../render/loose-unread";
 
 /** The character sets a loose file is edited in. */
 export type Charset = "utf-8" | "windows-1252";
@@ -47,8 +46,9 @@ function validUtf8(bytes: Uint8Array): boolean {
 }
 
 /**
- * Why the field can't be edited, in the Code page's words (`TfRepoFiles`' `notEditable`) and the viewer's for a file no
- * longer there; `null` while it can be, or is still being read. `name` is what the field calls the file: its path.
+ * Why the field can't be edited, in the Code page's words (`TfRepoFiles`' `notEditable`: *…, so it is not edited
+ * here*), a file no longer there too; `null` while it can be, or is still being read. `name` is what the field calls
+ * the file, its path, which a failed read names.
  */
 export function notEditable(held: LooseHeld, name: string): string | null {
   switch (held.kind) {
@@ -57,7 +57,7 @@ export function notEditable(held: LooseHeld, name: string): string | null {
     case "large":
       return "The file is longer than knobas shows, so it is not edited here";
     case "gone":
-      return unreadWhy(held, name);
+      return "The file is no longer on the server, so it is not edited here";
     case "refused":
       return `Could not read ${name}: ${held.why}`;
     case "reading":

@@ -69,6 +69,8 @@ const sent: DirectAction[] = [];
 const answered = new Map<string, Uint8Array>();
 /** The key whose byte read the source answers *too large*, past its own limit. */
 let tooLarge: string | null = null;
+/** The key whose byte read the source answers *no longer there*, nothing kept. */
+let gone: string | null = null;
 
 const watching = (handlers: Handlers): Handlers => ({
   ...handlers,
@@ -76,6 +78,7 @@ const watching = (handlers: Handlers): Handlers => ({
     const key = (args["file"] as { key: string }).key;
     asked.push(key);
     if (key === tooLarge) return frameLoose({ outcome: "too_large", size: 3 * 1024 * 1024, cap: null });
+    if (key === gone) return frameLoose({ outcome: "gone" });
     const answer = await handlers["loose_bytes"]!(args);
     const raw = answer instanceof ArrayBuffer ? new Uint8Array(answer) : Uint8Array.from(answer as ArrayLike<number>);
     answered.set(key, unframeLoose(raw).bytes);
@@ -91,11 +94,12 @@ const watching = (handlers: Handlers): Handlers => ({
  * Open the waiting transfer's form through its *Problem* block's link, and wait for its messages to be read. `faked`:
  * the clock is faked ({@link fakeClock}), so the wait moves it on a little at each look, as the page's own timers need.
  */
-async function openForm(large: string | null = null, faked = false): Promise<void> {
+async function openForm(large: string | null = null, faked = false, lost: string | null = null): Promise<void> {
   asked.length = 0;
   sent.length = 0;
   answered.clear();
   tooLarge = large;
+  gone = lost;
   await openPage(`${YARD}/transfer/${WAITING}`, watching);
   const link = (): HTMLAnchorElement | undefined => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a") ?? [])].find((a) => text(a) === "Recover with changes…");
   await until(() => link() !== undefined, "the problem block never linked the form");
@@ -134,6 +138,14 @@ test("one too large says why it can't be edited, in the Code page's words", asyn
   expect(says("desadvOut")).toBe("The file is longer than knobas shows, so it is not edited here");
   expect(button(message("desadvOut"), "Edit").getAttribute("aria-disabled")).toBe("true");
   expect(says("ordersOut"), "the others read as ever").toBe("");
+});
+
+test("one no longer there says why it can't be edited, in the Code page's words", async () => {
+  await openForm(null, false, `${WAITING}-m4`);
+  expect(says("desadvOut")).toBe("The file is no longer on the server, so it is not edited here");
+  const edit = button(message("desadvOut"), "Edit");
+  expect(edit.getAttribute("aria-disabled")).toBe("true");
+  expect(edit.title).toBe("The file is no longer on the server, so it is not edited here");
 });
 
 test("Edit on the EDIFACT file reads Müller as Windows-1252, a change marks it, Reset undoes it, and a character outside the set holds Recover off", async () => {
