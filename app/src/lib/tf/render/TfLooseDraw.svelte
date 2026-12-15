@@ -26,6 +26,8 @@
     is drawn it still saves this version's output, not the comparison, and its title says so (#2869).
   - **The value viewer** (#2845): a value in the XML or JSON view opens in it as in a file, `Take` first, its chain run
     by `reads.piped` on the message's bytes. A chain kept for a field applies where its pattern takes the path.
+  - ***Open with ›*** on the head (#2983): where the bar holds no step, the whole message opens in the value viewer
+    through a saved pipeline, a fixed step or none, `Take` cutting all of its bytes.
   - ***Run…*** (#2851, ADR-0060 amended 2026-12-10), where the host says where its source is (`reads.runs`): the
     commands that read the whole file on stdin and hold no placeholder, run on what the chain gives, which the backend
     reads and runs itself, never on bytes this view holds.
@@ -90,6 +92,10 @@
   import { push } from "../../shell/toasts.svelte";
   import { stampLabel } from "../../time/format";
   import type { FileDrawFrom } from "./file-draw";
+  import { opensArea } from "../context/thing";
+  import { startsMarked, wholeFile, type OpenHow, type Opens } from "../../render/open-with";
+  import TfPartViewer from "./TfPartViewer.svelte";
+  import type { LookedAt } from "./TfValueViewer.svelte";
   import TfFileDraw from "./TfFileDraw.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
   import TfPipeOffer from "./TfPipeOffer.svelte";
@@ -372,6 +378,18 @@
     },
   };
 
+  /** The whole message opened from its head (#2983), and the run it opened with. */
+  let headOpened = $state<{ value: LookedAt; how: OpenHow; ports: NonNullable<ReturnType<NonNullable<FileDrawFrom["values"]>>> } | null>(null);
+  /** The whole message as read, where the bar holds no step: all of its bytes. */
+  function headParts(): Opens[] {
+    const values = from.values;
+    if (read.kind !== "read" || chain !== null || values === null) return [];
+    const bytes = read.bytes;
+    const ports = values(path);
+    const value: LookedAt = { ...wholeFile(bytes.length, startsMarked(bytes)), read: "bytes", name, field: null, length: bytes.length, fileName: null, line: null };
+    return [{ what: "the file", open: (how) => (headOpened = { value, how, ports }) }];
+  }
+
   const cut = $derived(path.lastIndexOf("/") + 1);
   const name = $derived(path.slice(cut));
 
@@ -391,7 +409,7 @@
 </script>
 
 <article class="tf-fileview tf-loose" data-shows={shown?.id ?? read.kind}>
-  <header>
+  <header {@attach opensArea(headParts)}>
     <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{path.slice(0, cut)}</span>{/if}{path.slice(cut)}</span>
     <span class="tf-dim tf-small tf-fmeta" title={facts}>{facts}</span>
     <span class="tf-trail">
@@ -477,3 +495,8 @@
     <TfFileDraw {drawn} renderer={shown} bytes={drawnBytes} {render} {commands} {frame} room=".tf-loose" {from} />
   {/if}
 </article>
+{#if headOpened !== null}
+  {#key headOpened}
+    <TfPartViewer value={headOpened.value} how={headOpened.how} {path} ports={headOpened.ports} {render} onclose={() => (headOpened = null)} />
+  {/key}
+{/if}

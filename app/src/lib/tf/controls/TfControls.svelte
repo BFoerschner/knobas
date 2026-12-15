@@ -243,6 +243,10 @@
             </TfMenu>
           </span>
         </div>
+        <div class="tf-r">
+          <span class="tf-t">A menu's filter: the first row of a submenu of more than eight rows, the small height</span>
+          <span class="tf-rend"><span class="tf-ctx-filter"><input type="text" placeholder="Filter" aria-label="Filter open with" {@attach filterKeys({ aside: true })} /></span></span>
+        </div>
       </div>
     </section>
 

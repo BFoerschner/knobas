@@ -14,6 +14,16 @@
     snippets: the caret's column after the number, what follows a line's text (a fold's count), and the line's end.
     With none of them, the markup is Source's, unchanged.
 -->
+<script lang="ts" module>
+  /** A part of the lines: characters `from` to `to` of the text, on `line` (from 1). */
+  export interface TextCut {
+    from: number;
+    to: number;
+    what: string;
+    line: number;
+  }
+</script>
+
 <script lang="ts">
   import { flushSync, tick, untrack, type Snippet } from "svelte";
   import type { Attachment } from "svelte/attachments";
@@ -29,6 +39,9 @@
   import { fileHits, firstHitOn, lineOfHit, needles, segments } from "../repo/file-lines";
   import { fileLines, selectedText, type TextPlace } from "../repo/repo";
   import { piecesOf, type Link } from "../../render/doc-links";
+  import type { Opens } from "../../render/open-with";
+  import { opensArea } from "../context/thing";
+
 
   let {
     text,
@@ -52,6 +65,7 @@
     linksOf = null,
     code = $bindable(null),
     wholeUpTo = 300,
+    opens = null,
   }: {
     text: string;
     /** The path the highlighter reads the language from. */
@@ -96,6 +110,11 @@
      * long file short, passes about a screenful: three levels of an order were 96 rows, all built in the key's frame.
      */
     wholeUpTo?: number;
+    /**
+     * The parts *Open with ›* opens in these lines (#2983): the selection, else the line pressed or the caret's, as
+     * characters `from` to `to` of `text` and what it is (*the selection*, *line 12*). `null`: they open nothing.
+     */
+    opens?: ((cut: TextCut) => readonly Opens[]) | null;
   } = $props();
 
   const lines = $derived(fileLines(text));
@@ -329,6 +348,36 @@
   }
 
   /** Copies the file's own text between the selection's ends: no line numbers, every line between. */
+  /** Where line `n` (from 0) starts in the text. */
+  function startOf(n: number): number {
+    let at = 0;
+    for (let i = 0; i < n; i += 1) at += (lines[i]?.length ?? 0) + 1;
+    return at;
+  }
+
+  /** The selection when the press or the key was in it, else the line pressed or the caret's (#2983). */
+  const area = opensArea((node, selection) => {
+    const take = opens;
+    if (take === null || code === null) return [];
+    if (selection !== null && !selection.isCollapsed && selection.rangeCount > 0) {
+      const first = selection.getRangeAt(0);
+      const last = selection.getRangeAt(selection.rangeCount - 1);
+      const a = placeOf(first.startContainer, first.startOffset);
+      const b = placeOf(last.endContainer, last.endOffset);
+      if (a !== null && b !== null) {
+        const [from, to] = [startOf(a.line) + a.offset, startOf(b.line) + b.offset].sort((x, y) => x - y) as [number, number];
+        return from === to ? [] : take({ from, to, what: "the selection", line: Math.min(a.line, b.line) + 1 });
+      }
+    }
+    const row = node.closest<HTMLElement>(".tf-l");
+    const caret = selection !== null && selection.rangeCount > 0 ? placeOf(selection.focusNode, selection.focusOffset) : null;
+    const n = row !== null && code.contains(row) ? Number(row.dataset["n"]) - 1 : (caret?.line ?? -1);
+    if (n < 0) return [];
+    const from = startOf(n);
+    // A line is its text, without the `\r` of a CRLF file.
+    return take({ from, to: from + (lines[n] ?? "").replace(/\r$/, "").length, what: `line ${n + 1}`, line: n + 1 });
+  });
+
   function copyLines(event: ClipboardEvent) {
     const selection = document.getSelection();
     if (selection === null || selection.isCollapsed || event.clipboardData === null) return;
@@ -410,10 +459,10 @@
   </div>
 {/if}
 {#if rows === null && caret === null && end === null && clip === null}
-  <pre class="tf-code" bind:this={code} oncopy={copyLines} {@attach win.list}>{#each win.slice(lines) as at, i (win.start + i)}{@const n = win.start + i + 1}{@const segs = shade(at, n - 1)}<div class="tf-l" class:tf-at={n === line} data-n={n} {@attach win.row(n)}><span>{n}</span><span>{#if segs === null}{at || " "}{:else}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each segs as seg, k (k)}{#if seg.hit !== null}<mark class={seg.kind === "" ? undefined : `tf-hl-${seg.kind}`} class:tf-curm={base + seg.hit === current}>{seg.text}</mark>{:else if seg.kind !== ""}<span class="tf-hl-{seg.kind}">{seg.text}</span>{:else}{seg.text}{/if}{/each}{/if}</span></div>{/each}</pre>
+  <pre class="tf-code" bind:this={code} oncopy={copyLines} {@attach win.list} {@attach area}>{#each win.slice(lines) as at, i (win.start + i)}{@const n = win.start + i + 1}{@const segs = shade(at, n - 1)}<div class="tf-l" class:tf-at={n === line} data-n={n} {@attach win.row(n)}><span>{n}</span><span>{#if segs === null}{at || " "}{:else}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each segs as seg, k (k)}{#if seg.hit !== null}<mark class={seg.kind === "" ? undefined : `tf-hl-${seg.kind}`} class:tf-curm={base + seg.hit === current}>{seg.text}</mark>{:else if seg.kind !== ""}<span class="tf-hl-{seg.kind}">{seg.text}</span>{:else}{seg.text}{/if}{/each}{/if}</span></div>{/each}</pre>
 {:else}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <pre class="tf-code tf-lines" class:tf-lscroll={scrolls} bind:this={code} oncopy={copyLines} tabindex={scrolls ? 0 : undefined} aria-label={label ?? undefined} {@attach rowSize} {@attach win.list}>{#if win.before > 0 && scrolls}<div class="tf-wgap" aria-hidden="true" {@attach win.room("before")}></div>{/if}{#each drawn as i (shownAt(i))}{@const n = shownAt(i)}{@const at = lines[n - 1] ?? ""}{@const segs = shade(at, n - 1)}<div class="tf-l {rowClass?.(n) ?? ''}" class:tf-at={n === line} data-n={n} {@attach win.row(n)} {@attach rowAttach?.(n) ?? noAttach}><span>{n}</span>{#if caret !== null}{@render caret(n)}{/if}<span class="tf-lt">{#if linksOf !== null}{@const cut = pieces(n, at, segs)}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each cut.pieces as pc, k (k)}{#if pc.link !== null}{@const l = cut.links[pc.link]!}<span class="tf-xv-link tf-xv-{l.kind}" role="link" tabindex="-1" data-xv-link="{n}:{pc.link}" title={l.kind === "namespace" ? `The namespace ${l.to}: a name, not a page` : `Open ${l.to}`}>{@render piece(pc, base)}</span>{:else}{@render piece(pc, base)}{/if}{/each}{:else if segs === null}{plain(at) || " "}{:else}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each segs as seg, k (k)}{#if seg.hit !== null}<mark class={seg.kind === "" ? undefined : `tf-hl-${seg.kind}`} class:tf-curm={base + seg.hit === current}>{seg.text}</mark>{:else if seg.kind !== ""}<span class="tf-hl-{seg.kind}">{seg.text}</span>{:else}{seg.text}{/if}{/each}{/if}{#if tail !== null}{@render tail(n, cut(n))}{/if}</span>{#if end !== null}{@render end(n)}{/if}</div>{/each}{#if win.after > 0 && scrolls}<div class="tf-wgap" aria-hidden="true" {@attach win.room("after")}></div>{/if}</pre>
+  <pre class="tf-code tf-lines" class:tf-lscroll={scrolls} bind:this={code} oncopy={copyLines} tabindex={scrolls ? 0 : undefined} aria-label={label ?? undefined} {@attach rowSize} {@attach win.list} {@attach area}>{#if win.before > 0 && scrolls}<div class="tf-wgap" aria-hidden="true" {@attach win.room("before")}></div>{/if}{#each drawn as i (shownAt(i))}{@const n = shownAt(i)}{@const at = lines[n - 1] ?? ""}{@const segs = shade(at, n - 1)}<div class="tf-l {rowClass?.(n) ?? ''}" class:tf-at={n === line} data-n={n} {@attach win.row(n)} {@attach rowAttach?.(n) ?? noAttach}><span>{n}</span>{#if caret !== null}{@render caret(n)}{/if}<span class="tf-lt">{#if linksOf !== null}{@const cut = pieces(n, at, segs)}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each cut.pieces as pc, k (k)}{#if pc.link !== null}{@const l = cut.links[pc.link]!}<span class="tf-xv-link tf-xv-{l.kind}" role="link" tabindex="-1" data-xv-link="{n}:{pc.link}" title={l.kind === "namespace" ? `The namespace ${l.to}: a name, not a page` : `Open ${l.to}`}>{@render piece(pc, base)}</span>{:else}{@render piece(pc, base)}{/if}{/each}{:else if segs === null}{plain(at) || " "}{:else}{@const base = firstHitOn(hits, n - 1) ?? 0}{#each segs as seg, k (k)}{#if seg.hit !== null}<mark class={seg.kind === "" ? undefined : `tf-hl-${seg.kind}`} class:tf-curm={base + seg.hit === current}>{seg.text}</mark>{:else if seg.kind !== ""}<span class="tf-hl-{seg.kind}">{seg.text}</span>{:else}{seg.text}{/if}{/each}{/if}{#if tail !== null}{@render tail(n, cut(n))}{/if}</span>{#if end !== null}{@render end(n)}{/if}</div>{/each}{#if win.after > 0 && scrolls}<div class="tf-wgap" aria-hidden="true" {@attach win.room("after")}></div>{/if}</pre>
   {#if find === "overlay" && open}
     <div class="tf-findhold" {@attach hoist}>
       <div class="tf-findbar" role="search">

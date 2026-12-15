@@ -83,7 +83,7 @@
     guess?: Guess | null;
     /** The chain kept for this field, where one is. */
     kept?: { pipeline: NamedPipeline; end: string } | null;
-    /** A chain to start on that is neither: a right-click's *Send it through*. */
+    /** A chain to start on that is neither: a right-click's *Open with ›* fixed step, or none (#2983). */
     first?: { steps: PipeStep[]; end: End | null } | null;
     /** A saved pipeline to start on: a right-click's *Open with › ⟨name⟩* (#2983). */
     named?: NamedPipeline | null;

@@ -26,5 +26,10 @@
 .tf-ctx-l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-ctx-h { flex: none; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-ctx-sub { flex: none; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; color: var(--ink-2); }
+/* A menu's filter (design system, *Controls*, #2983): the first row of a submenu past eight rows, a small field across
+   the menu's width that narrows the rows by name, and the line said where none is left. */
+.tf-ctx-filter { flex: none; display: block; padding: 2px 2px 4px; }
+.tf-ctx-filter input { display: block; width: 100%; height: var(--control-h-sm); padding: 0 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--field); color: var(--ink); font: inherit; }
+.tf-ctx-none { flex: none; margin: 0; padding: 6px 10px; color: var(--muted); }
 /* The row the menu is on keeps its hover look while the menu stands. */
 .tf [data-ctx-on], .tf tr:has([data-ctx-on]) > td { background: var(--sheet-2); }
