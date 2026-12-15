@@ -860,10 +860,11 @@ with changes…* form, in the shared editor (`TfTextEditor`, the Code page's). `
 above meet no long one. A case's first press finds a waiting transfer that holds the invoice (one at its third step or
 later) and opens the editor; each press puts the caret at its place and scrolls the page to it, so the key scrolls
 nothing. A press is ready once the letter is in the box and the field is marked *changed*: the form's handler has run.
-The key reads nothing. Their lines are Björn's key targets, 100, 200 and 200 ms. The first run (2026-12-16, load 3 to
+The key reads nothing. Their lines are Björn's key targets, 100, 200 and 200 ms. The first run (2026-12-15, load 3 to
 7) measured medians of 22, 18 and 24 ms at 1x, 35, 43 and 44 at 4x and 55, 75 and 69 at 6x (start, middle, end), with
 the editor as #2881 left it: no change was owed. A case's first press is the edit that first marks the field
-*changed*, and reads 47 to 61 ms at 1x and 184 to 243 at 6x; the line holds the median.
+*changed*, and reads 47 to 61 ms at 1x, 112 to 136 at 4x and 184 to 244 at 6x. The middle's and the end's (216 and 244) are over the 200 ms target; the line holds the
+median, so the case passes, and that press is an open speed miss of the spec's, not a pass.
 
 **A `ready` case is timed when its frame runs** (#2878): `rows` is `performance.now()` in the first frame callback
 that finds the answer drawn, not that frame's rAF time. The rAF time is when the frame began, stamped before a key

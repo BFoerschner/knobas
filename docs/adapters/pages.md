@@ -458,7 +458,7 @@ An entry's fields and one *Save* (1.15.0, #2872), such as the settings of someth
 | `choice` | `value`, one of its `options`, each a `value` and a `label` | a choice of the labels |
 | `on_off` | `value`, `true` or `false` | a checkbox |
 | `secret` | `set`, whether a value is set, and never the value (#2875) | an empty field that says *set* or *not set* ([below](#a-secret-and-a-save-sent-directly)) |
-| `loose_file` | `file`, a [loose file](#naming-one) named by its key and path, and never its bytes (1.16.0, #2883) | the file's path and *Edit*, which opens its text in an editor ([below](#a-loose-file-in-a-form)) |
+| `loose_file` | `file`, a [loose file](#naming-one) named by its key and path, and never its bytes (1.16.0, #2883) | the file's path, *Edit*, which opens its text in an editor, and *View* ([below](#a-loose-file-in-a-form)) |
 
 A `description` and a `hint`, such as a unit, are drawn with the field. A `read_only` field is drawn and never edited, and *Test* and a direct *Save* send it as read. `title` names the form. `item` is the entity id the form writes to; leave it out and the form targets the address it stands on, as a page head's action does, and its writes carry the address ([Writes](#writes)).
 
@@ -595,6 +595,7 @@ What knobas does with it:
 
 - **Reads it once, when the form opens.** knobas reads the bytes through your `loose_bytes`, once while the form is drawn, by `key`; a read under the watch that names the same key reads nothing, and a new key is read once. An `unchanging` file comes from the session's read cache. No byte of it enters the view, the held read or a backup.
 - **Edits it as text.** *Edit* opens the bytes in an editor, read as UTF-8. Where they aren't valid UTF-8, knobas offers *Read as Windows-1252* until the reader types, and saves the text in the set the reader read it in. It refuses to edit a binary file (a NUL byte, or a format known by its first bytes, such as gzip), a file longer than the read's cap, a file gone, and a read that failed, and says why. It keeps *Save* off while the text holds a character the set can't hold (*Line 3 holds "ő", which Windows-1252 can't hold.*) and while the reader edits bytes that aren't UTF-8 read as UTF-8.
+- **Lets the reader check the edit** (#2884). *View* draws the text as edited in the viewer, read-only, with *Render as* and the pipeline; the fixture's `invoiceOut`, the XML with a PDF inside, is on every transfer waiting at its third step or later. A chain built there is for looking: your action gets the raw edit, never what a chain gave. A changed file also offers *Show changes*, the line diff of the text as read and as edited. Nothing for you to declare.
 - **Marks it changed, without sides.** A changed file is marked *changed*, its label joins the [ask](#direct-only-the-ask-and-the-address-after), and a key that moves under an edit says *Written again on the source*.
 - **Sends it directly.** A changed file makes *Save* a direct write, as a changed secret does: it never enters the queue. A done direct write drops the edit with the secrets.
 
