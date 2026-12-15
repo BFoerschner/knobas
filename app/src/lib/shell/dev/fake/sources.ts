@@ -897,6 +897,16 @@ export function seed(params: URLSearchParams): void {
     const jira = FIXTURE_SOURCES.find((source) => source.id === "jira")!;
     if (jira.last_run) jira.last_run = { ...jira.last_run, outcome: "error", error: "the search answered 502 Bad Gateway" };
   }
+  // `?fake-long-detail` (#2985): Jira's last sync left out ten long entries and *and 280 more*, 5,000 characters in all, as
+  // an external adapter's line did on rc9; Confluence's last run failed with a reason as long. Settings › Sources draws
+  // each in two lines; Jira's page draws its line whole.
+  if (params.has("fake-long-detail")) {
+    const long = `could not read ${Array.from({ length: 10 }, (_, i) => `space/ENG-${i}/archive/${"attachments-and-history-".repeat(19)}`).join(", ")} and 280 more`.slice(0, 5000);
+    const jira = FIXTURE_SOURCES.find((source) => source.id === "jira")!;
+    jira.health = { ...jira.health, state: "ok", detail: long };
+    const wiki = FIXTURE_SOURCES.find((source) => source.id === "confluence")!;
+    if (wiki.last_run) wiki.last_run = { ...wiki.last_run, outcome: "error", error: long };
+  }
   if (params.has("pw-second") && !FIXTURE_SOURCES.some((source) => source.id === VAULT_SOURCE)) {
     FIXTURE_SOURCES.push({
       ...fixtureSource(VAULT_SOURCE, "harbour-vault", "Harbour vault", "https://vault.harbour.example", "ok", 2, 99, "Pat"),

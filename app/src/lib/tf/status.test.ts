@@ -85,3 +85,55 @@ describe("a source whose last run failed (#2929)", () => {
     expect(readings.map((reading) => reading.text)).toEqual(["Orchestra failed 3 min ago, stopped at its deadline of 600 s", "Wiki synced 3 min ago", "Docs 3 min ago"]);
   });
 });
+
+describe("an adapter's own words on a source's row and the bar (#2985)", () => {
+  /** Ten long entries and *and 280 more*: 5,000 characters, as orchestra's line on rc9 ran to. */
+  const LONG = `could not read ${Array.from({ length: 10 }, (_, i) => `queue/${i}/${"x".repeat(470)}`).join(", ")} and 280 more`.slice(0, 5000);
+  const long: CredentialHealth = { ...leftOut, detail: LONG };
+
+  it("cuts a long left-out line to its beginning, ending in an ellipsis, and keeps the whole for the page", () => {
+    const row = sourceState(source(run(8, "ok", null)), long, status(8, "ok"), NOW);
+    expect(row.text.length).toBeLessThan(260);
+    expect(row.text.startsWith("Synced 3 min ago, could not read queue/0/xxx")).toBe(true);
+    expect(row.text.endsWith("…")).toBe(true);
+    expect(row.said).toBe(LONG);
+  });
+
+  it("cuts it on the bar too, whose title carries the reading's text", () => {
+    const [bar] = sourceReadings([source(run(8, "ok", null))], [long], [status(8, "ok")], NOW);
+    expect(bar!.text.length).toBeLessThan(260);
+    expect(bar!.text.startsWith("Orchestra synced 3 min ago, could not read queue/0/xxx")).toBe(true);
+    expect(bar!.text.endsWith("…")).toBe(true);
+  });
+
+  it("cuts at a word where one is near, so no word is left half", () => {
+    const words: CredentialHealth = { ...leftOut, detail: Array.from({ length: 200 }, (_, i) => `entry${i}`).join(" ") };
+    const row = sourceState(source(run(8, "ok", null)), words, status(8, "ok"), NOW);
+    expect(row.text).toMatch(/ entry\d+…$/);
+    const last = /entry(\d+)…$/.exec(row.text)![1]!;
+    expect(words.detail!.split(" ")).toContain(`entry${last}`);
+  });
+
+  it("cuts the reason a source did not answer the same way", () => {
+    const row = sourceState(source(run(8, "ok", null)), null, status(8, "ok"), NOW, LONG);
+    expect(row.text.length).toBeLessThan(260);
+    expect(row.text.startsWith("Did not answer: could not read")).toBe(true);
+    expect(row.text.endsWith("…")).toBe(true);
+    expect(row.said).toBeUndefined();
+  });
+
+  it("keeps a failed run's long reason off the row and the bar", () => {
+    const row = sourceState(source(run(7, "error", LONG)), long, status(7, "error"), NOW);
+    expect(row.text).toBe("Failed 3 min ago");
+    expect(row.said).toBeUndefined();
+    const [bar] = sourceReadings([source(run(7, "error", LONG))], [long], [status(7, "error")], NOW);
+    expect(bar!.text).toBe("Orchestra failed 3 min ago");
+  });
+
+  it("leaves a short line as it was", () => {
+    const row = sourceState(source(run(8, "ok", null)), leftOut, status(8, "ok"), NOW);
+    expect(row.text).toBe("Synced 3 min ago, 1 message left out");
+    expect(row.said).toBe("1 message left out");
+    expect(sourceState(source(run(8, "ok", null)), null, status(8, "ok"), NOW).said).toBeUndefined();
+  });
+});
