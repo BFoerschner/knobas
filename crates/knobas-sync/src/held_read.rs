@@ -475,13 +475,13 @@ mod tests {
         }
     }
 
-    /// A view whose values by step block picks by `step` and has a column for
-    /// entry 9 alone, under `title`.
+    /// A view whose values by step block picks by `step`, opens a value by
+    /// `value` (#2973) and has a column for entry 9 alone, under `title`.
     fn view(title: &str) -> SourceView {
         serde_json::from_value(serde_json::json!({
             "actions": [],
             "sections": [{ "id": "page", "title": title, "count": null, "deferred": false, "blocks": [{
-                "type": "values_by_step", "pick": "step", "writes": [],
+                "type": "values_by_step", "pick": "step", "open": "value", "writes": [],
                 "columns": [{ "label": "Lift", "tone": "ok", "first": 9, "last": 9 }],
             }] }],
         }))
@@ -525,5 +525,27 @@ mod tests {
             "a step it has no column for is the source's to answer"
         );
         assert_eq!(found(&at(Some("9")), &[]).await, None);
+    }
+
+    /// #2973: the key a link opens a value by is the page's to write, as the
+    /// step is. An answer is held without it, and draws the address with any
+    /// value open.
+    #[tokio::test]
+    async fn an_answer_held_without_the_value_a_link_opens_draws_it() {
+        let mut opened = at(Some("9"));
+        opened
+            .state
+            .insert("value".to_owned(), vec!["status".to_owned()]);
+        let held = [(at(Some("9")), "with the step")];
+        assert_eq!(
+            found(&opened, &held).await.as_deref(),
+            Some("with the step")
+        );
+        let addresses = super::held_addresses(&opened, &view("read"));
+        assert_eq!(addresses.len(), 2, "{addresses:?}");
+        assert!(
+            !addresses[1].state.contains_key("value") && !addresses[1].state.contains_key("step"),
+            "{addresses:?}"
+        );
     }
 }

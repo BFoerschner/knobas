@@ -76,7 +76,7 @@
       {@const said = one.list === null ? since : `${counted(one.list.length, "entry", "entries", thousands)}, ${since}`}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions: the name in it is a button, which the keys press -->
       <li class={{ "tf-sbs-here": one.here }} onclick={(event) => pressed(event, { kind: "name", name: one.name, list: one.list !== null, until })}>
-        <span class="tf-sbs-pname tf-mono">{#if onvalue !== null}<button type="button" class="tf-vbs-name tf-mono" aria-haspopup="dialog">{one.name}</button>{:else}{one.name}{/if}{#if one.key}{" "}<span class="tf-sbs-key">key</span>{/if}</span>
+        <span class="tf-sbs-pname tf-mono">{#if onvalue !== null}<button type="button" class="tf-vbs-name tf-vbs-said" aria-haspopup="dialog">{one.name}</button>{:else}{one.name}{/if}{#if one.key}{" "}<span class="tf-sbs-key">key</span>{/if}</span>
         <!-- Where it is cut, its title says it whole. -->
         <span class="tf-sbs-since" title={said}>{said}</span>
         {#if one.list !== null}

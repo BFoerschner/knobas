@@ -80,7 +80,7 @@
         <div class={["tf-sbs-w", { "tf-sbs-again": again !== undefined }]} onclick={(event) => {
           if (onvalue !== null && rowPressed(event) !== null) onvalue(nameAsk(write, write));
         }}>
-          <dt class="tf-mono" title={again === undefined ? undefined : why[again]}>{#if onvalue !== null}<button type="button" class="tf-vbs-name tf-mono" aria-haspopup="dialog">{write.name}</button>{:else}{write.name}{/if}{#if write.local !== undefined}{" "}<span class="tf-dim">{write.local}</span>{/if}</dt>
+          <dt class="tf-mono" title={again === undefined ? undefined : why[again]}>{#if onvalue !== null}<button type="button" class="tf-vbs-name tf-vbs-said" aria-haspopup="dialog">{write.name}</button>{:else}{write.name}{/if}{#if write.local !== undefined}{" "}<span class="tf-dim">{write.local}</span>{/if}</dt>
           <dd title={write.after === undefined ? undefined : tipWords(write.after)}>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN, onvalue === null ? null : (file) => onvalue({ kind: "file", file, write }))}{/if}</dd>
           {#if write.expression !== undefined}<dd class="tf-sbs-expr tf-mono" title={write.expression}>= {write.expression}</dd>{/if}
         </div>

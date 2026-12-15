@@ -2,7 +2,8 @@
  * ***Open with ›*** (#2983): a part of what is drawn opened in the value viewer through a saved pipeline, a fixed step
  * of today, or none. A part is a JSON value, object or list, an XML element, its text or an attribute, a selection or a
  * line of Source, or a whole file from its head; each is a range of the file's bytes, which `Take` cuts in the backend,
- * so the page never sends the value (ADR-0059).
+ * so the page never sends a value of a file (ADR-0059). A text value of an adapter's page has no file: the value dialog
+ * (#2973) hands its text to `text_piped`, as a schema's example does.
  *
  * The saved pipelines are listed last used first, then the rest in their saved order. The order is this machine's, kept
  * in `localStorage` as the ids picked, newest first, at most {@link USED_AT_MOST}; a pipeline deleted since drops out as

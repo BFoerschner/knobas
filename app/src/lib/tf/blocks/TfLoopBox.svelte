@@ -45,7 +45,7 @@
     {#each rows as row (row.name)}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions: the name in it is a button, which the keys press -->
       <div class="tf-sbs-w" onclick={(event) => pressed(event, { kind: "name", name: row.name, list: row.list !== null, until })}>
-        <dt class="tf-mono">{#if onvalue !== null}<button type="button" class="tf-vbs-name tf-mono" aria-haspopup="dialog">{row.name}</button>{:else}{row.name}{/if}</dt>
+        <dt class="tf-mono">{#if onvalue !== null}<button type="button" class="tf-vbs-name tf-vbs-said" aria-haspopup="dialog">{row.name}</button>{:else}{row.name}{/if}</dt>
         {#if row.list !== null}
           <dd class="tf-sbs-list">
             <span class="tf-sbs-entries tf-dim">{counted(row.list.length, "entry", "entries", thousands)}</span>
