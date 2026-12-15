@@ -26,6 +26,9 @@
  * table in a scope that holds them stands a note for the channel with *Start REEFER_PLUG_OUT* and *Recover all 2…*;
  * their problem block names the channel and offers the same, and *Recover* is on a waiting transfer's toolbar.
  *
+ * Two paths at once (#2964), as the fixture's 1.16.0 build has one: {@link PAIRED} walks a *Discharge* whose *Lift*
+ * begins while its *Unlash* runs, so the two steps' trace entries interleave and each is one column of two runs.
+ *
  * Loops (#2859, spec #2857), as the fixture's 1.14.0 build has them: {@link COUNTED} walked twelve passes over three
  * steps, {@link STOPPED_COUNT} stopped in its third, and {@link LONG}'s trace holds 527 entries over 130 passes. Every
  * transfer's trace carries what each entry changed (`variables.ts`), which *Trace* draws (#2860); {@link transferTrace}
@@ -54,7 +57,7 @@ import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, 
 import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
-import { COUNT, TALLY, courseOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { AT_ONCE, COUNT, TALLY, courseOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -159,6 +162,10 @@ const keyAt = (i: number, lane: string) => `${lane}-${89806319 - i}`;
 export const COUNTED = keyAt(20, "rail");
 export const STOPPED_COUNT = keyAt(62, "rail");
 export const LONG = keyAt(74, "rail");
+/** The log's place of the rail transfer that walks two paths at once (#2964), as the fixture's `lanes::PAIRED`: a done *Discharge*. */
+const PAIRED_AT = 38;
+/** Its key. */
+export const PAIRED = keyAt(PAIRED_AT, "rail");
 /** How many transfers the yard holds: the newest of its log. */
 const HELD = 39;
 /** How many transfers the yard's log keeps past what it holds, back about two hours (#2747). */
@@ -523,7 +530,8 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
   return Array.from({ length: yardHeld + PAST_HELD }, (_, i) => i).flatMap((i): Transfer[] => {
     const fate = fateOf(i);
     const looped = LOOPED[i];
-    const [flow, steps] = looped ?? FLOWS[i % 3]!;
+    const paired = i === PAIRED_AT;
+    const [flow, steps] = looped ?? FLOWS[paired ? 0 : i % 3]!;
     const course = courseOf(flow, steps);
     const lane = LANES[i % 3]!;
     const started = at0 - startedBefore(i) * 1000;
@@ -570,7 +578,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
       ],
     };
     return [
-      { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), container, steps, step, place, about: { flow, seed: i, container, bay, fails: fate === "failed" }, waitsOn: state === "waiting" ? channel : null },
+      { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), container, steps, step, place, about: { flow, seed: i, container, bay, fails: fate === "failed", ...(paired ? { paired } : {}) }, waitsOn: state === "waiting" ? channel : null },
     ];
   });
 }
@@ -652,6 +660,12 @@ function traceOf(one: Transfer): Entry[] {
     const stepName = one.steps[step - 1]!;
     const line = (after: number, fields: Pick<Bare, "tone" | "text" | "told">): Bare => ({ at: one.started + i * apart + after, heading: fields.told === "began", step, pass, stepName, ...fields });
     const heading = line(120, { tone: "info", text: `Step ${step} of ${n}${pass === null ? "" : `, pass ${pass}`}`, told: "began" });
+    // A paired transfer's two steps say what each did in turn (#2964), as the fixture's `Trace::at_once`.
+    const worked = (text: string, of = step) => ({ ...line(0, { tone: "info", text, told: "worked" }), step: of, stepName: one.steps[of - 1]! });
+    if (one.about.paired === true && stepName === AT_ONCE[0]) return [heading, { ...worked("Unlashed bays 1 to 6"), at: heading.at + 300 }];
+    if (one.about.paired === true && stepName === AT_ONCE[1]) {
+      return [heading, ...[worked("Lifted from bays 1 to 6"), worked("Unlashed bays 7 to 12", step - 1), worked("Lifted from bays 7 to 12")].map((entry, n) => ({ ...entry, at: heading.at + 300 + n * 100 }))];
+    }
     if (one.about.flow !== TALLY) return [heading];
     if (one.state !== "failed" || i + 1 < one.place) return [heading, line(500, { tone: "info", text: `${stepName} worked`, told: "worked" })];
     return [heading, ...[1, 2, 3].map((n) => line(400 + n * 50, { tone: "warn", text: `No answer from the scale, attempt ${n} of 3`, told: { tried: n } }))];

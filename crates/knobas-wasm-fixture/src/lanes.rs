@@ -157,7 +157,10 @@ const LOOPED: [(i64, &str, Fate, Spot); 4] = [
 /// their number by 20: a `Discharge` whose [`AT_ONCE`] steps run side by
 /// side. Twenty rail transfers start in the half hour the yard holds one,
 /// so it always holds one, and it starts 270 s before the full hour and the
-/// half hour the tests pin, so its 40 s are over by then.
+/// half hour the tests pin, so its 40 s are over by then. Its flow is forced
+/// to `Discharge`; the seed gives it that flow at noon and at 12:30, the
+/// instants the host's tests compare builds at, but not at every instant, so
+/// the yard's rows of the 1.16.0 build and an older one agree only there.
 #[cfg(since_1_16)]
 const PAIRED: i64 = 17;
 

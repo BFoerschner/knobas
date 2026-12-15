@@ -61,6 +61,11 @@ export interface WrittenValue {
   /** How many writes of the column that took, and the last of them. */
   writes: number;
   last: ValueWrite;
+  /**
+   * What stood after the column's last entry where another path wrote it later, before that entry (#2964), and the write
+   * that left it so: *then scanning, since Scan*. Left out where what the column left is what stood.
+   */
+  stands?: { value: HeldValue | undefined; by: PlacedWrite };
 }
 
 /** Everything as column `at` left it. */
@@ -85,8 +90,11 @@ export function atColumn(rows: readonly ValueRow[], at: number, columns: readonl
   let held = 0;
   for (const row of rows) {
     const writes = at < 0 ? [] : writesIn(row, at);
-    if (writes.length > 0) wrote.push({ row, left: writtenCell(at, writes), writes: writes.length, last: writes.at(-1)! });
     const { value, by } = heldAt(row, at, columns);
+    if (writes.length > 0) {
+      const said: WrittenValue = { row, left: writtenCell(at, writes), writes: writes.length, last: writes.at(-1)! };
+      wrote.push(by !== undefined && by.column !== at ? { ...said, stands: { value, by } } : said);
+    }
     if (value === undefined) continue;
     held += 1;
     if (writes.length === 0) (row.local === undefined ? own : local).push({ row, value, by });
@@ -117,7 +125,8 @@ export function pickedColumn({ columns, before }: Pick<ValuesBlock, "columns" | 
 
 /**
  * How many columns `now` has lost at its start since `was`: a window that slid on. Negative where it begins earlier, and 0
- * where none of `was` is left in it.
+ * where none of `was` is left in it. It takes the columns to stand in the order of their `last` as of their `first`, which
+ * two paths that ran at once break (#2964): there the kept place may be off by a column, a known limit.
  */
 export function slidBy(was: readonly ValueColumn[], now: readonly ValueColumn[]): number {
   const begins = now[0]?.first ?? Infinity;

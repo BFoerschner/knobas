@@ -9,9 +9,9 @@ import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { loopParts } from "./loop-own";
 import { cutTo } from "./runs";
 import { panelOf } from "./step-panel";
-import { openRow, runLength, stepRows } from "./step-by-step";
 import { gridCells } from "./values-grid";
 import { atColumn } from "./values-views";
+import { openRow, passRows, passWords, runLength, stepRows, timesWords } from "./step-by-step";
 import { flatBlock, focusColumn, heldAt, placedWrites, standsColumn, valueRows, type ValuesBlock } from "./values-by-step";
 
 const said = (words: string): HeldValue => ({ type: "text", text: words });
@@ -67,13 +67,23 @@ test("At a step: what stood after the column's last entry, what the other path w
   // Scan ends at entry 6, after Lift's second crane.
   expect(words(heldAt(rowOf("crane"), 2, COLUMNS).value)).toBe("STS-2");
   const lift = atColumn(valueRows(BLOCK), 1, COLUMNS);
-  expect(lift.wrote.map(({ row, writes }) => [row.name, writes])).toEqual([["crane", 2], ["status", 1]]);
+  // A name the column wrote says what it left, and what stood after its last entry where the other path wrote it later.
+  expect(lift.wrote.map(({ row, writes, left, stands }) => [row.name, writes, left.kind === "set" ? words(left.value) : null, words(stands?.value), stands?.by.column ?? null])).toEqual([
+    ["crane", 2, "STS-2", null, null],
+    ["status", 1, "lifting", "scanning", 2],
+  ]);
   expect(lift.own.map(({ row, value, by }) => [row.name, words(value), by?.column])).toEqual([["reader", "RDR-1", 2]]);
 });
 
 test("the grid draws a row's writes column by column, though they go back and forth between two paths", () => {
   expect(gridCells(rowOf("status"), 4).map(({ at, kind }) => [at, kind])).toEqual([
     [0, "set"], [1, "set"], [2, "set"], [3, "set"],
+  ]);
+  // Scan sets `gate` at entry 3, Lift at 5: Stack's cell runs on Lift's, the later, though Scan's column comes after.
+  const gate = valueRows({ columns: COLUMNS, writes: [write("gate", 3, null, "A"), write("gate", 5, "A", "B")] })[0]!;
+  const cells = gridCells(gate, 4);
+  expect(cells.map((cell) => [cell.at, cell.kind, "value" in cell ? words(cell.value) : null])).toEqual([
+    [0, "none", null], [1, "set", "B"], [2, "set", "A"], [3, "holds", "B"],
   ]);
 });
 
@@ -123,6 +133,30 @@ test("a loop's own entries before its first pass are cut to its runs there, and 
   expect(cutTo(loop, 2, 6)).toMatchObject({ first: 2, last: 6, runs: runs([2, 2], [5, 6]) });
 });
 
+test("a loop's passes that interleave keep their runs apart when flattened, and its own entry goes to the last pass begun before it", () => {
+  const scan: ValueColumn = {
+    label: "Scan", tone: "ok", first: 3, last: 9, runs: runs([3, 4], [6, 9]), loop: "once for each reader",
+    passes: [
+      { label: "RDR-1", tone: "ok", first: 3, last: 6, runs: runs([3, 3], [6, 6]) },
+      { label: "RDR-2", tone: "ok", first: 4, last: 4 },
+      { label: "RDR-3", tone: "ok", first: 8, last: 9 },
+    ],
+  };
+  const flat = flatBlock({ ...BLOCK, columns: [COLUMNS[0]!, COLUMNS[1]!, scan, { label: "Stack", tone: "ok", first: 10, last: 10 }] });
+  expect(flat.columns.map(({ label, first, last, runs }) => [label, first, last, runs])).toEqual([
+    ["Berth", 0, 0, undefined],
+    ["Lift", 1, 5, runs([1, 2], [5, 5])],
+    ["RDR-1", 3, 6, runs([3, 3], [6, 6])],
+    ["RDR-2", 4, 7, runs([4, 4], [7, 7])],
+    ["RDR-3", 8, 9, undefined],
+    ["Stack", 10, 10, undefined],
+  ].sort((a, b) => (a[1] as number) - (b[1] as number)));
+  const all = flat.columns.flatMap((column) => (column.runs ?? [{ first: column.first, last: column.last }]).map((run) => [run.first, run.last] as const));
+  for (const [n, [first, last]] of all.entries()) for (const [, [from, to]] of [...all.entries()].filter(([m]) => m !== n)) expect(last < from || first > to, `${first}-${last} and ${from}-${to}`).toBe(true);
+  const placed = placedWrites({ columns: flat.columns, writes: [write("box", 6, null, "1"), write("box", 7, "1", "2")] });
+  expect(placed.map(({ column }) => flat.columns[column]!.label)).toEqual(["RDR-1", "RDR-2"]);
+});
+
 test("a loop's own entry after its pass stands in that pass's column, not in the other path's that began between", () => {
   const scan: ValueColumn = {
     label: "Scan", tone: "ok", first: 1, last: 7, runs: runs([1, 2], [6, 7]), loop: "once for each reader",
@@ -133,6 +167,21 @@ test("a loop's own entry after its pass stands in that pass's column, not in the
   expect(flat.columns.map(({ label, number }) => label ?? number)).toEqual(["1", "Lift"]);
   const placed = placedWrites({ columns: flat.columns, writes: [write("index", 4, null, "1"), write("index", 7, "1", "2")] });
   expect(placed.map(({ column }) => column)).toEqual([1, 0]);
+});
+
+test("a loop counts its passes over all of its runs: ×3, and its third is pass 3 of 3", () => {
+  const loop: ValueColumn = {
+    label: "Weigh", tone: "ok", first: 1, last: 9, runs: runs([1, 2], [5, 6], [9, 9]), loop: "once for each box",
+    passes: [
+      { number: "1", tone: "ok", first: 1, last: 2 },
+      { number: "2", tone: "ok", first: 5, last: 6 },
+      { number: "3", tone: "ok", first: 9, last: 9 },
+    ],
+  };
+  const block = { columns: [loop, { label: "Scan", tone: "ok" as const, first: 3, last: 8, runs: runs([3, 4], [7, 8]) }] };
+  const [weigh] = stepRows(block);
+  expect(timesWords(weigh!.column, undefined)).toBe("×3");
+  expect(passRows(weigh!, undefined).map(({ pass }) => passWords(pass!))).toEqual(["pass 1 of 3", "pass 2 of 3", "pass 3 of 3"]);
 });
 
 test("a step of the other path that still runs ends the run at now", () => {

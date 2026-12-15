@@ -6,7 +6,7 @@
  * A **row** is a name together with its line: two paths of an item may each hold a local value of the same name. A
  * **column** is meant by its place in the block's columns, from 0; `-1` is before the first one.
  */
-import type { HeldValue, ValueColumn, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
+import type { HeldValue, ValueColumn, ValueRun, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
 import { thousands } from "../counted";
 import { labelOrPass } from "../pass-name";
 import { cutTo, heldBy, runsOf } from "./runs";
@@ -52,26 +52,61 @@ export const lineOf = ({ local, side }: { local?: string | undefined; side?: Wri
 /**
  * The block as the grid, *At a step* and *Changes* draw it (#2946): a loop's passes as columns of their own, as a block
  * of flat columns from an older adapter is drawn, each column a step. A loop's entries before its first pass, its own,
- * are a column of the loop's ahead of them, cut to its runs there (#2964); a loop that found nothing is its own column.
- * Its own entries after a pass stand in that pass's column, as before runs: where the loop has runs, the pass's column
- * takes them, so no other path's column does.
+ * are a column of the loop's ahead of them; a loop that found nothing is its own column. Where the loop has runs
+ * (#2964), its own entries are its runs less every pass's, and each stretch of them after a pass is that pass's column's,
+ * so no other path's column holds it.
  */
 export function flatBlock(block: ValuesBlock): ValuesBlock {
   if (!block.columns.some((column) => (column.passes?.length ?? 0) > 0)) return block;
   const columns = block.columns.flatMap(({ passes, ...column }): ValueColumn[] => {
     if (passes === undefined || passes.length === 0) return [column];
+    if (column.runs !== undefined && column.runs.length > 0) return ownedBy(column, passes);
     const lead = passes[0]!.first > column.first ? cutTo(column, column.first, passes[0]!.first - 1) : null;
-    return [...(lead === null ? [] : [lead]), ...(column.runs === undefined || column.runs.length === 0 ? passes : passes.map((pass, k) => withOwn(column, pass, passes[k + 1])))];
+    return [...(lead === null ? [] : [lead]), ...passes];
   });
   // A pass may begin after a column of another path that began after its loop (#2964): the columns stand by their first.
   return { ...block, columns: columns.sort((a, b) => a.first - b.first) };
 }
 
-/** `pass` of `loop`, a loop with runs, with the loop's own entries after it and before `next`, the pass after it. */
-function withOwn(loop: ValueColumn, pass: ValueColumn, next: ValueColumn | undefined): ValueColumn {
-  const until = next === undefined ? loop.last : next.first - 1;
-  const own = until <= pass.last ? null : cutTo(loop, pass.last + 1, until);
-  return own === null ? pass : { ...pass, last: own.last, runs: [...runsOf(pass), ...runsOf(own)] };
+/**
+ * The flat columns of `loop`, a loop with runs (#2964), and its `passes`: its own entries, its runs less every pass's, each
+ * stretch in the column of the last pass begun at or before it, as `loopParts` places a write there; those before its
+ * first pass are a column of the loop's ahead of them.
+ */
+function ownedBy(loop: ValueColumn, passes: readonly ValueColumn[]): ValueColumn[] {
+  const own = less(runsOf(loop), passes.flatMap(runsOf).sort((a, b) => a.first - b.first));
+  const lead: ValueRun[] = [];
+  const after = passes.map((): ValueRun[] => []);
+  for (const run of own) {
+    // The passes stand in the order of their first, so the last one begun is the last one counted.
+    const at = passes.filter((pass) => pass.first <= run.first).length - 1;
+    (at < 0 ? lead : after[at]!).push(run);
+  }
+  const { passes: _passes, ...head } = loop;
+  return [...(lead.length === 0 ? [] : [withRuns(head, lead)]), ...passes.map((pass, k) => (after[k]!.length === 0 ? pass : withRuns(pass, [...runsOf(pass), ...after[k]!])))];
+}
+
+/** `runs`, in order, less the entries of `minus`, sorted by where each begins. */
+function less(runs: readonly ValueRun[], minus: readonly ValueRun[]): ValueRun[] {
+  const left: ValueRun[] = [];
+  for (const run of runs) {
+    let from = run.first;
+    for (const cut of minus) {
+      if (cut.last < from || cut.first > run.last) continue;
+      if (cut.first > from) left.push({ first: from, last: cut.first - 1 });
+      from = Math.max(from, cut.last + 1);
+    }
+    if (from <= run.last) left.push({ first: from, last: run.last });
+  }
+  return left;
+}
+
+/** `column` over `runs`, put in order: its `first` and `last` theirs, and `runs` only where there is more than one. */
+function withRuns(column: ValueColumn, runs: readonly ValueRun[]): ValueColumn {
+  const sorted = [...runs].sort((a, b) => a.first - b.first);
+  const { runs: _runs, ...rest } = column;
+  const placed = { ...rest, first: sorted[0]!.first, last: sorted.at(-1)!.last };
+  return sorted.length > 1 ? { ...placed, runs: sorted } : placed;
 }
 
 /**

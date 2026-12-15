@@ -48,15 +48,18 @@ export function gridCells(row: ValueRow, columns: number): GridCell[] {
     const place = { at: next, span: to - next };
     cells.push(held === undefined ? { kind: "none", ...place } : { kind: "holds", ...place, value: held, ends });
   };
-  // By column: where two paths ran at once (#2964), a row's writes go back and forth between their columns.
+  // By column: where two paths ran at once (#2964), a row's writes go back and forth between their columns. The grid
+  // runs a value on in column order, and what it runs on is the latest write by entry among the columns so far.
   const placed = row.writes.filter(({ column }) => column >= 0).sort((a, b) => a.column - b.column);
+  let latest: ValueWrite | undefined;
   for (let i = 0; i < placed.length; ) {
     const { column, write } = placed[i]!;
     stretch(column, write.after === undefined);
     const writes: ValueWrite[] = [];
     for (; placed[i]?.column === column; i += 1) writes.push(placed[i]!.write);
+    for (const one of writes) if (latest === undefined || one.entry >= latest.entry) latest = one;
     // A parameter holds inside its own column alone (#2942): no line runs on after it.
-    held = row.side === undefined ? writes.at(-1)!.after : undefined;
+    held = row.side === undefined ? latest!.after : undefined;
     cells.push(writtenCell(column, writes));
     next = column + 1;
   }
@@ -166,7 +169,9 @@ export function scrolledTo(tracks: GridTracks, at: number, room: number): number
 /**
  * Where a grid scrolled to `left` over `was` stands once `now` is drawn, so that the columns in view stay where they are:
  * a window that slid on has lost columns at its start. It goes by the first column in view that is drawn in both, the one
- * of `now` that holds its last entry; where none is, the scroll is left as it is.
+ * of `now` that holds its last entry; where none is, the scroll is left as it is. It takes the columns to stand in the
+ * order of their `last` as of their `first`, which two paths that ran at once break (#2964): there the kept place may be
+ * off by a column, a known limit.
  */
 export function scrolledOver(left: number, was: GridTracks, now: GridTracks): number {
   const begins = now.columns[0]?.first ?? Infinity;

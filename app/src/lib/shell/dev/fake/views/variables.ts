@@ -68,12 +68,23 @@ export interface Span {
   /** Its first and last entry, as indices in the whole trace. */
   first: number;
   last: number;
+  /** Its entries as runs, `[first, last]`, where they are not one: a step of a transfer that walks two paths at once (#2964). */
+  runs?: [number, number][];
   /** `ok` for each before the last; the last's is how the transfer came to rest, `info` while it runs. */
   tone: Tone;
 }
 
+/** Whether `span`'s entries, its runs where it has them (#2964), hold entry `at`. */
+const spanHolds = (span: Pick<Span, "first" | "last" | "runs">, at: number): boolean =>
+  span.runs === undefined ? span.first <= at && at <= span.last : span.runs.some(([first, last]) => first <= at && at <= last);
+
+/** The two steps of a paired transfer's *Discharge* that run at once (#2964), as the fixture's `lanes::AT_ONCE`. */
+export const AT_ONCE = ["Unlash", "Lift"] as const;
+
 /** The transfer a trace is of: what its variables are derived from. */
 export interface About {
+  /** Whether it walks two paths at once (#2964): its {@link AT_ONCE} steps run side by side. */
+  paired?: boolean;
   flow: string;
   /** Its place in the fake's log, which its numbers follow. */
   seed: number;
@@ -155,8 +166,10 @@ function changesOf(about: About, entry: Omit<Entry, "changes">, held: ReadonlyMa
   else sets.push(["attempt", true, { text: String(entry.told.tried) }]);
 
   const over = entry.told === "began" || (entry.told === "rested" && entry.tone === "ok");
+  // But for a step that runs on beside the one that begins (#2964).
+  const beside = (local: string | null) => about.paired === true && entry.stepName === AT_ONCE[1] && local === AT_ONCE[0];
   const written: Change[] = [...held.values()]
-    .filter(({ name, local }) => over && local !== null && !sets.some((set) => set[0] === name))
+    .filter(({ name, local }) => over && local !== null && !beside(local) && !sets.some((set) => set[0] === name))
     .map(({ name, local, value }) => ({ name, local, before: value, after: null }));
   for (const [name, local, value] of sets) {
     const last = written.filter((change) => change.name === name).at(-1);
@@ -236,23 +249,45 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
   const spans: Span[] = [];
   // What names the pass, held from entry to entry: a pass walked again may find it set and write no change.
   let name: string | undefined;
+  /** Takes entry `at` on `span`: on its last run where it follows it, else as a run of its own (#2964). */
+  const take = (span: Span, at: number) => {
+    if (at <= span.last) return;
+    if (at > span.last + 1) span.runs = [...(span.runs ?? [[span.first, span.last]]), [at, at]];
+    else if (span.runs !== undefined) span.runs[span.runs.length - 1]![1] = at;
+    span.last = at;
+  };
   for (const [at, entry] of trace.entries()) {
+    // What a step says that runs beside the one begun after it (#2964): it goes on that step's own span, as a run of its own.
+    let of = -1;
+    if (!entry.heading && entry.told === "worked") {
+      spans.forEach((span, n) => {
+        if (span.step === entry.step && span.pass === entry.pass) of = n;
+      });
+    }
+    if (of >= 0 && of + 1 < spans.length) {
+      take(spans[of]!, at);
+      continue;
+    }
     const open = spans.at(-1);
     if (open === undefined || (entry.heading && (entry.pass === null || entry.pass !== open.pass))) {
       spans.push({ label: entry.stepName, pass: entry.pass, step: entry.step, first: at, last: at, tone: "ok" });
     }
     const span = spans.at(-1)!;
-    span.last = at;
+    take(span, at);
     const named = entry.changes.filter(({ name }) => name === "bay" || name === "box").at(-1)?.after;
     if (named != null && "text" in named) name = named.text;
     if (entry.pass !== null && name !== undefined) span.label = name;
   }
   const end = spans.at(-1);
   if (end !== undefined) end.tone = endsOf(trace)?.tone ?? "info";
-  return spans
-    .filter((span) => span.last >= first && span.first <= last)
-    .map((span) => (span.first < first ? { ...span, first, step: trace[first]!.step } : span))
-    .map((span) => ({ ...span, last: Math.min(span.last, last) }));
+  // Each cut to the runs the window holds (#2964), each run to the window.
+  return spans.flatMap((span): Span[] => {
+    const runs = (span.runs ?? [[span.first, span.last]]).filter(([from, to]) => to >= first && from <= last).map(([from, to]): [number, number] => [Math.max(from, first), Math.min(to, last)]);
+    if (runs.length === 0) return [];
+    const { runs: _runs, ...rest } = span;
+    const cut = { ...rest, first: runs[0]![0], last: runs.at(-1)![1], step: runs[0]![0] > span.first ? trace[runs[0]![0]]!.step : span.step };
+    return [runs.length > 1 ? { ...cut, runs } : cut];
+  });
 }
 
 /** The view-state key that holds the step *Step by step* opens (#2942), as the fixture's `variables::PICK`. */
@@ -351,7 +386,7 @@ function stepsOf(flow: string, spans: readonly Span[], trace: readonly Entry[]):
  */
 export function openedOf(flow: string, trace: readonly Entry[], at: number): { number: number; first: number; looped: { label: string; passes: number } | null } | null {
   const steps = stepsOf(flow, spansOf(trace), trace);
-  const n = steps.findIndex(({ span }) => span.first <= at && at <= span.last);
+  const n = steps.findIndex(({ span }) => spanHolds(span, at));
   const step = steps[n];
   if (step === undefined) return null;
   const looped = step.passes.some((pass) => pass.pass !== null) ? { label: step.span.label, passes: step.passes.length } : null;
@@ -377,11 +412,11 @@ function runOf(flow: string, trace: readonly Entry[]) {
   };
   // Each step and pass of the whole trace; a loop's own entries (#2947) lie in none.
   const spans: Span[] = [];
-  const steps: { first: number; last: number; kind: string }[] = [];
+  const steps: { first: number; last: number; runs?: [number, number][]; kind: string }[] = [];
   const loops: { names: [string, string, string]; first: number; last: number; head: boolean; tail: boolean; passes: { first: number; label: string }[] }[] = [];
   for (const step of stepsOf(flow, spansOf(trace), trace)) {
     const looped = step.passes[0]?.pass != null;
-    steps.push({ first: step.span.first, last: step.span.last, kind: looped ? LOOPS.find(([name]) => name === flow)![2] : (KINDS[trace[step.span.first]!.stepName] ?? "Scale read") });
+    steps.push({ first: step.span.first, last: step.span.last, ...(step.span.runs === undefined ? {} : { runs: step.span.runs }), kind: looped ? LOOPS.find(([name]) => name === flow)![2] : (KINDS[trace[step.span.first]!.stepName] ?? "Scale read") });
     if (!looped) {
       spans.push(step.span);
       continue;
@@ -402,13 +437,13 @@ function runOf(flow: string, trace: readonly Entry[]) {
   const list = (kept: (typeof loops)[number]) => kept.passes.map(({ label }, n) => ({ name: `${kept.names[0]}[${n}]`, label }));
   return {
     describe(first: number): Pick<ValueColumn, "number" | "kind" | "began" | "ended"> {
-      const n = steps.findIndex((step) => step.first <= first && first <= step.last);
+      const n = steps.findIndex((step) => spanHolds(step, first));
       if (n < 0) return {};
       return { number: String(n + 1), kind: steps[n]!.kind, ...times(steps[n]!.first, steps[n]!.last) };
     },
     /** When the pass at entry `first` began and ended (#2946). */
     times(first: number): Pick<ValueColumn, "began" | "ended"> {
-      const span = spans.find((span) => span.first <= first && first <= span.last);
+      const span = spans.find((span) => spanHolds(span, first));
       return span === undefined ? {} : times(span.first, span.last);
     },
     passedIn({ container }: About, at: number) {
@@ -482,7 +517,15 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
   const started = first === 0 ? startOf(about) : heldBefore(about, trace, first);
   const run = runOf(about.flow, trace);
-  const column = ({ label, tone, first, last }: Span): ValueColumn => ({ label, tone, first, last, state: opening(first) });
+  const column = ({ label, tone, first, last, runs }: Span): ValueColumn => ({
+    label,
+    tone,
+    first,
+    last,
+    state: opening(first),
+    // A step of a transfer that walks two paths at once (#2964).
+    ...(runs === undefined ? {} : { runs: runs.map(([first, last]) => ({ first, last })) }),
+  });
   const spans = spansOf(trace, first, last);
   return {
     type: "values_by_step",
