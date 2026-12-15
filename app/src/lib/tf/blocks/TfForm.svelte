@@ -53,7 +53,8 @@
   where the file never changes); a watch read that lands the same key reads nothing again, and the bytes live in this
   component alone. *Reading …* stands while they are read. *Edit* opens the shared editor (`TfTextEditor`) on them
   decoded in UTF-8; where they aren't valid UTF-8 it offers *Read as Windows-1252*, never applied by itself, and the set
-  picked holds for the field. A file that is binary, too large or no longer there says why in the Code page's words and
+  picked holds for the field. Under an edit made in UTF-8 the offer stands, as the way out of *Save*'s reason, and asks
+  before it drops that edit. A file that is binary, too large or no longer there says why in the Code page's words and
   *Edit* stays off; one the source kept says so in the viewer's line and is edited as any other. An edit is kept while
   it differs from the bytes as read in that set: marked *changed*, it makes *Save* a direct write, and a character the
   set can't hold is named with its line under the editor and holds *Save* off with that reason. *Save* hands it as its
@@ -171,6 +172,29 @@
     edits = keptEdits(block.fields, next);
     began = keptBegan(block.fields, edits, began);
     forgetSaid();
+  }
+
+  /**
+   * Read field `field`'s bytes in Windows-1252 (#2883), the set then held for it. Offered while the bytes aren't UTF-8 and
+   * the set is, an edit too: one made on the bytes read in UTF-8 can't be written back, so it goes, and that asks first
+   * (the removal rule) in the page's dialog.
+   */
+  async function readAsWindows1252(field: LooseField): Promise<void> {
+    if (saving) return;
+    if (edits.has(field.id)) {
+      const yes = await (host.confirm?.({
+        title: `Read ${field.label} as Windows-1252?`,
+        body: "The edit you made to it in UTF-8 goes, and the editor opens again on its bytes as read.",
+        primary: "Read as Windows-1252",
+      }) ?? Promise.resolve(true));
+      if (!yes || saving) return;
+      const next = new Map(edits);
+      next.delete(field.id);
+      edits = next;
+      began = keptBegan(block.fields, edits, began);
+      forgetSaid();
+    }
+    charsets = new Map(charsets).set(field.id, "windows-1252");
   }
 
   /** Field `field`'s open panel; *Show changes* gives way to the editor once the edit is gone. */
@@ -581,10 +605,12 @@
           <div class="tf-bform-loose tf-fwide tf-bform-open" data-loose={field.id}>
             <!-- The editor stays while *View* or *Show changes* stands, hidden, so *Edit* comes back to it where it was. -->
             <div class="tf-bform-edit" hidden={panel !== "edit"}>
-              {#if offersWindows1252(one) && charsetOf(field) === "utf-8" && !edits.has(field.id)}
+              <!-- Offered while the set is UTF-8, an edit too, so the reason *Save* is off names a way out that stands; with
+                   an edit it asks first, so its label ends in an ellipsis. -->
+              {#if offersWindows1252(one) && charsetOf(field) === "utf-8"}
                 <div class="tf-banner tf-info tf-bform-offer" role="status">
                   <span>These bytes are not UTF-8.</span>
-                  <button type="button" class="tf-btn tf-sm" onclick={() => (charsets = new Map(charsets).set(field.id, "windows-1252"))}>Read as Windows-1252</button>
+                  <button type="button" class="tf-btn tf-sm" onclick={() => isLoose(field) && void readAsWindows1252(field)}>Read as Windows-1252{edits.has(field.id) ? "…" : ""}</button>
                 </div>
               {/if}
               {#if problem !== null}<p class="tf-bform-bad" role="alert">{problem}</p>{/if}

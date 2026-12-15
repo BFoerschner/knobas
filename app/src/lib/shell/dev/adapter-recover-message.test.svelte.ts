@@ -201,6 +201,32 @@ test("Edit on the EDIFACT file reads Müller as Windows-1252, a change marks it,
   expect(recoverOff()).toBe("Change a field to save.");
 });
 
+test("an edit made in UTF-8 on bytes that aren't keeps Read as Windows-1252…, which asks, then reads them again in it", async () => {
+  await openForm();
+  press(button(message("ordersOut"), "Edit"));
+  await until(() => editor("ordersOut") !== null, "the editor never opened");
+  type(editor("ordersOut")!, editor("ordersOut")!.value.replace("GmbH", "AG"));
+  expect(recoverOff()).toBe("ordersOut: Its bytes are not UTF-8, so writing it back in UTF-8 would change bytes you didn't edit. Read it as Windows-1252.");
+
+  // The way out the reason names stands: it asks first, since the edit was made on the bytes read in UTF-8.
+  press(button(opened("ordersOut"), "Read as Windows-1252…"));
+  await until(() => dialog() !== null, "it asked nothing");
+  expect(text(dialog()!.querySelector("h2"))).toBe("Read ordersOut as Windows-1252?");
+  press(dialogButton("Cancel"));
+  await until(() => dialog() === null, "Cancel never closed it");
+  expect(editor("ordersOut")!.value, "Cancel keeps the edit").toContain("AG");
+
+  press(button(opened("ordersOut"), "Read as Windows-1252…"));
+  await until(() => dialog() !== null, "it asked nothing the second time");
+  press(dialogButton("Read as Windows-1252"));
+  await until(() => dialog() === null, "it never closed");
+  flushSync();
+  expect(editor("ordersOut")!.value).toContain("NAD+BY+++Müller GmbH");
+  expect(markOf("ordersOut"), "the edit made in UTF-8 is gone").toBe("");
+  expect(text(message("ordersOut"))).toContain("read as Windows-1252");
+  expect(recoverOff()).toBe("Change a field to save.");
+});
+
 /**
  * A browser store that keeps what is set in it, for a test to look into (as `adapter-form`'s): the test environment
  * has none of its own, and the app reaches `localStorage` and `sessionStorage` where it writes, never earlier.
