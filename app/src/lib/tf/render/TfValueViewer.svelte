@@ -18,6 +18,13 @@
   - **Save pipeline…** (#2983) saves the chain and the renderer it ends in by a name alone. A chain opened with a saved
     pipeline and changed is saved over it or as a new one, and the form says first what else uses the old one.
 
+  - **Level under level** (#2983): what came out is drawn by the JSON or XML view (`TfDocView`, its inline form) or by
+    Source's lines, with their right-click, so a part of it opens one more viewer over this one. That one's steps run
+    after this one's `Take` and chain (`nestedPorts`), so its `Take` cuts from this output, as the backend gave it: the
+    view lays a one-line JSON out itself and keeps its values' places the text's. Its head says the way down, each
+    level's part and chain, and a part pressed closes every viewer above that level; `Esc` closes the top one only.
+    *Keep for this field…* and *Save pipeline…* keep a level's own steps, never a `Take`.
+
   It belongs to no renderer: the XML view opens it, and Source opens it on a selection.
 -->
 <script lang="ts" module>
@@ -47,7 +54,10 @@
   import TfValueSave from "./TfValueSave.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
   import TfPdf from "./TfPdf.svelte";
-  import TfLines from "../code/TfLines.svelte";
+  import TfLines, { type TextCut } from "../code/TfLines.svelte";
+  import Self from "./TfValueViewer.svelte";
+  import { docViewModule } from "./doc/doc-module";
+  import { nestedPorts, textBytes, viewerStart, type OpenHow, type Opens, type WayLevel } from "../../render/open-with";
   import { layers as sharedLayers, type Layers } from "../layers.svelte";
   import { push } from "../../shell/toasts.svelte";
   import { ipcErrorMessage } from "../../ipc";
@@ -74,6 +84,7 @@
     keep,
     render,
     layers = sharedLayers,
+    way = [],
     onclose,
   }: {
     value: LookedAt;
@@ -100,6 +111,8 @@
     keep: (list: ReturnType<typeof savedAs>) => Promise<unknown>;
     render: RenderPort;
     layers?: Layers;
+    /** The levels under this one, the file's first (#2983): its head's way down. None: this is the first. */
+    way?: readonly WayLevel[];
     onclose: () => void;
   } = $props();
 
@@ -189,20 +202,15 @@
     return () => URL.revokeObjectURL(url);
   });
 
-  /** The text drawn: laid out where it is JSON on one line, and a hex dump where it is bytes. */
+  /**
+   * The text drawn by lines: what came out as the backend gave it, or a hex dump where it is bytes. JSON and XML are the
+   * document view's, which lays a one-line document out itself: a part's bytes are the output's own (#2983).
+   */
   const shownText = $derived.by(() => {
     const o = out;
     if (o === null) return "";
     if (drawn === "hex") return hexDump(o.bytes.subarray(0, 64 * 1024)) + (o.size > 64 * 1024 ? `\n… ${sizeWord(o.size - 64 * 1024)} more` : "");
-    const text = o.text ?? new TextDecoder().decode(o.bytes);
-    if (drawn === "json" && !text.includes("\n") && text.length < 2 * 1024 * 1024) {
-      try {
-        return JSON.stringify(JSON.parse(text), null, 2);
-      } catch {
-        return text;
-      }
-    }
-    return text;
+    return o.text ?? new TextDecoder().decode(o.bytes);
   });
 
   function hexDump(bytes: Uint8Array): string {
@@ -247,6 +255,30 @@
               ? `Changed from ${tied.name}`
               : "Not kept",
   );
+
+  // ---- Level under level (#2983) ----
+  /** This level's chain as the way down says it: the saved pipeline's name while it stands as saved, else the steps. */
+  const chainWords = $derived(tied !== null && !changed ? [tied.name] : steps.map((s) => stepName(s, commands)));
+  /** How a level opened from what came out runs: after this one's `Take` and chain. */
+  const inner = $derived(nestedPorts({ run, save }, [take, ...steps]));
+  /** The way down to a level opened from here, given what closes it. */
+  const wayOn = (back: () => void): WayLevel[] => [...way, { part: value.name, chain: chainWords, back }];
+  /** The document view's ports: the next level's run, and its way down. */
+  const docPorts = $derived({ ...inner, way: wayOn });
+  /** A part of the text drawn, opened over this level; `null` while none is. */
+  let nested = $state<{ value: LookedAt; how: OpenHow } | null>(null);
+  let lines = $state<HTMLElement | null>(null);
+  function closeNested() {
+    nested = null;
+    lines?.focus({ preventScroll: true });
+  }
+  /** The text's selection or line, as the output's bytes: what a level opened from here takes. */
+  function textOpens(cut: TextCut): Opens[] {
+    const text = out?.text ?? null;
+    if (text === null || drawn !== "text") return [];
+    const part: LookedAt = { ...textBytes(text, cut.from, cut.to), read: "bytes", name: cut.what, field: null, length: cut.to - cut.from, fileName: null, line: cut.line };
+    return [{ what: cut.what, open: (how) => (nested = { value: part, how }) }];
+  }
 
   function change(next: PipeStep[]) {
     steps = next;
@@ -350,9 +382,23 @@
   </button>
 {/snippet}
 
+{#snippet wayDown()}
+  <nav class="tf-dway" aria-label="The way down">
+    {#each way as level, i (i)}
+      <button type="button" class="tf-dway-part" title="Back to {level.part}: closes what was opened over it" onclick={level.back}>{level.part}</button>
+      {#each level.chain as word, k (k)}
+        <span class="tf-dway-sep" aria-hidden="true">›</span>
+        <span class="tf-dway-step">{word}</span>
+      {/each}
+      <span class="tf-dway-sep" aria-hidden="true">›</span>
+    {/each}
+    <span class="tf-dway-here" aria-current="location">{value.name}</span>
+  </nav>
+{/snippet}
+
 <TfDialog
   title={value.name}
-  subtitle={value.line === null ? path : `${path}, line ${value.line.toLocaleString("en")}`}
+  subtitle={way.length > 0 ? wayDown : value.line === null ? path : `${path}, line ${value.line.toLocaleString("en")}`}
   {onclose}
   {layers}
   className="tf-viewer tf-xv-dialog"
@@ -417,10 +463,39 @@
       {:else if drawn === "pdf"}
         {@const bytes = out.bytes}
         <TfPdf read={() => Promise.resolve(bytes)} size={out.size} {render} />
+      {:else if (drawn === "json" || drawn === "xml") && out.text !== null}
+        {@const text = out.text}
+        {@const kind = drawn}
+        <div class="tf-vdoc">
+          {#await docViewModule() then { default: TfDocView }}
+            {#key text}<TfDocView inline {text} {path} {kind} {render} values={docPorts} pipelines={{ list: pipelines, save: keep }} />{/key}
+          {/await}
+        </div>
       {:else}
         <div class="tf-xv-inline">
-          <TfLines text={shownText} path={drawn === "xml" ? "value.xml" : drawn === "json" ? "value.json" : "value.txt"} {render} find="overlay" />
+          <TfLines text={shownText} path={drawn === "xml" ? "value.xml" : drawn === "json" ? "value.json" : "value.txt"} {render} find="overlay" opens={drawn === "text" ? textOpens : null} bind:code={lines} />
         </div>
+      {/if}
+      {#if nested !== null}
+        {@const start = viewerStart(nested.how)}
+        {#key nested}
+          <Self
+            value={nested.value}
+            {path}
+            named={start.named}
+            first={start.first}
+            {defaults}
+            {pipelines}
+            {commands}
+            run={inner.run}
+            save={inner.save}
+            {keep}
+            {render}
+            {layers}
+            way={wayOn(closeNested)}
+            onclose={closeNested}
+          />
+        {/key}
       {/if}
     </div>
   {/snippet}

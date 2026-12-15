@@ -53,6 +53,9 @@
   top layer, where `::backdrop`, not `.tf-modal`, draws the dim. What a native
   dialog gives is focus trapping, Escape and focus restore, so those three are
   written out here and tested in `TfDialog.test.svelte.ts`.
+
+  **A dialog over a dialog** (#2983: the value viewer's next level, drawn inside the one it was opened from): the one
+  on top takes `Esc`, `Tab` and the keys pressed in it, and the one under it stays as it stood until it is the top again.
 -->
 <script lang="ts">
   import { modals } from "../modals.svelte";
@@ -78,8 +81,11 @@
   }: {
     /** Text, or a snippet when the title holds markup (#2346); either way it names the dialog. */
     title: string | Snippet;
-    /** A line under the title, in the dialog's sub tone (the write queue's counts, #1425). */
-    subtitle?: string | null;
+    /**
+     * A line under the title, in the dialog's sub tone (the write queue's counts, #1425); a snippet where it holds
+     * controls (a value viewer's way down, #2983).
+     */
+    subtitle?: string | Snippet | null;
     onclose: () => void;
     layers?: Layers;
     body: Snippet;
@@ -172,6 +178,9 @@
   function onkeydown(event: KeyboardEvent) {
     // A field that takes the key for itself says so (the launcher's box opens its action chain on `Tab`, #1422).
     if (event.defaultPrevented) return;
+    // A dialog opened over this one inside it (a value viewer's next level, #2983) answers its own keys: its `Tab` is
+    // kept in it, and this one's ring would wrap from its own ends.
+    if (event.target instanceof Element && event.target.closest("[role=dialog]") !== dialog) return;
     // Only while this dialog is the topmost layer: a layer opened over it (#1474) is the shell's to close.
     if (event.key === "Escape" && layers.open.at(-1) === layer) {
       event.preventDefault();
@@ -257,7 +266,7 @@
     <header class="tf-dhead">
       <div class="tf-dtitle">
         <h2 id={titleId}>{#if typeof title === "string"}<TfKeyed text={title} lead />{:else}{@render title()}{/if}</h2>
-        {#if subtitle}<p class="tf-dsub">{subtitle}</p>{/if}
+        {#if typeof subtitle === "string" && subtitle !== ""}<p class="tf-dsub">{subtitle}</p>{:else if typeof subtitle === "function"}<div class="tf-dsub">{@render subtitle()}</div>{/if}
       </div>
       {#snippet close()}
         <button type="button" class="tf-iconbtn tf-dclose" aria-label="Close" onclick={onclose}>

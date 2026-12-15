@@ -229,6 +229,7 @@ Three sizes is the complete set. A rule outside `chrome.css` doesn't set a butto
 - **The *Live* control** (`.tf-live`, `TfLive`, 2026-12-01, spec #2719, #2742, ADR-0067): on an adapter page it stands where a page's *Refresh* stands, last in the head's actions, a default button. A ring that empties toward the next read (an icon, `--info`; `--warn` while the source does not answer; none when paused or on a press), the word (*Live 5s*, a length's one spelling, *Paused*, *On a press*, *No answer*) and a caret, which opens its `TfMenu`. The word keeps the room of the widest of them (`tf-keepw`), so a word that changes by itself moves nothing beside it. An answer with no page head draws it alone above its sections (`.tf-live-bar`).
 - **The settings switch** (`.tf-stg-sw`, amended 2026-12-12, #2910: a boolean in an adapter's schema drew as a bare checkbox in mid-column on its source's page). An on/off on a settings row whose label names the thing is the switch: a `button` with `role="switch"` and `aria-checked`, 36 by 20 px, round, `--ink` when on. It stands at the start of the control column, its top on the label's first line, with no word beside it. A row's `<label>` names it where the row has one. It says nothing about when it saves: its section does, by its *Save* and *Not saved*, or by having neither (*Syncing* saves as it changes; a schema's switch in *What it syncs* waits for *Save sync settings*, as the fields around it do). In a form grid an on/off is a tick with its words on a whole row (`.tf-ck`, [Forms](#forms)), so one schema boolean is a switch on its source's page and a tick in *Add a source*. A tick with a sentence of its own on a settings row (`.tf-stg-tick`) stays a tick. `settings.css` draws the switch, and the gate refuses another.
 - **A menu's filter** (`.tf-ctx-filter`, #2983): a submenu of more than eight rows (rules not counted) has a field at its top that narrows the rows by name as typed, case aside, anywhere in the name; the right-click menu's *Open with ›* is the first. It is the menu's control, `Item.filter` in `context/TfContextMenu.svelte`, never a view's. The field spans the menu's width at the small control's height (`--control-h-sm`), on `--field` with the field's border and radius, drawn only by `layers.css`. Opened by a key, the submenu puts focus in it; a letter typed on a row goes to it; `↓` goes to the rows, `Enter` picks the first row left, and `Esc` clears its words, then closes the submenu (`filterKeys`). With nothing left it says *Nothing by that name*.
+- **A dialog's way down** (`.tf-dway`, #2983): a value viewer opened over another, from a part of what the one under it put out, says as its sub line (`TfDialog`'s `subtitle`, a snippet there) the levels under it: each level's part, a button that closes every dialog above that level, its chain in the bar's words (`stepName`) or the saved pipeline's name it opened with, and its own part last in ink (`data[0].value › base64 decode › details`). The parts are text, underlined as the crumbs are, at the sub line's size and never a button's height; `›` stands between them, and the line wraps between parts. The title stays the part's name. The first level has none: its sub line names its file and line. `dialogs.css` draws it, and the gate refuses another.
 - **Exempt:** the × removers inside chips and links (the view editor's ×, a link's ×) are part of the chip, not controls.
 
 ### Labels
@@ -440,6 +441,7 @@ There is no third way to draw danger.
 | A row's value, which hides only where the group covers it | `.tf-rowval`, `.tf-covered` |
 | A menu's opener (`TfMenu`) | `.tf-r button[aria-haspopup="menu"]` |
 | A menu's filter | `.tf-ctx-filter input` |
+| A dialog's way down | `.tf-dsub .tf-dway` |
 | The clone's sign | `.tf-clonesign .tf-signbtn` |
 | An adapter page's *Live* control | `.tf-fhead .tf-acts .tf-btn.tf-live` |
 | A path on one line | `.tf-path .tf-path-tail` |
@@ -467,6 +469,7 @@ A strip's or a row's trailing group of actions is `.tf-trail`: pushed to the end
 - **(q)** two stylesheets each style one block's root, a rule whose whole selector is one `tf-` class (#2891); the stylesheets every page stands on may;
 - **(r)** a `role="switch"` has no `tf-stg-sw` class, or a rule outside `settings.css` sets a `width`, a `height` or a `border-radius` on `.tf-stg-sw` (#2910);
 - **(s)** a rule outside `layers.css` sets a height, padding, font size or radius on a menu's filter (`.tf-ctx-filter`) (#2983);
+- **(t)** a rule outside `dialogs.css` sets a height, padding, font size or radius on a dialog's way down (`.tf-dway` and its parts) (#2983);
 - **(d)** an allowlist entry has no reason;
 - **(e)** an allowlist entry matches nothing.
 

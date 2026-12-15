@@ -5,15 +5,23 @@
  * more than one start tag, the view draws the document laid out by knobas: an element a line, two spaces a level, a
  * leaf's text untouched, mixed content left on its line. Whether to is decided on the page from the text at hand, before
  * the first frame ({@link wantsLayout}); the layout itself is the worker's ({@link layOutXml}). Its rows are the file's
- * rows in the same order, so a value's place in the file is found by its row.
+ * rows in the same order, so a value's place in the file is found by its row. A JSON object or list on one line is laid
+ * out whatever its length ({@link wantsLayout}), its values' places still the text's as written.
  */
+import type { DocKind } from "./doc-model";
 import { CDATA, COMMENT, DOC, EL, PI, TEXT, type XmlOutline } from "./xml-outline";
 
 /** A line longer than this, holding more than one start tag, makes a file one to lay out. */
 export const LAY_OUT_OVER = 2000;
 
-/** Whether `text` is a document written on one line: its longest line is over 2,000 characters and holds two start tags. */
-export function wantsLayout(text: string): boolean {
+/**
+ * Whether `text` is a document written on one line: XML whose longest line is over 2,000 characters and holds two start
+ * tags, or a JSON object or list written on one line, however short (#2983: what a pipeline put out, as the value viewer
+ * laid it out before it drew by this view).
+ */
+export function wantsLayout(text: string, kind: DocKind = "xml"): boolean {
+  if (kind === "jsonl") return false;
+  if (kind === "json") return /^\s*[[{]/.test(text) && !text.trimEnd().includes("\n") && /[,:]/.test(text);
   let from = 0;
   for (;;) {
     const at = text.indexOf("\n", from);

@@ -34,7 +34,7 @@
   import { documentOpened } from "./doc-module";
   import { UNITS, countInside } from "../../../render/doc-folds";
   import type { CopyWhat, PartAt, ValueAt } from "../../../render/doc-model";
-  import { viewerStart, type OpenHow } from "../../../render/open-with";
+  import { viewerStart, type OpenHow, type WayLevel } from "../../../render/open-with";
   import TfValueViewer, { type LookedAt } from "../TfValueViewer.svelte";
   import { guess as guessOf, type End, type Guess } from "../../../render/value-guess";
   import { keptFor } from "../../../render/value-kept";
@@ -149,8 +149,11 @@
     } | null;
     /** The view drawn hidden at idle to warm its code (`doc-warm.ts`): not a document opened. */
     warming?: boolean;
-    /** How a value pipeline runs and saves over this file; `null` where no pipeline can run (no value is looked at). */
-    values?: { run: (steps: PipeStep[]) => Promise<PipeRun>; save: ((steps: PipeStep[], name: string) => Promise<string>) | null } | null;
+    /**
+     * How a value pipeline runs and saves over this file; `null` where no pipeline can run (no value is looked at). In a
+     * value viewer (#2983), `way` is the levels under the one this view draws, given what closes the viewer it opens.
+     */
+    values?: { run: (steps: PipeStep[]) => Promise<PipeRun>; save: ((steps: PipeStep[], name: string) => Promise<string>) | null; way?: (back: () => void) => readonly WayLevel[] } | null;
     /**
      * The repository's files: whether one is there (`null` until its paths are read), a read of its paths, opening one,
      * and its bytes. `null` where none is known: no path is a link.
@@ -182,7 +185,7 @@
   /** *As written*, pressed on a document knobas laid out. */
   let asWritten = $state(false);
   /** A file written on one line is laid out (section 6): decided from the text at hand, before the first frame. */
-  const layout = $derived(!asWritten && wantsLayout(text));
+  const layout = $derived(!asWritten && wantsLayout(text, kind));
   /** The layout, once the worker made it. */
   let laid = $state<string | null>(null);
   /** The text the lines draw: the file's, or its layout. */
@@ -1168,7 +1171,12 @@
 
 {#if looking !== null && values !== null}
   {@const ports = values}
+  {@const closeLook = () => {
+    looking = null;
+    void tick().then(() => code?.focus());
+  }}
   <TfValueViewer
+    way={ports.way?.(closeLook) ?? []}
     value={looking.value}
     {path}
     guess={looking.guess}
@@ -1181,10 +1189,7 @@
     save={ports.save}
     keep={(list) => kept.save(list as never)}
     {render}
-    onclose={() => {
-      looking = null;
-      void tick().then(() => code?.focus());
-    }}
+    onclose={closeLook}
   />
 {/if}
 

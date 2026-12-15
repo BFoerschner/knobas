@@ -10,7 +10,7 @@
  * can't know before it runs, and one that fails says at which step in the viewer.
  */
 import type { NamedPipeline } from "../ipc/app";
-import type { PipeStep } from "../ipc/entity";
+import type { PipeRun, PipeStep } from "../ipc/entity";
 import { keptValue, windowStorage, type KeptValue } from "../tf/kept-value";
 import type { End } from "./value-guess";
 
@@ -128,3 +128,35 @@ export function wholeFile(size: number, marked: boolean): { from: number; to: nu
 
 /** Whether bytes start with UTF-8's byte-order mark. */
 export const startsMarked = (bytes: ArrayLike<number>): boolean => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+
+/** How a value pipeline runs over the file, `Take` first, and *Download* (`null`: nothing saves it). */
+export interface ValuePorts {
+  run: (steps: PipeStep[]) => Promise<PipeRun>;
+  save: ((steps: PipeStep[], name: string) => Promise<string>) | null;
+}
+
+/**
+ * A level under the one open, as its head's way down says it (#2983): the part it opened on, its chain in the bar's
+ * words or the saved pipeline's name, and what closes every dialog above it.
+ */
+export interface WayLevel {
+  part: string;
+  chain: readonly string[];
+  back: () => void;
+}
+
+/**
+ * The ports of a level opened from what a level above the file put out (#2983): its steps run after `before`, that
+ * level's `Take` and chain, so its own `Take` cuts from that output, and the whole chain runs from the file in the
+ * backend. A failure is counted from its own `Take`, as the first level counts it: the bar marks its own step.
+ */
+export function nestedPorts(parent: ValuePorts, before: readonly PipeStep[]): ValuePorts {
+  const save = parent.save;
+  return {
+    run: (steps) =>
+      parent.run([...before, ...steps]).then((ran) =>
+        ran.outcome === "failed" && ran.failure.index > before.length ? { ...ran, failure: { ...ran.failure, index: ran.failure.index - before.length } } : ran,
+      ),
+    save: save === null ? null : (steps, name) => save([...before, ...steps], name),
+  };
+}
