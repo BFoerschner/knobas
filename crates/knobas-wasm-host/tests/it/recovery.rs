@@ -246,7 +246,9 @@ async fn a_transfer_the_yard_let_go_draws_its_writes_disabled() {
         _ => None,
     });
     let problem = problem.expect("a failed one's problem block");
-    assert!(!problem.is_empty());
+    // From 1.17.0 a failed transfer's *Overview* hands its problem no
+    // actions (#2972): its head's, above, are the writes, each disabled.
+    assert!(problem.is_empty(), "{problem:?}");
     for action in problem {
         assert_eq!(action.disabled.as_ref(), Some(&reason), "{}", action.label);
     }

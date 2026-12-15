@@ -1857,7 +1857,12 @@ fn as_before_1_17(view: &mut SourceView) {
             })
     };
     let (facts, messages) = (panel("Facts"), panel("Messages"));
-    blocks.extend(problem.into_iter().chain(facts).chain(messages));
+    // The call tree (#2982) follows the way in, as it follows the messages.
+    let tree = way_in
+        .iter()
+        .find(|b| matches!(b, Block::CallTree { .. }))
+        .cloned();
+    blocks.extend(problem.into_iter().chain(facts).chain(messages).chain(tree));
 }
 
 /// `view` without a failed transfer's problem, which from 1.17.0 on its
