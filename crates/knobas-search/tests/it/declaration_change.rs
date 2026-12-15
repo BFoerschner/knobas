@@ -94,7 +94,11 @@ async fn a_changed_declaration_is_counted_batch_by_batch_to_the_end() {
         .await
         .unwrap();
     pull_requests(&pool).await;
-    assert_eq!(under_their_repository(&pool).await, 0, "no parent declared yet");
+    assert_eq!(
+        under_their_repository(&pool).await,
+        0,
+        "no parent declared yet"
+    );
 
     let mut seen = Vec::new();
     Searcher::declaring_with(pool.clone(), [gitea()], 10, |at: Rereading| seen.push(at))
@@ -158,7 +162,11 @@ async fn a_change_no_stored_table_reads_rereads_nothing() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(stored, serde_json::to_value(&retoned.payload_paths).unwrap(), "still stored");
+    assert_eq!(
+        stored,
+        serde_json::to_value(&retoned.payload_paths).unwrap(),
+        "still stored"
+    );
     assert_eq!(under_their_repository(&pool).await, PULL_REQUESTS);
 }
 
@@ -176,24 +184,40 @@ async fn a_recompute_a_quit_cut_off_is_finished_by_the_next_start() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("update sync.parent_declaration set payload_paths = $1 where adapter_kind = 'gitea'")
-        .bind(sqlx::types::Json(&gitea().payload_paths))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    sqlx::query(
+        "update sync.parent_declaration set payload_paths = $1 where adapter_kind = 'gitea'",
+    )
+    .bind(sqlx::types::Json(&gitea().payload_paths))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     sqlx::query("select sync.resolve_owed(10)")
         .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(under_their_repository(&pool).await, 10, "cut off after one batch");
+    assert_eq!(
+        under_their_repository(&pool).await,
+        10,
+        "cut off after one batch"
+    );
 
     let mut seen = Vec::new();
     Searcher::declaring_with(pool.clone(), [gitea()], 10, |at: Rereading| seen.push(at))
         .await
         .unwrap();
 
-    assert_eq!(seen.first(), Some(&Rereading { done: 0, total: 15 }), "what was left");
-    assert_eq!(seen.last(), Some(&Rereading { done: 15, total: 15 }));
+    assert_eq!(
+        seen.first(),
+        Some(&Rereading { done: 0, total: 15 }),
+        "what was left"
+    );
+    assert_eq!(
+        seen.last(),
+        Some(&Rereading {
+            done: 15,
+            total: 15
+        })
+    );
     assert_eq!(under_their_repository(&pool).await, PULL_REQUESTS);
 }

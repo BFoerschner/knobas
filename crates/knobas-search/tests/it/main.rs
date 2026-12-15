@@ -11,8 +11,8 @@
 mod ancestor_path;
 mod bare_name;
 mod cased_identity;
-mod declaration_change;
 mod corpus_seam;
+mod declaration_change;
 mod everything;
 mod files;
 mod fuzzy;

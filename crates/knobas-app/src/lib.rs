@@ -1579,8 +1579,7 @@ async fn bring_up_app<R: tauri::Runtime>(
                 },
             );
         };
-        if let Err(error) = commands::search::declare_rereading(&pool, &registry, rereading).await
-        {
+        if let Err(error) = commands::search::declare_rereading(&pool, &registry, rereading).await {
             tracing::error!(?error, "the adapters' declarations could not be stored");
         }
         // Every name of the mirror into the launcher's picker (the
