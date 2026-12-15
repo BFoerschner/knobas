@@ -1674,6 +1674,10 @@ const PAIRED_AT_NOON: &str = "rail-19956957";
 /// 1.17.0 build on ([`without_window_links`]);
 /// `a_long_trace_s_values_lead_between_windows_and_a_1_16_component_hands_no_link`
 /// holds that an older build hands neither.
+/// Nor is what the 1.17.0 build adds for a list narrowed as the reader types
+/// (#2974, [`without_narrowing`]);
+/// `the_yard_s_list_narrows_as_the_reader_types_from_1_17` holds that the
+/// 1.16.0 build hands none of it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1723,6 +1727,7 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         without_dialogs(view);
         without_recovery_links(view);
         without_window_links(view);
+        without_narrowing(view);
     }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
@@ -1732,6 +1737,41 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     for ((address, view), (_, before)) in now.iter().zip(&then) {
         assert_eq!(before, view, "{address:?}");
     }
+}
+
+/// `view` without what the 1.17.0 build adds for a list narrowed as the
+/// reader types (#2974): the columns' `searched`, the table's `total` and its
+/// *Seal and gang* pairs column, last, the search's `ask`, and its note back
+/// to the words of a search whose field stands before it.
+fn without_narrowing(view: &mut SourceView) {
+    use knobas_source::table::ColumnKind;
+    view.each_block_mut(|block| match block {
+        Block::Table {
+            columns,
+            rows,
+            total,
+            ..
+        } => {
+            *total = None;
+            if columns.last().is_some_and(|c| c.kind == ColumnKind::Pairs) {
+                columns.pop();
+                for row in rows.iter_mut() {
+                    row.cells.pop();
+                }
+            }
+            columns.iter_mut().for_each(|column| column.searched = false);
+        }
+        Block::Filters {
+            search: Some(search),
+            note,
+            ..
+        } => {
+            if search.ask.take().is_some() {
+                *note = Some("The search matches a part of the field chosen before it.".into());
+            }
+        }
+        _ => {}
+    });
 }
 
 /// `view` without a values by step block's `earlier` and `later` (#2959),
@@ -1863,9 +1903,10 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
             "Bay",
             "Manifest",
             "Run",
-            "Took"
+            "Took",
+            "Seal and gang"
         ],
-        "the chip in the flow's place and the run in its start's"
+        "the chip in the flow's place and the run in its start's, the seal and gang last (1.17.0)"
     );
     let (chip_at, span_at) = (3, 8);
     assert_eq!(
@@ -4556,7 +4597,8 @@ async fn the_filters_narrow_the_yard_s_table() {
     assert!(no_match.is_some(), "a filter is set");
 
     let key = &all[5].key;
-    let (rows, _, _) = narrowed(source.as_ref(), &[("q", &[key.as_str()])]).await;
+    // From the 1.17.0 build the words read are those asked of the server, `ask` (#2974).
+    let (rows, _, _) = narrowed(source.as_ref(), &[("ask", &[key.as_str()])]).await;
     assert_eq!(rows.iter().map(|r| &r.key).collect::<Vec<_>>(), [key]);
 
     let (rows, _, _) = narrowed(source.as_ref(), &[("range", &["5m"])]).await;
@@ -4567,7 +4609,7 @@ async fn the_filters_narrow_the_yard_s_table() {
         all.len()
     );
 
-    let (rows, no_match, _) = narrowed(source.as_ref(), &[("q", &["no-such-transfer"])]).await;
+    let (rows, no_match, _) = narrowed(source.as_ref(), &[("ask", &["no-such-transfer"])]).await;
     assert!(rows.is_empty());
     assert_eq!(
         no_match.as_deref(),
@@ -4603,13 +4645,12 @@ async fn the_yard_s_search_offers_its_field_in_1_12_and_not_before() {
     let source = yard(&adapter, at_noon());
     let (all, _, filters) = narrowed(source.as_ref(), &[]).await;
     let page_keys = keys(&adapter);
-    let view = knobas_source::view::SourceView::new(vec![knobas_source::view::ViewSection {
-        id: "page".into(),
-        title: "Yard".into(),
-        count: None,
-        deferred: false,
-        blocks: vec![filters.clone()],
-    }]);
+    // The whole view: from 1.17.0 the search's `ask` stands beside the table's searched columns (#2974).
+    let view = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read crosses")
+        .expect("the fixture has the page");
     view.check_search_fields(&page_keys)
         .expect("clause 41 passes the fixture's choice");
     let field = search_of(filters)
@@ -4632,7 +4673,7 @@ async fn the_yard_s_search_offers_its_field_in_1_12_and_not_before() {
     let words = text[..7].to_lowercase();
     let (rows, _, _) = narrowed(
         source.as_ref(),
-        &[("in", &["container"]), ("q", &[words.as_str()])],
+        &[("in", &["container"]), ("ask", &[words.as_str()])],
     )
     .await;
     assert!(
@@ -4640,13 +4681,161 @@ async fn the_yard_s_search_offers_its_field_in_1_12_and_not_before() {
         "{words:?} finds {} by its container: {rows:?}",
         all[5].key
     );
-    let (rows, _, _) = narrowed(source.as_ref(), &[("q", &[words.as_str()])]).await;
+    let (rows, _, _) = narrowed(source.as_ref(), &[("ask", &[words.as_str()])]).await;
     assert!(rows.is_empty(), "{words:?} is in no key: {rows:?}");
 
     let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_11());
     let (_, _, filters) = narrowed(yard(&older, at_noon()).as_ref(), &[]).await;
     assert_eq!(search_of(filters).field, None, "1.11.0 offers no choice");
     assert!(!keys(&older).contains(&"in".to_owned()));
+}
+
+/// The yard's list narrows as the reader types from the 1.17.0 build on
+/// (#2974): *Transfer*, *Container*, *Lane and flow*, *At* and *Seal and
+/// gang* are searched, the last a pairs cell of a transfer's seal and gang,
+/// the gang empty while it waits; the search's key `q` is not a key the page
+/// names, and its way on, `ask`, is, with its field beside it, and the words
+/// asked narrow the table as `q`'s did. The table says how many rows the
+/// yard and its log hold for the view state. Clauses 41 and 48 pass the
+/// view. The 1.16.0 build narrows by a read, as before: `q` named, no `ask`,
+/// no column searched, no total and no pairs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_yard_s_list_narrows_as_the_reader_types_from_1_17() {
+    use knobas_source::view::{ColumnKind, ViewValue};
+    let keys = |adapter: &WasmAdapter| -> Vec<String> {
+        adapter
+            .template()
+            .roles
+            .into_iter()
+            .find_map(|claim| claim.page)
+            .expect("the page")
+            .state_keys
+    };
+    let read = async |source: &dyn Source, state: &[(&str, &[&str])]| {
+        let mut address = PageAddress::new(PAGE, "");
+        for (key, values) in state {
+            address.state.insert(
+                (*key).to_owned(),
+                values.iter().map(|v| (*v).to_owned()).collect(),
+            );
+        }
+        source
+            .page_view(&address)
+            .await
+            .expect("the read crosses")
+            .expect("the fixture has the page")
+    };
+    let adapter = knobas_wasm_host::load_fixture();
+    let page_keys = keys(&adapter);
+    assert!(!page_keys.contains(&"q".to_owned()), "{page_keys:?}");
+    assert!(page_keys.contains(&"ask".to_owned()), "{page_keys:?}");
+    let source = yard(&adapter, at_noon());
+    let view = read(source.as_ref(), &[]).await;
+    assert!(view.narrowed_locally());
+    assert_eq!(view.check_search_fields(&page_keys), Ok(()));
+    assert_eq!(view.check_table_cells(&page_keys), Ok(()));
+    let blocks = &view.sections[0].blocks;
+    let Some(Block::Filters {
+        search: Some(search),
+        ..
+    }) = blocks.iter().find(|b| matches!(b, Block::Filters { .. }))
+    else {
+        panic!("a search: {view:?}");
+    };
+    assert_eq!(search.key, "q");
+    let ask = search.ask.as_ref().expect("the way on");
+    assert_eq!(
+        (ask.key.as_str(), ask.label.as_str()),
+        ("ask", "Ask the server for a transfer")
+    );
+    assert_eq!(search.field.as_ref().map(|f| f.key.as_str()), Some("in"));
+    let Some(Block::Table {
+        columns,
+        rows,
+        total,
+        ..
+    }) = blocks.last()
+    else {
+        panic!("a table: {view:?}");
+    };
+    let searched: Vec<&str> = columns
+        .iter()
+        .filter(|c| c.searched)
+        .map(|c| c.label.as_str())
+        .collect();
+    assert_eq!(
+        searched,
+        ["Transfer", "Container", "Lane and flow", "At", "Seal and gang"]
+    );
+    let pairs_at = columns.len() - 1;
+    assert_eq!(columns[pairs_at].kind, ColumnKind::Pairs);
+    let pairs = |row: &knobas_source::table::TableRow| match &row.cells[pairs_at] {
+        Some(ViewValue::Pairs { pairs }) => pairs
+            .iter()
+            .map(|p| (p.name.clone(), p.value.clone()))
+            .collect::<Vec<_>>(),
+        other => panic!("a pairs cell: {other:?}"),
+    };
+    let waiting = rows
+        .iter()
+        .find(|row| word(row, 0) == "waiting")
+        .expect("a waiting transfer at noon");
+    let running = rows
+        .iter()
+        .find(|row| word(row, 0) == "running")
+        .expect("a running transfer at noon");
+    for (row, gang) in [(waiting, None), (running, Some(()))] {
+        let said = pairs(row);
+        assert_eq!(
+            said.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            ["seal", "gang"]
+        );
+        assert!(said[0].1.starts_with("SL-"), "{said:?}");
+        assert_eq!(said[1].1.is_empty(), gang.is_none(), "{} {said:?}", row.key);
+    }
+    assert_eq!(*total, Some(rows.len() as u64), "the yard's range holds no log row");
+    let (all, _, _) = narrowed(source.as_ref(), &[("range", &["2h"])]).await;
+    let longer = read(source.as_ref(), &[("range", &["2h"])]).await;
+    let Some(Block::Table { total, .. }) = longer.sections[0].blocks.last() else {
+        panic!("a table");
+    };
+    assert!(
+        total.is_some_and(|total| total > all.len() as u64),
+        "two hours reach into the log: {total:?} of {}",
+        all.len()
+    );
+
+    let key = &rows[5].key;
+    let (asked, _, _) = narrowed(source.as_ref(), &[("ask", &[key.as_str()])]).await;
+    assert_eq!(asked.iter().map(|r| &r.key).collect::<Vec<_>>(), [key]);
+
+    let older = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_16());
+    let older_keys = keys(&older);
+    assert!(older_keys.contains(&"q".to_owned()));
+    assert!(!older_keys.contains(&"ask".to_owned()));
+    let then = read(yard(&older, at_noon()).as_ref(), &[]).await;
+    assert!(!then.narrowed_locally());
+    let blocks = &then.sections[0].blocks;
+    let Some(Block::Filters {
+        search: Some(search),
+        ..
+    }) = blocks.iter().find(|b| matches!(b, Block::Filters { .. }))
+    else {
+        panic!("a search");
+    };
+    assert_eq!(search.ask, None);
+    let Some(Block::Table {
+        columns, total, ..
+    }) = blocks.last()
+    else {
+        panic!("a table");
+    };
+    assert_eq!(*total, None);
+    assert!(
+        columns
+            .iter()
+            .all(|c| !c.searched && c.kind != ColumnKind::Pairs)
+    );
 }
 
 /// The rail of a source's page crosses (#2735): a group *Lanes* that

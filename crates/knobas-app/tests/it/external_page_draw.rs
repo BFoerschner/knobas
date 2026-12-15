@@ -334,7 +334,9 @@ async fn an_expired_transfer_is_found_by_searching_the_page_read_from_the_source
         .unwrap();
     assert!(expired, "{key} left the mirror as expired");
 
-    let search = at("", &[("q", &[key.as_str()])]);
+    // The server's own search: from the fixture's 1.17.0 build the words typed narrow the rows held, and `ask` is the
+    // read that searches the source (#2974).
+    let search = at("", &[("ask", &[key.as_str()])]);
     let drawn = yard
         .first(&search)
         .await

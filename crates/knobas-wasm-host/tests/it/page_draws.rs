@@ -372,7 +372,7 @@ async fn the_view_state_narrows_the_rows_read_past_the_table() {
 
     let searched = at(
         "",
-        &[("range", &["2h"]), ("q", &["rail"]), ("state", &["failed"])],
+        &[("range", &["2h"]), ("ask", &["rail"]), ("state", &["failed"])],
     );
     let items = source
         .page_older(&searched, "", &last, 50)
@@ -388,7 +388,7 @@ async fn the_view_state_narrows_the_rows_read_past_the_table() {
     // still finds the log's.
     let gone = at(
         "",
-        &[("range", &["2h"]), ("q", &["rail"]), ("state", &["failed"])],
+        &[("range", &["2h"]), ("ask", &["rail"]), ("state", &["failed"])],
     );
     let from_start = source.page_older(&gone, "", "", 50).await.unwrap().unwrap();
     assert_eq!(
