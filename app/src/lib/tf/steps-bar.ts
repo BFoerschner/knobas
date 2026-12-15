@@ -162,8 +162,11 @@ export function isCommand(name: string): boolean {
  * each step the state that leads to it on the tab it is drawn on.
  */
 export function openSteps(steps: readonly Step[], at: ViewState): Set<Step | StepPass> {
-  return ringed<Step | StepPass>(steps.flatMap((step) => [step, ...(step.passes ?? [])]), at);
+  return ringed<Step | StepPass>(everyStop(steps), at);
 }
 
+/** Each step of `steps`, then its passes: every place of a bar a press opens. */
+const everyStop = (steps: readonly Step[]): (Step | StepPass)[] => steps.flatMap((step) => [step, ...(step.passes ?? [])]);
+
 /** Every key the states of `steps` and their passes name: what {@link openSteps} reads of an address. */
-export const stateKeys = (steps: readonly Step[]): string[] => [...new Set(steps.flatMap((step) => [step, ...(step.passes ?? [])]).flatMap((one) => Object.keys(one.state ?? {})))];
+export const stateKeys = (steps: readonly Step[]): string[] => [...new Set(everyStop(steps).flatMap((one) => Object.keys(one.state ?? {})))];

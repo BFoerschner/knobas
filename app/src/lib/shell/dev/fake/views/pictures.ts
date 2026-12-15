@@ -67,7 +67,7 @@ export function modelOf(transfer: string, flow: string, trace: readonly Entry[])
   const picture = PICTURES[flow];
   if (picture === undefined || trace.length === 0) return null;
   // `?fake-page-picture=shapes`: the model is the SVG of every shape too, which the dialog draws as large as it has room for (#2976).
-  if (drawnAs === "shapes") return { ...shapes(), dialog: DIALOG, heading: "Every shape, as an SVG" };
+  if (drawnAs === "shapes") return { ...(shapes() as Extract<ViewBlock, { type: "picture" }>), dialog: DIALOG, heading: "Every shape, as an SVG" };
   const { width, height, top } = picture;
   const block: Extract<ViewBlock, { type: "picture" }> = {
     type: "picture",

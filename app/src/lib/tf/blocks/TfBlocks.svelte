@@ -329,6 +329,8 @@
      step the address stands on is marked under its segment (#2976): every key its state names holds the address's value. -->
 {#snippet stepsBar({ steps, window: part }: Extract<ViewBlock, { type: "steps" }>)}
   {@const state = host.viewState}
+  <!-- The steps and passes the address stands on (#2976), reckoned once for the bar. -->
+  {@const open = state === null ? null : openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...state.values(key)]])))}
   <TfStepsBar
     segments={blockSegments(steps, part !== undefined)}
     link={(segment) => (segment.step.state === undefined || state === null ? null : { href: state.hrefAt(segment.step.state) })}
@@ -338,10 +340,9 @@
     }}
     empty="No steps yet."
     part={part === undefined ? null : windowTitle(part)}
-    current={state === null
+    current={open === null
       ? null
       : (segment) => {
-          const open = openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...state.values(key)]])));
           const passes = new Set((segment.step.passes ?? []).flatMap((pass, n) => (open.has(pass) ? [n] : [])));
           return { open: open.has(segment.step) || passes.size > 0, passes };
         }}

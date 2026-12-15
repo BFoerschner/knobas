@@ -533,8 +533,8 @@ fn trim_window_links(version: Version, view: &mut SourceView) {
 }
 
 /// [`trim_view`] for pictures: before 1.16.0 ([`DIALOG_FROM`], #2949) a
-/// picture's `dialog` and its `heading` (#2976) and each mark's `detail` are dropped, so the picture
-/// is drawn inline as before.
+/// picture's `dialog`, its `heading` (#2976) and each mark's `detail` are
+/// dropped, so the picture is drawn inline as before.
 fn trim_pictures(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     if !version.before(DIALOG_FROM) {

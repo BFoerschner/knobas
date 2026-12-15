@@ -445,8 +445,9 @@ impl SourceView {
     /// # Errors
     ///
     /// The first fault, in words: a window that is no part of a whole, a
-    /// step with a blank `loop`, a step or a pass that names a key `keys` lacks, or a pass with a blank
-    /// label, number or tip, with neither a label nor a number, or with both.
+    /// step with a blank `loop`, a step or a pass that names a key `keys`
+    /// lacks, or a pass with a blank label, number or tip, with neither a
+    /// label nor a number, or with both.
     pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::Steps { steps, window } = block else {
