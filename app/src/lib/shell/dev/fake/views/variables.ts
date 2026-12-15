@@ -464,12 +464,6 @@ export function valueOf(transfer: string, flow: string, held: HeldValue, stay: V
   return held.text.length > VALUE_TEXT ? { type: "text", text: held.text.slice(0, VALUE_TEXT), cut: true } : { type: "text", text: held.text };
 }
 
-/**
- * Transfer `transfer`'s *Variables* tab (#2862), as the fixture's `variables::values_by_step`: the writes of `trace`, its
- * whole one, a column a step and a column a pass; of a long trace the entries the address shows (`first` to before `end`,
- * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
- * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
- */
 /** A tally's box is only its number (#2962): its pass is left unnamed and hands it, as the fixture's 1.16.0 build. */
 export function unnamed<T extends { label?: string; number?: string }>(flow: string, pass: T): T {
   if (flow !== TALLY) return pass;
@@ -477,6 +471,12 @@ export function unnamed<T extends { label?: string; number?: string }>(flow: str
   return { ...rest, number: label } as T;
 }
 
+/**
+ * Transfer `transfer`'s *Variables* tab (#2862), as the fixture's `variables::values_by_step`: the writes of `trace`, its
+ * whole one, a column a step and a column a pass; of a long trace the entries the address shows (`first` to before `end`,
+ * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
+ * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
+ */
 export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>, view?: "changes"): ViewBlock {
   const last = end - 1;
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);

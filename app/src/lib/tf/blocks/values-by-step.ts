@@ -139,7 +139,7 @@ export function heldAt(row: ValueRow, at: number): { value: HeldValue | undefine
 
 /**
  * What a column is called where its name stands alone: its label, or *pass 87* for a loop's pass the adapter leaves
- * unnamed, which hands its own number (#2962). A step always has a label (battery clause 44).
+ * unnamed, which hands its own number (#2962), and so a tick of the steps bar. A step always has a label (battery clause 44).
  */
 export const columnName = ({ label, number }: Pick<ValueColumn, "label" | "number">): string => label ?? `pass ${number ?? ""}`;
 
