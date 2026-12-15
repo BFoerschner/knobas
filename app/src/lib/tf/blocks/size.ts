@@ -37,6 +37,24 @@ export function track(size: Size | null | undefined): string {
   }
 }
 
+/**
+ * The widest a track of `size` can grow, in pixels (#2936): a fixed `pixels` length, or a `between`'s `most` where it
+ * sets one (never below `least`, matching {@link track}). `null` for a track that grows freely (`fraction`, `wrap`, an
+ * open `between`, or none).
+ */
+export function maxPx(size: Size | null | undefined): number | null {
+  if (size === null || size === undefined) return null;
+  switch (size.type) {
+    case "pixels":
+      return clamp(size.px, PX_BOUNDS);
+    case "between":
+      return size.most === null ? null : Math.max(clamp(size.least, PX_BOUNDS), clamp(size.most, PX_BOUNDS));
+    case "fraction":
+    case "wrap":
+      return null;
+  }
+}
+
 /** The grid tracks of `sizes`, in order: the value of a grid's template. */
 export function trackList(sizes: readonly (Size | null | undefined)[]): string {
   return sizes.map(track).join(" ");

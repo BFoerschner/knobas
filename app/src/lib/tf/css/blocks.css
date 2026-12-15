@@ -36,6 +36,9 @@
 .tf-vt-body > .tf-vt-row.tf-vt-gone > .tf-vt-cell:not(.tf-vt-acts, .tf-vt-links), .tf-vt-gone .tf-vt-second { color: var(--muted); }
 /* Figures read down a column by their last digit. */
 .tf-vt-right { text-align: right; font-variant-numeric: tabular-nums; }
+/* Right-aligned instants keep their 10 px right edge under the header while giving 8 px of their left padding back to
+   narrow fixed columns (84 px, 64 px; #2936), still leaving 12 px past the previous column's right padding. */
+.tf-vt-instant { padding-left: 2px; text-overflow: ellipsis; }
 /* A row's actions and the echo of a write pressed there (#2748): at the row's end, in the room of one row. */
 .tf-vt-acts { display: flex; justify-content: flex-end; align-items: center; gap: var(--control-gap); }
 /* A row's links (#2869): before its actions, each a ghost link, its words (`.tf-cut`) cut to the column's fixed width. */

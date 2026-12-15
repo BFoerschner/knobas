@@ -1,7 +1,7 @@
 <!--
   An adapter page's table (spec #2719, #2732): the columns the adapter names, each of a kind, and rows of typed values
   the shell says in its own words, the same words as on Builds: an instant as a run's time (to the second where its
-  column's `grain` says `second`, #2976), a duration as a run's
+  column's `grain` says `second`, #2976, fitted to the column's declared width with the full stamp on hover, #2936), a duration as a run's
   length, a size as an artifact's. A state is drawn by its tone as the Builds rail's glyph; steps are a mark each up to
   ten, then a bar that fills with *step n of m* beside it.
 
@@ -112,7 +112,7 @@
   import TfStateChip from "../TfStateChip.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
-  import { tracks } from "./size";
+  import { maxPx, tracks } from "./size";
   import { tableWindow } from "./table-window";
   import { nearEnd } from "../tickets/near-end";
   import { HeldOrder } from "../held-order.svelte";
@@ -580,7 +580,7 @@
     >
   {:else if isPlain(value)}
     <!-- A state, a figure, a time, a length or a size, said as a call tree's row says it too (#2982). -->
-    {@render plainValue(value, columns[c]?.grain ?? null)}
+    {@render plainValue(value, columns[c]?.grain ?? null, maxPx(columns[c]?.width))}
   {:else if value.type === "chip"}
     {@const href = chipHref(value, host.hrefOfPath)}
     <TfChip

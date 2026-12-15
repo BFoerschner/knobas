@@ -165,6 +165,70 @@ export function secondLabel(iso: string, now: Date = new Date(), bare = false): 
   return `${thisPastWeek(at, now) ? DAYS[at.getDay()] : dateWords(at, now)} ${clock}`;
 }
 
+/**
+ * Column track widths (px, including `.tf-vt-instant`'s 12 px horizontal padding at Inter 13 px tabular figures)
+ * required to draw each instant form without clipping (#2936).
+ */
+const FIT_TODAY_SEC = 72;
+const FIT_WEEK_MIN = 84;
+const FIT_FULL_YEAR = 98;
+const FIT_DATE_MIN = 102;
+const FIT_WEEK_SEC = 104;
+const FIT_YESTERDAY_MIN = 116;
+const FIT_DATE_SEC = 122;
+const FIT_YESTERDAY_SEC = 136;
+const FIT_FULL_YEAR_SEC = 160;
+
+/** An adapter table's instant cell: the fitted visible text and the full stamp for hover (`title`). */
+export interface InstantLabel {
+  label: string;
+  title: string;
+}
+
+/**
+ * An instant formatted to fit an adapter table column's capped track width `widthPx` (#2936), with the full stamp
+ * (`stampLabel` or `secondLabel`) always returned in `title` for hover. When `widthPx` is `null` (a flexible track) or
+ * wide enough, `label` matches `clockLabel(iso, now, true)` (or `secondLabel(iso, now, true)` when `second` is true).
+ * Narrower fixed columns step down along the same vocabulary — e.g. `yesterday 20:15` becomes `Mon 20:15` in 84 px and
+ * `14 Dec` in 64 px, and `28 Sep 2025` becomes `28 Sep '25` in 84 px and `28 Sep` in 64 px — so an older day's time
+ * is never sliced off mid-character.
+ */
+export function instantLabel(iso: string, now: Date = new Date(), widthPx: number | null = null, second = false): InstantLabel {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return { label: "", title: "" };
+  const fits = (need: number) => widthPx === null || widthPx >= need;
+  const clock = clockOf(at);
+  const clockSec = `${clock}:${pad(at.getSeconds())}`;
+  const shortDate = `${at.getDate()} ${MONTHS[at.getMonth()]}`;
+  const sameYear = at.getFullYear() === now.getFullYear();
+  const fullDate = sameYear ? shortDate : `${shortDate} ${at.getFullYear()}`;
+  const shortYear = `${shortDate} '${pad(Math.abs(at.getFullYear()) % 100)}`;
+  const word = dayWord(at, now);
+  const title = second ? secondLabel(iso, now) : stampLabel(iso, now);
+
+  let label: string;
+  if (word === "today") {
+    label = second && fits(FIT_TODAY_SEC) ? clockSec : clock;
+  } else if (word === "yesterday" && fits(second ? FIT_YESTERDAY_SEC : FIT_YESTERDAY_MIN)) {
+    label = `yesterday ${second ? clockSec : clock}`;
+  } else if (thisPastWeek(at, now)) {
+    if (second && fits(FIT_WEEK_SEC)) label = `${DAYS[at.getDay()]} ${clockSec}`;
+    else if (fits(FIT_WEEK_MIN)) label = `${DAYS[at.getDay()]} ${clock}`;
+    else label = shortDate;
+  } else if (sameYear) {
+    if (second && fits(FIT_DATE_SEC)) label = `${shortDate} ${clockSec}`;
+    else if (second && fits(FIT_DATE_MIN)) label = `${shortDate} ${clock}`;
+    else label = shortDate;
+  } else {
+    if (second && fits(FIT_FULL_YEAR_SEC)) label = `${fullDate} ${clockSec}`;
+    else if (fits(FIT_FULL_YEAR)) label = fullDate;
+    else if (fits(FIT_WEEK_MIN)) label = shortYear;
+    else label = shortDate;
+  }
+
+  return { label, title };
+}
+
 /** The time alone, for a row under a heading that already names its day (F-049). `""` for an instant that is not one. */
 export function timeLabel(iso: string): string {
   const at = new Date(iso);

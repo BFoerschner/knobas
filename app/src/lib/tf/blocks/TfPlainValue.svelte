@@ -1,7 +1,7 @@
 <!--
   **A typed value said in the shell's own words** (#2982): a state by its tone as the Builds rail's glyph, a text, a
   monospaced id, a key and its second line, a number in figures, an instant as a run's time (to the second where its
-  column's `grain` says `second`, #2976), a length as a run's, a running one counting on each second from `since`
+  column's `grain` says `second`, #2976, fitted to the column's declared width with the full stamp on hover, #2936), a length as a run's, a running one counting on each second from `since`
   (`runClock`), a size as an artifact's. A table's cell draws it (`TfBlockTable.svelte`), save a text, a monospaced id and a
   key, which the table draws itself to mark what the reader's words match (#2974); a call tree's row draws its state and
   quiet values by it (`TfCallTree.svelte`), so the two say a value alike. The snippet alone, no component: a
@@ -14,7 +14,7 @@
   import TfRunGlyph from "../builds/TfRunGlyph.svelte";
   import { thousands } from "../counted";
   import { stateWord } from "../state-word";
-  import { clockLabel, runLengthLabel, secondLabel } from "../../time/format";
+  import { instantLabel, runLengthLabel } from "../../time/format";
   import type { GlyphTone } from "../builds/builds";
 
   /** A state's tone as the Builds glyph draws it: in motion is the running dot. */
@@ -31,8 +31,9 @@
   export { plainValue };
 </script>
 
-<!-- `grain`: an instant's, as its column says it (`second`: to the second); `null` for the minute. -->
-{#snippet plainValue(value: PlainValue, grain: string | null)}
+<!-- `grain`: an instant's, as its column says it (`second`: to the second); `null` for the minute.
+     `widthPx`: a table column's capped width (`maxPx`, #2936); `null` where unbounded. -->
+{#snippet plainValue(value: PlainValue, grain: string | null, widthPx: number | null = null)}
   {#if value.type === "state"}
     <TfRunGlyph tone={glyphOf(value.tone)} word={stateWord(value.word)} />
   {:else if value.type === "text"}
@@ -46,8 +47,9 @@
   {:else if value.type === "number"}
     {thousands(value.number)}
   {:else if value.type === "instant"}
-    <!-- To the second where its column says so (#2976): a server's log, five events in a minute. -->
-    <time datetime={value.at}>{grain === "second" ? secondLabel(value.at, new Date(), true) : clockLabel(value.at, new Date(), true)}</time>
+    <!-- Fitted to the column's declared width (#2936), to the second where its column says so (#2976), with the full stamp on hover. -->
+    {@const shown = instantLabel(value.at, new Date(), widthPx, grain === "second")}
+    <time datetime={value.at} title={shown.title || undefined}>{shown.label}</time>
   {:else if value.type === "duration"}
     {#if value.since !== null && value.since !== undefined}
       <span class="tf-vt-running">{runLengthLabel(elapsedSeconds(value.since, runClock.now))}</span>
