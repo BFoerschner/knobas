@@ -2182,10 +2182,17 @@ fn steps(trace: &[lanes::Entry], t: &lanes::Held, shown: &Shown) -> Value {
                     .iter()
                     .map(|span| {
                         let pass = format!("pass {}", span.pass.unwrap_or(1));
-                        json!({
+                        let mut tick = json!({
                             "label": span.label, "tone": span.tone, "tip": tip(pass, span),
                             "state": shown.opening(span.first),
-                        })
+                        });
+                        // A Tally's box is only its number (#2962): from
+                        // 1.16.0 its tick is left unnamed and hands it.
+                        if cfg!(since_1_16) && t.flow == lanes::TALLY {
+                            tick["number"] = tick["label"].take();
+                            tick.as_object_mut().map(|tick| tick.remove("label"));
+                        }
+                        tick
                     })
                     .collect();
                 json!({

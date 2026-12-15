@@ -690,7 +690,11 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
         assert_eq!(view.check_steps(&keys), Ok(()), "{}", row.key);
     }
     let labels = |values: &Values| -> Vec<String> {
-        values.columns.iter().map(|c| c.label.clone()).collect()
+        values
+            .columns
+            .iter()
+            .map(|c| c.label.clone().unwrap_or_default())
+            .collect()
     };
 
     let load = read(&one("Load", "done")).await;
@@ -1014,7 +1018,11 @@ async fn what_a_step_called_and_its_lines_cross_and_a_1_15_component_hands_neith
     let chip = &line.chips[0];
     assert_eq!(
         (chip.name.as_str(), chip.gone, chip.path.as_deref()),
-        (stopped.label.as_str(), false, Some("")),
+        (
+            stopped.label.as_deref().unwrap_or_default(),
+            false,
+            Some("")
+        ),
         "the lane and the step it stopped at: {chip:?}"
     );
     assert_eq!(
@@ -1034,7 +1042,10 @@ async fn what_a_step_called_and_its_lines_cross_and_a_1_15_component_hands_neith
         .key
         .clone();
     let steps = columns(source.as_ref(), &rail).await;
-    let lift = steps.iter().find(|c| c.label == "Lift").expect("a Lift");
+    let lift = steps
+        .iter()
+        .find(|c| c.label.as_deref() == Some("Lift"))
+        .expect("a Lift");
     assert_eq!(lift.called.len(), 1);
     let call = &lift.called[0];
     assert_eq!(
@@ -1049,7 +1060,7 @@ async fn what_a_step_called_and_its_lines_cross_and_a_1_15_component_hands_neith
     assert!(
         steps
             .iter()
-            .filter(|c| c.label != "Lift")
+            .filter(|c| c.label.as_deref() != Some("Lift"))
             .all(|c| c.called.is_empty())
     );
 
@@ -1102,7 +1113,13 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         |columns: &[knobas_source::view::ValueColumn]| -> Vec<(String, Option<String>, usize)> {
             columns
                 .iter()
-                .map(|c| (c.label.clone(), c.looped.clone(), c.passes.len()))
+                .map(|c| {
+                    (
+                        c.label.clone().unwrap_or_default(),
+                        c.looped.clone(),
+                        c.passes.len(),
+                    )
+                })
                 .collect()
         };
 
@@ -1120,7 +1137,11 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
         ]
     );
     let bays = &count[1];
-    let labels: Vec<_> = bays.passes.iter().map(|p| p.label.as_str()).collect();
+    let labels: Vec<_> = bays
+        .passes
+        .iter()
+        .map(|p| p.label.as_deref().unwrap_or_default())
+        .collect();
     assert_eq!(labels[..3], ["B01", "B02", "B03"]);
     assert_eq!(
         (bays.first, bays.last),
@@ -1192,7 +1213,7 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
     let (load, ..) = columns(source.as_ref(), &one("Load", "done")).await;
     let lash = load
         .iter()
-        .find(|c| c.label == "Lash")
+        .find(|c| c.label.as_deref() == Some("Lash"))
         .expect("a load lashes");
     assert_eq!(
         (
@@ -1209,7 +1230,7 @@ async fn a_loop_s_passes_cross_nested_and_a_1_15_component_draws_them_flat() {
     );
     let seal = load
         .iter()
-        .find(|c| c.label == "Seal")
+        .find(|c| c.label.as_deref() == Some("Seal"))
         .expect("a load seals");
     assert_eq!(
         (seal.looped.as_deref(), seal.passes.len()),
@@ -1853,9 +1874,19 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
 /// `view` with what 1.16.0 adds to its values by step blocks taken out (spec
 /// #2939, #2942): the block's `view` and `pick`, a column's number, kind and
 /// instants, a loop's passes nested (#2946), and the writes of a step's
-/// parameters with their expressions.
+/// parameters with their expressions; and a steps bar's unnamed ticks
+/// (#2962), each labelled by its number as before.
 fn before_1_16(view: &mut SourceView) {
     panel_and_calls_before_1_16(view);
+    view.each_block_mut(|block| {
+        if let Block::Steps { steps, .. } = block {
+            for pass in steps.iter_mut().flat_map(|step| step.passes.iter_mut()) {
+                if pass.label.is_none() {
+                    pass.label = pass.number.take();
+                }
+            }
+        }
+    });
     for section in &mut view.sections {
         for block in &mut section.blocks {
             if let Block::ValuesByStep {
@@ -1893,7 +1924,7 @@ fn before_1_16(view: &mut SourceView) {
                         (head.first, head.state) = (column.first, column.state.clone());
                         tail.last = column.last;
                     }
-                    if passes.is_empty() || column.label == "Lash" {
+                    if passes.is_empty() || column.label.as_deref() == Some("Lash") {
                         vec![column]
                     } else {
                         passes
@@ -3214,8 +3245,10 @@ async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
 /// walked twelve bays draws three segments, the second with a pass for each
 /// bay, told by it, each opening *Trace* at its first entry; the one that
 /// stopped in its third has three passes, the last toned as it stands; and
-/// the Tally's 130 passes are one step, of which its window shows 125. Clause
-/// 36 holds each. A component built against 1.13.0 hands no pass.
+/// the Tally's 130 passes are one step, of which its window shows 125, each
+/// left unnamed and handing its box's number from 1.16.0 (#2962). Clause
+/// 36 holds each. A component built against 1.15.0 names every pass, and
+/// one built against 1.13.0 hands no pass.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loop_s_passes_cross_typed_and_a_1_13_component_hands_none() {
     let config = json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" });
@@ -3255,7 +3288,7 @@ async fn a_loop_s_passes_cross_typed_and_a_1_13_component_hands_none() {
     );
     let (entries, _) = timeline_of(source.as_ref(), &walked).await;
     for (n, pass) in steps[1].passes.iter().enumerate() {
-        assert_eq!(pass.label, format!("B{:02}", n + 1));
+        assert_eq!(pass.label, Some(format!("B{:02}", n + 1)));
         let state = pass.state.as_ref().expect("it opens its first entry");
         assert_eq!(state["tab"], ["trace"]);
         let at: usize = state["entry"][0].parse().unwrap();
@@ -3276,7 +3309,24 @@ async fn a_loop_s_passes_cross_typed_and_a_1_13_component_hands_none() {
         .map(|step| (step.name.as_str(), step.passes.len()))
         .collect();
     assert_eq!(named, [("Place to Weigh", 125)]);
-    assert_eq!(long[0].passes[0].label, "6");
+    let told = |pass: &knobas_source::view::StepPass| (pass.label.clone(), pass.number.clone());
+    assert_eq!(told(&long[0].passes[0]), (None, Some("6".to_owned())));
+
+    // #2962: a component built against an older minor names every pass,
+    // and its bar is drawn as before.
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_15()),
+        config.clone(),
+    );
+    let long = bar(older.as_ref(), &one("Tally", "failed")).await;
+    assert_eq!(long[0].passes.len(), 125);
+    assert_eq!(told(&long[0].passes[0]), (Some("6".to_owned()), None));
+    assert!(
+        long[0]
+            .passes
+            .iter()
+            .all(|pass| pass.label.is_some() && pass.number.is_none())
+    );
 
     let older = yard(
         &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_13()),

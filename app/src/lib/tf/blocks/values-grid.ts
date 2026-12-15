@@ -5,7 +5,7 @@
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { thousands } from "../counted";
-import { columnAt, tipWords, type ValueRow } from "./values-by-step";
+import { columnAt, columnName, tipWords, type ValueRow } from "./values-by-step";
 
 /** A cell of a row, from column `at`. A value that holds and an empty stretch are one cell over `span` columns. */
 export type GridCell =
@@ -100,7 +100,7 @@ export interface GridTracks {
 }
 
 /** How wide column `at` of a grid is. */
-export const trackWidth = ({ columns, wider }: GridTracks, at: number): number => columnWidth(columns[at]!.label) + (wider?.get(columns[at]!.first) ?? 0);
+export const trackWidth = ({ columns, wider }: GridTracks, at: number): number => columnWidth(columnName(columns[at]!)) + (wider?.get(columns[at]!.first) ?? 0);
 
 /** How far each column of a grid stands from the names' column, and how wide it is. */
 export function columnEdges(tracks: GridTracks): { left: number; width: number }[] {

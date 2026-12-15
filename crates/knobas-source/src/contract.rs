@@ -1122,6 +1122,8 @@ pub async fn walk_page_views(
     //     does not name is dropped, so the press would lead nowhere new --
     //     see `SourceView::check_steps`, which also holds a loop's passes
     //     (spec #2857, #2865, interface 1.14.0) labelled and on those keys,
+    //     from 1.16.0 (#2962) a pass left unnamed handing its `number`
+    //     instead, never both, never neither, never a blank one,
     //     and the window a bar is
     //     drawn from (spec #2857, #2861, interface 1.14.0) a part of its
     //     whole. Held on the same addresses as 33,
@@ -1172,7 +1174,9 @@ pub async fn walk_page_views(
     //     its page names, a parameter (a write with a `side`) with an
     //     `after`, an `expression` at most `EXPRESSION` bytes, and
     //     (#2946) a loop's `loop` line not blank and its nested `passes`
-    //     inside it, apart and in order, labelled, on its page's keys and
+    //     inside it, apart and in order, labelled or (#2962) left unnamed
+    //     with their `number`, never both, never neither, never a blank
+    //     one, while every step is labelled, on its page's keys and
     //     with no passes, `loop` or `keeps` of their own, (#2947) a
     //     column's `keeps` only on one with passes, each name once and
     //     none blank, (#2944) its `keys`

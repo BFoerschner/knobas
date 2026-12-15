@@ -467,15 +467,17 @@ impl SourceView {
     /// arrangement holds too, names only keys of `keys`, the view state its
     /// page names (#2792): a press goes to the view state a step names, and a
     /// key the page does not name is dropped from the address, so such a step
-    /// leads nowhere new. A loop's passes (#2865) are labelled, no tip of one
-    /// is blank, and each names only those keys. A `window` (#2861) is a part of a whole
-    /// ([`ViewWindow::check`]). Battery clause 36.
+    /// leads nowhere new. A loop's passes (#2865) are labelled, or (#2962)
+    /// left unnamed with their `number`, never both, never neither, never a
+    /// blank one; no tip of one is blank, and each names only those keys. A
+    /// `window` (#2861) is a part of a whole ([`ViewWindow::check`]). Battery
+    /// clause 36.
     ///
     /// # Errors
     ///
     /// The first fault, in words: a window that is no part of a whole, a
-    /// step or a pass that names a key `keys` lacks, or a pass without a
-    /// label or with a blank tip.
+    /// step or a pass that names a key `keys` lacks, or a pass with a blank
+    /// label, number or tip, with neither a label nor a number, or with both.
     pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::Steps { steps, window } = block else {
@@ -493,24 +495,38 @@ impl SourceView {
                     ));
                 }
                 for (n, pass) in step.passes.iter().enumerate() {
-                    if pass.label.trim().is_empty() {
+                    if pass
+                        .label
+                        .as_ref()
+                        .is_some_and(|label| label.trim().is_empty())
+                    {
                         return Err(format!(
                             "pass {n} of step {:?} has a blank label: it is told by it",
                             step.name
                         ));
                     }
+                    let label = told(pass.label.as_deref(), pass.number.as_deref());
+                    match unnamed_fault(pass.label.as_ref(), pass.number.as_ref()) {
+                        Some(PassFault::Both(fault)) => {
+                            return Err(format!("pass {label:?} of step {:?} {fault}", step.name));
+                        }
+                        Some(PassFault::Unnamed(fault)) => {
+                            return Err(format!("pass {n} of step {:?} {fault}", step.name));
+                        }
+                        None => {}
+                    }
                     if pass.tip.as_ref().is_some_and(|tip| tip.trim().is_empty()) {
                         return Err(format!(
-                            "pass {:?} of step {:?} has a blank tip: leave it out where the label says it all",
-                            pass.label, step.name
+                            "pass {label:?} of step {:?} has a blank tip: leave it out where the label says it all",
+                            step.name
                         ));
                     }
                     let named = pass.state.iter().flat_map(|state| state.keys());
                     if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
                         return Err(format!(
-                            "pass {:?} of step {:?} sets key {key:?}, which its page does not name in \
+                            "pass {label:?} of step {:?} sets key {key:?}, which its page does not name in \
                              `state_keys` ({keys:?})",
-                            pass.label, step.name
+                            step.name
                         ));
                     }
                 }
@@ -788,7 +804,9 @@ impl SourceView {
     /// one of [`VALUES_VIEWS`], its `pick` one of `keys`, each write with a
     /// `side` holding an `after`, and each `expression` at most
     /// [`EXPRESSION`] bytes; and (#2946) a loop's `loop` line not blank, and
-    /// its `passes` inside it, apart and in order, labelled, on `keys` and
+    /// its `passes` inside it, apart and in order, labelled or (#2962) left
+    /// unnamed with their `number`, never both, never neither, never a blank
+    /// one, while every step is labelled, on `keys` and
     /// with no passes, `loop` or `keeps` of their own; (#2947) a column's
     /// `keeps` only on one with passes, each name once, none blank; (#2944)
     /// its `keys` and
@@ -2636,9 +2654,20 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct StepPass {
-    /// What the pass is told by, such as the batch it worked on (`B03`). Not
-    /// blank (battery clause 36).
-    pub label: String,
+    /// What the pass is told by, such as the batch it worked on (`B03`): a
+    /// name, never the word *pass* nor *pass N of M*. Not blank (battery
+    /// clause 36). Left out for a pass with no name of its own, which hands
+    /// its `number` instead (#2962, 1.16.0). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    /// The pass's own number as a short text, such as `87`, where it has no
+    /// `label` (#2962, 1.16.0): the tick says *pass 87*. knobas counts
+    /// nothing, so a window can't break it. Never beside a `label`, and not
+    /// blank (battery clause 36). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub number: Option<String>,
     /// The pass the item stands or stopped in has the item's.
     pub tone: Tone,
     /// Said after the label. Not blank (battery clause 36); `None` where the
@@ -2762,8 +2791,14 @@ impl HeldValue {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct ValueColumn {
-    /// Not blank (battery clause 44).
-    pub label: String,
+    /// What it is told by. Not blank (battery clause 44). A loop's pass may
+    /// leave it out where it has no name of its own, and hands its `number`
+    /// instead (#2962, 1.16.0): a step always has one. A name, never the
+    /// word *pass* nor *pass N of M*, which knobas says before it. Left out
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
     /// How it ended, or stands: drawn on its header, and on the whole column
     /// where the item stands in it (the block's `stands`).
     pub tone: Tone,
@@ -2781,8 +2816,10 @@ pub struct ValueColumn {
     /// A short text, the order the run reached the step in, such as `9`
     /// (spec #2939, #2942, 1.16.0): *Step by step* draws it before the
     /// name. The picture's mark for the step carries the same text as its
-    /// `label`. knobas counts nothing, so a window can't break it. Left out
-    /// when `None`.
+    /// `label`. On a loop's pass with no `label`, the pass's own number
+    /// (#2962), said *pass 87*; never beside a pass's `label`, and not blank
+    /// (battery clause 44). knobas counts nothing, so a window can't break
+    /// it. Left out when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub number: Option<String>,
@@ -2839,6 +2876,52 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ValueLine>>", optional)]
     pub lines: Vec<ValueLine>,
+}
+
+impl ValueColumn {
+    /// What it is told by where a fault names it: its label, or *pass 87*
+    /// for a pass left unnamed (#2962), as knobas says it.
+    fn told(&self) -> String {
+        told(self.label.as_deref(), self.number.as_deref())
+    }
+}
+
+/// What a pass, or a column, is told by: its label, or *pass 87* for a pass
+/// left unnamed, which hands its own number (#2962).
+fn told(label: Option<&str>, number: Option<&str>) -> String {
+    match (label, number) {
+        (Some(label), _) => label.to_owned(),
+        (None, Some(number)) => format!("pass {number}"),
+        (None, None) => String::new(),
+    }
+}
+
+/// What is wrong with how a pass is told (#2962), the same for a tick of
+/// the steps bar (battery clause 36) and a pass of a values by step block
+/// (clause 44), apart from a blank label, which each clause words itself.
+enum PassFault {
+    /// Named by the pass's label.
+    Both(&'static str),
+    /// Named by the pass's place: it has no words of its own.
+    Unnamed(&'static str),
+}
+
+/// [`PassFault`] of a pass with `label` and `number`: one of the two, and
+/// a number not blank. `None` for a pass told as the contract says.
+fn unnamed_fault(label: Option<&String>, number: Option<&String>) -> Option<PassFault> {
+    match (label, number) {
+        (None, None) => Some(PassFault::Unnamed(
+            "has neither a label nor a number: name it, or hand its own number where it has no name",
+        )),
+        (None, Some(number)) if number.trim().is_empty() => Some(PassFault::Unnamed(
+            "has a blank number: hand the pass's own number, such as `87`",
+        )),
+        (Some(_), Some(_)) => Some(PassFault::Both(
+            "has a label and a number: a named pass is told by its label alone, after the *pass N of M* \
+             knobas says",
+        )),
+        _ => None,
+    }
 }
 
 /// An error or a warning of a [`ValueColumn`] (spec #2939, #2945, 1.16.0):
@@ -2973,9 +3056,13 @@ fn check_columns(
 ) -> Result<(), String> {
     let mut ended: Option<u64> = None;
     for (n, column) in columns.iter().enumerate() {
-        let ValueColumn {
-            label, first, last, ..
-        } = column;
+        let ValueColumn { first, last, .. } = column;
+        let Some(label) = &column.label else {
+            return Err(format!(
+                "column {n} (entries {first} to {last}) has no label: only a loop's pass may be left \
+                 unnamed (#2962), and a step is told by its label"
+            ));
+        };
         if label.trim().is_empty() {
             return Err(format!(
                 "column {n} (entries {first} to {last}) has a blank label: its header has no words"
@@ -3026,7 +3113,7 @@ fn check_columns(
 /// stands only on a loop with passes, each name once and none blank (spec
 /// #2939, #2947). Battery clause 44.
 fn check_keeps(column: &ValueColumn) -> Result<(), String> {
-    let ValueColumn { label, keeps, .. } = column;
+    let (label, keeps) = (column.told(), &column.keeps);
     if keeps.is_empty() {
         return Ok(());
     }
@@ -3056,17 +3143,31 @@ fn check_keeps(column: &ValueColumn) -> Result<(), String> {
 /// and without passes, a `loop` or `keeps` of its own (spec #2939, #2946,
 /// #2947). Battery clause 44.
 fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
-    let of = &loop_.label;
+    let of = loop_.told();
     let mut ended: Option<u64> = None;
     for (n, pass) in loop_.passes.iter().enumerate() {
-        let ValueColumn {
-            label, first, last, ..
-        } = pass;
-        if label.trim().is_empty() {
+        let ValueColumn { first, last, .. } = pass;
+        if pass
+            .label
+            .as_ref()
+            .is_some_and(|label| label.trim().is_empty())
+        {
             return Err(format!(
                 "pass {n} of column {of:?} (entries {first} to {last}) has a blank label: say what it \
                  worked on, as a step's passes do"
             ));
+        }
+        let label = pass.told();
+        match unnamed_fault(pass.label.as_ref(), pass.number.as_ref()) {
+            Some(PassFault::Both(fault)) => {
+                return Err(format!("pass {label:?} of column {of:?} {fault}"));
+            }
+            Some(PassFault::Unnamed(fault)) => {
+                return Err(format!(
+                    "pass {n} of column {of:?} (entries {first} to {last}) {fault}"
+                ));
+            }
+            None => {}
         }
         if first > last || *first < loop_.first || *last > loop_.last {
             return Err(format!(
@@ -3111,7 +3212,7 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
 /// `err` or `warn` with words, and every chip worded and on `keys`, a gone
 /// one leading nowhere ([`Chip::check`]). Battery clause 44.
 fn check_calls(column: &ValueColumn, keys: &[String]) -> Result<(), String> {
-    let of = &column.label;
+    let of = column.told();
     for chip in &column.called {
         chip.check(&format!("what column {of:?} called"), keys)?;
     }
@@ -4645,13 +4746,15 @@ mod tests {
                         state: None,
                         passes: vec![
                             StepPass {
-                                label: "B01".into(),
+                                label: Some("B01".into()),
+                                number: None,
                                 tone: Tone::Ok,
                                 tip: None,
                                 state: Some([("entry".to_owned(), vec!["2".to_owned()])].into()),
                             },
                             StepPass {
-                                label: "B02".into(),
+                                label: Some("B02".into()),
+                                number: None,
                                 tone: Tone::Err,
                                 tip: Some("Weigh failed".into()),
                                 state: None,
@@ -4726,7 +4829,7 @@ mod tests {
                 view: None,
                 pick: None,
                 columns: vec![ValueColumn {
-                    label: "B03".into(),
+                    label: Some("B03".into()),
                     tone: Tone::Err,
                     first: 27,
                     last: 29,
@@ -4737,7 +4840,7 @@ mod tests {
                     ended: None,
                     looped: Some("once for each box".into()),
                     passes: vec![ValueColumn {
-                        label: "box 1".into(),
+                        label: Some("box 1".into()),
                         tone: Tone::Ok,
                         first: 27,
                         last: 28,
@@ -6085,6 +6188,82 @@ mod tests {
                 "/writes/2/after/opens/state",
                 json!({ "message": ["m-1"] }),
                 "opens key \"message\", which its page does not name",
+            ),
+        ];
+        for (at, wrong, says) in cases {
+            let mut block = sound.clone();
+            *block.pointer_mut(at).expect(at) = wrong;
+            let error = check(&block).expect_err(at);
+            assert!(error.contains(says), "{at}: {error}");
+        }
+    }
+
+    /// #2962, battery clause 44: a loop's pass may be left unnamed, and then
+    /// hands its own `number`, which knobas says as *pass 87*. A pass hands
+    /// a label or a number, never both and never a blank one, and only a
+    /// pass may be left unnamed: a step is told by its label.
+    #[test]
+    fn a_pass_may_be_left_unnamed_and_hands_its_number() {
+        use serde_json::json;
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [
+                { "label": "Pick", "tone": "ok", "first": 0, "last": 0 },
+                {
+                    "label": "Lift", "tone": "ok", "first": 1, "last": 3,
+                    "loop": "once for each lift",
+                    "passes": [
+                        { "tone": "ok", "first": 1, "last": 1, "number": "87" },
+                        { "label": "B03", "tone": "ok", "first": 2, "last": 3 },
+                    ],
+                },
+            ],
+            "writes": [],
+            "focus": 3,
+        });
+        let check = |block: &serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block.clone()).expect("a block")],
+            }])
+            .check_values_by_step(&[])
+        };
+        assert_eq!(check(&sound), Ok(()));
+        let block: Block = serde_json::from_value(sound.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&block).unwrap(),
+            sound,
+            "an unnamed pass crosses with no label"
+        );
+        let cases = [
+            (
+                "/columns/1/passes/0/number",
+                json!(null),
+                "pass 0 of column \"Lift\" (entries 1 to 1) has neither a label nor a number",
+            ),
+            (
+                "/columns/1/passes/0/number",
+                json!(" "),
+                "pass 0 of column \"Lift\" (entries 1 to 1) has a blank number",
+            ),
+            (
+                "/columns/1/passes/1",
+                json!({ "label": "B03", "number": "88", "tone": "ok", "first": 2, "last": 3 }),
+                "pass \"B03\" of column \"Lift\" has a label and a number",
+            ),
+            (
+                "/columns/0/label",
+                json!(null),
+                "column 0 (entries 0 to 0) has no label: only a loop's pass may be left unnamed",
+            ),
+            // An unnamed pass is told by its number where a fault names it.
+            (
+                "/columns/1/passes/0/first",
+                json!(0),
+                "pass \"pass 87\" of column \"Lift\" covers entries 0 to 1, outside its loop (1 to 3)",
             ),
         ];
         for (at, wrong, says) in cases {
@@ -7747,6 +7926,63 @@ mod tests {
             wire,
             serde_json::json!({ "name": "Weigh", "tone": "ok", "tip": "Weigh, step" })
         );
+    }
+
+    /// #2962, battery clause 36: a tick may be left unnamed and hand its
+    /// pass's `number` in place of a label, as a pass of a values by step
+    /// block may; never both, never neither, never a blank number.
+    #[test]
+    fn a_tick_may_be_left_unnamed_and_hands_its_number() {
+        let view = |passes: serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Steps {
+                    steps: vec![Step {
+                        name: "Weigh".into(),
+                        tone: Tone::Ok,
+                        tip: "Weigh, step".into(),
+                        state: None,
+                        passes: serde_json::from_value(passes).expect("passes"),
+                    }],
+                    window: None,
+                }],
+            }])
+        };
+        let unnamed = serde_json::json!([
+            { "number": "87", "tone": "ok" },
+            { "label": "B03", "tone": "err", "tip": "stopped" },
+        ]);
+        assert_eq!(view(unnamed.clone()).check_steps(&[]), Ok(()));
+        let passes: Vec<StepPass> = serde_json::from_value(unnamed.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&passes).unwrap(),
+            unnamed,
+            "an unnamed tick crosses with no label"
+        );
+        for (passes, says) in [
+            (
+                serde_json::json!([{ "tone": "ok" }]),
+                "pass 0 of step \"Weigh\" has neither a label nor a number",
+            ),
+            (
+                serde_json::json!([{ "number": "", "tone": "ok" }]),
+                "pass 0 of step \"Weigh\" has a blank number",
+            ),
+            (
+                serde_json::json!([{ "label": "B03", "number": "3", "tone": "ok" }]),
+                "pass \"B03\" of step \"Weigh\" has a label and a number",
+            ),
+            (
+                serde_json::json!([{ "number": "87", "tone": "ok", "tip": " " }]),
+                "pass \"pass 87\" of step \"Weigh\" has a blank tip",
+            ),
+        ] {
+            let error = view(passes).check_steps(&[]).unwrap_err();
+            assert!(error.starts_with(says), "{error}");
+        }
     }
 
     /// A problem block's links (spec #2838, #2847) are additive: one without

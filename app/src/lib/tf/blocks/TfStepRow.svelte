@@ -15,7 +15,7 @@
   import type { ViewWindow } from "../../ipc/entity";
   import { keyHint } from "../../shell/platform";
   import type { StepsHost } from "./TfBlocks.svelte";
-  import { isLoop, lengthWords, passWords, stepTimes, timesWords, type StepRow } from "./step-by-step";
+  import { isLoop, lengthWords, passHead, stepTimes, timesWords, type StepRow } from "./step-by-step";
 
   export { stepHead, stepHeads, stepKeys, when };
 </script>
@@ -29,8 +29,8 @@
   <td class="tf-sbs-num tf-mono">{#if row.pass === null}{row.column.number ?? ""}{:else}<span aria-hidden="true">{@render chevron(unfolded)}</span>{/if}</td>
   <th class="tf-sbs-step" scope="row">
     {#if row.pass !== null}
-      {@const said = passWords(row.pass)}
-      <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{#if said !== null}<span class="tf-sbs-of">{said}</span>{" "}{/if}<span class="tf-sbs-label tf-mono">{row.column.label}</span></button>
+      {@const { said, label } = passHead(row)}
+      <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{#if said !== null}<span class="tf-sbs-of">{said}</span>{/if}{#if said !== null && label !== null}{" "}{/if}{#if label !== null}<span class="tf-sbs-label tf-mono">{label}</span>{/if}</button>
     {:else}
       <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind tf-dim">{kind}</span>{/if}
     {/if}

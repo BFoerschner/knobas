@@ -5758,10 +5758,19 @@ passes?: Array<StepPass>, };
  */
 export type StepPass = { 
 /**
- * What the pass is told by, such as the batch it worked on (`B03`). Not
- * blank (battery clause 36).
+ * What the pass is told by, such as the batch it worked on (`B03`): a
+ * name, never the word *pass* nor *pass N of M*. Not blank (battery
+ * clause 36). Left out for a pass with no name of its own, which hands
+ * its `number` instead (#2962, 1.16.0). Left out when `None`.
  */
-label: string, 
+label?: string, 
+/**
+ * The pass's own number as a short text, such as `87`, where it has no
+ * `label` (#2962, 1.16.0): the tick says *pass 87*. knobas counts
+ * nothing, so a window can't break it. Never beside a `label`, and not
+ * blank (battery clause 36). Left out when `None`.
+ */
+number?: string, 
 /**
  * The pass the item stands or stopped in has the item's.
  */
@@ -6375,9 +6384,13 @@ export type UrlMatch = { entity_id: string, kind: string, };
  */
 export type ValueColumn = { 
 /**
- * Not blank (battery clause 44).
+ * What it is told by. Not blank (battery clause 44). A loop's pass may
+ * leave it out where it has no name of its own, and hands its `number`
+ * instead (#2962, 1.16.0): a step always has one. A name, never the
+ * word *pass* nor *pass N of M*, which knobas says before it. Left out
+ * when `None`.
  */
-label: string, 
+label?: string, 
 /**
  * How it ended, or stands: drawn on its header, and on the whole column
  * where the item stands in it (the block's `stands`).
@@ -6399,8 +6412,10 @@ state?: Record<string, string[]>,
  * A short text, the order the run reached the step in, such as `9`
  * (spec #2939, #2942, 1.16.0): *Step by step* draws it before the
  * name. The picture's mark for the step carries the same text as its
- * `label`. knobas counts nothing, so a window can't break it. Left out
- * when `None`.
+ * `label`. On a loop's pass with no `label`, the pass's own number
+ * (#2962), said *pass 87*; never beside a pass's `label`, and not blank
+ * (battery clause 44). knobas counts nothing, so a window can't break
+ * it. Left out when `None`.
  */
 number?: string, 
 /**

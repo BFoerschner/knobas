@@ -60,9 +60,10 @@ pub(crate) const CELLS_FROM: Version = Version {
 /// `pick` (#2942), `keys` and `unset` (#2944); a column its `number`,
 /// `kind`, `began` and `ended` (#2942), `loop` and `passes` (#2946),
 /// `keeps` (#2947), `called` and `lines` (#2945); and a write its `side`
-/// and `expression` (#2942), all of spec #2939. A component built
-/// [`Version::before`] it has each dropped ([`trim_steps`]), so it draws as
-/// before.
+/// and `expression` (#2942), all of spec #2939. From it too a steps bar's
+/// tick may leave out its `label` and hand its `number` (#2962). A
+/// component built [`Version::before`] it has each dropped
+/// ([`trim_steps`]), so it draws as before.
 pub(crate) const STEPS_FROM: Version = Version {
     major: 1,
     minor: 16,
@@ -423,13 +424,19 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
 
 /// [`trim_view`] for values by step blocks: before [`STEPS_FROM`], every
 /// field it names, so the block draws as before. A loop's passes go with
-/// it, and what they would say with them.
+/// it, and what they would say with them. A steps bar's tick keeps its
+/// label and drops a `number` (#2962), which an older knobas never read.
 fn trim_steps(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     if !version.before(STEPS_FROM) {
         return;
     }
     view.each_block_mut(|block| {
+        if let Block::Steps { steps, .. } = block {
+            for pass in steps.iter_mut().flat_map(|step| step.passes.iter_mut()) {
+                pass.number = None;
+            }
+        }
         if let Block::ValuesByStep {
             view,
             pick,
@@ -924,6 +931,53 @@ mod tests {
         let mut view = panel();
         trim_view(STEPS_FROM, &mut view);
         assert_eq!(view, panel());
+    }
+
+    /// A steps bar of one loop, its ticks as `passes` hands them.
+    fn ticks(passes: serde_json::Value) -> SourceView {
+        let block = serde_json::json!({ "type": "steps", "steps": [
+            { "name": "Weigh", "tone": "ok", "tip": "Weigh, step", "passes": passes },
+        ] });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Run".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![serde_json::from_value(block).expect("a steps block")],
+        }])
+    }
+
+    /// An unnamed pass (#2962) is 1.16.0: a component built against an
+    /// older minor hands every tick a label, and the bar it draws is the
+    /// same, a stray `number` beside the label dropped, as an older knobas
+    /// read none (clause 36 would refuse it). A 1.16.0 component keeps its
+    /// unnamed ticks' numbers.
+    #[test]
+    fn a_component_before_1_16_hands_every_tick_its_label() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let named = serde_json::json!([
+            { "label": "B01", "tone": "ok" },
+            { "label": "B02", "tone": "err", "tip": "stopped" },
+        ]);
+        let mut view = ticks(named.clone());
+        trim_view(older, &mut view);
+        assert_eq!(view, ticks(named.clone()), "nothing it draws changes");
+        let mut stray = named.clone();
+        stray[1]["number"] = "2".into();
+        let mut view = ticks(stray);
+        trim_view(older, &mut view);
+        assert_eq!(view, ticks(named), "a stray number dropped");
+        let unnamed = serde_json::json!([
+            { "number": "87", "tone": "ok" },
+            { "label": "B02", "tone": "err" },
+        ]);
+        let mut view = ticks(unnamed.clone());
+        trim_view(STEPS_FROM, &mut view);
+        assert_eq!(view, ticks(unnamed));
     }
 
     /// A picture drawn as a dialog, a mark with a detail (spec #2939, #2949).
