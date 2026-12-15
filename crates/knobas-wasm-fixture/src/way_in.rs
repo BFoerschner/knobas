@@ -481,5 +481,4 @@ mod tests {
         assert_eq!(length_words(120_000), "2 min");
         assert_eq!(length_words(3_720_000), "1 h 2 min");
     }
-
 }

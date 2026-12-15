@@ -4299,7 +4299,10 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
             .iter()
             .any(|b| matches!(b, Block::Facts { .. } | Block::FileList { .. }))
     };
-    assert!(!held(&view), "the way in holds no facts or messages: {view:?}");
+    assert!(
+        !held(&view),
+        "the way in holds no facts or messages: {view:?}"
+    );
     // Its problem, out of the way in (#2972).
     as_before_1_17(&mut view);
     let blocks = &view.sections[0].blocks;
@@ -4365,7 +4368,10 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     let running = first_in(source.as_ref(), "running").await;
     let running_at = PageAddress::new(PAGE, format!("transfer/{}", running.key));
     let view = read(running_at.clone()).await;
-    assert!(!held(&view), "the way in holds no facts or messages: {view:?}");
+    assert!(
+        !held(&view),
+        "the way in holds no facts or messages: {view:?}"
+    );
     assert!(
         !view
             .every_block()
