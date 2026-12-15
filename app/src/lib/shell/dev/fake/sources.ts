@@ -15,7 +15,7 @@ import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PipeStep, Sho
 import { fakeLaneDirect, widenLaneForms } from "./views/lane-settings";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
-import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageBranch, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -1104,6 +1104,11 @@ export function handlers(): Handlers {
     page_rows: (args) => {
       const id = String(args["sourceId"] ?? "");
       return fakePageRows(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["table"] ?? ""), (args["keys"] ?? []) as string[]);
+    },
+    // The children of a call tree's row (#2982), as the fixture answers them.
+    page_branch: (args) => {
+      const id = String(args["sourceId"] ?? "");
+      return fakePageBranch(answeredSources().find((source) => source.id === id), id, args["address"] as PageAddress, String(args["key"] ?? ""));
     },
     // A watch's catch-up (#2746): the fake's mirror is its draw, which the fixture's sync keeps current, so nothing
     // is asked.

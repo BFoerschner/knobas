@@ -55,7 +55,7 @@ import type {
   ValuesView,
   WriteOpPayload,
 } from "./generated/sources";
-import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow } from "./generated/entity";
+import type { CallRow, DirectAction, LooseAt, LooseFile, Pace, PageAddress, PageRail, PipeRun, PipeStep, ShownView, SourceView, TableRow } from "./generated/entity";
 
 export type {
   AdapterLimits,
@@ -395,6 +395,15 @@ export function pageOlder(sourceId: string, address: PageAddress, table: string,
  */
 export function pageRows(sourceId: string, address: PageAddress, table: string, keys: readonly string[]): Promise<TableRow[] | null> {
   return invoke<TableRow[] | null>("page_rows", { sourceId, address, table, keys });
+}
+
+/**
+ * The children of the row keyed `key` of `address`'s call tree on source `sourceId` (#2982), read when the reader opens a
+ * row whose children were not sent: the tree's rows, none `here`. A person's read, in the interactive lane; the page
+ * counts it toward the source's four in flight. `null` is no branch read, which the row says.
+ */
+export function pageBranch(sourceId: string, address: PageAddress, key: string): Promise<CallRow[] | null> {
+  return invoke<CallRow[] | null>("page_branch", { sourceId, address, key });
 }
 
 /**

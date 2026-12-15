@@ -1369,6 +1369,26 @@ pub trait Adapter: Sized + 'static {
         Ok(None)
     }
 
+    /// The children of row `key` of `address`'s call tree (1.17.0, #2982):
+    /// `knobas_source::Source::page_branch`. knobas asks when the reader
+    /// opens a row your tree sent with `unsent`. Answer each child as the
+    /// tree draws its rows: keyed apart from every other row of the tree,
+    /// its own children sent or `unsent`, none `here`. A failed read is an
+    /// error, which the row says in place of its children.
+    ///
+    /// The default is `None`, no branch read: the row says its children
+    /// can't be read. A component built against 1.16.0 or earlier answers
+    /// it too.
+    #[cfg(since_1_17)]
+    fn page_branch(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        key: &str,
+    ) -> Result<Option<Vec<knobas_source::call_tree::CallRow>>, SourceError> {
+        let _ = (address, key);
+        Ok(None)
+    }
+
     /// The view of `address` as far as the mirror's `records` can draw it,
     /// reading nothing (1.9.0, #2738): `knobas_source::Source::page_draw`.
     /// `records` are the live items of the kinds your page names in `draws`

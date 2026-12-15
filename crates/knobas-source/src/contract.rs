@@ -1237,6 +1237,19 @@ pub async fn walk_page_views(
     //     see `SourceView::check_loose_fields`. Its item, where it names one,
     //     is held by 43. Held in this loop, the tabs it reads included, and
     //     on every item's detail.
+    // 51. A call tree keeps its shape (#2982, interface 1.17.0): at most one
+    //     a view; its rows keyed apart, each a chip worded and on the page's
+    //     keys or a line with words and nothing else; a state worded; at
+    //     most two quiet values, of the kinds a row draws; children sent or
+    //     unsent, never both, an unsent count not 0; and exactly one row
+    //     `here` -- see `SourceView::check_call_trees` and
+    //     `call_tree::check_rows`. Each row's children that were not sent
+    //     are read once (`Source::page_branch`), a tree the rules refuse
+    //     aside, and the answer is held to the same rules with no row
+    //     `here`, its keys apart from the tree's; it may be no row, but not
+    //     none, which would leave the row's children unread. Held in this loop, the
+    //     tabs it reads included, and on every item's detail, which names no
+    //     keys.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1319,6 +1332,18 @@ pub async fn walk_page_views(
                 if let Err(error) = view.check_loose_fields(&d.direct_actions) {
                     faults.push(format!("page_view of {address:?}: clause 50: {error}"));
                 }
+                // A tree refused is not read further: one past 2,000 rows
+                // would cost a branch read for each of them.
+                if let Err(error) = view.check_call_trees(keys) {
+                    faults.push(format!("page_view of {address:?}: clause 51: {error}"));
+                } else {
+                    faults.extend(
+                        check_branches(s, &address, &view, keys)
+                            .await
+                            .into_iter()
+                            .map(|error| format!("page_view of {address:?}: clause 51: {error}")),
+                    );
+                }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
                     faults.push(format!("page_view of {address:?}: clause 43: {error}"));
@@ -1329,6 +1354,61 @@ pub async fn walk_page_views(
         }
     }
     ViewWalk { read, faults }
+}
+
+/// Clause 51: each row of `view`'s call tree whose children were not sent,
+/// read once by its key, answers rows as the tree's are, none `here`, keyed
+/// apart from the tree's and from each other branch's. No rows is an answer
+/// (the children went since the tree was sent); no branch read (`Ok(None)`)
+/// is a fault, as is a failed read: the reader could never open the row.
+async fn check_branches(
+    s: &dyn crate::Source,
+    address: &crate::page::PageAddress,
+    view: &crate::view::SourceView,
+    keys: &[String],
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    for block in view.every_block() {
+        let crate::view::Block::CallTree { rows } = block else {
+            continue;
+        };
+        let mut seen: std::collections::HashSet<String> = rows
+            .iter()
+            .flat_map(crate::call_tree::CallRow::every_row)
+            .map(|row| row.key.clone())
+            .collect();
+        let unsent: Vec<&str> = rows
+            .iter()
+            .flat_map(crate::call_tree::CallRow::every_row)
+            .filter(|row| row.unsent.is_some())
+            .map(|row| row.key.as_str())
+            .collect();
+        for key in unsent {
+            let on = format!("the branch read of row {key:?}");
+            match s.page_branch(address, key).await {
+                Ok(None) => faults.push(format!(
+                    "{on} answers none: a row sent `unsent` is read by `page_branch` when the \
+                     reader opens it, so answer its children there, or send them in `rows`"
+                )),
+                Ok(Some(branch)) => {
+                    if let Err(error) = crate::call_tree::check_rows(&on, &branch, keys, false) {
+                        faults.push(error);
+                    }
+                    for row in branch.iter().flat_map(crate::call_tree::CallRow::every_row) {
+                        if !seen.insert(row.key.clone()) {
+                            faults.push(format!(
+                                "{on} answers a row keyed {:?}, which the tree or another branch \
+                                 already holds: each row of a tree is keyed apart from every other",
+                                row.key
+                            ));
+                        }
+                    }
+                }
+                Err(error) => faults.push(format!("{on} fails: {error}")),
+            }
+        }
+    }
+    faults
 }
 
 /// Clause 42: handed the counts of the records it is handed, the rail drawn
@@ -2679,6 +2759,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::dire
     }
     if let Err(error) = view.check_loose_fields(direct) {
         panic!("the source view of {id}: clause 50: {error}");
+    }
+    if let Err(error) = view.check_call_trees(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 51: {error}");
     }
     // A detail sends nothing directly (`TfForm` on a detail has no `direct`),
     // so a form there saved by a direct-only action could only be queued,
@@ -4256,6 +4339,24 @@ mod tests {
         /// The same as `DrawsALooseFileField`, its *Save* `save_thing` declared
         /// no direct action (clause 50).
         DrawsALooseFileFieldSavedByAQueuedAction,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws a call tree: a top, the row `here` under it
+        /// and a sibling whose children were not sent, which a branch read
+        /// answers: conforming (clause 51, #2982).
+        DrawsACallTree,
+        /// The same, no row of the tree marked `here` (clause 51).
+        DrawsACallTreeMarkingNoRow,
+        /// The same as `DrawsACallTree`, its branch read answering a row
+        /// `here` (clause 51).
+        DrawsACallTreeWhoseBranchMarksARow,
+        /// The same as `DrawsACallTree`, its branch read answering a row
+        /// keyed as the tree's top is (clause 51).
+        DrawsACallTreeWhoseBranchRepeatsAKey,
+        /// The same as `DrawsACallTree`, its branch read answering no row,
+        /// the children gone since the tree was sent: conforming (clause 51).
+        DrawsACallTreeWhoseBranchIsEmpty,
+        /// The same as `DrawsACallTree`, reading no branch (clause 51).
+        DrawsACallTreeItReadsNoBranchOf,
         /// Declares the source action `add_label` and `ship_label` as a
         /// direct action, which `source_actions` does not list (clause 47,
         /// #2874).
@@ -4539,7 +4640,13 @@ mod tests {
                         | Behavior::DeclaresADirectOnlyCheck
                         | Behavior::DrawsALooseFileField
                         | Behavior::DrawsALooseFileFieldOfNoPath
-                        | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
+                        | Behavior::DrawsALooseFileFieldSavedByAQueuedAction
+                        | Behavior::DrawsACallTree
+                        | Behavior::DrawsACallTreeMarkingNoRow
+                        | Behavior::DrawsACallTreeWhoseBranchMarksARow
+                        | Behavior::DrawsACallTreeWhoseBranchRepeatsAKey
+                        | Behavior::DrawsACallTreeWhoseBranchIsEmpty
+                        | Behavior::DrawsACallTreeItReadsNoBranchOf => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -5188,10 +5295,71 @@ mod tests {
             }
         }
 
+        async fn page_branch(
+            &self,
+            address: &crate::page::PageAddress,
+            key: &str,
+        ) -> Result<Option<Vec<crate::call_tree::CallRow>>, SourceError> {
+            let (key_of, here) = match self.behavior {
+                Behavior::DrawsACallTree => ("c/1", false),
+                Behavior::DrawsACallTreeMarkingNoRow => {
+                    panic!("a tree the battery refuses is not read further")
+                }
+                Behavior::DrawsACallTreeWhoseBranchMarksARow => ("c/1", true),
+                Behavior::DrawsACallTreeWhoseBranchRepeatsAKey => ("a", false),
+                Behavior::DrawsACallTreeWhoseBranchIsEmpty => return Ok(Some(Vec::new())),
+                _ => return Ok(None),
+            };
+            assert_eq!(
+                (address.path.as_str(), key),
+                ("", "c"),
+                "the branch read of the unsent row"
+            );
+            Ok(Some(vec![crate::call_tree::CallRow {
+                here,
+                ..crate::call_tree::CallRow::of(key_of, call_chip("pack"))
+            }]))
+        }
+
         async fn page_view(
             &self,
             address: &crate::page::PageAddress,
         ) -> Result<Option<crate::view::SourceView>, SourceError> {
+            if matches!(
+                self.behavior,
+                Behavior::DrawsACallTree
+                    | Behavior::DrawsACallTreeMarkingNoRow
+                    | Behavior::DrawsACallTreeWhoseBranchMarksARow
+                    | Behavior::DrawsACallTreeWhoseBranchRepeatsAKey
+                    | Behavior::DrawsACallTreeWhoseBranchIsEmpty
+                    | Behavior::DrawsACallTreeItReadsNoBranchOf
+            ) && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let here = self.behavior != Behavior::DrawsACallTreeMarkingNoRow;
+                let top = crate::call_tree::CallRow {
+                    rows: vec![
+                        crate::call_tree::CallRow {
+                            here,
+                            ..crate::call_tree::CallRow::of("b", call_chip("ship"))
+                        },
+                        crate::call_tree::CallRow {
+                            unsent: Some(crate::call_tree::Unsent { count: Some(1) }),
+                            ..crate::call_tree::CallRow::of("c", call_chip("bill"))
+                        },
+                    ],
+                    ..crate::call_tree::CallRow::of("a", call_chip("order"))
+                };
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks: vec![crate::view::Block::CallTree { rows: vec![top] }],
+                    },
+                ])));
+            }
             if self.behavior == Behavior::DrawsTwoTablesNamingNoneBehindTheHost
                 && address.page == "test:thing"
                 && address.path.is_empty()
@@ -7361,6 +7529,71 @@ mod tests {
             Behavior::DeclaresADirectOnlyCheck,
             "descriptor.direct_actions: clause 49: direct action \"check_thing\" is declared direct only \
              and a check",
+        )
+        .await;
+    }
+
+    // -- clause 51: a call tree keeps its shape, its branches too (#2982) -----
+
+    /// A chip of `name` on the test page, opening an address of its own.
+    fn call_chip(name: &str) -> crate::table::Chip {
+        crate::table::Chip {
+            context: "Orders".into(),
+            name: name.into(),
+            count: None,
+            path: Some(format!("thing/{name}")),
+            state: crate::page::ViewState::new(),
+            gone: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_a_call_tree_and_its_branch() {
+        run(Behavior::DrawsACallTree).await.expect(
+            "a call tree with one row here, whose unsent row's branch reads rows of its own",
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_a_call_tree_that_marks_no_row_here() {
+        rejects(
+            Behavior::DrawsACallTreeMarkingNoRow,
+            "clause 51: the call tree marks no row `here`",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_branch_read_that_marks_a_row_here() {
+        rejects(
+            Behavior::DrawsACallTreeWhoseBranchMarksARow,
+            "clause 51: the branch read of row \"c\" marks a row `here`",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_branch_read_whose_row_the_tree_already_holds() {
+        rejects(
+            Behavior::DrawsACallTreeWhoseBranchRepeatsAKey,
+            "clause 51: the branch read of row \"c\" answers a row keyed \"a\", which the tree or \
+             another branch already holds",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn accepts_a_branch_read_that_answers_no_row() {
+        run(Behavior::DrawsACallTreeWhoseBranchIsEmpty)
+            .await
+            .expect("a branch whose children went since the tree was sent answers none");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_call_tree_whose_unsent_row_it_reads_no_branch_of() {
+        rejects(
+            Behavior::DrawsACallTreeItReadsNoBranchOf,
+            "clause 51: the branch read of row \"c\" answers none",
         )
         .await;
     }

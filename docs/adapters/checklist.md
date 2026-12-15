@@ -56,6 +56,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
 - [ ] `page-rail` answers your source's own rows, and the counts in fixed columns, a zero rather than one left out.
 - [ ] A view with several tables gives every table but one an `id`, each its own; a row's `key` is unique within its table.
 - [ ] `page-rows` answers each key you still know as the table `table` names draws its row, whatever the address's view state narrows, and leaves out a key you no longer know.
+- [ ] `page-branch` (1.17.0), if a call tree sends a row `unsent`, answers that row's children keyed apart from every row of the tree, none `here`; the battery's clause 51 passes ([pages.md](pages.md#call-tree)).
 - [ ] `page-older`, if a table names `older`, answers the items of the table `table` names before `before`, newest first, narrowed as that table is, and fewer than `count` at the start.
 - [ ] `page-draw` and `rail-draw` draw from the records with the code `page-view` and `page-rail` use, and answer none where the records cannot draw the address.
 - [ ] `rail-draw-with-counts` (1.12.0) counts the rail from the counts it is handed, not the records, and draws its rows as `rail-draw` does; the battery's clause 42 passes ([pages.md](pages.md#reads-and-draws)).

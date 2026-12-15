@@ -34,6 +34,9 @@ const PAGE_DRAWS_EXPORT: &str = "knobas:adapter/page-draws";
 /// (1.12.0, #2826).
 const RAIL_COUNTS_EXPORT: &str = "knobas:adapter/rail-counts";
 
+/// The interface a call tree's branch read is exported in (1.17.0, #2982).
+const PAGE_BRANCHES_EXPORT: &str = "knobas:adapter/page-branches";
+
 /// The interface a source action sent directly is exported in (1.15.0,
 /// #2874).
 const DIRECT_ACTIONS_EXPORT: &str = "knobas:adapter/direct-actions";
@@ -171,6 +174,8 @@ pub(crate) struct Exports {
     rail_draw_with_counts: Option<ComponentExportIndex>,
     /// `direct-actions.direct-action` (1.15.0, #2874).
     direct_action: Option<ComponentExportIndex>,
+    /// `page-branches.page-branch` (1.17.0, #2982).
+    page_branch: Option<ComponentExportIndex>,
 }
 
 impl Exports {
@@ -193,6 +198,7 @@ impl Exports {
                 DIRECT_ACTIONS_EXPORT,
                 "direct-action",
             )?,
+            page_branch: crate::optional_export(component, PAGE_BRANCHES_EXPORT, "page-branch")?,
         })
     }
 
@@ -432,6 +438,31 @@ pub(crate) async fn page_rows(
         trim_rows(source.adapter().version(), rows);
     }
     Ok(rows)
+}
+
+/// `page-branches.page-branch` where the component exports it (#2982), as
+/// [`page_rows`] reads; and the trait's default, no branch read, where it
+/// does not. An answer that does not decode fails the read, naming the
+/// adapter.
+pub(crate) async fn page_branch(
+    source: &WasmSource,
+    address: &PageAddress,
+    key: &str,
+) -> Result<Option<Vec<knobas_source::call_tree::CallRow>>, SourceError> {
+    let Some(index) = source.adapter().inner.families.pages.page_branch else {
+        return Ok(None);
+    };
+    type Answer = (Result<Option<String>, wit::SourceError>,);
+    let (address, key) = (convert::to_json(address), key.to_owned());
+    let answer = source
+        .optional_read::<(wit::Instance, String, String), Answer>(index, |instance| {
+            (instance, address, key)
+        })
+        .await?;
+    source.decode_named(
+        answer.map_err(convert::error_from(source.needles()))?,
+        "a call tree's branch",
+    )
 }
 
 /// `view`, `source`'s answer, held to its version ([`trim_view`]): what

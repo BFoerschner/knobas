@@ -385,6 +385,67 @@ red: number,
 grey: number, };
 
 /**
+ * One row of a [`Block::CallTree`](crate::view::Block::CallTree), or of a
+ * branch read's answer.
+ *
+ * Every string in it is source text, interpolated.
+ */
+export type CallRow = { 
+/**
+ * Names the row apart from every other of its tree, the rows a branch
+ * read brings included: what a branch read is asked by, and what the
+ * shell keeps a row folded or open by while the reader jumps. The
+ * source's own id, never parsed.
+ */
+key: string, 
+/**
+ * What the row is: a chip in two parts, leading to its `path` and
+ * `state` on the same page and source. A chip with a `count` is the
+ * same thing started that many times, its children the many. `None`
+ * for a line.
+ */
+chip?: Chip, 
+/**
+ * What isn't known, said on a row of its own in place of a chip:
+ * *what started it is no longer on the server*, *looking for what
+ * started it*. A line has no state, no quiet value, no `here` and no
+ * children. `None` for a row with a chip.
+ */
+line?: string, 
+/**
+ * Its state: a word the shell draws by its tone. Left out for none.
+ */
+state?: CallState, 
+/**
+ * Up to [`QUIET_MOST`] values drawn quiet after it, in order: text, a
+ * monospaced id, a number, an instant, a length, a size. Left out when
+ * empty.
+ */
+quiet?: Array<ViewValue>, 
+/**
+ * Its children that were sent, in the source's order. Left out when
+ * empty.
+ */
+rows?: Array<CallRow>, 
+/**
+ * Its children were not sent: the shell reads them when the row is
+ * opened. Never beside `rows`. Left out for a row whose children were
+ * all sent, or that has none.
+ */
+unsent?: Unsent, 
+/**
+ * The item the page shows: drawn marked and leading nowhere, the way
+ * from the top down to it and its own children open. Exactly one row
+ * of a tree; none of a branch read's. Left out when `false`.
+ */
+here?: boolean, };
+
+/**
+ * A row's state: `word` drawn by its `tone`.
+ */
+export type CallState = { word: string, tone: Tone, };
+
+/**
  * One half of the uncommitted diff, as a diff block carries it.
  *
  * Issue #824.
@@ -6406,6 +6467,15 @@ stamp?: string, };
 export type Unfilled = "not_mirrored" | "no_excerpt" | "too_deep" | "cycle";
 
 /**
+ * A row's children that were not sent.
+ */
+export type Unsent = { 
+/**
+ * How many, where the source knows. Never 0. Left out where unknown.
+ */
+count?: number, };
+
+/**
  * One row of a [`ShownView`] whose entity the mirror does not hold yet: its
  * section, its title as drawn, and the id the adapter named for it.
  */
@@ -6923,6 +6993,17 @@ items?: Array<string>, };
  *   draw from the mirror the fields are read-only and *Save* is disabled.
  *   `test` is a source action sent at once for *Test* (#2874). Battery clause
  *   46. `knobas:adapter@1.15.0` and later.
+ * - `call_tree`: Items under the items that started them, one of them the
+ *   item the page shows (#2982; CONTEXT.md *call tree*), which a reader jumps
+ *   up and down in: each a [`CallRow`](crate::call_tree::CallRow) with a
+ *   chip in two parts that leads to an address of the page, a state and up
+ *   to two quiet values, or a line saying what isn't known. The row `here`
+ *   is marked and leads nowhere; the shell opens the block on it, the way
+ *   from the top down to it open and its own children open, and keeps what
+ *   the reader unfolded while they jump. A row whose children were not sent
+ *   says so, with their number where known, and the shell reads them when
+ *   it is opened ([`Source::page_branch`](crate::Source::page_branch)). At
+ *   most one a view. Battery clause 51. `knobas:adapter@1.17.0` and later.
  *
  * Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
  * barrel already exports a time-tracking `Block`.
@@ -7407,7 +7488,12 @@ test?: FormAction,
  * read again. A component built against an earlier minor has it
  * dropped by the host. Left out when `None`.
  */
-after?: { [key in string]: Array<string> }, };
+after?: { [key in string]: Array<string> }, } | { "type": "call_tree", 
+/**
+ * The tops, in the source's order, each with the rows it started
+ * (battery clause 51).
+ */
+rows: Array<CallRow>, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

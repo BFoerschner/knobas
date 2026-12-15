@@ -418,6 +418,8 @@ export type { MarkDetail, MarkShape, PictureMark } from "./generated/entity";
 // A form block's fields and its source actions (spec #2870, #2872).
 export type { FormAction, FormField, FormKind } from "./generated/entity";
 export type { DirectAction, DirectField, DirectLine } from "./generated/entity";
+// A call tree block's rows (#2982): items under the items that started them, and a row's children not sent.
+export type { CallRow, CallState, Unsent } from "./generated/entity";
 
 /**
  * The most rows `list_entities` and `room_suggestions` answer in one read:

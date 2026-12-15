@@ -81,6 +81,8 @@ function holdBlock(block: ViewBlock): ViewBlock {
     case "values_by_step":
     // A mark's press sets a view state (#2866): it writes nothing.
     case "picture":
+    // A row's press opens an address, and a branch is read on a press (#2982): it writes nothing.
+    case "call_tree":
     // What it arranges is walked on its own.
     case "columns":
     case "stack":

@@ -2105,6 +2105,31 @@ pub async fn page_rows(
     Ok(lent.source.page_rows(&address, table, keys).await?)
 }
 
+/// The children of row `key` of `address`'s call tree on source
+/// `source_id` (#2982, [`knobas_source::Source::page_branch`]): what the
+/// page reads when the reader opens a row whose children were not sent.
+/// Read live, stored nowhere. `None` is no branch read.
+///
+/// # Errors
+///
+/// [`SourcesError::NotFound`] for an id no source is configured under; the
+/// build's failures; the adapter's own failure.
+pub async fn page_branch(
+    pool: &PgPool,
+    secrets: &Arc<dyn SecretStore>,
+    registry: &Arc<dyn AdapterRegistry>,
+    live: &LiveSources,
+    source_id: &str,
+    address: &knobas_source::page::PageAddress,
+    key: &str,
+) -> Result<Option<Vec<knobas_source::call_tree::CallRow>>, SourcesError> {
+    let lent = live
+        .source_of(pool, secrets, registry, source_id.to_owned())
+        .await?;
+    let address = kept_address(lent.source.as_ref(), address);
+    Ok(lent.source.page_branch(&address, key).await?)
+}
+
 /// The most keys one read of a table's rows by key hands the source (#2766),
 /// as [`super::page_draw::OLDER_ROWS_MAX`] bounds a read past the mirror.
 pub const PAGE_ROWS_KEYS_MAX: usize = 200;

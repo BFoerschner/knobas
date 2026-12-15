@@ -1728,6 +1728,7 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         without_recovery_links(view);
         without_window_links(view);
         without_narrowing(view);
+        without_call_trees(view);
     }
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
     for (_, view) in &mut then {
@@ -1802,6 +1803,15 @@ fn without_manifest(view: &mut SourceView) {
             without_column(columns, rows, at);
         }
     });
+}
+
+/// `view` without its call tree (#2982), which only the 1.17.0 build draws.
+fn without_call_trees(view: &mut SourceView) {
+    for section in &mut view.sections {
+        section
+            .blocks
+            .retain(|block| !matches!(block, Block::CallTree { .. }));
+    }
 }
 
 /// `view` without a values by step block's `earlier` and `later` (#2959),
@@ -2701,6 +2711,7 @@ async fn the_guide_s_examples_of_a_transfer_s_blocks_are_the_fixture_s_answers()
         ("File list", 1),
         ("Values by step", 2),
         ("Picture", 1),
+        ("Call tree", 1),
     ] {
         let section = GUIDE
             .split("\n### ")
@@ -4186,9 +4197,13 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
         },
         Block::Facts { facts },
         Block::FileList { opens: Some(_), .. },
+        Block::CallTree { .. },
     ] = &blocks[..]
     else {
-        panic!("a head, its steps, a problem, its facts, then its messages short: {view:?}");
+        panic!(
+            "a head, its steps, a problem, its facts, its messages short, then its call tree: \
+             {view:?}"
+        );
     };
     assert!(head_facts.is_empty(), "the facts are the Overview's");
     assert_eq!(*heading, word(&failed, 5), "the step it failed at");
@@ -4238,6 +4253,7 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
         },
         Block::Facts { facts },
         Block::FileList { .. },
+        Block::CallTree { .. },
     ] = &view.sections[0].blocks[..]
     else {
         panic!("a running one has no problem: {view:?}");

@@ -8,7 +8,8 @@
   and entity lists, a log as text, an `actions` block as small buttons, an
   adapter page's head with its crumbs, title, state chip, facts, toolbar and tabs,
   its table of typed columns (`TfBlockTable.svelte`) and its filters (`TfBlockFilters.svelte`), a note,
-  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), a picture with its marks (#2866), a form with its *Save* (#2872), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
+  a file list with the viewer beside its picked loose file (#2842), what an item held by step (#2862), a picture with its marks (#2866), a form with its *Save* (#2872), a call tree that
+  the reader jumps up and down in (#2982), and the blocks that arrange others (#2731): columns on typed tracks, a stack, and a side panel that
   stays in view. An arrangement draws what it holds with this same renderer and the same host, each
   block in a box marked with its place (`data-block`), and stacks in reading order on a narrow window
   (`size.ts`, `arranged`). A block of a type it has no drawing for is named, not drawn. Every string of a
@@ -30,6 +31,7 @@
   import type { DirectField } from "../../ipc/entity";
   import type { ValuesPlace } from "./values-views";
   import type { ListWords } from "./list-words.svelte";
+  import type { BranchRead, TreeKeep } from "./call-tree.svelte";
 
   /**
    * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
@@ -207,6 +209,19 @@
      * block would be held to the block's box. Absent on a detail, which sends nothing directly.
      */
     confirm?: ((ask: { title: string; body: string; primary: string }) => Promise<boolean>) | undefined;
+    /**
+     * A call tree's (#2982): what the page keeps of it while the reader jumps from row to row, and the read of a row's
+     * children on the address drawn. Absent on a detail, whose tree keeps its own folds and reads no branch.
+     */
+    callTree?: CallTreeHost | undefined;
+  }
+
+  /** What a call tree asks of its page (#2982). */
+  export interface CallTreeHost {
+    /** What the page keeps of the tree for the source it stands on: one, whatever address of the source draws it. */
+    keep: () => TreeKeep;
+    /** Read the children of a row on the address drawn, one of the source's four in flight. */
+    branch: BranchRead;
   }
 
   /** What the page keeps of a *values by step* block: the view the reader picked (#2863), for every item of it, and where they stood, per address. */
@@ -311,6 +326,7 @@
   import TfValuesByStep from "./TfValuesByStep.svelte";
   import TfPicture from "./TfPicture.svelte";
   import TfForm from "./TfForm.svelte";
+  import TfCallTree from "./TfCallTree.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, PANEL } from "./size";
@@ -495,6 +511,9 @@
     {#key `${host.drawn?.() ?? ""}\u0000${block.item ?? ""}`}
       <TfForm {block} {host} />
     {/key}
+  {:else if block.type === "call_tree"}
+    <!-- Items under the items that started them (#2982): the page keeps its folds and branches as the reader jumps in it. -->
+    <TfCallTree {block} {host} />
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}
