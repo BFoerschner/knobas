@@ -4,7 +4,7 @@
   Each view draws the rest of its row after the head, and the rest of the table's head after `stepHeads`.
 
   - **The head**: the fold, the step's number as the adapter hands it (a pass's fold in its place, set in under its
-    loop), its name with how often a loop ran and its kind, or a pass's words and name, *Began* and *Took*. `under`
+    loop), its name with how often a loop ran and its kind (quieter and in the text's weight, giving way first where room is short, #2976), or a pass's words and name, *Began* and *Took*. `under`
     stands under the name, as *Step by step*'s errors and warnings do.
   - **The table's head**: the five cells over a row's head, so a cell added to the head is added to both views at once.
   - **When**: an instant as `whenWords` says it, its milliseconds drawn quieter: a row's *Began*, a write's *At*.
@@ -32,7 +32,8 @@
       {@const { said, label } = passHead(row.pass, row.column)}
       <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{#if said !== null}<span class="tf-sbs-of">{said}</span>{/if}{#if said !== null && label !== null}{" "}{/if}{#if label !== null}<span class="tf-sbs-label tf-mono">{label}</span>{/if}</button>
     {:else}
-      <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind tf-dim">{kind}</span>{/if}
+      <!-- The name whole first, then as much of the kind as fits (#2976): the kind gives way before the name does. -->
+      <span class="tf-sbs-head"><button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind" title={kind}>{kind}</span>{/if}</span>
     {/if}
     {@render under?.()}
   </th>
