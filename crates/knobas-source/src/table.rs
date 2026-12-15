@@ -78,6 +78,63 @@ pub enum ViewValue {
         #[ts(as = "Option<Vec<SpanPiece>>", optional)]
         pieces: Vec<SpanPiece>,
     },
+    /// Name and value pairs, such as a process's business keys (#2974,
+    /// `knobas:adapter@1.17.0` and later): each its name quiet and its value
+    /// strong, side by side, an empty value said *empty*. A table with such
+    /// a column is two lines high. At most [`PAIRS_MOST`], each name not
+    /// blank and apart from the cell's others (battery clause 48).
+    Pairs { pairs: Vec<Pair> },
+}
+
+/// One pair of a [`ViewValue::Pairs`] cell (#2974): a name, such as a
+/// business key's (`orderNo`), and the value it holds, `""` for none.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct Pair {
+    pub name: String,
+    pub value: String,
+}
+
+/// The most pairs one [`ViewValue::Pairs`] cell holds (#2974): a row is two
+/// lines high, and a cell past what it can show says nothing more.
+pub const PAIRS_MOST: usize = 16;
+
+/// The column kinds the reader's words may be matched against (#2974): those
+/// whose cells hold words. A state is narrowed by the pills.
+pub const SEARCHED_KINDS: [ColumnKind; 5] = [
+    ColumnKind::Text,
+    ColumnKind::Mono,
+    ColumnKind::Key,
+    ColumnKind::Chip,
+    ColumnKind::Pairs,
+];
+
+/// Whether `pairs`, a [`ViewValue::Pairs`] cell at `on`, keeps its shape
+/// (#2974, battery clause 48): at most [`PAIRS_MOST`] pairs, each name not
+/// blank and apart from the others.
+///
+/// # Errors
+///
+/// The first rule it breaks, in words.
+pub fn check_pairs(on: &str, pairs: &[Pair]) -> Result<(), String> {
+    if pairs.len() > PAIRS_MOST {
+        return Err(format!(
+            "the pairs of {on} are {}, past the {PAIRS_MOST} a cell holds",
+            pairs.len()
+        ));
+    }
+    for (at, pair) in pairs.iter().enumerate() {
+        if pair.name.trim().is_empty() {
+            return Err(format!("pair {at} of {on} has a blank name"));
+        }
+        if pairs[..at].iter().any(|before| before.name == pair.name) {
+            return Err(format!(
+                "pair {at} of {on} is named {:?}, as a pair before it is",
+                pair.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A chip in two parts (spec #2939, #2941, `knobas:adapter@1.16.0` and
@@ -240,6 +297,8 @@ pub enum ColumnKind {
     Chip,
     /// [`ViewValue::Span`]s, drawn on one scale (1.16.0, #2941).
     Span,
+    /// [`ViewValue::Pairs`] (1.17.0, #2974).
+    Pairs,
 }
 
 /// A length the adapter gives as numbers, never as a style (spec #2719,
@@ -286,6 +345,15 @@ pub struct TableColumn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub grain: Option<String>,
+    /// The reader's words are matched against this column's cells (#2974,
+    /// `knobas:adapter@1.17.0` and later): as they type in the filters'
+    /// search, knobas narrows the rows it holds, with no read, best match
+    /// first. Only on a column of [`SEARCHED_KINDS`], in the table that names
+    /// no `id`, in a view whose filters block has a search (battery clause
+    /// 48). Left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub searched: bool,
 }
 
 /// The one [`TableColumn::grain`] there is (#2976): an `instant` column

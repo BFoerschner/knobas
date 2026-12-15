@@ -1782,12 +1782,14 @@ fn as_before_1_16(view: &mut SourceView) {
                             kind: ColumnKind::Text,
                             width: Some(Size::Wrap { px: 64 }),
                             grain: None,
+                            searched: false,
                         },
                         (_, ColumnKind::Span) => TableColumn {
                             label: "Started".into(),
                             kind: ColumnKind::Instant,
                             width: px(84),
                             grain: None,
+                            searched: false,
                         },
                         ("Transfer", _) => TableColumn {
                             width: Some(Size::Between {

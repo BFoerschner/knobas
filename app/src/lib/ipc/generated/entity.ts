@@ -957,7 +957,7 @@ export type Column = { width: Size | null, block: ViewBlock, };
  * header reads. A cell holding another kind of value is drawn as its own
  * value says.
  */
-export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps" | "chip" | "span";
+export type ColumnKind = "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" | "steps" | "chip" | "span" | "pairs";
 
 /**
  * How a reader comments on a [`Block::Diff`]'s lines (issue #709).
@@ -2452,7 +2452,16 @@ label: string,
  * options. `None`, the default and all an older component sends, is a
  * search with no choice. Left out on the wire when `None`.
  */
-field?: SearchField, };
+field?: SearchField, 
+/**
+ * The read that asks the source, where the view's list narrows locally
+ * (#2974, `knobas:adapter@1.17.0` and later): beside a table column
+ * marked `searched` the search's box narrows the rows held and reads
+ * nothing, and the table's foot offers this way on, which sets `ask`'s
+ * key to the words typed and reads. `field`, where given, is drawn with
+ * it. Battery clause 41. Left out when `None`.
+ */
+ask?: SearchAsk, };
 
 /**
  * A source action a [`Block::Form`] sends (spec #2870): *Save*, which is
@@ -4216,6 +4225,12 @@ counts: Array<RailCount>, };
 export type PageTab = { name: string, key: string, value: string | null, };
 
 /**
+ * One pair of a [`ViewValue::Pairs`] cell (#2974): a name, such as a
+ * business key's (`orderNo`), and the value it holds, `""` for none.
+ */
+export type Pair = { name: string, value: string, };
+
+/**
  * Which panel a [`DocBlock::Panel`] is.
  */
 export type PanelKind = "info" | "note" | "warning" | "tip";
@@ -5358,6 +5373,14 @@ tests: Array<RunTest>,
 truncated: boolean, };
 
 /**
+ * The way from a list narrowed locally to the source's own search (#2974):
+ * a button worded `label`, *Ask the server for a business key*, that sets
+ * key `key` to the words typed. A key the page names, apart from the
+ * search's own and its field's.
+ */
+export type SearchAsk = { key: string, label: string, };
+
+/**
  * The choice of field of a [`FilterSearch`] (#2824, interface 1.12.0
  * only): one of `options`, key `key`'s one value, drawn joined to the
  * search field before it. A source that filters by a named field (a
@@ -5870,7 +5893,16 @@ width: Size | null,
  * table never says the millisecond: a record read that finely is a
  * timeline. Left out when `None`.
  */
-grain?: string, };
+grain?: string, 
+/**
+ * The reader's words are matched against this column's cells (#2974,
+ * `knobas:adapter@1.17.0` and later): as they type in the filters'
+ * search, knobas narrows the rows it holds, with no read, best match
+ * first. Only on a column of [`SEARCHED_KINDS`], in the table that names
+ * no `id`, in a view whose filters block has a search (battery clause
+ * 48). Left out when `false`.
+ */
+searched?: boolean, };
 
 /**
  * That a [`Block::Table`](crate::view::Block::Table) reads its rows past
@@ -7053,7 +7085,15 @@ no_match: string | null,
  * the reader reaches the table's end (#2747), on an adapter page.
  * `None`, the default, is a table whose rows are all its answer's.
  */
-older?: TableOlder, } | { "type": "filters", 
+older?: TableOlder, 
+/**
+ * How many rows the source holds for the view state handed, where it
+ * holds more than it sent (#2974, `knobas:adapter@1.17.0` and
+ * later): a narrowed table's foot says *The server holds about
+ * 3,000.* Not below the rows sent (battery clause 48). Left out when
+ * `None`.
+ */
+total?: number, } | { "type": "filters", 
 /**
  * In the order drawn; pills of one key draw as one group.
  */
@@ -7448,7 +7488,7 @@ export type ViewValue = { "type": "state", word: string, tone: Tone, } | { "type
 /**
  * Left out when empty.
  */
-pieces?: Array<SpanPiece>, };
+pieces?: Array<SpanPiece>, } | { "type": "pairs", pairs: Array<Pair>, };
 
 /**
  * Which part of a longer whole a block covers (spec #2857), both ends from 0

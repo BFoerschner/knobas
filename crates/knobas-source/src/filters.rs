@@ -53,6 +53,26 @@ pub struct FilterSearch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub field: Option<SearchField>,
+    /// The read that asks the source, where the view's list narrows locally
+    /// (#2974, `knobas:adapter@1.17.0` and later): beside a table column
+    /// marked `searched` the search's box narrows the rows held and reads
+    /// nothing, and the table's foot offers this way on, which sets `ask`'s
+    /// key to the words typed and reads. `field`, where given, is drawn with
+    /// it. Battery clause 41. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ask: Option<SearchAsk>,
+}
+
+/// The way from a list narrowed locally to the source's own search (#2974):
+/// a button worded `label`, *Ask the server for a business key*, that sets
+/// key `key` to the words typed. A key the page names, apart from the
+/// search's own and its field's.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct SearchAsk {
+    pub key: String,
+    pub label: String,
 }
 
 /// The choice of field of a [`FilterSearch`] (#2824, interface 1.12.0

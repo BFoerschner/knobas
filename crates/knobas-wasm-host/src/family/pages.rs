@@ -103,6 +103,17 @@ pub(crate) const WORDS_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a table may be narrowed as the reader types
+/// (#2974): a column marked `searched`, a table's `total`, a search's `ask`,
+/// and the `pairs` cell. A component built [`Version::before`] it has each
+/// dropped ([`trim_narrowing`], [`trim_rows`]), a pairs cell an empty cell in
+/// its place, so its list draws as before.
+pub(crate) const NARROW_FROM: Version = Version {
+    major: 1,
+    minor: 17,
+    patch: 0,
+};
+
 /// The version from which a picture block says its `dialog` and a mark its
 /// `detail` (spec #2939, #2949): a component built [`Version::before`] it
 /// has both dropped ([`trim_pictures`]), so its picture is drawn inline.
@@ -450,7 +461,8 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     trim_window_links(version, view);
     trim_words(version, view);
     trim_forms(version, view);
-    if version.before(CELLS_FROM) {
+    trim_narrowing(version, view);
+    if version.before(NARROW_FROM) {
         view.each_block_mut(|block| {
             if let Block::Table { rows, .. } = block {
                 trim_rows(version, rows);
@@ -555,6 +567,29 @@ fn trim_words(version: Version, view: &mut SourceView) {
     });
 }
 
+/// [`trim_view`] for a list narrowed as the reader types (#2974): before
+/// [`NARROW_FROM`] a column's `searched`, a table's `total` and a search's
+/// `ask` are dropped; [`trim_rows`] empties its pairs cells.
+fn trim_narrowing(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(NARROW_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| match block {
+        Block::Table { columns, total, .. } => {
+            *total = None;
+            columns
+                .iter_mut()
+                .for_each(|column| column.searched = false);
+        }
+        Block::Filters {
+            search: Some(search),
+            ..
+        } => search.ask = None,
+        _ => {}
+    });
+}
+
 /// [`trim_view`] for pictures: before 1.16.0 ([`DIALOG_FROM`], #2949) a
 /// picture's `dialog` and each mark's `detail` are dropped, so the picture
 /// is drawn inline as before.
@@ -611,11 +646,13 @@ fn trim_forms(version: Version, view: &mut SourceView) {
 /// columns.
 pub(crate) fn trim_rows(version: Version, rows: &mut [TableRow]) {
     use knobas_source::view::ViewValue;
-    if !version.before(CELLS_FROM) {
-        return;
-    }
     for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
-        if matches!(cell, Some(ViewValue::Chip(_) | ViewValue::Span { .. })) {
+        let gone = match cell {
+            Some(ViewValue::Chip(_) | ViewValue::Span { .. }) => version.before(CELLS_FROM),
+            Some(ViewValue::Pairs { .. }) => version.before(NARROW_FROM),
+            _ => false,
+        };
+        if gone {
             *cell = None;
         }
     }
@@ -1117,6 +1154,66 @@ mod tests {
         let mut view = worded();
         trim_view(WORDS_FROM, &mut view);
         assert_eq!(view, worded());
+    }
+
+    /// A list narrowed as the reader types is 1.17.0 (#2974): a 1.16.0
+    /// component's columns are searched by nobody, its table says no total,
+    /// its search no `ask`, and its pairs cells are empty cells in their
+    /// place, in its view and in its rows read by key; a 1.17.0 component
+    /// keeps all of them.
+    #[test]
+    fn a_component_before_1_17_narrows_no_list_as_the_reader_types() {
+        use knobas_source::view::{Block, ViewValue};
+        let narrowed = || {
+            let blocks = serde_json::json!([
+                { "type": "filters", "search": { "key": "q", "label": "Find",
+                    "ask": { "key": "ask", "label": "Ask the server" } } },
+                { "type": "table", "empty": "None.", "no_match": null, "total": 3000,
+                  "columns": [{ "label": "Keys", "kind": "pairs", "searched": true },
+                              { "label": "Bay", "kind": "number" }],
+                  "rows": [{ "key": "1", "cells": [
+                      { "type": "pairs", "pairs": [{ "name": "orderNo", "value": "RW-1" }] },
+                      { "type": "number", "number": 4 },
+                  ] }] },
+            ]);
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Scenario".into(),
+                count: None,
+                deferred: false,
+                blocks: serde_json::from_value(blocks).expect("the blocks"),
+            }])
+        };
+        let older = Version {
+            major: 1,
+            minor: 16,
+            patch: 0,
+        };
+        let mut view = narrowed();
+        trim_view(older, &mut view);
+        let json = serde_json::to_value(&view).expect("json");
+        let blocks = &json["sections"][0]["blocks"];
+        assert_eq!(blocks[0]["search"].get("ask"), None, "{json}");
+        assert_eq!(blocks[1].get("total"), None, "{json}");
+        assert_eq!(blocks[1]["columns"][0].get("searched"), None, "{json}");
+        assert_eq!(
+            blocks[1]["rows"][0]["cells"][0],
+            serde_json::Value::Null,
+            "{json}"
+        );
+        assert_eq!(
+            blocks[1]["rows"][0]["cells"][1]["number"], 4,
+            "the rest kept: {json}"
+        );
+        let Some(Block::Table { mut rows, .. }) = narrowed().every_block().pop().cloned() else {
+            panic!("the table");
+        };
+        trim_rows(older, &mut rows);
+        assert_eq!(rows[0].cells[0], None, "a row read by key too");
+        assert_eq!(rows[0].cells[1], Some(ViewValue::Number { number: 4 }));
+        let mut view = narrowed();
+        trim_view(NARROW_FROM, &mut view);
+        assert_eq!(view, narrowed());
     }
 
     /// A picture drawn as a dialog, a mark with a detail (spec #2939, #2949).
