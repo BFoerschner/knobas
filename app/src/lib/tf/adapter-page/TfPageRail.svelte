@@ -2,11 +2,12 @@
   An adapter page's rail (spec #2719, #2735): one tree, each source that fills the page's role a top row named as the
   reader named it in Settings, and under it the rows its adapter answered for it (`rail.svelte.ts`). The rail of Builds
   (`.tf-pl`): one-line rows indented by depth, a fold's chevron, a mark by the tone of what is in a row, and the row
-  picked drawn as the rail's pill. A row's name opens its address; the chevron beside it folds it, and on a source's row
-  shuts the source, which is then not read. Folds and shut sources are kept per page. Up to three counts stand in
-  fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope with that state on. A
-  row's right-click menu is the scope's (#2753): one that is a parent of an expiring kind's items offers *Keep
-  finished…*, which the page opens in the shell's dialog.
+  picked drawn as the rail's pill. A press on a row with rows under it opens its address and toggles its fold (#2971),
+  on a source's row shutting or opening the source, which is not read while shut; the chevron folds alone, a count opens
+  its own address, and a press that opens elsewhere folds nothing. Folds and shut sources are kept per page. Up to
+  three counts stand in fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope
+  with that state on. A row's right-click menu is the scope's (#2753): one that is a parent of an expiring kind's items
+  offers *Keep finished…*, which the page opens in the shell's dialog.
 -->
 <script module lang="ts">
   import type { Tone } from "../../ipc/entity";
@@ -62,6 +63,23 @@
       memory.setOpen(line.key, !line.open);
     }
   }
+
+  /**
+   * A press on a row (#2971): anywhere but its chevron and its counts it opens the row's address and toggles its fold.
+   * The name is the row's link and goes its own way; a press on the row's free end goes through it, so the shell sees a
+   * plain press of the link. `Enter` on the name is a click too. A press that opens elsewhere (Ctrl, ⌘, ⇧, ⌥) folds
+   * nothing, and the middle button sends no click.
+   */
+  function press(line: Row, event: MouseEvent & { currentTarget: HTMLElement }) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const at = event.target as Element;
+    const name = event.currentTarget.querySelector<HTMLAnchorElement>(".tf-prl-nm");
+    if (name === null || !name.contains(at)) {
+      if (at.closest("button, a[href]") === null) name?.click();
+      return;
+    }
+    fold(line);
+  }
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
@@ -79,11 +97,14 @@
         {#if line.kind === "note"}
           <p class="tf-pl-note tf-prl-note">{line.text}</p>
         {:else}
+          <!-- The row's keys are its name's, a link: `Enter` on it is a click, which folds as a press does. -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div
             class="tf-tr tf-pi tf-prl-row tf-d{line.depth}"
             class:tf-prl-top={line.top}
             aria-current={line.key === picked ? "true" : undefined}
             data-key={line.key}
+            onclick={(event) => press(line, event)}
             {@attach menuThing(() => ({ kind: "scope", label: line.label, keep: line.entity === null ? null : () => onkeep(line) }), { claims: true })}
           >
             {#if line.open !== null}
@@ -98,7 +119,7 @@
               <span class="tf-prl-gap" aria-hidden="true"></span>
             {/if}
             {#if line.tone !== null}<TfRunGlyph tone={glyphOf(line.tone)} word={MARK_WORDS[line.tone]} />{/if}
-            <a class="tf-pi-nm tf-prl-nm" class:tf-fold-nm={line.top} href={line.href}>{line.label}</a>
+            <a class="tf-pi-nm tf-prl-nm" class:tf-fold-nm={line.top} href={line.href} aria-expanded={line.open ?? undefined}>{line.label}</a>
             <!-- Its counts in fixed columns (#2736), Builds' bubbles: each opens the row's scope with that state's pill on. -->
             <span class="tf-pl-ub tf-prl-ub"
               >{#each line.counts as cell, c (c)}{#if cell === null || cell.count <= 0}<span class="tf-ub tf-ub-0"></span>{:else}<a

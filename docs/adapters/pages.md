@@ -78,7 +78,7 @@ The rail stacks every source that fills the role, each a top row knobas names. Y
 ```
 
 - A row is a scope: its `path` and `state` are the address it opens. The row whose address the page stands on is drawn picked, so name the scope as a key of your view state and narrow the view's table by it.
-- `rows` fold under their parent; `folded` starts the fold shut; knobas remembers the reader's folds by `key`.
+- `rows` fold under their parent; `folded` starts the fold shut; knobas remembers the reader's folds by `key`. A press on a row that has rows under it, or on a source's top row, opens its address and toggles its fold: a first press on an open row folds it, the next unfolds it, and the page stays on the row. The chevron folds without opening the address. A press on a count, on a row with nothing under it, or with Ctrl, ⌘, ⇧ or ⌥ held folds nothing. A shut top row is a source knobas reads nothing of until it is opened again.
 - `counts`, up to three, are bubbles in fixed columns by their place in the list. Keep a column's tone the same down the rail and give a zero rather than leave one out. knobas sums nothing: a group's counts are yours. The rail's own `counts` are the source's top row's.
 - `entity` names the item a row is a scope of. Where that item is the parent of a kind that expires, the row's menu offers *Keep finished…*.
 - knobas draws at most 7 levels and 500 rows a source.

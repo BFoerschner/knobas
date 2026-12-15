@@ -255,3 +255,63 @@ test("a run queued here says queued on the rail at once; its row is read again w
   forgetEchoes();
 });
 
+
+test("a press on a folder's row selects it and toggles its fold, picked or not; its chevron folds it alone (#2971)", async () => {
+  draw(["recent"]);
+  await settle();
+  const fold = () => target.querySelector<HTMLDetailsElement>(".tf-pl-fold")!;
+  const summary = () => fold().querySelector("summary")!;
+  const name = () => fold().querySelector<HTMLElement>(".tf-fold-nm")!;
+  // The name stands 40 px in: a press left of it is on the chevron.
+  const left = (el: HTMLElement) => vi.spyOn(el, "getBoundingClientRect").mockReturnValue(new DOMRect(40, 0, 80, 26));
+  const press = (on: Element, init: MouseEventInit = {}) => {
+    on.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1, clientX: 60, ...init }));
+    flushSync();
+  };
+  const was = fold().open;
+
+  left(name());
+  press(name());
+  await settle();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Payout");
+  expect(fold().open, "the first press toggles the fold, whether it stood open or shut").toBe(!was);
+
+  left(name());
+  press(name());
+  await settle();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Payout");
+  expect(fold().open, "a second press on the picked folder toggles it back").toBe(was);
+
+  // On its count, beside the name, as on the name.
+  location.hash = "#/builds/recent";
+  await settle();
+  left(name());
+  press(fold().querySelector(".tf-fold-n")!, { clientX: 130 });
+  await settle();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Payout");
+  expect(fold().open).toBe(!was);
+
+  // On the chevron, left of the name: it folds alone and selects nothing.
+  location.hash = "#/builds/recent";
+  await settle();
+  left(name());
+  press(summary(), { clientX: 10 });
+  await settle();
+  expect(location.hash).toBe("#/builds/recent");
+  expect(fold().open).toBe(was);
+
+  // Ctrl, ⌘ or ⇧ held: nothing.
+  for (const key of ["ctrlKey", "metaKey", "shiftKey"] as const) {
+    left(name());
+    press(name(), { [key]: true });
+    await settle();
+    expect(location.hash, key).toBe("#/builds/recent");
+    expect(fold().open, key).toBe(was);
+  }
+
+  // `Enter` on the folder's row does as a press on it.
+  summary().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await settle();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Payout");
+  expect(fold().open).toBe(!was);
+});

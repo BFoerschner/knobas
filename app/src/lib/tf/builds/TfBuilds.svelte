@@ -498,9 +498,12 @@
   function isScope(f: Fold): boolean {
     return folderPath !== null && f.path.length === folderPath.length && f.path.every((part, at) => part === folderPath[at]);
   }
-  /** Select a folder: its table, and the fold opened as the reader's own toggle (the mockup's *Interactions*). */
-  function selectFold(f: Fold): void {
-    remembered.set(f.key, true);
+  /**
+   * Select a folder: its table, and its fold toggled from `drawnOpen`, how it stands drawn, as the reader's own toggle
+   * (#2971: every press on its name or `Enter` toggles, picked or not; the mockup's *Interactions* only opened it).
+   */
+  function selectFold(f: Fold, drawnOpen: boolean): void {
+    remembered.set(f.key, !drawnOpen);
     foldPicked = runScopeHash({ kind: "folder", path: f.path });
     location.hash = runScopeHash({ kind: "folder", path: f.path });
   }
@@ -575,6 +578,22 @@
     if (open !== foldOpen(remembered.get(f.key), f, selected?.entity_id ?? null, narrowed)) remembered.set(f.key, open);
   }
 
+  /**
+   * A press on a folder's row (#2971, `docs/decisions/2026-12-15-a-press-on-a-rail-row-folds-it-too.md`): from the
+   * name's left edge on (the name, its count, its bubbles) it selects the folder and toggles its fold; left of the name,
+   * on the chevron, it folds alone. Alt with a press folds everything under it (#2521). Ctrl, ⌘ or ⇧ with a press do
+   * nothing: a folder is not a link, and has nowhere else to open. The fold is set here, never by the summary's own
+   * toggle, which would come a frame later.
+   */
+  function pressFold(f: Fold, drawnOpen: boolean, event: MouseEvent & { currentTarget: HTMLElement }) {
+    if (isAltClick(event)) return altFold(f, drawnOpen, event);
+    event.preventDefault();
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const name = event.currentTarget.querySelector(".tf-fold-nm");
+    if (name !== null && event.clientX < name.getBoundingClientRect().left) remembered.set(f.key, !drawnOpen);
+    else selectFold(f, drawnOpen);
+  }
+
   /** Alt+click on a Builds folder toggles it and every nested folder under it. */
   function altFold(f: Fold, isOpen: boolean, event: MouseEvent) {
     if (!isAltClick(event)) return;
@@ -646,10 +665,11 @@
         else if (open && drawn[at + 1] !== undefined && depthOf(drawn[at + 1]!) > depthOf(row)) next = drawn[at + 1];
         break;
       case "Enter": {
-        // A fold's Enter selects it (the mockup's *Interactions*); Right and Left open and shut it. A pipeline's link goes.
+        // A fold's Enter selects it and toggles it, as a press on its name (#2971); Right and Left open and shut it. A
+        // pipeline's link goes.
         const f = fold === undefined ? undefined : foldsByKey().get(fold);
         if (f === undefined) return;
-        selectFold(f);
+        selectFold(f, open);
         break;
       }
       case "ArrowLeft":
@@ -823,16 +843,9 @@
   <!-- The summary alone: a fold's rows follow it while it is open, and a closed one has none (#2200's class, #2211). -->
   <details class="tf-pl-fold" {open} ontoggle={(event) => rememberFold(f, event)} {@attach win.row(key)}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-    <!-- Its name selects it and opens it; a press beside the name folds it (#2570, the mockup's *Interactions*). -->
+    <!-- A press on its row selects it and toggles its fold; its chevron folds it alone (#2971). -->
     <summary class={`tf-tr tf-tfold ${indent(depth)}`} data-fold={f.key} aria-current={isScope(f)} title={`${f.path[0] === REPO_FOLDER ? f.name : f.path.slice(1).join(" › ")}\n${f.count === 1 ? "1 pipeline" : `${f.count} pipelines`}`}
-      onclick={(event) => {
-        if (!isAltClick(event) && (event.target as Element).closest(".tf-fold-nm")) {
-          event.preventDefault();
-          selectFold(f);
-          return;
-        }
-        altFold(f, open, event);
-      }}
+      onclick={(event) => pressFold(f, open, event)}
       {@attach menuThing(() => {
         const under = foldPipelines(f);
         return { kind: "pipeline-folder", name: f.name, unread: railUnread(under), pipelines: under.map((p) => p.entity_id) };
