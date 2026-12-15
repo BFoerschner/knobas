@@ -351,3 +351,71 @@ fn a_tally_the_yard_let_go_still_failed_its_last_step() {
     assert_eq!((held.state, kept.len()), (lanes::REMOVED, 527));
     assert_eq!(kept[..526], live[..526]);
 }
+
+/// The transfer of the yard whose two paths run at once at noon (#2964).
+#[cfg(since_1_16)]
+const PAIRED_AT_NOON: &str = "rail-19956957";
+
+/// A transfer whose two paths run at once (#2964, the 1.16.0 build on): a
+/// `Discharge` whose `Lift` begins while its `Unlash` runs, so their entries
+/// interleave and each step's span is two runs. `Unlash`'s gang is not let
+/// go when `Lift` begins, only when `Stack` does.
+#[cfg(since_1_16)]
+#[test]
+fn a_paired_discharge_unlashes_and_lifts_at_once() {
+    assert_eq!(about(PAIRED_AT_NOON).flow, "Discharge");
+    let trace = trace(PAIRED_AT_NOON, NOON);
+    let steps: Vec<&str> = trace.iter().map(|entry| entry.step_name).collect();
+    assert_eq!(
+        steps[..8],
+        [
+            "Berth", "Unlash", "Unlash", "Lift", "Lift", "Unlash", "Lift", "Stack"
+        ],
+        "{:?}",
+        trace
+            .iter()
+            .map(|e| (e.step_name, &e.text))
+            .collect::<Vec<_>>()
+    );
+    let whole = spans(&trace, (0, trace.len() - 1));
+    /// A span: its label, first and last entry, and its runs.
+    type Said<'a> = (&'a str, usize, usize, Vec<(usize, usize)>);
+    let runs: Vec<Said> = whole
+        .iter()
+        .map(|s| (s.label.as_str(), s.first, s.last, s.runs.clone()))
+        .collect();
+    assert_eq!(
+        runs[..4],
+        [
+            ("Berth", 0, 0, vec![]),
+            ("Unlash", 1, 5, vec![(1, 2), (5, 5)]),
+            ("Lift", 3, 6, vec![(3, 4), (6, 6)]),
+            ("Stack", 7, 8, vec![]),
+        ]
+    );
+    // A window that begins inside the pair cuts each to the runs it holds.
+    let cut = spans(&trace, (5, trace.len() - 1));
+    assert_eq!(
+        (
+            cut[0].label.as_str(),
+            cut[0].first,
+            cut[0].last,
+            cut[0].runs.clone()
+        ),
+        ("Unlash", 5, 5, vec![])
+    );
+    assert_eq!(
+        (
+            cut[1].label.as_str(),
+            cut[1].first,
+            cut[1].last,
+            cut[1].runs.clone()
+        ),
+        ("Lift", 6, 6, vec![])
+    );
+    let gang = writes(&trace, "gang");
+    assert!(
+        matches!(&gang[..], [(1, none, _), (7, _, gone)] if none == "-" && gone == "-"),
+        "taken at Unlash and dropped at Stack, not at Lift: {gang:?}"
+    );
+}

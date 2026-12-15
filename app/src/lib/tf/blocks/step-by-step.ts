@@ -13,6 +13,7 @@ import { loopKeeps, loopParts, repeats, type LoopParts, type Repeat } from "./lo
 import { labelOrPass } from "../pass-name";
 import { placedWrites, type ValuesBlock } from "./values-by-step";
 import { problem, problemStep } from "./step-calls";
+import { holds } from "./runs";
 import { entryClock } from "./timeline";
 
 /** The block's `view` that draws it *Step by step*, and the one that draws its *Changes* (`knobas_source::view`). */
@@ -85,9 +86,6 @@ export interface OpenRows {
   step: StepRow;
   pass: StepRow | null;
 }
-
-/** Whether `column`'s entries hold `entry`. */
-export const holds = (column: ValueColumn, entry: number): boolean => column.first <= entry && entry <= column.last;
 
 /**
  * What `picked` opens: the step whose entries hold the part before `/` (`9` of `9/27`), and of a loop the pass that holds
@@ -272,14 +270,17 @@ export const stepTimes = (column: ValueColumn): StepTimes => ({ began: instant(c
 
 /**
  * The run's length, which every bar is drawn on: from the first step's beginning to the last one's end, or to `now` while
- * the last runs. `null` where the steps say no beginning.
+ * the last runs. A step of another path that ran at once may end after the last one begun (#2964): the run ends with the
+ * latest. `null` where the steps say no beginning.
  */
 export function runLength(columns: readonly ValueColumn[], now: number): { from: number; to: number } | null {
   const from = instant(columns[0]?.began);
   if (from === null) return null;
   const last = columns.at(-1)!;
   const to = instant(last.ended) ?? (last.ended === undefined ? now : null) ?? from;
-  return { from, to: Math.max(from, to) };
+  // A step of the other path that still runs ends the run at now.
+  const ends = columns.map((column) => instant(column.ended) ?? (running(column) ? now : -Infinity));
+  return { from, to: Math.max(from, to, ...ends) };
 }
 
 /** Whether a step still runs: it began and has no end. Its *Took* counts on, and the run with it. */

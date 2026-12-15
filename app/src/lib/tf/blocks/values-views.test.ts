@@ -33,7 +33,7 @@ const BLOCK = {
   ],
 };
 const at = (n: number) => {
-  const { wrote, own, local, held } = atColumn(valueRows(BLOCK), n);
+  const { wrote, own, local, held } = atColumn(valueRows(BLOCK), n, BLOCK.columns);
   return {
     wrote: wrote.map(({ row, left, writes }) => [row.name, words(left.was), left.kind === "gone" ? null : words(left.value), left.kind === "gone" || left.gone, writes]),
     kept: [...own, ...local].map(({ row, value, by }) => [row.name, row.local ?? null, words(value), by?.column ?? null]),
@@ -70,16 +70,16 @@ test("at a column: each name it wrote once, what it was before and what the colu
 
 test("a name that is gone by then is not listed, and counts no more", () => {
   const block = { columns: [column("Lift", 0), column("Stack", 1), column("Sail", 2)], writes: [write("crane", 0, null, "STS-04", "local to Lift"), write("crane", 1, "STS-04", null, "local to Lift")] };
-  const drawn = atColumn(valueRows(block), 2);
+  const drawn = atColumn(valueRows(block), 2, block.columns);
   expect([drawn.wrote, drawn.own, drawn.local, drawn.held]).toEqual([[], [], [], 0]);
-  const gone = atColumn(valueRows(block), 1);
+  const gone = atColumn(valueRows(block), 1, block.columns);
   expect(gone.held, "gone in the column itself").toBe(0);
   expect(gone.wrote.map(({ left }) => [left.kind, words(left.was)])).toEqual([["gone", "STS-04"]]);
 });
 
 test("a name a column wrote and let go again says both, and its history opens at the last of the writes", () => {
   const block = { columns: [column("Scan", 0, 2)], writes: [write("reader", 1, null, "RDR-1", "local to Scan"), write("reader", 2, "RDR-1", null, "local to Scan")] };
-  const [reader] = atColumn(valueRows(block), 0).wrote;
+  const [reader] = atColumn(valueRows(block), 0, block.columns).wrote;
   expect(reader).toMatchObject({ left: { kind: "set", value: said("RDR-1"), was: undefined, gone: true }, writes: 2, last: { entry: 2 } });
 });
 

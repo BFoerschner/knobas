@@ -59,8 +59,8 @@ pub(crate) const CELLS_FROM: Version = Version {
 /// The version from which a values by step block says its `view` and
 /// `pick` (#2942), `keys` and `unset` (#2944); a column its `number`,
 /// `kind`, `began` and `ended` (#2942), `loop` and `passes` (#2946),
-/// `keeps` (#2947), `called` and `lines` (#2945); and a write its `side`
-/// and `expression` (#2942), all of spec #2939. From it too a steps bar's
+/// `keeps` (#2947), `called` and `lines` (#2945), and `runs` (#2964); and a
+/// write its `side` and `expression` (#2942), of spec #2939 but `runs`. From it too a steps bar's
 /// tick may leave out its `label` and hand its `number` (#2962). A
 /// component built [`Version::before`] it has each dropped
 /// ([`trim_steps`]), so it draws as before.
@@ -455,6 +455,7 @@ fn trim_steps(version: Version, view: &mut SourceView) {
                 (column.began, column.ended) = (None, None);
                 column.looped = None;
                 column.passes.clear();
+                column.runs.clear();
                 column.keeps.clear();
                 column.called.clear();
                 column.lines.clear();
@@ -779,7 +780,7 @@ mod tests {
 
     /// A values by step block of one step, saying every field 1.16.0 adds:
     /// its view and pick, the column's number, kind and instants, its loop
-    /// and two passes (#2946), and a
+    /// and two passes (#2946), its runs (#2964), and a
     /// parameter with an expression beside a write of the item's own.
     fn steps_block() -> SourceView {
         let block = serde_json::json!({
@@ -788,6 +789,7 @@ mod tests {
                 "label": "Lift", "tone": "ok", "first": 0, "last": 1,
                 "number": "1", "kind": "Crane move",
                 "began": "2026-12-01T12:00:00Z", "ended": "2026-12-01T12:00:10Z",
+                "runs": [{ "first": 0, "last": 0 }, { "first": 1, "last": 1 }],
                 "loop": "once for each lift", "keeps": ["lifts", "lift"], "passes": [
                     { "label": "lift 1", "tone": "ok", "first": 0, "last": 0 },
                     { "label": "lift 2", "tone": "ok", "first": 1, "last": 1 },
@@ -814,7 +816,7 @@ mod tests {
 
     /// A 1.15.0 component's values by step block draws as before 1.16.0
     /// (spec #2939, #2942): no fixed view, no pick, no number, kind,
-    /// instants, loop or passes on a column, and no side or expression on a write, each
+    /// instants, loop, passes or runs on a column, and no side or expression on a write, each
     /// write kept. A 1.16.0 component keeps them all.
     #[test]
     fn a_component_before_1_16_draws_its_values_by_step_as_before() {

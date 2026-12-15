@@ -149,7 +149,7 @@
     const at = columnOf(cell);
     if (at >= columns.length) return;
     void keepInView(event.clientX);
-    onopen(row, writeAt(row, at), on);
+    onopen(row, writeAt(row, at, columns), on);
   }
 
   /**

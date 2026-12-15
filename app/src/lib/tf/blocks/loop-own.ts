@@ -14,6 +14,7 @@
  * a loop of 130 passes costs 130 passes (#2951).
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
+import { heldBy, holds } from "./runs";
 
 /** A list's entry, `boxes[12]`: its base and its place as written; `null` for any other name. */
 export function listEntry(name: string): { base: string; at: string } | null {
@@ -38,17 +39,10 @@ function firstAt<T>(writes: readonly T[], entry: number, writeOf: (one: T) => Va
   return low;
 }
 
-/** The column of `columns`, in order, whose entries hold `entry`; `undefined` for none. */
+/** The column of `columns` whose entries, its runs (#2964), hold `entry`; `undefined` for none. */
 export function columnOf(columns: readonly ValueColumn[], entry: number): ValueColumn | undefined {
-  let [low, high] = [0, columns.length - 1];
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    const column = columns[mid]!;
-    if (entry < column.first) high = mid - 1;
-    else if (entry > column.last) low = mid + 1;
-    else return column;
-  }
-  return undefined;
+  const at = heldBy(columns, entry);
+  return at < 0 ? undefined : columns[at];
 }
 
 /**
@@ -73,7 +67,8 @@ export interface LoopParts<T = ValueWrite> {
 /**
  * The writes among `writes` (in order by entry) at the entries of `loop`, by where they stand, in one walk: a write in a
  * pass is that pass's; one at the loop's own entries stands on the loop's row, before its passes, between two, or after
- * them. *Step by step* draws its parts from it (`partsOf`), *Changes* lists its open loop by it (`changesParts`), so the
+ * them. A write at an entry of another path, between the loop's runs (#2964), is none of the loop's. *Step by step*
+ * draws its parts from it (`partsOf`), *Changes* lists its open loop by it (`changesParts`), so the
  * two place every write alike, as the panel says it. Which of them the loop keeps is {@link loopKeeps}'s. A write let go
  * stands where it was let go: *Changes* lists it as gone, and *Step by step* draws nothing as gone.
  *
@@ -91,8 +86,11 @@ export function loopParts<T>(writes: readonly T[], loop: ValueColumn, writeOf: (
     const one = writes[at]!;
     const { entry } = writeOf(one);
     if (entry > loop.last) break;
+    if (!holds(loop, entry)) continue;
     while (pass < last && passes[pass + 1]!.first <= entry) pass += 1;
-    if (pass >= 0 && entry <= passes[pass]!.last) parts.passes[pass]!.push(one);
+    // The pass whose runs hold it: the last one begun, or one before it whose path runs beside (#2964).
+    const inside = pass >= 0 && holds(passes[pass]!, entry) ? pass : heldBy(passes, entry);
+    if (inside >= 0) parts.passes[inside]!.push(one);
     else parts.own[pass + 1]!.push(one);
   }
   return parts;

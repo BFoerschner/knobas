@@ -412,7 +412,7 @@ export type { FileListEntry, LooseAt, LooseFile } from "./generated/entity";
 // What a timeline's entry changed (spec #2857, #2860), and the way to the entries before a window of one (#2861).
 export type { EarlierLink, EntryChange } from "./generated/entity";
 // What an item held by step (spec #2857, #2862): the values by step block's columns, writes and values.
-export type { HeldValue, NamedValue, ValueColumn, ValueLine, ValuesBefore, ValueWrite, ViewWindow, WriteSide } from "./generated/entity";
+export type { HeldValue, NamedValue, ValueColumn, ValueLine, ValueRun, ValuesBefore, ValueWrite, ViewWindow, WriteSide } from "./generated/entity";
 // A picture block's mark (spec #2857, #2866): a box in the image's pixels, and the shape of what it marks (#2902).
 export type { MarkDetail, MarkShape, PictureMark } from "./generated/entity";
 // A form block's fields and its source actions (spec #2870, #2872).

@@ -6470,7 +6470,19 @@ called?: Array<Chip>,
  * Its errors and warnings, in order (1.16.0): the folded row shows the
  * first, the open row all of them. Left out when empty.
  */
-lines?: Array<ValueLine>, };
+lines?: Array<ValueLine>, 
+/**
+ * Its entries where they are not one run (#2964, 1.16.0), as an engine
+ * that runs two paths of an item at once hands them: one path's step
+ * holds entries 4, 8, 12 and 13, the other's 6, 7, 9 and 10. In order
+ * and apart, the first beginning at `first` and the last ending at
+ * `last`; the runs of all a block's columns stand apart, and so do those
+ * of a loop's passes, each inside its loop's runs (battery clause 44).
+ * A write belongs to the column one of whose runs holds its entry. A
+ * window cuts a column to the runs it holds. Left out when empty: a
+ * column without runs is one run, `first` to `last`.
+ */
+runs?: Array<ValueRun>, };
 
 /**
  * An error or a warning of a [`ValueColumn`] (spec #2939, #2945, 1.16.0):
@@ -6486,6 +6498,12 @@ text: string,
  * Left out when empty.
  */
 chips?: Array<Chip>, };
+
+/**
+ * One run of a [`ValueColumn`]'s entries (#2964, 1.16.0): from `first` to
+ * `last`, both inclusive, from 0 in the item's whole record.
+ */
+export type ValueRun = { first: number, last: number, };
 
 /**
  * One write of a [`Block::ValuesByStep`] (spec #2857, #2862): a name was set,
@@ -7166,13 +7184,14 @@ view?: string,
  */
 pick?: string, 
 /**
- * In order and apart: each begins after the one before it ends
- * (battery clause 44).
+ * In the order of their `first`, and apart: no entry in the runs of
+ * two (battery clause 44). A column's runs (#2964) may lie between
+ * another's, where two paths of the item ran at once.
  */
 columns: Array<ValueColumn>, 
 /**
- * In the order they happened, each in a column's range or before
- * the first one (battery clause 44).
+ * In the order they happened, each in a column's range, one of its
+ * runs (#2964), or before the first one (battery clause 44).
  */
 writes: Array<ValueWrite>, 
 /**

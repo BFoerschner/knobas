@@ -75,17 +75,18 @@ export interface AtColumn {
 }
 
 /**
- * What *At a step* lists for column `at`. Before the first one (`-1`) nothing was written: what stood there is all of it,
- * a write before the first column included, as the grid's column before it has it.
+ * What *At a step* lists for column `at` of `columns`: what stood after its last entry (#2964). Before the first one
+ * (`-1`) nothing was written: what stood there is all of it, a write before the first column included, as the grid's
+ * column before it has it.
  */
-export function atColumn(rows: readonly ValueRow[], at: number): AtColumn {
+export function atColumn(rows: readonly ValueRow[], at: number, columns: readonly ValueColumn[]): AtColumn {
   const wrote: WrittenValue[] = [];
   const [own, local]: [KeptValue[], KeptValue[]] = [[], []];
   let held = 0;
   for (const row of rows) {
     const writes = at < 0 ? [] : writesIn(row, at);
     if (writes.length > 0) wrote.push({ row, left: writtenCell(at, writes), writes: writes.length, last: writes.at(-1)! });
-    const { value, by } = heldAt(row, at);
+    const { value, by } = heldAt(row, at, columns);
     if (value === undefined) continue;
     held += 1;
     if (writes.length === 0) (row.local === undefined ? own : local).push({ row, value, by });
@@ -146,9 +147,9 @@ export interface ValuesPlace {
  */
 export type OpenHistory = (of: Pick<ValueRow, "key" | "name" | "local"> & { side?: ValueRow["side"] }, write: ValueWrite | typeof BEFORE | undefined, on: Pressed) => void;
 
-/** Where a history of `row` opens from column `at`: the write whose value stands there. */
-export function writeAt(row: ValueRow, at: number): ValueWrite | typeof BEFORE | undefined {
-  const { by, value } = heldAt(row, at);
+/** Where a history of `row` opens from column `at` of `columns`: the write whose value stands there. */
+export function writeAt(row: ValueRow, at: number, columns: readonly ValueColumn[]): ValueWrite | typeof BEFORE | undefined {
+  const { by, value } = heldAt(row, at, columns);
   return by?.write ?? (value === undefined ? undefined : BEFORE);
 }
 

@@ -9,6 +9,7 @@
 import type { HeldValue, ValueColumn, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
 import { thousands } from "../counted";
 import { labelOrPass } from "../pass-name";
+import { cutTo, heldBy, runsOf } from "./runs";
 
 /** The block, as the adapter sends it. */
 export type ValuesBlock = Extract<ViewBlock, { type: "values_by_step" }>;
@@ -51,26 +52,34 @@ export const lineOf = ({ local, side }: { local?: string | undefined; side?: Wri
 /**
  * The block as the grid, *At a step* and *Changes* draw it (#2946): a loop's passes as columns of their own, as a block
  * of flat columns from an older adapter is drawn, each column a step. A loop's entries before its first pass, its own,
- * are a column of the loop's ahead of them; a loop that found nothing is its own column.
+ * are a column of the loop's ahead of them, cut to its runs there (#2964); a loop that found nothing is its own column.
+ * Its own entries after a pass stand in that pass's column, as before runs: where the loop has runs, the pass's column
+ * takes them, so no other path's column does.
  */
 export function flatBlock(block: ValuesBlock): ValuesBlock {
   if (!block.columns.some((column) => (column.passes?.length ?? 0) > 0)) return block;
   const columns = block.columns.flatMap(({ passes, ...column }): ValueColumn[] => {
     if (passes === undefined || passes.length === 0) return [column];
-    const lead = passes[0]!.first > column.first ? [{ ...column, last: passes[0]!.first - 1 }] : [];
-    return [...lead, ...passes];
+    const lead = passes[0]!.first > column.first ? cutTo(column, column.first, passes[0]!.first - 1) : null;
+    return [...(lead === null ? [] : [lead]), ...(column.runs === undefined || column.runs.length === 0 ? passes : passes.map((pass, k) => withOwn(column, pass, passes[k + 1])))];
   });
-  return { ...block, columns };
+  // A pass may begin after a column of another path that began after its loop (#2964): the columns stand by their first.
+  return { ...block, columns: columns.sort((a, b) => a.first - b.first) };
 }
 
-/** The block's writes, in order, each with the column it falls in. */
+/** `pass` of `loop`, a loop with runs, with the loop's own entries after it and before `next`, the pass after it. */
+function withOwn(loop: ValueColumn, pass: ValueColumn, next: ValueColumn | undefined): ValueColumn {
+  const until = next === undefined ? loop.last : next.first - 1;
+  const own = until <= pass.last ? null : cutTo(loop, pass.last + 1, until);
+  return own === null ? pass : { ...pass, last: own.last, runs: [...runsOf(pass), ...runsOf(own)] };
+}
+
+/**
+ * The block's writes, in order, each with the column it falls in: the one whose runs hold its entry (#2964), and where
+ * none does, the last that begins before it, as a loop's own entries after a pass fall in that pass's.
+ */
 export function placedWrites({ columns, writes }: Pick<ValuesBlock, "columns" | "writes">): PlacedWrite[] {
-  let column = -1;
-  return writes.map((write) => {
-    // The writes are in order, as the columns are (battery clause 44), so each looks on from the one before it.
-    while (column + 1 < columns.length && columns[column + 1]!.first <= write.entry) column += 1;
-    return { write, column };
-  });
+  return writes.map((write) => ({ write, column: columnAt(columns, write.entry) }));
 }
 
 /**
@@ -99,8 +108,13 @@ const rank = (row: ValueRow): number => (row.side !== undefined ? 2 : row.local 
 
 const byWords = new Intl.Collator("en").compare;
 
-/** The column `entry` falls in: the last one that begins at or before it, `-1` before the first. */
+/**
+ * The column `entry` falls in: the one whose runs hold it (#2964), else the last one that begins at or before it, `-1`
+ * before the first.
+ */
 export function columnAt(columns: readonly ValueColumn[], entry: number): number {
+  const held = heldBy(columns, entry);
+  if (held >= 0) return held;
   const after = columns.findIndex((column) => column.first > entry);
   return (after < 0 ? columns.length : after) - 1;
 }
@@ -120,7 +134,7 @@ export function focusColumn({ columns, focus }: Pick<ValuesBlock, "columns" | "f
  */
 export function standsColumn(block: Pick<ValuesBlock, "columns" | "focus" | "stands">): number {
   const { columns, stands } = block;
-  return stands === undefined ? focusColumn(block) : columns.findIndex(({ first, last }) => first <= stands && stands <= last);
+  return stands === undefined ? focusColumn(block) : heldBy(columns, stands);
 }
 
 /** The writes of `row` in column `at`, in order. */
@@ -129,12 +143,16 @@ export function writesIn(row: ValueRow, at: number): ValueWrite[] {
 }
 
 /**
- * What `row` holds once column `at` is over, and the write that left it so: no write where it stands as it did before the
- * first column, and no value where it has none yet or is gone.
+ * What `row` holds once column `at` of `columns` is over, after its last entry, and the write that left it so: no write
+ * where it stands as it did before the first column, and no value where it has none yet or is gone. Where two paths ran
+ * at once (#2964), what the other wrote before that entry stands too.
  */
-export function heldAt(row: ValueRow, at: number): { value: HeldValue | undefined; by: PlacedWrite | undefined } {
+export function heldAt(row: ValueRow, at: number, columns: readonly ValueColumn[]): { value: HeldValue | undefined; by: PlacedWrite | undefined } {
+  const until = columns[at]?.last;
+  // Before the first column, what was written there; after one, every write up to its last entry, and its own.
+  const over = ({ column, write }: PlacedWrite) => column === at || (until !== undefined && write.entry <= until);
   // A parameter holds inside its own column alone (#2942).
-  const by = row.writes.filter(({ column }) => (row.side === undefined ? column <= at : column === at)).at(-1);
+  const by = row.writes.filter((placed) => (row.side === undefined ? over(placed) : placed.column === at)).at(-1);
   return { value: by === undefined ? (row.side === undefined || at < 0 ? row.start : undefined) : by.write.after, by };
 }
 

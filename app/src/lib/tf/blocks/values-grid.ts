@@ -48,7 +48,8 @@ export function gridCells(row: ValueRow, columns: number): GridCell[] {
     const place = { at: next, span: to - next };
     cells.push(held === undefined ? { kind: "none", ...place } : { kind: "holds", ...place, value: held, ends });
   };
-  const placed = row.writes.filter(({ column }) => column >= 0);
+  // By column: where two paths ran at once (#2964), a row's writes go back and forth between their columns.
+  const placed = row.writes.filter(({ column }) => column >= 0).sort((a, b) => a.column - b.column);
   for (let i = 0; i < placed.length; ) {
     const { column, write } = placed[i]!;
     stretch(column, write.after === undefined);

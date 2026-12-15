@@ -58,7 +58,7 @@
   } = $props();
 
   const first = $derived(before === undefined ? 0 : -1);
-  const left = $derived(atColumn(rows, at));
+  const left = $derived(atColumn(rows, at, columns));
   const column = $derived(columns[at]);
   const words = $derived(columnWords({ columns, before }, at));
   /** How many names each column wrote, as many as it lists first. */
