@@ -44,6 +44,7 @@ const CHANNELS: Channel[] = [
 const STOPS = "REEFER_PLUG_OUT";
 const ERRS: Readonly<Record<string, { error: string; at: string }>> = {
   REEFER_CRANE_OUT: { error: "Crane 2 timed out on lift confirm.", at: "2026-12-02T11:45:00Z" },
+  FEEDER_MANIFEST_IN: { error: "Manifest checksum did not match.", at: "2026-11-30T20:15:00Z" },
   FEEDER_LASH_OUT: { error: "Lashing gang 3 did not answer within 30 s.", at: "2026-12-01T11:52:00Z" },
   RAIL_CRANE_OUT: { error: "Spreader interlock refused release.", at: "2026-11-04T08:30:00Z" },
   RAIL_SEAL_OUT: { error: "Seal printer 1 out of stock.", at: "2025-09-28T16:40:00Z" },

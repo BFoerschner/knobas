@@ -166,18 +166,18 @@ export function secondLabel(iso: string, now: Date = new Date(), bare = false): 
 }
 
 /**
- * Column track widths (px, including `.tf-vt-cell`'s 20 px horizontal padding at Inter 13 px tabular figures) required
- * to draw each instant form without clipping (#2936).
+ * Column track widths (px, including `.tf-vt-instant`'s 12 px horizontal padding at Inter 13 px tabular figures)
+ * required to draw each instant form without clipping (#2936).
  */
 const FIT_TODAY_SEC = 72;
 const FIT_WEEK_MIN = 84;
-const FIT_FULL_YEAR = 96;
-const FIT_DATE_MIN = 100;
-const FIT_WEEK_SEC = 102;
+const FIT_FULL_YEAR = 98;
+const FIT_DATE_MIN = 102;
+const FIT_WEEK_SEC = 104;
 const FIT_YESTERDAY_MIN = 116;
-const FIT_DATE_SEC = 120;
-const FIT_YESTERDAY_SEC = 134;
-const FIT_FULL_YEAR_SEC = 152;
+const FIT_DATE_SEC = 122;
+const FIT_YESTERDAY_SEC = 136;
+const FIT_FULL_YEAR_SEC = 160;
 
 /** An adapter table's instant cell: the fitted visible text and the full stamp for hover (`title`). */
 export interface InstantLabel {
