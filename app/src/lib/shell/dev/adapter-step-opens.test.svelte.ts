@@ -67,11 +67,25 @@ test("an item that failed opens the first step in err, not the last, and brings 
       scrolled.push(this);
     },
   });
-  // *Lash*, *Seal* and *Sail* in `err`: *Lash* failed, and the two after it caught the error and passed it on.
-  await openStepByStep(LOAD, "", changed({ "3": failing, "4": failing, "5": failing }, "err"));
+  // *Lash*, *Seal* and *Sail* in `err`: *Lash* failed, and the two after it caught the error and passed it on. Each read
+  // says *Sail* anew, so the watch's next read draws the rows anew.
+  let read = 0;
+  const sail = (column: ValueColumn): ValueColumn => ({ ...failing(column), label: `Sail, read ${++read}` });
+  await openStepByStep(LOAD, "", changed({ "3": failing, "4": failing, "5": sail }, "err"));
   expect(stepByStep.open()).toBe("3");
   expect(state().has("step")).toBe(false);
   expect(scrolled.some((row) => row === stepByStep.row("3")), "its row is brought into view").toBe(true);
+
+  // A read of the watch draws the rows anew with the same row open: it scrolls nothing, so a reader who scrolled away stays.
+  scrolled.length = 0;
+  const before = reads.length;
+  key("r");
+  await until(() => reads.length > before, "R never read the transfer");
+  await new Promise((done) => setTimeout(done, 30));
+  await until(() => stepByStep.element()?.textContent?.includes(`Sail, read ${read}`) === true, "the read never drew the rows anew");
+  await new Promise((done) => setTimeout(done, 30));
+  expect(stepByStep.open()).toBe("3");
+  expect(scrolled.filter((row) => row.tagName === "TR"), "the watch's read scrolls no row").toEqual([]);
 });
 
 test("one whose head is in warn, waiting for recovery, failed too", async () => {

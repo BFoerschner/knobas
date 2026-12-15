@@ -38,7 +38,7 @@ test("J, K, ↓ and ↑ open the next and the previous step, stop at the ends, w
   await walk("ArrowDown", "3");
   await walk("k", "2");
   await walk("ArrowUp", "1");
-  expect(state().get("step")).toMatch(/^\d+$/);
+  expect(state().get("step"), "the address names the first step's entry").toBe("0");
   key("k");
   key("ArrowUp");
   await new Promise((done) => setTimeout(done, 30));
