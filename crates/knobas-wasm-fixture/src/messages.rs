@@ -177,13 +177,6 @@ fn version_bytes(transfer: &str, place: usize, n: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// The key the variable of transfer `transfer`'s message at `place` holds
-/// now: the last version a recovery wrote, else the message as written
-/// (#2883).
-pub(crate) fn current_key(transfer: &str, place: usize) -> String {
-    version_key(transfer, place, rewrites(transfer, place))
-}
-
 /// The loose file the variable of transfer `transfer` of flow `flow` holds
 /// now for its message at `place` (#2883): the last version a recovery
 /// wrote, which follows the one before it, else the message as written.
@@ -250,7 +243,10 @@ pub(crate) fn rewrite(
     }
     let next = version_key(transfer, place, n + 1);
     memory::set(&format!("{REWRITTEN}{next}"), edited)?;
-    memory::set_text(&format!("{REWRITTEN}{}", key(transfer, place)), &(n + 1).to_string())?;
+    memory::set_text(
+        &format!("{REWRITTEN}{}", key(transfer, place)),
+        &(n + 1).to_string(),
+    )?;
     Ok(Some(next))
 }
 

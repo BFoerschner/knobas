@@ -5500,7 +5500,9 @@ mod tests {
                 | Behavior::DeclaresADirectOnlyCheck
                 | Behavior::DrawsAMessageField
                 | Behavior::DrawsAMessageFieldOfNoPath
-                | Behavior::DrawsAMessageSavedByAQueuedAction => Some(("mode", "day", "save_thing")),
+                | Behavior::DrawsAMessageSavedByAQueuedAction => {
+                    Some(("mode", "day", "save_thing"))
+                }
                 _ => None,
             };
             let test = if self.behavior == Behavior::DrawsAFormTestedByAQueuedAction {
@@ -5533,9 +5535,8 @@ mod tests {
                     // A message in place of the secret (#2883), its path
                     // blank where that is the fault.
                     let message = match self.behavior {
-                        Behavior::DrawsAMessageField | Behavior::DrawsAMessageSavedByAQueuedAction => {
-                            Some("Shipping/ordersOut")
-                        }
+                        Behavior::DrawsAMessageField
+                        | Behavior::DrawsAMessageSavedByAQueuedAction => Some("Shipping/ordersOut"),
                         Behavior::DrawsAMessageFieldOfNoPath => Some(""),
                         _ => None,
                     };

@@ -12,10 +12,10 @@
 //! new version as written again. Nothing of the edit rests in a table, a
 //! log line or a backup.
 
-use knobas_app::sources::crud::DirectReply;
-use knobas_app::sources::{SourcesState, write_queue};
 use knobas_app::commands::sources::{LooseRead, loose_bytes_inner};
+use knobas_app::sources::crud::DirectReply;
 use knobas_app::sources::crud::LooseRef;
+use knobas_app::sources::{SourcesState, write_queue};
 use knobas_source::direct::{DirectAction, DirectBytes, DirectField};
 use knobas_source::page::PageAddress;
 use knobas_source::view::{Block, FormField, FormKind, LooseAt, LooseFile};
@@ -265,7 +265,10 @@ async fn an_edited_message_arrives_in_its_set_and_rests_nowhere() {
         .expect("Müller in ISO 8859-1");
     let mut edited = as_read.clone();
     let to = format!("M\u{fc}ller {MARK}");
-    let latin1: Vec<u8> = to.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();
+    let latin1: Vec<u8> = to
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).unwrap())
+        .collect();
     edited.splice(name..name + 6, latin1);
     let mut action = recovered(&item, &save, &fields, &[]);
     action.fields.extend([
@@ -280,17 +283,24 @@ async fn an_edited_message_arrives_in_its_set_and_rests_nowhere() {
             edited: Some(DirectBytes::new(gzip)),
         },
     ]);
-    assert_eq!(direct(&state, action).await, DirectReply::Done { line: None });
+    assert_eq!(
+        direct(&state, action).await,
+        DirectReply::Done { line: None }
+    );
     assert_eq!(queued(&state).await, 0, "nothing queued");
 
     let messages = crate::loose_files::messages_tab(&key);
-    let again = match read(&state, &messages).await.every_block().into_iter().find_map(|block| match block {
-        Block::FileList { files, .. } => files
-            .iter()
-            .find(|entry| entry.file.follows.as_deref() == Some(orders.key.as_str()))
-            .map(|entry| (entry.file.clone(), entry.line.clone())),
-        _ => None,
-    }) {
+    let again = match read(&state, &messages)
+        .await
+        .every_block()
+        .into_iter()
+        .find_map(|block| match block {
+            Block::FileList { files, .. } => files
+                .iter()
+                .find(|entry| entry.file.follows.as_deref() == Some(orders.key.as_str()))
+                .map(|entry| (entry.file.clone(), entry.line.clone())),
+            _ => None,
+        }) {
         Some(found) => found,
         None => panic!("Messages lists the new version of {}", orders.key),
     };
@@ -328,7 +338,10 @@ async fn an_edited_message_arrives_in_its_set_and_rests_nowhere() {
         .await
         .expect("take a backup");
     let sql = knobas_db::backup::archive_sql(&archive).await.unwrap();
-    assert!(sql.contains("kept_script"), "the backup holds the source's config");
+    assert!(
+        sql.contains("kept_script"),
+        "the backup holds the source's config"
+    );
     assert!(!sql.contains(MARK), "the backup holds the edited message");
     assert!(
         !crate::page_forms::app_log_lines().contains(MARK),

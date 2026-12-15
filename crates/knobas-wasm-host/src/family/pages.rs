@@ -190,7 +190,10 @@ pub(crate) async fn direct_action(
     };
     descriptor.declares_direct(&action.id)?;
     if source.adapter().version().before(LOOSE_FIELDS_FROM)
-        && let Some(field) = action.fields.iter().find(|field| matches!(field, DirectField::Bytes { .. }))
+        && let Some(field) = action
+            .fields
+            .iter()
+            .find(|field| matches!(field, DirectField::Bytes { .. }))
     {
         return Err(SourceError::protocol(format!(
             "{} adapter is built against knobas:adapter@{}, which hands no loose file to a direct \
@@ -207,16 +210,22 @@ pub(crate) async fn direct_action(
         action
             .secrets()
             .map(|secret| secret.expose().to_owned())
-            .chain(action.fields.iter().filter_map(DirectField::bytes).flat_map(|bytes| {
-                let text = String::from_utf8_lossy(bytes).into_owned();
-                let lines: Vec<String> = text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| line.len() >= QUOTED_AT_LEAST)
-                    .map(str::to_owned)
-                    .collect();
-                std::iter::once(text).chain(lines)
-            })),
+            .chain(
+                action
+                    .fields
+                    .iter()
+                    .filter_map(DirectField::bytes)
+                    .flat_map(|bytes| {
+                        let text = String::from_utf8_lossy(bytes).into_owned();
+                        let lines: Vec<String> = text
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| line.len() >= QUOTED_AT_LEAST)
+                            .map(str::to_owned)
+                            .collect();
+                        std::iter::once(text).chain(lines)
+                    }),
+            ),
     );
     let answer = crate::family::passwords::secret_call(
         source,

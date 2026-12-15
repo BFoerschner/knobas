@@ -174,8 +174,14 @@ async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
     );
     // Its messages are loose-file fields (#2883), clause 50 holding them.
     assert_eq!(shown.check_loose_fields(&d.direct_actions), Ok(()));
-    assert!(message_key(&fields, "ordersOut").ends_with("-m2"), "{fields:?}");
-    assert!(message_key(&fields, "statusIn").contains("-m"), "the gzip one: {fields:?}");
+    assert!(
+        message_key(&fields, "ordersOut").ends_with("-m2"),
+        "{fields:?}"
+    );
+    assert!(
+        message_key(&fields, "statusIn").contains("-m"),
+        "the gzip one: {fields:?}"
+    );
     assert!(fields.len() > 1, "its variables: {fields:?}");
 }
 
@@ -380,7 +386,10 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
     let orders = message_key(&fields, "ordersOut");
     let status = message_key(&fields, "statusIn");
     let read = bytes_of(&*source, &form, &orders).await;
-    assert!(read.windows(6).any(|w| w == b"M\xfcller"), "ISO 8859-1 as read");
+    assert!(
+        read.windows(6).any(|w| w == b"M\xfcller"),
+        "ISO 8859-1 as read"
+    );
     let mut edited = read.clone();
     let at_name = edited.windows(6).position(|w| w == b"M\xfcller").unwrap();
     edited.splice(at_name..at_name + 6, b"M\xfcller-B\xe4cker".iter().copied());
@@ -398,7 +407,10 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
             edited: Some(DirectBytes::new(gzip)),
         },
     ]);
-    let answer = source.direct_action(action.clone()).await.expect("it crosses");
+    let answer = source
+        .direct_action(action.clone())
+        .await
+        .expect("it crosses");
     assert_eq!(answer, DirectAnswer::Done { line: None });
 
     let messages = view(&*source, &at(&path, Some("messages"))).await;
@@ -406,7 +418,9 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
         .every_block()
         .into_iter()
         .find_map(|block| match block {
-            Block::FileList { files, .. } => Some(files.iter().map(|entry| entry.file.clone()).collect()),
+            Block::FileList { files, .. } => {
+                Some(files.iter().map(|entry| entry.file.clone()).collect())
+            }
             _ => None,
         })
         .expect("a file list");
@@ -414,11 +428,18 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
         .iter()
         .filter(|file| file.key.contains("-r"))
         .collect();
-    assert_eq!(again.len(), 1, "only the changed message is written again: {files:?}");
+    assert_eq!(
+        again.len(),
+        1,
+        "only the changed message is written again: {files:?}"
+    );
     assert_eq!(again[0].follows.as_deref(), Some(orders.as_str()));
     assert_eq!(again[0].key, format!("{orders}-r1"));
     let messages_at = at(&path, Some("messages"));
-    assert_eq!(bytes_of(&*source, &messages_at, &again[0].key).await, edited);
+    assert_eq!(
+        bytes_of(&*source, &messages_at, &again[0].key).await,
+        edited
+    );
 
     let ours: Vec<String> = lines
         .lock()
@@ -428,7 +449,8 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
         .map(|(_, message)| message.clone())
         .collect();
     assert!(
-        ours.iter().all(|line| !line.contains("recovering") && !line.contains("ller")),
+        ours.iter()
+            .all(|line| !line.contains("recovering") && !line.contains("ller")),
         "the message reached the log: {ours:?}"
     );
     assert!(
@@ -440,7 +462,10 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
     else {
         panic!("refused");
     };
-    assert!(reason.contains("moved on since the form was read"), "{reason}");
+    assert!(
+        reason.contains("moved on since the form was read"),
+        "{reason}"
+    );
 }
 
 /// **A component built against 1.15.0 is handed no bytes** (#2883): a
@@ -471,7 +496,9 @@ async fn a_1_15_component_is_handed_no_bytes() {
         .await
         .expect_err("refused");
     assert!(
-        error.to_string().contains("hands no loose file to a direct action"),
+        error
+            .to_string()
+            .contains("hands no loose file to a direct action"),
         "{error}"
     );
 }

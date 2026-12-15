@@ -434,14 +434,26 @@ mod tests {
         assert_eq!(action.edited("ordersOut"), None, "no text");
         assert!(!action.fields[0].is_secret());
         let printed = format!("{action:?}");
-        assert!(!printed.contains("ller") && printed.contains("<21 bytes>"), "{printed}");
+        assert!(
+            !printed.contains("ller") && printed.contains("<21 bytes>"),
+            "{printed}"
+        );
         // Left out, it is unchanged; base64 that doesn't decode is refused.
         let unread: DirectField =
             serde_json::from_value(json!({ "kind": "bytes", "id": "a", "read": "k" })).unwrap();
-        assert_eq!(unread, DirectField::Bytes { id: "a".into(), read: "k".into(), edited: None });
+        assert_eq!(
+            unread,
+            DirectField::Bytes {
+                id: "a".into(),
+                read: "k".into(),
+                edited: None
+            }
+        );
         assert!(
-            serde_json::from_value::<DirectField>(json!({ "kind": "bytes", "id": "a", "read": "k", "edited": "%%" }))
-                .is_err()
+            serde_json::from_value::<DirectField>(
+                json!({ "kind": "bytes", "id": "a", "read": "k", "edited": "%%" })
+            )
+            .is_err()
         );
     }
 

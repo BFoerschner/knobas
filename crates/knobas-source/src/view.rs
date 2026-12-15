@@ -5206,7 +5206,9 @@ mod tests {
             serde_json::json!({ "type": "loose_file", "file": { "key": "T-4711-m2", "path": "Load/ordersOut",
                 "content_type": "application/edifact", "size": 185, "unchanging": true } })
         );
-        let refused = |change: &dyn Fn(&mut serde_json::Value), direct: &[crate::direct::DirectDecl], why: &str| {
+        let refused = |change: &dyn Fn(&mut serde_json::Value),
+                       direct: &[crate::direct::DirectDecl],
+                       why: &str| {
             let error = recovery(change).check_loose_fields(direct).unwrap_err();
             assert!(error.contains(why), "{error}");
         };
@@ -5233,10 +5235,14 @@ mod tests {
         }
         // Its item, where it names one, is of a kind the source declares.
         let held = recovery(&|f| {
-            f["fields"][1]["kind"]["file"]["item"] = serde_json::json!({ "kind": "parcel", "key": "p-1" });
+            f["fields"][1]["kind"]["file"]["item"] =
+                serde_json::json!({ "kind": "parcel", "key": "p-1" });
         });
         let error = held.check_loose_items(&["transfer"]).unwrap_err();
-        assert!(error.contains("loose file \"T-4711-m2\" names an item of kind \"parcel\""), "{error}");
+        assert!(
+            error.contains("loose file \"T-4711-m2\" names an item of kind \"parcel\""),
+            "{error}"
+        );
     }
 
     /// #2872: a form whose *Save* the credential can't make is drawn with it
