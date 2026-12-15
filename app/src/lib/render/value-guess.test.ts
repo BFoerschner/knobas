@@ -2,7 +2,7 @@
 import { expect, test } from "vitest";
 
 import { answerDoc, type DocSessions, type ValueAt } from "./doc-model";
-import { guess, sniffBytes } from "./value-guess";
+import { endOf, guess, sniffBytes } from "./value-guess";
 
 /** Section 3's look-alikes: letters and digits nothing should offer to decode, and two that are real base64 of something. */
 const NOT = [
@@ -58,4 +58,11 @@ test("a base64 value's chip says the size its bytes have, whatever ends it and h
     expect(chip(`<a>\n<b>${b64.replace(/.{76}/g, "$&&#13;\n")}</b>\n</a>`, "xml", 2)).toBe(says);
     expect(chip(`{\n"b": ${JSON.stringify(b64).replaceAll("/", "\\/")}\n}`, "json", 2)).toBe(says);
   }
+});
+
+test("a saved renderer as the viewer draws by it: Source's lines as Text, a renderer it has not as the bytes say (#2983)", () => {
+  expect(endOf("json")).toBe("json");
+  expect(endOf("source")).toBe("text");
+  expect(endOf("markdown")).toBe("auto");
+  expect(endOf(undefined)).toBe("auto");
 });

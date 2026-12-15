@@ -46,8 +46,12 @@ export function endWord(end: string): string {
   return END_WORDS.find((e) => e.id === end)?.label ?? end;
 }
 
-/** A saved renderer as the value viewer draws by it; one it has not (a file renderer's id) lets the bytes decide. */
+/**
+ * A saved renderer as the value viewer draws by it. Source, saved over a file, is its *Text*, lines as written; another
+ * file renderer's id it has not lets the bytes decide.
+ */
 export function endOf(end: string | undefined | null): End | "auto" {
+  if (end === "source") return "text";
   const known = END_WORDS.find((e) => e.id === end);
   return known === undefined ? "auto" : known.id;
 }
