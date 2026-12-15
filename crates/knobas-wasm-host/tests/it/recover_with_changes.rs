@@ -175,11 +175,11 @@ async fn a_waiting_transfer_links_its_recovery_form_which_crosses_typed() {
     // Its messages are loose-file fields (#2883), clause 50 holding them.
     assert_eq!(shown.check_loose_fields(&d.direct_actions), Ok(()));
     assert!(
-        message_key(&fields, "ordersOut").ends_with("-m2"),
+        loose_key(&fields, "ordersOut").ends_with("-m2"),
         "{fields:?}"
     );
     assert!(
-        message_key(&fields, "statusIn").contains("-m"),
+        loose_key(&fields, "statusIn").contains("-m"),
         "the gzip one: {fields:?}"
     );
     assert!(fields.len() > 1, "its variables: {fields:?}");
@@ -338,7 +338,7 @@ async fn bytes_of(source: &dyn Source, address: &PageAddress, key: &str) -> Vec<
 }
 
 /// The loose-file field `id` of `fields`: its loose file's key.
-fn message_key(fields: &[FormField], id: &str) -> String {
+fn loose_key(fields: &[FormField], id: &str) -> String {
     fields
         .iter()
         .find_map(|field| match &field.kind {
@@ -360,7 +360,7 @@ fn message_key(fields: &[FormField], id: &str) -> String {
 /// 50 MiB is refused by the host. Sent again from the same form, the
 /// transfer has moved on and it is refused with the fixture's reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
+async fn a_changed_loose_file_crosses_as_bytes_and_its_log_lines_are_dropped() {
     const ID: &str = "yard-recover-2883";
     let lines = crate::limits::logged();
     let source = knobas_wasm_host::load_fixture()
@@ -385,8 +385,8 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
         Ok(())
     );
     let (fields, ..) = form_of(&shown).expect("the form");
-    let orders = message_key(&fields, "ordersOut");
-    let status = message_key(&fields, "statusIn");
+    let orders = loose_key(&fields, "ordersOut");
+    let status = loose_key(&fields, "statusIn");
     let read = bytes_of(&*source, &form, &orders).await;
     assert!(
         read.windows(6).any(|w| w == b"M\xfcller"),
@@ -631,7 +631,7 @@ async fn the_guide_s_loose_file_field_and_bytes_value_are_the_fixture_s() {
         .iter()
         .find(|drawn| crate::pages::shortens(field, &serde_json::to_value(drawn).unwrap()))
         .unwrap_or_else(|| panic!("no field of the form is the guide's {field:#}: {fields:#?}"));
-    let key = message_key(&fields, &drawn.id);
+    let key = loose_key(&fields, &drawn.id);
     let as_read = DirectField::Bytes {
         id: drawn.id.clone(),
         read: key.clone(),

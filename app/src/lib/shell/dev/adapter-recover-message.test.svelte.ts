@@ -105,7 +105,7 @@ async function openForm(large: string | null = null, faked = false): Promise<voi
   await until(() => !text(form()).includes("Reading "), "the messages were never read");
 }
 
-test("the form reads each message once when it opens, and the gzip one says it can't be edited", async () => {
+test("the form reads each loose file once when it opens, and the gzip one says it can't be edited", async () => {
   await openForm();
   expect(asked.sort()).toEqual([`${WAITING}-m2`, `${WAITING}-m4`, `${WAITING}-m5`]);
   expect(text(message("ordersOut"))).toContain("Restow/ordersOut");
@@ -117,7 +117,7 @@ test("the form reads each message once when it opens, and the gzip one says it c
   expect(editor("statusIn"), "no editor on a binary file").toBeNull();
 });
 
-test("a watch read of the form asks for no message again", async () => {
+test("a watch read of the form asks for no loose file again", async () => {
   // The suite's own instant, the clock faked from it so the watch reads only when moved on.
   fakeClock(suiteClock());
   await openForm(null, true);
@@ -136,7 +136,7 @@ test("one too large says why it can't be edited, in the Code page's words", asyn
   expect(says("ordersOut"), "the others read as ever").toBe("");
 });
 
-test("Edit on the EDIFACT message reads Müller as Windows-1252, a change marks it, Reset undoes it, and a character outside the set holds Recover off", async () => {
+test("Edit on the EDIFACT file reads Müller as Windows-1252, a change marks it, Reset undoes it, and a character outside the set holds Recover off", async () => {
   await openForm();
   press(button(message("ordersOut"), "Edit"));
   await until(() => editor("ordersOut") !== null, "the editor never opened");
@@ -187,7 +187,7 @@ const session = keptStorage();
 /** The entries of either browser store that hold the edit. */
 const held = () => [...local.all(), ...session.all()].filter((entry) => entry.includes("Bäcker"));
 
-test("Recover asks naming the message, sends it as ISO 8859-1 bytes, and Messages lists it as written again", async () => {
+test("Recover asks naming the loose file, sends it as ISO 8859-1 bytes, and Messages lists it as written again", async () => {
   const was = { localStorage: Object.getOwnPropertyDescriptor(window, "localStorage"), sessionStorage: Object.getOwnPropertyDescriptor(window, "sessionStorage") };
   Object.defineProperty(window, "localStorage", { value: local, configurable: true, writable: true });
   Object.defineProperty(window, "sessionStorage", { value: session, configurable: true, writable: true });

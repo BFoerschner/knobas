@@ -4242,12 +4242,12 @@ mod tests {
         /// The same as `DrawsARecoveryForm`, its form holding a loose-file
         /// field, `ordersOut`, in place of its secret: conforming (clause 50,
         /// #2883).
-        DrawsAMessageField,
+        DrawsALooseFileField,
         /// The same, its loose file's path blank (clause 50).
-        DrawsAMessageFieldOfNoPath,
-        /// The same as `DrawsAMessageField`, its *Save* `save_thing` declared
+        DrawsALooseFileFieldOfNoPath,
+        /// The same as `DrawsALooseFileField`, its *Save* `save_thing` declared
         /// no direct action (clause 50).
-        DrawsAMessageSavedByAQueuedAction,
+        DrawsALooseFileFieldSavedByAQueuedAction,
         /// Declares the source action `add_label` and `ship_label` as a
         /// direct action, which `source_actions` does not list (clause 47,
         /// #2874).
@@ -4393,9 +4393,9 @@ mod tests {
                     | Behavior::OffersADirectOnlyActionQueued
                     | Behavior::DrawsADirectOnlyFormOnItsDetail
                     | Behavior::DeclaresADirectOnlyCheck
-                    | Behavior::DrawsAMessageField
-                    | Behavior::DrawsAMessageFieldOfNoPath
-                    | Behavior::DrawsAMessageSavedByAQueuedAction
+                    | Behavior::DrawsALooseFileField
+                    | Behavior::DrawsALooseFileFieldOfNoPath
+                    | Behavior::DrawsALooseFileFieldSavedByAQueuedAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
                     | Behavior::PerformsAnUndeclaredSourceAction
@@ -4529,9 +4529,9 @@ mod tests {
                         | Behavior::OffersADirectOnlyActionQueued
                         | Behavior::DrawsADirectOnlyFormOnItsDetail
                         | Behavior::DeclaresADirectOnlyCheck
-                        | Behavior::DrawsAMessageField
-                        | Behavior::DrawsAMessageFieldOfNoPath
-                        | Behavior::DrawsAMessageSavedByAQueuedAction => {
+                        | Behavior::DrawsALooseFileField
+                        | Behavior::DrawsALooseFileFieldOfNoPath
+                        | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4608,9 +4608,9 @@ mod tests {
                     | Behavior::OffersADirectOnlyActionQueued
                     | Behavior::DrawsADirectOnlyFormOnItsDetail
                     | Behavior::DeclaresADirectOnlyCheck
-                    | Behavior::DrawsAMessageField
-                    | Behavior::DrawsAMessageFieldOfNoPath
-                    | Behavior::DrawsAMessageSavedByAQueuedAction
+                    | Behavior::DrawsALooseFileField
+                    | Behavior::DrawsALooseFileFieldOfNoPath
+                    | Behavior::DrawsALooseFileFieldSavedByAQueuedAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction => {
                         vec!["source_action".into()]
@@ -4640,9 +4640,9 @@ mod tests {
                     | Behavior::OffersADirectOnlyActionQueued
                     | Behavior::DrawsADirectOnlyFormOnItsDetail
                     | Behavior::DeclaresADirectOnlyCheck
-                    | Behavior::DrawsAMessageField
-                    | Behavior::DrawsAMessageFieldOfNoPath
-                    | Behavior::DrawsAMessageSavedByAQueuedAction => {
+                    | Behavior::DrawsALooseFileField
+                    | Behavior::DrawsALooseFileFieldOfNoPath
+                    | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                         vec!["save_thing".into(), "check_thing".into()]
                     }
                     _ => Vec::new(),
@@ -4663,7 +4663,7 @@ mod tests {
                         ]
                     }
                     Behavior::DrawsASecretSavedByAQueuedAction
-                    | Behavior::DrawsAMessageSavedByAQueuedAction => {
+                    | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                         vec![crate::direct::DirectDecl::new("check_thing").checking()]
                     }
                     Behavior::DeclaresADirectActionItDoesNotPerform => {
@@ -4675,8 +4675,8 @@ mod tests {
                     | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
                     | Behavior::OffersADirectOnlyActionQueued
                     | Behavior::DrawsADirectOnlyFormOnItsDetail
-                    | Behavior::DrawsAMessageField
-                    | Behavior::DrawsAMessageFieldOfNoPath => vec![
+                    | Behavior::DrawsALooseFileField
+                    | Behavior::DrawsALooseFileFieldOfNoPath => vec![
                         crate::direct::DirectDecl::new("save_thing").only(),
                         crate::direct::DirectDecl::new("check_thing").checking(),
                     ],
@@ -5498,9 +5498,9 @@ mod tests {
                 | Behavior::OffersADirectOnlyActionQueued
                 | Behavior::DrawsADirectOnlyFormOnItsDetail
                 | Behavior::DeclaresADirectOnlyCheck
-                | Behavior::DrawsAMessageField
-                | Behavior::DrawsAMessageFieldOfNoPath
-                | Behavior::DrawsAMessageSavedByAQueuedAction => {
+                | Behavior::DrawsALooseFileField
+                | Behavior::DrawsALooseFileFieldOfNoPath
+                | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                     Some(("mode", "day", "save_thing"))
                 }
                 _ => None,
@@ -5532,23 +5532,25 @@ mod tests {
                             { "id": "code", "label": "Code", "kind": { "type": "secret", "set": true } },
                         ],
                         "save": { "id": save }, "test": { "id": test } });
-                    // A message in place of the secret (#2883), its path
+                    // A loose-file field in place of the secret (#2883), its path
                     // blank where that is the fault.
-                    let message = match self.behavior {
-                        Behavior::DrawsAMessageField
-                        | Behavior::DrawsAMessageSavedByAQueuedAction => Some("Shipping/ordersOut"),
-                        Behavior::DrawsAMessageFieldOfNoPath => Some(""),
+                    let loose = match self.behavior {
+                        Behavior::DrawsALooseFileField
+                        | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
+                            Some("Shipping/ordersOut")
+                        }
+                        Behavior::DrawsALooseFileFieldOfNoPath => Some(""),
                         _ => None,
                     };
-                    if let Some(path) = message {
+                    if let Some(path) = loose {
                         form["fields"][2] = serde_json::json!({ "id": "ordersOut", "label": "ordersOut",
                             "kind": { "type": "loose_file", "file": { "key": "1-m2", "path": path, "unchanging": true } } });
                     }
                     // A recovery's ask and address after (#2882).
                     let after = match self.behavior {
                         Behavior::DrawsARecoveryForm
-                        | Behavior::DrawsAMessageField
-                        | Behavior::DrawsAMessageFieldOfNoPath
+                        | Behavior::DrawsALooseFileField
+                        | Behavior::DrawsALooseFileFieldOfNoPath
                         | Behavior::OffersADirectOnlyActionQueued
                         | Behavior::DrawsADirectOnlyFormOnItsDetail
                         | Behavior::DeclaresADirectOnlyCheck => Some(serde_json::json!({})),
@@ -7359,7 +7361,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepts_a_loose_file_field_on_a_form_saved_directly() {
-        run(Behavior::DrawsAMessageField)
+        run(Behavior::DrawsALooseFileField)
             .await
             .expect("a loose-file field with a key and a path, on a form saved by a direct write");
     }
@@ -7367,7 +7369,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_loose_file_field_whose_file_has_no_path() {
         rejects(
-            Behavior::DrawsAMessageFieldOfNoPath,
+            Behavior::DrawsALooseFileFieldOfNoPath,
             "clause 50: loose-file field \"ordersOut\" of form \"A thing\" names loose file \"1-m2\" with a \
              blank path",
         )
@@ -7377,7 +7379,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_loose_file_field_on_a_form_saved_by_a_queued_action() {
         rejects(
-            Behavior::DrawsAMessageSavedByAQueuedAction,
+            Behavior::DrawsALooseFileFieldSavedByAQueuedAction,
             "clause 50: form \"A thing\" holds the loose-file field \"ordersOut\" and is saved by source \
              action \"save_thing\", which the descriptor does not declare as a direct write",
         )

@@ -89,7 +89,7 @@ async function editTheTotal(): Promise<string> {
   return edited;
 }
 
-test("Show changes stands on a changed message alone, and draws the line diff of the text as read and as edited", async () => {
+test("Show changes stands on a changed loose file alone, and draws the line diff of the text as read and as edited", async () => {
   await openForm();
   for (const id of ["invoiceOut", "ordersOut", "desadvOut"]) {
     expect(buttons(message(id)).map(text), `${id} unchanged`).not.toContain("Show changes");
@@ -130,7 +130,7 @@ test("View draws the XML view of the text as edited, read-only, and Edit returns
   expect(editor("invoiceOut")!.selectionStart, "at the same place").toBe(at);
 });
 
-test("View follows the text under it: after Reset it draws the message as read", async () => {
+test("View follows the text under it: after Reset it draws the loose file as read", async () => {
   await openForm();
   await editTheTotal();
   press(button(message("invoiceOut"), "View"));
