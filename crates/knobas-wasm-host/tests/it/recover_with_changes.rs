@@ -554,3 +554,50 @@ async fn a_1_15_component_is_handed_no_bytes() {
         "{error}"
     );
 }
+
+/// **The guide's loose file in a form is the fixture's** (#2885): its field
+/// is a loose-file field of the first waiting transfer's recovery form at
+/// noon, as the fixture draws it, and its bytes value is what the shell
+/// hands for that field left alone, the key as read and the bytes as read,
+/// each shortened as the guide's other examples are.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_guide_s_loose_file_field_and_bytes_value_are_the_fixture_s() {
+    const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
+    let section = GUIDE
+        .split("\n### ")
+        .find(|part| part.starts_with("A loose file in a form\n"))
+        .expect("pages.md has a section `### A loose file in a form`");
+    let examples: Vec<serde_json::Value> = section
+        .split("```json\n")
+        .skip(1)
+        .map(|example| {
+            let example = example.split("\n```").next().unwrap_or_default();
+            serde_json::from_str(example).unwrap_or_else(|error| panic!("{error}: {example}"))
+        })
+        .collect();
+    let [field, handed] = examples.as_slice() else {
+        panic!("two examples, a field and a bytes value: {examples:#?}");
+    };
+    let source = yard(
+        &knobas_wasm_host::load_fixture(),
+        json!({ "lanes": true, "now": NOON }),
+    );
+    let waiting = first_in(&*source, "waiting").await;
+    let form = at(&waiting.path.clone().unwrap(), Some("recover"));
+    let (fields, ..) = form_of(&view(&*source, &form).await).expect("the form");
+    let drawn = fields
+        .iter()
+        .find(|drawn| crate::pages::shortens(field, &serde_json::to_value(drawn).unwrap()))
+        .unwrap_or_else(|| panic!("no field of the form is the guide's {field:#}: {fields:#?}"));
+    let key = message_key(&fields, &drawn.id);
+    let as_read = DirectField::Bytes {
+        id: drawn.id.clone(),
+        read: key.clone(),
+        edited: Some(DirectBytes::new(bytes_of(&*source, &form, &key).await)),
+    };
+    let as_read = serde_json::to_value(as_read).unwrap();
+    assert!(
+        crate::pages::shortens(handed, &as_read),
+        "the shell hands {as_read:#}, not {handed:#}"
+    );
+}

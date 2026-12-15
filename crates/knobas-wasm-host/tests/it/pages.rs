@@ -2403,7 +2403,7 @@ async fn an_inspection_is_no_version_and_a_revert_during_it_is_not_drawn_over() 
 
 /// Whether `example` is `answer`, shortened: an object may leave fields out,
 /// a list entries, in their order, and a text its end, where it ends in `…`.
-fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {
+pub(crate) fn shortens(example: &serde_json::Value, answer: &serde_json::Value) -> bool {
     use serde_json::Value;
     match (example, answer) {
         (Value::Object(some), Value::Object(all)) => some
