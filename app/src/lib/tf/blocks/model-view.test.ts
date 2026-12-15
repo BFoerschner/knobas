@@ -18,7 +18,7 @@ test("a picture that is no vector stands at its own size at most", () => {
   expect(whole(room, { width: 400, height: 500 }, false)).toEqual({ zoom: 1, x: 700, y: 500 });
 });
 
-test("a drawing larger than the room is drawn whole at the share of it that fits, its height here", () => {
+test("a drawing larger than the room is drawn whole at the share of it that fits, its width here", () => {
   // 1,752 / 1,500 = 1.168 and 1,452 / 1,200 = 1.21: its width meets the room first.
   const view = whole(room, { width: 1500, height: 1200 }, true);
   expect(view.zoom).toBeCloseTo(1.168, 3);
@@ -104,4 +104,13 @@ test("the card stands right of its mark, else left, else under or over it, insid
   expect(cardAt({ x: 0, y: 100, width: 1000, height: 40 }, card, small), "under").toEqual({ x: 8, y: 148 });
   // As wide, and low: over it.
   expect(cardAt({ x: 0, y: 700, width: 1000, height: 40 }, card, small), "over").toEqual({ x: 8, y: 492 });
+});
+
+test("the card of a mark the drawing moved out of the room stays inside the room", () => {
+  const card = { width: 320, height: 200 };
+  const small = { width: 1000, height: 800 };
+  // A mark the keys picked, dragged off the room's right edge: left of it would run past the room's.
+  expect(cardAt({ x: 1100, y: 300, width: 80, height: 40 }, card, small), "off the right").toEqual({ x: 672, y: 300 });
+  // Off its top, with no room beside it: under it would start above the room.
+  expect(cardAt({ x: 0, y: -400, width: 1000, height: 40 }, card, small), "off the top").toEqual({ x: 8, y: 8 });
 });

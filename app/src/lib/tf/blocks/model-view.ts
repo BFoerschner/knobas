@@ -32,8 +32,9 @@ export interface View {
 export const EDGE = 24;
 /** The least share of its own size a drawing is opened at whole; smaller, its words can't be read. */
 export const READABLE = 0.5;
-/** How much larger than its own size a vector is drawn whole, at most; and zoomed in. */
+/** How much larger than its own size a vector is drawn whole, at most. */
 const GROWS = 2;
+/** How much larger than its own size any drawing is zoomed in, at most. */
 const MOST = 4;
 /** The room between a mark and its card, and between the card and the room's edge. */
 const GAP = 8;
@@ -75,7 +76,7 @@ export function opening(room: Size, size: Size, grows: boolean, on: Box | null):
 /** `view` zoomed `by` times at `at`, a point in the room, which keeps the drawing's point under it. */
 export function zoomedAt(view: View, by: number, at: { x: number; y: number }, room: Size, size: Size, grows: boolean): View {
   const fit = fitting(room, size, grows);
-  const zoom = Math.min(Math.max(MOST, fit), Math.max(Math.min(fit, 1) / 2, view.zoom * by));
+  const zoom = Math.min(MOST, Math.max(Math.min(fit, 1) / 2, view.zoom * by));
   const [x, y] = [(at.x - view.x) / view.zoom, (at.y - view.y) / view.zoom];
   return held({ zoom, x: at.x - x * zoom, y: at.y - y * zoom }, room, size);
 }
@@ -99,19 +100,18 @@ export function shownOn(view: View, box: Box, room: Size, size: Size): View {
 
 /**
  * Where a card of size `card` stands beside `mark`, both in the room's pixels: right of it, else left, else under, else
- * over it, inside the room. Where none has room, right of it, kept in the room.
+ * over it. Where none has room, right of it. Always inside the room, also beside a mark the drawing moved out of it.
  */
 export function cardAt(mark: Box, card: Size, room: Size): { x: number; y: number } {
   const clamp = (at: number, long: number, of: number) => Math.max(GAP, Math.min(of - GAP - long, at));
-  const besideY = clamp(mark.y, card.height, room.height);
-  const underX = clamp(mark.x, card.width, room.width);
+  const inRoom = (x: number, y: number) => ({ x: clamp(x, card.width, room.width), y: clamp(y, card.height, room.height) });
   const right = mark.x + mark.width + GAP;
-  if (right + card.width <= room.width - GAP) return { x: right, y: besideY };
+  if (right + card.width <= room.width - GAP) return inRoom(right, mark.y);
   const left = mark.x - GAP - card.width;
-  if (left >= GAP) return { x: left, y: besideY };
+  if (left >= GAP) return inRoom(left, mark.y);
   const under = mark.y + mark.height + GAP;
-  if (under + card.height <= room.height - GAP) return { x: underX, y: under };
+  if (under + card.height <= room.height - GAP) return inRoom(mark.x, under);
   const over = mark.y - GAP - card.height;
-  if (over >= GAP) return { x: underX, y: over };
-  return { x: clamp(right, card.width, room.width), y: besideY };
+  if (over >= GAP) return inRoom(mark.x, over);
+  return inRoom(right, mark.y);
 }
