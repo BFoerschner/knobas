@@ -24,9 +24,17 @@ export type FormBlock = Extract<ViewBlock, { type: "form" }>;
 /** The reader's edits, by field id. */
 export type Edits = ReadonlyMap<string, string>;
 
-/** Field `kind`'s value as the source holds it, as text; a secret's is empty, as it carries none (#2875). */
+/**
+ * Whether field `kind` holds no value as text (#2875, #2883): a secret, whose value the source never hands, and a loose
+ * file, whose bytes are read apart. Neither is a value of a queued *Save*, and each is marked *changed* with no value.
+ */
+export function holdsNoValue(kind: FormKind): kind is Extract<FormKind, { type: "secret" | "loose_file" }> {
+  return kind.type === "secret" || kind.type === "loose_file";
+}
+
+/** Field `kind`'s value as the source holds it, as text; empty for one that {@link holdsNoValue}. */
 export function readValue(kind: FormKind): string {
-  if (kind.type === "secret" || kind.type === "loose_file") return "";
+  if (holdsNoValue(kind)) return "";
   return kind.type === "on_off" ? String(kind.value) : kind.value;
 }
 
@@ -77,7 +85,7 @@ export function sayValue(kind: FormKind, value: string): string {
 export function changedValues(fields: readonly FormField[], edits: Edits): [string, string][] {
   return fields.flatMap((field) => {
     const edit = edits.get(field.id);
-    return field.read_only !== true && field.kind.type !== "secret" && field.kind.type !== "loose_file" && edit !== undefined && edit !== readValue(field.kind)
+    return field.read_only !== true && !holdsNoValue(field.kind) && edit !== undefined && edit !== readValue(field.kind)
       ? [[field.id, edit] as [string, string]]
       : [];
   });
@@ -100,7 +108,7 @@ export function markOf(field: FormField, edits: Edits): string | null {
 export function markSides(field: FormField, edits: Edits): { was: string; is: string } | null {
   const edit = edits.get(field.id);
   const read = readValue(field.kind);
-  if (edit === undefined || edit === read || field.kind.type === "secret" || field.kind.type === "loose_file") return null;
+  if (edit === undefined || edit === read || holdsNoValue(field.kind)) return null;
   return { was: `was ${sayValue(field.kind, read)}`, is: `is ${sayValue(field.kind, edit)}` };
 }
 

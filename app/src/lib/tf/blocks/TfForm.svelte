@@ -88,7 +88,7 @@
   import { stampLabel } from "../../time/format";
   import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { askOf, changedLine, changedValues, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, changedValues, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -303,13 +303,14 @@
   /** The page's adapter declares *Save* direct only (#2882): it is always sent directly, never queued. */
   const directOnly = $derived(host.directOnly?.(block.save.id) ?? false);
   /** A secret is typed (#2875), a loose file edited (#2883), or *Save* is direct only (#2882): *Save* is a direct write. */
-  const writesDirect = $derived(directOnly || secretChanged(block.fields, edits) || looseChanged(block.fields, edits));
+  const looseEdited = $derived(looseChanged(block.fields, edits));
+  const writesDirect = $derived(directOnly || secretChanged(block.fields, edits) || looseEdited);
   const blocked = $derived(
     saveBlocked(block, edits, looseWhy) ??
       (writesDirect && host.direct === undefined
         ? directOnly
           ? `${saveLabel} is sent from its page.`
-          : looseChanged(block.fields, edits)
+          : looseEdited
             ? "An edited file is saved from its page."
             : "A secret is saved from its page."
         : null),
@@ -501,9 +502,9 @@
       return;
     }
     if (done) {
-      // The source holds a typed secret and an edited message now (#2883): neither is kept.
-      const secret = new Set(block.fields.filter((field) => field.kind.type === "secret" || field.kind.type === "loose_file").map((field) => field.id));
-      edits = new Map([...edits].filter(([field]) => !secret.has(field)));
+      // The source holds a typed secret and an edited loose file now (#2883): neither is kept.
+      const sentApart = new Set(block.fields.filter((field) => holdsNoValue(field.kind)).map((field) => field.id));
+      edits = new Map([...edits].filter(([field]) => !sentApart.has(field)));
       began = keptBegan(block.fields, edits, began);
       shown = new Set();
     }
