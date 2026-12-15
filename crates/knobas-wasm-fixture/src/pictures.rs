@@ -18,6 +18,11 @@
 //! `Restow`'s picture is drawn at less than half the size its boxes were
 //! measured at, so they don't fit it: the tab draws the picture alone under
 //! a note saying so, as an adapter does that can't place its marks.
+//!
+//! A flow has a second picture, upright (#2972): its steps one under the
+//! other, 300 pixels wide, so it reads at its own size in the side column of
+//! a transfer's *Overview*. The model's dialog and its inline copy there are
+//! that one, keyed `model-<flow>-upright`; *Diagram* keeps the wide one.
 
 use crate::lanes;
 use knobas_adapter_sdk::{ByteSink, LooseAnswer, SourceError};
@@ -36,6 +41,13 @@ const LEFT: u32 = 60;
 const STRIDE: u32 = 188;
 /// How round the pictures draw a box's corners, in pixels.
 const RADIUS: u32 = 5;
+/// An upright picture's boxes (#2972): one under the other, [`DOWN`] apart
+/// from [`UPRIGHT_TOP`] on, [`UPRIGHT_LEFT`] from its left edge.
+const UPRIGHT_LEFT: u32 = 76;
+const UPRIGHT_TOP: u32 = 44;
+const DOWN: u32 = 80;
+/// What an upright picture's key ends with, after its flow's name.
+const UPRIGHT: &str = "-upright";
 
 /// One flow's picture: its bytes, its width and its height in pixels, and
 /// the top edge of its steps' boxes.
@@ -86,6 +98,57 @@ const PICTURES: [Picture; 5] = [
     },
 ];
 
+/// Each flow's upright picture (#2972), 300 pixels wide: its boxes from
+/// [`UPRIGHT_TOP`] down. `top` is unused: its boxes stand in a column.
+const UPRIGHTS: [Picture; 5] = [
+    Picture {
+        flow: "Discharge",
+        bytes: include_bytes!("pictures/discharge-upright.png"),
+        width: 300,
+        height: 376,
+        top: UPRIGHT_TOP,
+    },
+    Picture {
+        flow: "Load",
+        bytes: include_bytes!("pictures/load-upright.png"),
+        width: 300,
+        height: 456,
+        top: UPRIGHT_TOP,
+    },
+    Picture {
+        flow: "Restow",
+        bytes: include_bytes!("pictures/restow-upright.png"),
+        width: 300,
+        height: 296,
+        top: UPRIGHT_TOP,
+    },
+    Picture {
+        flow: lanes::COUNT,
+        bytes: include_bytes!("pictures/count-upright.png"),
+        width: 300,
+        height: 456,
+        top: UPRIGHT_TOP,
+    },
+    Picture {
+        flow: lanes::TALLY,
+        bytes: include_bytes!("pictures/tally-upright.png"),
+        width: 300,
+        height: 376,
+        top: UPRIGHT_TOP,
+    },
+];
+
+/// Where the box of the step `nth` (from 0) stands in a wide picture whose
+/// boxes' top edge is `top`.
+fn across(top: u32) -> impl Fn(u32) -> (u32, u32) {
+    move |nth| (LEFT + nth * STRIDE, top)
+}
+
+/// Where the box of the step `nth` (from 0) stands in an upright picture.
+fn down(nth: u32) -> (u32, u32) {
+    (UPRIGHT_LEFT, UPRIGHT_TOP + nth * DOWN)
+}
+
 /// The *Diagram* tab of a transfer of flow `flow` whose trace is `trace`:
 /// its flow's picture with the steps it took marked, or, where the steps'
 /// boxes don't fit the picture, a note and the picture alone. Nothing for a
@@ -101,7 +164,7 @@ pub(crate) fn diagram(flow: &str, trace: &[lanes::Entry]) -> Vec<Value> {
             "content_type": "image/png", "size": picture.bytes.len(), "unchanging": true,
         },
     });
-    let marks = marks(picture.top, trace);
+    let marks = marks(across(picture.top), trace);
     let steps = lanes::Course::of(flow).map_or(0, |course| course.steps.len());
     if fits(picture, steps) {
         block["marks"] = json!(marks);
@@ -124,9 +187,10 @@ const DIALOG: &str = "Model";
 
 /// The picture of the transfer keyed `transfer`, of flow `flow`, whose trace
 /// is `trace`, as a dialog (spec #2939, #2949), from the 1.16.0 build on:
-/// what every tab of it sends, *Diagram* beside its picture inline. The same
-/// picture under the same key, so its bytes are read once, and the marks of
-/// [`diagram`], in the order the transfer reached them, each labelled with
+/// what every tab of it sends. From the 1.17.0 build on the upright picture
+/// (#2972), whose inline copy a transfer's *Overview* draws in its side
+/// column; before, the same picture as *Diagram*'s under the same key, so
+/// its bytes are read once. The marks of [`diagram`], in the order the transfer reached them, each labelled with
 /// its step's number in the run as *Step by step*'s row says it (a loop's
 /// three boxes the loop's one number, where *Diagram* says the flow's step),
 /// opening that step (`step`, a loop's three marks the loop) on the tab
@@ -140,23 +204,41 @@ pub(crate) fn model(transfer: &str, flow: &str, trace: &[lanes::Entry]) -> Optio
     if !cfg!(since_1_16) {
         return None;
     }
-    let picture = PICTURES.iter().find(|picture| picture.flow == flow)?;
+    let upright = cfg!(since_1_17);
+    let pictures = if upright { &UPRIGHTS } else { &PICTURES };
+    let picture = pictures.iter().find(|picture| picture.flow == flow)?;
+    let (key, path) = if upright {
+        (
+            format!("{KEY}{}{UPRIGHT}", flow.to_lowercase()),
+            format!("{flow}/model{UPRIGHT}"),
+        )
+    } else {
+        (
+            format!("{KEY}{}", flow.to_lowercase()),
+            format!("{flow}/model"),
+        )
+    };
     let mut block = json!({
         "type": "picture", "dialog": DIALOG, "width": picture.width, "height": picture.height,
         "file": {
-            "key": format!("{KEY}{}", flow.to_lowercase()), "path": format!("{flow}/model"),
+            "key": key, "path": path,
             "content_type": "image/png", "size": picture.bytes.len(), "unchanging": true,
         },
     });
-    if cfg!(since_1_17) {
+    if upright {
         block["heading"] = json!(format!("The {flow} flow, as the yard runs it"));
     }
     let steps = lanes::Course::of(flow).map_or(0, |course| course.steps.len());
-    if !fits(picture, steps) {
+    if !upright && !fits(picture, steps) {
         return Some(block);
     }
     let path = format!("transfer/{transfer}");
-    let marks: Vec<Value> = marks(picture.top, trace)
+    let place: Box<dyn Fn(u32) -> (u32, u32)> = if upright {
+        Box::new(down)
+    } else {
+        Box::new(across(picture.top))
+    };
+    let marks: Vec<Value> = marks(place, trace)
         .into_iter()
         .map(|mut mark| {
             let at: usize = mark["state"]["entry"][0]
@@ -214,7 +296,7 @@ fn fits(picture: &Picture, steps: usize) -> bool {
 
 /// A mark for each step `trace` reached, in the order it reached each last,
 /// so the one it stands at is drawn over the others.
-fn marks(top: u32, trace: &[lanes::Entry]) -> Vec<Value> {
+fn marks(box_at: impl Fn(u32) -> (u32, u32), trace: &[lanes::Entry]) -> Vec<Value> {
     let headings: Vec<(usize, &lanes::Entry)> = trace
         .iter()
         .enumerate()
@@ -234,9 +316,9 @@ fn marks(top: u32, trace: &[lanes::Entry]) -> Vec<Value> {
                 Some(end) => (end.tone, format!("{place}. {}", end.text)),
                 None => ("info", format!("{place}. Running")),
             };
-            let nth = u32::try_from(entry.step - 1).unwrap_or(0);
+            let (x, y) = box_at(u32::try_from(entry.step - 1).unwrap_or(0));
             let mut mark = json!({
-                "x": LEFT + nth * STRIDE, "y": top, "width": BOX.0, "height": BOX.1,
+                "x": x, "y": y, "width": BOX.0, "height": BOX.1,
                 "shape": "box", "radius": RADIUS,
                 "label": entry.step.to_string(), "tone": tone, "tip": tip,
                 "state": { "tab": [crate::family::pages::TRACE_TAB], "entry": [at.to_string()] },
@@ -263,7 +345,11 @@ pub(crate) fn loose_bytes(
     let Some(flow) = key.strip_prefix(KEY) else {
         return Ok(None);
     };
-    let picture = PICTURES
+    let (flow, pictures) = match flow.strip_suffix(UPRIGHT) {
+        Some(flow) => (flow, &UPRIGHTS),
+        None => (flow, &PICTURES),
+    };
+    let picture = pictures
         .iter()
         .find(|picture| picture.flow.to_lowercase() == flow)
         .ok_or_else(|| SourceError::protocol(format!("no flow has the picture {key:?}")))?;
@@ -292,6 +378,31 @@ mod tests {
                 "{flow}'s header"
             );
             assert_eq!(fits(picture, steps.len()), flow != "Restow", "{flow}");
+        }
+    }
+
+    /// Every flow has an upright picture (#2972), a PNG as wide and as high
+    /// as its block says, that holds every step's box.
+    #[test]
+    fn every_flow_has_an_upright_picture_its_boxes_fit() {
+        for (flow, steps) in lanes::FLOWS {
+            let picture = UPRIGHTS
+                .iter()
+                .find(|picture| picture.flow == flow)
+                .unwrap_or_else(|| panic!("{flow} has no upright picture"));
+            assert_eq!(&picture.bytes[..8], b"\x89PNG\r\n\x1a\n", "{flow}");
+            let at = |n: usize| u32::from_be_bytes(picture.bytes[n..n + 4].try_into().unwrap());
+            assert_eq!(
+                (at(16), at(20)),
+                (picture.width, picture.height),
+                "{flow}'s header"
+            );
+            let last = u32::try_from(steps.len() - 1).unwrap();
+            let (x, y) = down(last);
+            assert!(
+                x + BOX.0 <= picture.width && y + BOX.1 <= picture.height,
+                "{flow}"
+            );
         }
     }
 }

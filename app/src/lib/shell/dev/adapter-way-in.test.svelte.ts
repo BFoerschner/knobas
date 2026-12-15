@@ -1,20 +1,23 @@
 /**
- * A transfer's *Overview* as the way in (#2972) over the fake backend, as the fixture's 1.17.0 build draws it: its keys
- * as chips under the title on every tab, a lead and the ways in under it, the first the primary, and its blocks in
- * panels, each under its heading. The run's table: a press anywhere on a row opens *Trace* at its step, *Began* is said
- * from the run's start and *Took* to the millisecond, the failed step is drawn in the error's tone, and a lift's two
- * calls stand in one cell. The lane's table opens each transfer's *Trace*, and `J` and `K` walk its rows there. The
- * variables are each name's life.
+ * A transfer's *Overview* as the way in (#2972) over the fake backend, as the fixture's 1.17.0 build draws it, laid out
+ * as the mockup's: its keys as chips under the title on every tab; where it failed its problem, else a lead; the ways in
+ * under it, the first the primary; and its blocks in boxed panels, the run and what the server logged beside the model
+ * and the lane. The run's table: a press anywhere on a row opens *Trace* at its step, *Began* is said from the run's
+ * start and *Took* to the millisecond, the failed step is drawn in the error's tone, a lift's two calls stand in one
+ * cell, and what each step set. The lane's table opens each transfer's *Trace*, and `J` and `K` walk its rows there.
+ * The variables are each name's life; the messages one line each, with no header.
  */
 import { expect, test } from "vitest";
 
-import { cells, lines, openPage, press, shown, text, until, usePageHarness, YARD } from "./page-harness";
+import { cells, openPage, press, shown, text, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
 
 /** A failed rail transfer: its *Lift* called the lane's *Restow*. */
 const FAILED = "rail-89806311";
 const AT = `${YARD}/transfer/${FAILED}`;
+/** A reefer transfer that is done, its flow with no loop. */
+const DONE = "reefer-89806316";
 
 const panels = (): HTMLElement[] => [...(shown()?.querySelectorAll<HTMLElement>(".tf-bpanel") ?? [])];
 const panel = (heading: string | RegExp): HTMLElement | undefined =>
@@ -29,45 +32,87 @@ function key(name: string): void {
   window.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
 }
 
-test("a transfer's Overview: its keys under the title, a lead, the ways in, and its blocks in panels", async () => {
+test("a failed transfer's Overview: its keys under the title, its problem, the ways in, and its blocks in panels", async () => {
   await openPage(AT);
   await until(() => panel("Facts") !== undefined, "the panels never drew");
 
   expect(keys()).toEqual([expect.stringMatching(/^Container=\S/), expect.stringMatching(/^Bay=\d+$/)]);
-  expect(text(shown()!.querySelector(".tf-blead"))).toMatch(/^\d+ steps, \d+ messages? written\. Step \d+, \w+, reported an error\.$/);
+  // Its problem says what a lead would: no lead, and the problem headed by the step that failed and how long it ran.
+  expect(shown()!.querySelector(".tf-blead")).toBeNull();
+  const problem = shown()!.querySelector(".tf-problem")!;
+  expect(text(problem.querySelector(".tf-problem-h, h2, h3, strong") ?? problem)).toMatch(/Step \d+, \w+, failed after \d/);
 
   const ways = [...shown()!.querySelectorAll<HTMLAnchorElement>(".tf-blinks a")];
-  expect(ways.map(text)).toEqual(["Step through it", "Where it ended", "What it changed"]);
-  expect(ways.map((way) => way.classList.contains("tf-primary"))).toEqual([true, false, false]);
+  // The step that failed, then the problem's own links, then the ways on.
+  expect(ways.map(text)).toEqual(["Open the step that failed", "Message read: statusIn", "Answer: ordersOut", "Step through it", "What it changed"]);
+  // The design system's buttons, the first the primary.
+  expect(ways.map((way) => way.classList.contains("tf-primary"))).toEqual([true, false, false, false, false]);
+  expect(ways.some((way) => way.classList.contains("tf-sm"))).toBe(false);
   expect(ways[0]!.getAttribute("href")).toMatch(/\?.*tab=trace/);
-  expect(ways[2]!.getAttribute("href")).toMatch(/tab=changes/);
-  // The lead, then its problem, then the ways on.
-  const problem = shown()!.querySelector(".tf-problem")!;
+  expect(ways[4]!.getAttribute("href")).toMatch(/tab=changes/);
+  // The problem, then the ways on.
   expect(problem.compareDocumentPosition(ways[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
   const headings = panels().map((one) => text(one.querySelector("h3")));
-  expect(headings[0]).toBe("The run, step by step");
-  expect(headings.slice(-3)).toEqual(["Variables, from start to end", "Messages", "Facts"]);
+  expect(headings).toEqual([
+    "The run, step by step",
+    "What the server logged for it",
+    expect.stringMatching(/ flow$/),
+    expect.stringMatching(/^With the same lane, /),
+    "Variables, from start to end",
+    "Messages",
+    "Facts",
+  ]);
   expect(text(panel("The run, step by step")!.querySelector(".tf-bpanel-sub"))).toBe("a row opens the step in the trace");
 
-  // The messages' panel: its link at its right end.
-  const all = panel("Messages")!.querySelector<HTMLAnchorElement>("header a.tf-open")!;
+  // The messages' panel: its link at its right end, a line a message, its name as a held file's chip, and the list's
+  // count line as the panel's foot.
+  const all = panel("Messages")!.querySelector<HTMLAnchorElement>("header a.tf-bpanel-link")!;
   expect(text(all)).toMatch(/^all \d+, side by side$/);
   expect(all.getAttribute("href")).toMatch(/tab=messages/);
-  // The variables' panel: a quiet line beside its heading, a link at its right end, and a foot.
+  const messages = [...panel("Messages")!.querySelectorAll<HTMLAnchorElement>(".tf-filelist-panelled .tf-filelist-file")];
+  expect(messages.length).toBeGreaterThan(1);
+  expect(messages[0]!.querySelector(".tf-filelist-chip")).not.toBeNull();
+  expect(messages[0]!.getAttribute("href")).toMatch(/tab=messages/);
+  expect(text(panel("Messages")!.querySelector(".tf-bpanel-foot"))).toMatch(/^The first \d+ of \d+ files\.$/);
+  // The variables' panel: a link at its right end.
   const variables = panel("Variables, from start to end")!;
-  expect(text(variables.querySelector(".tf-bpanel-sub"))).toBe("each with the step that wrote it");
-  expect(text(variables.querySelector("header a.tf-open"))).toBe("every write");
-  expect(text(variables.querySelector(".tf-bpanel-foot"))).toBe("From what the transfer started with to the last entry read.");
+  expect(text(variables.querySelector("header a.tf-bpanel-link"))).toBe("every write");
+
+  // What the server logged: a timeline with no bar, each entry's step at the row's end, the count line as the foot.
+  const log = panel("What the server logged for it")!;
+  expect(log.querySelector(".tf-tl-bar")).toBeNull();
+  const logged = [...log.querySelectorAll<HTMLElement>(".tf-tl-e")];
+  expect(logged.length).toBeGreaterThan(1);
+  expect(text(logged[0]!.querySelector(".tf-tl-at"))).toMatch(/^\d\d:\d\d:\d\d\.\d{3}$/);
+  expect(text(logged[0]!.querySelector(".tf-tl-label"))).toMatch(/^step 1, \w+/);
+  expect(text(log.querySelector("header a.tf-bpanel-link"))).toBe("every entry");
+
+  // The lane's table, none of whose columns has a label, draws no header row.
+  expect(panel(/^With the same lane, /)!.querySelector(".tf-vt-head")!.classList.contains("tf-vt-headless")).toBe(true);
 
   // The model inline, the dialog's copy: its panel offers *Larger*, and its legend says what the marks mean.
   const model = panel(/ flow$/)!;
   expect(text(model.querySelector("header button.tf-open"))).toBe("Larger");
   expect(text(model.querySelector(".tf-model-legend"))).toContain("a step it reached, by its number");
 
-  // The facts flow in their panel; the variables are each name's life.
-  expect(panel("Facts")!.querySelectorAll(".tf-facts-flow dt").length).toBeGreaterThan(3);
+  // The facts side by side in their panel, an instant said in words; the variables are each name's life.
+  const facts = panel("Facts")!;
+  expect(facts.querySelectorAll(".tf-facts-flow dt").length).toBeGreaterThan(3);
+  const started = [...facts.querySelectorAll(".tf-facts-flow dt")].find((dt) => text(dt) === "Started")!;
+  expect(text(started.nextElementSibling as HTMLElement)).toMatch(/^\d\d:\d\d:\d\d on \d+ \w+ \(UTC\)$/);
   expect(panel("Variables, from start to end")!.querySelectorAll(".tf-lives > .tf-life").length).toBeGreaterThan(0);
+});
+
+test("a done transfer's Overview opens with its lead, and its ways in name its slowest step", async () => {
+  await openPage(`${YARD}/transfer/${DONE}`);
+  await until(() => panel("Facts") !== undefined, "the panels never drew");
+  expect(text(shown()!.querySelector(".tf-blead"))).toMatch(/^\d+ steps, \d+ messages? written\. No step reported a problem\.$/);
+  expect(shown()!.querySelector(".tf-problem")).toBeNull();
+  const ways = [...shown()!.querySelectorAll<HTMLAnchorElement>(".tf-blinks a")].map(text);
+  expect(ways[0]).toBe("Step through it");
+  expect(ways[1]).toMatch(/^The slowest step: \w+, \d+ % of the time$/);
+  expect(ways.slice(2)).toEqual(["Where it ended", "What it changed"]);
 });
 
 test("the run's table: a step's length to the millisecond from the run's start, the failed one in its tone, two calls in a cell", async () => {
@@ -75,23 +120,30 @@ test("the run's table: a step's length to the millisecond from the run's start, 
   await until(() => rowsIn(panel("The run, step by step")).length > 1, "the run's table never drew");
   const rows = rowsIn(panel("The run, step by step"));
 
-  const began = rows.map((row) => text(cells(row)[3]));
+  const began = rows.map((row) => text(cells(row)[2]));
   expect(began[0]).toBe("+0 ms");
   expect(began.every((said) => /^\+\d/.test(said))).toBe(true);
   // The clock time to the millisecond stands in its title.
-  expect(cells(rows[1]!)[3]!.querySelector("time")!.getAttribute("title")).toMatch(/^\d\d:\d\d:\d\d\.\d{3}$/);
-  const took = rows.map((row) => text(cells(row)[4]));
+  expect(cells(rows[1]!)[2]!.querySelector("time")!.getAttribute("title")).toMatch(/^\d\d:\d\d:\d\d\.\d{3}$/);
+  const took = rows.map((row) => text(cells(row)[3]));
   expect(took.every((said) => /^\d+(\.\d)? (ms|s)$|^\d+ min( \d+ s)?$/.test(said)), took.join(", ")).toBe(true);
 
   const failed = rows.filter((row) => row.classList.contains("tf-vt-tone-err"));
   expect(failed).toHaveLength(1);
   // Its first words, its number, take the tone; its span too.
-  expect(cells(failed[0]!)[1]!.classList.contains("tf-vt-lead")).toBe(true);
+  expect(cells(failed[0]!)[0]!.classList.contains("tf-vt-lead")).toBe(true);
   expect(failed[0]!.querySelector(".tf-vt-span-err")).not.toBeNull();
+  // With no state column, the row says its word before its first words, to a screen reader.
+  expect(text(cells(failed[0]!)[0]!.querySelector(".tf-sr"))).toBe("Error:");
+  // A run's table, which says a column from a start, draws its names strong; no other column is.
+  expect(rows.every((row) => cells(row)[1]!.classList.contains("tf-vt-strong"))).toBe(true);
+  expect(rows.every((row) => cells(row).filter((cell) => cell.classList.contains("tf-vt-strong")).length === 1)).toBe(true);
 
   const two = rows.find((row) => row.querySelectorAll(".tf-vt-chips .tf-cchip").length === 2);
   expect(two, "a lift's two calls").toBeDefined();
   expect([...two!.querySelectorAll(".tf-vt-chips .tf-cchip-name")].map(text)).toEqual(["Restow", "CRANE_LIFT"]);
+  // What each step set, by name.
+  expect(text(cells(rows[0]!)[6])).toMatch(/^\w+(, \w+)*/);
 });
 
 test("a press anywhere on a step's row opens Trace at that step, in place, as a tab does", async () => {
@@ -99,10 +151,10 @@ test("a press anywhere on a step's row opens Trace at that step, in place, as a 
   await until(() => rowsIn(panel("The run, step by step")).length > 1, "the run's table never drew");
   const row = rowsIn(panel("The run, step by step"))[1]!;
   // On its span, not on a link.
-  press(cells(row)[5]!);
+  press(cells(row)[4]!);
   await until(() => /\?(.*&)?tab=trace/.test(location.hash) && /entry=\d+/.test(location.hash), `the row never opened Trace at its step: ${location.hash}`);
   expect(location.hash.startsWith(`${AT}?`)).toBe(true);
-  await until(() => shown()?.querySelector(".tf-tl") != null, "Trace never drew");
+  await until(() => shown()?.querySelector(".tf-tl:not(.tf-tl-panelled)") != null, "Trace never drew");
   // The keys under the title, on this tab too.
   expect(keys()).toHaveLength(2);
 });
@@ -110,10 +162,10 @@ test("a press anywhere on a step's row opens Trace at that step, in place, as a 
 test("a row of the lane's table opens its transfer's Trace, and J and K walk the lane's rows there", async () => {
   await openPage(AT);
   await until(() => rowsIn(panel(/^With the same lane, /)).length > 1, "the lane's table never drew");
-  const [first, second] = rowsIn(panel(/^With the same lane, /)).map((row) => lines(cells(row)[1])[0]!);
-  press(cells(rowsIn(panel(/^With the same lane, /))[0]!)[1]!);
+  const [first, second] = rowsIn(panel(/^With the same lane, /)).map((row) => text(cells(row)[2]!.querySelector(".tf-cchip-name")));
+  press(cells(rowsIn(panel(/^With the same lane, /))[0]!)[0]!);
   await until(() => location.hash === `${YARD}/transfer/${first}?tab=trace`, `the row never opened its Trace: ${location.hash}`);
-  await until(() => shown()?.querySelector(".tf-tl") != null, "Trace never drew");
+  await until(() => shown()?.querySelector(".tf-tl:not(.tf-tl-panelled)") != null, "Trace never drew");
   key("j");
   await until(() => location.hash === `${YARD}/transfer/${second}?tab=trace`, `J never walked to the next row: ${location.hash}`);
   key("k");

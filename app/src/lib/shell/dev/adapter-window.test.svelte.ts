@@ -19,7 +19,8 @@ const TRACE = `${AT}?tab=trace`;
 const BEFORE = `${AT}?from=0&tab=trace`;
 
 const files = () => [...(shown()?.querySelectorAll(".tf-filelist-name b") ?? [])].map(text);
-const listNote = () => text(shown()?.querySelector(".tf-filelist-cut"));
+/** What a file list says of its window: under its files, or in a panel (#2972) as the panel's foot. */
+const listNote = () => text(shown()?.querySelector(".tf-filelist-cut") ?? shown()?.querySelector(".tf-filelist")?.closest(".tf-bpanel")?.querySelector(".tf-bpanel-foot"));
 const barNote = () => text(shown()?.querySelector(".tf-sbpart"));
 const link = (words: string) => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a") ?? [])].find((a) => text(a) === words);
 

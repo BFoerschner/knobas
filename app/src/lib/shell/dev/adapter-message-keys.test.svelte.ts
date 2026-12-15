@@ -23,7 +23,7 @@ const picking = (n: number, transfer = TRANSFER) => `${YARD}/transfer/${transfer
 
 /** The list's rows by name, the picked one marked `*`. */
 const files = () =>
-  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-filelist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
+  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-filelist-name :is(b, .tf-filelist-chip)"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
 const picked = () => files().find((row) => row.endsWith(" *"))?.slice(0, -2) ?? null;
 const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
 /** The crumbs of the page drawn, the transfer's key last of them. */

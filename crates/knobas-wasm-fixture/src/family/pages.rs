@@ -1644,6 +1644,7 @@ fn way_in(
         problem: problem.clone(),
         facts: facts.clone(),
         messages: messages.clone(),
+        log: crate::way_in::server_log(trace, &format!("{TRANSFER}{}", t.key)),
     };
     Some(crate::way_in::overview(t, yard, parts))
 }

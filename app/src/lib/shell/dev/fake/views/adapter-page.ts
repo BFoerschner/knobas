@@ -56,7 +56,7 @@ import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
-import { overview as wayIn } from "./way-in";
+import { overview as wayIn, serverLog } from "./way-in";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF, type YardAnswer } from "./lane-settings";
 import { AT_ONCE, COUNT, TALLY, courseOf, loopLine, openedOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
@@ -1148,9 +1148,10 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
           problem,
           facts: factsBlock,
           messages,
+          log: serverLog(trace, `transfer/${key}`),
           others: yard
             .filter((one) => one.lane === found.lane && one.row.key !== key)
-            .map((one) => ({ key: one.row.key, flow: flowOf(one), state: one.state, tone: TONE[one.state] })),
+            .map((one) => ({ key: one.row.key, flow: flowOf(one), state: one.state, tone: TONE[one.state], started: one.started })),
         });
   };
   return page([

@@ -22,10 +22,10 @@ const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
 const viewed = () => text(viewer()?.querySelector("header .tf-p"));
 /** The file list's rows by name, the picked one marked `*`. */
 const files = () =>
-  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-filelist-name b"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
+  [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map((row) => `${text(row.querySelector(".tf-filelist-name :is(b, .tf-filelist-chip)"))}${row.getAttribute("aria-current") === "true" ? " *" : ""}`);
 const problem = () => shown()?.querySelector<HTMLElement>(".tf-problem") ?? null;
-/** The problem block's links, by their words. */
-const links = () => [...(problem()?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? [])];
+/** The problem's links, which stand among the ways in on a failed transfer's *Overview* (#2972), by their words. */
+const links = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>(":is(.tf-blinks, .tf-problem) a[href]") ?? [])].filter((a) => /^(Message read|Answer):/.test(text(a)));
 
 /** Waits for the *Messages* tab with message `n` picked and shown. */
 async function opened(n: number, name: string): Promise<void> {
@@ -44,11 +44,13 @@ test("a trace chip on the step that wrote a message opens Messages with it picke
   await opened(2, "ordersOut");
 });
 
-test("the problem block links the message its step read and the answer it got, beside its action, and each opens it", async () => {
+test("the ways in link the message the failed step read and the answer it got, after the step, and each opens it", async () => {
   await openPage(AT);
   await until(() => links().length === 2, "the problem's links never drew");
   expect(links().map(text)).toEqual(["Message read: statusIn", "Answer: ordersOut"]);
-  expect([...problem()!.querySelectorAll("button")].map(text)).toEqual(["Retry"]);
+  // On the way in (#2972) they stand after the step that failed; the problem itself holds no link and no action.
+  expect([...shown()!.querySelectorAll(".tf-blinks a")].map(text).slice(0, 3)).toEqual(["Open the step that failed", "Message read: statusIn", "Answer: ordersOut"]);
+  expect(problem()!.querySelectorAll("button, a")).toHaveLength(0);
   press(links()[1]!);
   await opened(2, "ordersOut");
   expect(writes, "a link writes nothing").toEqual([]);
@@ -58,8 +60,10 @@ test("Overview lists the first messages short, says how many there are, with no 
   await openPage(AT);
   await until(() => files().length === 4, "the short list never drew");
   expect(files(), "nothing is picked on the short list").toEqual(["statusIn", "ordersOut", "invoiceOut", "desadvOut"]);
-  // Cut at a limit (#2869), the list says so, as a timeline does: a failed transfer wrote eight (#2843).
-  expect(text(shown()!.querySelector(".tf-filelist-cut"))).toBe("Showing the first 4 of 8 files. All files");
+  // Cut at a limit (#2869), the list says so as its panel's foot (#2972): a failed transfer wrote eight (#2843).
+  const panel = shown()!.querySelector(".tf-filelist")!.closest(".tf-bpanel")!;
+  expect(text(panel.querySelector(".tf-bpanel-foot"))).toBe("The first 4 of 8 files.");
+  expect(shown()!.querySelector(".tf-filelist-cut")).toBeNull();
   expect(viewer()).toBeNull();
   // It draws no viewer, so `[` and `]` do nothing here and it says no keys (#2892).
   expect(shown()!.querySelector(".tf-filelist-keys")).toBeNull();
@@ -69,10 +73,10 @@ test("Overview lists the first messages short, says how many there are, with no 
   await opened(3, "invoiceOut");
 });
 
-test("the short list's cut line opens Messages, which holds the whole list, with no message picked in the address (#2892)", async () => {
+test("the short list's panel link opens Messages, which holds the whole list, with no message picked in the address (#2892)", async () => {
   await openPage(AT);
   await until(() => files().length === 4, "the short list never drew");
-  press(shown()!.querySelector(".tf-filelist-cut a")!);
+  press(shown()!.querySelector(".tf-filelist")!.closest(".tf-bpanel")!.querySelector<HTMLAnchorElement>("header a")!);
   await until(() => files().length === 8 && viewer() !== null, "Messages never drew the whole list");
   expect(location.hash).toBe(`${AT}?tab=messages`);
 });

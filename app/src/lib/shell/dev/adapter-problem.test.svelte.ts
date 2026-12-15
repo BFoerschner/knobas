@@ -1,8 +1,9 @@
 /**
  * A *Problem* block over the fake (#2793): a stopped transfer's *Overview* opens with the shared problem block, then its
- * facts, which end with when it started and how long it took (story 10, #2817); a running one has no problem, and has
- * taken its time so far. The block's action queues through the write queue and echoes on the page head, and
- * over a draw from the mirror it is disabled.
+ * facts, which end with when it started (said in words, #2972) and how long it took (story 10, #2817); a running one has
+ * no problem, and has taken its time so far. On the way in (#2972) a failed one's problem is headed by the step that
+ * failed and hands no action: *Retry* stands in the head's toolbar, queues through the write queue and echoes on the
+ * page head. Over a draw from the mirror the problem keeps its action, disabled.
  */
 import { expect, test } from "vitest";
 
@@ -23,8 +24,8 @@ const problem = (): HTMLElement | null => shown()?.querySelector(".tf-problem") 
 const factLabels = () => [...(shown()?.querySelectorAll(".tf-facts-flow dt") ?? [])].map(text);
 /** The facts' values, as drawn, by label. */
 const factValues = () => Object.fromEntries([...(shown()?.querySelectorAll(".tf-facts-flow dt") ?? [])].map((dt) => [text(dt), text(dt.nextElementSibling as HTMLElement)]));
-/** When the fake's transfers started: an instant to the second. */
-const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+/** When the fake's transfers started, as a fact says it on the way in (#2972): to the second, in words. */
+const INSTANT = /^\d\d:\d\d:\d\d on \d+ \w+ \(UTC\)$/;
 /** How long one took: seconds under a minute, else minutes and seconds (the fake's yard is under an hour old). */
 const TOOK = /^(\d+ min )?\d+ s$/;
 /** The problem block's button whose words are `words`. */
@@ -37,16 +38,10 @@ function problemButton(words: string): HTMLButtonElement {
 test("a stopped transfer's Overview opens with its problem, drawn as the run page draws one, then its facts", async () => {
   await openPage(`${YARD}/transfer/${FAILED}`);
   await until(() => problem() !== null, "the problem never drew");
-  // The run page's order: the heading, the source's words, the actions, the quiet line.
-  // Its links stand beside its action (#2847): the message *Lift* read and the answer it got.
-  expect(lines(problem())).toEqual([
-    "Lift",
-    "The crane did not answer within 30 s.",
-    "Retry",
-    "Message read: statusIn",
-    "Answer: ordersOut",
-    "2 other transfers of the Rail lane wait at Lift.",
-  ]);
+  // The run page's order: the heading, the source's words, the quiet line. On the way in (#2972) its heading names the
+  // step that failed and how long it ran; its action stands in the head's toolbar, its links among the ways in.
+  expect(lines(problem())).toEqual([expect.stringMatching(/^Step 2, Lift, failed after \d/), "The crane did not answer within 30 s.", "2 other transfers of the Rail lane wait at Lift."]);
+  expect(problem()!.querySelectorAll("button, a")).toHaveLength(0);
   const facts = shown()!.querySelector(".tf-facts-flow")!;
   expect(problem()!.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING, "the facts come after it").toBeTruthy();
   expect(factLabels()).toEqual(["Lane", "Flow", "Container", "Bay", "Started", "Took"]);
@@ -66,11 +61,11 @@ test("a running transfer's Overview has no problem block, only its facts, and ha
   expect(took.replace(/ so far$/, "")).toMatch(TOOK);
 });
 
-test("the problem's action asks in the adapter's sentence, queues through the write queue, and echoes on the page head", async () => {
+test("a failed transfer's Retry stands in the head, asks in the adapter's sentence, queues through the write queue, and echoes there", async () => {
   fakeClock();
   await openPage(`${YARD}/transfer/${FAILED}`);
   await until(() => problem() !== null, "the problem never drew");
-  press(problemButton("Retry"));
+  press([...head()!.querySelectorAll<HTMLButtonElement>("button")].find((b) => text(b) === "Retry")!);
   press(dialogButton("Retry"));
   await advanceWatch(0);
   expect(writes).toEqual([{ SourceAction: { entity: `a-yard:${FAILED}`, id: "retry_transfer", fields: {} } }]);

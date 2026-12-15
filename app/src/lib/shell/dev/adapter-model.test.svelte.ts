@@ -55,8 +55,9 @@ const at = (state: string, key = STOPPED_COUNT) => `${YARD}/transfer/${key}?${st
 const state = (): Record<string, string> => Object.fromEntries(new URLSearchParams(location.hash.split("?")[1] ?? ""));
 /** The head's button that opens the dialog. */
 const opener = (): HTMLButtonElement | null => [...(head()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => text(b) === "Model") ?? null;
-/** The dialog's marks from left to right. */
-const leftToRight = (): HTMLElement[] => [...(dialog()?.querySelectorAll<HTMLElement>(".tf-picture-mark") ?? [])].sort((a, b) => parseFloat(a.style.left) - parseFloat(b.style.left));
+/** The dialog's marks in reading order: the picture is upright (#2972), so from the top down, then left to right. */
+const leftToRight = (): HTMLElement[] =>
+  [...(dialog()?.querySelectorAll<HTMLElement>(".tf-picture-mark") ?? [])].sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top) || parseFloat(a.style.left) - parseFloat(b.style.left));
 /** The dialog's marks, as their badges say, `[ring]` where the ring stands and `*` on the picked one. */
 const marks = (): string[] =>
   leftToRight().map((mark) => `${text(mark.querySelector(".tf-picture-badge"))}${mark.classList.contains("tf-picture-ring") ? "[ring]" : ""}${mark.getAttribute("aria-pressed") === "true" ? "*" : ""}`);
@@ -116,7 +117,8 @@ test("Model and M open the dialog on every tab of the transfer, and the picture 
     await opened("button");
     // Headed in words of its own (#2976), the button keeping the shorter ones.
     expect(text(dialog()!.querySelector("h2"))).toBe("The Count flow, as the yard runs it");
-    expect(dialog()!.querySelector("img")?.alt).toBe("Count/model");
+    // The upright picture (#2972), which the Overview's side column holds too.
+    expect(dialog()!.querySelector("img")?.alt).toBe("Count/model-upright");
     await escaped();
     await opened("m");
     await escaped();
