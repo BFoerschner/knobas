@@ -1904,9 +1904,8 @@ pub async fn direct_action(
                 // An item that has not come to rest is followed until it
                 // does, as after a queued write's read-back (#2882): a
                 // recovered transfer walks on by the clock.
-                if let Some(source) = entity.split_once(':').map(|(source, _)| source) {
-                    super::follow_run::follow_if_unrested(scheduler, source, &entity).await;
-                }
+                let source = super::effects::source_of(&entity);
+                super::follow_run::follow_if_unrested(scheduler, source, &entity).await;
             }
             Ok(DirectReply::Done { line })
         }

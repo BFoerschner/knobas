@@ -9,10 +9,10 @@
 import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
-import type { DirectAction } from "../../ipc/entity";
+import type { DirectAction, SourceView } from "../../ipc/entity";
 import { frameLoose, unframeLoose } from "../../ipc/sources";
 import { suiteClock } from "../test-clock";
-import { advanceWatch, dialog, dialogButton, fakeClock, openPage, press, reads, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, dialog, dialogButton, fakeClock, key, openPage, press, reads, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -69,6 +69,21 @@ const sent: DirectAction[] = [];
 const answered = new Map<string, Uint8Array>();
 /** The key whose byte read the source answers *too large*, past its own limit. */
 let tooLarge: string | null = null;
+/** The key whose byte read the source answers *no longer there*, nothing kept. */
+let gone: string | null = null;
+/** The field the source draws read-only, `null` for none. */
+let fixed: string | null = null;
+
+/** `view` with field {@link fixed} of its form drawn read-only, as an adapter may draw one. */
+function readOnly(view: SourceView): SourceView {
+  return {
+    ...view,
+    sections: view.sections.map((section) => ({
+      ...section,
+      blocks: section.blocks.map((block) => (block.type !== "form" ? block : { ...block, fields: block.fields.map((one) => (one.id === fixed ? { ...one, read_only: true } : one)) })),
+    })),
+  };
+}
 
 const watching = (handlers: Handlers): Handlers => ({
   ...handlers,
@@ -76,6 +91,7 @@ const watching = (handlers: Handlers): Handlers => ({
     const key = (args["file"] as { key: string }).key;
     asked.push(key);
     if (key === tooLarge) return frameLoose({ outcome: "too_large", size: 3 * 1024 * 1024, cap: null });
+    if (key === gone) return frameLoose({ outcome: "gone" });
     const answer = await handlers["loose_bytes"]!(args);
     const raw = answer instanceof ArrayBuffer ? new Uint8Array(answer) : Uint8Array.from(answer as ArrayLike<number>);
     answered.set(key, unframeLoose(raw).bytes);
@@ -85,17 +101,20 @@ const watching = (handlers: Handlers): Handlers => ({
     sent.push(args["action"] as DirectAction);
     return handlers["direct_action"]!(args);
   },
+  page_view: async (args) => readOnly((await handlers["page_view"]!(args)) as SourceView),
 });
 
 /**
  * Open the waiting transfer's form through its *Problem* block's link, and wait for its messages to be read. `faked`:
  * the clock is faked ({@link fakeClock}), so the wait moves it on a little at each look, as the page's own timers need.
  */
-async function openForm(large: string | null = null, faked = false): Promise<void> {
+async function openForm(large: string | null = null, faked = false, lost: string | null = null): Promise<void> {
   asked.length = 0;
   sent.length = 0;
   answered.clear();
   tooLarge = large;
+  gone = lost;
+  fixed = null;
   await openPage(`${YARD}/transfer/${WAITING}`, watching);
   const link = (): HTMLAnchorElement | undefined => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a") ?? [])].find((a) => text(a) === "Recover with changes…");
   await until(() => link() !== undefined, "the problem block never linked the form");
@@ -105,7 +124,7 @@ async function openForm(large: string | null = null, faked = false): Promise<voi
   await until(() => !text(form()).includes("Reading "), "the messages were never read");
 }
 
-test("the form reads each message once when it opens, and the gzip one says it can't be edited", async () => {
+test("the form reads each loose file once when it opens, and the gzip one says it can't be edited", async () => {
   await openForm();
   expect(asked.sort()).toEqual([`${WAITING}-m2`, `${WAITING}-m4`, `${WAITING}-m5`]);
   expect(text(message("ordersOut"))).toContain("Restow/ordersOut");
@@ -117,7 +136,7 @@ test("the form reads each message once when it opens, and the gzip one says it c
   expect(editor("statusIn"), "no editor on a binary file").toBeNull();
 });
 
-test("a watch read of the form asks for no message again", async () => {
+test("a watch read of the form asks for no loose file again", async () => {
   // The suite's own instant, the clock faked from it so the watch reads only when moved on.
   fakeClock(suiteClock());
   await openForm(null, true);
@@ -136,7 +155,26 @@ test("one too large says why it can't be edited, in the Code page's words", asyn
   expect(says("ordersOut"), "the others read as ever").toBe("");
 });
 
-test("Edit on the EDIFACT message reads Müller as Windows-1252, a change marks it, Reset undoes it, and a character outside the set holds Recover off", async () => {
+test("a read-only one offers View, and its Edit is off with the reason", async () => {
+  await openForm();
+  fixed = "ordersOut";
+  // A read lands the field read-only, as the source draws it now.
+  key("r");
+  await until(() => button(message("ordersOut"), "Edit").getAttribute("aria-disabled") === "true", "the read never landed the field read-only");
+  expect(button(message("ordersOut"), "Edit").title).toBe("The source draws this field read-only, so it is not edited here");
+  const view = button(message("ordersOut"), "View");
+  expect([view.getAttribute("aria-disabled"), view.title], "View reads it all the same, with no reason to be off").toEqual([null, ""]);
+});
+
+test("one no longer there says why it can't be edited, in the Code page's words", async () => {
+  await openForm(null, false, `${WAITING}-m4`);
+  expect(says("desadvOut")).toBe("The file is no longer on the server, so it is not edited here");
+  const edit = button(message("desadvOut"), "Edit");
+  expect(edit.getAttribute("aria-disabled")).toBe("true");
+  expect(edit.title).toBe("The file is no longer on the server, so it is not edited here");
+});
+
+test("Edit on the EDIFACT file reads Müller as Windows-1252, a change marks it, Reset undoes it, and a character outside the set holds Recover off", async () => {
   await openForm();
   press(button(message("ordersOut"), "Edit"));
   await until(() => editor("ordersOut") !== null, "the editor never opened");
@@ -163,6 +201,62 @@ test("Edit on the EDIFACT message reads Müller as Windows-1252, a change marks 
   expect(recoverOff()).toBe("Change a field to save.");
 });
 
+test("an edit made in UTF-8 on bytes that aren't keeps Read as Windows-1252…, which asks, then reads them again in it", async () => {
+  await openForm();
+  press(button(message("ordersOut"), "Edit"));
+  await until(() => editor("ordersOut") !== null, "the editor never opened");
+  type(editor("ordersOut")!, editor("ordersOut")!.value.replace("GmbH", "AG"));
+  expect(recoverOff()).toBe("ordersOut: Its bytes are not UTF-8, so writing it back in UTF-8 would change bytes you didn't edit. Read it as Windows-1252.");
+
+  // The way out the reason names stands: it asks first, since the edit was made on the bytes read in UTF-8.
+  press(button(opened("ordersOut"), "Read as Windows-1252…"));
+  await until(() => dialog() !== null, "it asked nothing");
+  expect(text(dialog()!.querySelector("h2"))).toBe("Read ordersOut as Windows-1252?");
+  press(dialogButton("Cancel"));
+  await until(() => dialog() === null, "Cancel never closed it");
+  expect(editor("ordersOut")!.value, "Cancel keeps the edit").toContain("AG");
+
+  press(button(opened("ordersOut"), "Read as Windows-1252…"));
+  await until(() => dialog() !== null, "it asked nothing the second time");
+  press(dialogButton("Read as Windows-1252"));
+  await until(() => dialog() === null, "it never closed");
+  flushSync();
+  expect(editor("ordersOut")!.value).toContain("NAD+BY+++Müller GmbH");
+  expect(markOf("ordersOut"), "the edit made in UTF-8 is gone").toBe("");
+  expect(text(message("ordersOut"))).toContain("read as Windows-1252");
+  expect(recoverOff()).toBe("Change a field to save.");
+});
+
+/** The question asked before the address changes, with its buttons; `null` while none is asked. */
+const leaveAsked = (): string | null => {
+  const open = dialog();
+  return open === null ? null : `${text(open.querySelector("h2"))} [${[...open.querySelectorAll("button")].map(text).filter(Boolean).join(", ")}]`;
+};
+
+test("Back with a changed loose file asks Discard your changes?: Stay keeps the edit, Discard leaves the form", async () => {
+  await openForm();
+  press(button(message("ordersOut"), "Edit"));
+  await until(() => editor("ordersOut") !== null, "the editor never opened");
+  press(button(opened("ordersOut"), "Read as Windows-1252"));
+  flushSync();
+  type(editor("ordersOut")!, editor("ordersOut")!.value.replace("Müller GmbH", "Müller-Bäcker GmbH"));
+  editor("ordersOut")!.blur();
+  const at = location.hash;
+  key("[", { metaKey: true });
+  await until(() => leaveAsked() !== null, "Back asked nothing");
+  expect(leaveAsked()).toBe("Discard your changes? [Stay, Discard]");
+  press(dialogButton("Stay"));
+  expect(location.hash).toBe(at);
+  expect(markOf("ordersOut")).toBe("changed");
+  expect(editor("ordersOut")!.value, "the edit as it was").toContain("Müller-Bäcker GmbH");
+
+  key("[", { metaKey: true });
+  await until(() => leaveAsked() !== null, "Back asked nothing the second time");
+  press(dialogButton("Discard"));
+  await until(() => !location.hash.includes("tab=recover"), "Discard never went back");
+  expect(sent, "nothing sent").toEqual([]);
+});
+
 /**
  * A browser store that keeps what is set in it, for a test to look into (as `adapter-form`'s): the test environment
  * has none of its own, and the app reaches `localStorage` and `sessionStorage` where it writes, never earlier.
@@ -187,7 +281,7 @@ const session = keptStorage();
 /** The entries of either browser store that hold the edit. */
 const held = () => [...local.all(), ...session.all()].filter((entry) => entry.includes("Bäcker"));
 
-test("Recover asks naming the message, sends it as ISO 8859-1 bytes, and Messages lists it as written again", async () => {
+test("Recover asks naming the loose file, sends it as ISO 8859-1 bytes, and Messages lists it as written again", async () => {
   const was = { localStorage: Object.getOwnPropertyDescriptor(window, "localStorage"), sessionStorage: Object.getOwnPropertyDescriptor(window, "sessionStorage") };
   Object.defineProperty(window, "localStorage", { value: local, configurable: true, writable: true });
   Object.defineProperty(window, "sessionStorage", { value: session, configurable: true, writable: true });

@@ -53,7 +53,8 @@
   where the file never changes); a watch read that lands the same key reads nothing again, and the bytes live in this
   component alone. *Reading …* stands while they are read. *Edit* opens the shared editor (`TfTextEditor`) on them
   decoded in UTF-8; where they aren't valid UTF-8 it offers *Read as Windows-1252*, never applied by itself, and the set
-  picked holds for the field. A file that is binary, too large or no longer there says why in the Code page's words and
+  picked holds for the field. Under an edit made in UTF-8 the offer stands, as the way out of *Save*'s reason, and asks
+  before it drops that edit. A file that is binary, too large or no longer there says why in the Code page's words and
   *Edit* stays off; one the source kept says so in the viewer's line and is edited as any other. An edit is kept while
   it differs from the bytes as read in that set: marked *changed*, it makes *Save* a direct write, and a character the
   set can't hold is named with its line under the editor and holds *Save* off with that reason. *Save* hands it as its
@@ -87,7 +88,7 @@
   import { stampLabel } from "../../time/format";
   import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { askOf, changedLine, changedValues, directFields, directShape, directWordsOf, doingOf, fieldProblem, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, changedValues, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -152,6 +153,8 @@
     });
   });
 
+  /** Why *Edit* is off on a loose-file field the source draws read-only, a draw from the mirror among them. */
+  const READ_ONLY_FILE = "The source draws this field read-only, so it is not edited here";
   const heldFor = (field: LooseField): LooseHeld => held.get(field.kind.file.key) ?? { kind: "reading" };
   const charsetOf = (field: FormField): Charset => charsets.get(field.id) ?? "utf-8";
   /** The bytes as read, decoded in the field's set: what its editor opens on; empty until read. */
@@ -169,6 +172,29 @@
     edits = keptEdits(block.fields, next);
     began = keptBegan(block.fields, edits, began);
     forgetSaid();
+  }
+
+  /**
+   * Read field `field`'s bytes in Windows-1252 (#2883), the set then held for it. Offered while the bytes aren't UTF-8 and
+   * the set is, an edit too: one made on the bytes read in UTF-8 can't be written back, so it goes, and that asks first
+   * (the removal rule) in the page's dialog.
+   */
+  async function readAsWindows1252(field: LooseField): Promise<void> {
+    if (saving) return;
+    if (edits.has(field.id)) {
+      const yes = await (host.confirm?.({
+        title: `Read ${field.label} as Windows-1252?`,
+        body: "The edit you made to it in UTF-8 goes, and the editor opens again on its bytes as read.",
+        primary: "Read as Windows-1252",
+      }) ?? Promise.resolve(true));
+      if (!yes || saving) return;
+      const next = new Map(edits);
+      next.delete(field.id);
+      edits = next;
+      began = keptBegan(block.fields, edits, began);
+      forgetSaid();
+    }
+    charsets = new Map(charsets).set(field.id, "windows-1252");
   }
 
   /** Field `field`'s open panel; *Show changes* gives way to the editor once the edit is gone. */
@@ -277,13 +303,14 @@
   /** The page's adapter declares *Save* direct only (#2882): it is always sent directly, never queued. */
   const directOnly = $derived(host.directOnly?.(block.save.id) ?? false);
   /** A secret is typed (#2875), a loose file edited (#2883), or *Save* is direct only (#2882): *Save* is a direct write. */
-  const writesDirect = $derived(directOnly || secretChanged(block.fields, edits) || looseChanged(block.fields, edits));
+  const looseEdited = $derived(looseChanged(block.fields, edits));
+  const writesDirect = $derived(directOnly || secretChanged(block.fields, edits) || looseEdited);
   const blocked = $derived(
     saveBlocked(block, edits, looseWhy) ??
       (writesDirect && host.direct === undefined
         ? directOnly
           ? `${saveLabel} is sent from its page.`
-          : looseChanged(block.fields, edits)
+          : looseEdited
             ? "An edited file is saved from its page."
             : "A secret is saved from its page."
         : null),
@@ -292,10 +319,10 @@
   const ask = $derived(askOf(block, edits));
   /** Whether the ask of a *Save* sent directly is open: a second press asks nothing more. */
   let asking = false;
-  /** A direct write's words: its button's where it is direct only (#2882), else slice 5's *Save* (#2875). */
-  const saveWords = $derived(directOnly ? directWordsOf(saveLabel) : SAVE_WORDS);
+  /** A direct write's words: the adapter's button's where it is direct only (#2882), else slice 5's *Save* (#2875). */
+  const saveWords = $derived(directOnly ? directWordsOf(block.save.label) : SAVE_WORDS);
   /** What stands while a direct write is out: *Recover, sending…*, *Saving…*. */
-  const doing = $derived(directOnly ? doingOf(saveLabel) : SAVING);
+  const doing = $derived(directOnly ? doingOf(block.save.label) : SAVING);
   const changed = $derived(changedValues(block.fields, edits));
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
   const countLine = $derived(changedLine(edits.size));
@@ -431,12 +458,16 @@
     else void saveDirect();
   }
 
-  /** A *Save* sent directly that asks (#2882): asked once in the page's dialog, sent only once confirmed. */
-  async function askThenSave(sentence: string): Promise<void> {
+  /**
+   * A *Save* sent directly that asks (#2882): asked once in the page's dialog, sent only once confirmed. The question is
+   * its title, as a dialog's title says what it does to what, and the body says what follows without asking again
+   * (design system, *Dialogs*).
+   */
+  async function askThenSave(question: string): Promise<void> {
     const confirm = host.confirm;
     if (confirm === undefined) return;
     asking = true;
-    const yes = await confirm({ title: saveLabel, sentence, primary: saveLabel }).finally(() => (asking = false));
+    const yes = await confirm({ title: question, body: DIRECT_FOLLOWS, primary: saveLabel }).finally(() => (asking = false));
     if (yes) await saveDirect();
   }
 
@@ -471,9 +502,9 @@
       return;
     }
     if (done) {
-      // The source holds a typed secret and an edited message now (#2883): neither is kept.
-      const secret = new Set(block.fields.filter((field) => field.kind.type === "secret" || field.kind.type === "loose_file").map((field) => field.id));
-      edits = new Map([...edits].filter(([field]) => !secret.has(field)));
+      // The source holds a typed secret and an edited loose file now (#2883): neither is kept.
+      const sentApart = new Set(block.fields.filter((field) => holdsNoValue(field.kind)).map((field) => field.id));
+      edits = new Map([...edits].filter(([field]) => !sentApart.has(field)));
       began = keptBegan(block.fields, edits, began);
       shown = new Set();
     }
@@ -529,7 +560,9 @@
         {@const panel = one.kind === "read" ? panelOf(field) : null}
         {@const problem = looseProblem(field)}
         {@const off = one.kind !== "read" || readOnly}
-        {@const offWhy = why ?? (one.kind === "reading" ? `Reading ${path}…` : undefined)}
+        <!-- Why *Edit* (and *View*, before the bytes are read) is off. *View* is never off on a field the reader can't
+             change: it only reads. Read off a page, the read is refused, so `why` says that too. -->
+        {@const offWhy = why ?? (one.kind === "reading" ? `Reading ${path}…` : readOnly ? READ_ONLY_FILE : undefined)}
         {@const reads = views.get(field.id)?.reads}
         <!-- A message (#2883): its path, size, set, *Edit*, *View* and, changed, *Show changes* (#2884) where a field's
              control stands, what it says under them, and the open panel across the form. Each part names its field
@@ -554,7 +587,7 @@
             class="tf-btn tf-sm"
             aria-pressed={panel === "view"}
             aria-disabled={one.kind !== "read" || host.loose === undefined ? "true" : undefined}
-            title={offWhy}
+            title={one.kind !== "read" ? offWhy : undefined}
             onclick={() => {
               if (one.kind === "read" && host.loose !== undefined && isLoose(field)) openPanel(field, "view");
             }}>View</button
@@ -573,10 +606,12 @@
           <div class="tf-bform-loose tf-fwide tf-bform-open" data-loose={field.id}>
             <!-- The editor stays while *View* or *Show changes* stands, hidden, so *Edit* comes back to it where it was. -->
             <div class="tf-bform-edit" hidden={panel !== "edit"}>
-              {#if offersWindows1252(one) && charsetOf(field) === "utf-8" && !edits.has(field.id)}
+              <!-- Offered while the set is UTF-8, an edit too, so the reason *Save* is off names a way out that stands; with
+                   an edit it asks first, so its label ends in an ellipsis. -->
+              {#if offersWindows1252(one) && charsetOf(field) === "utf-8"}
                 <div class="tf-banner tf-info tf-bform-offer" role="status">
                   <span>These bytes are not UTF-8.</span>
-                  <button type="button" class="tf-btn tf-sm" onclick={() => (charsets = new Map(charsets).set(field.id, "windows-1252"))}>Read as Windows-1252</button>
+                  <button type="button" class="tf-btn tf-sm" onclick={() => isLoose(field) && void readAsWindows1252(field)}>Read as Windows-1252{edits.has(field.id) ? "…" : ""}</button>
                 </div>
               {/if}
               {#if problem !== null}<p class="tf-bform-bad" role="alert">{problem}</p>{/if}

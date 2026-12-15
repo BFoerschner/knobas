@@ -24,9 +24,17 @@ export type FormBlock = Extract<ViewBlock, { type: "form" }>;
 /** The reader's edits, by field id. */
 export type Edits = ReadonlyMap<string, string>;
 
-/** Field `kind`'s value as the source holds it, as text; a secret's is empty, as it carries none (#2875). */
+/**
+ * Whether field `kind` holds no value as text (#2875, #2883): a secret, whose value the source never hands, and a loose
+ * file, whose bytes are read apart. Neither is a value of a queued *Save*, and each is marked *changed* with no value.
+ */
+export function holdsNoValue(kind: FormKind): kind is Extract<FormKind, { type: "secret" | "loose_file" }> {
+  return kind.type === "secret" || kind.type === "loose_file";
+}
+
+/** Field `kind`'s value as the source holds it, as text; empty for one that {@link holdsNoValue}. */
 export function readValue(kind: FormKind): string {
-  if (kind.type === "secret" || kind.type === "loose_file") return "";
+  if (holdsNoValue(kind)) return "";
   return kind.type === "on_off" ? String(kind.value) : kind.value;
 }
 
@@ -77,7 +85,7 @@ export function sayValue(kind: FormKind, value: string): string {
 export function changedValues(fields: readonly FormField[], edits: Edits): [string, string][] {
   return fields.flatMap((field) => {
     const edit = edits.get(field.id);
-    return field.read_only !== true && field.kind.type !== "secret" && field.kind.type !== "loose_file" && edit !== undefined && edit !== readValue(field.kind)
+    return field.read_only !== true && !holdsNoValue(field.kind) && edit !== undefined && edit !== readValue(field.kind)
       ? [[field.id, edit] as [string, string]]
       : [];
   });
@@ -100,7 +108,7 @@ export function markOf(field: FormField, edits: Edits): string | null {
 export function markSides(field: FormField, edits: Edits): { was: string; is: string } | null {
   const edit = edits.get(field.id);
   const read = readValue(field.kind);
-  if (edit === undefined || edit === read || field.kind.type === "secret" || field.kind.type === "loose_file") return null;
+  if (edit === undefined || edit === read || holdsNoValue(field.kind)) return null;
   return { was: `was ${sayValue(field.kind, read)}`, is: `is ${sayValue(field.kind, edit)}` };
 }
 
@@ -241,6 +249,9 @@ export interface Said {
   text: string;
 }
 
+/** What follows a direct *Save* that asks (#2882), in its dialog's body under the question. */
+export const DIRECT_FOLLOWS = "It goes straight to the source, once, and is never queued. Your changes stay here until it answers.";
+
 /** What the form says while *Test* is out (#2874), where its answer will stand. */
 export const TESTING: Said = { tone: "muted", text: "Testing…" };
 
@@ -270,23 +281,23 @@ export const TEST_WORDS: DirectWords = { writes: false, done: "The test passed. 
 export const SAVE_WORDS: DirectWords = { writes: true, done: "Saved.", refused: "Not saved", failed: "Could not save" };
 
 /**
- * What the form says while a direct write by a button labelled `label` is out (#2882): *Saving…* for *Save*, slice 5's,
- * else the button's words as the adapter wrote them, *Recover, sending…*. The shell never inflects a source's words
- * (the design system's press rule, F-261): a source's own action keeps its button's words, as in *Add label backport,
- * sent*.
+ * What the form says while a direct write by a button the adapter labelled `label` is out (#2882): *Saving…*, slice
+ * 5's, where the adapter gave no label and the button reads the shell's *Save*, else the button's words as the adapter
+ * wrote them, *Recover, sending…*, even where it wrote *Save* itself. The shell never inflects a source's words (the
+ * design system's press rule, F-261): a source's own action keeps its button's words, as in *Add label backport, sent*.
  */
-export function doingOf(label: string): Said {
-  return label === "Save" ? SAVING : { tone: "muted", text: `${label}, sending…` };
+export function doingOf(label: string | undefined): Said {
+  return label === undefined ? SAVING : { tone: "muted", text: `${label}, sending…` };
 }
 
 /**
- * A direct write's words for a button labelled `label` (#2882), the label kept as the adapter wrote it: *Recover,
- * done.*, *Recover refused: <reason>*, *Could not send Recover: <error>*, with no answer that *Recover* may have gone
- * through and is not sent again, and while the source is silent that *Recover* was not sent. *Save*'s are
- * {@link SAVE_WORDS}, slice 5's.
+ * A direct write's words for a button the adapter labelled `label` (#2882), the label kept as the adapter wrote it:
+ * *Recover, done.*, *Recover refused: <reason>*, *Could not send Recover: <error>*, with no answer that *Recover* may
+ * have gone through and is not sent again, and while the source is silent that *Recover* was not sent. A button the
+ * adapter left unlabelled reads the shell's *Save*, said in {@link SAVE_WORDS}, slice 5's.
  */
-export function directWordsOf(label: string): DirectWords {
-  if (label === "Save") return SAVE_WORDS;
+export function directWordsOf(label: string | undefined): DirectWords {
+  if (label === undefined) return SAVE_WORDS;
   return {
     writes: true,
     done: `${label}, done.`,

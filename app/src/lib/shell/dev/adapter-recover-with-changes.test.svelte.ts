@@ -11,7 +11,7 @@ import { expect, test } from "vitest";
 
 import type { DirectAction } from "../../ipc/entity";
 import type { DirectReply } from "../../ipc/sources";
-import { dialog, dialogButton, key, openPage, press, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
+import { dialog, dialogButton, dialogLines, key, openPage, press, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -106,7 +106,9 @@ test("Recover asks with the changed labels, says Recover, sending…, is sent di
   answer = (fake) => new Promise((resolve) => (land = () => resolve(fake())));
   press(button("Recover"));
   await until(() => dialog() !== null, "Recover asked nothing");
-  expect(text(dialog())).toContain(`Recover transfer ${WAITING} with changes to ${name}?`);
+  // The title says what it does to what; the body says what follows without asking again (design system, Dialogs).
+  expect(text(dialog()!.querySelector("h2"))).toBe(`Recover transfer ${WAITING} with changes to ${name}?`);
+  expect(dialogLines()).toEqual(["It goes straight to the source, once, and is never queued. Your changes stay here until it answers."]);
   expect(sent, "nothing sent before the answer").toEqual([]);
   press(dialogButton("Recover"));
   await until(() => said() === "Recover, sending…", "Recover, sending… never stood");
@@ -169,6 +171,32 @@ test("with the source silent Recover fails at once and keeps the edit; one with 
   expect(said()).toBe("Harbour yard did not answer, so Recover was not sent: the yard did not answer within 30 s");
   expect(sent, "nothing sent to a silent yard").toHaveLength(1);
   expect(field(name).value).toBe("released again");
+});
+
+/** The question asked before the address changes, with its buttons; `null` while none is asked. */
+const leaveAsked = (): string | null => {
+  const open = dialog();
+  return open === null ? null : `${text(open.querySelector("h2"))} [${[...open.querySelectorAll("button")].map(text).filter(Boolean).join(", ")}]`;
+};
+
+test("Back with a changed variable asks Discard your changes?: Stay keeps the edit, Discard leaves the form", async () => {
+  await openForm();
+  const name = variable();
+  type(field(name), "released");
+  const at = location.hash;
+  key("[", { metaKey: true });
+  await until(() => leaveAsked() !== null, "Back asked nothing");
+  expect(leaveAsked()).toBe("Discard your changes? [Stay, Discard]");
+  press(dialogButton("Stay"));
+  expect(location.hash).toBe(at);
+  expect(field(name).value, "the edit as it was").toBe("released");
+
+  key("[", { metaKey: true });
+  await until(() => leaveAsked() !== null, "Back asked nothing the second time");
+  press(dialogButton("Discard"));
+  await until(() => !location.hash.includes("tab=recover"), "Discard never went back");
+  expect(location.hash).toContain(`transfer/${WAITING}`);
+  expect(sent, "nothing sent").toEqual([]);
 });
 
 test("a transfer that isn't waiting shows the note on the form's address", async () => {

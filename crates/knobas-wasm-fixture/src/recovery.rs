@@ -179,7 +179,7 @@ pub(crate) fn recover(
         // quotes the first segment in ISO 8859-1, as a server's reader of
         // it would, and the host takes the quote out (#2883).
         if let Some(bytes) = edited
-            && *id == "ordersOut"
+            && crate::messages::is_edifact(id)
             && !bytes.starts_with(b"UNA")
             && !bytes.starts_with(b"UNB")
         {

@@ -28,7 +28,7 @@ describe("a loose-file field's read (#2883)", () => {
     expect(notEditable(heldOf({ read: { outcome: "too_large", size: 3 * 1024 * 1024, cap: null }, bytes: new Uint8Array() }), "Load/manifestOut")).toBe(
       "The file is longer than knobas shows, so it is not edited here",
     );
-    expect(notEditable(heldOf({ read: { outcome: "gone" }, bytes: new Uint8Array() }), "Load/ackIn")).toBe("Load/ackIn is no longer on the server, and nothing kept it.");
+    expect(notEditable(heldOf({ read: { outcome: "gone" }, bytes: new Uint8Array() }), "Load/ackIn")).toBe("The file is no longer on the server, so it is not edited here");
     const kept = heldOf({ read: { outcome: "kept", at: "2026-12-01T11:58:20Z" }, bytes: new TextEncoder().encode("<status/>") });
     expect(kept.kind === "read" && kept.kept).toBe("2026-12-01T11:58:20Z");
     expect(notEditable(kept, "x")).toBeNull();

@@ -1173,9 +1173,7 @@ impl SourceView {
                 continue;
             };
             n += 1;
-            let form = title
-                .as_ref()
-                .map_or_else(|| n.to_string(), |t| format!("{t:?}"));
+            let form = form_name(title.as_deref(), n);
             let mut seen: Vec<&str> = Vec::new();
             for (at, field) in fields.iter().enumerate() {
                 let id = field.id.as_str();
@@ -1289,9 +1287,7 @@ impl SourceView {
                 continue;
             };
             n += 1;
-            let form = title
-                .as_ref()
-                .map_or_else(|| n.to_string(), |t| format!("{t:?}"));
+            let form = form_name(title.as_deref(), n);
             let mut held = None;
             for field in fields {
                 let FormKind::LooseFile { file } = &field.kind else {
@@ -1378,9 +1374,7 @@ impl SourceView {
                     title, save, after, ..
                 } => {
                     n += 1;
-                    let form = title
-                        .as_ref()
-                        .map_or_else(|| n.to_string(), |t| format!("{t:?}"));
+                    let form = form_name(title.as_deref(), n);
                     if save.ask.as_ref().is_some_and(|ask| ask.trim().is_empty()) {
                         return Err(format!(
                             "the save of form {form} has an ask with no words: leave it out to ask nothing"
@@ -1635,6 +1629,12 @@ impl SourceView {
             block.each_block_mut(&mut f);
         }
     }
+}
+
+/// How a check names a form: by its title, quoted, else by its place among the
+/// view's forms, counted from 1.
+fn form_name(title: Option<&str>, n: usize) -> String {
+    title.map_or_else(|| n.to_string(), |t| format!("{t:?}"))
 }
 
 /// One tab of a view.

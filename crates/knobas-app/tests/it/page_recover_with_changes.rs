@@ -175,7 +175,7 @@ async fn a_recovery_of_a_transfer_that_moved_on_is_refused_with_the_fixture_s_re
 }
 
 /// The loose file of field `id` among `fields`.
-fn message(fields: &[FormField], id: &str) -> LooseFile {
+fn loose_file(fields: &[FormField], id: &str) -> LooseFile {
     fields
         .iter()
         .find_map(|field| match &field.kind {
@@ -235,7 +235,7 @@ async fn asked(state: &SourcesState) -> u64 {
 /// *Compare with before*; its bytes are those sent. Then no table, no line
 /// of the app's log and no backup holds the edit.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_edited_message_arrives_in_its_set_and_rests_nowhere() {
+async fn an_edited_loose_file_arrives_in_its_set_and_rests_nowhere() {
     const MARK: &str = "Baecker-2883";
     crate::page_forms::app_log();
     let connector = knobas_db::test_util::scratch_database("page_recover_message").await;
@@ -244,8 +244,8 @@ async fn an_edited_message_arrives_in_its_set_and_rests_nowhere() {
     let mut form = PageAddress::new(PAGE, format!("transfer/{key}"));
     form.state.insert("tab".into(), vec!["recover".into()]);
     let (item, fields, save) = form_of(&state, &key).await;
-    let orders = message(&fields, "ordersOut");
-    let status = message(&fields, "statusIn");
+    let orders = loose_file(&fields, "ordersOut");
+    let status = loose_file(&fields, "statusIn");
     assert!(orders.unchanging && status.unchanging, "{fields:?}");
     for _ in 0..3 {
         read(&state, &form).await;
