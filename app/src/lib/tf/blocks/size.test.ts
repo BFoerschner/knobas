@@ -1,12 +1,13 @@
 /**
- * Typed sizes and side-panel stacking (#2914): a `side_panel` stacks above its main block whenever its own box would
- * leave the main block narrower than {@link SIDE_MAIN_MIN}, or whenever the window matches {@link NARROW}.
+ * Typed sizes, side-panel stacking (#2914), and column width caps (#2936): a `side_panel` stacks above its main block
+ * whenever its own box would leave the main block narrower than {@link SIDE_MAIN_MIN}, or whenever the window matches
+ * {@link NARROW}; fixed `pixels` and bounded `between` tracks report their pixel cap through {@link maxPx}.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { NARROW, PANEL, SIDE_GAP, SIDE_MAIN_MIN, sidePanel, sidePanelMinWidth } from "./size";
+import { maxPx, NARROW, PANEL, PX_BOUNDS, SIDE_GAP, SIDE_MAIN_MIN, sidePanel, sidePanelMinWidth } from "./size";
 
 const originalMatchMedia = window.matchMedia;
 const originalResizeObserver = globalThis.ResizeObserver;
@@ -136,4 +137,26 @@ test("blocks.css unsticks a stacked side panel, gives a long-text label its own 
   expect(css).toMatch(/\.tf-bside\.tf-bside-stacked\s*>\s*\.tf-bside-panel\s*\{[^}]*position:\s*static;/);
   expect(css).toMatch(/\.tf-bform-row\.tf-bform-above\s*>\s*:first-child\s*\{[^}]*min-width:\s*0;/);
   expect(css).toMatch(/@container\s+bform\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.tf-bform-secret-tail\s*\{[^}]*flex:\s*1 0 100%;/);
+});
+
+describe("maxPx", () => {
+  test("returns clamped pixels for a fixed pixel track", () => {
+    expect(maxPx({ type: "pixels", px: 84 })).toBe(84);
+    expect(maxPx({ type: "pixels", px: 64.4 })).toBe(64);
+    expect(maxPx({ type: "pixels", px: -10 })).toBe(PX_BOUNDS[0]);
+    expect(maxPx({ type: "pixels", px: 9999 })).toBe(PX_BOUNDS[1]);
+  });
+
+  test("returns the upper bound for a bounded between track, never below least", () => {
+    expect(maxPx({ type: "between", least: 64, most: 84 })).toBe(84);
+    expect(maxPx({ type: "between", least: 100, most: 70 })).toBe(100);
+    expect(maxPx({ type: "between", least: 80, most: null })).toBeNull();
+  });
+
+  test("returns null for flexible or unset widths", () => {
+    expect(maxPx(null)).toBeNull();
+    expect(maxPx(undefined)).toBeNull();
+    expect(maxPx({ type: "fraction", fr: 1 })).toBeNull();
+    expect(maxPx({ type: "wrap", px: 84 })).toBeNull();
+  });
 });

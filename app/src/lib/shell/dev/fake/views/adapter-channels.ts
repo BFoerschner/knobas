@@ -35,9 +35,19 @@ const CHANNELS: Channel[] = [
   { reference: "RAIL_SEAL_OUT", name: "Seal printers", lane: "rail", laneName: "Rail lane", kind: "JMS", direction: "outbound", steps: ["Seal", "Sail"] },
 ];
 
-/** The channel stopped at the fake's instant, and the one whose last call failed, with its error. */
+/**
+ * The channel stopped at the fake's instant, and channels whose last call failed, with their error and instant.
+ * A deliberate divergence from the Rust fixture (`channels.rs` carries only `FEEDER_LASH_OUT`): the extra rows span
+ * today, yesterday and older days so the 84 px *Failed at* instant column exercises every ladder step under `?fake-page`
+ * (#2936).
+ */
 const STOPS = "REEFER_PLUG_OUT";
-const ERRS: [string, string] = ["FEEDER_LASH_OUT", "Lashing gang 3 did not answer within 30 s."];
+const ERRS: Readonly<Record<string, { error: string; at: string }>> = {
+  REEFER_CRANE_OUT: { error: "Crane 2 timed out on lift confirm.", at: "2026-12-02T11:45:00Z" },
+  FEEDER_LASH_OUT: { error: "Lashing gang 3 did not answer within 30 s.", at: "2026-12-01T11:52:00Z" },
+  RAIL_CRANE_OUT: { error: "Spreader interlock refused release.", at: "2026-11-04T08:30:00Z" },
+  RAIL_SEAL_OUT: { error: "Seal printer 1 out of stock.", at: "2025-09-28T16:40:00Z" },
+};
 
 /** What landed channel writes set, by reference: the fixture keeps them in its kept memory. */
 const STATES = new Map<string, "running" | "stopped">();
@@ -62,8 +72,8 @@ export function channelOf(reference: string): { laneName: string; steps: readonl
   return CHANNELS.find((c) => c.reference === reference);
 }
 
-function errorOf(c: Channel): string | null {
-  return c.reference === ERRS[0] && !RESET.has(c.reference) ? ERRS[1] : null;
+function failureOf(c: Channel): { error: string; at: string } | null {
+  return RESET.has(c.reference) ? null : (ERRS[c.reference] ?? null);
 }
 
 function action(label: string, id: string, fields: Partial<ViewAction> = {}): ViewAction {
@@ -102,7 +112,7 @@ export function channelsTable(sourceId: string, scope: string | undefined): View
   ];
   const rows: TableRow[] = CHANNELS.filter((c) => wide || c.lane === scope).map((c) => {
     const state = stateOf(c);
-    const error = errorOf(c);
+    const failure = failureOf(c);
     return {
       key: c.reference,
       path: null,
@@ -115,8 +125,8 @@ export function channelsTable(sourceId: string, scope: string | undefined): View
         { type: "text", text: c.kind },
         { type: "text", text: c.direction },
         { type: "text", text: c.steps.join(", ") },
-        error === null ? null : { type: "text", text: error },
-        error === null ? null : { type: "instant", at: "2026-12-01T11:52:00Z" },
+        failure === null ? null : { type: "text", text: failure.error },
+        failure === null ? null : { type: "instant", at: failure.at },
       ],
     };
   });

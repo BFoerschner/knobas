@@ -103,3 +103,47 @@ test("an instant column whose grain is second says each time to the second, and 
   await until(() => drawnRows().length === 1, "the log never drew");
   expect(cells(drawnRows()[0]!).map(text)).toEqual(["09:05:07", "09:05"]);
 });
+
+test("an instant column fits yesterday and older days to its declared width and puts the full instant in title (#2936)", async () => {
+  // Pin to Wednesday 2026-12-16 13:15 local time, so yesterday is Tue 15 Dec.
+  fakeClock(new Date(2026, 11, 16, 13, 15, 0).getTime());
+  const localIso = (year: number, month: number, day: number, hour: number, min: number, sec = 0) =>
+    new Date(year, month, day, hour, min, sec).toISOString();
+  const yesterday = localIso(2026, 11, 15, 20, 15, 9);
+  const olderYear = localIso(2025, 8, 28, 16, 40, 5);
+  const view: SourceView = {
+    actions: [],
+    sections: [{ id: "page", title: "History", count: null, deferred: false, blocks: [
+      { type: "page_head", crumbs: [], title: "History", chip: null, tone: null, sub: null, facts: [], actions: [] },
+      { type: "table", empty: "Nothing.", no_match: null,
+        columns: [
+          { label: "Started", kind: "instant", width: { type: "pixels", px: 84 } },
+          { label: "Saved", kind: "instant", width: { type: "pixels", px: 64 } },
+          { label: "Logged", kind: "instant", width: { type: "pixels", px: 84 }, grain: "second" },
+          { label: "Wide", kind: "instant", width: null },
+        ],
+        rows: [
+          { key: "yest", path: null, actions: [], cells: [{ type: "instant", at: yesterday }, { type: "instant", at: yesterday }, { type: "instant", at: yesterday }, { type: "instant", at: yesterday }] },
+          { key: "old", path: null, actions: [], cells: [{ type: "instant", at: olderYear }, { type: "instant", at: olderYear }, { type: "instant", at: olderYear }, { type: "instant", at: olderYear }] },
+        ] },
+    ] }],
+  };
+  await openPage(`${YARD}/history`, (handlers) => ({ ...handlers, page_view: () => view }));
+  await until(() => drawnRows().length === 2, "the history table never drew");
+
+  const [yestRow, oldRow] = drawnRows();
+  expect(cells(yestRow!).map(text)).toEqual(["Tue 20:15", "15 Dec", "Tue 20:15", "yesterday 20:15"]);
+  expect(cells(yestRow!).map((c) => c.querySelector("time")?.getAttribute("title"))).toEqual([
+    "yesterday 20:15",
+    "yesterday 20:15",
+    "yesterday 20:15:09",
+    "yesterday 20:15",
+  ]);
+  expect(cells(oldRow!).map(text)).toEqual(["28 Sep '25", "28 Sep", "28 Sep '25", "28 Sep 2025"]);
+  expect(cells(oldRow!).map((c) => c.querySelector("time")?.getAttribute("title"))).toEqual([
+    "28 Sep 2025 16:40",
+    "28 Sep 2025 16:40",
+    "28 Sep 2025 16:40:05",
+    "28 Sep 2025 16:40",
+  ]);
+});
