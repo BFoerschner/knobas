@@ -118,7 +118,11 @@ test("View draws the XML view of the text as edited, read-only, and Edit returns
   expect(buttons(viewer("invoiceOut")).map(text), "nothing of the edit is saved from View").not.toContain("Download");
   expect(text(viewer("invoiceOut")?.querySelector("header"))).toContain("Render as");
 
-  press(button(message("invoiceOut"), "Edit"));
+  // A pointer's press takes focus to the button pressed.
+  const back = button(message("invoiceOut"), "Edit");
+  back.focus();
+  expect(document.activeElement).toBe(back);
+  press(back);
   await until(() => editor("invoiceOut") !== null, "Edit never returned to the editor");
   expect(viewer("invoiceOut")).toBeNull();
   expect(editor("invoiceOut")!.value).toBe(edited);
