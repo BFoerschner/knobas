@@ -29,6 +29,7 @@
   import type { DirectReply, ValuesView } from "../../ipc/sources";
   import type { DirectField } from "../../ipc/entity";
   import type { ValuesPlace } from "./values-views";
+  import type { ListWords } from "./list-words.svelte";
 
   /**
    * The view state of the address a view stands on (#2729, #2734): a key's values, the address with a key holding other
@@ -141,6 +142,12 @@
      * or picks the first. Absent where no filter stands.
      */
     entered?: (table: string) => boolean;
+    /**
+     * The words the view's list is narrowed by as the reader types (#2974): the filters' box writes them, and the table
+     * that names no `id` ranks the rows it holds by them, with no read, where a column of it is `searched`. Absent where
+     * no filter stands.
+     */
+    words?: ListWords | undefined;
     /**
      * The shell's *Live* control (#2742, ADR-0067), drawn last in a page head's toolbar, where a page's *Refresh*
      * stands. Absent on a detail, which is not watched.
@@ -417,7 +424,7 @@
     <TfBlockTable {block} {host} />
   {:else if block.type === "filters"}
     <!-- Its pills, search and range are keys of the address's view state (#2734): a detail, which has none, says so (#2770). -->
-    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
+    {#if host.viewState !== null}<TfBlockFilters {block} place={host.viewState} words={host.words} />{:else}<p class="tf-item-meta">A filters block is drawn on an adapter's page, not here.</p>{/if}
   {:else if block.type === "note"}
     <!-- A line with a tone and the writes that answer it (#2731), as the app's banners are; its actions press as an actions block's do. -->
     <div class={["tf-banner tf-bnote", toneClass(block)]}>

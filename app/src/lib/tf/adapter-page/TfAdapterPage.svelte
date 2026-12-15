@@ -76,7 +76,8 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { addressTarget, itemWord, onlyPicked, pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { addressTarget, itemWord, narrowingSearch, onlyPicked, onlySearched, pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { ListWords } from "../blocks/list-words.svelte";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
   import { ipcErrorMessage } from "../../ipc";
@@ -307,7 +308,10 @@
       // Not while the window is hidden either: a new address is read once the reader can see it.
       // A step opened in *Step by step* (#2942) is the page's to write: the source is asked nothing, and the watch reads on
       // what it read. Its answer draws the step the address names.
-      if (shownNow && asking !== started && !(started !== null && reads.drawn === started && onlyPicked(started, asking!, reads.view))) {
+      // Nor is a change of only the words of a search that narrows the drawn list as the reader types (#2974): the list
+      // narrows the rows it holds, and the source never sees the key.
+      const unread = started !== null && reads.drawn === started && (onlyPicked(started, asking!, reads.view) || onlySearched(started, asking!, reads.view));
+      if (shownNow && asking !== started && !unread) {
         started = asking;
         reading = JSON.parse(asking!) as [string, PageAddress];
         // `Enter` waits for its own address's answer: another address read lets it go, so it never acts on a later visit.
@@ -474,6 +478,13 @@
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
   const headed = $derived(pageHead(view) !== null);
 
+  /** The search that narrows the drawn list as the reader types (#2974), and the words typed in it, which its table ranks by. */
+  const narrowing = $derived(narrowingSearch(view));
+  const words = new ListWords(
+    () => narrowing !== null,
+    () => narrowing,
+  );
+
   /** The address `Enter` was pressed in a filter's search for (#2734), as `asking` spells it, until its answer is drawn. */
   let entered = $state<string | null>(null);
   // Its read failed with nothing of it drawn: the `Enter` goes with it, and a later read of the address opens nothing.
@@ -557,6 +568,7 @@
         go(state, replace);
       },
     },
+    words,
     // The filters narrow the view's list, its table that names no `id` (#2773): a table named apart takes no `Enter`.
     entered: (table) => {
       if (table !== "" || entered === null || entered !== reads.drawn) return false;
