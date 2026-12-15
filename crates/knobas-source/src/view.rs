@@ -495,25 +495,18 @@ impl SourceView {
                     ));
                 }
                 for (n, pass) in step.passes.iter().enumerate() {
-                    if pass
-                        .label
-                        .as_ref()
-                        .is_some_and(|label| label.trim().is_empty())
-                    {
-                        return Err(format!(
-                            "pass {n} of step {:?} has a blank label: it is told by it",
-                            step.name
-                        ));
-                    }
                     let label = told(pass.label.as_deref(), pass.number.as_deref());
-                    match unnamed_fault(pass.label.as_ref(), pass.number.as_ref()) {
-                        Some(PassFault::Both(fault)) => {
-                            return Err(format!("pass {label:?} of step {:?} {fault}", step.name));
-                        }
-                        Some(PassFault::Unnamed(fault)) => {
-                            return Err(format!("pass {n} of step {:?} {fault}", step.name));
-                        }
-                        None => {}
+                    let at = format!("pass {n} of step {:?}", step.name);
+                    let by = format!("pass {label:?} of step {:?}", step.name);
+                    let blank = "it is told by it";
+                    if let Some(fault) = pass_fault(
+                        pass.label.as_deref(),
+                        pass.number.as_deref(),
+                        &at,
+                        &by,
+                        blank,
+                    ) {
+                        return Err(fault);
                     }
                     if pass.tip.as_ref().is_some_and(|tip| tip.trim().is_empty()) {
                         return Err(format!(
@@ -2896,29 +2889,34 @@ fn told(label: Option<&str>, number: Option<&str>) -> String {
     }
 }
 
-/// What is wrong with how a pass is told (#2962), the same for a tick of
-/// the steps bar (battery clause 36) and a pass of a values by step block
-/// (clause 44), apart from a blank label, which each clause words itself.
-enum PassFault {
-    /// Named by the pass's label.
-    Both(&'static str),
-    /// Named by the pass's place: it has no words of its own.
-    Unnamed(&'static str),
-}
-
-/// [`PassFault`] of a pass with `label` and `number`: one of the two, and
-/// a number not blank. `None` for a pass told as the contract says.
-fn unnamed_fault(label: Option<&String>, number: Option<&String>) -> Option<PassFault> {
+/// What is wrong with how a pass with `label` and `number` is told (#2962),
+/// in words, the same for a tick of the steps bar (battery clause 36) and a
+/// pass of a values by step block (clause 44): it has one of the two, and
+/// neither is blank. `None` for a pass told as the contract says. A fault
+/// names the pass by its place, `at` (`pass 0 of step "Weigh"`), where it
+/// has no words of its own to be told by, and by its label, `by`, where it
+/// has a label and a number. A blank label's fault ends in `blank`, each
+/// clause's words for what a label is for.
+fn pass_fault(
+    label: Option<&str>,
+    number: Option<&str>,
+    at: &str,
+    by: &str,
+    blank: &str,
+) -> Option<String> {
     match (label, number) {
-        (None, None) => Some(PassFault::Unnamed(
-            "has neither a label nor a number: name it, or hand its own number where it has no name",
+        (Some(label), _) if label.trim().is_empty() => {
+            Some(format!("{at} has a blank label: {blank}"))
+        }
+        (None, None) => Some(format!(
+            "{at} has neither a label nor a number: name it, or hand its own number where it has no name"
         )),
-        (None, Some(number)) if number.trim().is_empty() => Some(PassFault::Unnamed(
-            "has a blank number: hand the pass's own number, such as `87`",
+        (None, Some(number)) if number.trim().is_empty() => Some(format!(
+            "{at} has a blank number: hand the pass's own number, such as `87`"
         )),
-        (Some(_), Some(_)) => Some(PassFault::Both(
-            "has a label and a number: a named pass is told by its label alone, after the *pass N of M* \
-             knobas says",
+        (Some(_), Some(_)) => Some(format!(
+            "{by} has a label and a number: a named pass is told by its label alone, after the *pass N of \
+             M* knobas says"
         )),
         _ => None,
     }
@@ -3147,27 +3145,18 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
     let mut ended: Option<u64> = None;
     for (n, pass) in loop_.passes.iter().enumerate() {
         let ValueColumn { first, last, .. } = pass;
-        if pass
-            .label
-            .as_ref()
-            .is_some_and(|label| label.trim().is_empty())
-        {
-            return Err(format!(
-                "pass {n} of column {of:?} (entries {first} to {last}) has a blank label: say what it \
-                 worked on, as a step's passes do"
-            ));
-        }
         let label = pass.told();
-        match unnamed_fault(pass.label.as_ref(), pass.number.as_ref()) {
-            Some(PassFault::Both(fault)) => {
-                return Err(format!("pass {label:?} of column {of:?} {fault}"));
-            }
-            Some(PassFault::Unnamed(fault)) => {
-                return Err(format!(
-                    "pass {n} of column {of:?} (entries {first} to {last}) {fault}"
-                ));
-            }
-            None => {}
+        let at = format!("pass {n} of column {of:?} (entries {first} to {last})");
+        let by = format!("pass {label:?} of column {of:?}");
+        let blank = "say what it worked on, as a step's passes do";
+        if let Some(fault) = pass_fault(
+            pass.label.as_deref(),
+            pass.number.as_deref(),
+            &at,
+            &by,
+            blank,
+        ) {
+            return Err(fault);
         }
         if first > last || *first < loop_.first || *last > loop_.last {
             return Err(format!(
