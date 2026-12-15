@@ -32,7 +32,7 @@ async function walk(name: string, open: string | null): Promise<void> {
 
 test("a loop is one row that says how often it ran, its bar in a piece a pass, and opened it lists its passes", async () => {
   await openStepByStep(COUNTED);
-  expect(stepByStep().map(([number, name]) => `${number} ${name}`)).toEqual(["1 Open Start", "2 Count bays ×12 Subflow, once for each bay of the lane", "3 Close End"]);
+  expect(stepByStep().map(([number, name]) => `${number} ${name}`)).toEqual(["1* Open Start", "2 Count bays ×12 Subflow, once for each bay of the lane", "3 Close End"]);
   expect(pieces("2"), "a piece a pass").toBe(12);
   expect(pieces("1")).toBe(1);
   expect(stepByStep.passes(), "folded, no pass is listed").toEqual([]);
@@ -69,7 +69,7 @@ test("a loop is one row that says how often it ran, its bar in a piece a pass, a
 
 test("J and K walk into an open loop's passes and back out before going on to the next step", async () => {
   await openStepByStep(COUNTED);
-  await walk("j", "1");
+  expect(stepByStep.open(), "knobas opened the first (#2978)").toBe("1");
   await walk("j", "2");
   await walk("j", "B01");
   await walk("k", "2");
