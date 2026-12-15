@@ -121,8 +121,8 @@
   /** What each loose-file field's open panel draws, by id (#2884): its editor, *View* or *Show changes*. */
   type Panel = "edit" | "view" | "changes";
   let panels = $state.raw(new Map<string, Panel>());
-  /** What *View* reads, by field id: the text as edited when it was pressed, held while it stands. */
-  let views = $state.raw(new Map<string, LooseReads>());
+  /** What *View* reads, by field id: the text it stands on and the reads made of it, held while it stands. */
+  let views = $state.raw(new Map<string, { text: string; reads: LooseReads }>());
   /** Where the page stood in each field's editor when the reader left it for *View* or *Show changes*. */
   const left = new Map<string, number>();
   let formEl = $state<HTMLElement | null>(null);
@@ -182,10 +182,9 @@
   const scrollerOf = (el: Element): HTMLElement | null => el.closest<HTMLElement>(".tf-bmain, .tf-main");
 
   /** What *View* reads for `field` (#2884): the text as edited in UTF-8, and its chain run on that text, saved nowhere. */
-  function viewReads(field: LooseField): LooseReads | null {
+  function viewReads(text: string): LooseReads | null {
     const loose = host.loose;
     if (loose === undefined) return null;
-    const text = edits.get(field.id) ?? asRead(field);
     const bytes = new TextEncoder().encode(text);
     return {
       id: `${loose.id}/edit`,
@@ -194,6 +193,23 @@
       piped: (file, steps) => textPiped(text, file.path, steps),
     };
   }
+
+  /** *View* of `field` on `text`. */
+  function viewOn(field: LooseField, text: string): void {
+    const reads = viewReads(text);
+    if (reads !== null) views = new Map(untrack(() => views)).set(field.id, { text, reads });
+  }
+
+  // *Reset*, a done *Save* or a read that lands may change the text under a *View* that stands: it then draws the text
+  // as it now stands, as *Show changes* does, and not the edit it was opened on.
+  $effect.pre(() => {
+    for (const field of block.fields) {
+      if (!isLoose(field) || heldFor(field).kind !== "read" || panelOf(field) !== "view") continue;
+      const text = edits.get(field.id) ?? asRead(field);
+      const was = untrack(() => views.get(field.id));
+      if (was !== undefined && was.text !== text) viewOn(field, text);
+    }
+  });
 
   /**
    * Open field `field`'s panel `panel`, or close it where it stands. Leaving the editor keeps where the page stood in
@@ -206,10 +222,7 @@
     const next = new Map(panels);
     if (now === panel) next.delete(field.id);
     else next.set(field.id, panel);
-    if (now !== panel && panel === "view") {
-      const reads = viewReads(field);
-      views = reads === null ? views : new Map(views).set(field.id, reads);
-    }
+    if (now !== panel && panel === "view") viewOn(field, edits.get(field.id) ?? asRead(field));
     panels = next;
     if (panel !== "edit" || now === "edit" || now === null) return;
     flushSync();
@@ -517,7 +530,7 @@
         {@const problem = looseProblem(field)}
         {@const off = one.kind !== "read" || readOnly}
         {@const offWhy = why ?? (one.kind === "reading" ? `Reading ${path}…` : undefined)}
-        {@const reads = views.get(field.id)}
+        {@const reads = views.get(field.id)?.reads}
         <!-- A message (#2883): its path, size, set, *Edit*, *View* and, changed, *Show changes* (#2884) where a field's
              control stands, what it says under them, and the open panel across the form. Each part names its field
              (`data-loose`); while a panel is open they are what Zen keeps (`tf-bform-open`). -->
@@ -570,7 +583,8 @@
               {#if !readOnly}<TfTextEditor text={edits.get(field.id) ?? asRead(field)} label="Edit {path}" onedit={(typed) => editLoose(field, typed)} />{/if}
             </div>
             {#if panel === "view" && reads !== undefined}
-              <TfLooseDraw file={kind.file} {reads} />
+              <!-- A new text under it is a new file to the viewer, read again. -->
+              {#key reads}<TfLooseDraw file={kind.file} {reads} />{/key}
             {:else if panel === "changes"}
               {@const changes = lineDiff(path, asRead(field), edits.get(field.id) ?? "")}
               {#if changes.hunks.length === 0}

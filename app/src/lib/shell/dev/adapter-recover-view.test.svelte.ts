@@ -130,6 +130,16 @@ test("View draws the XML view of the text as edited, read-only, and Edit returns
   expect(editor("invoiceOut")!.selectionStart, "at the same place").toBe(at);
 });
 
+test("View follows the text under it: after Reset it draws the message as read", async () => {
+  await openForm();
+  await editTheTotal();
+  press(button(message("invoiceOut"), "View"));
+  await until(() => text(viewer("invoiceOut")).includes("1920.00"), "View never drew the edit");
+  press(button(form(), "Reset"));
+  await until(() => text(viewer("invoiceOut")).includes("1840.00"), `View still draws the edit after Reset: ${text(viewer("invoiceOut"))}`);
+  expect(text(viewer("invoiceOut"))).not.toContain("1920.00");
+});
+
 test("a chain built in View runs on the text as edited and leaves what Recover sends as typed", async () => {
   await openForm();
   const edited = await editTheTotal();
