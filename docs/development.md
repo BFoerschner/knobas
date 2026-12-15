@@ -416,7 +416,8 @@ breaks only in a bundled build: `tauri dev` loads the Vite server over
 
 - No inline styles: no `style="…"`, no `style:` directive, no
   `setAttribute("style", …)`. `style-src 'self'` blocks them in a bundle. Use a
-  class or a native `<progress>`.
+  class. A long wait's bar is `TfProgress` (the design system's Controls
+  section), never a `<progress>`, which WKWebView draws as a tall block.
 - No `{@html}`. All displayed text comes from source systems, and
   `ts_headline` output is not XSS-safe.
 - No network at runtime from the app's own document. `default-src 'self'`,

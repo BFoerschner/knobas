@@ -1927,15 +1927,15 @@ fn naming_the_profile(
     }
 }
 
+/// The boot screen's line while a changed adapter's declarations are read
+/// into the stored items again (#2980), above its bar.
+const REREADING: &str = "An adapter was updated. Reading the items again, once.";
+
 /// Record a transition and tell the frontend about it.
 ///
 /// An emit that nobody is listening to is not a failure -- during `setup`
 /// there is no webview at all, and gotcha 9 is exactly that. It is logged and
 /// dropped; the stored state is the durable half.
-/// The boot screen's line while a changed adapter's declarations are read
-/// into the stored items again (#2980), above its bar.
-const REREADING: &str = "An adapter was updated. Reading the items again, once.";
-
 fn set_db_state<R: tauri::Runtime>(handle: &tauri::AppHandle<R>, state: DbState) {
     tracing::info!(?state, "database lifecycle");
     handle.state::<Lifecycle>().set(state.clone());
