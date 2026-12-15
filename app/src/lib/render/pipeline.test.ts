@@ -108,6 +108,11 @@ describe("a pipeline saved by its name (#2983)", () => {
     expect(savedAs(list, "Gzipped", [])[0]!.end).toBe("json");
   });
 
+  test("one saved over as the bytes say loses the renderer it held, and keeps its id", () => {
+    expect(savedAs(list, "Gzipped", [{ step: "gunzip" }], null)[0]).toEqual({ id: "gz", name: "Gzipped", steps: [{ step: "gunzip" }] });
+    expect(savedAs(list, "Gzipped", [{ step: "gunzip" }], "")[0]).not.toHaveProperty("end");
+  });
+
   test("what else uses one: the patterns whose default names it and the fields it is kept for", () => {
     const defaults = [
       { pattern: "*.json.gz", pipeline: "gz" },

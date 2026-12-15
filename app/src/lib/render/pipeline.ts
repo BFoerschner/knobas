@@ -228,8 +228,9 @@ export function pipelinePattern(path: string): string {
 
 /**
  * The named pipelines with `steps` saved as `name` (#2265): the one already called that (any case) changed in
- * place, keeping its id, so every pattern that names it follows; else one more, new. `end`, where given, is the
- * renderer the steps end in (#2983), saved with them; left out, the one saved keeps its own.
+ * place, keeping its id, so every pattern that names it follows; else one more, new. `end` is the renderer the steps
+ * end in (#2983), saved with them: `null` or empty for none (drawn as the bytes say); left out, the one saved keeps
+ * its own.
  */
 export function savedAs(
   list: readonly { id: string; name: string; steps: PipeStep[]; fields?: KeptField[]; end?: string }[],
@@ -243,7 +244,15 @@ export function savedAs(
   const at = drafts.findIndex((p) => p.name.toLowerCase() === key);
   const ends = end === undefined || end === null || end === "" ? {} : { end };
   if (at === -1) return [...drafts, { id: null, name: name.trim(), steps: [...steps], ...ends }];
-  return drafts.map((p, i) => (i === at ? { ...p, steps: [...steps], ...ends } : p));
+  if (end === undefined) return drafts.map((p, i) => (i === at ? { ...p, steps: [...steps] } : p));
+  // Saved as the bytes say, the renderer it held goes: what is saved is what the reader saw (#2983).
+  return drafts.map((p, i) => (i === at ? { ...withoutEnd(p), steps: [...steps], ...ends } : p));
+}
+
+/** A draft with no renderer: its output drawn as the bytes say. */
+function withoutEnd(p: NamedPipelineDraft): NamedPipelineDraft {
+  const { end: _end, ...rest } = p;
+  return rest;
 }
 
 /** A stored pipeline as a draft that keeps all it holds: its id, kept fields and renderer. */
