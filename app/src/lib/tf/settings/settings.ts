@@ -196,8 +196,8 @@ export interface SourceState {
   /** The credential needs the reader: err tone and *Re-enter password* (or *token*). */
   failed: boolean;
   /**
-   * The whole of what the last sync left out, in the adapter's words, when `text` carries its beginning (#2985): the
-   * source's page draws it under its last sync. Absent for the rest.
+   * The whole of what the last sync left out, in the adapter's words, whenever `text` reads it, short or cut (#2985):
+   * the source's page draws it under its last sync. Absent when `text` reads anything else.
    */
   said?: string;
 }

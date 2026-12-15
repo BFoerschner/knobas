@@ -113,16 +113,16 @@ select.tf-stg-in { padding-inline-start: 4px; }
 .tf-stg-si .tf-stg-exp { display: block; }
 /* a row's state: two lines at most, ending in an ellipsis, however long a source's own words run (#2985) */
 .tf-stg-st { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-/* the whole of what the last sync left out, on the source's page: wraps anywhere and can be selected (#2985) */
-.tf-stg-said { min-width: 0; overflow-wrap: anywhere; }
-.tf-stg-alert:has(> .tf-stg-said) { align-items: flex-start; }
-.tf-stg-alert:has(> .tf-stg-said) > .tf-dot { flex: none; margin-top: .5em; }
 .tf-stg-go { color: var(--ink-2); }
 .tf-stg-alert {
   display: flex; gap: 10px; align-items: center; padding: 10px 14px; border: 1px solid var(--rule);
   border-left: 3px solid var(--err); border-radius: 4px; background: var(--sheet); font-size: calc(var(--t-md) * var(--fs));
 }
 .tf-stg-alert .tf-btn { margin-left: auto; }
+/* the whole of what the last sync left out, on the source's page: wraps anywhere and can be selected (#2985) */
+.tf-stg-said { min-width: 0; overflow-wrap: anywhere; }
+.tf-stg-alert:has(> .tf-stg-said) { align-items: flex-start; }
+.tf-stg-alert:has(> .tf-stg-said) > .tf-dot { flex: none; margin-top: .5em; }
 /* the run in flight on a source's page (#1384): its bar and reading */
 .tf-stg-run { display: grid; gap: 6px; padding: 10px 14px; border: 1px solid var(--rule); border-radius: 4px; background: var(--sheet); }
 .tf-stg-run progress { width: 100%; height: 4px; appearance: none; border: 0; border-radius: 2px; background: var(--rule-2); }
@@ -384,7 +384,7 @@ select.tf-stg-in { padding-inline-start: 4px; }
    whatever the answer and whenever it lands. The line takes both lines, or one with the reason on the second. */
 .tf-stg-c.tf-dec-c { flex-direction: column; align-items: stretch; gap: 0; }
 .tf-dec-st { font-size: calc(var(--t-sm) * var(--fs)); line-height: 1.5; height: 3em; overflow: hidden; }
-.tf-dec-line { margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.tf-dec-line { margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .tf-dec-line.tf-dec-one { -webkit-line-clamp: 1; line-clamp: 1; }
 /* A Java found: one line, its path a `TfPath` that gives up its middle, the words around it whole. */
 .tf-dec-line.tf-dec-at { display: flex; white-space: nowrap; overflow: clip; }
