@@ -1070,7 +1070,7 @@ pub(crate) struct Opened {
 }
 
 /// The kind of the step named `step`, as *Step by step* and the model
-/// dialog's pane say it (#2949).
+/// dialog's card say it (#2949, #2981).
 pub(crate) fn kind_of(step: &str) -> &'static str {
     kind(step)
 }
