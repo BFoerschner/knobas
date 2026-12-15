@@ -965,7 +965,7 @@ function recoveryOf(sourceId: string, one: Transfer, trace: readonly Entry[], ta
     item: one.row.entity ?? `${sourceId}:${key}`,
     title: `Recover ${key} at ${step}`,
     fields: [{ id: "waitsAt", label: "Waits at", read_only: true, kind: { type: "text", value: step } }, ...variables],
-    save: { id: RECOVER_WITH_CHANGES, label: "Recover", ask: `Recover transfer ${key}` },
+    save: { id: RECOVER_WITH_CHANGES, label: "Recover…", ask: `Recover transfer ${key}` },
     after: {},
   };
 }

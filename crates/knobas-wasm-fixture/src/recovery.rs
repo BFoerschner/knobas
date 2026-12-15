@@ -115,7 +115,7 @@ pub(crate) fn view(
         "type": "form", "item": format!("{source}:{}", t.key),
         "title": format!("Recover {} at {}", t.key, t.step_name),
         "fields": fields,
-        "save": { "id": RECOVER_WITH_CHANGES, "label": "Recover", "ask": format!("Recover transfer {}", t.key) },
+        "save": { "id": RECOVER_WITH_CHANGES, "label": "Recover…", "ask": format!("Recover transfer {}", t.key) },
         "after": {},
     })
 }

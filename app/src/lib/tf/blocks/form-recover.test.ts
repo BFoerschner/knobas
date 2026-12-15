@@ -56,4 +56,18 @@ describe("a direct write's words", () => {
     expect(doingOf("Save")).toEqual({ tone: "muted", text: "Save, sending…" });
     expect(directWordsOf("Save")).toMatchObject({ done: "Save, done.", refused: "Save refused", failed: "Could not send Save" });
   });
+
+  test("a label that ends in … for the ask it opens is quoted without it, and an ellipsis inside it stays (#2961)", () => {
+    expect(doingOf("Recover…")).toEqual({ tone: "muted", text: "Recover, sending…" });
+    expect(doingOf("Recover...")).toEqual({ tone: "muted", text: "Recover, sending…" });
+    expect(directWordsOf("Recover…")).toMatchObject({
+      done: "Recover, done.",
+      refused: "Recover refused",
+      failed: "Could not send Recover",
+      unanswered: "No answer from the source: Recover may have gone through, so it is not sent again.",
+      unsent: "Recover was not sent",
+    });
+    // Words inside the label are the adapter's and stay; an ellipsis that isn't last is not the button's mark.
+    expect(doingOf("Wait… then recover")).toEqual({ tone: "muted", text: "Wait… then recover, sending…" });
+  });
 });

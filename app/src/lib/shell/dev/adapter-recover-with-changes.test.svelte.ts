@@ -95,7 +95,7 @@ test("the Problem block's link opens the form on the transfer's page: the step i
   expect(labels()[0]).toBe("Waits at");
   expect(field("Waits at").readOnly).toBe(true);
   expect(labels().length, "its variables").toBeGreaterThan(1);
-  expect(button("Recover").getAttribute("aria-disabled"), "nothing changed").toBe("true");
+  expect(button("Recover…").getAttribute("aria-disabled"), "nothing changed").toBe("true");
 });
 
 test("Recover asks with the changed labels, says Recover, sending…, is sent directly, never queued, and the page goes to Overview", async () => {
@@ -104,7 +104,7 @@ test("Recover asks with the changed labels, says Recover, sending…, is sent di
   type(field(name), "released");
   let land: (() => void) | null = null;
   answer = (fake) => new Promise((resolve) => (land = () => resolve(fake())));
-  press(button("Recover"));
+  press(button("Recover…"));
   await until(() => dialog() !== null, "Recover asked nothing");
   // The title says what it does to what; the body says what follows without asking again (design system, Dialogs).
   expect(text(dialog()!.querySelector("h2"))).toBe(`Recover transfer ${WAITING} with changes to ${name}?`);
@@ -127,7 +127,7 @@ test("Cancel on the ask sends nothing and keeps the edit", async () => {
   await openForm();
   const name = variable();
   type(field(name), "released");
-  press(button("Recover"));
+  press(button("Recover…"));
   await until(() => dialog() !== null, "Recover asked nothing");
   press(dialogButton("Cancel"));
   await until(() => dialog() === null, "Cancel never closed the ask");
@@ -140,7 +140,7 @@ test("a transfer that moved on is refused with the fixture's reason, and the edi
   const name = variable();
   type(field(name), "released");
   answer = () => ({ kind: "refused", reason: `${WAITING} is running now, not waiting: it moved on since the form was read.` }) satisfies DirectReply;
-  press(button("Recover"));
+  press(button("Recover…"));
   await until(() => dialog() !== null, "Recover asked nothing");
   press(dialogButton("Recover"));
   await until(() => said() !== null && said() !== "Recover, sending…", "the recovery never answered");
@@ -154,7 +154,7 @@ test("with the source silent Recover fails at once and keeps the edit; one with 
   const name = variable();
   type(field(name), "released");
   answer = () => ({ kind: "unanswered", message: "No answer from the source: it may have been stored" }) satisfies DirectReply;
-  press(button("Recover"));
+  press(button("Recover…"));
   press(dialogButton("Recover"));
   await until(() => said() !== null && said() !== "Recover, sending…", "the recovery never answered");
   expect(said()).toBe("No answer from the source: Recover may have gone through, so it is not sent again.");
@@ -165,7 +165,7 @@ test("with the source silent Recover fails at once and keeps the edit; one with 
   key("r");
   await until(() => text(shown()?.querySelector(".tf-heldnote")).includes("did not answer"), "the read never failed");
   type(field(name), "released again");
-  press(button("Recover"));
+  press(button("Recover…"));
   press(dialogButton("Recover"));
   await until(() => said()?.startsWith("Harbour yard did not answer") === true, "Recover waited for a silent yard");
   expect(said()).toBe("Harbour yard did not answer, so Recover was not sent: the yard did not answer within 30 s");

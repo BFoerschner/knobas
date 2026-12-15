@@ -153,7 +153,7 @@ test("a chain built in View runs on the text as edited and leaves what Recover s
   await until(() => piped.length > 0, "the chain never ran");
   expect(piped[0], "over the text as edited").toMatchObject({ text: edited });
 
-  press(button(form(), "Recover"));
+  press(button(form(), "Recover…"));
   await until(() => dialog() !== null, "Recover asked nothing");
   press(dialogButton("Recover"));
   await until(() => sent.length === 1, "Recover was never sent");
