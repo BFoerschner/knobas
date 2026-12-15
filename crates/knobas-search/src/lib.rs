@@ -112,6 +112,60 @@ pub(crate) const MAX_FILTER_VALUES: usize = 32;
 /// branch that grows the future past this goes on the heap.
 pub const FUTURE_MOST: usize = 16 * 1024;
 
+/// How far a declaration change's recompute is: `done` of the `total` items
+/// it owed have been read again (#2980). [`Searcher::declaring_with`] reports
+/// one before its first batch and one after each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rereading {
+    pub done: u64,
+    pub total: u64,
+}
+
+/// How many owed items the app reads again in one transaction: about a second
+/// a batch over the saved scale database's tickets (0.8 ms an item, all eight
+/// stored tables owed), so the boot screen moves about once a second and a
+/// sync waiting on the declarations' key waits no longer than that.
+pub const REREAD_BATCH: u32 = 1_000;
+
+/// Read the items a declaration change owes again, `batch` at a time, a
+/// transaction each (migration `0112`'s `sync.resolve_owed`), counting them.
+async fn reread_owed(
+    pool: &PgPool,
+    batch: u32,
+    mut progress: impl FnMut(Rereading),
+) -> Result<(), SearchError> {
+    let (owed,): (i64,) = sqlx::query_as("select count(*) from sync.item_owed")
+        .fetch_one(pool)
+        .await?;
+    let mut total = u64::try_from(owed).unwrap_or(0);
+    if total == 0 {
+        return Ok(());
+    }
+    let batch = i32::try_from(batch.max(1)).unwrap_or(i32::MAX);
+    let mut done = 0_u64;
+    progress(Rereading { done, total });
+    loop {
+        let mut tx = pool.begin().await?;
+        // A batch on a slow machine may pass the pool's thirty seconds; the
+        // limit is lifted for this transaction alone.
+        sqlx::query("set local statement_timeout = 0")
+            .execute(&mut *tx)
+            .await?;
+        let (read,): (i32,) = sqlx::query_as("select sync.resolve_owed($1)")
+            .bind(batch)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        if read == 0 {
+            return Ok(());
+        }
+        done += u64::try_from(read).unwrap_or(0);
+        // Another change owing more meanwhile counts on past the first total.
+        total = total.max(done);
+        progress(Rereading { done, total });
+    }
+}
+
 /// How many rows one kind may contribute to a page.
 ///
 /// So a flood of tickets cannot push every build off the launcher (§4 groups
@@ -410,7 +464,8 @@ impl Searcher {
     /// [`Self::with_payload_paths`] keeps.
     ///
     /// The one way the app builds its searcher, and the one way a test that
-    /// searches `under:` builds one.
+    /// searches `under:` builds one. [`Self::declaring_with`] with the app's
+    /// batch and no one counting.
     ///
     /// # Errors
     ///
@@ -418,6 +473,30 @@ impl Searcher {
     pub async fn declaring(
         pool: PgPool,
         templates: impl IntoIterator<Item = knobas_source::SourceDescriptor>,
+    ) -> Result<Self, SearchError> {
+        Self::declaring_with(pool, templates, REREAD_BATCH, |_| {}).await
+    }
+
+    /// [`Self::declaring`], saying how far it is (#2980).
+    ///
+    /// A changed declaration owes every item whose stored rows read the part
+    /// that changed (migration `0112`): this stores the declarations and the
+    /// items they owe in one transaction, then reads the items again `batch`
+    /// at a time, a transaction each, and calls `progress` before the first
+    /// batch and after each. A quit between batches leaves the items still
+    /// owed, and the next call finishes them, changed declarations or not; a
+    /// call with nothing owed and nothing changed never calls `progress`. The
+    /// boot screen draws the counts (`DbState::Starting`).
+    ///
+    /// # Errors
+    ///
+    /// [`SearchError::Db`] if the declarations cannot be written or an owed
+    /// batch cannot be read again. Each batch committed stays done.
+    pub async fn declaring_with(
+        pool: PgPool,
+        templates: impl IntoIterator<Item = knobas_source::SourceDescriptor>,
+        batch: u32,
+        progress: impl FnMut(Rereading),
     ) -> Result<Self, SearchError> {
         let searcher = Self::new(pool).with_payload_paths(templates);
         let kinds: Vec<String> = searcher
@@ -433,11 +512,16 @@ impl Searcher {
         // Read first, and write only on a difference: this runs on every
         // command, and an `on conflict do update` locks the row it matches
         // even when its `where` then declines to change it. Equal is the
-        // usual case -- every call after bring-up's first one.
-        let stored: Vec<(String, serde_json::Value)> = sqlx::query_as(
-            "select adapter_kind, payload_paths from sync.parent_declaration order by adapter_kind",
+        // usual case -- every call after bring-up's first one. The same
+        // statement asks whether a recompute was cut off, so the usual case
+        // stays one round trip.
+        let (stored, owed): (serde_json::Value, bool) = sqlx::query_as(
+            "select coalesce(jsonb_agg(jsonb_build_array(adapter_kind, payload_paths)
+                                       order by adapter_kind), '[]'::jsonb),
+                    exists (select from sync.item_owed)
+               from sync.parent_declaration",
         )
-        .fetch_all(&searcher.pool)
+        .fetch_one(&searcher.pool)
         .await?;
         let mut wanted: Vec<(String, serde_json::Value)> = searcher
             .payload_paths
@@ -450,35 +534,46 @@ impl Searcher {
             })
             .collect();
         wanted.sort_by(|a, b| a.0.cmp(&b.0));
-        if stored == wanted {
+        let stored: Vec<(String, serde_json::Value)> =
+            serde_json::from_value(stored).unwrap_or_default();
+        let changed = stored != wanted;
+        if !changed && !owed {
             return Ok(searcher);
         }
-        let mut tx = searcher.pool.begin().await?;
-        // A changed declaration recomputes `sync.item_parent` for every item
-        // of its adapter kinds, in this transaction: 7.6 s at 100,000 items
-        // on a loaded machine (#745 review). The app's pool cancels a
-        // statement after thirty seconds, and a slower machine would have
-        // every search retry the recompute and be cancelled with it, so the
-        // limit is lifted for this transaction alone (`local` ends with it).
-        sqlx::query("set local statement_timeout = 0")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "insert into sync.parent_declaration (adapter_kind, payload_paths)
-             select * from unnest($1::text[], $2::jsonb[])
-             on conflict (adapter_kind) do update set payload_paths = excluded.payload_paths
-              where sync.parent_declaration.payload_paths
-                    is distinct from excluded.payload_paths",
-        )
-        .bind(&kinds)
-        .bind(&paths)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("delete from sync.parent_declaration where adapter_kind <> all($1)")
+        if changed {
+            let mut tx = searcher.pool.begin().await?;
+            // The trigger records the items the change owes instead of
+            // reading them again (`0112`): on 119,310 items, 3.2 s for a
+            // change that owes every ticket, where reading them all again
+            // in one statement took 110.8 s. The app's pool cancels a
+            // statement after thirty seconds, and a slower machine should
+            // not have every search retry the write and be cancelled with
+            // it, so the limit is lifted for this transaction alone (`local`
+            // ends with it).
+            sqlx::query("set local statement_timeout = 0")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("set local knobas.owe_declared = 'on'")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "insert into sync.parent_declaration (adapter_kind, payload_paths)
+                 select * from unnest($1::text[], $2::jsonb[])
+                 on conflict (adapter_kind) do update set payload_paths = excluded.payload_paths
+                  where sync.parent_declaration.payload_paths
+                        is distinct from excluded.payload_paths",
+            )
             .bind(&kinds)
+            .bind(&paths)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
+            sqlx::query("delete from sync.parent_declaration where adapter_kind <> all($1)")
+                .bind(&kinds)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+        }
+        reread_owed(&searcher.pool, batch, progress).await?;
         Ok(searcher)
     }
 
