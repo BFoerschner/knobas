@@ -52,10 +52,10 @@ export type Text =
 export type CodeAt =
   | { kind: "repository" }
   | { kind: "folder"; path: string }
-  | { kind: "file"; path: string; line: number | null }
+  | { kind: "file"; path: string; line: number | null; lines?: [number, number] | null }
   | { kind: "commit"; sha: string }
   /** A file or folder of a generated folder (ADR-0046), `path` from its top: a command runs on the folder knobas kept. */
-  | { kind: "made"; renderer: string; folder: string; path: string; dir: boolean; line: number | null };
+  | { kind: "made"; renderer: string; folder: string; path: string; dir: boolean; line: number | null; lines?: [number, number] | null };
 
 /** What choosing an item does. `TfContextMenu`'s `carry` is the one reader. */
 export type Act =
@@ -554,7 +554,8 @@ function thingEntries(thing: Thing, ctx: MenuContext, facts: MenuFacts): Entry[]
     case "folder":
     case "line": {
       const line = thing.kind === "line" ? thing.line : null;
-      const at: CodeAt = thing.kind === "folder" ? { kind: "folder", path: thing.path } : { kind: "file", path: thing.path, line };
+      const lines = thing.kind === "line" ? (thing.lines ?? null) : null;
+      const at: CodeAt = thing.kind === "folder" ? { kind: "folder", path: thing.path } : { kind: "file", path: thing.path, line, ...(lines ? { lines } : {}) };
       const hash = thing.kind === "folder" ? null : line === null ? fileHash(thing.repoId, thing.path) : lineHash(thing.repoId, thing.path, line);
       const pathLine = line === null ? thing.path : `${thing.path}:${line}`;
       return grouped(
@@ -607,7 +608,7 @@ function thingEntries(thing: Thing, ctx: MenuContext, facts: MenuFacts): Entry[]
       return grouped(
         hash === null || ctx.own ? [] : [{ id: "open", label: "Open", act: { do: "go", hash } }],
         madeOpenIn(thing, ctx),
-        runIn(thing.repoId, { kind: "made", renderer: thing.renderer, folder: thing.folder, path: thing.rel, dir: thing.dir, line: thing.line }, ctx, facts),
+        runIn(thing.repoId, { kind: "made", renderer: thing.renderer, folder: thing.folder, path: thing.rel, dir: thing.dir, line: thing.line, ...(thing.lines ? { lines: thing.lines } : {}) }, ctx, facts),
         [
           ...(thing.rel === ""
             ? []

@@ -133,6 +133,7 @@
   import TfPartViewer from "../render/TfPartViewer.svelte";
   import type { LookedAt } from "../render/TfValueViewer.svelte";
   import { opensArea } from "../context/thing";
+  import { selectedLines } from "../code/selected-lines";
   import { wholeText, type OpenHow, type Opens } from "../../render/open-with";
   import type { FileDrawFrom, FileDrawRepo } from "../render/file-draw";
   import { onRefreshed } from "./refreshed.svelte";
@@ -1669,6 +1670,8 @@
     if (madeRun.view?.drawn?.kind.kind === "folder") madeRun.look();
   });
   let fileview = $state<HTMLElement | null>(null);
+  /** Source's `<pre class="tf-code">` when the file is drawn as Source (`TfFileDraw`), else `null` (#2894). */
+  let sourceCode = $state<HTMLElement | null>(null);
   let openedPath: string | null = null;
   $effect(() => {
     const opening = file?.path ?? null;
@@ -2760,6 +2763,7 @@
               files: madeShown?.files.map((f) => f.path) ?? [],
               shown: fileMade !== null && fileMade.token === madeShown?.token ? fileMade.rel : null,
             }}
+            lines={() => (fileMade !== null && fileMade.token === madeShown?.token ? selectedLines(sourceCode, getSelection()) : null)}
             priority={2}
           />
           <TfMadeOpenIn
@@ -2856,7 +2860,7 @@
             <button type="button" class="tf-btn tf-sm" bind:this={pipeFace} onclick={() => pipes.set(at, closedPipes.get(at) ?? [])}>Pipeline</button>
           {/if}
           {#if fileMade === null}
-            <TfRunMenu entityId={repoId} repo={title || repoId} target={{ kind: "file", path: file.path, lines: null, at: null }} {checkout} priority={3} />
+            <TfRunMenu entityId={repoId} repo={title || repoId} target={{ kind: "file", path: file.path, lines: null, at: null }} {checkout} lines={() => selectedLines(sourceCode, getSelection())} priority={3} />
             <TfOpenIn entityId={repoId} {title} {checkout} file={file.path} page={file.url} api={drawAs === "openapi" ? specOpener : null} />
             <TfFileMore edit={editHash(repoId, file.path)} {notEditable} history={repoHash(repoId, "commits")} />
           {/if}
@@ -2947,6 +2951,7 @@
         repo={fileRepo}
         bind:typed
         bind:opener={specOpener}
+        bind:code={sourceCode}
       />
       {/if}
       </TfWaiting>

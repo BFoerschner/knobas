@@ -24,6 +24,7 @@ import { placeOf, spaceAt, spaceId, spaceTitle } from "../docs/docs";
 import { heldTree } from "../docs/tree-store";
 import { itemAtPage } from "../adapter-page/pages.svelte";
 import { pageHash } from "../adapter-page/address";
+import { selectedLinesAt } from "../code/selected-lines";
 import type { Opens } from "../../render/open-with";
 
 export type Thing =
@@ -54,13 +55,13 @@ export type Thing =
   | { kind: "run"; id: string; pipelineId: string | null; hash: string; failed?: boolean }
   /** A file or a folder of a repository's tree, by its path in the repository. */
   | { kind: "file" | "folder"; repoId: string; path: string }
-  /** A line of a file, from 1. */
-  | { kind: "line"; repoId: string; path: string; line: number }
+  /** A line of a file, from 1; `lines` is the Source selection's 1-based range when the press was inside one (#2894). */
+  | { kind: "line"; repoId: string; path: string; line: number; lines?: [number, number] | null }
   /**
    * A file or a folder of a generated folder (ADR-0046): what `renderer` made of the repository's `folder`, `rel` from
    * the generated folder's top (`""` the top), at `line` where one is pressed. Never a file of the repository.
    */
-  | { kind: "made"; repoId: string; renderer: string; folder: string; rel: string; dir: boolean; line: number | null }
+  | { kind: "made"; repoId: string; renderer: string; folder: string; rel: string; dir: boolean; line: number | null; lines?: [number, number] | null }
   /**
    * A line of a document view that holds a value (the XML view's design, 2026-11-23, sections 15 and 22): the line's own
    * rows, and the value's. `does` is the view's own: it opens the value viewer, and asks the query. `opens` are the
@@ -298,8 +299,8 @@ export function isEditable(node: Element | null): boolean {
  * The thing `node` is, or is inside: the nearest tag or link up from it, else what its place on the page names.
  * `hash` is the page's address, `origin` the app's.
  */
-export function thingAt(node: Element | null, hash: string = location.hash, origin: string = location.origin): Found | null {
-  const found = thingAtOnly(node, hash, origin);
+export function thingAt(node: Element | null, hash: string = location.hash, origin: string = location.origin, selection: Selection | null = null): Found | null {
+  const found = thingAtOnly(node, hash, origin, selection);
   // A run the page draws as failed says so where it stands (ux18): its row or its heading carries `data-failed`.
   if (found !== null && found.thing.kind === "run" && found.node.closest("[data-failed]") !== null) {
     return { ...found, thing: { ...found.thing, failed: true } };
@@ -307,7 +308,7 @@ export function thingAt(node: Element | null, hash: string = location.hash, orig
   return found;
 }
 
-function thingAtOnly(node: Element | null, hash: string, origin: string): Found | null {
+function thingAtOnly(node: Element | null, hash: string, origin: string, selection: Selection | null): Found | null {
   for (let at: Element | null = node; at !== null; at = at.parentElement) {
     const tag = TAGS.get(at);
     if (tag?.claims) {
@@ -347,11 +348,18 @@ function thingAtOnly(node: Element | null, hash: string, origin: string): Found 
       const n = (at as HTMLElement).dataset?.["n"];
       const file = fileOfPage(hash);
       if (n && file !== null && at.classList.contains("tf-l") && at.closest(".tf-fileview")) {
-        return { thing: { kind: "line", repoId, path: file, line: Number(n) }, own: false, node: at };
+        // Source view only (`pre.tf-code` without `.tf-lines`): XML/JSON and Markdown are out of scope (#2894).
+        const code = at.closest<HTMLElement>("pre.tf-code:not(.tf-lines)");
+        const lines = selectedLinesAt(code, node, selection);
+        return { thing: { kind: "line", repoId, path: file, line: Number(n), ...(lines ? { lines } : {}) }, own: false, node: at };
       }
       // A line of a generated file's view: the generated file at that line.
       const made = n && at.classList.contains("tf-l") && at.closest(".tf-fileview") ? thingOfHash(hash) : null;
-      if (made !== null && made.kind === "made" && !made.dir) return { thing: { ...made, line: Number(n) }, own: false, node: at };
+      if (made !== null && made.kind === "made" && !made.dir) {
+        const code = at.closest<HTMLElement>("pre.tf-code:not(.tf-lines)");
+        const lines = selectedLinesAt(code, node, selection);
+        return { thing: { ...made, line: Number(n), ...(lines ? { lines } : {}) }, own: false, node: at };
+      }
     }
     // A table's row is the thing its first link names: its actions' cell holds no link to it.
     if (at.tagName === "TR") {

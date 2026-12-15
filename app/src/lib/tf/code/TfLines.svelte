@@ -37,7 +37,8 @@
   import type { HighlightJob, LineTokens, RenderPort } from "../../render/port";
   import { findCount, stepMatch } from "../builds/run-reads";
   import { fileHits, firstHitOn, lineOfHit, needles, segments } from "../repo/file-lines";
-  import { fileLines, selectedText, type TextPlace } from "../repo/repo";
+  import { fileLines, selectedText } from "../repo/repo";
+  import { placeOf as placeInCode } from "./selected-lines";
   import { piecesOf, type Link } from "../../render/doc-links";
   import type { Opens } from "../../render/open-with";
   import { opensArea } from "../context/thing";
@@ -334,18 +335,7 @@
   });
 
   /** Where `node` at `offset` sits in the file's text, if it is inside a drawn line's text. */
-  function placeOf(node: Node | null, offset: number): TextPlace | null {
-    const el = node instanceof Element ? node : (node?.parentElement ?? null);
-    const row = el?.closest<HTMLElement>(".tf-l");
-    if (!row || !code?.contains(row)) return null;
-    const n = Number(row.dataset["n"]) - 1;
-    const body = row.querySelector(":scope > .tf-lt") ?? row.lastElementChild;
-    if (body === null || !body.contains(node)) return { line: n, offset: body !== null && row.lastElementChild !== body && body.compareDocumentPosition(node!) & Node.DOCUMENT_POSITION_FOLLOWING ? (lines[n]?.length ?? 0) : 0 };
-    const before = document.createRange();
-    before.setStart(body, 0);
-    before.setEnd(node!, offset);
-    return { line: n, offset: Math.min(before.toString().length, lines[n]?.length ?? 0) };
-  }
+  const placeOf = (node: Node | null, offset: number) => placeInCode(code, lines, node, offset);
 
   /** Copies the file's own text between the selection's ends: no line numbers, every line between. */
   /** Where line `n` (from 0) starts in the text. */

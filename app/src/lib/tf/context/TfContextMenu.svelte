@@ -185,8 +185,16 @@
   }
 
   /** Open on `node` at `at`, or draw nothing when it is on nothing of its own. Answers whether anything opened. */
-  function show(node: Element, at: { x: number; y: number }, selection: string | null, ranges: Range[], keyed = false, live: Selection | null = null): boolean {
-    const found = thingAt(node);
+  function show(
+    node: Element,
+    at: { x: number; y: number },
+    selection: string | null,
+    ranges: Range[],
+    keyed = false,
+    live: Selection | null = null,
+    selected: Selection | null = live,
+  ): boolean {
+    const found = thingAt(node, location.hash, location.origin, selected);
     const opens = opensAt(node, live);
     if (found === null && selection === null && opens.length === 0) return false;
     const active = document.activeElement;
@@ -301,12 +309,13 @@
       const ranges = before.ranges;
       const selection = getSelection();
       const was = ranges.length > 0 && ranges.some((range) => !range.collapsed);
-      const words = was ? selectionAt(node, selectionOf(ranges)) : null;
+      const saved = was ? selectionOf(ranges) : null;
+      const words = saved !== null ? selectionAt(node, saved) : null;
       if (!was && selection !== null && !selection.isCollapsed) restore(ranges);
       if (words !== null) restore(ranges);
       before = { ranges: [], at: 0 };
       if (open) close(false);
-      show(node, { x: event.clientX, y: event.clientY }, words, words === null ? [] : ranges, false, words === null ? null : selectionOf(ranges));
+      show(node, { x: event.clientX, y: event.clientY }, words, words === null ? [] : ranges, false, words === null ? null : saved, saved);
     };
     const onkey = (event: KeyboardEvent) => {
       const asked = event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey);
