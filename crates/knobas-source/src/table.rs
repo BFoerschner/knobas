@@ -395,7 +395,9 @@ pub enum Size {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct TableColumn {
-    /// The header. Empty draws none, as a state column's.
+    /// The header. Empty draws none, as a state column's; a table none of
+    /// whose columns has a label, and which picks no rows, draws no header
+    /// row (#2972).
     pub label: String,
     pub kind: ColumnKind,
     /// The column's width; `None` is one fraction of the room the fixed
@@ -571,8 +573,10 @@ pub struct TableRow {
     /// The row's tone (#2972, `knobas:adapter@1.17.0` and later), drawn as
     /// *Step by step* draws a step's: `err` and `warn` mark its start, its
     /// first words and its span, `info` its span, `muted` quiets its words,
-    /// and `ok` draws nothing. It says no word: keep the row's `state` cell.
-    /// A component built against an earlier minor has it dropped by the
+    /// and `ok` draws nothing. Where it marks the row, knobas says *Error:*
+    /// or *Warning:* to a screen reader before its first words, so a table
+    /// needs no `state` cell for it; hand one where you have a word of your
+    /// own. A component built against an earlier minor has it dropped by the
     /// host. Left out when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

@@ -5938,7 +5938,9 @@ export type TableCell = { header: boolean, blocks: Array<DocBlock>, colspan: num
  */
 export type TableColumn = { 
 /**
- * The header. Empty draws none, as a state column's.
+ * The header. Empty draws none, as a state column's; a table none of
+ * whose columns has a label, and which picks no rows, draws no header
+ * row (#2972).
  */
 label: string, kind: ColumnKind, 
 /**
@@ -6063,8 +6065,10 @@ state?: Record<string, string[]>,
  * The row's tone (#2972, `knobas:adapter@1.17.0` and later), drawn as
  * *Step by step* draws a step's: `err` and `warn` mark its start, its
  * first words and its span, `info` its span, `muted` quiets its words,
- * and `ok` draws nothing. It says no word: keep the row's `state` cell.
- * A component built against an earlier minor has it dropped by the
+ * and `ok` draws nothing. Where it marks the row, knobas says *Error:*
+ * or *Warning:* to a screen reader before its first words, so a table
+ * needs no `state` cell for it; hand one where you have a word of your
+ * own. A component built against an earlier minor has it dropped by the
  * host. Left out when `None`.
  */
 tone?: Tone, };
@@ -7034,14 +7038,14 @@ items?: Array<string>, };
  *   says so, with their number where known, and the shell reads them when
  *   it is opened ([`Source::page_branch`](crate::Source::page_branch)). At
  *   most one a view. Battery clause 51. `knobas:adapter@1.17.0` and later.
- * - `panel`: One block under a heading (#2972; CONTEXT.md *panel*), as
- *   Builds' run page draws its *Artifacts*: `heading`, a quiet `sub` beside
+ * - `panel`: One block in a box (#2972; CONTEXT.md *panel*), its heading
+ *   in the box on the table head's tint: `heading`, a quiet `sub` beside
  *   it, a `link` at its right end that opens an address on the page, the
- *   block, and a quiet `foot` under it. It arranges its one block, as a
- *   column does. Battery clause 52. `knobas:adapter@1.17.0` and later.
- * - `lead`: The one sentence an item's first tab opens with (#2972), larger
- *   than body text and in no box, with the run glyph of its `tone` before
- *   it where something is wrong or moving. Battery clause 52.
+ *   block, and a quiet `foot` under it on the same tint. It arranges its one
+ *   block, as a column does. Battery clause 52. `knobas:adapter@1.17.0` and
+ *   later.
+ * - `lead`: The one sentence an item's first tab opens with (#2972), plain
+ *   words larger than body text and in no box. Battery clause 52.
  *   `knobas:adapter@1.17.0` and later.
  * - `links`: The ways in (#2972; CONTEXT.md *links block*): a row of
  *   buttons, each a [`PageLink`] to an address on the page, the first the
@@ -7581,13 +7585,10 @@ foot?: string,
 block: ViewBlock, } | { "type": "lead", 
 /**
  * Not blank, at most [`LEAD_MOST`] characters (battery clause 52).
+ * Plain words with no mark before them: the head's state chip and
+ * steps bar say how it stands (ruled 2026-12-15).
  */
-text: string, 
-/**
- * The glyph before it: `err`, `warn` and `info` draw one, `ok` and
- * `muted` none. Left out when `None`.
- */
-tone?: Tone, } | { "type": "links", 
+text: string, } | { "type": "links", 
 /**
  * One to [`LINKS_MOST`], each worded and naming only keys its page
  * names (battery clause 52); the first is drawn as the primary.
