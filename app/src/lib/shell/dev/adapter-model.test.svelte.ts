@@ -283,39 +283,39 @@ test("the drawing stands whole and centred, zooms with +, - and the wheel, moves
   await openPage(at("tab=trace&step=0"));
   await until(() => opener() !== null, "the head never drew Model");
   await opened("m");
-  // The Count's PNG is 1,020 × 148: no vector, so whole at its own size, centred in the room.
+  // The Count's model is its upright PNG (#2972), 300 × 456: no vector, so whole at its own size, centred in the room.
   await until(() => stage().style.width !== "", "the drawing was never placed");
-  expect(drawn()).toEqual({ width: 1020, x: 390, y: 676 });
+  expect(drawn()).toEqual({ width: 300, x: 750, y: 522 });
   key("+");
-  expect(drawn().width).toBeCloseTo(1275, 6);
+  expect(drawn().width).toBeCloseTo(375, 6);
   key("-");
-  expect(drawn().width).toBeCloseTo(1020, 6);
+  expect(drawn().width).toBeCloseTo(300, 6);
   const room = dialog()!.querySelector<HTMLElement>(".tf-model-view")!;
-  // The wheel at the room's middle, over the drawing's point 510 px from its left: e^1.2, 3.32 times.
+  // The wheel at the room's middle, over the drawing's point 150 px from its left: e^1.2, 3.32 times.
   room.dispatchEvent(new WheelEvent("wheel", { deltaY: -600, clientX: 900, clientY: 750, bubbles: true, cancelable: true }));
   flushSync();
-  const zoom = drawn().width / 1020;
+  const zoom = drawn().width / 300;
   expect(zoom, "the wheel zooms in").toBeCloseTo(Math.exp(1.2), 6);
-  expect((900 - drawn().x) / zoom, "at the pointer: the drawing's point stays under it").toBeCloseTo(510, 6);
-  // Drawn wider than the room less its edge, it moves sideways with a drag.
+  expect((900 - drawn().x) / zoom, "at the pointer: the drawing's point stays under it").toBeCloseTo(150, 6);
+  // Drawn taller than the room less its edge, it moves up and down with a drag.
   const before = drawn();
   pointer(room, "pointerdown", 900, 700);
-  pointer(room, "pointermove", 800, 700);
-  pointer(room, "pointerup", 800, 700);
+  pointer(room, "pointermove", 900, 670);
+  pointer(room, "pointerup", 900, 670);
   // The click a browser sends after it, which presses nothing.
   press(room);
-  expect(drawn().x).toBeCloseTo(before.x - 100, 6);
+  expect(drawn().y).toBeCloseTo(before.y - 30, 6);
   key("0");
-  expect(drawn()).toEqual({ width: 1020, x: 390, y: 676 });
+  expect(drawn()).toEqual({ width: 300, x: 750, y: 522 });
   // The buttons do the same.
   const button = (name: string) => dialog()!.querySelector<HTMLButtonElement>(`.tf-model-zoom button[aria-label="${name}"]`)!;
   press(button("Zoom in"));
-  expect(drawn().width).toBeCloseTo(1275, 6);
+  expect(drawn().width).toBeCloseTo(375, 6);
   press(button("Zoom out"));
   press(button("Zoom out"));
-  expect(drawn().width).toBeCloseTo(816, 6);
+  expect(drawn().width).toBeCloseTo(240, 6);
   press(button("Whole"));
-  expect(drawn()).toEqual({ width: 1020, x: 390, y: 676 });
+  expect(drawn()).toEqual({ width: 300, x: 750, y: 522 });
 });
 
 test("⌘ with the wheel over the drawing steps the drawing's zoom, not the window's", async () => {
@@ -328,7 +328,7 @@ test("⌘ with the wheel over the drawing steps the drawing's zoom, not the wind
   room.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, metaKey: true, clientX: 900, clientY: 750, bubbles: true, cancelable: true }));
   flushSync();
   expect([zoom.level, zoom.asked], "the window's zoom stays").toEqual([1, asked]);
-  expect(drawn().width, "one step in, as +").toBeCloseTo(1275, 6);
+  expect(drawn().width, "one step in, as +").toBeCloseTo(375, 6);
 });
 
 test("a drag that ends on a mark doesn't press it", async () => {
@@ -358,7 +358,7 @@ test("a press on a zoom button or in the card that moves a little is still a pre
   pointer(zoomIn, "pointermove", 1690, 1400);
   pointer(zoomIn, "pointerup", 1690, 1400);
   press(zoomIn);
-  expect(drawn().width, "the button's click went through").toBeCloseTo(1275, 6);
+  expect(drawn().width, "the button's click went through").toBeCloseTo(375, 6);
 });
 
 test("an SVG grows up to twice its size whole", async () => {
@@ -395,23 +395,23 @@ test("a chip opens its item with that item's model open, history steps back to t
   pointer(mark(4), "pointerenter");
   press(card()!.querySelector("a.tf-cchip")!);
   await until(() => location.hash === at("tab=trace", LONG), "the chip never opened the Tally");
-  await until(() => dialog()?.querySelector("img")?.alt === "Tally/model", "the Tally's model never opened");
+  await until(() => dialog()?.querySelector("img")?.alt === "Tally/model-upright", "the Tally's model never opened");
   expect(text(dialog()!.querySelector("h2"))).toBe("The Tally flow, as the yard runs it");
 
   key("[", { metaKey: true });
   await until(() => location.hash === first, "⌘[ never stepped back under the model");
-  await until(() => dialog()?.querySelector("img")?.alt === "Count/model", "the Count's model never opened again");
+  await until(() => dialog()?.querySelector("img")?.alt === "Count/model-upright", "the Count's model never opened again");
   key("]", { metaKey: true });
-  await until(() => location.hash === at("tab=trace", LONG) && dialog()?.querySelector("img")?.alt === "Tally/model", "⌘] never came back to the Tally's model");
+  await until(() => location.hash === at("tab=trace", LONG) && dialog()?.querySelector("img")?.alt === "Tally/model-upright", "⌘] never came back to the Tally's model");
   // The mouse's back button steps under it as ⌘[ does.
   window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
-  await until(() => location.hash === first && dialog()?.querySelector("img")?.alt === "Count/model", "the mouse's back button never stepped back under the model");
+  await until(() => location.hash === first && dialog()?.querySelector("img")?.alt === "Count/model-upright", "the mouse's back button never stepped back under the model");
   key("]", { metaKey: true });
-  await until(() => location.hash === at("tab=trace", LONG) && dialog()?.querySelector("img")?.alt === "Tally/model", "⌘] never came back to the Tally's model again");
+  await until(() => location.hash === at("tab=trace", LONG) && dialog()?.querySelector("img")?.alt === "Tally/model-upright", "⌘] never came back to the Tally's model again");
 
   await escaped();
   key("[", { metaKey: true });
-  await until(() => location.hash === first && dialog()?.querySelector("img")?.alt === "Count/model", "the Count's model never opened after Esc and ⌘[");
+  await until(() => location.hash === first && dialog()?.querySelector("img")?.alt === "Count/model-upright", "the Count's model never opened after Esc and ⌘[");
   await escaped();
   key("]", { metaKey: true });
   await until(() => location.hash === at("tab=trace", LONG) && opener() !== null, "⌘] never came back to the Tally");
