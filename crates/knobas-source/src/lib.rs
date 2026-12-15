@@ -1533,21 +1533,28 @@ pub enum WriteOp {
     /// Hold detection takes the whole mirrored record: knobas cannot know
     /// what the action overwrites, so any change to the target holds it. A
     /// resend is not harmless for the same reason, so a write sent once and
-    /// unanswered is held for a person.
+    /// unanswered is held for a person. A form's queued *Save* also carries
+    /// each changed field's value as read under [`READ_FIELD`] (#2935), so
+    /// the adapter, which reads the source and not the mirror, refuses one
+    /// whose changed field moved ([`WriteOp::moved_since_read`]) and the
+    /// queue holds it with both.
     SourceAction {
         entity: String,
         /// The adapter's own name for the action (#1194, ADR-0029).
         id: String,
         /// The answers of the dialog the adapter declared, by field name. The
         /// shell copies `id` and these from the action and never reads them,
-        /// but for [`ADDRESS_FIELD`], which is knobas's own.
+        /// but for [`ADDRESS_FIELD`] and [`READ_FIELD`], which are knobas's
+        /// own.
         ///
         /// An action pressed on a page's address, where it targets no item
         /// (#2749, ADR-0066 *Writes from a page*), also carries that address
         /// here, under [`ADDRESS_FIELD`]; [`WriteOp::address`] reads it and
-        /// [`WriteOp::source_action_at`] builds such a write. In a field and
-        /// not a field of the variant's own, so that Rust code built against
-        /// an earlier SDK that names this variant's fields still builds.
+        /// [`WriteOp::source_action_at`] builds such a write. A form's queued
+        /// *Save* carries its changed fields' values as read under
+        /// [`READ_FIELD`] (#2935). Each in a field and not a field of the
+        /// variant's own, so that Rust code built against an earlier SDK that
+        /// names this variant's fields still builds.
         #[serde(default)]
         fields: std::collections::BTreeMap<String, String>,
     },
@@ -1630,6 +1637,28 @@ pub const ADDRESS_FIELD: &str = "knobas:address";
 pub fn address_field(address: &page::PageAddress) -> String {
     // Plain strings and lists of them: nothing in an address fails to encode.
     serde_json::to_string(address).unwrap_or_default()
+}
+
+/// The key of [`WriteOp::SourceAction`]'s `fields` that carries, for a
+/// form's *Save* queued through the write queue (#2935,
+/// `knobas:adapter@1.17.0`), each changed field's value as read: one JSON
+/// object of text by field id, the changed fields' new values beside it
+/// under their own ids. So an adapter can tell a field the reader changed
+/// from one that also changed on the source since the form was read, and
+/// refuse the save there ([`WriteOp::moved_since_read`]), as a direct write
+/// does from its [`direct::DirectField::Plain`]'s `read`.
+///
+/// [`WriteOp::values_as_read`] reads it and [`read_field`] spells it. A
+/// component built against an earlier minor is never handed it: the host
+/// drops it. Absent from every other write. A form's field is never named
+/// this: the `knobas:` prefix is knobas's own (battery clause 46).
+pub const READ_FIELD: &str = "knobas:read";
+
+/// `values` as [`READ_FIELD`] holds them: one JSON object, by field id.
+#[must_use]
+pub fn read_field(values: &std::collections::BTreeMap<String, String>) -> String {
+    // Text by text: nothing in it fails to encode.
+    serde_json::to_string(values).unwrap_or_default()
 }
 
 /// The [`view::ViewAction::values`] key a source action's `id` is fixed
@@ -2179,6 +2208,62 @@ impl WriteOp {
                 .and_then(|text| serde_json::from_str(text).ok()),
             _ => None,
         }
+    }
+
+    /// The value as read of each changed field of a queued form *Save*
+    /// (#2935): its [`READ_FIELD`] read back, by field id. `None` for every
+    /// other write, and for a field that holds no such object.
+    #[must_use]
+    pub fn values_as_read(&self) -> Option<std::collections::BTreeMap<String, String>> {
+        match self {
+            WriteOp::SourceAction { fields, .. } => fields
+                .get(READ_FIELD)
+                .and_then(|text| serde_json::from_str(text).ok()),
+            _ => None,
+        }
+    }
+
+    /// A queued form *Save* refused where a changed field moved on the
+    /// source since the form was read (#2935). `now` answers field `id`'s
+    /// label and its value on the source now, as the form holds it (an
+    /// on/off `"true"` or `"false"`), or `None` for a field it does not
+    /// answer for, which this leaves to the adapter's own checks.
+    ///
+    /// [`SourceError::Moved`] where a changed field's value now is neither
+    /// the one read nor the one to store. Its `current` names each such
+    /// field by its label and its value now, one line each, in the order of
+    /// their ids: what the held panel draws as the source's side. Its `base`
+    /// is every changed field's value now (the value as read for one `now`
+    /// does not answer for), as [`READ_FIELD`] spells it: *Apply anyway*
+    /// sends the write again with that as its values as read, so the
+    /// overwrite the reader agreed to goes, and a later move holds it again.
+    ///
+    /// `None` where nothing moved (a save delivered again, its values
+    /// already stored, included), and for a write with no values as read:
+    /// one from a component's own dialog, or a form drawn before 1.17.0.
+    #[must_use]
+    pub fn moved_since_read<L: std::fmt::Display>(
+        &self,
+        now: impl Fn(&str) -> Option<(L, String)>,
+    ) -> Option<SourceError> {
+        let WriteOp::SourceAction { fields, .. } = self else {
+            return None;
+        };
+        let mut read = self.values_as_read()?;
+        let mut moved = Vec::new();
+        for (id, as_read) in &mut read {
+            let Some((label, value)) = now(id) else {
+                continue;
+            };
+            if value != *as_read && fields.get(id) != Some(&value) {
+                moved.push(format!("{label}: {value}"));
+            }
+            *as_read = value;
+        }
+        (!moved.is_empty()).then(|| SourceError::Moved {
+            base: read_field(&read),
+            current: moved.join("\n"),
+        })
     }
 
     /// The source action `id` pressed on `address` of source `source`
@@ -4181,6 +4266,102 @@ pub(crate) mod tests {
             serde_json::to_value(&op).unwrap(),
             serde_json::json!({ "Comment": { "entity": "jira:PAY-231", "body": "on it" } }),
             "the wire shape is externally tagged plain data (§3a), not Display text"
+        );
+    }
+
+    /// #2935: a queued form *Save* carries each changed field's value as
+    /// read beside its new one, under [`READ_FIELD`] as one JSON object by
+    /// field id, and the variant keeps its three fields.
+    #[test]
+    fn a_queued_save_carries_its_changed_values_as_read() {
+        let wire = serde_json::json!({ "SourceAction": {
+            "entity": "yard:lane-feeder", "id": "save_lane_settings",
+            "fields": {
+                "speed": "30", "mode": "rush",
+                "knobas:read": r#"{"mode":"steady","speed":"25"}"#,
+            },
+        } });
+        let op: WriteOp = serde_json::from_value(wire.clone()).unwrap();
+        let read = op.values_as_read().expect("values as read");
+        assert_eq!(
+            read,
+            [
+                ("mode".to_owned(), "steady".to_owned()),
+                ("speed".to_owned(), "25".to_owned())
+            ]
+            .into()
+        );
+        assert_eq!(
+            read_field(&read),
+            r#"{"mode":"steady","speed":"25"}"#,
+            "spelt as the wire carries it"
+        );
+        assert_eq!(serde_json::to_value(&op).unwrap(), wire);
+        let none: WriteOp = serde_json::from_value(serde_json::json!({
+            "SourceAction": { "entity": "gitea:o/r#1", "id": "add_label", "fields": { "label": "bug" } }
+        }))
+        .unwrap();
+        assert_eq!(
+            none.values_as_read(),
+            None,
+            "a dialog's action carries none"
+        );
+        let not_one: WriteOp = serde_json::from_value(serde_json::json!({
+            "SourceAction": { "entity": "gitea:o/r#1", "id": "x", "fields": { "knobas:read": "speed" } }
+        }))
+        .unwrap();
+        assert_eq!(
+            not_one.values_as_read(),
+            None,
+            "a field that holds no object"
+        );
+    }
+
+    /// #2935: a changed field whose value on the source is neither the one
+    /// read nor the one to store moved, and the save is refused as
+    /// [`SourceError::Moved`]: `current` names each such field by its label
+    /// with its value now, `base` spells every changed field's value now as
+    /// [`READ_FIELD`] does. A field already at its new value, one at its
+    /// value as read, and one the source does not answer for move nothing.
+    #[test]
+    fn a_save_whose_changed_field_moved_is_refused_with_the_values_now() {
+        let op: WriteOp = serde_json::from_value(serde_json::json!({ "SourceAction": {
+            "entity": "yard:lane-feeder", "id": "save_lane_settings",
+            "fields": {
+                "speed": "30", "mode": "rush", "note": "wet", "gone": "x",
+                "knobas:read": r#"{"gone":"y","mode":"steady","note":"","speed":"25"}"#,
+            },
+        } }))
+        .unwrap();
+        let source = |speed: &'static str, mode: &'static str| {
+            move |id: &str| match id {
+                "speed" => Some(("Speed limit", speed.to_owned())),
+                "mode" => Some(("Mode", mode.to_owned())),
+                "note" => Some(("Note", "wet".to_owned())),
+                _ => None,
+            }
+        };
+        assert!(op.moved_since_read(source("25", "steady")).is_none());
+        assert!(
+            op.moved_since_read(source("30", "rush")).is_none(),
+            "a save delivered again"
+        );
+        let Some(SourceError::Moved { base, current }) = op.moved_since_read(source("35", "fast"))
+        else {
+            panic!("moved");
+        };
+        assert_eq!(current, "Mode: fast\nSpeed limit: 35");
+        assert_eq!(
+            base,
+            r#"{"gone":"y","mode":"fast","note":"wet","speed":"35"}"#
+        );
+        let none: WriteOp = serde_json::from_value(serde_json::json!({
+            "SourceAction": { "entity": "yard:lane-feeder", "id": "save_lane_settings", "fields": { "speed": "30" } }
+        }))
+        .unwrap();
+        assert!(
+            none.moved_since_read(source("35", "fast")).is_none(),
+            "a write without values as read is the adapter's own to check"
         );
     }
 

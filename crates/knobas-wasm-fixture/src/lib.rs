@@ -1541,16 +1541,19 @@ impl Adapter for Fixture {
             return written;
         }
         // A lane's *Save* on its *Settings* tab (#2872), and a version's
-        // *Revert…* beside it (#2876).
+        // *Revert…* beside it (#2876). A save's values as read (1.17.0,
+        // #2935) are knobas's, not a setting.
         #[cfg(since_1_15)]
         if let WriteOp::SourceAction { entity, id, fields } = &op
             && (id == lane_settings::SAVE || id == lane_settings::REVERT)
         {
             self.healthy()?;
+            let mut settings = lane_settings::without_bays(fields, self.form_fields);
+            settings.remove(knobas_adapter_sdk::spi::READ_FIELD);
             return lane_settings::write(
-                id,
+                &op,
                 self.key(entity).unwrap_or_default(),
-                &lane_settings::without_bays(fields, self.form_fields),
+                &settings,
                 self.lanes,
             );
         }

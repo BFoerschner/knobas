@@ -11,7 +11,11 @@
 //! alone) once a save lands, and until then each lane has its own first
 //! settings ([`first`]). The lane's item carries its settings in its payload,
 //! so a landed save changes the lane in the mirror, and a save queued before
-//! it is held as one whose target changed. *Save* refuses a speed limit that
+//! it is held as one whose target changed. From 1.17.0 (#2935) a queued
+//! *Save* carries each changed field's value as read too, and one made
+//! against a value the lane no longer holds, neither the one read nor the
+//! one to store, is refused as moved, naming the setting as it is now.
+//! *Save* refuses a speed limit that
 //! is no number (an empty one is none), a mode it has no option for, a blank
 //! name and a field the form doesn't draw, with the fixture's reason.
 //!
@@ -709,16 +713,24 @@ pub(crate) fn without_bays(
         .collect()
 }
 
-/// Perform [`SAVE`] or [`REVERT`] (`id`) on `key`, the lane's key in the
-/// source (`lane-reefer`), with `fields`, at `at` on the yard's clock: the
-/// new settings kept in the kept memory as the lane's newest version, or
-/// the fixture's reason for refusing them.
+/// Perform [`SAVE`] or [`REVERT`] (`op`'s id) on `key`, the lane's key in
+/// the source (`lane-reefer`), with `fields`, at `at` on the yard's clock:
+/// the new settings kept in the kept memory as the lane's newest version, or
+/// the fixture's reason for refusing them. A queued save whose changed
+/// field the lane no longer holds as the form read it (1.17.0, #2935) is
+/// refused as moved, with the settings as the form would draw them now
+/// ([`WriteOp::moved_since_read`]), and nothing is kept.
 pub(crate) fn write(
-    id: &str,
+    op: &knobas_adapter_sdk::WriteOp,
     key: &str,
     fields: &BTreeMap<String, String>,
     at: Option<i64>,
 ) -> Result<WriteReceipt, SourceError> {
+    let knobas_adapter_sdk::WriteOp::SourceAction { id, .. } = op else {
+        return Err(SourceError::protocol(
+            "a lane's settings take a source action",
+        ));
+    };
     let lane = key.strip_prefix("lane-").unwrap_or(key);
     let (Some(settings), Some(History(versions))) = (Settings::of(lane), History::of(lane)) else {
         return Err(SourceError::protocol(format!(
@@ -730,6 +742,9 @@ pub(crate) fn write(
         let drawn = at
             .and_then(|now| Settings::at(lane, now))
             .unwrap_or(settings);
+        if let Some(moved) = op.moved_since_read(|id| drawn.field(id)) {
+            return Err(moved);
+        }
         let saved = drawn.with(fields).map_err(SourceError::protocol)?;
         return keep(lane, saved, at, None, false);
     }

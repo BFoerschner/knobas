@@ -2,7 +2,7 @@
  * A form on the adapter page over the fake (spec #2870, #2872): a lane's *Settings* tab draws its settings as a form
  * block, each kind as it asks, a read-only field that can't be edited and a hint beside its field; a changed field is
  * marked *was → is* until it is edited back or *Reset*; a number that doesn't parse holds *Save* off with the reason;
- * *Save* queues one write of the changed values, echoed *queued* then *sent*, and once it lands the marks are gone; and
+ * *Save* queues one write of the changed values and their values as read, echoed *queued* then *sent*, and once it lands the marks are gone; and
  * over a draw from the mirror the fields are read-only and *Save* is off. Under the watch (#2873) a read lands field by
  * field, keeping an edit and naming the source's change beside it, and leaving with unsaved input asks first.
  */
@@ -169,7 +169,10 @@ test("Save queues one write of the changed values, echoed queued then sent, and 
   formButton("Save").focus();
   press(formButton("Save"));
   await advanceWatch(0);
-  expect(writes).toEqual([{ SourceAction: { entity: "a-yard:lane-reefer", id: "save_lane_settings", fields: { speed: "30", mode: "rush" } } }]);
+  // Each changed value beside its value as read (#2935), so the adapter can refuse where one moved on the source since.
+  expect(writes).toEqual([
+    { SourceAction: { entity: "a-yard:lane-reefer", id: "save_lane_settings", fields: { speed: "30", mode: "rush", "knobas:read": '{"speed":"25","mode":"steady"}' } } },
+  ]);
   expect(echo()).toBe("Save queued");
 
   await advanceWatch(700);

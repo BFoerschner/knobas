@@ -3168,14 +3168,17 @@ id: string,
 /**
  * The answers of the dialog the adapter declared, by field name. The
  * shell copies `id` and these from the action and never reads them,
- * but for [`ADDRESS_FIELD`], which is knobas's own.
+ * but for [`ADDRESS_FIELD`] and [`READ_FIELD`], which are knobas's
+ * own.
  *
  * An action pressed on a page's address, where it targets no item
  * (#2749, ADR-0066 *Writes from a page*), also carries that address
  * here, under [`ADDRESS_FIELD`]; [`WriteOp::address`] reads it and
- * [`WriteOp::source_action_at`] builds such a write. In a field and
- * not a field of the variant's own, so that Rust code built against
- * an earlier SDK that names this variant's fields still builds.
+ * [`WriteOp::source_action_at`] builds such a write. A form's queued
+ * *Save* carries its changed fields' values as read under
+ * [`READ_FIELD`] (#2935). Each in a field and not a field of the
+ * variant's own, so that Rust code built against an earlier SDK that
+ * names this variant's fields still builds.
  */
 fields: { [key in string]: string }, } } | { "ReplyToThread": { 
 /**

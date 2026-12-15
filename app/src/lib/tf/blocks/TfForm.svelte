@@ -12,7 +12,8 @@
   the same way). A number is short, its unit after it; a read-only field is a greyed box where the others stand.
 
   *Save* is a source action pressed as any other is (`host.act`): queued on the form's item, or on the address it
-  stands on where it names none, with the changed fields' new values by field id, and echoed beside it, *queued* then
+  stands on where it names none, with the changed fields' new values by field id and their values as read under
+  `knobas:read` (#2935), so the adapter can refuse one that moved on the source since, and echoed beside it, *queued* then
   *sent*, as a page head's write is. A read that lands keeps each edit that still differs from the value read, so once a
   saved value is read back its mark goes.
 
@@ -90,7 +91,7 @@
   import { stampLabel } from "../../time/format";
   import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { askOf, changedLine, changedValues, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, queuedValues, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -327,10 +328,9 @@
   const saveWords = $derived(directOnly ? directWordsOf(block.save.label) : SAVE_WORDS);
   /** What stands while a direct write is out: *Recover, sending…*, *Saving…*. */
   const doing = $derived(directOnly ? doingOf(block.save.label) : SAVING);
-  const changed = $derived(changedValues(block.fields, edits));
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
   const countLine = $derived(changedLine(edits.size));
-  /** *Save* as the source action it queues, with the changed values; where it is pressed, for its echo. */
+  /** *Save* as the source action it queues, with the changed values and their values as read (#2935); where it is pressed, for its echo. */
   const action = $derived<ViewAction>({
     write_op: "source_action",
     label: saveLabel,
@@ -340,7 +340,7 @@
     primary: true,
     danger: false,
     entity: block.item ?? null,
-    values: { ...Object.fromEntries(changed), id: block.save.id },
+    values: { ...queuedValues(block.fields, edits), id: block.save.id },
     disabled: blocked,
     with_settings: false,
     line_comments: "none",

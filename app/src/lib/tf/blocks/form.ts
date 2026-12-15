@@ -93,6 +93,26 @@ export function changedValues(fields: readonly FormField[], edits: Edits): [stri
 }
 
 /**
+ * The key a queued *Save*'s values as read go under (#2935, `knobas_source::READ_FIELD`): knobas's own, never a field's
+ * id (battery clause 46).
+ */
+export const READ_FIELD = "knobas:read";
+
+/**
+ * What a queued *Save* carries (#2935): each changed field's new value by its id, and under {@link READ_FIELD} each one's
+ * value as read, as one JSON object in the form's order, so the adapter can refuse where a changed field moved on the
+ * source since. The value as read is the last read's, the one the reader saw beside their edit. Nothing where nothing
+ * changed.
+ */
+export function queuedValues(fields: readonly FormField[], edits: Edits): Record<string, string> {
+  const changed = changedValues(fields, edits);
+  if (changed.length === 0) return {};
+  const byId = new Map(fields.map((field) => [field.id, field]));
+  const read = Object.fromEntries(changed.map(([id]) => [id, readValue(byId.get(id)!.kind)]));
+  return { ...Object.fromEntries(changed), [READ_FIELD]: JSON.stringify(read) };
+}
+
+/**
  * Field `field`'s mark, *was 25 → is 30*, while the reader changed it, and a secret's *changed*, with neither value;
  * `null` while it holds its value as read.
  */

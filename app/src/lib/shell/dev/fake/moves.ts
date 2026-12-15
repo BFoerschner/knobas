@@ -17,6 +17,7 @@
  * reads the open moves here; `discard_write` is answered here.
  */
 import type { QueuedWrite } from "../../../ipc/sources";
+import type { Moved } from "./views/lane-settings";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { EVENTS } from "../../../ipc";
@@ -132,7 +133,7 @@ export function fakeMove(row: QueuedWrite): QueuedWrite {
  * outcomes as for a move: `waiting` (the source does not answer, so it waits and the status bar says so), `refused`,
  * `slow`. One the fixture would refuse (taken in another state) is refused in its words.
  */
-export function fakeSourceAction(row: QueuedWrite, yard: { apply: () => void } | { refused: string }): QueuedWrite {
+export function fakeSourceAction(row: QueuedWrite, yard: { apply: () => void } | { refused: string } | Moved): QueuedWrite {
   const pending: QueuedWrite = { ...row, op: "source_action", state: "pending", attempted_at: null, attempts: 0, settled_at: null, target_snapshot: { op: "source_action", live: true } };
   open.push(pending);
   const emit = (event: string, payload: unknown) => bridge?.emit(event, payload);
@@ -144,6 +145,8 @@ export function fakeSourceAction(row: QueuedWrite, yard: { apply: () => void } |
       const one = open[at]!;
       if (mode === "waiting") open[at] = { ...one, attempted_at: now, attempts: 1, wait_reason: "unreachable", detail: "connection timed out" };
       else if (mode === "refused" || "refused" in yard) open[at] = { ...one, state: "refused", attempted_at: now, attempts: 1, detail: "refused" in yard ? yard.refused : "the yard refused it" };
+      // The source says a changed value moved since the form was read (#2935): held with both, as `store::moved` holds it.
+      else if ("moved" in yard) open[at] = { ...one, state: "held", attempted_at: now, attempts: 1, held_snapshot: { ...(one.target_snapshot as object), text: yard.moved.current, base: yard.moved.base } };
       else {
         open.splice(at, 1);
         yard.apply();

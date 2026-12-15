@@ -60,6 +60,7 @@ const {
   createWriteQueue,
   editableBody,
   movedFile,
+  movedValues,
   readSnapshot,
   withBody,
   withdrawnWorklog,
@@ -632,5 +633,48 @@ test("a commit over a file that moved shows both versions of the file, and Edit 
     id: 7,
     payload: { CommitFile: { ...COMMIT.CommitFile, content: "# payout\nmine and theirs\n", base_sha: "blob-2" } },
   });
+  screen.done();
+});
+
+// -- a form's queued Save over a value that moved (#2935) ------------------------
+
+const SAVE = {
+  SourceAction: {
+    entity: "yard:lane-feeder",
+    id: "save_lane_settings",
+    fields: { speed: "30", mode: "steady", "knobas:read": '{"speed":"40","mode":"rush"}' },
+  },
+};
+
+function movedSave(): QueuedWrite {
+  return held({
+    id: 11,
+    source_id: "yard",
+    entity_id: "yard:lane-feeder",
+    op: "source_action",
+    payload: SAVE,
+    target_snapshot: { op: "source_action", live: true, text: "Feeder lane" },
+    held_snapshot: { op: "source_action", live: true, text: "Feeder lane", base: '{"mode":"rush","speed":"35"}' },
+  });
+}
+
+test("a form's save held over a value that moved reads as each changed value beside the source's", () => {
+  const moved = { ...movedSave(), held_snapshot: { op: "source_action", live: true, text: "Speed limit: 35", base: "{}" } };
+  expect(movedValues(moved)).toEqual({ mine: "speed: 40 → 30\nmode: rush → steady", theirs: "Speed limit: 35" });
+  expect(movedValues(held()), "held by the mirror, no base").toBeNull();
+  expect(movedValues(movedCommit()), "a commit is a file").toBeNull();
+  const dialog = { ...moved, payload: { SourceAction: { ...SAVE.SourceAction, fields: { label: "bug" } } } };
+  expect(movedValues(dialog), "no values as read").toBeNull();
+});
+
+test("a form's save over a value that moved shows the values you changed and the source's now", async () => {
+  rows = [{ ...movedSave(), held_snapshot: { op: "source_action", live: true, text: "Speed limit: 35", base: '{"mode":"rush","speed":"35"}' } }];
+  counts = { pending: 0, held: 1, refused: 0 };
+  const screen = await render();
+  expect(document.querySelector(".tf-wq-why")?.textContent).toBe("A value you changed also changed on the source after you queued this.");
+  const sides = [...document.querySelectorAll(".tf-wq-sides > div")].map((side) => (side.textContent ?? "").replace(/\s+/g, " ").trim());
+  expect(sides).toEqual(["Yours speed: 40 → 30 mode: rush → steady", "On the source now Speed limit: 35"]);
+  expect(screen.button("Send mine anyway")).toBeDefined();
+  expect(screen.button("Discard")).toBeDefined();
   screen.done();
 });

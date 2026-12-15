@@ -114,7 +114,7 @@ pub(crate) fn yard(adapter: &WasmAdapter, config: serde_json::Value) -> Box<dyn 
         .expect("the fixture builds")
 }
 
-fn at_noon() -> serde_json::Value {
+pub(crate) fn at_noon() -> serde_json::Value {
     json!({ "lanes": true, "now": "2026-12-01T12:00:00Z" })
 }
 
@@ -2620,10 +2620,15 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
     use knobas_source::direct::DirectAction;
     const GUIDE: &str = include_str!("../../../../docs/adapters/pages.md");
     let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    // The guide's *Save*, queued (#2935: with its value as read).
     let queued = WriteOp::SourceAction {
         entity: "yard:lane-feeder".into(),
         id: "save_lane_settings".into(),
-        fields: [("speed".into(), "30".into())].into(),
+        fields: [
+            ("speed".into(), "30".into()),
+            ("knobas:read".into(), r#"{"speed":"40"}"#.into()),
+        ]
+        .into(),
     };
     source.write(queued).await.expect("the save lands");
     let mut answers = Vec::new();

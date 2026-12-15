@@ -1302,8 +1302,21 @@ impl Source for WasmSource {
     /// Battery clause 5, held by the host (#1950): an installed guest is not
     /// run against the battery, so the host refuses an op its descriptor does
     /// not declare, by name, and the call never crosses into the guest.
-    async fn write(&self, op: WriteOp) -> Result<WriteReceipt, SourceError> {
+    ///
+    /// A queued form *Save*'s values as read ([`knobas_source::READ_FIELD`],
+    /// 1.17.0, #2935) are dropped for a component built against an earlier
+    /// minor, which reads a source action's every field as the form's.
+    async fn write(&self, mut op: WriteOp) -> Result<WriteReceipt, SourceError> {
         self.descriptor.declares(&op)?;
+        if let WriteOp::SourceAction { fields, .. } = &mut op
+            && self.adapter.version().before(crate::Version {
+                major: 1,
+                minor: 17,
+                patch: 0,
+            })
+        {
+            fields.remove(knobas_source::READ_FIELD);
+        }
         let op = convert::to_json(&op);
         call!(self, call_write, &op).map(convert::receipt)
     }

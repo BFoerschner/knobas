@@ -46,6 +46,7 @@
     demandOf,
     editableBody,
     movedFile,
+    movedValues,
     namedByTitle,
     readSnapshot,
     unconfirmedSend,
@@ -266,6 +267,7 @@
           {@const nowSide = readSnapshot(row.held_snapshot)}
           {@const body = editableBody(row.payload)}
           {@const file = movedFile(row)}
+          {@const values = movedValues(row)}
           {@const unconfirmed = row.source_enabled ? unconfirmedSend(row) : null}
           <article class="tf-wq-row tf-wq-{row.state}">
             {@render heading(row)}
@@ -312,6 +314,25 @@
                 <div>
                   <span class="tf-wq-side">On the source now</span>
                   <pre class="tf-wq-pre">{file.theirs}</pre>
+                </div>
+              </div>
+            {:else if row.state === "held" && values !== null}
+              <!--
+                A form's save over a value that moved (#2935): the adapter
+                compared each changed value as read with the source's, so the
+                two sides are the values themselves, the reader's as read and
+                as set, and what the source holds now in its words. The
+                item's text, the mirror's sides, may not hold them at all.
+              -->
+              <p class="tf-wq-why">A value you changed also changed on the source after you queued this.</p>
+              <div class="tf-wq-sides">
+                <div>
+                  <span class="tf-wq-side">Yours</span>
+                  <pre class="tf-wq-pre">{values.mine}</pre>
+                </div>
+                <div>
+                  <span class="tf-wq-side">On the source now</span>
+                  <pre class="tf-wq-pre">{values.theirs}</pre>
                 </div>
               </div>
             {:else if row.state === "held"}
