@@ -166,6 +166,26 @@ describe("buildValueDialog", () => {
     expect(m.entries[0]?.role).toBe("held as orderMessage");
     expect(m.picked).toBe(0);
   });
+
+  test("a name that held the message from before a block with no `before` stands in the list, by its first write's `before`", () => {
+    // A trace's changes hand no `before`: `lastMessage` held m-411 from before the window, and `orderMessage` takes it.
+    const wLastGone: ValueWrite = { entry: 6, at: "2026-08-19T14:00:06Z", name: "lastMessage", before: msg411, after: text("none") };
+    const wOrderTakes: ValueWrite = { entry: 4, at: "2026-08-19T14:00:04Z", name: "orderMessage", after: msg411 };
+    const trace: ValuesBlock = {
+      type: "values_by_step",
+      columns: [
+        { first: 4, last: 4, label: "Take", tone: "ok" },
+        { first: 6, last: 6, label: "Clear", tone: "ok" },
+      ],
+      writes: [wOrderTakes, wLastGone],
+    };
+    const m = buildValueDialog(trace, { kind: "file", file: msg411, write: wOrderTakes }, "transfer");
+    expect(m.entries.map((e) => [e.step, e.role])).toEqual([
+      ["Before", "held as lastMessage"],
+      ["Take", "set orderMessage"],
+    ]);
+    expect(m.picked).toBe(1);
+  });
 });
 
 describe("a pick that holds through a read", () => {

@@ -195,6 +195,26 @@ function buildFileDialog(block: ValuesBlock, ask: Extract<DialogAsk, { kind: "fi
       side: undefined,
     });
   }
+  // A name that held it from before what the block holds, where `before` doesn't say so (a trace's changes hand no
+  // `before`): its first write's `before` holds the file. A parameter holds only inside its column, so never one.
+  const handed = new Set((block.before?.values ?? []).map((held) => rowKey(held)));
+  const firstOf = new Map<string, ValueWrite>();
+  for (const write of block.writes) if (write.side === undefined && !firstOf.has(rowKey(write))) firstOf.set(rowKey(write), write);
+  for (const [row, write] of firstOf) {
+    if (handed.has(row) || write.before?.type !== "file" || write.before.file.key !== targetKey) continue;
+    entries.push({
+      key: `${BEFORE}\n${row}`,
+      step: beforeLabel,
+      role: `held as ${write.name}`,
+      at: undefined,
+      value: write.before,
+      before: undefined,
+      expression: undefined,
+      name: write.name,
+      local: write.local,
+      side: undefined,
+    });
+  }
 
   for (const write of block.writes) {
     if (write.after?.type !== "file" || write.after.file.key !== targetKey) continue;
