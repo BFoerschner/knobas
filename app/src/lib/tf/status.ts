@@ -17,7 +17,7 @@ import type { AuthState, CredentialHealth, QueuedWrite, SourceSummary, SourceSyn
 import { ago } from "../shell/time";
 import { clockLabel } from "../time/format";
 
-import { credentialFix, failedWords, holdWords, secretNoun } from "./settings/settings";
+import { clipSaid, credentialFix, failedWords, holdWords, secretNoun } from "./settings/settings";
 
 /** A reading's state, which draws its dot. */
 export type ReadingTone = "ok" | "info" | "warn" | "err" | "muted";
@@ -102,7 +102,7 @@ export function sourceReadings(
       ? `${name}${verb} ${clockLabel(run.last_finished_at, now, true)}, by hand`
       : `${name}${verb} ${ago(run.last_finished_at, now)}`;
     // A good credential that left part of the source out (#2374): amber here as on its Settings row, so the two agree.
-    if (state?.state === "ok" && state.detail) return { id: source.id, text: `${synced}, ${state.detail}`, tone: "warn", syncedAt, fix: null };
+    if (state?.state === "ok" && state.detail) return { id: source.id, text: `${synced}, ${clipSaid(state.detail)}`, tone: "warn", syncedAt, fix: null };
     return { id: source.id, text: synced, tone: "ok", syncedAt, fix: null };
   }
 }

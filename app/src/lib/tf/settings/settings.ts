@@ -195,6 +195,26 @@ export interface SourceState {
   text: string;
   /** The credential needs the reader: err tone and *Re-enter password* (or *token*). */
   failed: boolean;
+  /**
+   * The whole of what the last sync left out, in the adapter's words, when `text` carries its beginning (#2985): the
+   * source's page draws it under its last sync. Absent for the rest.
+   */
+  said?: string;
+}
+
+/** How many characters of a source's own words a row or the status bar carries before it cuts them (#2985). */
+const SAID_CHARS = 200;
+
+/**
+ * A source's own words where a row or the status bar has room for a line or two (#2985): an adapter's left-out line
+ * ran to 5,000 characters, and the row grew to fit it. Cut at a word near the limit, ending in `…`.
+ */
+export function clipSaid(words: string): string {
+  if (words.length <= SAID_CHARS) return words;
+  const head = words.slice(0, SAID_CHARS);
+  const space = head.lastIndexOf(" ");
+  const cut = space >= SAID_CHARS - 40 ? head.slice(0, space) : head;
+  return `${cut.replace(/[\s,;:.]+$/, "")}…`;
 }
 
 /** Credential states the reader has to fix, and what the row calls them, in the source's noun. */
@@ -260,7 +280,7 @@ export function sourceState(
   if (status?.running) return { tone: "run", text: "Syncing…", failed: false };
   if (!source.enabled) return { tone: "muted", text: "Paused", failed: false };
   // Its page's rail did not answer (#2737): below what a run found wrong, above a run that went right.
-  const silent: SourceState | null = unanswered === null ? null : { tone: "warn", text: silentLine(unanswered), failed: false };
+  const silent: SourceState | null = unanswered === null ? null : { tone: "warn", text: clipSaid(silentLine(unanswered)), failed: false };
   const finished = status?.last_finished_at ?? source.last_run?.finished_at ?? null;
   if (!finished) return silent ?? { tone: "muted", text: "Not synced yet", failed: false };
   if (health?.state === "unreachable") {
@@ -275,7 +295,7 @@ export function sourceState(
   // A sync on a good credential that left part of the source out says what
   // (#2374): Jira Software refusing the boards is not a sign-in failure.
   if (health?.state === "ok" && health.detail) {
-    return { tone: "warn", text: `Synced ${ago(finished, now)}, ${health.detail}`, failed: false };
+    return { tone: "warn", text: `Synced ${ago(finished, now)}, ${clipSaid(health.detail)}`, failed: false, said: health.detail };
   }
   const misses = source.role_misses;
   if (misses.length > 0) {

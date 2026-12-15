@@ -732,6 +732,12 @@
     {/if}
   </div>
 {/if}
+{#if reading.said !== undefined}
+  <!-- What the last sync left out, whole (#2985): its row in Settings › Sources carries only the beginning. -->
+  <div class="tf-stg-alert" role="status">
+    <span class="tf-dot tf-warn"></span><span class="tf-stg-said">{reading.said}</span>
+  </div>
+{/if}
 {#each missLines as line (line)}
   <div class="tf-stg-alert" role="status">
     <span class="tf-dot tf-warn"></span><span>{line}</span>

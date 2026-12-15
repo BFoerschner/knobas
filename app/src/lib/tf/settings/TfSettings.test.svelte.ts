@@ -1101,3 +1101,37 @@ test("a value the address added and the reader took out stays out when the store
   expect(field("projects").value).toBe("TW\nOPS");
   expect(field("jql_filter").value).toBe("project = TW");
 });
+
+test("a long left-out line is two lines on the source's row and whole on its page, under its last sync (#2985)", async () => {
+  const LONG = `could not read ${Array.from({ length: 10 }, (_, i) => `queue/${i}/${"x".repeat(470)}`).join(", ")} and 280 more`.slice(0, 5000);
+  const leaving = summary("jira", "Jira", "ok", { health: { ...healthOf("jira", "ok"), detail: LONG } });
+  const p = ports({ listSources: vi.fn(() => Promise.resolve([leaving, SOURCES[1]!])) });
+  await open(["sources"], p);
+  const state = target.querySelector(".tf-stg-src .tf-stg-st");
+  expect(state?.textContent?.trim().startsWith("Synced 4 min ago, could not read queue/0/")).toBe(true);
+  expect(state?.textContent?.trim().endsWith("…")).toBe(true);
+  // What holds it to two lines is the stylesheet's; the row carries none of the rest.
+  expect(target.querySelector(".tf-stg-src")?.textContent).not.toContain("and 280 more");
+
+  if (view) unmount(view);
+  await open(["source", "jira"], p);
+  const said = target.querySelector(".tf-stg-said");
+  expect(said?.textContent?.trim()).toBe(LONG);
+  // Under the header that names its last sync, before the page's sections.
+  const header = target.querySelector(".tf-stg-hline")!;
+  expect(header.compareDocumentPosition(said!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(said!.compareDocumentPosition(target.querySelector(".tf-stg-sec")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+test("a short left-out line reads on the row as before, and on the page as itself (#2985)", async () => {
+  const leaving = summary("jira", "Jira", "ok", { health: { ...healthOf("jira", "ok"), detail: "boards unavailable" } });
+  const p = ports({ listSources: vi.fn(() => Promise.resolve([leaving, SOURCES[1]!])) });
+  await open(["sources"], p);
+  expect(target.querySelector(".tf-stg-src .tf-stg-st")?.textContent?.trim()).toBe("Synced 4 min ago, boards unavailable");
+  if (view) unmount(view);
+  await open(["source", "jira"], p);
+  expect(target.querySelector(".tf-stg-said")?.textContent?.trim()).toBe("boards unavailable");
+  if (view) unmount(view);
+  await open(["source", "teamcity"], p);
+  expect(target.querySelector(".tf-stg-said")).toBeNull();
+});

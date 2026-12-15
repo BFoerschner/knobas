@@ -110,7 +110,8 @@
         <span class="tf-stg-sn"><b>{source.display_name}</b><span class="tf-dim">{bareAddress(source.base_url)}</span></span>
         <span class="tf-stg-si">{holdings(source)}</span>
         <span class="tf-stg-si {reading.failed ? 'tf-stg-errt' : ''}">
-          {reading.text}
+          <!-- Two lines at most (#2985): a source's own words can run to thousands of characters. Its page has them whole. -->
+          <span class="tf-stg-st">{reading.text}</span>
           {#if expiry !== null && expiry.tone !== "plain"}
             <span class="tf-stg-exp {EXPIRY_CLASS[expiry.tone]}">Credential {expiry.text}</span>
           {/if}
