@@ -117,7 +117,8 @@ test("a loop of 130 passes is one segment of the window it is drawn from", async
   await until(() => steps().length > 0, "the steps never drew");
   expect(steps.names()).toEqual(["Place to Weigh · 125 passes shown"]);
   expect(steps.passes(0)).toHaveLength(125);
-  expect(steps.passes(0)[0]!.says).toBe("6: pass 6");
+  // A tally's box is only its number: its tick is left unnamed, and knobas says it (#2962).
+  expect(steps.passes(0)[0]!.says).toBe("pass 6");
   expect(steps.passes(0).at(-1)!.drawn).toBe("err");
 });
 
@@ -147,11 +148,11 @@ test("a loop's ticks are one stop of Tab, its last pass', and the arrow keys wal
     return event.defaultPrevented;
   };
   const at = () => document.activeElement?.getAttribute("aria-label");
-  expect([key("ArrowLeft"), at(), stops()]).toEqual([true, "129: pass 129", [123]]);
-  expect([key("Home"), at(), stops()]).toEqual([true, "6: pass 6", [0]]);
-  expect([key("ArrowLeft"), at()], "it stops at the first").toEqual([true, "6: pass 6"]);
-  expect([key("ArrowRight"), at()]).toEqual([true, "7: pass 7"]);
+  expect([key("ArrowLeft"), at(), stops()]).toEqual([true, "pass 129", [123]]);
+  expect([key("Home"), at(), stops()]).toEqual([true, "pass 6", [0]]);
+  expect([key("ArrowLeft"), at()], "it stops at the first").toEqual([true, "pass 6"]);
+  expect([key("ArrowRight"), at()]).toEqual([true, "pass 7"]);
   // *At a step* takes these, and knobas' own back takes an arrow with a modifier.
-  expect([key("ArrowDown"), key("ArrowUp"), key("ArrowLeft", { altKey: true }), at()]).toEqual([false, false, false, "7: pass 7"]);
+  expect([key("ArrowDown"), key("ArrowUp"), key("ArrowLeft", { altKey: true }), at()]).toEqual([false, false, false, "pass 7"]);
   expect([key("End"), stops()]).toEqual([true, [124]]);
 });

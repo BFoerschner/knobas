@@ -1882,7 +1882,17 @@ fn before_1_16(view: &mut SourceView) {
         if let Block::Steps { steps, .. } = block {
             for pass in steps.iter_mut().flat_map(|step| step.passes.iter_mut()) {
                 if pass.label.is_none() {
-                    pass.label = pass.number.take();
+                    // Its tip said the pass, as the Tally's box: `pass 6`,
+                    // and on the last how the run ended after it.
+                    let number = pass
+                        .number
+                        .take()
+                        .expect("an unnamed tick hands its number");
+                    pass.tip = Some(match pass.tip.take() {
+                        Some(ended) => format!("pass {number}. {ended}"),
+                        None => format!("pass {number}"),
+                    });
+                    pass.label = Some(number);
                 }
             }
         }

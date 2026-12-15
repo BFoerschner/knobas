@@ -2188,9 +2188,16 @@ fn steps(trace: &[lanes::Entry], t: &lanes::Held, shown: &Shown) -> Value {
                         });
                         // A Tally's box is only its number (#2962): from
                         // 1.16.0 its tick is left unnamed and hands it.
+                        // knobas says *pass 6* itself, so its tip says only
+                        // how the run ended, on the last.
                         if cfg!(since_1_16) && t.flow == lanes::TALLY {
                             tick["number"] = tick["label"].take();
-                            tick.as_object_mut().map(|tick| tick.remove("label"));
+                            let tick_ = tick.as_object_mut().expect("a tick");
+                            tick_.remove("label");
+                            tick_.remove("tip");
+                            if span.last + 1 == trace.len() {
+                                tick["tip"] = json!(ends.as_str());
+                            }
                         }
                         tick
                     })
