@@ -988,6 +988,7 @@ impl SourceView {
             let Block::ValuesByStep {
                 view,
                 pick,
+                open,
                 columns,
                 writes,
                 before,
@@ -1021,6 +1022,20 @@ impl SourceView {
                     "a values by step block picks by key {pick:?}, which its page does not name in \
                      `state_keys` ({keys:?})"
                 ));
+            }
+            if let Some(open) = open.as_ref() {
+                if !keys.contains(open) {
+                    return Err(format!(
+                        "a values by step block opens a value by key {open:?}, which its page does \
+                         not name in `state_keys` ({keys:?})"
+                    ));
+                }
+                if pick.as_deref() == Some(open.as_str()) {
+                    return Err(format!(
+                        "a values by step block uses {open:?} for both `pick` and `open`: name \
+                         two keys of `state_keys` apart"
+                    ));
+                }
             }
             if let Some(window) = window {
                 window.check("a values by step block")?;
@@ -2540,6 +2555,15 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         pick: Option<String>,
+        /// The view-state key that names a value to open in the value dialog
+        /// from a link outside the block (#2973, `knobas:adapter@1.17.0` and
+        /// later), such as *The error it carried* on *Overview* (#2972): the
+        /// value's name, opened at the step `pick` names where it holds a
+        /// write of it, else its latest write. One of the keys the page names,
+        /// apart from `pick` (battery clause 44). Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        open: Option<String>,
         /// In the order of their `first`, and apart: no entry in the runs of
         /// two (battery clause 44). A column's runs (#2964) may lie between
         /// another's, where two paths of the item ran at once.
@@ -3114,6 +3138,14 @@ pub enum HeldValue {
         file: LooseFile,
         /// Gives the chip's words and the address a press opens.
         opens: PageLink,
+        /// A short quiet tag drawn beside the chip's words, and in place of
+        /// them in a list's entry (`[0000] 418`), to tell two files of one
+        /// name apart (#2973, `knobas:adapter@1.17.0` and later): e.g. the
+        /// end of a message's id. Not blank, at most [`FILE_TAG_MOST`]
+        /// characters (battery clauses 38 and 44). Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tag: Option<String>,
     },
 }
 
@@ -3128,7 +3160,9 @@ impl HeldValue {
 
     /// Whether it keeps its shape, as a value of the name `of`: a text of at
     /// most [`VALUE_TEXT`] bytes, or a loose file whose key and path are not
-    /// blank and whose chip is worded and names only keys of `keys`.
+    /// blank, whose chip is worded and names only keys of `keys`, and whose
+    /// `tag`, where given, is not blank and at most [`FILE_TAG_MOST`]
+    /// characters.
     fn check(&self, of: &str, keys: &[String]) -> Result<(), String> {
         match self {
             Self::Text { text, .. } if text.len() > VALUE_TEXT => Err(format!(
@@ -3136,7 +3170,7 @@ impl HeldValue {
                 text.len()
             )),
             Self::Text { .. } => Ok(()),
-            Self::File { file, opens } => {
+            Self::File { file, opens, tag } => {
                 if file.key.trim().is_empty() || file.path.trim().is_empty() {
                     return Err(format!(
                         "a value of {of:?} is a loose file with a blank key or path (key {:?}, path {:?})",
@@ -3155,6 +3189,22 @@ impl HeldValue {
                          in `state_keys` ({keys:?})",
                         file.key
                     ));
+                }
+                if let Some(tag) = tag {
+                    if tag.trim().is_empty() {
+                        return Err(format!(
+                            "a value of {of:?}, loose file {:?}, has a blank `tag`: leave it out where there is none",
+                            file.key
+                        ));
+                    }
+                    let length = tag.chars().count();
+                    if length > FILE_TAG_MOST {
+                        return Err(format!(
+                            "a value of {of:?}, loose file {:?}, has a `tag` of {length} characters, past the \
+                             {FILE_TAG_MOST} a chip holds: {tag:?}",
+                            file.key
+                        ));
+                    }
                 }
                 Ok(())
             }
@@ -3449,6 +3499,11 @@ pub const VALUES_CHANGES: &str = "changes";
 /// word for the item's values (#2976): a heading, never a sentence (battery
 /// clause 44).
 pub const VALUES_WORD_MOST: usize = 40;
+
+/// The most characters of a [`HeldValue::File`]'s `tag` (#2973): a short quiet
+/// tag such as the end of a message's id, drawn beside the chip's words and in
+/// place of them in a list's entry (`[0000] 418`). Battery clauses 38 and 44.
+pub const FILE_TAG_MOST: usize = 8;
 
 /// Whether a values by step block's `values` is a word a heading can say
 /// (#2976): not blank, at most [`VALUES_WORD_MOST`] characters.
@@ -5486,6 +5541,7 @@ mod tests {
                                         state: [("tab".to_owned(), vec!["messages".to_owned()])]
                                             .into(),
                                     },
+                                    tag: None,
                                 }),
                                 local: Some("local to Lift".into()),
                             },
@@ -5623,6 +5679,7 @@ mod tests {
             Block::ValuesByStep {
                 view: None,
                 pick: None,
+                open: None,
                 columns: vec![ValueColumn {
                     label: Some("B03".into()),
                     tone: Tone::Err,
@@ -5700,6 +5757,7 @@ mod tests {
                             path: "order/7".into(),
                             state: [("message".to_owned(), vec!["m-1".to_owned()])].into(),
                         },
+                        tag: None,
                     }),
                     side: None,
                     expression: None,
@@ -9726,5 +9784,109 @@ mod tests {
             serde_json::to_value(&still).unwrap(),
             json!({ "type": "length", "ms": 3 })
         );
+    }
+
+    /// #2973: a held file's `tag` is optional, not blank, at most
+    /// [`FILE_TAG_MOST`] characters (counted in characters, not bytes), and
+    /// checked in both `values_by_step` (clause 44) and `timeline` (clause 38).
+    /// A `values_by_step` block's `open` key names a state key apart from
+    /// `pick` (clause 44).
+    #[test]
+    fn a_held_file_tag_and_open_key_keep_their_bounds() {
+        let keys: Vec<String> = ["tab", "step", "value", "message"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let file = |tag: Option<&str>| {
+            let mut value = serde_json::json!({
+                "type": "file",
+                "file": { "key": "m-412", "path": "Order/orderMessage", "unchanging": true },
+                "opens": { "label": "orderMessage", "path": "transfer/1", "state": { "tab": ["messages"], "message": ["m-412"] } },
+            });
+            if let Some(tag) = tag {
+                value["tag"] = serde_json::json!(tag);
+            }
+            value
+        };
+        let vbs_of = |open: Option<&str>, tag: Option<&str>| {
+            let mut block = serde_json::json!({
+                "type": "values_by_step",
+                "pick": "step",
+                "columns": [{ "label": "Send", "tone": "ok", "first": 0, "last": 0 }],
+                "writes": [{
+                    "name": "orderMessage", "entry": 0, "at": "2026-12-01T11:59:40.250Z",
+                    "after": file(tag),
+                }],
+                "focus": 0,
+            });
+            if let Some(open) = open {
+                block["open"] = serde_json::json!(open);
+            }
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Values".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("vbs")],
+            }])
+        };
+        // No tag, 3-char tag, and 8-char multibyte UTF-8 tag all pass.
+        assert_eq!(
+            vbs_of(Some("value"), None).check_values_by_step(&keys),
+            Ok(())
+        );
+        assert_eq!(
+            vbs_of(Some("value"), Some("412")).check_values_by_step(&keys),
+            Ok(())
+        );
+        assert_eq!(
+            vbs_of(Some("value"), Some("äöü12345")).check_values_by_step(&keys),
+            Ok(())
+        );
+        // Omitted on wire when absent.
+        let bare = serde_json::to_value(vbs_of(None, None)).unwrap();
+        assert_eq!(bare["sections"][0]["blocks"][0].get("open"), None);
+        assert_eq!(
+            bare["sections"][0]["blocks"][0]["writes"][0]["after"].get("tag"),
+            None
+        );
+        // Blank or > 8 characters fails in clause 44.
+        let err = vbs_of(Some("value"), Some("   "))
+            .check_values_by_step(&keys)
+            .unwrap_err();
+        assert!(err.contains("blank `tag`"), "{err}");
+        let err = vbs_of(Some("value"), Some("123456789"))
+            .check_values_by_step(&keys)
+            .unwrap_err();
+        assert!(err.contains("9 characters, past the 8"), "{err}");
+        // `open` outside state_keys or equal to `pick` fails in clause 44.
+        let err = vbs_of(Some("unknown"), Some("412"))
+            .check_values_by_step(&keys)
+            .unwrap_err();
+        assert!(err.contains("opens a value by key \"unknown\""), "{err}");
+        let err = vbs_of(Some("step"), Some("412"))
+            .check_values_by_step(&keys)
+            .unwrap_err();
+        assert!(err.contains("both `pick` and `open`"), "{err}");
+        // Timeline changes (clause 38) enforce the same `tag` rule.
+        let tl_of = |tag: &str| {
+            let block = serde_json::json!({
+                "type": "timeline",
+                "entries": [{
+                    "at": "2026-12-01T11:59:40.250Z", "tone": "ok", "label": "Send", "text": "Sent",
+                    "changes": [{ "name": "orderMessage", "after": file(Some(tag)) }],
+                }],
+            });
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Trace".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("timeline")],
+            }])
+        };
+        assert_eq!(tl_of("412").check_timelines(&keys), Ok(()));
+        let err = tl_of("123456789").check_timelines(&keys).unwrap_err();
+        assert!(err.contains("9 characters, past the 8"), "{err}");
     }
 }

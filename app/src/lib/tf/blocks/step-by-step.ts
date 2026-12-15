@@ -12,7 +12,7 @@ import { thousands } from "../counted";
 import { loopKeeps, loopParts, repeats, type LoopParts, type Repeat } from "./loop-own";
 import { labelOrPass } from "../pass-name";
 import { placedWrites, type ValuesBlock } from "./values-by-step";
-import { problem, problemStep } from "./step-calls";
+import { problem, problemStep, rowTone } from "./step-calls";
 import { holds } from "./runs";
 import { entryClock } from "./timeline";
 
@@ -103,6 +103,19 @@ export function openRow(rows: readonly StepRow[], picked: string | null, window?
   if (row === undefined) return null;
   const under = pass === undefined ? undefined : passRows(row, window).find(({ column }) => holds(column, pass));
   return { step: row, pass: under ?? null };
+}
+
+/**
+ * The key of the row *Step by step* opens by itself where the address names none (#2978): its first row, a loop alone
+ * with no pass of it. Where the item `failed` (its head's state is drawn in `err` or `warn`), the first row drawn in `err`
+ * instead, by its tone or an error line, and of a loop its first pass drawn so: the steps after it that caught or passed
+ * on the error are `err` too, so the first is the one that failed. `rows` are those drawn, so with *Only problems* it is
+ * reckoned among those. `null` for no rows.
+ */
+export function firstOpen(rows: readonly StepRow[], failed: boolean, window: ViewWindow | undefined): string | null {
+  const failing = failed ? rows.find(({ column }) => rowTone(column) === "err") : undefined;
+  if (failing === undefined) return rows[0]?.key ?? null;
+  return (passRows(failing, window).find(({ column }) => rowTone(column) === "err") ?? failing).key;
 }
 
 /**

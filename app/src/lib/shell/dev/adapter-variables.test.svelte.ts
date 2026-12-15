@@ -6,7 +6,7 @@
 import { expect, test, vi } from "vitest";
 
 import { COUNTED, LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, atStep, fakeClock, openPage, openSliding, openVariables, pickedViews, press, reads, said, shown, slidingValues, text, timeline, until, usePageHarness, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
+import { advanceWatch, atStep, fakeClock, key, openPage, openSliding, openVariables, pickedViews, press, reads, said, shown, slidingValues, text, timeline, until, usePageHarness, valueDialog, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -31,7 +31,7 @@ test("a transfer's variables are a row a name, its own first, and a column a ste
   expect(valuesGrid.row("carrier")).toEqual(["Nordhafen Feeder", "holds", "holds", "holds", "holds", "holds"]);
   // Sail is walked and the transfer done at it: two writes in one column, the last one drawn.
   expect(valuesGrid.row("status")).toEqual(["booked", "picking", "lifting", "lashing", "sealing", "done 2×"]);
-  expect(valuesGrid.row("statusIn")).toEqual(["", "statusIn", "holds", "holds", "holds", "statusIn · written again"]);
+  expect(valuesGrid.row("statusIn")).toEqual(["", "statusIn m1", "holds", "holds", "holds", "statusIn · written again m5"]);
 });
 
 test("a local name is gone with its step: its line ends in a mark, and a flow with no start state has no Start column", async () => {
@@ -108,10 +108,13 @@ test("a windowed block says which entries it covers, and begins with what was he
   expect(text(shown())).not.toContain("Showing entries");
 });
 
-test("a message opens its address, and a step's header the trace at its entry", async () => {
+test("a message opens in the value dialog with the way to its address, and a step's header the trace at its entry", async () => {
   await openVariables(LOAD, viewPicked("grid"));
   const messages = `${YARD}/transfer/${LOAD}?message=${LOAD}-m1&tab=messages`;
-  expect(valuesGrid.cell("statusIn", "Pick").querySelector("a")?.getAttribute("href")).toBe(messages);
+  press(valuesGrid.cell("statusIn", "Pick").querySelector("button.tf-chip")!);
+  expect(valueDialog()?.title).toBe("statusIn m1");
+  expect(valueDialog.element()!.querySelector("a.tf-btn")?.getAttribute("href")).toBe(messages);
+  key("Escape");
   press([...valuesGrid.element()!.querySelectorAll("thead a")].find((a) => text(a) === "Lift")!);
   await until(() => location.hash === `${YARD}/transfer/${LOAD}?entry=1&tab=trace`, "the header opened nothing");
 });

@@ -9,7 +9,7 @@ import { expect, test } from "vitest";
 
 import type { SourceView, TimelineEntry } from "../../ipc/entity";
 import { LONG } from "./fake/views/adapter-page";
-import { advanceWatch, fakeClock, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, watchScrolls, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, fakeClock, type Handlers, NOON, openPage, press, reads, shown, steps, text, timeline, until, usePageHarness, valueDialog, watchScrolls, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -81,7 +81,9 @@ test("a way back that names no view state opens the plain address, where the tra
 test("a message opened from the window before leaves the tabs beside it in that window, at the entry chosen", async () => {
   await openPage(`${AT}?entry=2&from=0&tab=trace`);
   await until(() => timeline.elements().length > 0, "the trace never drew");
-  press(link("statusIn")!);
+  // The message's chip opens it in the value dialog (#2973), whose way to Messages keeps the window.
+  press([...(shown()?.querySelectorAll<HTMLElement>("button.tf-tl-chip") ?? [])].find((chip) => text(chip).startsWith("statusIn"))!);
+  press(valueDialog.element()!.querySelector<HTMLAnchorElement>("a.tf-btn")!);
   await until(() => files().length > 0, "the messages never drew");
   expect(location.hash).toBe(`${AT}?entry=2&from=0&message=${LONG}-m1&tab=messages`);
   press(link("Trace")!);

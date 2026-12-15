@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import type { SourceView } from "../../ipc/entity";
 import { COUNTED, LONG, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, atStep, changes, fakeClock, key, keyOn, openSliding, openVariables, press, reads, said, shown, slidingValues, text, until, usePageHarness, valueHistory, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
+import { advanceWatch, atStep, changes, fakeClock, key, keyOn, openSliding, openVariables, press, reads, said, shown, slidingValues, text, until, usePageHarness, valueDialog, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => {
@@ -108,7 +108,7 @@ test("at a step: its writes first with what each was before, then the rest with 
   expect(title).toBe("Lift");
   const rest = rows.findIndex(([first]) => first!.startsWith("Its own"));
   expect(rows.slice(0, rest)).toEqual(
-    expect.arrayContaining([["Changed here"], ["status", "lifting", "was picking"], ["bay", "B29", "new"], ["crane local to Lift", "STS-05", "new"], ["ordersOut", "ordersOut", "new"]]),
+    expect.arrayContaining([["Changed here"], ["status", "lifting", "was picking"], ["bay", "B29", "new"], ["crane local to Lift", "STS-05", "new"], ["ordersOut", "ordersOut m2", "new"]]),
   );
   expect(rows.slice(0, rest)).toHaveLength(5);
   // No local name stands yet that Lift left alone, and what later steps write isn't there.
@@ -117,14 +117,15 @@ test("at a step: its writes first with what each was before, then the rest with 
     ["carrier", "Nordhafen Feeder", "since start"],
     ["container", "QWRU 1266243", "since start"],
     ["instructions", expect.stringContaining("Keep upright."), "since start"],
-    ["statusIn", "statusIn", "since Pick"],
+    ["statusIn", "statusIn m1", "since Pick"],
   ]);
   // Two writes of one name in one step are one row: what it was before the step, what the step left, and how many it took.
   press(atStep.step("Sail"));
   expect(atStep().rows.filter(([name]) => name === "status")).toEqual([["status", "done 2 writes", "was sealing"]]);
   expect(atStep().steps.at(-1), "the side counts the names, as the table lists them").toBe("Sail 2*");
   press([...atStep.element()!.querySelectorAll("button")].find((button) => text(button) === "2 writes")!);
-  expect(valueHistory()!.writes.filter(([step]) => step!.startsWith("Sail")).map(([step, , what]) => [step, what])).toEqual([["Sail", "sealing → sailing"], ["Sail*", "sailing → done"]]);
+  expect(valueDialog()!.writes.filter(([step]) => step!.startsWith("Sail")).map(([step, , what]) => [step, what])).toEqual([["Sail", "sailing"], ["Sail*", "done"]]);
+  key("Escape");
   press(atStep.step("Lift"));
   press(atStep.step("Lash"));
   expect(atStep().rows).toContainEqual(["crane local to Lift", "gone", "was STS-05"]);
@@ -285,13 +286,15 @@ test("a block with a start state alone draws it in each view, and one with nothi
   key("ArrowDown");
   expect(atStep.picked(), "there is no other").toBe("Start");
   press([...atStep.element()!.querySelectorAll("button")].find((b) => text(b) === "carrier")!);
-  expect(valueHistory()).toEqual({ name: "carrier", writes: [["Start*", "set"]] });
+  // One write: the dialog draws no list, and its viewer has the value.
+  expect(valueDialog()).toMatchObject({ title: "carrier", heading: null, writes: [], viewing: "carrier" });
+  key("Escape");
   valuesViews.show("Changes");
   expect(text(shown())).toContain("Nothing was written yet.");
   held = [];
   await advanceWatch(2_000);
   await until(() => text(shown()).includes("No values are recorded."), "the empty read never landed");
-  expect([valuesViews(), valueHistory()]).toEqual([[], null]);
+  expect([valuesViews(), valueDialog()]).toEqual([[], null]);
 });
 
 test("changes keep their drawn rows as a window slides on", async () => {

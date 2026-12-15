@@ -12,7 +12,10 @@
 
   What an entry changed (#2860) stands under it, a line each, in every filter that keeps the entry: the name, what it was
   and what it became, or *gone*. A local one's edge is dashed, and its name says on hover what it is local to. A text is drawn on one line and said whole on hover; a loose
-  file is a chip that opens its address, as an entry's chips are.
+  file is a chip with its `tag` after its words. A press on a change, or on a file's chip, opens the value dialog (#2973):
+  the trace's changes are the writes, an entry that changed something their column (`timelineValues`), so a name lists
+  every write of it and a message every name that holds it, as in a values by step block. A value's words can be marked
+  with the pointer first; a press that marks nothing opens it.
 
   A long list draws the window first: its first entries, more than the window holds, in the frame it lands or a filter
   answers, and more under them on each frame after, so nothing in view moves. 500 entries with what each changed are 8,000
@@ -26,10 +29,14 @@
 -->
 <script lang="ts">
   import { flushSync, tick, untrack } from "svelte";
-  import type { HeldValue, TimelineChip, TimelineEntry } from "../../ipc/entity";
+  import type { HeldValue, TimelineChip, TimelineEntry, ValueWrite } from "../../ipc/entity";
+  import type { LooseReads } from "../render/TfLooseDraw.svelte";
   import { scrollRestoring } from "../return-place";
   import { cut } from "./TfHeldValue.svelte";
-  import { entryClock, holdInView, shownEntries, shownLine, SHOWS, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
+  import TfValueDialog from "./TfValueDialog.svelte";
+  import { changeWrite, entryClock, holdInView, shownEntries, shownLine, SHOWS, timelineValues, valueLine, wholeInView, wholeValue, type TimelineShow } from "./timeline";
+  import type { DialogAsk } from "./value-dialog";
+  import { nameAsk, rowPressed } from "./values-views";
 
   let {
     entries,
@@ -37,6 +44,8 @@
     focus,
     start,
     others = [],
+    item = "item",
+    loose = null,
     hrefOf,
     panelled = false,
   }: {
@@ -48,6 +57,10 @@
     start: number | undefined;
     /** The ways to the entries it does not show, the ones before and then the ones after: each its words and its address. */
     others?: { label: string; href: string }[];
+    /** The word of the item's kind, which the value dialog names its values by: *Set in the transfer*. */
+    item?: string;
+    /** How the page reads its loose files, which the value dialog draws a message by; `null` on a detail. */
+    loose?: LooseReads | null;
     /** The address a chip opens, as its link's `href`; `null` where the view stands on no page, which draws it unlinked. */
     hrefOf: (chip: TimelineChip) => string | null;
     /**
@@ -56,6 +69,10 @@
      */
     panelled?: boolean;
   } = $props();
+
+  /** What the value dialog is open on (#2973), `null` while it is shut; the trace's changes as a block's writes. */
+  let dialog = $state.raw<DialogAsk | null>(null);
+  const values = $derived(timelineValues(entries, start ?? 0));
 
   let show = $state<TimelineShow>("all");
   const shown = $derived(shownEntries(entries, show));
@@ -131,8 +148,12 @@
   {#if href !== null}<a class="tf-chip tf-info tf-tl-chip" {href}>{chip.label}</a>{:else}<span class="tf-chip tf-info tf-tl-chip">{chip.label}</span>{/if}
 {/snippet}
 
-{#snippet held(value: HeldValue, was: boolean)}
-  {#if value.type === "file"}{@render opened(value.opens)}
+<!-- `write`: the change it stands in, which a press on a file's chip opens the dialog at. -->
+{#snippet held(value: HeldValue, was: boolean, write: ValueWrite)}
+  {#if value.type === "file"}<button type="button" class="tf-chip tf-info tf-tl-chip" onclick={(event) => {
+      event.stopPropagation();
+      dialog = { kind: "file", file: value, write, fromBefore: was };
+    }}>{value.opens.label}{#if value.tag !== undefined}{" "}<span class="tf-vbs-tag">{value.tag}</span>{/if}</button>
   {:else if value.text === ""}<span class="tf-tl-none">empty</span>
   {:else}<span class={["tf-mono tf-tl-value", { "tf-tl-was": was }]} title={wholeValue(value)}>{valueLine(value)}</span>{@render cut(value)}{/if}
 {/snippet}
@@ -167,10 +188,14 @@
           {#if entry.changes !== undefined && entry.changes.length > 0}
             <ul class="tf-tl-changes" aria-label="Changes">
               {#each entry.changes as change, c (c)}
-                <li class={["tf-tl-change", { "tf-tl-local": change.local !== undefined }]}>
-                  <span class="tf-mono tf-tl-name" title={change.local === undefined ? change.name : `${change.name}, ${change.local}`}>{change.name}</span>
-                  {#if change.before !== undefined}{@render held(change.before, true)}{" "}<span class="tf-tl-to">→</span>{:else}<span class="tf-tl-to">=</span>{/if}
-                  {#if change.after !== undefined}{@render held(change.after, false)}{:else}<span class="tf-tl-none">gone</span>{/if}
+                {@const write = changeWrite(change, first + at, entry.at)}
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions: its name is a button, which the keys press -->
+                <li class={["tf-tl-change", { "tf-tl-local": change.local !== undefined }]} onclick={(event) => {
+                  if (rowPressed(event) !== null) dialog = nameAsk(change, write);
+                }}>
+                  <button type="button" class="tf-mono tf-tl-name" aria-haspopup="dialog" title={change.local === undefined ? change.name : `${change.name}, ${change.local}`}>{change.name}</button>
+                  {#if change.before !== undefined}{@render held(change.before, true, write)}{" "}<span class="tf-tl-to">→</span>{:else}<span class="tf-tl-to">=</span>{/if}
+                  {#if change.after !== undefined}{@render held(change.after, false, write)}{:else}<span class="tf-tl-none">gone</span>{/if}
                 </li>
               {/each}
             </ul>
@@ -178,5 +203,8 @@
         </li>
       {/each}
     </ol>
+  {/if}
+  {#if dialog !== null}
+    {#key dialog}<TfValueDialog block={values} ask={dialog} {item} {loose} hrefOf={(opens) => hrefOf(opens)} onclose={() => (dialog = null)} />{/key}
   {/if}
 </div>

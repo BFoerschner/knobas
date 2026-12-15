@@ -146,9 +146,9 @@ function decode(part: string): string {
 
 /**
  * Whether `next`, an address to read as the page spells it (`[source, address]` in one string), is `was` with only the
- * step a *Step by step* of `drawn`, `was`'s answer, picks changed (spec #2939, #2942): the page writes that key and asks
- * the source nothing for it. A step the drawn block has no row for, such as one in another window, is no such change:
- * the source answers the window that holds it.
+ * step a *Step by step* of `drawn`, `was`'s answer, picks (spec #2939, #2942) or the value its dialog opens (`open`,
+ * #2973) changed: the page writes those keys and asks the source nothing for them. A step the drawn block has no row
+ * for, such as one in another window, is no such change: the source answers the window that holds it.
  */
 export function onlyPicked(was: string, next: string, drawn: SourceView | null): boolean {
   if (drawn === null) return false;
@@ -156,19 +156,26 @@ export function onlyPicked(was: string, next: string, drawn: SourceView | null):
   const [to, b] = JSON.parse(next) as [string, PageAddress];
   if (source !== to || a.page !== b.page || a.path !== b.path) return false;
   const picks = new Map<string, Set<string>>();
+  const opens = new Set<string>();
   for (const section of drawn.sections) {
     for (const block of section.blocks.flatMap(everyBlock)) {
-      if (block.type !== "values_by_step" || block.pick === undefined) continue;
+      if (block.type !== "values_by_step") continue;
+      if (block.open !== undefined) opens.add(block.open);
+      if (block.pick === undefined) continue;
       const steps = picks.get(block.pick) ?? new Set();
       for (const column of block.columns) steps.add(String(column.first));
       picks.set(block.pick, steps);
     }
   }
-  if (picks.size === 0) return false;
+  if (picks.size === 0 && opens.size === 0) return false;
   const keys = new Set([...Object.keys(a.state), ...Object.keys(b.state)]);
   for (const key of keys) {
     const [then, now] = [a.state[key] ?? [], b.state[key] ?? []];
     if (then.join("\n") === now.join("\n")) continue;
+    if (opens.has(key)) {
+      if (now.length > 1) return false;
+      continue;
+    }
     const steps = picks.get(key);
     if (steps === undefined) return false;
     // Closed, or open on a step the drawn block has a row for.

@@ -805,10 +805,11 @@ async fn the_values_by_step_block_crosses_typed_and_a_1_13_component_draws_none(
         ]
     );
     let again = discharge.writes.iter().rfind(|w| w.name == "statusIn");
-    let Some(HeldValue::File { file, opens }) = again.and_then(|w| w.after.clone()) else {
+    let Some(HeldValue::File { file, opens, tag }) = again.and_then(|w| w.after.clone()) else {
         panic!("a message is a loose file: {again:?}");
     };
     assert_eq!(opens.label, "statusIn · written again");
+    assert_eq!(tag.as_deref(), Some("m5"));
     assert_eq!(opens.state["message"], [file.key]);
     assert_eq!(opens.state["tab"], ["messages"]);
 
@@ -1741,6 +1742,7 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
             ways_in.push(address.clone());
         }
         without_a_failed_problem(view);
+        without_value_dialog(view);
     }
     assert!(!ways_in.is_empty(), "a way in among the transfers' tabs");
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
@@ -1758,6 +1760,52 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     for ((address, view), (_, before)) in now.iter().zip(&then) {
         assert_eq!(before, view, "{address:?}");
     }
+}
+
+/// `view` without what the 1.17.0 build adds for the value dialog (#2973):
+/// a held file's `tag` and `values_by_step`'s `open` key.
+fn without_value_dialog(view: &mut SourceView) {
+    fn clear(value: &mut knobas_source::view::HeldValue) {
+        if let knobas_source::view::HeldValue::File { tag, .. } = value {
+            *tag = None;
+        }
+    }
+    view.each_block_mut(|block| match block {
+        Block::ValuesByStep {
+            open,
+            before,
+            writes,
+            ..
+        } => {
+            *open = None;
+            if let Some(before) = before {
+                for held in &mut before.values {
+                    clear(&mut held.value);
+                }
+            }
+            for write in writes {
+                if let Some(v) = &mut write.before {
+                    clear(v);
+                }
+                if let Some(v) = &mut write.after {
+                    clear(v);
+                }
+            }
+        }
+        Block::Timeline { entries, .. } => {
+            for entry in entries {
+                for change in &mut entry.changes {
+                    if let Some(v) = &mut change.before {
+                        clear(v);
+                    }
+                    if let Some(v) = &mut change.after {
+                        clear(v);
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
 }
 
 /// `view` without what the 1.17.0 build adds for a list narrowed as the
@@ -3548,9 +3596,10 @@ async fn an_entry_s_changes_cross_typed_and_a_1_13_component_hands_none() {
     assert_eq!(text(&status.before), Some(("picking".to_owned(), false)));
     assert_eq!(text(&status.after), Some(("lifting".to_owned(), false)));
     assert_eq!(lift.changes[1].before, None, "it had no bay");
-    let Some(HeldValue::File { file, opens }) = &lift.changes[2].after else {
+    let Some(HeldValue::File { file, opens, tag }) = &lift.changes[2].after else {
         panic!("a message: {:?}", lift.changes[2]);
     };
+    assert_eq!(tag.as_deref(), Some("m2"));
     let message = format!("{}-m2", load.key);
     assert_eq!(
         (&file.key, file.path.as_str()),

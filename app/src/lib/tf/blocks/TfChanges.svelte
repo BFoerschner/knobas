@@ -15,7 +15,7 @@
     loop's, not the item's; *Everything* lists them. **The switches** (*Everything* or the item's values, *Clock times*,
     *Every step open*) are kept for the page with *Step by step*'s (`page-switches.svelte.ts`, #2944). With every row
     open, a press closes one, and `J` and `K` move without closing; a row a key lands on is open again.
-  - **A name's history** (#2864) opens from a press on a name or a value, as in the block's other views.
+  - **The value dialog** (#2973) opens from a press on a name, a value or a file's chip, as in the block's other views.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -31,7 +31,7 @@
   import { stepHead, stepHeads, stepKeys, when as whenCell } from "./TfStepRow.svelte";
   import { columnWords, ownWords, type ValuesBlock } from "./values-by-step";
   import TfWindowPart from "./TfWindowPart.svelte";
-  import { DRAWN, narrowed, rowPressed, type Change, type OpenHistory } from "./values-views";
+  import { DRAWN, narrowed, nameAsk, rowPressed, type Change, type OpenValue } from "./values-views";
 
   let {
     block,
@@ -41,8 +41,7 @@
     item,
     switches: kept,
     filter = $bindable(),
-    open: history,
-    onopen,
+    onvalue,
     hrefOf,
   }: {
     /** The block as the adapter nests it: a loop's passes under it (#2946). */
@@ -57,9 +56,8 @@
     /** The switches as the page keeps them (#2944), or the block's own on a detail. */
     switches: PageSwitches;
     filter: string;
-    /** The key of the name whose history stands beside the view. */
-    open: string | null;
-    onopen: OpenHistory;
+    /** Opens the value dialog on a name, a value or a file's chip (#2973). */
+    onvalue: OpenValue;
     hrefOf: (opens: PageLink) => string | null;
   } = $props();
 
@@ -187,14 +185,13 @@
             {@const [group, mark, word] = sign(groupOf(change.write))}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
             <tr class="tf-chg-w tf-chg-{group}" onclick={(event) => {
-                const on = rowPressed(event);
-                if (on !== null) onopen({ key: change.row, name: change.write.name, local: change.write.local, side: change.write.side }, change.write, on);
+                if (rowPressed(event) !== null) onvalue(nameAsk(change.write, change.write));
               }}>
               <td class="tf-chg-at tf-mono">{@render whenCell(change.write.at, when(change.write.at))}</td>
               <td class="tf-chg-what"><span aria-hidden="true">{mark}</span> {word}</td>
-              <td>{@render nameButton(change.write.name, change.write.local, change.row === history)}</td>
-              <td>{#if change.write.after !== undefined}{@render held(change.write.after, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}</td>
-              <td class="tf-dim">{#if change.write.before !== undefined}{@render wasHeld(change.write.before, hrefOf, DRAWN)}{/if}</td>
+              <td>{@render nameButton(change.write.name, change.write.local)}</td>
+              <td>{#if change.write.after !== undefined}{@render held(change.write.after, hrefOf, DRAWN, (file) => onvalue({ kind: "file", file, write: change.write }))}{:else}<span class="tf-dim">gone</span>{/if}</td>
+              <td class="tf-dim">{#if change.write.before !== undefined}{@render wasHeld(change.write.before, hrefOf, DRAWN, (file) => onvalue({ kind: "file", file, write: change.write, fromBefore: true }))}{/if}</td>
             </tr>
           {/each}
         </tbody>

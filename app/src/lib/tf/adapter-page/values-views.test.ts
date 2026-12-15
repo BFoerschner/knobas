@@ -5,7 +5,7 @@ import { forgetValuesViews, keepPlace, placeAt } from "./values-views.svelte";
 
 afterEach(forgetValuesViews);
 
-const at = (picked: number | null) => ({ picked, filter: "", history: null });
+const at = (picked: number | null) => ({ picked, filter: "" });
 
 test("a place is kept for the last hundred addresses, the one left longest ago let go first", () => {
   for (let n = 0; n < 100; n++) keepPlace(`a${n}`, at(n));
@@ -16,7 +16,7 @@ test("a place is kept for the last hundred addresses, the one left longest ago l
 });
 
 test("a block as it opens by itself keeps nothing, and takes back what was kept", () => {
-  keepPlace("a", { picked: null, filter: "box", history: null });
+  keepPlace("a", { picked: null, filter: "box" });
   expect(placeAt("a")?.filter).toBe("box");
   keepPlace("a", at(null));
   expect(placeAt("a")).toBeUndefined();

@@ -3,7 +3,7 @@
   from start to end*. A row a name of the item's own, its values in the order written with an arrow between two, under
   each the step that wrote it (a link to that step where its column opens one). A list is one row of its entries; a life
   of more than five writes shows its first two and its last two and how many stand between, which opens the name's
-  history, as a press on the name does. The loop's own names stand last in a box of their own, quieter. What it lists is
+  value dialog, as a press on the name does. The loop's own names stand last in a box of their own, quieter. What it lists is
   `lives.ts`'s.
 -->
 <script lang="ts">
@@ -12,28 +12,26 @@
   import { held } from "./TfHeldValue.svelte";
   import { byWords, type Life, type LifeValue, type Lives } from "./lives";
   import { tipWords } from "./values-by-step";
-  import { DRAWN, type OpenHistory } from "./values-views";
+  import { DRAWN, type OpenValue } from "./values-views";
 
   let {
     lives,
     before,
-    open,
-    onopen,
+    onvalue,
     hrefOf,
     hrefAt,
   }: {
     lives: Lives;
     /** The label of what stood before the first step. */
     before: string | undefined;
-    /** The name whose history is open, by its row's key. */
-    open: string | null;
-    onopen: OpenHistory;
+    /** Opens the value dialog (#2973) on a name. */
+    onvalue: OpenValue;
     hrefOf: (opens: PageLink) => string | null;
     hrefAt: ((state: Record<string, string[]>) => string) | null;
   } = $props();
 
-  /** Opens `life`'s history, from its name or from how many writes stand between. */
-  const history = (life: Life) => onopen({ key: life.name, name: life.name, local: undefined }, undefined, "name");
+  /** Opens the value dialog on `life`'s name, from its name or from how many writes stand between. */
+  const history = (life: Life) => onvalue({ kind: "name", name: life.name });
 </script>
 
 {#snippet value(one: LifeValue)}
@@ -52,7 +50,7 @@
     {#each list as life (life.name)}
       <div class="tf-life">
         <dt>
-          {#if life.unset || life.list !== null}<span class="tf-mono">{life.name}</span>{:else}<button type="button" class="tf-vbs-name tf-mono" aria-expanded={open === life.name} onclick={() => history(life)}>{life.name}</button>{/if}
+          {#if life.unset || life.list !== null}<span class="tf-mono">{life.name}</span>{:else}<button type="button" class="tf-vbs-name tf-mono" aria-haspopup="dialog" onclick={() => history(life)}>{life.name}</button>{/if}
           {#if life.key}{" "}<span class="tf-sbs-key">key</span>{/if}
         </dt>
         <dd>

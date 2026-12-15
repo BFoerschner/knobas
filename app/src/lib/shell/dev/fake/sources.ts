@@ -15,7 +15,7 @@ import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PipeStep, Sho
 import { fakeLaneDirect, widenLaneForms } from "./views/lane-settings";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
-import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageBranch, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces } from "./views/adapter-page";
+import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageBranch, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces, passOnFailures } from "./views/adapter-page";
 
 /** The sources *Run embedded HTML* is off for (#2440): `fake/docs.ts` reads it for a page's `run_embeds`. */
 export const EMBEDS_OFF = new Set<string>();
@@ -925,6 +925,8 @@ export function seed(params: URLSearchParams): void {
   // `?fake-page-trace=<n>` (#2806): each transfer's trace holds n entries (at most 500), a *Trace* tab to scroll.
   const traces = Number(params.get("fake-page-trace"));
   if (Number.isFinite(traces) && traces > 0) lengthenTraces(traces);
+  // `?fake-page-passed-on` (#2978): a failed transfer fails at its second step and its steps after it pass the error on.
+  if (params.has("fake-page-passed-on")) passOnFailures(true);
   // `?fake-page-message=<n>` (#2853): each transfer's invoice holds n lines of goods, a message to scroll.
   const invoiceLines = Number(params.get("fake-page-message"));
   if (Number.isFinite(invoiceLines) && invoiceLines > 0) lengthenInvoices(invoiceLines);

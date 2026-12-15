@@ -218,9 +218,9 @@ export const sinceBefore = (before: string | undefined): string => {
 /** The most of a text a tip says: a value may be 64 KiB, and a tip is read at a glance. */
 const TIP = 1_000;
 
-/** `value` in words, at most `most` characters of it: a file by its chip's words, an empty text as *empty*. */
+/** `value` in words, at most `most` characters of it: a file by its chip's words (and tag, where handed), an empty text as *empty*. */
 export function valueWords(value: HeldValue, most = TIP): string {
-  if (value.type === "file") return value.opens.label;
+  if (value.type === "file") return value.tag === undefined ? value.opens.label : `${value.opens.label} ${value.tag}`;
   if (value.text === "") return "empty";
   return value.text.length > most ? `${value.text.slice(0, most)}…` : value.text;
 }

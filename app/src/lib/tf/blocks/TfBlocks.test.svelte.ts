@@ -224,3 +224,27 @@ test("a row on its table's own address opens the state pressed, its own or its c
   expect(opened).toEqual([{ tab: ["trace"], entry: ["4"] }, { tab: ["changes"] }]);
   expect(walks).toEqual([]);
 });
+
+test("on a detail, Step by step opens its first row, also of an item with a step in err, and a fold stays (#2978)", () => {
+  draw([
+    {
+      type: "values_by_step",
+      view: "step_by_step",
+      pick: "step",
+      columns: [
+        { label: "Pick", tone: "ok", first: 0, last: 0, number: "1" },
+        { label: "Lift", tone: "err", first: 1, last: 1, number: "2" },
+        { label: "Lash", tone: "err", first: 2, last: 2, number: "3" },
+      ],
+      writes: [],
+    },
+  ]);
+  const rows = () => [...target.querySelectorAll<HTMLElement>("tr.tf-sbs-row")];
+  const open = () => rows().flatMap((row, n) => (row.classList.contains("tf-sbs-on") ? [n] : []));
+  // A detail has no page head knobas reads, so no step failed there: the first row opens.
+  expect(rows()).toHaveLength(3);
+  expect(open()).toEqual([0]);
+  rows()[0]!.click();
+  flushSync();
+  expect(open(), "folded, it stays folded while the block is drawn").toEqual([]);
+});

@@ -266,6 +266,19 @@
     model: () => string | null;
     /** It joins the page's keys while it is drawn, taking `J`, `K`, `↑` and `↓` from the items; answers its leave. */
     join: (steps: StepKeys) => () => void;
+    /** Whether the item failed (#2978): the page head's state is drawn in `err` or `warn`. *Step by step* then opens the step that failed. */
+    failed: () => boolean;
+    /**
+     * Whether the reader folded every step on the item the page shows (#2978): *Step by step* opens none by itself again
+     * while they are on it, through a read of the watch and a change of tabs. `fold` says they did.
+     */
+    folded: () => boolean;
+    fold: () => void;
+    /**
+     * *Step by step* opened the row keyed `value` by itself, under its block's `pick` `key` (#2978): the model's ring
+     * stands on it as on a step the address names. Answers its leave, as the row closes or the block goes.
+     */
+    opened: (key: string, value: string) => () => void;
   }
 
   /** A file list's viewer as the page's keys reach it (#2846). */
@@ -408,7 +421,7 @@
 <!-- A timeline (#2794), and in a panel (#2972) its compact form, whose count line the panel's foot says. -->
 {#snippet timeline(block: Extract<ViewBlock, { type: "timeline" }>, panelled: boolean)}
   {@const others = windowLinks(block, host.viewState?.hrefAt ?? null)}
-  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} {panelled} />
+  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} {panelled} />
 {/snippet}
 
 <!-- A file list (#2842), and in a panel (#2972) a line a file, whose count line the panel's foot says. -->
@@ -548,7 +561,7 @@
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     {#key host.valuesView?.address()}
-      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
     {/key}
   {:else if block.type === "picture"}
     <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. One

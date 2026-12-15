@@ -2,11 +2,11 @@
   *At a step* of a *values by step* block (spec #2857, #2863), as the mockup draws it (`mockups/orchestra/`, its README's
   idea 5): the columns down the side, one picked, and beside them every name as that column left it. The
   names it wrote stand first, once each: what it left, what the name held before it, and how often it wrote it where that
-  was more than once, which opens the history there. Then each name it left alone, with the column that last wrote it. The column
+  was more than once, which opens its writes in the value dialog. Then each name it left alone, with the column that last wrote it. The column
   the item stands or stopped in has its tone down the side, whichever is picked.
 
   - **The pick is the block's own** (`TfValuesByStep.svelte`), so a press and `↑` `↓` ask nobody. The two keys work
-    wherever the focus is on the page but in a field, a dialog, a menu, the page's rail or a name's history, and stop at
+    wherever the focus is on the page but in a field, a dialog, a menu or the page's rail, and stop at
     the ends.
   - **The side scrolls on its own**, just far enough for a column the reader picks, and the page with it where the column
     would stand past its edge. A read that moves the pick on to the newest column takes the side along only where the one
@@ -15,7 +15,7 @@
 -->
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import type { PageLink, Tone, ValueColumn } from "../../ipc/entity";
+  import type { HeldValue, PageLink, Tone, ValueColumn, ValueWrite } from "../../ipc/entity";
   import { inTextField } from "../../shell/keys";
   import type { GlyphTone } from "../builds/builds";
   import TfRunGlyph from "../builds/TfRunGlyph.svelte";
@@ -25,7 +25,7 @@
   import { held, nameButton, wasHeld } from "./TfHeldValue.svelte";
   import { labelOrPass } from "../pass-name";
   import { columnWords, lineOf, sinceBefore, type ValueRow } from "./values-by-step";
-  import { atColumn, BEFORE, DRAWN, rowPressed, slidBy, type Change, type KeptValue, type OpenHistory } from "./values-views";
+  import { atColumn, BEFORE, DRAWN, nameAsk, rowPressed, slidBy, type Change, type KeptValue, type OpenValue } from "./values-views";
 
   let {
     columns,
@@ -35,8 +35,7 @@
     at,
     stands,
     onpick,
-    open,
-    onopen,
+    onvalue,
     hrefOf,
     hrefAt,
   }: {
@@ -50,9 +49,8 @@
     /** The place of the column the item stands in, `-1` where none is drawn. */
     stands: number;
     onpick: (at: number) => void;
-    /** The key of the name whose history stands beside the view. */
-    open: string | null;
-    onopen: OpenHistory;
+    /** Opens the value dialog on a name, a value or a file's chip (#2973). */
+    onvalue: OpenValue;
     hrefOf: (opens: PageLink) => string | null;
     hrefAt: ((state: Record<string, string[]>) => string) | null;
   } = $props();
@@ -121,10 +119,14 @@
   }
 
   /** A press on the row of the name `of`, whose value `write` left here. */
-  function pressed(event: MouseEvent, of: Parameters<OpenHistory>[0], write: Parameters<OpenHistory>[1]) {
-    const on = rowPressed(event);
-    if (on !== null) onopen(of, write, on);
+  function pressed(event: MouseEvent, of: ValueRow, write: ValueWrite | typeof BEFORE | undefined) {
+    if (rowPressed(event) !== null) onvalue(nameAsk(of, write));
   }
+  /** A press on a file's chip: the dialog on the file, at the write that left it there. */
+  const chip =
+    (write: ValueWrite | typeof BEFORE | undefined, fromBefore = false) =>
+    (file: Extract<HeldValue, { type: "file" }>) =>
+      onvalue({ kind: "file", file, write, fromBefore });
 
   const shown = pageVisible();
   onMount(() => {
@@ -174,16 +176,16 @@
           <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">Changed here</th></tr>
           {#each left.wrote as { row, left: cell, writes, last, stands: stood } (row.key)}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
-            <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row, last)}>
-              <td class="tf-vbs-chg">{@render nameButton(row.name, lineOf(row), row.key === open)}</td>
+            <tr class={{ "tf-vbs-local": row.local !== undefined }} onclick={(event) => pressed(event, row, last)}>
+              <td class="tf-vbs-chg">{@render nameButton(row.name, lineOf(row))}</td>
               <td
-                >{#if cell.kind === "set"}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.gone}{" "}<span class="tf-dim">then gone</span>{/if}{:else}<span class="tf-dim">gone</span>{/if}{#if stood !== undefined}{" "}<span class="tf-dim">then</span>{" "}{#if stood.value !== undefined}{@render held(stood.value, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}<span class="tf-dim">, since {labelOrPass(columns[stood.by.column]!)}</span>{/if}{#if writes > 1}{" "}<button
+                >{#if cell.kind === "set"}{@render held(cell.value, hrefOf, DRAWN, chip(last))}{#if cell.gone}{" "}<span class="tf-dim">then gone</span>{/if}{:else}<span class="tf-dim">gone</span>{/if}{#if stood !== undefined}{" "}<span class="tf-dim">then</span>{" "}{#if stood.value !== undefined}{@render held(stood.value, hrefOf, DRAWN, chip(stood.by.write))}{:else}<span class="tf-dim">gone</span>{/if}<span class="tf-dim">, since {labelOrPass(columns[stood.by.column]!)}</span>{/if}{#if writes > 1}{" "}<button
                     type="button"
                     class="tf-linkish tf-vbs-writes"
-                    title="Open its history here">{counted(writes, "write", "writes", thousands)}</button
+                    title="Open its writes">{counted(writes, "write", "writes", thousands)}</button
                   >{/if}</td
               >
-              <td class="tf-dim">{#if cell.was !== undefined}was {@render wasHeld(cell.was, hrefOf, DRAWN)}{:else}new{/if}</td>
+              <td class="tf-dim">{#if cell.was !== undefined}was {@render wasHeld(cell.was, hrefOf, DRAWN, chip(last, true))}{:else}new{/if}</td>
             </tr>
           {/each}
         {/if}
@@ -200,9 +202,9 @@
     <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">{at < 0 ? title : `${title}, left alone`}</th></tr>
     {#each values as { row, value, by } (row.key)}
       <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
-      <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row, by?.write ?? BEFORE)}>
-        <td>{@render nameButton(row.name, lineOf(row), row.key === open)}</td>
-        <td>{@render held(value, hrefOf, DRAWN)}</td>
+      <tr class={{ "tf-vbs-local": row.local !== undefined }} onclick={(event) => pressed(event, row, by?.write ?? BEFORE)}>
+        <td>{@render nameButton(row.name, lineOf(row))}</td>
+        <td>{@render held(value, hrefOf, DRAWN, chip(by?.write ?? BEFORE))}</td>
         <!-- What stood before the first column says so in the block's own words: *since start*, *since before entry 27*. -->
         <td class="tf-dim">{#if by !== undefined && by.column >= 0}since {labelOrPass(columns[by.column]!)}{:else if at >= 0}{sinceBefore(before)}{/if}</td>
       </tr>

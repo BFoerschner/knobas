@@ -58,7 +58,7 @@ import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChi
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { overview as wayIn, serverLog } from "./way-in";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF, type YardAnswer } from "./lane-settings";
-import { AT_ONCE, COUNT, TALLY, courseOf, loopLine, openedOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { AT_ONCE, COUNT, TALLY, courseOf, loopLine, openedOf, endsOf, filled, heldBefore, named, OPEN_VALUE, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -77,9 +77,9 @@ export const ASK = "ask";
 /**
  * The keys of the page's view state, as the fixture's descriptor names them. As its 1.17.0 build (#2974), `q`, the
  * search's own key, is not among them: the yard's list narrows as the reader types, and the words are knobas' own. `ask`
- * is what the reader asks the server for instead.
+ * is what the reader asks the server for instead. `value` is the name a link opens in the value dialog (#2973).
  */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", ASK, "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", ASK, "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK, OPEN_VALUE];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -208,6 +208,26 @@ onFakeReset(() => {
 export function lengthenTraces(count: number): void {
   traceLength = Math.min(TIMELINE_ENTRIES, Math.max(0, Math.trunc(count)));
 }
+
+/** Whether a failed transfer passes its error on to the steps after it (`?fake-page-passed-on`, #2978). */
+let passedOn = false;
+onFakeReset(() => {
+  passedOn = false;
+});
+
+/**
+ * Each failed transfer of a flow without a loop fails at its second step and walks on to its last, each step after it
+ * catching the error and passing it on (`?fake-page-passed-on`, #2978), as an Orchestra process's error handlers do: the
+ * step that failed and every one after it is drawn in `err`, for a shot of *Step by step* opening the first of them.
+ */
+export function passOnFailures(on: boolean): void {
+  passedOn = on;
+}
+
+/** The step a failed transfer fails at where it passes its error on ({@link passOnFailures}). */
+const PASSES_ON_FROM = 2;
+/** Whether a transfer in state `state` of flow `flow` walks on past the step it failed at ({@link passOnFailures}). */
+const passesOn = (state: State, flow: string, paired: boolean): boolean => passedOn && state === "failed" && flow !== COUNT && flow !== TALLY && !paired;
 
 /** How many steps further than its fate left it each running transfer has walked ({@link walkOn}). */
 let walked = 0;
@@ -569,7 +589,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
     const state = held ?? fate;
     // One that waits on a channel stopped at the step that uses it, the last of a discharge (#2802).
     const channel = ON_CHANNEL[i] ?? null;
-    const stands = fate === "done" || channel !== null ? steps.length : fate === "running" ? Math.min(steps.length, 1 + (i % 3) + (state === "running" ? walked : 0)) : steps.length - 1;
+    const stands = fate === "done" || channel !== null || passesOn(state, flow, paired) ? steps.length : fate === "running" ? Math.min(steps.length, 1 + (i % 3) + (state === "running" ? walked : 0)) : steps.length - 1;
     const place = looped?.[2] ?? stands;
     const step = placesOf(course)[place - 1]!.step;
     const ended = state === "done" || state === "failed" || state === "aborted";
@@ -693,6 +713,11 @@ function traceOf(one: Transfer): Entry[] {
     if (one.about.paired === true && stepName === AT_ONCE[1]) {
       return [heading, ...[worked("Lifted from bays 1 to 6"), worked("Unlashed bays 7 to 12", step - 1), worked("Lifted from bays 7 to 12")].map((entry, n) => ({ ...entry, at: heading.at + 300 + n * 100 }))];
     }
+    if (passesOn(one.state, one.about.flow, one.about.paired === true) && step >= PASSES_ON_FROM) {
+      const failing = one.steps[PASSES_ON_FROM - 1]!;
+      const text = step === PASSES_ON_FROM ? `${stepName} failed. ${failedWords(one.about)}` : `${stepName} caught the error of ${failing} and passed it on.`;
+      return [heading, line(300, { tone: "err", text, told: "worked" })];
+    }
     if (one.about.flow !== TALLY) return [heading];
     if (one.state !== "failed" || i + 1 < one.place) return [heading, line(500, { tone: "info", text: `${stepName} worked`, told: "worked" })];
     return [heading, ...[1, 2, 3].map((n) => line(400 + n * 50, { tone: "warn", text: `No answer from the scale, attempt ${n} of 3`, told: { tried: n } }))];
@@ -702,7 +727,7 @@ function traceOf(one: Transfer): Entry[] {
   const name = one.steps[one.step - 1]!;
   const rest: Record<State, [Tone, string] | null> = {
     done: ["ok", "Done"],
-    failed: ["err", `${name} failed. ${failedWords(one.about)}`],
+    failed: ["err", passesOn(one.state, one.about.flow, one.about.paired === true) ? `Ended on the error of ${one.steps[PASSES_ON_FROM - 1]!}.` : `${name} failed. ${failedWords(one.about)}`],
     waiting: ["warn", one.waitsOn === null ? `Waits at ${name}. ${STOPPED.waiting}` : `Waits at ${name}. Channel ${one.waitsOn} is stopped.`],
     paused: ["muted", `Paused at ${name}. ${STOPPED.paused}`],
     aborted: ["muted", `Aborted at ${name}.`],

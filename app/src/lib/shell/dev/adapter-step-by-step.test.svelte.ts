@@ -19,15 +19,17 @@ const [LOAD, DISCHARGE] = ["feeder-89806315", "reefer-89806316"] as const;
 /** The view state of the shown address. */
 const state = (): URLSearchParams => new URLSearchParams(location.hash.split("?")[1] ?? "");
 
-test("Variables draws its steps folded, and a press anywhere on a row opens it and closes the open one, asking nobody", async () => {
+test("Variables draws its steps folded but the first, and a press anywhere on a row opens it and closes the open one, asking nobody", async () => {
   await openStepByStep(LOAD);
   expect(valuesViews(), "the block fixes its view: no switch").toEqual([]);
   const rows = stepByStep();
-  expect(rows.map(([number, name]) => `${number} ${name}`)).toEqual(["1 Pick Yard pick", "2 Lift Crane move", "3 Lash ×1 Lashing, once for each lashing gang", "4 Seal ×0 Customs seal, once for each customs hold", "5 Sail Departure"]);
+  expect(rows.map(([number, name]) => `${number} ${name}`)).toEqual(["1* Pick Yard pick", "2 Lift Crane move", "3 Lash ×1 Lashing, once for each lashing gang", "4 Seal ×0 Customs seal, once for each customs hold", "5 Sail Departure"]);
   expect(rows[0]![2]).toBe("+0 ms");
   expect(rows.every(([, , began, took]) => /^\+\d/.test(began!) && /^\d/.test(took!))).toBe(true);
-  expect(stepByStep.open()).toBeNull();
-  expect(stepByStep.groups()).toEqual([]);
+  // knobas opens the first step by itself (#2978), and the address names none.
+  expect(stepByStep.open()).toBe("1");
+  expect(state().has("step")).toBe(false);
+  expect(stepByStep.groups().map(({ heading }) => heading)).toEqual(["→ Passed in 1", "← Came back 0", "= Set in the transfer 2"]);
   expect([...(stepByStep.element()?.querySelectorAll("thead th") ?? [])].map(text).filter((words) => words !== "")).toEqual(["Number", "Step", "Began", "Took", "Of the run", "It called"]);
 
   reads.length = 0;
@@ -80,11 +82,11 @@ test("a press on a tab keeps the open step, and Variables opens on it again", as
 
 test("an open step shows what was passed in, what came back and what it set, with their expressions, and nothing as gone", async () => {
   await openStepByStep(LOAD);
-  await stepByStep.press("1");
+  expect(stepByStep.open(), "the first, which knobas opened").toBe("1");
   expect(stepByStep.groups()).toEqual([
     { heading: "→ Passed in 1", values: [["unit", expect.any(String), "= $container"]] },
     { heading: "← Came back 0", values: [] },
-    { heading: "= Set in the transfer 2", values: [["status", "picking"], ["statusIn", "statusIn"]] },
+    { heading: "= Set in the transfer 2", values: [["status", "picking"], ["statusIn", "statusIn m1"]] },
   ]);
   expect(text(stepByStep.element()?.querySelector(".tf-sbs-out"))).toContain("Nothing.");
   await stepByStep.press("2");
@@ -118,7 +120,7 @@ test("a step that set nothing in the transfer draws no Set group, and Came back 
     return { ...handlers, page_view: async (args: Record<string, unknown>) => drop(await handlers["page_view"]!(args)), page_held: async (args: Record<string, unknown>) => drop(await handlers["page_held"]!(args)) };
   };
   await openStepByStep(LOAD, "", quiet);
-  await stepByStep.press("1");
+  expect(stepByStep.open(), "the first, which knobas opened").toBe("1");
   expect(stepByStep.groups().map(({ heading }) => heading)).toEqual(["→ Passed in 1", "← Came back 0"]);
   expect(text(stepByStep.element()?.querySelector(".tf-sbs-out"))).toContain("Nothing.");
   await stepByStep.press("2");

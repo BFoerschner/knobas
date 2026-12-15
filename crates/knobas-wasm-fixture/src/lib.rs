@@ -330,12 +330,13 @@ pub const PAGE_STATE_KEYS: [&str; 9] = [
 pub const PAGE_STATE_KEYS: [&str; 10] = [
     "tab", "state", "q", "range", "scope", "entry", "in", "message", "from", "step",
 ];
-/// [`PAGE_STATE_KEYS`] from the 1.17.0 build on (#2974): `q` left out, since
-/// the yard's list narrows as the reader types and the words are knobas'
-/// own, and `ask`, the words the reader asks the server for instead.
+/// [`PAGE_STATE_KEYS`] from the 1.17.0 build on (#2974, #2973): `q` left out,
+/// since the yard's list narrows as the reader types and the words are knobas'
+/// own, `ask`, the words the reader asks the server for instead, and `value`,
+/// the value a link opens in the dialog.
 #[cfg(since_1_17)]
-pub const PAGE_STATE_KEYS: [&str; 10] = [
-    "tab", "state", "ask", "range", "scope", "entry", "in", "message", "from", "step",
+pub const PAGE_STATE_KEYS: [&str; 11] = [
+    "tab", "state", "ask", "range", "scope", "entry", "in", "message", "from", "step", "value",
 ];
 
 /// How often the page is read again while it is shown, by default (#2742):

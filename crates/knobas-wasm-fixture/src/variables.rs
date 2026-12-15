@@ -493,6 +493,9 @@ pub fn values_by_step(
         block["view"] = json!(view);
         block["pick"] = json!(PICK);
     }
+    if cfg!(since_1_17) {
+        block["open"] = json!(OPEN_VALUE);
+    }
     let (label, started) = if first == 0 {
         ("Start".to_owned(), start(about))
     } else {
@@ -650,6 +653,11 @@ fn panel_names(
 /// #2942), from the 1.16.0 build on: the step's first entry in the whole
 /// trace, read as an `entry` is for the window that holds it.
 pub const PICK: &str = "step";
+
+/// The view-state key that holds a value's name opened from a link outside
+/// the block (#2973), from the 1.17.0 build on.
+#[cfg_attr(not(since_1_17), allow(dead_code))]
+pub const OPEN_VALUE: &str = "value";
 
 /// One step of a run as *Step by step* draws it (spec #2939, #2946, from the
 /// 1.16.0 build on): a span, or a loop over the spans of its passes.
@@ -1133,10 +1141,14 @@ pub(crate) fn held(transfer: &str, flow: &str, value: &Value, shown: &Shown) -> 
                 return json!({ "type": "text", "text": messages::label(*place) });
             };
             let (path, state) = messages::opening(transfer, *place, stay);
-            json!({
+            let mut out = json!({
                 "type": "file", "file": messages::file(transfer, flow, *place),
                 "opens": { "label": messages::label(*place), "path": path, "state": state },
-            })
+            });
+            if cfg!(since_1_17) {
+                out["tag"] = json!(format!("m{place}"));
+            }
+            out
         }
     }
 }
