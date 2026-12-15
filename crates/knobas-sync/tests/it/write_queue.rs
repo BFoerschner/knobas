@@ -202,6 +202,25 @@ impl Source for Fake {
                 base: theirs,
             });
         }
+        // A form's queued *Save* (#2935): its one field `speed` holds the
+        // value of `file_at` on this source.
+        let speed = self.file_at.lock().unwrap().clone();
+        if let Some(moved) = speed.and_then(|now| {
+            op.moved_since_read(|id| (id == "speed").then(|| ("Speed limit", now.clone())))
+        }) {
+            return Err(moved);
+        }
+        // A dialog's source action the source answers moved (#2935): it
+        // carries no values as read, so the version is `file_at` alone.
+        if let (Some(theirs), WriteOp::SourceAction { id, .. }) =
+            (self.file_at.lock().unwrap().clone(), &op)
+            && id == "add_label"
+        {
+            return Err(SourceError::Moved {
+                current: format!("labels at {theirs}"),
+                base: theirs,
+            });
+        }
         *self.asked.lock().unwrap() += 1;
         let answer = *self.answer.lock().unwrap();
         let door = {
@@ -385,7 +404,7 @@ fn fake_descriptor(id: &str) -> SourceDescriptor {
         accepts_account: false,
         min_sync_interval_secs: 60,
         roles: Vec::new(),
-        source_actions: vec!["add_label".to_owned()],
+        source_actions: vec!["add_label".to_owned(), "save_lane_settings".to_owned()],
         clone_from: Vec::new(),
         url_forms: Vec::new(),
         mirror_listings: Vec::new(),
@@ -1688,6 +1707,93 @@ async fn a_commit_over_a_file_that_moved_is_held_with_both_versions() {
         .unwrap();
     assert_eq!(h.reload(write.id).await.state, WriteState::Sent);
     assert_eq!(h.delivered(), vec!["b3: mine\n".to_owned()]);
+}
+
+/// #2935: a form's queued *Save* whose changed field moved on the source
+/// since the form was read is held, the source's side naming the field with
+/// its value now; *Apply anyway* sends it again with that value as read, so
+/// the source takes it, and one that moved again after the reader looked is
+/// held again.
+#[tokio::test]
+async fn a_queued_save_over_a_field_that_moved_is_held_and_sent_against_what_was_seen() {
+    let h = harness().await;
+    let lane = h.mirror("lane-feeder", "Feeder lane").await;
+    h.file_at("35");
+    let write = flusher::submit(
+        &h.deps,
+        &h.source,
+        WriteOp::SourceAction {
+            entity: lane.to_string(),
+            id: "save_lane_settings".to_owned(),
+            fields: [
+                ("speed".to_owned(), "30".to_owned()),
+                (
+                    knobas_source::READ_FIELD.to_owned(),
+                    r#"{"speed":"25"}"#.to_owned(),
+                ),
+            ]
+            .into(),
+        },
+    )
+    .await
+    .unwrap();
+    let held = h.reload(write.id).await;
+    assert_eq!(held.state, WriteState::Held, "{held:?}");
+    let theirs = held.held_snapshot.clone().expect("the held side");
+    assert_eq!(theirs["text"], "Speed limit: 35");
+    assert_eq!(theirs["base"], r#"{"speed":"35"}"#);
+
+    h.file_at("40");
+    flusher::apply_anyway(&h.deps, write.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let again = h.reload(write.id).await;
+    assert_eq!(
+        again.state,
+        WriteState::Held,
+        "moved again after the reader looked"
+    );
+    assert_eq!(
+        again.payload["SourceAction"]["fields"][knobas_source::READ_FIELD],
+        r#"{"speed":"35"}"#
+    );
+
+    flusher::apply_anyway(&h.deps, write.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let sent = h.reload(write.id).await;
+    assert_eq!(sent.state, WriteState::Sent, "{sent:?}");
+    assert_eq!(
+        sent.payload["SourceAction"]["fields"],
+        serde_json::json!({ "speed": "30", "knobas:read": r#"{"speed":"40"}"# })
+    );
+    assert_eq!(h.delivered(), ["save_lane_settings: "]);
+}
+
+/// #2935: *Apply anyway* writes the source's `base` into a source action's
+/// values as read, and only where the payload carries them: a dialog's
+/// action the source held as moved is sent again with the fields it had,
+/// never handed a `knobas:read` it did not carry.
+#[tokio::test]
+async fn a_dialog_s_action_held_as_moved_is_sent_again_as_it_was() {
+    let h = harness().await;
+    let pull = mirror_pull(&h, "o/r#21", "Bound the retry jitter", "open").await;
+    h.file_at("b2");
+    let write = add_label(&h, &pull, "bug").await;
+    let held = h.reload(write.id).await;
+    assert_eq!(held.state, WriteState::Held, "{held:?}");
+    assert_eq!(held.held_snapshot.as_ref().unwrap()["base"], "b2");
+
+    flusher::apply_anyway(&h.deps, write.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        h.reload(write.id).await.payload["SourceAction"]["fields"],
+        serde_json::json!({ "label": "bug" })
+    );
 }
 
 /// A row no `WriteOp` decodes is refused at its first flush, even over a

@@ -39,6 +39,7 @@ import {
 } from "../ipc/sources";
 import { minutesOf } from "../time/week";
 import { addressOfWrite } from "../tf/adapter-page/address";
+import { valuesAsRead } from "../tf/blocks/form";
 
 /**
  * Whether the queue panel is open. Module-level for one reason: a toast about
@@ -237,6 +238,22 @@ export function movedFile(row: Pick<QueuedWrite, "payload" | "held_snapshot">): 
   if (!commit || typeof commit.content !== "string" || typeof commit.path !== "string") return null;
   if (held === null || typeof held !== "object" || typeof held.text !== "string" || typeof held.base !== "string") return null;
   return { path: commit.path, mine: commit.content, theirs: held.text };
+}
+
+/**
+ * A form's queued *Save* the source held because a value it changes also changed there since the form was read (#2935):
+ * each changed value as the reader read it and set it, a line each, *speed: 40 → 30*, and the source's words for the
+ * values it holds now. `null` for any other write, and for a save held for another reason (the held side names no
+ * `base`): the mirror's hold, whose two sides are the item's text.
+ */
+export function movedValues(row: Pick<QueuedWrite, "payload" | "held_snapshot">): { mine: string; theirs: string } | null {
+  const fields = (row.payload as { SourceAction?: { fields?: Record<string, unknown> } } | null)?.SourceAction?.fields;
+  const held = row.held_snapshot as { text?: unknown; base?: unknown } | null;
+  const read = valuesAsRead(fields);
+  if (read === null || fields === undefined) return null;
+  if (held === null || typeof held !== "object" || typeof held.text !== "string" || typeof held.base !== "string") return null;
+  const mine = Object.entries(read).map(([id, was]) => `${id}: ${was} → ${String(fields[id] ?? "")}`);
+  return { mine: mine.join("\n"), theirs: held.text };
 }
 
 /**

@@ -114,3 +114,14 @@ function fieldsOf(lane = "reefer"): FormField[] {
   if (form?.type !== "form") throw new Error("no form");
   return form.fields;
 }
+
+/**
+ * A queued *Save* carries its changed values as read (#2935), and the fake answers as the fixture does: one made against
+ * the lane as it is lands, one whose changed field moved is answered with the lane's values now, by label, and every
+ * changed field's value now as the base *Apply anyway* sends again against.
+ */
+test("a queued save over a field that moved is answered with the lane's values now", () => {
+  const queued = (read: string) => fakeLaneSave({ entity: "yard:lane-reefer", id: SAVE_LANE, fields: { speed: "30", mode: "rush", "knobas:read": read } });
+  expect(queued('{"speed":"25","mode":"steady"}')).toHaveProperty("apply");
+  expect(queued('{"speed":"20","mode":"steady"}')).toEqual({ moved: { base: '{"mode":"steady","speed":"25"}', current: "Speed limit: 25" } });
+});

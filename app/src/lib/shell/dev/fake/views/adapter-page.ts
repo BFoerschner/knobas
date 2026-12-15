@@ -56,7 +56,7 @@ import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
 import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
-import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
+import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF, type YardAnswer } from "./lane-settings";
 import { AT_ONCE, COUNT, TALLY, courseOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
@@ -442,9 +442,10 @@ function toolbar(one: Transfer, takes: boolean): ViewAction[] {
 
 /**
  * A `SourceAction` on a yard transfer (#2748): what landing it does, the state it sets kept, or why the fixture
- * refuses it; `null` for a write that is no row action of the yard.
+ * refuses it, or a lane's values now where a queued *Save* was made against others (#2935); `null` for a write that is
+ * no row action of the yard.
  */
-export function fakeYardAction(payload: unknown): { apply: () => void } | { refused: string } | null {
+export function fakeYardAction(payload: unknown): YardAnswer | null {
   const op = (payload as { SourceAction?: { entity?: string; id?: string; fields?: Record<string, string> } } | null)?.SourceAction;
   // The gate (#2749): written to the yard's address, the page's first, and to nothing else.
   if (op?.id === "close_gate" || op?.id === "open_gate") {

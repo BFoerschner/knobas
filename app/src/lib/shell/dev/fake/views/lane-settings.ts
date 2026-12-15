@@ -23,6 +23,7 @@
  */
 import type { DirectAction, DirectField, FormField, TableRow, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { DirectReply } from "../../../../ipc/sources";
+import { READ_FIELD, valuesAsRead } from "../../../../tf/blocks/form";
 import { keyOf } from "../../../../time/format";
 import { keepSeed } from "../../fake-seed";
 
@@ -307,8 +308,8 @@ function saved(settings: Settings, fields: Record<string, string>): Settings | s
   const next = { ...settings };
   const widened = bayIds();
   for (const [id, value] of Object.entries(fields)) {
-    // The yard moves its cranes itself (#2878).
-    if (widened.has(id)) continue;
+    // The yard moves its cranes itself (#2878); the values as read are knobas's (#2935).
+    if (widened.has(id) || id === READ_FIELD) continue;
     if (id === "name") {
       if (value.trim() === "") return "a lane's name can't be blank";
       next.name = value;
@@ -328,16 +329,44 @@ function saved(settings: Settings, fields: Record<string, string>): Settings | s
   return next;
 }
 
+/** What a queued write's source answers where it moved under it (`SourceError::Moved`): held, with both. */
+export interface Moved {
+  moved: { base: string; current: string };
+}
+
+/** What the fake yard answers a queued source action: landing it, its refusal, or, for a moved save, both sides. */
+export type YardAnswer = { apply: () => void } | { refused: string } | Moved;
+
 /**
- * A lane's *Save* (#2872) or a version's *Revert…* (#2876): what landing it keeps, or the fixture's reason; `null` for a
- * write that is neither.
+ * Where a queued *Save*'s changed field holds neither its value as read nor the one to store (#2935), as the fixture
+ * refuses it through `WriteOp::moved_since_read`: `current` each such field as *Label: value now*, by id, and `base` every
+ * changed field's value now under its id; `null` where none moved or the save carries no values as read.
  */
-export function fakeLaneSave(op: { entity?: string; id?: string; fields?: Record<string, string> } | undefined): { apply: () => void } | { refused: string } | null {
+function movedSinceRead(settings: Settings, fields: Record<string, string>): Moved | null {
+  const read = valuesAsRead(fields);
+  if (read === null) return null;
+  const lines: string[] = [];
+  const now: Record<string, string> = {};
+  for (const id of Object.keys(read).sort()) {
+    const setting = SETTINGS.find(([one]) => one === id);
+    now[id] = setting === undefined ? read[id]! : setting[2](settings);
+    if (setting !== undefined && now[id] !== read[id] && now[id] !== fields[id]) lines.push(`${setting[1]}: ${now[id]}`);
+  }
+  return lines.length === 0 ? null : { moved: { base: JSON.stringify(now), current: lines.join("\n") } };
+}
+
+/**
+ * A lane's *Save* (#2872) or a version's *Revert…* (#2876): what landing it keeps, the fixture's reason, or, for a save
+ * made against a value the lane no longer holds (#2935), the lane's values now; `null` for a write that is neither.
+ */
+export function fakeLaneSave(op: { entity?: string; id?: string; fields?: Record<string, string> } | undefined): YardAnswer | null {
   if ((op?.id !== SAVE_LANE && op?.id !== REVERT_LANE) || op.entity === undefined) return null;
   const lane = keyOf(op.entity).replace(/^lane-/, "");
   const settings = settingsOf(lane);
   if (settings === undefined) return { refused: `the yard has no lane "${op.entity}"` };
   if (op.id === REVERT_LANE) return fakeRevert(lane, op.fields?.["version"] ?? "");
+  const moved = movedSinceRead(settings, op.fields ?? {});
+  if (moved !== null) return moved;
   const next = saved(settings, op.fields ?? {});
   return typeof next === "string" ? { refused: next } : { apply: () => keep(lane, next, null) };
 }

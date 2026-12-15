@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.16.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.17.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -1541,16 +1541,22 @@ impl Adapter for Fixture {
             return written;
         }
         // A lane's *Save* on its *Settings* tab (#2872), and a version's
-        // *Revert…* beside it (#2876).
+        // *Revert…* beside it (#2876). A save's values as read (1.17.0,
+        // #2935) are knobas's, not a setting. Every build checks them, the
+        // frozen ones too: the host never hands them to a build before
+        // 1.17.0, which is what `values_as_read`'s test of the 1.16.0 build
+        // sees.
         #[cfg(since_1_15)]
         if let WriteOp::SourceAction { entity, id, fields } = &op
             && (id == lane_settings::SAVE || id == lane_settings::REVERT)
         {
             self.healthy()?;
+            let mut settings = lane_settings::without_bays(fields, self.form_fields);
+            settings.remove(knobas_adapter_sdk::spi::READ_FIELD);
             return lane_settings::write(
-                id,
+                &op,
                 self.key(entity).unwrap_or_default(),
-                &lane_settings::without_bays(fields, self.form_fields),
+                &settings,
                 self.lanes,
             );
         }

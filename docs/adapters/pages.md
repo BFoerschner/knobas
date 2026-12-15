@@ -468,17 +468,23 @@ knobas marks each field the reader changed with what it was and what it is, offe
 
 #### *Save*, queued
 
-`save` names a source action your descriptor declares in `source_actions`, with an optional `label` (*Save* where none is given) and `disabled`, your reason it can't be pressed now. While the reader typed no secret, *Save* goes through knobas' write queue as any source action does, on `item`. It carries only the changed fields, each new value as text under its `id`, an `on_off` as `"true"` or `"false"`. The fixture's feeder lane, its speed limit set to 30, reaches your `write` as:
+`save` names a source action your descriptor declares in `source_actions`, with an optional `label` (*Save* where none is given) and `disabled`, your reason it can't be pressed now. While the reader typed no secret, *Save* goes through knobas' write queue as any source action does, on `item`. It carries only the changed fields, each new value as text under its `id`, an `on_off` as `"true"` or `"false"`, and from 1.17.0 (#2935) each one's value as read beside it: one JSON object of text by field id, under `"knobas:read"` (`READ_FIELD`). The value as read is the one the reader last saw on the form, a read under the watch included. The fixture's feeder lane, its speed limit set to 30 from 40, reaches your `write` as:
 
 ```rust
 WriteOp::SourceAction {
     entity: "yard:lane-feeder".into(),
     id: "save_lane_settings".into(),
-    fields: [("speed".into(), "30".into())].into(),
+    fields: [
+        ("speed".into(), "30".into()),
+        ("knobas:read".into(), r#"{"speed":"40"}"#.into()),
+    ]
+    .into(),
 }
 ```
 
-A field that is not in `fields` keeps the value your server holds, so read only what is there. The queue holds the write where the item changed after the reader read it. knobas echoes it on the form, *Save queued* and then *Save sent*, and once it lands reads the page again: draw the values your server now holds.
+A field that is not in `fields` keeps the value your server holds, so read only what is there, and store nothing under a key that starts `knobas:`. Before you store, read the entry and check each changed field: a value that is neither the one read nor the one to store changed on your server since the form was read, and storing would overwrite it unseen. Refuse such a save with `moved` (`SourceError::Moved`). `WriteOp::moved_since_read`, handed each field's label and the value your server holds now, answers it for you: `current` names each field that moved with its value now, a line each, and `base` holds every changed field's value now as `"knobas:read"` spells it. The same save made against a form that read 35 km/h, `{"speed":"35"}` as read, is refused by the fixture as `Moved { base: r#"{"speed":"40"}"#, current: "Speed limit: 40" }`. knobas holds it and draws *Yours*, each changed value as read and as set (`speed: 35 → 30`), beside your `current` under *On the source now*. *Send mine anyway* sends it again with `base` as its values as read, so it stores unless the field moved again. A value already stored is no move, so a save delivered twice stores once. A save with no `"knobas:read"` is one from an older knobas: check it as you did before 1.17.0. A component built against 1.16.0 or earlier is never handed the key.
+
+The queue also holds the write where the item changed in knobas' mirror after the reader read it, which reads the whole item and not the fields. knobas echoes it on the form, *Save queued* and then *Save sent*, and once it lands reads the page again: draw the values your server now holds.
 
 #### *Test*, a direct call
 
