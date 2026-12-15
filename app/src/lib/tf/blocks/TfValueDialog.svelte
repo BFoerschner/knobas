@@ -91,7 +91,7 @@
 </script>
 
 {#snippet toMessages()}
-  {#if messages !== null}<a class="tf-btn tf-sm" href={messages} onclick={onclose}>Open in Messages</a>{/if}
+  {#if messages !== null}<a class="tf-btn" href={messages} onclick={onclose}>Open in Messages</a>{/if}
 {/snippet}
 
 <TfDialog title={model.tag === undefined ? model.title : `${model.title} ${model.tag}`} subtitle={model.subtitle} {onclose} className="tf-viewer tf-vd" {...messages !== null ? { actions: toMessages } : {}}>
