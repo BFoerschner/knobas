@@ -118,8 +118,8 @@ A source action may be declared **direct only** (`"only": true` on its entry in 
 `knobas:adapter@1.16.0` and later): it is never queued. A form whose *Save* is direct only always sends it as a direct
 write, whatever changed, so a recovery that changes only a variable rests nowhere either; the write queue refuses such
 an action outright, and no button the shell queues may offer it (battery clause 49). A direct-only action is a write,
-never a check. A form whose changed fields include a loose file will always send a direct write too, as one with a
-changed secret does (#2883). After a direct write is done, its item is read back and, where it has not come to rest,
+never a check. A form whose changed fields include a loose file always sends a direct write too, as one with a
+changed secret does (#2883, built 2026-12-15). After a direct write is done, its item is read back and, where it has not come to rest,
 followed until it does, as after a queued write's read-back; the form may name an *address after* that the page then
 opens (ADR-0020). A component built against an earlier minor has `only` dropped by the host and declares no
 direct-only action.
