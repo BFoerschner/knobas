@@ -33,14 +33,15 @@
   import { DocState, contentOf, remember } from "./doc.svelte";
   import { documentOpened } from "./doc-module";
   import { UNITS, countInside } from "../../../render/doc-folds";
-  import type { CopyWhat, ValueAt } from "../../../render/doc-model";
+  import type { CopyWhat, PartAt, ValueAt } from "../../../render/doc-model";
+  import { viewerStart, type OpenHow, type WayLevel } from "../../../render/open-with";
   import TfValueViewer, { type LookedAt } from "../TfValueViewer.svelte";
   import { guess as guessOf, type End, type Guess } from "../../../render/value-guess";
   import { keptFor } from "../../../render/value-kept";
   import { namedPipelines, commandSteps } from "../../../render/pipelines.svelte";
   import type { NamedPipeline } from "../../../ipc/app";
   import type { PipeRun, PipeStep } from "../../../ipc/entity";
-  import { menuThing } from "../../context/thing";
+  import { menuFocus, menuThing } from "../../context/thing";
   import TfFileViewer, { type ViewerContent } from "../TfFileViewer.svelte";
   import { linksIn, type Link } from "../../../render/doc-links";
   import { openWeb, pressElsewhere } from "../../../shell/open-web";
@@ -148,8 +149,11 @@
     } | null;
     /** The view drawn hidden at idle to warm its code (`doc-warm.ts`): not a document opened. */
     warming?: boolean;
-    /** How a value pipeline runs and saves over this file; `null` where no pipeline can run (no value is looked at). */
-    values?: { run: (steps: PipeStep[]) => Promise<PipeRun>; save: ((steps: PipeStep[], name: string) => Promise<string>) | null } | null;
+    /**
+     * How a value pipeline runs and saves over this file; `null` where no pipeline can run (no value is looked at). In a
+     * value viewer (#2983), `way` is the levels under the one this view draws, given what closes the viewer it opens.
+     */
+    values?: { run: (steps: PipeStep[]) => Promise<PipeRun>; save: ((steps: PipeStep[], name: string) => Promise<string>) | null; way?: (back: () => void) => readonly WayLevel[] } | null;
     /**
      * The repository's files: whether one is there (`null` until its paths are read), a read of its paths, opening one,
      * and its bytes. `null` where none is known: no path is a link.
@@ -181,7 +185,7 @@
   /** *As written*, pressed on a document knobas laid out. */
   let asWritten = $state(false);
   /** A file written on one line is laid out (section 6): decided from the text at hand, before the first frame. */
-  const layout = $derived(!asWritten && wantsLayout(text));
+  const layout = $derived(!asWritten && wantsLayout(text, kind));
   /** The layout, once the worker made it. */
   let laid = $state<string | null>(null);
   /** The text the lines draw: the file's, or its layout. */
@@ -555,19 +559,42 @@
     state.readValues(out);
   }
 
-  let looking = $state<{ value: LookedAt; guess: Guess | null; kept: { pipeline: NamedPipeline; end: string } | null; first: { steps: PipeStep[]; end: End | null } | null } | null>(null);
+  let looking = $state<{
+    value: LookedAt;
+    guess: Guess | null;
+    kept: { pipeline: NamedPipeline; end: string } | null;
+    first: { steps: PipeStep[]; end: End | null } | null;
+    named: NamedPipeline | null;
+  } | null>(null);
 
-  const lookedAt = (v: ValueAt): LookedAt => ({ from: v.from, to: v.to, read: v.read, name: v.name, field: v.field, length: v.length, fileName: v.fileName, line: v.line });
+  const lookedAt = (v: ValueAt | PartAt): LookedAt => ({
+    from: v.from,
+    to: v.to,
+    read: v.read,
+    name: v.name,
+    field: v.field,
+    length: v.length,
+    fileName: v.fileName,
+    line: v.line,
+    ...(v.jsonPath === undefined ? {} : { jsonPath: v.jsonPath }),
+  });
 
-  /** Opens the value viewer on line `n`'s value: knobas's guess or the kept chain, or `step` first, or none. */
-  async function lookAt(n: number, through: PipeStep | "none" | null = null) {
+  /**
+   * Opens the value viewer on line `n`'s value: knobas's guess or the kept chain (*Look at this value*, Space). With
+   * `how`, on a part of the line *Open with ›* names (#2983): through a saved pipeline, a fixed step, or none.
+   */
+  async function lookAt(n: number, how?: { part: PartAt; how: OpenHow }) {
     const state = st;
     if (state === null || values === null || n < 1) return;
+    if (how !== undefined) {
+      looking = { value: lookedAt(how.part), guess: null, kept: null, ...viewerStart(how.how) };
+      return;
+    }
     const shown = chipOf(n);
     let v: ValueAt | undefined = shown?.value;
-    if (v === undefined || through !== null) {
+    if (v === undefined) {
       const got = await state.session.values([n], true);
-      v = shown?.value ?? got[n]?.[0];
+      v = got[n]?.[0];
     }
     if (v === undefined) {
       push({ text: "This line holds no value to look at." });
@@ -575,12 +602,7 @@
     }
     const g = guessOf(v.head, v.said, v);
     const k = keptFor(v.field, path, kept.list);
-    looking = {
-      value: lookedAt(v),
-      guess: through === null ? g : null,
-      kept: through === null && k !== null ? { pipeline: k.pipeline, end: k.kept.end } : null,
-      first: through === null ? null : { steps: through === "none" ? [] : [through], end: through === "none" ? "text" : null },
-    };
+    looking = { value: lookedAt(v), guess: g, kept: k === null ? null : { pipeline: k.pipeline, end: k.kept.end }, first: null, named: null };
   }
 
   /** A row's right-click: the line's own rows and its value's. */
@@ -595,9 +617,9 @@
             line: n,
             // A document held in memory (an example) is at no address: no line of it is linked.
             link: !layout && files !== null,
+            opens: (st.parts.get(n) ?? []).map((part) => ({ what: part.what, open: (how) => void lookAt(n, { part, how }) })),
             does: {
               look: () => void lookAt(n),
-              through: (step) => void lookAt(n, step === null ? "none" : ({ step } as PipeStep)),
               copyXPath: () => {
                 const state = st;
                 if (state === null) return;
@@ -615,6 +637,13 @@
           },
     );
   }
+
+  // The context menu key and Shift+F10 in the lines open on the picked line's row, as a right-click on it does (#2983).
+  $effect(() => {
+    const box = code;
+    if (box === null) return;
+    return menuFocus(() => box.querySelector(".tf-xv-cur"))(box);
+  });
 
   // ---- Links and images (sections 13 and 14) ----
   const imagePort = $derived(images ?? { fetch: imageFetch, hosts: imageHosts, setHosts: setImageHosts });
@@ -1152,22 +1181,25 @@
 
 {#if looking !== null && values !== null}
   {@const ports = values}
+  {@const closeLook = () => {
+    looking = null;
+    void tick().then(() => code?.focus());
+  }}
   <TfValueViewer
+    way={ports.way?.(closeLook) ?? []}
     value={looking.value}
     {path}
     guess={looking.guess}
     kept={looking.kept}
     first={looking.first}
+    named={looking.named}
     pipelines={kept.list}
     commands={commandSteps.list}
     run={ports.run}
     save={ports.save}
     keep={(list) => kept.save(list as never)}
     {render}
-    onclose={() => {
-      looking = null;
-      void tick().then(() => code?.focus());
-    }}
+    onclose={closeLook}
   />
 {/if}
 

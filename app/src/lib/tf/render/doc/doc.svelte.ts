@@ -11,7 +11,7 @@ import { untrack } from "svelte";
 
 import { foldedTo, foldsUnder, holderOf, levelsOpen, noFolds, opening, stepLevels, visibleLines, rowOfLine, foldDepth, type FoldTable, type Folded } from "../../../render/doc-folds";
 import type { JsonQueryAnswer } from "../../../ipc/api";
-import type { Crumb, DocOpened, Picked, QueryAnswer, ResultRow, ValueAt } from "../../../render/doc-model";
+import type { Crumb, DocOpened, Picked, PartAt, QueryAnswer, ResultRow, ValueAt } from "../../../render/doc-model";
 import type { DocSession } from "../../../render/doc-port";
 
 /** How many files' folds the window keeps (section 8). */
@@ -97,6 +97,8 @@ export class DocState {
   cur = $state(-1);
   /** The values of the lines read so far, by line: only the lines in view are read (section 17). */
   values = $state.raw<ReadonlyMap<number, ValueAt[]>>(new Map());
+  /** The parts *Open with ›* opens, by line, read with the values (#2983): a right-click lists them at once. */
+  parts = $state.raw<ReadonlyMap<number, PartAt[]>>(new Map());
   #valuesAsked = new Set<number>();
   /** The lines drawn last: read once the outline lands. */
   #drawn: readonly number[] = [];
@@ -347,6 +349,11 @@ export class DocState {
       const next = new Map(this.values);
       for (const l of want) next.set(l, got[l] ?? []);
       this.values = next;
+    });
+    void this.session.parts(want).then((got) => {
+      const next = new Map(this.parts);
+      for (const l of want) next.set(l, got[l] ?? []);
+      this.parts = next;
     });
   }
 

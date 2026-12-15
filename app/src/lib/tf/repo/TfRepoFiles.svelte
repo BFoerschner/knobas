@@ -130,6 +130,10 @@
   import type { RepoPorts } from "./TfRepo.svelte";
   import type { JarPorts } from "../render/TfJar.svelte";
   import TfFileDraw from "../render/TfFileDraw.svelte";
+  import TfPartViewer from "../render/TfPartViewer.svelte";
+  import type { LookedAt } from "../render/TfValueViewer.svelte";
+  import { opensArea } from "../context/thing";
+  import { wholeText, type OpenHow, type Opens } from "../../render/open-with";
   import type { FileDrawFrom, FileDrawRepo } from "../render/file-draw";
   import { onRefreshed } from "./refreshed.svelte";
   import { ago } from "../../shell/time";
@@ -1479,6 +1483,18 @@
     }
   }
 
+  /** *Save pipeline…* (#2983): the bar's steps saved by a name alone, with the renderer drawing their output. */
+  async function savePipelineNamed(path: string, name: string) {
+    const chain = $state.snapshot(pipes.get(path) ?? []);
+    try {
+      await pipelines.save(savedAs(pipelines.list, name, chain, renderer?.id ?? null));
+      push({ text: `Saved as ${name}.` });
+    } catch (cause) {
+      push({ text: `Could not save the pipeline: ${ipcErrorMessage(cause)}`, tone: "err" });
+      throw cause;
+    }
+  }
+
   /**
    * **Suggestion chips** (#2265): with no pipeline on the file (none added, none a default), bytes that look gzip,
    * zstd or base64 offer their unwrap step, and text whose bytes are not UTF-8 offers Windows-1252 (#2841); it is
@@ -2165,6 +2181,21 @@
       };
     },
   };
+  /** The whole file opened from its head (#2983), and the run it opened with. */
+  let headOpened = $state<{ value: LookedAt; how: OpenHow; path: string; ports: NonNullable<ReturnType<NonNullable<FileDrawFrom["values"]>>> } | null>(null);
+  /**
+   * The whole file as read, from its head, where a pipeline runs: all of its bytes, whatever the bar holds, since its
+   * `Take` cuts the file and not what the bar made of it.
+   */
+  function headParts(): Opens[] {
+    const values = fileFrom.values;
+    const shown = file;
+    if (shown === null || values === null || fileMade !== null) return [];
+    const ports = values(shown.path);
+    const name = shown.path.slice(shown.path.lastIndexOf("/") + 1);
+    const value: LookedAt = { ...wholeText(shown.size, shown.text, !shown.truncated), read: "bytes", name, field: null, length: shown.size, fileName: null, line: null };
+    return [{ what: "the file", open: (how) => (headOpened = { value, how, path: shown.path, ports }) }];
+  }
   /** The repository as the file's leaves read and move in it (#2581): what needs one, the Code page's own half. */
   const fileRepo: FileDrawRepo = {
     get entity() {
@@ -2801,7 +2832,7 @@
         </span>
       </header>
       {:else}
-      <header>
+      <header {@attach opensArea(headParts)}>
         <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{file.path.slice(0, cut)}</span>{/if}{file.path.slice(cut)}</span>
         {#if fileBehind !== null}
           <!-- The held line (ADR-0042) in the meta's own place, so nothing under the header moves when it comes or goes. -->
@@ -2880,6 +2911,7 @@
           savePattern={pipelinePattern(file.path)}
           savedName={fromDefault?.pipeline.name ?? ""}
           onsave={(name, pattern) => savePipeline(at, name, pattern)}
+          onsavename={(name) => savePipelineNamed(at, name)}
           path={file.path}
           shownAs={drawn !== null && drawn !== file ? `${renderer?.name ?? "Source"} · ${drawn.path.slice(drawn.path.lastIndexOf("/") + 1)}` : (renderer?.name ?? "Source")}
           failedAt={pipeFailure?.index ?? null}
@@ -2929,6 +2961,12 @@
   {@const taking = renderersFor(at, folders.list, marks)}
   <!-- The glyph's menu (ux26): the renderers that take the folder, a name over its program; the choice is kept for it. -->
   <TfFolderPickMenu bind:open={pickOpen} opener={pickFor.opener} folder={at} {taking} onpick={(r) => pickRenderer(at, r)} />
+{/if}
+
+{#if headOpened !== null}
+  {#key headOpened}
+    <TfPartViewer value={headOpened.value} how={headOpened.how} path={headOpened.path} ports={headOpened.ports} {render} onclose={() => (headOpened = null)} />
+  {/key}
 {/if}
 
 {#if committing && file !== null && file.sha !== null && branch !== null}

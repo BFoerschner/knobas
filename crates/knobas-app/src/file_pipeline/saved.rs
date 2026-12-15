@@ -18,6 +18,9 @@
 //!   field says, in the files its pattern takes, opens on it. It stays a named
 //!   pipeline, so one kept for a field can also be picked as a file's. The
 //!   row carries it, so a backup does; a share export holds no setting row.
+//! - A named pipeline **ends in a renderer** (#2983): the steps and what
+//!   draws their output are saved together, by a name alone, so *Open with ›*
+//!   on any value, element or file draws it as it was saved.
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -86,6 +89,12 @@ pub struct NamedPipeline {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub fields: Option<Vec<KeptField>>,
+    /// The renderer its output is drawn by (#2983), as the value viewer names
+    /// one (`json`, `xml`, `text`, `image`, `pdf`, `hex`) or a file renderer's
+    /// id; none for one saved before, drawn as the bytes say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub end: Option<String>,
 }
 
 /// A named pipeline as the viewer or Settings sends it: a new one has no id.
@@ -99,6 +108,9 @@ pub struct NamedPipelineDraft {
     #[serde(default)]
     #[ts(optional)]
     pub fields: Option<Vec<KeptField>>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub end: Option<String>,
 }
 
 /// The saved command steps, in the person's order.
@@ -180,6 +192,14 @@ pub async fn save_named_pipelines(
     pool: &PgPool,
     drafts: &[NamedPipelineDraft],
 ) -> Result<Vec<NamedPipeline>, IpcError> {
+    let out = settled_pipelines(drafts)?;
+    let value = serde_json::to_value(&out).map_err(IpcError::internal)?;
+    write_value(pool, PIPELINES_KEY, &value).await?;
+    Ok(out)
+}
+
+/// The drafts checked and trimmed, as [`save_named_pipelines`] stores them.
+fn settled_pipelines(drafts: &[NamedPipelineDraft]) -> Result<Vec<NamedPipeline>, IpcError> {
     let mut out: Vec<NamedPipeline> = Vec::with_capacity(drafts.len());
     for (index, draft) in drafts.iter().enumerate() {
         let name = draft.name.trim();
@@ -200,8 +220,15 @@ pub async fn save_named_pipelines(
                 end: kept.end.trim().to_owned(),
             })
             .collect();
-        // A chain kept for a field may be no step at all: an XML string is drawn by the XML view as it is.
-        if draft.steps.is_empty() && fields.is_empty() {
+        let end = draft
+            .end
+            .as_deref()
+            .map(str::trim)
+            .filter(|end| !end.is_empty())
+            .map(str::to_owned);
+        // A chain kept for a field may be no step at all: an XML string is drawn by the XML view as it is. So may one
+        // saved by its name with a renderer (#2983): *JSON view* alone opens a value as JSON.
+        if draft.steps.is_empty() && fields.is_empty() && end.is_none() {
             return Err(IpcError::invalid(format!("{name} has no steps")));
         }
         if out
@@ -223,9 +250,56 @@ pub async fn save_named_pipelines(
             } else {
                 Some(fields)
             },
+            end,
         });
     }
-    let value = serde_json::to_value(&out).map_err(IpcError::internal)?;
-    write_value(pool, PIPELINES_KEY, &value).await?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(name: &str, steps: Vec<PipeStep>, end: Option<&str>) -> NamedPipelineDraft {
+        NamedPipelineDraft {
+            id: None,
+            name: name.to_owned(),
+            steps,
+            fields: None,
+            end: end.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_pipeline_saved_by_its_name_keeps_the_renderer_it_ends_in() {
+        let out = settled_pipelines(&[draft(
+            " Decode payload ",
+            vec![PipeStep::Base64Decode],
+            Some(" json "),
+        )])
+        .expect("saved");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "Decode payload");
+        assert_eq!(out[0].id, "decode-payload");
+        assert_eq!(out[0].end.as_deref(), Some("json"));
+        assert_eq!(out[0].fields, None);
+    }
+
+    #[test]
+    fn a_renderer_alone_is_a_pipeline_but_nothing_at_all_is_not() {
+        let out = settled_pipelines(&[draft("As JSON", vec![], Some("json"))]).expect("saved");
+        assert_eq!(out[0].end.as_deref(), Some("json"));
+        let empty = settled_pipelines(&[draft("Nothing", vec![], Some("  "))]);
+        assert!(empty.is_err(), "{empty:?}");
+    }
+
+    #[test]
+    fn one_saved_before_reads_with_no_renderer_and_is_stored_without_one() {
+        let stored =
+            serde_json::json!([{ "id": "p", "name": "P", "steps": [{ "step": "base64_decode" }] }]);
+        let read: Vec<NamedPipeline> = serde_json::from_value(stored).expect("reads");
+        assert_eq!(read[0].end, None);
+        let written = serde_json::to_value(&read).expect("writes");
+        assert!(written[0].get("end").is_none(), "{written}");
+    }
 }

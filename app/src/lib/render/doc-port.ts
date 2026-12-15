@@ -3,7 +3,7 @@
  * the app (`doc.worker.ts`), this thread in tests and wherever a worker cannot start. The view holds a
  * {@link DocSession} and asks it for what it draws; the first frame never waits for it.
  */
-import type { DocKind, CopyWhat, Crumb, DocCall, DocOpened, Picked, QueryAnswer, ResultRow, ValueAt } from "./doc-model";
+import type { DocKind, CopyWhat, Crumb, DocCall, DocOpened, PartAt, Picked, QueryAnswer, ResultRow, ValueAt } from "./doc-model";
 
 /** Runs one call of one session where the outline is kept. */
 import type { DocChanges } from "./doc-compare";
@@ -160,6 +160,11 @@ export class DocSession {
   /** The values on these lines (section 17); with `all`, any value a line holds, short ones too. */
   values(lines: number[], all = false): Promise<Record<number, ValueAt[]>> {
     return this.#engine(this.#id, { kind: "values", lines, all }).then((r) => (r as Record<number, ValueAt[]> | null) ?? {});
+  }
+
+  /** The parts *Open with ›* opens on these lines (#2983). */
+  parts(lines: number[]): Promise<Record<number, PartAt[]>> {
+    return this.#engine(this.#id, { kind: "parts", lines }).then((r) => (r as Record<number, PartAt[]> | null) ?? {});
   }
 
   /** The lines of the nodes these paths name (libxml2's findings): -1 where none. */

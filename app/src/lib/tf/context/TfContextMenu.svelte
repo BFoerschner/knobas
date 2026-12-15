@@ -8,6 +8,11 @@
   starts as it opens (the item's head, the repository's checkout, its page on the forge) only change a label or what a
   pick finds, never how many rows there are. The context menu key and Shift+F10 open it on the focused thing, under it.
 
+  An area of parts (`opensArea`: Source's selection or line, a file's head) adds *Open with ›* to the thing's menu, and
+  opens a menu of its own where there is no thing (#2983). A submenu of more than eight rows has a filter at its top
+  (`Item.filter`): typing goes to it, `↓` goes to the rows, Enter picks the first row left, and `Esc` clears it, then
+  closes the submenu.
+
   `↑` `↓` `Home` `End` move, `→` or Enter opens *Open in… ▸* (as does resting the pointer on it), `←` and `Esc` go back
   a level, a press anywhere else, a scroll, a move to another address and the window losing focus close it, and focus
   goes back to what had it.
@@ -41,7 +46,11 @@
   import { runsRead } from "../builds/runs-read.svelte";
   import { moveProvider } from "../tickets/moves.svelte";
   import { fieldProvider } from "../tickets/card-fields.svelte";
-  import { isEditable, repoOfSelection, selectionAt, thingAt, type Found } from "./thing";
+  import { focusedAt, isEditable, opensAt, repoOfSelection, selectionAt, thingAt, type Found } from "./thing";
+  import { namedPipelines } from "../../render/pipelines.svelte";
+  import { lastUsedFirst, openWithUsed, type OpenWithUsed, type Opens } from "../../render/open-with";
+  import type { NamedPipeline } from "../../ipc/app";
+  import { filterKeys } from "../filter-keys";
   import { askText } from "../repo/text-search.svelte";
   import { repoHash } from "../repo/repo";
 
@@ -53,6 +62,8 @@
     apps = sharedApps,
     ports = realMenuPorts,
     layers = sharedLayers,
+    pipelines = namedPipelines,
+    used = openWithUsed(),
     dev = import.meta.env.DEV,
     target = typeof window === "undefined" ? undefined : window,
   }: {
@@ -66,6 +77,10 @@
     apps?: Apps;
     ports?: MenuPorts;
     layers?: Layers;
+    /** The saved pipelines *Open with ›* lists: the app's when left out. */
+    pipelines?: { readonly list: readonly NamedPipeline[] };
+    /** The picks of *Open with ›* kept on this machine, last used first. */
+    used?: OpenWithUsed;
     /** A development build: Shift+right-click is the web view's, for *Inspect*. */
     dev?: boolean;
     /** The window it listens on. */
@@ -85,6 +100,8 @@
     keyed: boolean;
     /** The repository the selected words are code of, for *Search in repository*; `null` for none. */
     repo: string | null;
+    /** The parts an area answered (#2983), read as it opened. */
+    opens: readonly Opens[];
   }
 
   let shown = $state<Shown | null>(null);
@@ -127,8 +144,10 @@
             fields: (id) => fieldProvider()?.offer(id) ?? null,
             commands: oneoffs.loaded ? oneoffs.commands : null,
             made: (repoId, renderer, folder) => oneoffs.madeOf(repoId, renderer, folder),
+            openWith: { saved: lastUsedFirst(pipelines.list, used.read(pipelines.list)), use: (id) => used.mark(id, pipelines.list) },
           },
           facts,
+          shown.opens,
         ),
   );
 
@@ -166,12 +185,13 @@
   }
 
   /** Open on `node` at `at`, or draw nothing when it is on nothing of its own. Answers whether anything opened. */
-  function show(node: Element, at: { x: number; y: number }, selection: string | null, ranges: Range[], keyed = false): boolean {
+  function show(node: Element, at: { x: number; y: number }, selection: string | null, ranges: Range[], keyed = false, live: Selection | null = null): boolean {
     const found = thingAt(node);
-    if (found === null && selection === null) return false;
+    const opens = opensAt(node, live);
+    if (found === null && selection === null && opens.length === 0) return false;
     const active = document.activeElement;
     const repo = selection === null ? null : repoOfSelection(node);
-    shown = { found, selection, at, back: active instanceof HTMLElement && active !== document.body ? active : null, ranges, keyed, repo };
+    shown = { found, selection, at, back: active instanceof HTMLElement && active !== document.body ? active : null, ranges, keyed, repo, opens };
     facts = {};
     sub = null;
     subOpen = false;
@@ -286,20 +306,23 @@
       if (words !== null) restore(ranges);
       before = { ranges: [], at: 0 };
       if (open) close(false);
-      show(node, { x: event.clientX, y: event.clientY }, words, words === null ? [] : ranges);
+      show(node, { x: event.clientX, y: event.clientY }, words, words === null ? [] : ranges, false, words === null ? null : selectionOf(ranges));
     };
     const onkey = (event: KeyboardEvent) => {
       const asked = event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey);
       if (!asked || event.defaultPrevented) return;
-      const node = document.activeElement;
-      if (!(node instanceof Element) || isEditable(node) || ownMenu(node)) return;
+      const active = document.activeElement;
+      if (!(active instanceof Element) || isEditable(active) || ownMenu(active)) return;
+      const selection = getSelection();
+      // The row the focused box stands on, or where the selection or the caret is with nothing focused.
+      const node = focusedAt(active, selection);
+      if (node === null) return;
       event.preventDefault();
       keyed = Date.now();
-      const selection = getSelection();
       const words = selectionAt(node, selection);
       const box = node === document.body ? null : node.getBoundingClientRect();
       const at = box === null ? { x: 16, y: 16 } : { x: Math.round(box.left + Math.min(16, box.width / 2)), y: Math.round(box.bottom) };
-      show(node, at, words, rangesOf(words === null ? null : selection), true);
+      show(node, at, words, rangesOf(words === null ? null : selection), true, selection);
     };
     win.addEventListener("pointerdown", down, true);
     win.addEventListener("contextmenu", onmenu);
@@ -572,12 +595,46 @@
     else if (subOpen) subOpen = false;
   }
 
-  function onrowkey(event: KeyboardEvent, item: Item) {
+  function onrowkey(event: KeyboardEvent, item: Item, top: boolean) {
     if (item.sub && event.key === "ArrowRight") {
       event.preventDefault();
       event.stopPropagation();
       openSub(item, event.currentTarget as HTMLElement, true);
+      return;
     }
+    // On a row of a submenu with a filter, a letter typed goes to the filter.
+    const typed = event.key.length === 1 && event.key !== " " && !event.metaKey && !event.ctrlKey && !event.altKey;
+    if (!top && typed && sub?.item.filter && filterEl !== null) {
+      event.preventDefault();
+      query += event.key;
+      filterEl.focus();
+    }
+  }
+
+  /** What is typed in a submenu's filter (#2983). */
+  let query = $state("");
+  let filterEl = $state<HTMLInputElement | null>(null);
+  $effect(() => {
+    void sub;
+    untrack(() => (query = ""));
+  });
+  /** The submenu's rows: those whose name holds what is typed, with no rule, while something is. */
+  const subRows = $derived.by(() => {
+    const list = sub?.item.sub ?? [];
+    const words = query.trim().toLowerCase();
+    if (words === "") return list;
+    return list.filter((entry) => isItem(entry) && entry.label.toLowerCase().includes(words));
+  });
+
+  function onfilterkey(event: KeyboardEvent) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const first = subRows.find((entry): entry is Item => isItem(entry) && !entry.disabled);
+      if (first !== undefined) pick(first, null);
+      return;
+    }
+    // The caret moves in the words; with none, ← goes back as on a row.
+    if (query !== "" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) event.stopPropagation();
   }
 </script>
 
@@ -595,7 +652,7 @@
         title={entry.disabled ?? undefined}
         onmousedown={(event) => event.preventDefault()}
         onpointerenter={(event) => top && rest(entry, event.currentTarget)}
-        onkeydown={(event) => onrowkey(event, entry)}
+        onkeydown={(event) => onrowkey(event, entry, top)}
         onclick={(event) => pick(entry, event.currentTarget)}
         ><span class="tf-ctx-l" title={entry.label.length > 36 ? entry.label : undefined}>{entry.label}</span>{#if entry.sub}<svg class="tf-ctx-sub" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4" /></svg>{:else if entry.hint}<span class="tf-ctx-h">{entry.hint}</span>{/if}</button
       >
@@ -622,7 +679,13 @@
   </TfMenu>
 {/key}
 {#if sub !== null}
-  <TfMenu bind:open={subOpen} opener={sub.opener} beside label={sub.item.label} className="tf-ctx-m" focusItem={subFocus} keep={() => floatOf(menuEl)} {layers}>
-    <span class="tf-ctx-m-inner" bind:this={subEl}>{@render rows(sub.item.sub ?? [], false)}</span>
+  <TfMenu bind:open={subOpen} opener={sub.opener} beside label={sub.item.label} className="tf-ctx-m" focusItem={subFocus} focusOn={sub.item.filter ? ".tf-ctx-filter input" : ""} keep={() => floatOf(menuEl)} {layers}>
+    <span class="tf-ctx-m-inner" bind:this={subEl}>
+      {#if sub.item.filter}
+        <span class="tf-ctx-filter"><input type="text" placeholder="Filter" aria-label="Filter {sub.item.label.toLowerCase()}" autocomplete="off" spellcheck="false" bind:this={filterEl} bind:value={query} onkeydown={onfilterkey} {@attach filterKeys({ aside: true })} /></span>
+      {/if}
+      {@render rows(subRows, false)}
+      {#if subRows.length === 0}<p class="tf-ctx-none">Nothing by that name</p>{/if}
+    </span>
   </TfMenu>
 {/if}

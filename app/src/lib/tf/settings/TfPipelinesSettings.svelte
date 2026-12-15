@@ -13,7 +13,9 @@
   import { ipcErrorMessage } from "../../ipc";
   import type { CommandStep, CommandStepDraft, NamedPipeline, NamedPipelineDraft } from "../../ipc/app";
   import type { PipeStep } from "../../ipc/entity";
-  import { stepName } from "../../render/pipeline";
+  import { draftOf, stepName } from "../../render/pipeline";
+  import { endWord } from "../../render/value-guess";
+  import { PressHold } from "../press-hold.svelte";
   import type { RendererDefaults } from "../../render/defaults.svelte";
   import type { CommandSteps, NamedPipelines } from "../../render/pipelines.svelte";
   import { push } from "../../shell/toasts.svelte";
@@ -182,10 +184,12 @@
   let pipeForm = $state<{ name: string; steps: PipeStep[] }>({ name: "", steps: [] });
   let pipeRefusal = $state<string | null>(null);
   let savingPipe = $state(false);
-  const pipeWhy = $derived(needsWords([...(pipeForm.name.trim() === "" ? ["a name"] : []), ...(pipeForm.steps.length === 0 ? ["a step"] : [])]));
+  // A pipeline saved with its renderer may be no step at all (#2983): *JSON view* alone.
+  const pipeEnd = $derived(editingPipe === null || editingPipe === "new" ? undefined : pipelines.list[editingPipe]?.end);
+  const pipeWhy = $derived(needsWords([...(pipeForm.name.trim() === "" ? ["a name"] : []), ...(pipeForm.steps.length === 0 && pipeEnd === undefined ? ["a step"] : [])]));
 
-  // A pipeline's kept fields go with it (the XML view, section 18): a save here must not lose them.
-  const pipeDraft = (p: NamedPipeline): NamedPipelineDraft => ({ id: p.id, name: p.name, steps: p.steps, ...(p.fields === undefined ? {} : { fields: p.fields }) });
+  // A pipeline's kept fields and renderer go with it (the XML view, section 18; #2983): a save here must not lose them.
+  const pipeDraft = (p: NamedPipeline): NamedPipelineDraft => draftOf(p);
   /** The patterns whose default names pipeline `id`. */
   const usedBy = (id: string) => defaults.list.filter((d) => d.pipeline === id).map((d) => d.pattern);
 
@@ -209,8 +213,10 @@
 
   async function savePipe() {
     if (editingPipe === null || pipeWhy !== null || savingPipe) return;
+    // An edit keeps what the form does not show: the fields it is kept for and its renderer (#2983).
+    const before = editingPipe === "new" ? null : pipeDraft(pipelines.list[editingPipe]!);
     const draft: NamedPipelineDraft = {
-      id: editingPipe === "new" ? null : pipelines.list[editingPipe]!.id,
+      ...(before ?? { id: null }),
       name: pipeForm.name,
       steps: $state.snapshot(pipeForm.steps),
     };
@@ -223,6 +229,17 @@
       editingPipe = null;
     }
     savingPipe = false;
+  }
+
+  /** ↑ pressed twice moves one pipeline one place (the press rule): the order *Open with ›* lists them in after the last used (#2983). */
+  const upHold = new PressHold();
+  async function movePipeUp(at: number) {
+    const list = pipelines.list.map(pipeDraft);
+    if (at < 1 || at >= list.length || upHold.held()) return;
+    upHold.hold("", 1000);
+    const [moved] = list.splice(at, 1);
+    list.splice(at - 1, 0, moved!);
+    if (!(await storePipes(list))) upHold.release();
   }
 
   /** A file name the bar's menu reads extensions from: the first pattern that uses the pipeline, as a name. */
@@ -268,7 +285,7 @@
 <div class="tf-stg-sec">
   <h2>Pipelines</h2>
   <p class="tf-stg-p">
-    Named pipelines, saved from the file viewer or here. A default above opens a pattern's files through one; editing it here changes
+    Named pipelines, saved from the file viewer, the value viewer or here, each with the renderer it ends in. A default above opens a pattern's files through one; editing it here changes
     every pattern that uses it.
   </p>
   {#if pipelines.list.length === 0}
@@ -278,12 +295,13 @@
       <thead><tr><th>Pipeline</th><th>Steps</th><th>Default for</th><th><span class="tf-sr">Actions</span></th></tr></thead>
       <tbody>
         {#each pipelines.list as p, at (p.id)}
-          {@const steps = p.steps.map((s) => stepName(s, stepCommands.list)).join(" → ")}
+          {@const steps = [...p.steps.map((s) => stepName(s, stepCommands.list)), ...(p.end === undefined ? [] : [endWord(p.end)])].join(" → ")}
           <tr>
             <td><b class="tf-cut" title={p.name}>{p.name}</b></td>
             <td class="tf-small"><span class="tf-cut" title={steps}>{steps}</span></td>
             <td class="tf-small"><TfWords words={usedBy(p.id)} /></td>
             <td class="tf-right">
+              <button class="tf-btn tf-sm tf-ghost" disabled={at === 0} title={at === 0 ? "It is first" : `Move ${p.name} up`} aria-label="Move {p.name} up" onclick={() => void movePipeUp(at)}>↑</button>
               <button class="tf-btn tf-sm tf-ghost" aria-label="Edit {p.name}…" onclick={() => editPipe(at)}>Edit…</button>
               <button class="tf-btn tf-sm tf-ghost tf-danger" aria-label="Remove {p.name}" onclick={() => void removePipe(at)}
                 >Remove</button

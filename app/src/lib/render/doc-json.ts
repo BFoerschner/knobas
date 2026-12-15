@@ -5,7 +5,7 @@
  */
 import { ITEMS, MEMBERS, type FoldTable } from "./doc-folds";
 import { J_ARR, J_LIT, J_NUM, J_OBJ, J_STR, jsonPathOf, jsonStepOf, jsonValue, type JsonOutline } from "./json-outline";
-import type { Crumb, Picked, ResultRow, ValueAt } from "./doc-model";
+import type { Crumb, PartAt, Picked, ResultRow, ValueAt } from "./doc-model";
 import { counted } from "./value-guess";
 
 /** The first value that starts on each line (from 1), or -1. */
@@ -154,9 +154,32 @@ export function jsonValuesOn(o: JsonOutline, byLine: Int32Array, line: number, a
     const head = value.slice(0, HEAD);
     // With its escapes read: a writer may put `\/` for each slash of base64, and `\r\n` at each line's end.
     const { bare, pad } = counted(value);
-    out.push({ line: o.line[id]!, node: id, name: jsonStepOf(o, id), field: fieldOf(o, id), from: byteAt(from), to: byteAt(to), read: "json_string", head, length: raw.length, bare, pad, said, fileName });
+    out.push({ line: o.line[id]!, node: id, name: jsonStepOf(o, id), field: fieldOf(o, id), from: byteAt(from), to: byteAt(to), read: "json_string", head, length: raw.length, bare, pad, said, fileName, ...wayPath(o, id) });
   }
   return out;
+}
+
+/**
+ * The part *Open with ›* opens on a line (#2983): the value that starts on it, as `Take` cuts it. A string is its text,
+ * read as a JSON string; an object, a list, a number, `true` or `null` is its own bytes, so `jq` runs on it alone. A
+ * line that only closes holds none. In a layout, the place is the file's as written: the same row of the file.
+ */
+export function jsonPartsOn(o: JsonOutline, byLine: Int32Array, line: number, byteAt: (at: number) => number, src: JsonOutline = o): PartAt[] {
+  const id = byLine[line] ?? -1;
+  if (id <= 0) return [];
+  const str = o.type[id] === J_STR;
+  const from = src.start[id]! + (str ? 1 : 0);
+  const to = src.end[id]! - (str ? 1 : 0);
+  const up = o.parent[id]!;
+  const name = jsonStepOf(o, id);
+  const what = up > 0 || o.delimited ? name : o.type[id] === J_OBJ ? "the object" : o.type[id] === J_ARR ? "the list" : "the value";
+  return [{ what, line, from: byteAt(from), to: byteAt(to), read: str ? "json_string" : "bytes", name, field: fieldOf(o, id), length: to - from, fileName: null, ...wayPath(o, id) }];
+}
+
+/** A value's path from its document's root as the way down says it (#2983): `data[0].value`; none for the root. */
+function wayPath(o: JsonOutline, id: number): { jsonPath?: string } {
+  const path = jsonPathOf(o, id);
+  return path === "." ? {} : { jsonPath: path.startsWith(".") ? path.slice(1) : path };
 }
 
 /** A field kept for a chain is named by how its names end (section 18): the last two members, an array's items `[]`. */

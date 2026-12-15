@@ -71,6 +71,14 @@
   resize: vertical;
 }
 .tf-dsub { margin-top: 4px; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); }
+/* A dialog's way down (design system, *Controls*, #2983): a value viewer opened over another says, as its sub line, the
+   levels under it, each level's part a link-like button back to it and its chain in words, then its own part in ink.
+   It wraps between parts; drawn only here. */
+.tf-dway { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; row-gap: 2px; min-width: 0; }
+.tf-dway-part { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.tf-dway-part:hover { color: var(--ink); }
+.tf-dway-sep { color: var(--muted); }
+.tf-dway-here { color: var(--ink); font-weight: 600; }
 .tf-pane-h { font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
 .tf-ck { display: flex; gap: 8px; align-items: baseline; font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-cand .tf-dim { margin-left: auto; font-size: calc(var(--t-xs) * var(--fs)); white-space: nowrap; }

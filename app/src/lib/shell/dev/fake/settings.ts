@@ -214,6 +214,8 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
     pipelines = [{ id: "base64-json", name: "Base64 JSON", steps: [{ step: "base64_decode" }, { step: "pretty", format: "json" }] }];
     defaults = [{ pattern: "*.json.b64", renderer: "", pipeline: "base64-json" }];
   }
+  // `?fake-open-with` (#2983): *Decode payload*, base64 then the JSON view, saved by its name alone.
+  if (params.has("fake-open-with")) pipelines = [...pipelines, { id: "decode-payload", name: "Decode payload", steps: [{ step: "base64_decode" }], end: "json" }];
   if (params.has("fake-long-paths")) {
     pipelines = [...pipelines, LONG_PIPELINE];
     defaults = [...defaults, ...LONG_DEFAULTS];
@@ -233,7 +235,14 @@ export function handlers(params: URLSearchParams = new URLSearchParams()): Handl
     },
     named_pipelines: () => pipelines,
     set_named_pipelines: (args) => {
-      pipelines = (args["pipelines"] as NamedPipelineDraft[]).map((d, i) => ({ id: d.id ?? idOf(d.name, i, "pipeline"), name: d.name.trim(), steps: d.steps, ...(d.fields != null && d.fields.length > 0 ? { fields: d.fields } : {}) }));
+      pipelines = (args["pipelines"] as NamedPipelineDraft[]).map((d, i) => ({
+        id: d.id ?? idOf(d.name, i, "pipeline"),
+        name: d.name.trim(),
+        steps: d.steps,
+        ...(d.fields != null && d.fields.length > 0 ? { fields: d.fields } : {}),
+        // The renderer it ends in (#2983), as the backend keeps it: trimmed, none where empty.
+        ...(d.end != null && d.end.trim() !== "" ? { end: d.end.trim() } : {}),
+      }));
       return pipelines;
     },
     diff_pipelines: () => diffPipelinesOn,

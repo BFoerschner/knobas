@@ -1,0 +1,14 @@
+{
+  "source": "payments",
+  "exported": "2026-12-01T12:00:00Z",
+  "data": [
+    {
+      "type": "payment.settled",
+      "value": "eyJraW5kIjoicGF5bWVudCIsImlkIjoiUEFZLTAwNDIiLCJvcmRlciI6IlBPLTAwNDIiLCJkZXRhaWxzIjoiZXlKemRHRjBkWE1pT2lKelpYUjBiR1ZrSWl3aVlXMXZkVzUwSWpvaU1UZzBNQzR3TUNJc0ltTjFjbkpsYm1ONUlqb2lSVlZTSWl3aWMyVjBkR3hsWkVGMElqb2lNakF5TmkweE1pMHdNVlF4TVRvMU9Eb3dNRm9pZlE9PSJ9"
+    },
+    {
+      "type": "payment.created",
+      "value": "eyJraW5kIjoicGF5bWVudCIsImlkIjoiUEFZLTAwNDMiLCJvcmRlciI6IlBPLTAwNDMiLCJkZXRhaWxzIjoiZXlKemRHRjBkWE1pT2lKamNtVmhkR1ZrSWl3aVlXMXZkVzUwSWpvaU5qRXlMalV3SWl3aVkzVnljbVZ1WTNraU9pSkZWVklpZlE9PSJ9"
+    }
+  ]
+}

@@ -243,6 +243,10 @@
             </TfMenu>
           </span>
         </div>
+        <div class="tf-r">
+          <span class="tf-t">A menu's filter: the first row of a submenu of more than eight rows, the small height</span>
+          <span class="tf-rend"><span class="tf-ctx-filter"><input type="text" placeholder="Filter" aria-label="Filter open with" {@attach filterKeys({ aside: true })} /></span></span>
+        </div>
       </div>
     </section>
 
@@ -274,6 +278,27 @@
         </div>
       </header>
       <div class="tf-body"><p>A dialog that shows a thing and decides nothing.</p></div>
+    </section>
+
+    <section class="tf-dialog" aria-labelledby="tf-ctl-way">
+      <header class="tf-dhead">
+        <div class="tf-dtitle">
+          <h2 id="tf-ctl-way">details</h2>
+          <div class="tf-dsub">
+            <nav class="tf-dway" aria-label="The way down">
+              <button type="button" class="tf-dway-part">value</button>
+              <span class="tf-dway-sep" aria-hidden="true">›</span>
+              <span class="tf-dway-step">Decode payload</span>
+              <span class="tf-dway-sep" aria-hidden="true">›</span>
+              <span class="tf-dway-here" aria-current="location">details</span>
+            </nav>
+          </div>
+        </div>
+        <button type="button" class="tf-iconbtn tf-dclose" aria-label="Close">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+        </button>
+      </header>
+      <div class="tf-body"><p>A viewer opened over another: its sub line is the way down, each level's part a way back to it.</p></div>
     </section>
 
     <section class="tf-dialog" aria-labelledby="tf-ctl-danger">

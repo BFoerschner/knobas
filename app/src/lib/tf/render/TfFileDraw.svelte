@@ -11,17 +11,22 @@
   - **The repository** (`repo`, the Code page's): what needs one, relative links and images, an explorer's place in
     the address, the XML view's schema check and its reads beside the file, the JAR view's archive reads. Without one
     (*Try it on*, a loose file) those stay off, and a JAR says it is drawn on the Code page.
+  - **Source's parts** (#2983): where the file is drawn as read and a value pipeline runs on it, its selection, else the
+    line pressed, opens with *Open with ›* in the value viewer, `Take` cutting its bytes.
   - **The page around it**: the frame a page draws in and the room it takes, the command port, and ⌘F's find bar over a
     rendered file's words (`find`, the Code page's; Settings keeps its own ⌘F).
 
-  It adds no element of its own, so the leaf sits where it sat in its caller.
+  It adds no element of its own beside the value viewer's dialog, so the leaf sits where it sat in its caller.
 -->
 <script lang="ts">
   import type { CommandPort } from "../../render/command";
   import type { DiagramEngine } from "../../render/diagram";
   import type { RenderPort } from "../../render/port";
   import type { Renderer } from "../../render/registry";
-  import TfLines from "../code/TfLines.svelte";
+  import TfLines, { type TextCut } from "../code/TfLines.svelte";
+  import { textBytes, type OpenHow, type Opens } from "../../render/open-with";
+  import TfPartViewer from "./TfPartViewer.svelte";
+  import type { LookedAt } from "./TfValueViewer.svelte";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
   import TfFindBar from "../TfFindBar.svelte";
   import TfBytesImage from "./TfBytesImage.svelte";
@@ -79,6 +84,19 @@
   });
   /** A rendered file's words, for ⌘F's find bar. */
   let rendered = $state<HTMLElement | null>(null);
+
+  /** Source's part opened in the value viewer, and the run it opened with. */
+  let opened = $state<{ value: LookedAt; how: OpenHow; path: string; ports: NonNullable<ReturnType<NonNullable<FileDrawFrom["values"]>>> } | null>(null);
+
+  /** Source's selection or line as the file's bytes (#2983): only where the file is drawn as read and a pipeline runs. */
+  function sourceParts(cut: TextCut): Opens[] {
+    const d = drawn;
+    const f = from;
+    if (d === null || f === null || f.values === null || !f.asRead(d)) return [];
+    const ports = f.values(d.path);
+    const value: LookedAt = { ...textBytes(d.text, cut.from, cut.to), read: "bytes", name: cut.what, field: null, length: cut.to - cut.from, fileName: null, line: cut.line };
+    return [{ what: cut.what, open: (how) => (opened = { value, how, path: d.path, ports }) }];
+  }
 
   const parentOf = (full: string) => (full.includes("/") ? full.slice(0, full.lastIndexOf("/")) : "");
   const leafOf = (full: string) => full.slice(full.lastIndexOf("/") + 1);
@@ -203,5 +221,10 @@
   <div class="tf-rendered" bind:this={rendered}><TfCommandOutput renderer={renderer!} text={drawn.text} {commands} /></div>
   {#if find}<TfFindBar root={() => rendered} within="in this file" />{/if}
 {:else if route === "lines"}
-  <TfLines text={drawn.text} path={drawn.path} {render} line={repo?.line ?? null} bind:typed />
+  <TfLines text={drawn.text} path={drawn.path} {render} line={repo?.line ?? null} bind:typed opens={sourceParts} />
+{/if}
+{#if opened !== null}
+  {#key opened}
+    <TfPartViewer value={opened.value} how={opened.how} path={opened.path} ports={opened.ports} {render} onclose={() => (opened = null)} />
+  {/key}
 {/if}

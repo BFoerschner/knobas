@@ -41,6 +41,10 @@
  *   and the block that stands first is drawn by the other's rules (#2891). The stylesheets every page stands on may;
  * - (r) a `role="switch"` is not the settings switch (it has no `tf-stg-sw` class), or a rule outside `settings.css`
  *   sets a `width`, a `height` or a `border-radius` on `.tf-stg-sw`: an on/off has one look (#2910);
+ * - (s) a rule outside `layers.css` sizes a menu's filter (`.tf-ctx-filter`: its height, padding, font size or
+ *   radius): a filter in a menu has one look, the small control's height (#2983);
+ * - (t) a rule outside `dialogs.css` sizes a dialog's way down (`.tf-dway`, its parts and steps: a height, padding, font
+ *   size or radius): it is the sub line's, at the sub line's size (#2983);
  * - (d) an allowlist entry has no reason;
  * - (e) an allowlist entry matches nothing.
  *
@@ -66,7 +70,7 @@ const ALLOWLIST = join(ROOT, "lib/tf/controls/style-gate-exceptions");
 const CONTROLS_SHEET = "lib/tf/css/chrome.css";
 const SECTION = "docs/specs/2026-10-15-ticket-first-design-system.md, section Controls";
 
-type Rule = "a" | "b" | "c" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p" | "r";
+type Rule = "a" | "b" | "c" | "f" | "g" | "h" | "i" | "j" | "k" | "l" | "m" | "n" | "o" | "p" | "r" | "s" | "t";
 /** One breach: the rule, the file under `app/src/`, and the selector (a, c) or class (b) it is keyed on. */
 type Violation = { rule: Rule; file: string; key: string; detail: string };
 type Entry = { list: string; line: number; rule: string; file: string; key: string; reason: string };
@@ -308,6 +312,12 @@ const DIALOG_COMPONENT = "lib/tf/settings/TfDialog.svelte";
 const SWITCH_SHEET = "lib/tf/css/settings.css";
 const SWITCH = /\.tf-stg-sw(?![\w-])/;
 const SWITCH_SHAPE = /^(?:(?:min-|max-)?(?:width|height)|border(?:-[a-z]+)*-radius)$/;
+/** The one stylesheet that draws a menu's filter, and the filter (rule s). */
+const MENU_FILTER_SHEET = "lib/tf/css/layers.css";
+const MENU_FILTER = /\.tf-ctx-filter(?![\w-])/;
+/** The one stylesheet that draws a dialog's way down, and the way down with its parts (rule t). */
+const WAY_DOWN_SHEET = "lib/tf/css/dialogs.css";
+const WAY_DOWN = /\.tf-dway(?:-[a-z]+)?(?![\w-])/;
 /** What a shared layout rule may not set on `*` (rule k). */
 const LAYOUT = /^(?:(?:min-|max-)?(?:width|height)|overflow(?:-[xy])?|position)$/;
 
@@ -388,6 +398,13 @@ function scan(root: string): Violation[] {
         const shaped = decls.filter(([prop]) => SWITCH_SHAPE.test(prop)).map(([prop]) => prop);
         if (file !== SWITCH_SHEET && shaped.length > 0 && SWITCH.test(compounds(selector).at(-1) ?? "")) {
           add({ rule: "r", file, key: selector, detail: `sets ${shaped.join(", ")} on the settings switch outside ${SWITCH_SHEET}` });
+        }
+        const filterSized = decls.filter(([prop]) => SIZING.test(prop)).map(([prop]) => prop);
+        if (file !== MENU_FILTER_SHEET && filterSized.length > 0 && MENU_FILTER.test(selector)) {
+          add({ rule: "s", file, key: selector, detail: `sets ${filterSized.join(", ")} on a menu's filter outside ${MENU_FILTER_SHEET}` });
+        }
+        if (file !== WAY_DOWN_SHEET && filterSized.length > 0 && WAY_DOWN.test(selector)) {
+          add({ rule: "t", file, key: selector, detail: `sets ${filterSized.join(", ")} on a dialog's way down outside ${WAY_DOWN_SHEET}` });
         }
         const disabled = DISABLED.test(compounds(selector).at(-1) ?? "");
         const sizing = decls.filter(([prop]) => SIZING.test(prop) || (disabled && DISABLED_LOOK.test(prop))).map(([prop]) => prop);
@@ -594,6 +611,22 @@ test("(r) a switch that is not the settings switch, or one sized outside setting
   expect(rule("lib/x/Y.svelte", "<style>.tf-stg-sw { height: 16px; }</style>")).toEqual(["r"]);
   expect(rule("lib/tf/css/view.css", ".tf-x .tf-stg-sw { margin-top: 2px; } .tf-stg-sw + span { width: 10px; }")).toEqual([]);
   expect(rule(SWITCH_SHEET, ".tf-stg-sw { width: 36px; height: 20px; border-radius: 10px; }")).toEqual([]);
+});
+
+test("(s) a menu's filter sized outside layers.css fails; its own stylesheet passes, and it takes the small control height", () => {
+  expect(rulesFor("lib/tf/css/view.css", ".tf-ctx-filter input { height: 30px; }")).toEqual(["s"]);
+  expect(rulesFor("lib/x/Y.svelte", "<style>.tf-x .tf-ctx-filter { padding: 8px; }</style>")).toEqual(["s"]);
+  expect(rulesFor("lib/tf/css/view.css", ".tf-ctx-filter input { color: red; }")).toEqual([]);
+  expect(rulesFor(MENU_FILTER_SHEET, ".tf-ctx-filter input { height: var(--control-h-sm); padding: 0 8px; }")).toEqual([]);
+  const sheet = rules(readFileSync(join(ROOT, MENU_FILTER_SHEET), "utf8"));
+  expect(sheet.find((rule) => rule.selectors.includes(".tf-ctx-filter input"))?.decls.find(([prop]) => prop === "height")?.[1]).toBe("var(--control-h-sm)");
+});
+
+test("(t) a dialog's way down sized outside dialogs.css fails; its own stylesheet passes", () => {
+  expect(rulesFor("lib/tf/css/xml.css", ".tf-xv-dialog .tf-dway-part { padding: 2px 6px; }")).toEqual(["t"]);
+  expect(rulesFor("lib/x/Y.svelte", "<style>.tf-dway { font-size: 12px; }</style>")).toContain("t");
+  expect(rulesFor("lib/tf/css/xml.css", ".tf-dway-here { color: red; }")).toEqual([]);
+  expect(rulesFor(WAY_DOWN_SHEET, ".tf-dway-part { padding: 0; }")).toEqual([]);
 });
 
 test("(m) a hand-drawn missing line in a dialog, a second markup and *(needed)* fail; the page's one markup and `TfDialog`'s own pass", () => {

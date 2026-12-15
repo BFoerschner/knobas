@@ -24,6 +24,7 @@ import { placeOf, spaceAt, spaceId, spaceTitle } from "../docs/docs";
 import { heldTree } from "../docs/tree-store";
 import { itemAtPage } from "../adapter-page/pages.svelte";
 import { pageHash } from "../adapter-page/address";
+import type { Opens } from "../../render/open-with";
 
 export type Thing =
   /** An item of a source, opened at its address. `kind` is the address's kind, not the source's word. */
@@ -62,10 +63,11 @@ export type Thing =
   | { kind: "made"; repoId: string; renderer: string; folder: string; rel: string; dir: boolean; line: number | null }
   /**
    * A line of a document view that holds a value (the XML view's design, 2026-11-23, sections 15 and 22): the line's own
-   * rows, and the value's. `does` is the view's own: it opens the value viewer, and asks the query. `link` is false in a
-   * document laid out by knobas, whose line numbers are not the file's.
+   * rows, and the value's. `does` is the view's own: it opens the value viewer, and asks the query. `opens` are the
+   * line's parts *Open with ›* opens (#2983). `link` is false in a document laid out by knobas, whose line numbers are
+   * not the file's.
    */
-  | { kind: "value"; repoId: string; path: string; line: number; link: boolean; does: ValueDoes }
+  | { kind: "value"; repoId: string; path: string; line: number; link: boolean; does: ValueDoes; opens: readonly Opens[] }
   /** A branch drawn as a row of a repository's Branches tab: its name, not an entity. */
   | { kind: "branch-name"; repoId: string; name: string }
   /**
@@ -90,8 +92,6 @@ export type Thing =
 export interface ValueDoes {
   /** *Look at this value*, on knobas's guess or as text. */
   look: () => void;
-  /** *Send it through* a step: `base64_decode`, `url_decode`, `unescape`, `jwt`; `null` opens the viewer with no step. */
-  through: (step: "base64_decode" | "url_decode" | "unescape" | "jwt" | null) => void;
   /** Copies the line's element as an XPath that finds it alone. */
   copyXPath: () => void;
   /** *Query for elements like this*. */
@@ -120,6 +120,61 @@ export function menuThing(read: () => Thing | null, { claims = false }: { claims
       TAGS.delete(node);
     };
   };
+}
+
+const AREAS = new WeakMap<Element, (node: Element, selection: Selection | null) => readonly Opens[]>();
+
+/**
+ * `{@attach opensArea(read)}`: what is drawn inside the element has parts *Open with ›* opens (#2983) that are no
+ * `value` row: Source's selection or line, a file from its head. `read` answers them for the pressed node and the
+ * selection the press was in (`null` where it was in none), when the menu opens.
+ */
+export function opensArea(read: (node: Element, selection: Selection | null) => readonly Opens[]) {
+  return (node: Element) => {
+    AREAS.set(node, read);
+    return () => {
+      AREAS.delete(node);
+    };
+  };
+}
+
+/** The parts the nearest area up from `node` answers; none past a float's menu or a dialog, as for a thing. */
+export function opensAt(node: Element | null, selection: Selection | null): readonly Opens[] {
+  for (let at: Element | null = node; at !== null; at = at.parentElement) {
+    const read = AREAS.get(at);
+    if (read !== undefined) {
+      const opens = read(node!, selection);
+      if (opens.length > 0) return opens;
+    }
+    if (at.classList.contains("tf-floats") || at.getAttribute("role") === "dialog") break;
+  }
+  return [];
+}
+
+const FOCUS = new WeakMap<Element, () => Element | null>();
+
+/**
+ * `{@attach menuFocus(() => row)}`: the element takes focus for its rows, and the context menu key and Shift+F10 open on
+ * the row its keys stand on (the JSON and XML views' picked line), not on the whole box.
+ */
+export function menuFocus(read: () => Element | null) {
+  return (node: Element) => {
+    FOCUS.set(node, read);
+    return () => {
+      FOCUS.delete(node);
+    };
+  };
+}
+
+/**
+ * What a key's menu opens on: the focused element, or the row it stands on ({@link menuFocus}); with nothing focused,
+ * where the selection or the caret is in the page's text (a click in Source puts the caret on a line).
+ */
+export function focusedAt(active: Element | null, selection: Selection | null): Element | null {
+  if (active !== null && active !== document.body) return FOCUS.get(active)?.() ?? active;
+  const node = selection !== null && selection.rangeCount > 0 ? selection.focusNode : null;
+  const el = node instanceof Element ? node : (node?.parentElement ?? null);
+  return el ?? active;
 }
 
 /**

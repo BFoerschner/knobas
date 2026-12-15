@@ -31,6 +31,8 @@ import type { OneOff } from "../../ipc/oneoff";
 import { takesCommit, takesFile, takesFolder, takesMadeFile, takesMadeFolder, takesRepository } from "../../render/oneoff";
 import { commandPageHash } from "../settings/command-page";
 import { stateWord } from "../state-word";
+import type { NamedPipeline } from "../../ipc/app";
+import { FILTER_PAST, openWithRows, type Opens } from "../../render/open-with";
 
 /** A value an item copies or opens: given, or read when the menu opened. */
 export type Text =
@@ -120,6 +122,8 @@ export interface Item {
   disabled?: string | null;
   /** *Open in… ▸*: its second level. */
   sub?: Entry[];
+  /** Its second level has a filter at its top, which narrows the rows by name as typed (#2983). */
+  filter?: boolean;
 }
 
 export type Entry = Item | { rule: true };
@@ -168,6 +172,34 @@ export interface MenuContext {
   made?: (repoId: string, renderer: string, folder: string) => { dir: string } | null;
   /** A ticket's fields a card edits (section 26, `card-fields.svelte.ts`): *Assign to…* and *Priority ▸*; absent or `null`, left out. */
   fields?: (entityId: string) => FieldOffer | null;
+  /**
+   * The saved pipelines *Open with ›* lists, last used first (`open-with.ts`, #2983), and what keeps a pick as the last
+   * used; absent, it lists the fixed steps only.
+   */
+  openWith?: { saved: readonly NamedPipeline[]; use: (id: string) => void };
+}
+
+/**
+ * *Open with ›* for each part (#2983): `Open with` where there is one, `Open ⟨what⟩ with` where there are several. Its
+ * rows are `open-with.ts`' with a filter past {@link FILTER_PAST}; a saved pipeline picked is kept as the last used.
+ */
+export function openWithItems(opens: readonly Opens[], ctx: MenuContext): Item[] {
+  const rows = openWithRows(ctx.openWith?.saved ?? []);
+  const filter = rows.filter((row) => !("rule" in row)).length > FILTER_PAST;
+  return opens.map((part, index) => ({
+    id: opens.length === 1 ? "open-with" : `open-with-${index}`,
+    label: opens.length === 1 ? "Open with" : `Open ${part.what} with`,
+    filter,
+    sub: rows.map((row): Entry => {
+      if ("rule" in row) return RULE;
+      const how = row.how;
+      const run = () => {
+        if (how !== null && "named" in how) ctx.openWith?.use(how.named.id);
+        part.open(how);
+      };
+      return { id: row.id, label: row.label, act: { do: "run", run } };
+    }),
+  }));
 }
 
 /** What a card's menu offers of its fields (`card-fields.svelte.ts`): each `null` where the source does not list it. */
@@ -233,9 +265,16 @@ export function searchable(text: string): boolean {
   return text.length <= 80 && !/[\r\n]/.test(text);
 }
 
-/** The menu for `thing` (or none) and the words selected where the press was (or none), in the order it is drawn. */
-export function menuFor(thing: Thing | null, selection: string | null, ctx: MenuContext, facts: MenuFacts = {}): Entry[] {
-  const own = thing === null ? [] : thingEntries(thing, ctx, facts);
+/**
+ * The menu for `thing` (or none) and the words selected where the press was (or none), in the order it is drawn. `opens`
+ * are an area's parts (`opensArea`): their *Open with ›* follows the thing's first group, and a `value` thing's own
+ * parts win over them.
+ */
+export function menuFor(thing: Thing | null, selection: string | null, ctx: MenuContext, facts: MenuFacts = {}, opens: readonly Opens[] = []): Entry[] {
+  const mine = thing === null ? [] : thingEntries(thing, ctx, facts);
+  const area = opens.length === 0 || (thing?.kind === "value" && thing.opens.length > 0) ? [] : openWithItems(opens, ctx);
+  const cut = mine.findIndex((entry) => "rule" in entry);
+  const own = area.length === 0 ? mine : mine.length === 0 ? area : cut === -1 ? [...mine, RULE, ...area] : [...mine.slice(0, cut), RULE, ...area, ...mine.slice(cut)];
   if (selection === null) return own;
   const words: Entry[] = [{ id: "copy-sel", label: "Copy", act: { do: "copy-selection" } }];
   if (searchable(selection)) {
@@ -503,13 +542,7 @@ function thingEntries(thing: Thing, ctx: MenuContext, facts: MenuFacts): Entry[]
       const lineRows = thingEntries(line, ctx, facts).filter((entry) => thing.link || !("id" in entry) || (entry.id !== "copy-link" && entry.id !== "copy-path"));
       return grouped(
         [{ id: "look", label: "Look at this value", hint: "Space", act: { do: "run", run: () => does.look() } }],
-        [
-          { id: "through-base64", label: "Send it through base64 decode", act: { do: "run", run: () => does.through("base64_decode") } },
-          { id: "through-url", label: "Send it through URL decode", act: { do: "run", run: () => does.through("url_decode") } },
-          { id: "through-unescape", label: "Send it through unescape XML or HTML", act: { do: "run", run: () => does.through("unescape") } },
-          { id: "through-jwt", label: "Read it as a JWT", act: { do: "run", run: () => does.through("jwt") } },
-          { id: "through-other", label: "Another step, or another renderer…", act: { do: "run", run: () => does.through(null) } },
-        ],
+        openWithItems(thing.opens, ctx),
         [
           { id: "copy-xpath", label: "Copy XPath", act: { do: "run", run: () => does.copyXPath() } },
           { id: "like", label: "Query for elements like this", act: { do: "run", run: () => does.like() } },

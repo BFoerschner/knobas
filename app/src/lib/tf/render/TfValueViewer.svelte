@@ -15,6 +15,15 @@
     *Download*.
   - **Keep for this field…** keeps the chain as a named pipeline for every field whose names end the same way, in the
     files a pattern takes.
+  - **Save pipeline…** (#2983) saves the chain and the renderer it ends in by a name alone. A chain opened with a saved
+    pipeline and changed is saved over it or as a new one, and the form says first what else uses the old one.
+
+  - **Level under level** (#2983): what came out is drawn by the JSON or XML view (`TfDocView`, its inline form) or by
+    Source's lines, with their right-click, so a part of it opens one more viewer over this one. That one's steps run
+    after this one's `Take` and chain (`nestedPorts`), so its `Take` cuts from this output, as the backend gave it: the
+    view lays a one-line JSON out itself and keeps its values' places the text's. Its head says the way down, each
+    level's part and chain, and a part pressed closes every viewer above that level; `Esc` closes the top one only.
+    *Keep for this field…* and *Save pipeline…* keep a level's own steps, never a `Take`.
 
   It belongs to no renderer: the XML view opens it, and Source opens it on a selection.
 -->
@@ -34,6 +43,8 @@
     fileName: string | null;
     /** Its line, for the title's line. */
     line: number | null;
+    /** A JSON value's path in what it was cut from (`data[0].value`): the way down names it so (#2983). */
+    jsonPath?: string;
   }
 </script>
 
@@ -42,17 +53,22 @@
 
   import TfDialog from "../settings/TfDialog.svelte";
   import TfValueKeep from "./TfValueKeep.svelte";
+  import TfValueSave from "./TfValueSave.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
   import TfPdf from "./TfPdf.svelte";
-  import TfLines from "../code/TfLines.svelte";
+  import TfLines, { type TextCut } from "../code/TfLines.svelte";
+  import Self from "./TfValueViewer.svelte";
+  import { docViewModule } from "./doc/doc-module";
+  import { nestedPorts, textBytes, viewerStart, type OpenHow, type Opens, type WayLevel } from "../../render/open-with";
   import { layers as sharedLayers, type Layers } from "../layers.svelte";
   import { push } from "../../shell/toasts.svelte";
   import { ipcErrorMessage } from "../../ipc";
   import type { CommandStep, NamedPipeline } from "../../ipc/app";
   import type { PipeRun, PipeStep } from "../../ipc/entity";
-  import { savedAs, sized, stepName } from "../../render/pipeline";
+  import { freeName, savedAs, sized, stepName, usesOf } from "../../render/pipeline";
+  import { rendererDefaults } from "../../render/defaults.svelte";
   import type { RenderPort } from "../../render/port";
-  import { endFor, sizeWord, sniffBytes, type End, type Guess } from "../../render/value-guess";
+  import { END_WORDS, endFor, endOf, sizeWord, sniffBytes, type End, type Guess } from "../../render/value-guess";
   import { offeredField } from "../../render/value-kept";
 
   let {
@@ -61,6 +77,8 @@
     guess = null,
     kept = null,
     first = null,
+    named = null,
+    defaults = rendererDefaults.list,
     pipelines,
     commands = [],
     run,
@@ -68,6 +86,7 @@
     keep,
     render,
     layers = sharedLayers,
+    way = [],
     onclose,
   }: {
     value: LookedAt;
@@ -77,8 +96,12 @@
     guess?: Guess | null;
     /** The chain kept for this field, where one is. */
     kept?: { pipeline: NamedPipeline; end: string } | null;
-    /** A chain to start on that is neither: a right-click's *Send it through*. */
+    /** A chain to start on that is neither: a right-click's *Open with ›* fixed step, or none (#2983). */
     first?: { steps: PipeStep[]; end: End | null } | null;
+    /** A saved pipeline to start on: a right-click's *Open with › ⟨name⟩* (#2983). */
+    named?: NamedPipeline | null;
+    /** The defaults per file pattern: what else uses a saved pipeline, said before it is changed. */
+    defaults?: readonly { pattern: string; pipeline: string | null }[];
     /** The named pipelines: *Keep* adds to them. */
     pipelines: readonly NamedPipeline[];
     commands?: readonly CommandStep[];
@@ -86,34 +109,42 @@
     run: (steps: PipeStep[]) => Promise<PipeRun>;
     /** *Download*: the output saved to Downloads as `name`; answers the path. `null` where nothing saves it: no *Download*. */
     save: ((steps: PipeStep[], name: string) => Promise<string>) | null;
-    /** Stores the named pipelines. */
+    /** Stores the named pipelines; answers them as stored. */
     keep: (list: ReturnType<typeof savedAs>) => Promise<unknown>;
     render: RenderPort;
     layers?: Layers;
+    /** The levels under this one, the file's first (#2983): its head's way down. None: this is the first. */
+    way?: readonly WayLevel[];
     onclose: () => void;
   } = $props();
 
-  const RENDERERS: readonly { id: End | "auto"; label: string }[] = [
-    { id: "auto", label: "As the bytes say" },
-    { id: "image", label: "Image" },
-    { id: "pdf", label: "PDF" },
-    { id: "xml", label: "XML view" },
-    { id: "json", label: "JSON view" },
-    { id: "text", label: "Text" },
-    { id: "hex", label: "Hex" },
-  ];
+  const RENDERERS = END_WORDS;
 
   // svelte-ignore state_referenced_locally
-  const start = kept !== null ? { steps: kept.pipeline.steps, end: kept.end as End } : first !== null ? first : guess !== null ? { steps: guess.steps, end: guess.end } : { steps: [] as PipeStep[], end: "text" as End };
+  const start: { steps: PipeStep[]; end: End | "auto" | null } =
+    named !== null
+      ? { steps: named.steps, end: endOf(named.end) }
+      : kept !== null
+        ? { steps: kept.pipeline.steps, end: kept.end as End }
+        : first !== null
+          ? first
+          : guess !== null
+            ? { steps: guess.steps, end: guess.end }
+            : { steps: [] as PipeStep[], end: "text" as End };
   let steps = $state<PipeStep[]>([...start.steps]);
   /** The renderer the person picked, or the one the chain started with; `auto` lets the bytes decide. */
   let picked = $state<End | "auto">(start.end ?? "auto");
   /** Where the chain came from, as the bar says it. */
   // svelte-ignore state_referenced_locally
-  let origin = $state<"kept" | "guess" | "given" | "edited" | "none">(kept !== null ? "kept" : first !== null ? "given" : guess !== null ? "guess" : "none");
+  let origin = $state<"named" | "kept" | "guess" | "given" | "edited" | "none">(named !== null ? "named" : kept !== null ? "kept" : first !== null ? "given" : guess !== null ? "guess" : "none");
   /** The name the chain is kept under: the field's kept chain, or the one kept from this dialog (the prop is as it opened). */
   // svelte-ignore state_referenced_locally
-  let keptName = $state<string | null>(kept?.pipeline.name ?? null);
+  let keptName = $state<string | null>(named?.name ?? kept?.pipeline.name ?? null);
+  /** The saved pipeline the chain stands for, and what it holds as saved: a change to the chain is told by it (#2983). */
+  // svelte-ignore state_referenced_locally
+  let tied = $state<{ id: string; name: string; steps: PipeStep[]; end: End | "auto" } | null>(
+    named !== null ? { id: named.id, name: named.name, steps: named.steps, end: endOf(named.end) } : kept !== null ? { id: kept.pipeline.id, name: kept.pipeline.name, steps: kept.pipeline.steps, end: kept.end as End } : null,
+  );
 
   const take = $derived<PipeStep>({ step: "take", from: value.from, to: value.to, read: value.read });
   let ran = $state.raw<PipeRun | null>(null);
@@ -173,20 +204,15 @@
     return () => URL.revokeObjectURL(url);
   });
 
-  /** The text drawn: laid out where it is JSON on one line, and a hex dump where it is bytes. */
+  /**
+   * The text drawn by lines: what came out as the backend gave it, or a hex dump where it is bytes. JSON and XML are the
+   * document view's, which lays a one-line document out itself: a part's bytes are the output's own (#2983).
+   */
   const shownText = $derived.by(() => {
     const o = out;
     if (o === null) return "";
     if (drawn === "hex") return hexDump(o.bytes.subarray(0, 64 * 1024)) + (o.size > 64 * 1024 ? `\n… ${sizeWord(o.size - 64 * 1024)} more` : "");
-    const text = o.text ?? new TextDecoder().decode(o.bytes);
-    if (drawn === "json" && !text.includes("\n") && text.length < 2 * 1024 * 1024) {
-      try {
-        return JSON.stringify(JSON.parse(text), null, 2);
-      } catch {
-        return text;
-      }
-    }
-    return text;
+    return o.text ?? new TextDecoder().decode(o.bytes);
   });
 
   function hexDump(bytes: Uint8Array): string {
@@ -216,7 +242,45 @@
   // The bar numbers steps after the value: the backend's index counts `Take` as step 1.
   const failedAt = $derived(failure === null ? null : failure.index - 1);
 
-  const status = $derived(origin === "kept" && keptName !== null ? `Kept as ${keptName}` : origin === "guess" ? "knobas's guess" : origin === "none" ? null : "Not kept");
+  /** Whether the chain or its renderer differs from the saved pipeline it stands for. */
+  const changed = $derived(tied !== null && (picked !== tied.end || JSON.stringify(steps) !== JSON.stringify(tied.steps)));
+  const status = $derived(
+    origin === "named" && keptName !== null
+      ? `Saved as ${keptName}`
+      : origin === "kept" && keptName !== null
+        ? `Kept as ${keptName}`
+        : origin === "guess"
+          ? "knobas's guess"
+          : origin === "none"
+            ? null
+            : tied !== null && changed
+              ? `Changed from ${tied.name}`
+              : "Not kept",
+  );
+
+  // ---- Level under level (#2983) ----
+  /** This level's chain as the way down says it: the saved pipeline's name while it stands as saved, else the steps. */
+  const chainWords = $derived(tied !== null && !changed ? [tied.name] : steps.map((s) => stepName(s, commands)));
+  /** How a level opened from what came out runs: after this one's `Take` and chain. */
+  const inner = $derived(nestedPorts({ run, save }, [take, ...steps]));
+  /** The way down to a level opened from here, given what closes it. */
+  const wayOn = (back: () => void): WayLevel[] => [...way, { part: value.jsonPath ?? value.name, chain: chainWords, back }];
+  /** The document view's ports: the next level's run, and its way down. */
+  const docPorts = $derived({ ...inner, way: wayOn });
+  /** A part of the text drawn, opened over this level; `null` while none is. */
+  let nested = $state<{ value: LookedAt; how: OpenHow } | null>(null);
+  let lines = $state<HTMLElement | null>(null);
+  function closeNested() {
+    nested = null;
+    lines?.focus({ preventScroll: true });
+  }
+  /** The text's selection or line, as the output's bytes: what a level opened from here takes. */
+  function textOpens(cut: TextCut): Opens[] {
+    const text = out?.text ?? null;
+    if (text === null || drawn !== "text") return [];
+    const part: LookedAt = { ...textBytes(text, cut.from, cut.to), read: "bytes", name: cut.what, field: null, length: cut.to - cut.from, fileName: null, line: cut.line };
+    return [{ what: cut.what, open: (how) => (nested = { value: part, how }) }];
+  }
 
   function change(next: PipeStep[]) {
     steps = next;
@@ -258,6 +322,43 @@
     }
   }
 
+  // ---- Save pipeline (#2983) ----
+  let naming = $state<string | null>(null);
+  let savingNamed = $state(false);
+  /** What else a saved pipeline is used for: the patterns whose default names it, the fields it is kept for. */
+  const usesOfId = (id: string) => {
+    const p = pipelines.find((one) => one.id === id);
+    return p === undefined ? [] : usesOf(p, defaults);
+  };
+  const saveOver = $derived(tied === null ? null : { name: tied.name, uses: usesOfId(tied.id) });
+  const nameTaken = $derived.by(() => {
+    const typed = naming?.trim().toLowerCase() ?? "";
+    const p = typed === "" ? undefined : pipelines.find((one) => one.name.toLowerCase() === typed);
+    return p === undefined ? null : { name: p.name, uses: usesOf(p, defaults) };
+  });
+  const canSave = $derived(tied === null ? steps.length > 0 || picked !== "auto" : changed);
+  function openSave() {
+    naming = tied === null ? "" : freeName(pipelines, tied.name);
+  }
+  async function doSave(how: "over" | "new") {
+    const name = how === "over" && tied !== null ? tied.name : (naming ?? "").trim();
+    if (name === "") return;
+    savingNamed = true;
+    try {
+      const stored = (await keep(savedAs(pipelines, name, steps, picked === "auto" ? null : picked))) as NamedPipeline[] | undefined;
+      const mine = stored?.find((p) => p.name.toLowerCase() === name.toLowerCase());
+      push({ text: `Saved as ${name}.` });
+      naming = null;
+      tied = { id: mine?.id ?? tied?.id ?? "", name, steps: [...steps], end: picked };
+      keptName = name;
+      origin = "named";
+    } catch (cause) {
+      push({ text: `Could not save it: ${ipcErrorMessage(cause)}`, tone: "err" });
+    } finally {
+      savingNamed = false;
+    }
+  }
+
   // ---- Download ----
   function downloadName(): string {
     if (value.fileName !== null && value.fileName !== "") return value.fileName;
@@ -283,9 +384,23 @@
   </button>
 {/snippet}
 
+{#snippet wayDown()}
+  <nav class="tf-dway" aria-label="The way down">
+    {#each way as level, i (i)}
+      <button type="button" class="tf-dway-part" title="Back to {level.part}: closes what was opened over it" onclick={level.back}>{level.part}</button>
+      {#each level.chain as word, k (k)}
+        <span class="tf-dway-sep" aria-hidden="true">›</span>
+        <span class="tf-dway-step">{word}</span>
+      {/each}
+      <span class="tf-dway-sep" aria-hidden="true">›</span>
+    {/each}
+    <span class="tf-dway-here" aria-current="location">{value.jsonPath ?? value.name}</span>
+  </nav>
+{/snippet}
+
 <TfDialog
   title={value.name}
-  subtitle={value.line === null ? path : `${path}, line ${value.line.toLocaleString("en")}`}
+  subtitle={way.length > 0 ? wayDown : value.line === null ? path : `${path}, line ${value.line.toLocaleString("en")}`}
   {onclose}
   {layers}
   className="tf-viewer tf-xv-dialog"
@@ -311,7 +426,7 @@
       onreset={() => {
         steps = [...start.steps];
         picked = start.end ?? "auto";
-        origin = kept !== null ? "kept" : guess !== null ? "guess" : "none";
+        origin = named !== null ? "named" : kept !== null ? "kept" : guess !== null ? "guess" : "none";
       }}
       edited={origin === "edited"}
       {commands}
@@ -319,12 +434,18 @@
     />
     <div class="tf-xv-flow" aria-live="polite">
       <span>{flow}</span>
-      {#if value.field !== null && keeping === null && origin !== "kept"}
+      {#if canSave && naming === null && keeping === null}
+        <button type="button" class="tf-btn tf-sm tf-ghost" onclick={openSave}>Save pipeline…</button>
+      {/if}
+      {#if value.field !== null && keeping === null && naming === null && origin !== "kept"}
         <button type="button" class="tf-btn tf-sm tf-ghost" onclick={openKeep}>Keep for this field…</button>
       {/if}
     </div>
     {#if keeping !== null}
       <TfValueKeep bind:keeping saving={storing} onkeep={() => void doKeep()} oncancel={() => (keeping = null)} />
+    {/if}
+    {#if naming !== null}
+      <TfValueSave bind:name={naming} over={changed ? saveOver : null} taken={nameTaken} saving={savingNamed} onsave={(how) => void doSave(how)} oncancel={() => (naming = null)} />
     {/if}
     <div class="tf-vstage" data-shows={failure !== null || refused !== null ? "missing" : drawn}>
       {#if refused !== null}
@@ -344,10 +465,39 @@
       {:else if drawn === "pdf"}
         {@const bytes = out.bytes}
         <TfPdf read={() => Promise.resolve(bytes)} size={out.size} {render} />
+      {:else if (drawn === "json" || drawn === "xml") && out.text !== null}
+        {@const text = out.text}
+        {@const kind = drawn}
+        <div class="tf-vdoc">
+          {#await docViewModule() then { default: TfDocView }}
+            {#key text}<TfDocView inline {text} {path} {kind} {render} values={docPorts} pipelines={{ list: pipelines, save: keep }} />{/key}
+          {/await}
+        </div>
       {:else}
         <div class="tf-xv-inline">
-          <TfLines text={shownText} path={drawn === "xml" ? "value.xml" : drawn === "json" ? "value.json" : "value.txt"} {render} find="overlay" />
+          <TfLines text={shownText} path={drawn === "xml" ? "value.xml" : drawn === "json" ? "value.json" : "value.txt"} {render} find="overlay" opens={drawn === "text" ? textOpens : null} bind:code={lines} />
         </div>
+      {/if}
+      {#if nested !== null}
+        {@const start = viewerStart(nested.how)}
+        {#key nested}
+          <Self
+            value={nested.value}
+            {path}
+            named={start.named}
+            first={start.first}
+            {defaults}
+            {pipelines}
+            {commands}
+            run={inner.run}
+            save={inner.save}
+            {keep}
+            {render}
+            {layers}
+            way={wayOn(closeNested)}
+            onclose={closeNested}
+          />
+        {/key}
       {/if}
     </div>
   {/snippet}

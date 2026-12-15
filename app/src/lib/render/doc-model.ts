@@ -6,7 +6,7 @@
  * What crosses to the page is small and asked for: once, the fold table (a few columns); on a pick, the way down and
  * what the picked element holds; on leaving a file, its folds' names. The outline itself never crosses.
  */
-import { jsonByLine, jsonCrumbs, jsonExamples, jsonFoldRows, jsonFoldTable, jsonOnLine, jsonPicked, jsonRow, jsonValuesOn, layOutJson } from "./doc-json";
+import { jsonByLine, jsonCrumbs, jsonExamples, jsonFoldRows, jsonFoldTable, jsonOnLine, jsonPartsOn, jsonPicked, jsonRow, jsonValuesOn, layOutJson } from "./doc-json";
 import { jsonAt, jsonPathOf, jsonValue, readJson, stepsOf, type JsonOutline } from "./json-outline";
 import { XSI_NS } from "./xml-names";
 import { layOutXml } from "./doc-line";
@@ -70,6 +70,8 @@ export type DocCall =
   | { kind: "examples" }
   | { kind: "like"; line: number }
   | { kind: "values"; lines: number[]; all: boolean }
+  /** The parts *Open with ›* opens on these lines (#2983). */
+  | { kind: "parts"; lines: number[] }
   | { kind: "layout" }
   /** The lines of the nodes libxml2's findings name by their paths (the XML view's section 12): -1 where none. */
   | { kind: "places"; paths: (string | null)[] }
@@ -128,6 +130,28 @@ export interface ValueAt {
   said: { mime?: string; base64?: boolean };
   /** A name the document gives beside it: openTRANS's `FILE_NAME`, a `filename` attribute. */
   fileName: string | null;
+  /** A JSON value's path from its document's root (`data[0].value`), as the way down says it (#2983); none in XML. */
+  jsonPath?: string;
+}
+
+/**
+ * A part of the document on a line that *Open with ›* opens (#2983): where `Take` cuts it and how it reads it, as the
+ * value viewer's `LookedAt` names a value, and `what` it is as the menu says it (`details`, `@href`, `the object`).
+ */
+export interface PartAt {
+  what: string;
+  line: number;
+  /** Where its bytes are in the file, counted from after a byte-order mark. */
+  from: number;
+  to: number;
+  read: ValueAt["read"] | "bytes";
+  name: string;
+  field: string | null;
+  /** How long it is, in characters. */
+  length: number;
+  fileName: string | null;
+  /** A JSON part's path from its document's root (`data[0].value`), as the way down says it; none for the root or in XML. */
+  jsonPath?: string;
 }
 
 /** What *Copy ▾* copies of a query's results. */
@@ -427,6 +451,11 @@ export function answerDoc(sessions: DocSessions, session: number, call: DocCall)
     for (const line of call.lines) out[line] = valuesOn(k, line, call.all);
     return out;
   }
+  if (call.kind === "parts") {
+    const out: Record<number, PartAt[]> = {};
+    for (const line of call.lines) out[line] = partsOn(k, line);
+    return out;
+  }
   if (call.kind === "places") {
     // A finding is put on its line by its path, never by libxml2's line, which is 16 bits (past 65,535 every one says
     // 65,535) and is the file's own where knobas laid it out.
@@ -489,6 +518,12 @@ function answerJson(held: DocSessionState, call: DocCall): unknown {
     const src = k.origin ?? k;
     const out: Record<number, ValueAt[]> = {};
     for (const line of call.lines) out[line] = jsonValuesOn(o, k.byLine, line, call.all, (at) => byteAt(src, at), src.outline as JsonOutline);
+    return out;
+  }
+  if (call.kind === "parts") {
+    const src = k.origin ?? k;
+    const out: Record<number, PartAt[]> = {};
+    for (const line of call.lines) out[line] = jsonPartsOn(o, k.byLine, line, (at) => byteAt(src, at), src.outline as JsonOutline);
     return out;
   }
   if (call.kind === "jsonRows") {
@@ -686,5 +721,32 @@ export function valuesOn(k: Kept, line: number, all: boolean): ValueAt[] {
   }
   // With `all`, the text first: Space looks at what the line holds.
   if (all) out.sort((a, b) => (a.read === b.read ? 0 : a.read === "xml_text" ? -1 : 1));
+  return out;
+}
+
+/**
+ * The parts *Open with ›* opens on a line of an XML document (#2983): the element that starts on it, whole with its
+ * markup where it holds elements (so XPath runs on it alone), else its text where it has some; then each of its
+ * attributes but a namespace declaration, short ones too: knobas can't know which a pipeline fits. In a layout, the
+ * places are the file's as written.
+ */
+export function partsOn(k: Kept, line: number): PartAt[] {
+  const o = k.outline as XmlOutline;
+  const el = nodeOnLine(o, k.byLine, line);
+  if (el <= 0 || o.line[el] !== line) return [];
+  const src = k.origin ?? k;
+  const so = src.outline as XmlOutline;
+  const name = nameOf(o, el);
+  const field = namePathOf(o, el);
+  const out: PartAt[] = [];
+  const part = (what: string, from: number, to: number, read: PartAt["read"], f: string) =>
+    out.push({ what, line, from: byteAt(src, from), to: byteAt(src, to), read, name: what, field: f, length: to - from, fileName: null });
+  if (o.kids[el]! > 0) part(name, so.start[el]!, so.end[el]!, "bytes", field);
+  else if (so.close[el]! > so.open[el]!) part(name, so.open[el]!, so.close[el]!, "xml_text", field);
+  for (let a = o.a0[el]!, e = a + o.an[el]!; a < e; a += 1) {
+    const n = o.names[o.aName[a]!]!;
+    if (n === "xmlns" || n.startsWith("xmlns:")) continue;
+    part(`@${n}`, so.aStart[a]!, so.aEnd[a]!, "xml_attribute", `${field}/@${n}`);
+  }
   return out;
 }
