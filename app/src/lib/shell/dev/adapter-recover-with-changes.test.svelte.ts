@@ -173,6 +173,32 @@ test("with the source silent Recover fails at once and keeps the edit; one with 
   expect(field(name).value).toBe("released again");
 });
 
+/** The question asked before the address changes, with its buttons; `null` while none is asked. */
+const leaveAsked = (): string | null => {
+  const open = dialog();
+  return open === null ? null : `${text(open.querySelector("h2"))} [${[...open.querySelectorAll("button")].map(text).filter(Boolean).join(", ")}]`;
+};
+
+test("Back with a changed variable asks Discard your changes?: Stay keeps the edit, Discard leaves the form", async () => {
+  await openForm();
+  const name = variable();
+  type(field(name), "released");
+  const at = location.hash;
+  key("[", { metaKey: true });
+  await until(() => leaveAsked() !== null, "Back asked nothing");
+  expect(leaveAsked()).toBe("Discard your changes? [Stay, Discard]");
+  press(dialogButton("Stay"));
+  expect(location.hash).toBe(at);
+  expect(field(name).value, "the edit as it was").toBe("released");
+
+  key("[", { metaKey: true });
+  await until(() => leaveAsked() !== null, "Back asked nothing the second time");
+  press(dialogButton("Discard"));
+  await until(() => !location.hash.includes("tab=recover"), "Discard never went back");
+  expect(location.hash).toContain(`transfer/${WAITING}`);
+  expect(sent, "nothing sent").toEqual([]);
+});
+
 test("a transfer that isn't waiting shows the note on the form's address", async () => {
   sent.length = 0;
   down = false;

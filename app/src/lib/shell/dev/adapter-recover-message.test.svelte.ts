@@ -227,6 +227,36 @@ test("an edit made in UTF-8 on bytes that aren't keeps Read as Windows-1252…, 
   expect(recoverOff()).toBe("Change a field to save.");
 });
 
+/** The question asked before the address changes, with its buttons; `null` while none is asked. */
+const leaveAsked = (): string | null => {
+  const open = dialog();
+  return open === null ? null : `${text(open.querySelector("h2"))} [${[...open.querySelectorAll("button")].map(text).filter(Boolean).join(", ")}]`;
+};
+
+test("Back with a changed loose file asks Discard your changes?: Stay keeps the edit, Discard leaves the form", async () => {
+  await openForm();
+  press(button(message("ordersOut"), "Edit"));
+  await until(() => editor("ordersOut") !== null, "the editor never opened");
+  press(button(opened("ordersOut"), "Read as Windows-1252"));
+  flushSync();
+  type(editor("ordersOut")!, editor("ordersOut")!.value.replace("Müller GmbH", "Müller-Bäcker GmbH"));
+  editor("ordersOut")!.blur();
+  const at = location.hash;
+  key("[", { metaKey: true });
+  await until(() => leaveAsked() !== null, "Back asked nothing");
+  expect(leaveAsked()).toBe("Discard your changes? [Stay, Discard]");
+  press(dialogButton("Stay"));
+  expect(location.hash).toBe(at);
+  expect(markOf("ordersOut")).toBe("changed");
+  expect(editor("ordersOut")!.value, "the edit as it was").toContain("Müller-Bäcker GmbH");
+
+  key("[", { metaKey: true });
+  await until(() => leaveAsked() !== null, "Back asked nothing the second time");
+  press(dialogButton("Discard"));
+  await until(() => !location.hash.includes("tab=recover"), "Discard never went back");
+  expect(sent, "nothing sent").toEqual([]);
+});
+
 /**
  * A browser store that keeps what is set in it, for a test to look into (as `adapter-form`'s): the test environment
  * has none of its own, and the app reaches `localStorage` and `sessionStorage` where it writes, never earlier.
