@@ -685,6 +685,17 @@ const LOOPS: [(&str, &str, &str, &str); 4] = [
     ("Seal", "Seal", "Customs seal", "once for each customs hold"),
 ];
 
+/// What the loop that step `step` of the yard is says it runs over
+/// ([`LOOPS`]), where it is one (#2976): what the steps bar hands as a
+/// step's `loop`, a `Count`'s and a `Tally`'s by their flow. `None` for a
+/// step that is no loop.
+pub(crate) fn loop_line(step: &str) -> Option<&'static str> {
+    LOOPS
+        .iter()
+        .find(|(name, ..)| *name == step)
+        .map(|(.., line)| *line)
+}
+
 /// Whether `span` is the loop that found nothing (#2946): it is passed
 /// nothing and hands nothing back.
 fn found_nothing(span: &Span) -> bool {

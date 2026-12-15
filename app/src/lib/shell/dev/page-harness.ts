@@ -532,7 +532,7 @@ export const stepPanel = (): { heading: string; values: string[][]; loop: string
 
 /** The headings of *Step by step*'s panel's sections (#2944, #2947), in the order they stand: the item's values first. */
 export const stepPanelSections = (): string[] => {
-  const panel = shown()?.querySelector<HTMLElement>('aside[aria-label^="Values of the"]');
+  const panel = shown()?.querySelector<HTMLElement>("aside.tf-sbs-panel");
   return [...(panel?.querySelectorAll<HTMLElement>("h3, h4") ?? [])].map(text);
 };
 

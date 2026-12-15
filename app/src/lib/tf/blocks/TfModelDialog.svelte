@@ -12,6 +12,8 @@
     every other key. `J` and `K` walk the marks in the order the adapter sent them (the page's keys, which this dialog's
     win while it is open: `TfAdapterPage.svelte`). `Esc` closes it and changes nothing.
   - A legend says what a number, `×n` and the ring mean.
+  - **Its heading** is the block's `heading` where the adapter hands one (*The model, version 12*), else its button's
+    words (#2976). An SVG is drawn as large as the room allows (`TfPicture`'s `grow`).
 -->
 <script lang="ts" module>
   /** The dialog as the page's keys reach it (#2949): `J`, `K` and `Enter`, which win over every other key of the page while it is open. */
@@ -90,13 +92,13 @@
   {/if}
 {/snippet}
 
-<TfDialog title={block.dialog ?? ""} subtitle="A numbered mark is a step this {item} reached. Press one to pick it." {onclose} className="tf-viewer tf-model" actions={hint}>
+<TfDialog title={block.heading ?? block.dialog ?? ""} subtitle="A numbered mark is a step this {item} reached. Press one to pick it." {onclose} className="tf-viewer tf-model" actions={hint}>
   {#snippet body()}
     <div class="tf-model-body">
       <!-- Focus arrives on the picture, not on ×, so `Enter` straight after `M` goes to the step (spec #2939). -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex: a scroller takes focus so the arrows scroll it (arrival focus, design system Dialogs) -->
       <div class="tf-model-picture" tabindex="0" data-arrive role="region" aria-label="The picture">
-        <TfPicture file={block.file} width={block.width ?? null} height={block.height ?? null} {marks} {reads} hrefAt={(to) => hrefAt("", to) ?? ""} {picked} onpick={(n) => (chosen = n)} ringed={(one) => ring.has(one)} />
+        <TfPicture file={block.file} width={block.width ?? null} height={block.height ?? null} {marks} {reads} hrefAt={(to) => hrefAt("", to) ?? ""} {picked} onpick={(n) => (chosen = n)} ringed={(one) => ring.has(one)} grow />
         {#if mark?.detail === undefined}{@render goes()}{/if}
       </div>
       {#if mark !== null && mark.detail !== undefined}

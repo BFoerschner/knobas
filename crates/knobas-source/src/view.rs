@@ -463,7 +463,11 @@ impl SourceView {
                         step.name
                     ));
                 }
-                if step.looped.as_ref().is_some_and(|line| line.trim().is_empty()) {
+                if step
+                    .looped
+                    .as_ref()
+                    .is_some_and(|line| line.trim().is_empty())
+                {
                     return Err(format!(
                         "step {:?} has a blank `loop`: say what it loops over, or leave it out for a step \
                          that is no loop",
@@ -992,7 +996,10 @@ impl SourceView {
                 continue;
             };
             let LooseFile { key, path, .. } = file;
-            if heading.as_ref().is_some_and(|words| words.trim().is_empty()) {
+            if heading
+                .as_ref()
+                .is_some_and(|words| words.trim().is_empty())
+            {
                 return Err(format!(
                     "picture {:?} has a blank `heading`: leave it out to head the dialog with its \
                      button's words",
@@ -4736,6 +4743,7 @@ mod tests {
                         label: String::new(),
                         kind: ColumnKind::State,
                         width: Some(Size::Pixels { px: 26 }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Transfer".into(),
@@ -4744,16 +4752,19 @@ mod tests {
                             least: 160,
                             most: Some(220),
                         }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Lane".into(),
                         kind: ColumnKind::Text,
                         width: Some(Size::Fraction { fr: 2 }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Container".into(),
                         kind: ColumnKind::Mono,
                         width: Some(Size::Wrap { px: 120 }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Step".into(),
@@ -4762,36 +4773,43 @@ mod tests {
                             least: 90,
                             most: None,
                         }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Moves".into(),
                         kind: ColumnKind::Number,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Started".into(),
                         kind: ColumnKind::Instant,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Took".into(),
                         kind: ColumnKind::Duration,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Manifest".into(),
                         kind: ColumnKind::Size,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Called".into(),
                         kind: ColumnKind::Chip,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Ran".into(),
                         kind: ColumnKind::Span,
                         width: None,
+                        grain: None,
                     },
                 ],
                 rows: vec![TableRow {
@@ -5047,6 +5065,7 @@ mod tests {
                             .into(),
                         ),
                         passes: vec![],
+                        looped: None,
                     },
                     Step {
                         name: "Weigh".into(),
@@ -5069,6 +5088,7 @@ mod tests {
                                 state: None,
                             },
                         ],
+                        looped: None,
                     },
                 ],
                 window: Some(ViewWindow {
@@ -5246,6 +5266,7 @@ mod tests {
                 }),
                 keys: vec!["container".into()],
                 unset: vec!["sealedBy".into()],
+                values: None,
             },
             Block::Picture {
                 file: LooseFile {
@@ -5282,6 +5303,7 @@ mod tests {
                     }),
                 }],
                 dialog: Some("Model".into()),
+                heading: None,
             },
             Block::Form {
                 item: Some("yard:lane-reefer".into()),
@@ -8548,7 +8570,10 @@ mod tests {
         };
         assert_eq!(said("once for each box"), Ok(()));
         let error = said(" ").unwrap_err();
-        assert!(error.contains(r#"step "Weigh" has a blank `loop`"#), "{error}");
+        assert!(
+            error.contains(r#"step "Weigh" has a blank `loop`"#),
+            "{error}"
+        );
         let stray = view(vec![
             step("Load", Some(&[("tab", "trace")])),
             step("Weigh", Some(&[("tab", "trace"), ("at", "3")])),
@@ -8613,6 +8638,7 @@ mod tests {
                         tip: "Weigh, step".into(),
                         state: None,
                         passes: serde_json::from_value(passes).expect("passes"),
+                        looped: None,
                     }],
                     window: None,
                 }],

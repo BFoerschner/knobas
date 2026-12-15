@@ -335,6 +335,9 @@ const LOOPS: [string, string, string, string][] = [
   ["Seal", "Seal", "Customs seal", "once for each customs hold"],
 ];
 
+/** What the loop that step `step` of the yard is runs over (#2976), as the fixture's `variables::loop_line`: a step's `loop` on the bar. */
+export const loopLine = (step: string): string | undefined => LOOPS.find(([name]) => name === step)?.[3];
+
 /** Whether `span` is the loop that found nothing (#2946), as the fixture's `variables::found_nothing`: passed nothing, handing nothing back. */
 const foundNothing = (span: Span): boolean => span.pass === null && span.label === "Seal";
 

@@ -6,7 +6,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import { pageSwitches } from "../../tf/adapter-page/page-switches.svelte";
-import { key, openStepByStep, stepByStep, stepPanel, stepSwitches, until, usePageHarness, YARD } from "./page-harness";
+import { changes, key, openStepByStep, shown, stepByStep, stepPanel, stepSwitches, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 afterEach(() => vi.restoreAllMocks());
@@ -97,4 +97,28 @@ test("Clock times, Every step open and the panel do what they say, and are kept 
   await until(() => stepByStep().some(([, name]) => name!.startsWith("Pick")), "the transfer never drew again");
   expect(stepSwitches()).toEqual(["Clock times*", "Only problems", "Every step open*", "Values of the transfer"]);
   expect(stepByStep.unfolded().length).toBeGreaterThanOrEqual(5);
+});
+
+test("a block that names its values in its own word says it in the panel, its switch and Changes' choice; a step's groups keep the kind's (#2976)", async () => {
+  const worded = (handlers: Handlers): Handlers => {
+    const word = (view: unknown) => {
+      for (const block of (view as { sections?: { blocks: { type: string; values?: string }[] }[] } | null)?.sections?.flatMap((section) => section.blocks) ?? []) {
+        if (block.type === "values_by_step") block.values = "Transfer variables";
+      }
+      return view;
+    };
+    return { ...handlers, page_view: async (args: Record<string, unknown>) => word(await handlers["page_view"]!(args)), page_held: async (args: Record<string, unknown>) => word(await handlers["page_held"]!(args)) };
+  };
+  await openStepByStep(LOAD, "", worded);
+  expect(stepSwitches()).toEqual(["Clock times", "Only problems", "Every step open", "Transfer variables*"]);
+  const pill = [...(stepByStep.element()?.querySelectorAll<HTMLElement>(".tf-sbs-bar .tf-fchips button") ?? [])].at(-1)!;
+  expect(pill.title).toBe("Show the transfer variables beside the steps");
+  expect(stepPanel()?.heading).toBe("Transfer variables at the end");
+  expect(stepByStep.element()?.querySelector("aside.tf-sbs-panel")?.getAttribute("aria-label")).toBe("Transfer variables");
+  await stepByStep.press("1");
+  expect(stepByStep.groups().map(({ heading }) => heading)).toContain("= Set in the transfer 2");
+
+  location.hash = `${YARD}/transfer/${LOAD}?tab=changes`;
+  await until(() => changes().length > 0, "the changes never drew");
+  expect([...(shown()?.querySelectorAll<HTMLElement>(".tf-chg-bar .tf-seg button") ?? [])].map(text)).toEqual(["Everything", "Transfer variables"]);
 });

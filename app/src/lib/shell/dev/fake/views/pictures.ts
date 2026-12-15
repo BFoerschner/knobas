@@ -70,6 +70,7 @@ export function modelOf(transfer: string, flow: string, trace: readonly Entry[])
   const block: Extract<ViewBlock, { type: "picture" }> = {
     type: "picture",
     dialog: DIALOG,
+    heading: `The ${flow} flow, as the yard runs it`,
     file: { key: `${KEY}${flow.toLowerCase()}`, path: `${flow}/model`, content_type: "image/png", size: pictureBytes(flow).length, unchanging: true },
     width,
     height,

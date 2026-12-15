@@ -5,8 +5,10 @@
  * measures the names and calls these.
  */
 
-import type { Step, Tone } from "../ipc/entity";
-import { counted, thousands } from "./counted";
+import type { Step, StepPass, Tone } from "../ipc/entity";
+import type { ViewState } from "./adapter-page/address";
+import { ringed } from "./blocks/model";
+import { thousands } from "./counted";
 import { labelOrPass } from "./pass-name";
 
 /**
@@ -54,9 +56,10 @@ type BlockSegment = BarSegment & { step: Step };
 
 /**
  * A *Steps* block's steps as the bar's segments (#2792), in order, each an equal share before fitting. A loop (#2865) is
- * one segment, in the tone of its last pass, its name followed by how many ran. It takes the root of their number in
+ * one segment, in the tone of its last pass, its name followed by how many ran as *Step by step*'s row says it, `×10`
+ * (#2976); one the adapter names a `loop` that ran none says `×0`, in its own tone, its loop line after its tip. It takes the root of their number in
  * shares, so its ticks have room and a hundred passes still leave the other steps theirs. A bar drawn from a `part` of a
- * longer whole holds the passes of that part alone, and says so: *125 passes shown* of a loop that ran 130 times.
+ * longer whole holds the passes of that part alone, and says so: *×125 shown* of a loop that ran 130 times.
  */
 export function blockSegments(steps: readonly Step[], part = false): BlockSegment[] {
   const shares = steps.map((step) => Math.sqrt(Math.max(1, step.passes?.length ?? 1)));
@@ -66,14 +69,17 @@ export function blockSegments(steps: readonly Step[], part = false): BlockSegmen
     const [x, width] = [(before / all) * 100, (shares[i]! / all) * 100];
     before += shares[i]!;
     const last = step.passes?.at(-1);
-    if (step.passes === undefined || last === undefined) return { name: step.name, state: TONE_SEGMENT[step.tone], tip: step.tip, x, width, step };
-    const ran = `${counted(step.passes.length, "pass", "passes", thousands)}${part ? " shown" : ""}`;
+    // A loop's line is said after its tip (#2976), so the adapter leaves it out of the tip.
+    const tip = step.loop === undefined ? step.tip : `${step.tip} · ${step.loop}`;
+    const ran = `×${thousands(step.passes?.length ?? 0)}${part ? " shown" : ""}`;
+    // A step the adapter says is a loop that ran no pass is one still, `×0` in its own tone (#2976).
+    if (step.passes === undefined || last === undefined) return { name: step.loop === undefined ? step.name : `${step.name} ${ran}`, state: TONE_SEGMENT[step.tone], tip, x, width, step };
     // A tick the adapter leaves unnamed is *pass 87*, by the number it hands (#2962).
     const passes = step.passes.map((pass) => {
       const told = labelOrPass(pass);
       return { state: TONE_SEGMENT[pass.tone], tip: pass.tip === undefined ? told : `${told}: ${pass.tip}` };
     });
-    return { name: `${step.name} · ${ran}`, state: TONE_SEGMENT[last.tone], tip: step.tip, x, width, step, passes };
+    return { name: `${step.name} ${ran}`, state: TONE_SEGMENT[last.tone], tip, x, width, step, passes };
   });
 }
 
@@ -148,3 +154,16 @@ const COMMAND = /^(?:\.{0,2}\/|(?:cargo|npm|npx|pnpm|yarn|make|just|docker|go|gr
 export function isCommand(name: string): boolean {
   return COMMAND.test(name);
 }
+
+/**
+ * The steps and passes of a *Steps* bar open at an address of view state `at` (#2976): each whose every key holds the
+ * address's value, by the rule the model dialog's ring keeps (`model.ts`), so a pass `9/27` keeps its loop `9` open
+ * where nothing equals. A segment is drawn open where it or one of its passes is. knobas compares; the adapter hands
+ * each step the state that leads to it on the tab it is drawn on.
+ */
+export function openSteps(steps: readonly Step[], at: ViewState): Set<Step | StepPass> {
+  return ringed<Step | StepPass>(steps.flatMap((step) => [step, ...(step.passes ?? [])]), at);
+}
+
+/** Every key the states of `steps` and their passes name: what {@link openSteps} reads of an address. */
+export const stateKeys = (steps: readonly Step[]): string[] => [...new Set(steps.flatMap((step) => [step, ...(step.passes ?? [])]).flatMap((one) => Object.keys(one.state ?? {})))];

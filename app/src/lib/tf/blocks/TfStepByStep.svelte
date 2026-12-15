@@ -67,7 +67,7 @@
     type StepGroups,
     type StepRow,
   } from "./step-by-step";
-  import { type ValuesBlock } from "./values-by-step";
+  import { ownWords, type ValuesBlock } from "./values-by-step";
   import TfWindowPart from "./TfWindowPart.svelte";
   import { rowPressed } from "./values-views";
 
@@ -98,6 +98,8 @@
   /** With every step open, the rows a press closed, by key: they open again with the switch. */
   const closed = new SvelteSet<string>();
 
+  /** What the item's own values are called (#2976): the source's word, or *Values of the transfer*. */
+  const own = $derived(ownWords(block, item));
   const rows = $derived(stepRows(block));
   /** The steps drawn: every one, or with *Only problems* those with a problem (#2945). */
   const drawn = $derived(problemRows(rows, problems));
@@ -220,7 +222,7 @@
           {@render pill("step_by_step.clock", clock, "Clock times", "Say when each step began on the clock, not since the run began")}
           {@render pill("step_by_step.problems", problems, "Only problems", "Show only the steps with an error or a warning")}
           {@render pill("step_by_step.every", every, "Every step open", "Open every step and pass")}
-          {@render pill("step_by_step.panel", paneled, `Values of the ${item}`, `Show the ${item}'s values beside the steps`)}
+          {@render pill("step_by_step.panel", paneled, own.heading, own.title)}
         </div>
       {/if}
       {#if keys !== null && rows.length > 0}{@render stepKeys(keys)}{/if}
@@ -256,7 +258,7 @@
         {/each}
       </tbody>
     </table>
-    {#if panel !== null}<TfStepPanel {panel} {item} {hrefOf} />{/if}
+    {#if panel !== null}<TfStepPanel {panel} heading={own.heading} {hrefOf} />{/if}
   </div>
 </div>
 

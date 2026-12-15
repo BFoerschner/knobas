@@ -18,19 +18,19 @@
 
   let {
     panel,
-    item,
+    heading,
     hrefOf,
   }: {
     panel: Panel;
-    /** The word of the item's kind, which the heading names it by: *Values of the transfer*. */
-    item: string;
+    /** What the item's own values are called (`ownWords`, #2976): *Values of the transfer*, or the source's *Process variables*. */
+    heading: string;
     hrefOf: (opens: PageLink) => string | null;
   } = $props();
 </script>
 
-<aside class="tf-sbs-panel" aria-label="Values of the {item}">
+<aside class="tf-sbs-panel" aria-label={heading}>
   <header>
-    <h3>Values of the {item}</h3>
+    <h3>{heading}</h3>
     <span class="tf-sbs-as">{panel.heading}</span>
   </header>
   {#if panel.values.length === 0}

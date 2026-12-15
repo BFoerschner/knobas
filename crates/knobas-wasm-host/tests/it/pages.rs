@@ -1781,11 +1781,13 @@ fn as_before_1_16(view: &mut SourceView) {
                             label: "Flow".into(),
                             kind: ColumnKind::Text,
                             width: Some(Size::Wrap { px: 64 }),
+                            grain: None,
                         },
                         (_, ColumnKind::Span) => TableColumn {
                             label: "Started".into(),
                             kind: ColumnKind::Instant,
                             width: px(84),
+                            grain: None,
                         },
                         ("Transfer", _) => TableColumn {
                             width: Some(Size::Between {
@@ -2876,6 +2878,7 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
         height,
         marks,
         dialog: None,
+        heading: None,
     }) = view.every_block().pop().cloned()
     else {
         panic!("a picture: {view:?}");

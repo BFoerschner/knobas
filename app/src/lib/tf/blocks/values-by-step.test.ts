@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { cellTip, columnEdges, columnWidth, gridCells, gridWidth, NAMES, scrolledOver, scrolledTo, widened } from "./values-grid";
-import { focusColumn, heldAt, sinceBefore, valueRows, windowLinks, writesIn, type ValueRow } from "./values-by-step";
+import { focusColumn, heldAt, ownWords, sinceBefore, valueRows, windowLinks, writesIn, type ValueRow } from "./values-by-step";
 
 const said = (words: string): HeldValue => ({ type: "text", text: words });
 const column = (label: string, first: number, last = first): ValueColumn => ({ label, tone: "ok", first, last });
@@ -150,4 +150,10 @@ test("a window's links lead to the address with each one's state, earlier first,
   expect(windowLinks({ later }, hrefAt)).toEqual([{ label: "Read the newest", href: "#/page?" }]);
   expect(windowLinks({}, hrefAt)).toEqual([]);
   expect(windowLinks({ earlier, later }, null), "a detail has no view state to lead by").toEqual([]);
+});
+
+test("the item's own values are said in knobas' words by the kind, or in the source's where it hands its own (#2976)", () => {
+  expect(ownWords({}, "transfer")).toEqual({ heading: "Values of the transfer", title: "Show the transfer's values beside the steps", choice: "The transfer's values" });
+  expect(ownWords({ values: "Process variables" }, "process")).toEqual({ heading: "Process variables", title: "Show the process variables beside the steps", choice: "Process variables" });
+  expect(ownWords({ values: "BPMN variables" }, "process").title, "a capital that names something stays").toBe("Show the BPMN variables beside the steps");
 });

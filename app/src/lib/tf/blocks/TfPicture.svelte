@@ -10,6 +10,9 @@
     a box scale with the picture, the line keeps its width. One that names none is its box's outline. Its label and count
     stand on a badge where the shape begins, which keeps its size. Its tip, where the source gives one, is said on hover
     and is its name, as a step's is. One that names a view state is a link to it, pressed anywhere in its box.
+  - **In the model dialog an SVG grows** (`grow`, #2976): as large as the dialog's room allows, its width or its height
+    whichever it meets first, from the view's size before the bytes come. A vector loses nothing scaled up; a PNG, JPEG
+    or GIF still stands at its own size there, and every picture inline does.
   - **Its size** is the view's where it names one, and its room is kept before the bytes come; else the image's own, and
     it is marked once that is known.
   - **No image**: too large, gone, refused or no image at all is a line in its place saying why, as the viewer's.
@@ -41,6 +44,7 @@
     onpick,
     picked = null,
     ringed = () => false,
+    grow = false,
   }: {
     file: LooseFile;
     /** The picture's own size in pixels, where the source knows it. */
@@ -56,6 +60,8 @@
     picked?: number | null;
     /** Whether the ring stands on a mark: the dialog's, on the step the address is on, then on the one the reader picked. */
     ringed?: (mark: PictureMark) => boolean;
+    /** In the model dialog (#2976): an SVG is drawn as large as the room allows, not at its own size. */
+    grow?: boolean;
   } = $props();
 
   /** The marks in the order they are drawn, each with its place: the ringed ones last, on top (#2949). */
@@ -117,9 +123,11 @@
       if (to === null) return;
       node.style.setProperty("--tf-picture-w", `${to.width}px`);
       node.style.setProperty("--tf-picture-ratio", `${to.width} / ${to.height}`);
+      node.style.setProperty("--tf-picture-aspect", String(to.width / to.height));
       return () => {
         node.style.removeProperty("--tf-picture-w");
         node.style.removeProperty("--tf-picture-ratio");
+        node.style.removeProperty("--tf-picture-aspect");
       };
     };
   }
@@ -155,7 +163,7 @@
 {:else if got.kind === "line"}
   <p class="tf-banner tf-info tf-bnote tf-picture-why" role="status">{got.why}</p>
 {:else}
-  <div class="tf-picture" {@attach sizedTo(size)}>
+  <div class={["tf-picture", { "tf-picture-grow": grow && type === "image/svg+xml" }]} {@attach sizedTo(size)}>
     <div class="tf-picture-room">
       {#if got.kind === "image"}
         <img

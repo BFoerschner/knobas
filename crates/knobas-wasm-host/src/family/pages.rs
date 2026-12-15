@@ -835,7 +835,10 @@ mod tests {
         let (columns, mut rows) = rows_of(&view);
         let mut fine = rows_of(&table_of_chips()).0;
         assert_eq!(fine[4].grain.take().as_deref(), Some("second"));
-        assert_eq!(columns, fine, "every column kept, its grain dropped (#2976)");
+        assert_eq!(
+            columns, fine,
+            "every column kept, its grain dropped (#2976)"
+        );
         let bare = [None, None, Some(ViewValue::Number { number: 4 }), None];
         assert_eq!(rows[0].cells, bare);
 
@@ -1079,8 +1082,7 @@ mod tests {
             },
             &mut view,
         );
-        let Some(knobas_source::view::Block::Steps { steps, .. }) = view.every_block().pop()
-        else {
+        let Some(knobas_source::view::Block::Steps { steps, .. }) = view.every_block().pop() else {
             panic!("the bar");
         };
         assert_eq!(steps[0].looped, None, "dropped before 1.16.0");
@@ -1124,7 +1126,11 @@ mod tests {
         let blocks = view.every_block();
         let json = serde_json::to_value(blocks.last().expect("the picture")).expect("json");
         assert_eq!(json.get("dialog"), None, "{json}");
-        assert_eq!(json.get("heading"), None, "its heading with it (#2976): {json}");
+        assert_eq!(
+            json.get("heading"),
+            None,
+            "its heading with it (#2976): {json}"
+        );
         assert_eq!(json["marks"][0].get("detail"), None, "{json}");
         assert_eq!(
             json["marks"][0]["state"]["step"][0], "0",

@@ -410,6 +410,10 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-chg-bar { position: static; flex-wrap: wrap; gap: 6px var(--control-gap); margin: 0 0 8px; padding: 0; border: 0; background: none; }
 .tf-chg-bar .tf-vbs-says, .tf-chg-bar .tf-vbs-part { margin: 0; padding: 0; }
 .tf-chg-sum { width: 44%; color: var(--ink-2); }
+/* The legend of the counts' tints (#2976), at the bar's right, quiet. */
+.tf-chg-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 0 auto; padding: 0; list-style: none; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-chg-legend > li { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.tf-chg-legend .tf-chg-n { min-width: 1em; text-align: center; }
 .tf-chg-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .tf-chg-set { flex: 0 1 auto; min-width: 0; margin-right: 4px; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .tf-chg-n { flex: none; display: inline-block; padding: 0 6px; border-radius: 4px; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 18px; }
@@ -577,6 +581,9 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-model-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
 .tf-model-picture { min-width: 0; padding: 16px; overflow: auto; }
 .tf-model-picture > .tf-picture { margin: 0 auto; }
+/* An SVG in the dialog grows to its room (#2976): as wide as the picture's area, and no taller than the dialog leaves it
+   under its head and the legend, whichever it meets first. Its plate's padding and edge are the 34 px. */
+.tf-model-picture > .tf-picture.tf-picture-grow { max-width: calc(var(--tf-picture-aspect, 1) * (var(--tf-dialog-max) - 230px) + 34px); }
 .tf-model-pane { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-left: 1px solid var(--rule); background: var(--sheet); }
 .tf-model-pane > h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: calc(var(--t-md) * var(--fs)); font-weight: 600; }
 .tf-model-pane .tf-item-facts { margin: 0; }

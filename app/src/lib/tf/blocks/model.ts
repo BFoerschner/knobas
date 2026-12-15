@@ -13,7 +13,7 @@ import type { ViewState } from "../adapter-page/address";
  * hold a slash for another reason (`src/lib`) rings its own mark, never the one of `src` beside it. knobas compares; the
  * adapter sends nothing for it.
  */
-export function ringed(marks: readonly PictureMark[], state: ViewState): Set<PictureMark> {
+export function ringed<T extends Opens>(marks: readonly T[], state: ViewState): Set<T> {
   const by = (holds: (held: string, value: string) => boolean) => new Set(marks.filter((mark) => rings(mark, state, holds)));
   const equal = by((held, value) => held === value);
   return equal.size > 0 ? equal : by((held, value) => held === value || held.startsWith(`${value}/`));
@@ -23,12 +23,15 @@ export function ringed(marks: readonly PictureMark[], state: ViewState): Set<Pic
  * The marks the ring stands on once the reader picked `mark` (a press, `J` or `K`): it moves with the pick, onto every
  * mark of the step `mark` names (a loop's three while one is picked), or onto `mark` alone where it names none.
  */
-export function ringedPick(marks: readonly PictureMark[], mark: PictureMark): Set<PictureMark> {
+export function ringedPick<T extends Opens>(marks: readonly T[], mark: T): Set<T> {
   return Object.keys(mark.state ?? {}).length > 0 ? ringed(marks, mark.state!) : new Set([mark]);
 }
 
+/** What the ring is reckoned of: a mark, or a step or a pass of a *Steps* bar (#2976), each by the view state it opens. */
+type Opens = { state?: Record<string, string[]> | undefined };
+
 /** Whether `mark` opens something and every key it names holds its values at `state`, each by `holds`. */
-function rings(mark: PictureMark, state: ViewState, holds: (held: string, value: string) => boolean): boolean {
+function rings(mark: Opens, state: ViewState, holds: (held: string, value: string) => boolean): boolean {
   const named = Object.entries(mark.state ?? {});
   return named.length > 0 && named.every(([key, values]) => (state[key] ?? []).length === values.length && values.every((value, n) => holds(state[key]![n]!, value)));
 }

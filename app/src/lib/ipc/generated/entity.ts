@@ -5751,7 +5751,16 @@ export type Step = { name: string, tone: Tone, tip: string, state?: Record<strin
  * folds no steps. Left out when empty, so a step without passes is as it
  * was.
  */
-passes?: Array<StepPass>, };
+passes?: Array<StepPass>, 
+/**
+ * What the step loops over, as a line, where it is a loop (#2976,
+ * `knobas:adapter@1.16.0` and later): the line a values by step
+ * column's `loop` holds, such as `once for each box`. It makes the step
+ * a loop whatever its `passes`, so one that ran none says `×0` on the
+ * bar. Said after its tip on hover and to a screen reader, so leave it
+ * out of the tip. Not blank (battery clause 36). Left out when `None`.
+ */
+loop?: string, };
 
 /**
  * One time round a loop, a [`Step`] with `passes` (spec #2857, #2865): drawn
@@ -5851,7 +5860,17 @@ label: string, kind: ColumnKind,
  * The column's width; `None` is one fraction of the room the fixed
  * widths leave.
  */
-width: Size | null, };
+width: Size | null, 
+/**
+ * How finely an `instant` column says its times (#2976,
+ * `knobas:adapter@1.16.0` and later): [`GRAIN_SECOND`] says each to the
+ * second, `11:30:12`, as a server's log needs where five events share
+ * a minute. Only on an `instant` column, and only that word (battery
+ * clause 48). `None`, the default, says the minute, as Builds does. A
+ * table never says the millisecond: a record read that finely is a
+ * timeline. Left out when `None`.
+ */
+grain?: string, };
 
 /**
  * That a [`Block::Table`](crate::view::Block::Table) reads its rows past
@@ -7263,7 +7282,17 @@ keys?: Array<string>,
  * parameter is never one. Each named once and not blank (clause 44).
  * Left out when empty.
  */
-unset?: Array<string>, } | { "type": "picture", 
+unset?: Array<string>, 
+/**
+ * The source's own word for the item's values, as a heading reads,
+ * such as `Process variables` (#2976, 1.16.0): *Step by step*'s
+ * panel, its switch and *Changes*' choice of writes say it in place
+ * of *Values of the transfer*. The groups of a step keep the kind's
+ * word (*Set in the transfer*). Not blank, at most
+ * [`VALUES_WORD_MOST`] characters (battery clause 44). Left out when
+ * `None`.
+ */
+values?: string, } | { "type": "picture", 
 /**
  * The image, of one of [`PICTURE_TYPES`] and never changing. Its
  * key names this one image wherever the source names it: knobas
@@ -7296,7 +7325,15 @@ marks?: Array<PictureMark>,
  * against an earlier minor has it dropped by the host, and its
  * picture is drawn inline. Left out when `None`.
  */
-dialog?: string, } | { "type": "form", 
+dialog?: string, 
+/**
+ * The dialog's heading, where it says more than its button, such as
+ * *The model, version 12* (#2976, 1.16.0): the shell composes none.
+ * Only beside `dialog`, and not blank (battery clause 45). `None`
+ * heads the dialog with `dialog`'s words. Dropped with `dialog` from
+ * a component built against an earlier minor. Left out when `None`.
+ */
+heading?: string, } | { "type": "form", 
 /**
  * The item *Save* targets, as an entity id. `None`, the default, is
  * the page address the form is drawn on, as a source action pressed

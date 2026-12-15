@@ -5,6 +5,7 @@
  */
 import { expect, test } from "vitest";
 
+import type { SourceView } from "../../ipc/entity";
 import { advanceWatch, cells, drawnRows, fakeClock, headers, lines, openPage, press, rowOf, text, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
@@ -82,4 +83,23 @@ test("the span column draws every row on one scale, a running one reaching to no
   await until(() => barOf(ended).right < done.right - 0.5, "the ended span never shrank as the scale grew");
   expect(barOf("reefer-89806319").right).toBeCloseTo(100, 5);
   expect(text(spanOf("reefer-89806319")?.querySelector("title"))).toMatch(/to now, running$/);
+});
+
+test("an instant column whose grain is second says each time to the second, and one without says the minute (#2976)", async () => {
+  // Earlier today on the tests' pinned clock (`test-clock.ts`), so neither cell names a day.
+  const when = new Date(Date.now() - 1_000);
+  when.setHours(9, 5, 7, 250);
+  const at = when.toISOString();
+  const view: SourceView = {
+    actions: [],
+    sections: [{ id: "page", title: "Log", count: null, deferred: false, blocks: [
+      { type: "page_head", crumbs: [], title: "Log", chip: null, tone: null, sub: null, facts: [], actions: [] },
+      { type: "table", empty: "Nothing logged.", no_match: null,
+        columns: [{ label: "Logged", kind: "instant", width: null, grain: "second" }, { label: "Read", kind: "instant", width: null }],
+        rows: [{ key: "1", path: null, actions: [], cells: [{ type: "instant", at }, { type: "instant", at }] }] },
+    ] }],
+  };
+  await openPage(`${YARD}/log`, (handlers) => ({ ...handlers, page_view: () => view }));
+  await until(() => drawnRows().length === 1, "the log never drew");
+  expect(cells(drawnRows()[0]!).map(text)).toEqual(["09:05:07", "09:05"]);
 });

@@ -1465,7 +1465,7 @@ fn transfer(
         blocks[0]["tabs"] = transfer_tabs();
         let facts = blocks[0]["facts"].take();
         blocks[0]["facts"] = json!([]);
-        blocks.extend(trace.map(|trace| steps(trace, t, shown)));
+        blocks.extend(trace.map(|trace| on_changes(steps(trace, t, shown), tab, t, trace)));
         blocks.extend(trace.and_then(|trace| model_dialog(t, trace)));
         if tab == Some(TRACE_TAB) {
             blocks.extend(trace.map(|trace| timeline(trace, t, entry, shown)));
@@ -2214,6 +2214,7 @@ fn steps(trace: &[lanes::Entry], t: &lanes::Held, shown: &Shown) -> Value {
             Some(_) => {
                 let (from, to) = repeats.map_or((1, 1), |(from, to, _)| (from, to));
                 let name = format!("{} to {}", names[from - 1], names[to - 1]);
+                let line = crate::variables::loop_line(t.flow).filter(|_| cfg!(since_1_16));
                 let place = format!("{name}, steps {from} to {to} of {}", names.len());
                 let passes: Vec<Value> = loops
                     .iter()
@@ -2239,18 +2240,70 @@ fn steps(trace: &[lanes::Entry], t: &lanes::Held, shown: &Shown) -> Value {
                         tick
                     })
                     .collect();
-                json!({
+                let mut step = json!({
                     "name": name, "tone": end.tone, "tip": tip(place, end), "state": state,
                     "passes": passes,
-                })
+                });
+                if let Some(line) = line {
+                    step["loop"] = json!(line);
+                }
+                step
             }
         });
+        // From 1.16.0 a loop says what it runs over (#2976): `Lash`, a loop
+        // of one pass, hands that pass, and `Seal`, which found nothing,
+        // none, so the bar says `×1` and `×0` as *Step by step* does.
+        if cfg!(since_1_16)
+            && first.pass.is_none()
+            && let Some(line) = crate::variables::loop_line(&first.label)
+        {
+            let step = steps.last_mut().expect("the step just pushed");
+            step["loop"] = json!(line);
+            if first.label == "Lash" {
+                step["passes"] = json!([{ "label": "gang 1", "tone": first.tone, "state": state }]);
+            }
+        }
     }
     let mut block = json!({ "type": "steps", "steps": steps });
     if let Some(part) = shown.part() {
         block["window"] = part;
     }
     block
+}
+
+/// The steps bar `bar` as the transfer's tab `tab` draws it (#2976, the
+/// 1.16.0 build): on *Changes* each step and pass opens that tab at itself,
+/// its `step` the value *Changes* picks it by, so knobas marks the one the
+/// address stands on there; on every other tab, as [`steps`] made it.
+#[cfg(since_1_16)]
+fn on_changes(mut bar: Value, tab: Option<&str>, t: &lanes::Held, trace: &[lanes::Entry]) -> Value {
+    if tab != Some(crate::variables::CHANGES_TAB) {
+        return bar;
+    }
+    let entry = |state: &Value| state["entry"][0].as_str().and_then(|at| at.parse::<usize>().ok());
+    let at = |step: String| json!({ "tab": [crate::variables::CHANGES_TAB], "step": [step] });
+    for step in bar["steps"].as_array_mut().into_iter().flatten() {
+        let Some(opened) = entry(&step["state"]).and_then(|at| crate::variables::opened(t.flow, trace, at)) else {
+            continue;
+        };
+        step["state"] = at(opened.first.to_string());
+        let several = opened.looped.as_ref().is_some_and(|(_, passes)| *passes > 1);
+        for pass in step["passes"].as_array_mut().into_iter().flatten() {
+            let Some(first) = entry(&pass["state"]) else {
+                continue;
+            };
+            pass["state"] = at(if several {
+                format!("{}/{first}", opened.first)
+            } else {
+                opened.first.to_string()
+            });
+        }
+    }
+    bar
+}
+#[cfg(not(since_1_16))]
+fn on_changes(bar: Value, _: Option<&str>, _: &lanes::Held, _: &[lanes::Entry]) -> Value {
+    bar
 }
 
 /// A transfer's steps bar up to the 1.13.0 build (#2792): a segment for each

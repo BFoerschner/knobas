@@ -292,7 +292,7 @@
   import type { Fact, ViewBlock } from "../../ipc/entity";
   import TfStepsBar from "../TfStepsBar.svelte";
   import TfProblem from "../TfProblem.svelte";
-  import { blockSegments } from "../steps-bar";
+  import { blockSegments, openSteps, stateKeys } from "../steps-bar";
   import TfStateChip from "../TfStateChip.svelte";
   import { toneClass } from "../tone";
   import TfMarkdown from "../markdown/TfMarkdown.svelte";
@@ -325,7 +325,8 @@
 
 <!-- A *Steps* block (#2792): the shared steps bar, a segment per step. A step that names a view state is a link to the
      address with that state; one that names none, or one on a detail, which has no view state, draws no press. A bar drawn
-     from a part of a longer whole says which at its start (#2861). A loop's passes are pressed as a step is (#2865). -->
+     from a part of a longer whole says which at its start (#2861). A loop's passes are pressed as a step is (#2865). The
+     step the address stands on is marked under its segment (#2976): every key its state names holds the address's value. -->
 {#snippet stepsBar({ steps, window: part }: Extract<ViewBlock, { type: "steps" }>)}
   {@const state = host.viewState}
   <TfStepsBar
@@ -337,6 +338,13 @@
     }}
     empty="No steps yet."
     part={part === undefined ? null : windowTitle(part)}
+    current={state === null
+      ? null
+      : (segment) => {
+          const open = openSteps(steps, Object.fromEntries(stateKeys(steps).map((key) => [key, [...state.values(key)]])));
+          const passes = new Set((segment.step.passes ?? []).flatMap((pass, n) => (open.has(pass) ? [n] : [])));
+          return { open: open.has(segment.step) || passes.size > 0, passes };
+        }}
   />
 {/snippet}
 
