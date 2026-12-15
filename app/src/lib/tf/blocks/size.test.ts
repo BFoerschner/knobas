@@ -1,0 +1,139 @@
+/**
+ * Typed sizes and side-panel stacking (#2914): a `side_panel` stacks above its main block whenever its own box would
+ * leave the main block narrower than {@link SIDE_MAIN_MIN}, or whenever the window matches {@link NARROW}.
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, expect, test, vi } from "vitest";
+
+import { NARROW, PANEL, SIDE_GAP, SIDE_MAIN_MIN, sidePanel, sidePanelMinWidth } from "./size";
+
+const originalMatchMedia = window.matchMedia;
+const originalResizeObserver = globalThis.ResizeObserver;
+
+afterEach(() => {
+  window.matchMedia = originalMatchMedia;
+  globalThis.ResizeObserver = originalResizeObserver;
+});
+
+function stubMatchMedia(initial: boolean) {
+  let matches = initial;
+  const listeners = new Set<(event: MediaQueryListEvent) => void>();
+  window.matchMedia = vi.fn((query: string) => ({
+    matches,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: (_: string, listener: EventListenerOrEventListenerObject) => {
+      if (typeof listener === "function") listeners.add(listener as (event: MediaQueryListEvent) => void);
+    },
+    removeEventListener: (_: string, listener: EventListenerOrEventListenerObject) => {
+      if (typeof listener === "function") listeners.delete(listener as (event: MediaQueryListEvent) => void);
+    },
+    dispatchEvent: () => true,
+  }));
+  return {
+    set(next: boolean) {
+      matches = next;
+      for (const listener of listeners) listener({ matches: next, media: NARROW } as MediaQueryListEvent);
+    },
+    count: () => listeners.size,
+  };
+}
+
+function stubResizeObserver() {
+  let callback: ResizeObserverCallback | null = null;
+  let observed = 0;
+  let disconnected = 0;
+  globalThis.ResizeObserver = class {
+    constructor(cb: ResizeObserverCallback) {
+      callback = cb;
+    }
+    observe() {
+      observed += 1;
+    }
+    unobserve() {}
+    disconnect() {
+      disconnected += 1;
+    }
+  };
+  return {
+    fire(width: number, target: HTMLElement) {
+      callback?.([{ target, contentBoxSize: [{ inlineSize: width, blockSize: 0 }] } as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    },
+    observed: () => observed,
+    disconnected: () => disconnected,
+  };
+}
+
+function boxAt(width: number): HTMLDivElement {
+  const node = document.createElement("div");
+  Object.defineProperty(node, "clientWidth", { value: width, configurable: true });
+  return node;
+}
+
+test("sidePanelMinWidth computes the narrowest box leaving the main block its minimum width", () => {
+  // Lane settings (`wrap 440`): both tracks are 1fr, so main gets 500 only once the box holds 500 + gap + 500.
+  expect(sidePanelMinWidth({ type: "wrap", px: 440 })).toBe(SIDE_MAIN_MIN + SIDE_GAP + SIDE_MAIN_MIN);
+  // A wrap wider than SIDE_MAIN_MIN requires that panel width plus gap plus mainMin.
+  expect(sidePanelMinWidth({ type: "wrap", px: 600 })).toBe(600 + SIDE_GAP + SIDE_MAIN_MIN);
+  // Yard Lanes (`between 180..240`): stays side-by-side at 816 px (1,100 px window).
+  expect(sidePanelMinWidth({ type: "between", least: 180, most: 240 })).toBe(240 + SIDE_GAP + SIDE_MAIN_MIN);
+  expect(sidePanelMinWidth({ type: "between", least: 180, most: 240 })).toBeLessThanOrEqual(816);
+  // `between` with `most: null` shares space like `wrap`.
+  expect(sidePanelMinWidth({ type: "between", least: 180, most: null })).toBe(SIDE_MAIN_MIN + SIDE_GAP + SIDE_MAIN_MIN);
+  // Inverted `between` (`most < least`) clamps its max to `least`.
+  expect(sidePanelMinWidth({ type: "between", least: 300, most: 200 })).toBe(300 + SIDE_GAP + SIDE_MAIN_MIN);
+  // Fixed pixels and fractions.
+  expect(sidePanelMinWidth({ type: "pixels", px: 350 })).toBe(350 + SIDE_GAP + SIDE_MAIN_MIN);
+  expect(sidePanelMinWidth({ type: "fraction", fr: 2 })).toBe(3 * SIDE_MAIN_MIN + SIDE_GAP);
+  // Default PANEL (`between 200..280`) fits at 816 px too.
+  expect(sidePanelMinWidth(null)).toBe(sidePanelMinWidth(PANEL));
+  expect(sidePanelMinWidth(undefined)).toBe(280 + SIDE_GAP + SIDE_MAIN_MIN);
+});
+
+test("sidePanel stacks a 440 px wrap panel at 816 px (1,100 px window) and sits side-by-side at 1,116 px (1,440 px window)", () => {
+  const media = stubMatchMedia(false);
+  const ro = stubResizeObserver();
+  const node = boxAt(816);
+  const stop = sidePanel({ type: "wrap", px: 440 })(node);
+
+  expect(node.style.getPropertyValue("--tf-tracks")).toBe("minmax(0, 1fr)");
+  expect(node.classList.contains("tf-bside-stacked")).toBe(true);
+
+  ro.fire(1116, node);
+  expect(node.style.getPropertyValue("--tf-tracks")).toBe("minmax(440px, 1fr) minmax(0, 1fr)");
+  expect(node.classList.contains("tf-bside-stacked")).toBe(false);
+
+  // Hidden kept-alive tab (`inlineSize = 0`) does not falsely stack on a wide window.
+  ro.fire(0, node);
+  expect(node.classList.contains("tf-bside-stacked")).toBe(false);
+
+  // Window crossing NARROW stacks even when box width is unmeasured.
+  media.set(true);
+  expect(node.style.getPropertyValue("--tf-tracks")).toBe("minmax(0, 1fr)");
+  expect(node.classList.contains("tf-bside-stacked")).toBe(true);
+
+  stop?.();
+  expect(media.count()).toBe(0);
+  expect(ro.disconnected()).toBe(1);
+});
+
+test("sidePanel leaves a narrow panel (between 180..240) side-by-side at 816 px", () => {
+  stubMatchMedia(false);
+  stubResizeObserver();
+  const node = boxAt(816);
+  const stop = sidePanel({ type: "between", least: 180, most: 240 })(node);
+
+  expect(node.style.getPropertyValue("--tf-tracks")).toBe("minmax(180px, 240px) minmax(0, 1fr)");
+  expect(node.classList.contains("tf-bside-stacked")).toBe(false);
+  stop?.();
+});
+
+test("blocks.css unsticks a stacked side panel, gives a long-text label its own width, and wraps a secret tail below 760 px", () => {
+  const css = readFileSync(resolve("src/lib/tf/css/blocks.css"), "utf8");
+  expect(css).toMatch(/\.tf-bside\.tf-bside-stacked\s*>\s*\.tf-bside-panel\s*\{[^}]*position:\s*static;/);
+  expect(css).toMatch(/\.tf-bform-row\.tf-bform-above\s*>\s*:first-child\s*\{[^}]*min-width:\s*0;/);
+  expect(css).toMatch(/@container\s+bform\s*\(max-width:\s*760px\)\s*\{[\s\S]*?\.tf-bform-secret-tail\s*\{[^}]*flex:\s*1 0 100%;/);
+});

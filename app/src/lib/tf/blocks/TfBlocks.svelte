@@ -329,7 +329,7 @@
   import TfCallTree from "./TfCallTree.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
-  import { arranged, PANEL } from "./size";
+  import { arranged, sidePanel } from "./size";
   import { windowLinks, windowTitle } from "./values-by-step";
   import TfBlocks from "./TfBlocks.svelte";
 
@@ -465,8 +465,8 @@
       {/each}
     </div>
   {:else if block.type === "side_panel"}
-    <!-- The panel stays in view while the main block scrolls beside it; on a narrow window it stands above it. -->
-    <div class="tf-bside" {@attach arranged([block.width ?? PANEL, null])}>
+    <!-- The panel stays in view while the main block scrolls beside it; on a narrow window or where the main block would be crowded it stands above it (#2914). -->
+    <div class="tf-bside" {@attach sidePanel(block.width)}>
       <div class="tf-bside-panel" data-block="0"><TfBlocks blocks={[block.panel]} {host} /></div>
       <div class="tf-bside-main" data-block="1"><TfBlocks blocks={[block.main]} {host} /></div>
     </div>

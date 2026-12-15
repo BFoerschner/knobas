@@ -115,3 +115,24 @@ test("a table draws a size as an artifact's, and a pairs cell as its names and v
   expect(pairs.title).toBe("orderNo: RW-2026-004185, customer: empty");
   expect(target.querySelector(".tf-vt")?.classList.contains("tf-vt-two"), "two lines high, as a key column's").toBe(true);
 });
+
+test("a side_panel stacks when its box cannot leave its main block enough room (#2914)", () => {
+  const originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { value: 816, configurable: true });
+  try {
+    draw([
+      {
+        type: "side_panel",
+        width: { type: "wrap", px: 440 },
+        panel: { type: "text", text: "History", markdown: false },
+        main: { type: "text", text: "Form", markdown: false },
+      },
+    ]);
+    const side = target.querySelector<HTMLElement>(".tf-bside")!;
+    expect(side.classList.contains("tf-bside-stacked")).toBe(true);
+    expect(side.style.getPropertyValue("--tf-tracks")).toBe("minmax(0, 1fr)");
+  } finally {
+    if (originalClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", originalClientWidth);
+    else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+  }
+});

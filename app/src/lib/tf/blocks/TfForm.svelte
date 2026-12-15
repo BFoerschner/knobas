@@ -641,7 +641,7 @@
           {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
         </div>
       {:else}
-        <label for={fid}>{field.label}</label>
+        <label for={fid} class:tf-bform-secret-lbl={kind.type === "secret"}>{field.label}</label>
         <div class="tf-bform-f" class:tf-bform-secret={kind.type === "secret"}>
           {#if kind.type === "secret"}
             {@const typed = edits.get(field.id) ?? ""}
@@ -656,15 +656,22 @@
               value={typed}
               oninput={(e) => edit(field, e.currentTarget.value)}
             />
-            <span class="tf-bform-hint">{kind.set ? "set" : "not set"}</span>
-            <!-- *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key. -->
-            <button type="button" class="tf-btn tf-sm" class:tf-bform-unshown={typed === ""} aria-controls={fid} onclick={() => toggleShown(field)}
-              >{shown.has(field.id) ? "Hide" : "Show"}</button
-            >
+            <!-- Kept together so on a narrower form *set*, *Show* and the mark move under a full-width box (#2915). -->
+            <span class="tf-bform-secret-tail">
+              <span class="tf-bform-hint">{kind.set ? "set" : "not set"}</span>
+              <!-- *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key. -->
+              <button type="button" class="tf-btn tf-sm" class:tf-bform-unshown={typed === ""} aria-controls={fid} onclick={() => toggleShown(field)}
+                >{shown.has(field.id) ? "Hide" : "Show"}</button
+              >
+              {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
+              {@render fieldSaid(field, problem)}
+            </span>
           {:else if kind.type === "choice"}
             <select id={fid} disabled={readOnly || saving} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
               {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
             </select>
+            {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
+            {@render fieldSaid(field, problem)}
           {:else}
             <!-- A number is short, its unit right after it (#2907). -->
             <input
@@ -677,9 +684,9 @@
               {value}
               oninput={(e) => edit(field, e.currentTarget.value)}
             />
+            {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
+            {@render fieldSaid(field, problem)}
           {/if}
-          {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
-          {@render fieldSaid(field, problem)}
         </div>
       {/if}
       {#if field.description !== undefined}<span class="tf-bform-desc" class:tf-bform-wide={wide}>{field.description}</span>{/if}

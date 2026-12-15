@@ -210,6 +210,7 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
    block is reachable (#2091); stacked on a narrow window it is a block above the main one, and scrolls with the page. */
 .tf-bside-panel { position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); overflow-y: auto; background: var(--paper); }
 @media (max-width: 900px) { .tf-bside-panel { position: static; max-height: none; overflow-y: visible; } }
+.tf-bside.tf-bside-stacked > .tf-bside-panel { position: static; max-height: none; overflow-y: visible; }
 .tf-bcols > .tf-bcol > :first-child, .tf-bside > div > :first-child { margin-top: 0; }
 /* A note (#2731): the app's banner as a line of its own in a page's body, in its tone; none is the neutral line. */
 .tf-bnote { border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); flex-wrap: wrap; }
@@ -662,7 +663,7 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > select:disabled { background: var(--sheet-2); color: var(--ink-2); }
 .tf-bform-hint { flex: none; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 /* A secret's *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key (#2875). */
-.tf-bform-f > .tf-bform-unshown { visibility: hidden; }
+.tf-bform-f .tf-bform-unshown { visibility: hidden; }
 .tf-bform-slot {
   flex: 2 1 0; min-width: 0; align-self: center; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; overflow-wrap: anywhere; font-size: calc(var(--t-xs) * var(--fs)); line-height: 1.2;
@@ -678,9 +679,12 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-bform-row > :first-child { flex: none; min-width: var(--tf-label); }
 .tf-bform-row > label:not(.tf-ck) { font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); }
 .tf-bform-row.tf-bform-above { margin-bottom: -4px; }
+/* A long text spans the whole form under its label, so its label keeps its own width and leaves the row to its mark (#2914). */
+.tf-bform-row.tf-bform-above > :first-child { min-width: 0; }
 .tf-bform-row > .tf-bform-slot { flex: 1 1 0; -webkit-line-clamp: 1; }
-/* A secret's mark is only *changed*: its box keeps the row's room. */
-.tf-bform-secret > .tf-bform-slot { flex: 0 1 5em; }
+/* A secret's *set*, *Show* and mark stand beside the box on a wide form, and together under it where the row is narrower (#2915). */
+.tf-bform-secret-tail { display: contents; }
+.tf-bform-secret .tf-bform-slot { flex: 1 1 0; }
 .tf-bform-row > .tf-ck > .tf-bform-hint { align-self: center; }
 .tf-bform-grid.tf-formgrid > span.tf-bform-desc { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
@@ -714,6 +718,13 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 /* What a form's *Test* or a direct *Save* answered (#2874, #2875), in the answer's tone. */
 .tf-bform-said { font-weight: 600; color: var(--ink-2); }
 .tf-bform-said.tf-ok { color: var(--ok); } .tf-bform-said.tf-warn { color: var(--warn); } .tf-bform-said.tf-err { color: var(--err); } .tf-bform-said.tf-info { color: var(--info); }
+@container bform (max-width: 760px) {
+  /* A secret's box takes the field column's full width so its placeholder reads whole; *set*, *Show* and its mark sit under it (#2915). */
+  .tf-bform-secret { flex-wrap: wrap; row-gap: 2px; }
+  .tf-bform-secret > input { flex: 1 0 100%; }
+  .tf-bform-secret-tail { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .tf-bform-grid.tf-formgrid > label.tf-bform-secret-lbl { align-self: start; min-height: var(--control-h); display: flex; align-items: center; }
+}
 @container bform (max-width: 440px) {
   .tf-bform-f { flex-wrap: wrap; row-gap: 2px; }
   .tf-bform-f > :is(input, select) { max-width: none; }
@@ -721,9 +732,6 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
   .tf-bform-f > .tf-bform-slot.tf-bform-fixed { display: none; }
   /* A label lines up with its box, not with the box and the line held under it. */
   .tf-bform-grid.tf-formgrid > label { align-self: start; min-height: var(--control-h); display: flex; align-items: center; }
-  /* A secret's box takes the row, its *set*, *Show* and mark the line under it. */
-  .tf-bform-secret > input { flex: 1 0 100%; }
-  .tf-bform-secret > .tf-bform-slot { flex: 1 1 0; }
   .tf-bform > .tf-bform-foot { flex-wrap: wrap; row-gap: 0; }
   .tf-bform-foot > .tf-trail { order: -2; }
   .tf-bform-foot > .tf-dwhy { order: -1; flex: 1 0 100%; }
