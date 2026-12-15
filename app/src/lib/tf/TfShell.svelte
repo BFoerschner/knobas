@@ -886,6 +886,10 @@
   function dialogOpen(): boolean {
     return layers.open.some((layer) => layer.kind === "dialog");
   }
+  /** Whether history stays put: a dialog is up that history may not step under (#2981: the model's may). */
+  function travelHeld(): boolean {
+    return layers.open.some((layer) => layer.kind === "dialog" && layer.travels !== true);
+  }
 
   // ---- Zen mode, everywhere in Code (Z1, `zen.svelte.ts`): the shell owns its key and its `Esc` rung ----
   // It holds while the reader moves between Code's pages, and ends on leaving Code.
@@ -928,7 +932,7 @@
     const travel = historyStep(event);
     if (travel !== null) {
       event.preventDefault();
-      if (dialogOpen()) return;
+      if (travelHeld()) return;
       travelTo(travel);
       return;
     }
@@ -1214,7 +1218,7 @@
   function onmouse(event: MouseEvent) {
     if (event.button !== 3 && event.button !== 4) return;
     event.preventDefault();
-    if (event.type !== "mouseup" || dialogOpen()) return;
+    if (event.type !== "mouseup" || travelHeld()) return;
     travelTo(event.button === 3 ? "back" : "forward");
   }
   const MOUSE = ["mousedown", "mouseup", "auxclick"] as const;

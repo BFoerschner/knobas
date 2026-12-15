@@ -488,10 +488,58 @@
   const valuesAt = $derived(drawnBlocks().filter((block) => block.type === "values_by_step").length === 1 ? reads.drawn : null);
   /** The picture the view drawn holds as a dialog (spec #2939, #2949), which its button in the head and `M` open. */
   const model = $derived(drawnBlocks().find((block): block is Extract<typeof block, { type: "picture" }> => block.type === "picture" && block.dialog !== undefined) ?? null);
+  /**
+   * Whether the model's dialog is open on the entry of history the reader stands on (#2981). Each entry keeps it beside
+   * the shell's stamps (`knobasModel` in `history.state`, as Docs keeps its rail), so a step back or on opens the model
+   * where the reader left it open, and a pasted address opens none. A chip pressed in the dialog carries it to the entry
+   * it opens. Read and written only while the page is shown: hidden, `history.state` is another section's.
+   */
   let modelOpen = $state(false);
-  // A view that holds none closes it, so the next that does never opens it unasked.
+  const MODEL_KEY = "knobasModel";
+  /** The address a chip pressed in the dialog opens, until it is arrived at: its entry opens its own model. */
+  let carrying: string | null = null;
+  const modelStamped = (): boolean => {
+    const state: unknown = history.state;
+    return typeof state === "object" && state !== null && (state as Record<string, unknown>)[MODEL_KEY] === true;
+  };
+  function stampModel(open: boolean): void {
+    if (!visible || modelStamped() === open) return;
+    const { [MODEL_KEY]: _, ...others } = (typeof history.state === "object" && history.state !== null ? history.state : {}) as Record<string, unknown>;
+    history.replaceState(open ? { ...others, [MODEL_KEY]: true } : others, "");
+  }
+  function openModel(): void {
+    modelOpen = true;
+    stampModel(true);
+  }
+  /** `Esc`, ×, the scrim, or a press that goes to a step: the entry keeps it closed. A step through history is none of these. */
+  function closeModel(): void {
+    modelOpen = false;
+    stampModel(false);
+  }
+  // An entry arrived at, or the page shown again: open as its entry says, or as the chip that opened it carries.
   $effect(() => {
-    if (model === null) modelOpen = false;
+    void rest;
+    void query;
+    if (!visible) return;
+    untrack(() => {
+      const carried = carrying !== null && carrying === location.hash;
+      carrying = null;
+      if (carried) stampModel(true);
+      modelOpen = carried || modelStamped();
+    });
+  });
+  /** The item whose answer is drawn, and the one the address names: the model is the item's, on every tab of it. */
+  const drawnItem = $derived.by(() => {
+    if (reads.drawn === null) return null;
+    const [id, address] = JSON.parse(reads.drawn) as [string, PageAddress];
+    return `${id} ${address.path}`;
+  });
+  const hereItem = $derived(source === undefined ? null : `${source.id} ${place.path}`);
+  /** The answer drawn is the item's the address names: until then the dialog waits, and never draws one item's model over another. */
+  const modelHere = $derived(drawnItem !== null && drawnItem === hereItem);
+  // Its answer holds no model: the page opens alone, and its entry keeps the model closed.
+  $effect(() => {
+    if (modelOpen && modelHere && model === null) untrack(closeModel);
   });
   /** The model dialog while it is open: its keys win over every other key of the page (#2949). */
   let modelKeys: ModelKeys | null = null;
@@ -664,7 +712,7 @@
     // The picture as a dialog (#2949): the head's button opens it.
     model: {
       words: () => model?.dialog ?? null,
-      open: () => (modelOpen = true),
+      open: openModel,
     },
     // The view of a *values by step* block (#2863) is the page's, whatever the item and its source; where the reader stood is the address's.
     valuesView: {
@@ -765,7 +813,15 @@
       // one, from a mark or the picture focus arrives on, unless it is pressed on a button or link of the dialog's own
       // (×, a chip, *Go to this step*), which does its own; `Esc` is the dialog's, and closes it.
       if (modelKeys !== null) {
-        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.defaultPrevented) return;
+        if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+        // `+` (or `=`, its key unshifted), `-` and `0` zoom its drawing (#2981): `+` takes Shift on most layouts.
+        const zooms = event.key === "+" || event.key === "=" ? 1 : event.key === "-" ? -1 : event.key === "0" ? 0 : null;
+        if (zooms !== null) {
+          event.preventDefault();
+          modelKeys.zoom(zooms);
+          return;
+        }
+        if (event.shiftKey) return;
         const on = document.activeElement;
         const own = on instanceof HTMLElement && on.closest("button, a") !== null && on.closest(".tf-picture-mark") === null;
         if (key === "j" || key === "k") {
@@ -797,7 +853,7 @@
       if (key === "m") {
         if (model === null) return;
         event.preventDefault();
-        modelOpen = true;
+        openModel();
         return;
       }
       if (bracket) {
@@ -870,8 +926,9 @@
     </div>
   </TfScroller>
 </div>
-{#if modelOpen && model !== null && host.loose !== undefined}
-  <!-- The picture as a dialog (#2949): *Go to this step* keeps the tab and every other key. -->
+{#if visible && modelOpen && modelHere && model !== null && host.loose !== undefined}
+  <!-- The picture as a dialog (#2949): a press on a mark keeps the tab and every other key; each item's is its own (#2981). -->
+  {#key hereItem}
   <TfModelDialog
     block={model}
     at={place.state}
@@ -884,12 +941,14 @@
         if (modelKeys === keys) modelKeys = null;
       };
     }}
-    onclose={() => (modelOpen = false)}
+    onclose={closeModel}
     ongo={(state) => {
-      modelOpen = false;
+      closeModel();
       go(state, false);
     }}
+    oncarry={(to) => (carrying = to)}
   />
+  {/key}
 {/if}
 {#if keeping !== null}
   <TfKeepDialog source={keeping.source} parent={keeping.parent} label={keeping.label} onclose={() => (keeping = null)} />

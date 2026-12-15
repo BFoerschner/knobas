@@ -78,6 +78,7 @@
     actions,
     why = null,
     scrimCloses = undefined,
+    travels = false,
   }: {
     /** Text, or a snippet when the title holds markup (#2346); either way it names the dialog. */
     title: string | Snippet;
@@ -100,6 +101,8 @@
     why?: string | null;
     /** Whether a click on the scrim closes it: a dialog with no footer does. The launcher's footer only names keys, so it says so. */
     scrimCloses?: boolean | undefined;
+    /** History may step while it is open (#2981, `Layer`'s `travels`): the model's dialog. */
+    travels?: boolean;
   } = $props();
 
   const leavesOnScrim = $derived(scrimCloses ?? footer === undefined);
@@ -137,6 +140,9 @@
     close: () => {
       steppedOut = true;
       onclose();
+    },
+    get travels() {
+      return travels;
     },
   };
   /** Closed by `Esc`, which holds nothing. */

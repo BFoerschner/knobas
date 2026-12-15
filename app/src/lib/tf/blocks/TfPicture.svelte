@@ -10,16 +10,17 @@
     a box scale with the picture, the line keeps its width. One that names none is its box's outline. Its label and count
     stand on a badge where the shape begins, which keeps its size. Its tip, where the source gives one, is said on hover
     and is its name, as a step's is. One that names a view state is a link to it, pressed anywhere in its box.
-  - **In the model dialog an SVG grows** (`grow`, #2976): as large as the dialog's room allows, its width or its height
-    whichever it meets first, from the view's size before the bytes come. A vector loses nothing scaled up; a PNG, JPEG
-    or GIF still stands at its own size there, and every picture inline does.
+  - **In the model dialog** the dialog sets its size and place (`model-view.ts`, #2981): it fills its stage, which the
+    dialog zooms and moves, and says its size once known (`onsize`). The marks are placed by their share as anywhere,
+    and their badges keep their size at every zoom.
   - **Its size** is the view's where it names one, and its room is kept before the bytes come; else the image's own, and
     it is marked once that is known.
   - **No image**: too large, gone, refused or no image at all is a line in its place saying why, as the viewer's.
   - An SVG is drawn as an image, sanitized, never inline (`render/image.ts`).
-  - **In the model dialog** (spec #2939, #2949; `TfModelDialog.svelte`) a press on a mark picks it (`onpick`) and opens
-    nothing: each mark is a button, the picked one pressed. The ring (`ringed`) stands on the marks of the step the
-    address is on until the reader picks one, then on the picked step's; ringed marks are drawn last, on top.
+  - **In the model dialog** (spec #2939, #2949, #2977; `TfModelDialog.svelte`) each mark is a button, the one picked
+    with the keys pressed: a press is the dialog's (`onpick`), and so is the pointer coming onto a mark and leaving it
+    (`onhover`). The ring (`ringed`) stands on the marks of the step the address is on until the reader picks one with
+    the keys, then on the picked step's; ringed marks are drawn last, on top.
 -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -44,7 +45,8 @@
     onpick,
     picked = null,
     ringed = () => false,
-    grow = false,
+    onhover,
+    onsize,
   }: {
     file: LooseFile;
     /** The picture's own size in pixels, where the source knows it. */
@@ -54,14 +56,16 @@
     reads: Pick<LooseReads, "bytes">;
     /** The address with a mark's view state, as a link's `href`. */
     hrefAt: (state: ViewState) => string;
-    /** In the model dialog (#2949): a press on mark `n` picks it, and no mark is a link. */
+    /** In the model dialog (#2949): a press on mark `n` is the dialog's, and no mark is a link. */
     onpick?: ((n: number) => void) | undefined;
+    /** In the model dialog (#2977): the pointer came onto mark `n`, or left it (`null`). */
+    onhover?: ((n: number | null) => void) | undefined;
+    /** In the model dialog (#2981): the picture's own size, once it is known. */
+    onsize?: ((size: { width: number; height: number }) => void) | undefined;
     /** The mark picked in the dialog, by its place in `marks`. */
     picked?: number | null;
     /** Whether the ring stands on a mark: the dialog's, on the step the address is on, then on the one the reader picked. */
     ringed?: (mark: PictureMark) => boolean;
-    /** In the model dialog (#2976): an SVG is drawn as large as the room allows, not at its own size. */
-    grow?: boolean;
   } = $props();
 
   /** The marks in the order they are drawn, each with its place: the ringed ones last, on top (#2949). */
@@ -116,6 +120,9 @@
   });
 
   const size = $derived(width !== null && height !== null && width > 0 && height > 0 ? { width, height } : own);
+  $effect(() => {
+    if (size !== null) onsize?.(size);
+  });
 
   /** The picture's own size on its plate, which is as wide as it or as the block, and its room before the bytes come. */
   function sizedTo(to: { width: number; height: number } | null): Attachment<HTMLElement> {
@@ -123,11 +130,9 @@
       if (to === null) return;
       node.style.setProperty("--tf-picture-w", `${to.width}px`);
       node.style.setProperty("--tf-picture-ratio", `${to.width} / ${to.height}`);
-      node.style.setProperty("--tf-picture-aspect", String(to.width / to.height));
       return () => {
         node.style.removeProperty("--tf-picture-w");
         node.style.removeProperty("--tf-picture-ratio");
-        node.style.removeProperty("--tf-picture-aspect");
       };
     };
   }
@@ -163,7 +168,7 @@
 {:else if got.kind === "line"}
   <p class="tf-banner tf-info tf-bnote tf-picture-why" role="status">{got.why}</p>
 {:else}
-  <div class={["tf-picture", { "tf-picture-grow": grow && type === "image/svg+xml" }]} {@attach sizedTo(size)}>
+  <div class="tf-picture" {@attach sizedTo(size)}>
     <div class="tf-picture-room">
       {#if got.kind === "image"}
         <img
@@ -185,6 +190,8 @@
                 title={mark.tip}
                 aria-label={called(mark)}
                 onclick={() => onpick(n)}
+                onpointerenter={() => onhover?.(n)}
+                onpointerleave={() => onhover?.(null)}
                 {@attach boxed(mark, size)}>{@render drawing(mark)}</button
               >
             {:else if mark.state !== undefined}
