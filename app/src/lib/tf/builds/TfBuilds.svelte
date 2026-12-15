@@ -499,11 +499,11 @@
     return folderPath !== null && f.path.length === folderPath.length && f.path.every((part, at) => part === folderPath[at]);
   }
   /**
-   * Select a folder: its table, and its fold toggled from `open`, as drawn, as the reader's own toggle (#2971: every
-   * press on its name or `Enter` toggles, picked or not; the mockup's *Interactions* only opened it).
+   * Select a folder: its table, and its fold toggled from `drawnOpen`, how it stands drawn, as the reader's own toggle
+   * (#2971: every press on its name or `Enter` toggles, picked or not; the mockup's *Interactions* only opened it).
    */
-  function selectFold(f: Fold, open: boolean): void {
-    remembered.set(f.key, !open);
+  function selectFold(f: Fold, drawnOpen: boolean): void {
+    remembered.set(f.key, !drawnOpen);
     foldPicked = runScopeHash({ kind: "folder", path: f.path });
     location.hash = runScopeHash({ kind: "folder", path: f.path });
   }

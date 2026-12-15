@@ -3,7 +3,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { PageRail, RailRow } from "../../ipc/entity";
 import type { KeptStorage } from "../kept-value";
-import { RailMemory, railTree, type RailAnswer } from "./rail.svelte";
+import { pickedLine, RailMemory, railTree, type RailAnswer, type RailHere } from "./rail.svelte";
 import TfPageRail from "./TfPageRail.svelte";
 
 /** A `localStorage` of its own, which a second memory over it reads as a restart would. */
@@ -30,6 +30,8 @@ const RAIL: PageRail = {
 };
 
 let rail: ReturnType<typeof mount> | null = null;
+/** Where the page stands, as the shell sets it from the address a press opened. */
+let here = $state<RailHere | null>(null);
 let target: HTMLElement;
 /** The addresses the presses opened: each click that reached a link and was let through, as the webview would follow it. */
 let opened: string[] = [];
@@ -40,6 +42,7 @@ const follow = (event: MouseEvent) => {
 
 beforeEach(() => {
   opened = [];
+  here = null;
   window.addEventListener("click", follow);
 });
 
@@ -54,10 +57,10 @@ afterEach(() => {
 function mountRail(kept: KeptStorage) {
   const memory = new RailMemory("orchestra", () => kept);
   const answers = new Map<string, RailAnswer>([["s1", { rail: RAIL, failed: null }]]);
-  const lines = () =>
-    railTree("orchestra", [{ id: "s1", name: "Orchestra" }], answers, memory)
-      .filter((entry) => entry.shown)
-      .map((entry) => entry.line);
+  const tree = () => railTree("orchestra", [{ id: "s1", name: "Orchestra" }], answers, memory);
+  const lines = () => tree()
+    .filter((entry) => entry.shown)
+    .map((entry) => entry.line);
   target = document.createElement("div");
   document.body.append(target);
   rail = mount(TfPageRail, {
@@ -68,7 +71,9 @@ function mountRail(kept: KeptStorage) {
       get lines() {
         return lines();
       },
-      picked: null,
+      get picked() {
+        return pickedLine(tree(), here);
+      },
       memory,
       onpick: () => {},
       onkeep: () => {},
@@ -113,6 +118,24 @@ describe("a press on a row of an adapter page's rail (#2971)", () => {
     expect(opened).toEqual(["#/orchestra/s1/lanes", "#/orchestra/s1/lanes"]);
     expect(shown()).toEqual(["Orchestra", "Lanes", "Reefer", "Loose"]);
     expect(nameOf("Lanes").getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("that folds the picked group leaves the page on the group, drawn picked", () => {
+    mountRail(storage());
+    here = { source: "s1", path: "reefer", state: {} };
+    flushSync();
+    expect(rowOf("Reefer").getAttribute("aria-current")).toBe("true");
+
+    press(nameOf("Lanes"));
+    here = { source: "s1", path: "lanes", state: {} };
+    flushSync();
+    expect(shown()).toEqual(["Orchestra", "Lanes", "Loose"]);
+    expect(rowOf("Lanes").getAttribute("aria-current")).toBe("true");
+
+    press(nameOf("Lanes"));
+    flushSync();
+    expect(shown()).toEqual(["Orchestra", "Lanes", "Reefer", "Loose"]);
+    expect(rowOf("Lanes").getAttribute("aria-current"), "the group stays picked, the row under it does not take the pill").toBe("true");
   });
 
   it("on a source's name opens the source's page and shuts it; a second press opens it again", () => {

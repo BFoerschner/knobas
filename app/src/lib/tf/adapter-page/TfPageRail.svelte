@@ -4,10 +4,10 @@
   (`.tf-pl`): one-line rows indented by depth, a fold's chevron, a mark by the tone of what is in a row, and the row
   picked drawn as the rail's pill. A press on a row with rows under it opens its address and toggles its fold (#2971),
   on a source's row shutting or opening the source, which is not read while shut; the chevron folds alone, a count opens
-  its own address, and a press that opens elsewhere folds nothing. Folds and shut sources are kept per page. Up to three counts stand in
-  fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope with that state on. A
-  row's right-click menu is the scope's (#2753): one that is a parent of an expiring kind's items offers *Keep
-  finished…*, which the page opens in the shell's dialog.
+  its own address, and a press that opens elsewhere folds nothing. Folds and shut sources are kept per page. Up to
+  three counts stand in fixed columns at a row's end (#2736), each a bubble that opens its address: the row's scope
+  with that state on. A row's right-click menu is the scope's (#2753): one that is a parent of an expiring kind's items
+  offers *Keep finished…*, which the page opens in the shell's dialog.
 -->
 <script module lang="ts">
   import type { Tone } from "../../ipc/entity";
