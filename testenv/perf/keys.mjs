@@ -13,7 +13,9 @@
 // row's address, and `Enter` on a transfer's *Trace* filter (#2806). `adapter-message-next` and `adapter-message-walk-j`
 // (spec #2838, #2853) are a transfer's *Messages* tab with a message open: `]` to the next message, and `J` to the next
 // transfer, which keeps the message. `adapter-form-letter` (spec #2870, #2878) types a letter into a field of a lane's
-// *Settings* form of 40 fields.
+// *Settings* form of 40 fields. `adapter-message-start`, `adapter-message-middle` and `adapter-message-end` (spec #2879,
+// #2886) type a letter at the start, the middle and the end of a 1 MB message in a waiting transfer's *Recover with
+// changes…* form, in the shared editor.
 //
 //   node testenv/perf/keys.mjs --app <url> --out <file.json> [--throttle 1,4] [--only a,b] [--repeat 5] [--attach <port>]
 //                              [--check budget.json --lines real]
@@ -473,6 +475,56 @@ const formField = (before) => `
   return true;`;
 /** The key's letter in the field and its mark saying the field is now what it holds: `was crane … → is <value>`. */
 const FORM_TYPED = `(() => { const box = document.querySelector("[data-perf-type]"); if (!box || box.value === window.__formFrom) return false; return [...document.querySelectorAll(${JSON.stringify(`${FORM_ROOT} .tf-bform-mark`)})].some((m) => m.textContent.endsWith("→ is " + box.value)); })()`;
+/**
+ * A waiting transfer's *Recover with changes…* form with its 1 MB invoice open in the editor (spec #2879, #2886):
+ * `fixture-page.mjs` sets `"form_message_lines"`, so the form's `invoiceOut` is the long invoice. The first press of a
+ * case looks for a waiting transfer that holds the invoice (one at its third step or later) and opens its editor; each
+ * press then puts the caret at `at` (`start`, `middle` or `end`) and scrolls the page to it, so the key scrolls nothing.
+ */
+const MESSAGE_FORM_ROOT = ".tf-kept:not([hidden]) .tf-bform";
+const MESSAGE_FIELD = `${MESSAGE_FORM_ROOT} [role=group][data-loose="invoiceOut"]`;
+const MESSAGE_BOX = `${MESSAGE_FORM_ROOT} .tf-bform-loose[data-loose="invoiceOut"] .tf-editor textarea`;
+const messageTyped = (at) => `
+  let box = document.querySelector(${JSON.stringify(MESSAGE_BOX)});
+  if (!box) {
+    ${yard}
+    // The yard's *Waiting* pill: the rows it leaves are the waiting transfers.
+    const pill = [...document.querySelectorAll(".tf-kept:not([hidden]) .tf-vf .tf-fchips button")].find((b) => b.textContent.trim().startsWith("Waiting"));
+    if (!pill) throw new Error("no Waiting pill");
+    const all = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((r) => r.dataset.key).join(" ");
+    pill.click();
+    ${until(`[...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((r) => r.dataset.key).join(" ") !== all`)}
+    ${sleepIn(800)}
+    const keys = [...document.querySelectorAll(${JSON.stringify(YARD_ROWS)})].map((r) => r.dataset.key).slice(0, 12);
+    for (const key of keys) {
+      location.hash = ${JSON.stringify(`${YARD}/transfer/`)} + key + "?tab=recover";
+      ${until(`location.hash.includes(key) && (!!document.querySelector(${JSON.stringify(`${MESSAGE_FORM_ROOT} .tf-bform-foot`)}) || /is not waiting/.test(document.querySelector(".tf-kept:not([hidden]) .tf-pv")?.textContent ?? ""))`)}
+      if (document.querySelector(${JSON.stringify(MESSAGE_FIELD)})) break;
+    }
+    const field = document.querySelector(${JSON.stringify(MESSAGE_FIELD)});
+    if (!field) throw new Error("no waiting transfer's form holds the invoice among " + keys.join(", "));
+    ${until(`[...document.querySelectorAll(${JSON.stringify(`${MESSAGE_FIELD} button`)})].some((b) => b.textContent.trim() === "Edit" && b.getAttribute("aria-disabled") !== "true")`, 60000)}
+    [...field.querySelectorAll("button")].find((b) => b.textContent.trim() === "Edit").click();
+    ${until(`(document.querySelector(${JSON.stringify(MESSAGE_BOX)})?.value.length ?? 0) > 900000`, 60000)}
+    box = document.querySelector(${JSON.stringify(MESSAGE_BOX)});
+    box.setAttribute("data-perf-type", "");
+    ${sleepIn(800)}
+  }
+  const at = ${JSON.stringify(at)};
+  const pos = at === "start" ? 0 : at === "end" ? box.value.length : box.value.indexOf("\\n", box.value.length >> 1) + 1;
+  box.focus({ preventScroll: true });
+  box.setSelectionRange(pos, pos);
+  // The caret's line in the middle of the page's scroller, so typing scrolls nothing.
+  const line = box.value.slice(0, pos).split("\\n").length - 1;
+  const style = getComputedStyle(box);
+  const scroller = box.closest(".tf-bmain, .tf-main");
+  const y = box.getBoundingClientRect().top + parseFloat(style.paddingTop) + line * parseFloat(style.lineHeight);
+  scroller.scrollTop += y - scroller.getBoundingClientRect().top - scroller.clientHeight / 2;
+  ${sleepIn(600)}
+  window.__typedFrom = box.value.length;
+  return true;`;
+/** The letter in the message, and the field marked *changed*: the form's handler has run. */
+const MESSAGE_TYPED = `(() => { const box = document.querySelector("[data-perf-type]"); return !!box && box.value.length !== window.__typedFrom && (document.querySelector(${JSON.stringify(`${MESSAGE_FIELD} .tf-bform-mark`)})?.textContent ?? "").includes("changed"); })()`;
 // A new address's first answer is what knobas holds of it, the held read or the mirror's draw (ADR-0067): that is the
 // answer a key waits for. The source's own answer lands over it and often draws nothing new, which the probe, reading
 // an answer off the change it makes, would count as a press that drew nothing.
@@ -491,6 +543,10 @@ const CASES = [
   { name: "adapter-message-walk-j", presses: [["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"], ["2", "j"], ["4", "j"], ["3", "j"]], setup: messageWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: MESSAGE_WALKED },
   // A letter typed into a field of a lane's 40-field *Settings* form (#2878): the form names the change in the field's mark.
   { name: "adapter-form-letter", presses: [["quay c", "r"], ["gantry", "s"], ["reach ", "a"], ["night shif", "t"], ["spare", "d"], ["swappe", "d"], ["harbou", "r"]], setup: formField, root: FORM_ROOT, reads: [], ready: FORM_TYPED },
+  // A letter typed at the start, the middle and the end of a 1 MB message in a recovery form's editor (#2886).
+  { name: "adapter-message-start", presses: [["start", "a"], ["start", "b"], ["start", "c"], ["start", "d"], ["start", "e"], ["start", "f"], ["start", "g"]], setup: messageTyped, root: MESSAGE_FORM_ROOT, reads: [], ready: MESSAGE_TYPED },
+  { name: "adapter-message-middle", presses: [["middle", "a"], ["middle", "b"], ["middle", "c"], ["middle", "d"], ["middle", "e"], ["middle", "f"], ["middle", "g"]], setup: messageTyped, root: MESSAGE_FORM_ROOT, reads: [], ready: MESSAGE_TYPED },
+  { name: "adapter-message-end", presses: [["end", "a"], ["end", "b"], ["end", "c"], ["end", "d"], ["end", "e"], ["end", "f"], ["end", "g"]], setup: messageTyped, root: MESSAGE_FORM_ROOT, reads: [], ready: MESSAGE_TYPED },
   { name: "adapter-walk-k", presses: [["1", "k"], ["5", "k"], ["9", "k"], ["3", "k"], ["7", "k"], ["11", "k"], ["13", "k"]], setup: yardWalk, root: ADAPTER_ROOT, reads: ADAPTER_READS, ready: WALKED },
   { name: "tickets-letter", presses: [["", "a"], ["", "e"], ["", "o"], ["", "i"], ["", "s"], ["", "r"], ["", "n"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },
   { name: "tickets-not-project", presses: [["-project:PA", "Y"], ["-project:OP", "S"], ["-project:SCLDAT", "A"], ["-project:SCLMO", "B"], ["-project:SCLSE", "C"], ["-project:SCLWE", "B"], ["-project:SCLOP", "S"]], setup: ticketsBoard, root: ".tf-board-wrap", reads: BOARD },

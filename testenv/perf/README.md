@@ -852,6 +852,19 @@ says what it now holds (`was crane … → is …`). The key reads nothing, and 
 it. A form's fields (`.tf-bform-f`) count as rows, so `moved` holds no field moving after the key. Its lines are
 Björn's key targets, 100, 200 and 200 ms. The watch read landing under the edit is the frame budget's `adapter-form`.
 
+**A 1 MB message's keys** (spec #2879, #2886): `adapter-message-start`, `adapter-message-middle` and
+`adapter-message-end` type a letter at the start, the middle and the end of a message in a waiting transfer's *Recover
+with changes…* form, in the shared editor (`TfTextEditor`, the Code page's). `fixture-page.mjs` sets
+`"form_message_lines": 10300`, so the form's `invoiceOut` is the fixture's long invoice of 10,300 lines of goods,
+1,000,053 bytes, under the fixture's own 1 MiB limit; *Messages* keeps the invoice as written, so the message cases
+above meet no long one. A case's first press finds a waiting transfer that holds the invoice (one at its third step or
+later) and opens the editor; each press puts the caret at its place and scrolls the page to it, so the key scrolls
+nothing. A press is ready once the letter is in the box and the field is marked *changed*: the form's handler has run.
+The key reads nothing. Their lines are Björn's key targets, 100, 200 and 200 ms. The first run (2026-12-16, load 3 to
+7) measured medians of 22, 18 and 24 ms at 1x, 35, 43 and 44 at 4x and 55, 75 and 69 at 6x (start, middle, end), with
+the editor as #2881 left it: no change was owed. A case's first press is the edit that first marks the field
+*changed*, and reads 47 to 61 ms at 1x and 184 to 243 at 6x; the line holds the median.
+
 **A `ready` case is timed when its frame runs** (#2878): `rows` is `performance.now()` in the first frame callback
 that finds the answer drawn, not that frame's rAF time. The rAF time is when the frame began, stamped before a key
 whose handler held the main thread had run: an input whose handler spun 300 ms read 0 to 15 ms at 1x, 4x and 6x,

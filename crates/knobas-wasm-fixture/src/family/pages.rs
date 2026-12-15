@@ -158,7 +158,12 @@ pub(crate) fn page_view(
                 found.as_ref(),
                 key,
                 trace.as_deref(),
-                (tab.map(String::as_str), entry_of(address), &shown),
+                (
+                    tab.map(String::as_str),
+                    entry_of(address),
+                    &shown,
+                    fixture.form_message_lines,
+                ),
                 held,
                 &channels,
             )
@@ -235,7 +240,12 @@ pub(crate) fn page_view_with_items(
             Some(&t),
             key,
             Some(&trace),
-            (tab.map(String::as_str), entry_of(address), &shown),
+            (
+                tab.map(String::as_str),
+                entry_of(address),
+                &shown,
+                fixture.form_message_lines,
+            ),
             None,
             &Channels::default(),
         ))));
@@ -470,7 +480,12 @@ pub(crate) fn page_draw(
                 found,
                 key,
                 kept.as_deref(),
-                (tab.map(String::as_str), entry_of(address), &shown),
+                (
+                    tab.map(String::as_str),
+                    entry_of(address),
+                    &shown,
+                    fixture.form_message_lines,
+                ),
                 now.map(|now| (now, held.as_slice())),
                 &channels,
             )
@@ -1416,7 +1431,7 @@ fn transfer(
     found: Option<&lanes::Held>,
     key: &str,
     trace: Option<&[lanes::Entry]>,
-    (tab, entry, shown): (Option<&str>, Option<usize>, &Shown),
+    (tab, entry, shown, lines): (Option<&str>, Option<usize>, &Shown, usize),
     yard: Option<(i64, &[lanes::Held])>,
     channels: &Channels,
 ) -> Value {
@@ -1467,7 +1482,7 @@ fn transfer(
             blocks.extend(trace.and_then(|trace| variables_tab("changes", t, trace, entry, shown)));
         } else if let Some(diagram) = diagram_tab(tab, t, trace) {
             blocks.extend(diagram);
-        } else if let Some(form) = recovery(source, tab, t, trace, held) {
+        } else if let Some(form) = recovery(source, tab, t, trace, held, lines) {
             blocks.push(form);
         } else {
             blocks.extend(problem(source, t, (yard, held), channels).map(|mut p| {
@@ -1880,9 +1895,10 @@ fn recovery(
     t: &lanes::Held,
     trace: Option<&[lanes::Entry]>,
     held: bool,
+    lines: usize,
 ) -> Option<Value> {
     (tab == Some(crate::recovery::TAB))
-        .then(|| trace.map(|trace| crate::recovery::view(source, t, trace, held)))
+        .then(|| trace.map(|trace| crate::recovery::view(source, t, trace, held, lines)))
         .flatten()
 }
 #[cfg(not(since_1_16))]
@@ -1892,6 +1908,7 @@ fn recovery(
     _: &lanes::Held,
     _: Option<&[lanes::Entry]>,
     _: bool,
+    _: usize,
 ) -> Option<Value> {
     None
 }

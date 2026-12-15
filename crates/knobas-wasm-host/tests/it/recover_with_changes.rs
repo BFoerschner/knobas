@@ -554,3 +554,45 @@ async fn a_1_15_component_is_handed_no_bytes() {
         "{error}"
     );
 }
+
+/// **The keys budget's 1 MB message** (#2886): where the config says
+/// `"form_message_lines"`, the form of a waiting transfer that holds the
+/// invoice names a long one of that many lines of goods, at a key of its
+/// own, and its byte read answers it whole, 1,000,053 bytes for 10,300
+/// lines, under the fixture's 1 MiB limit. The invoice as written is read
+/// as ever, so *Messages* and its keys meet no long one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_transfer_s_form_holds_a_long_invoice_where_the_config_asks() {
+    let source = yard(
+        &knobas_wasm_host::load_fixture(),
+        json!({ "lanes": true, "now": NOON, "form_message_lines": 10_300 }),
+    );
+    let waiting = yard_rows(&*source).await.into_iter().filter(
+        |row| matches!(&row.cells[0], Some(ViewValue::State { word, .. }) if word == "waiting"),
+    );
+    for row in waiting {
+        let path = row.path.clone().expect("a transfer's address");
+        let address = at(&path, Some("recover"));
+        let (fields, ..) = form_of(&view(&*source, &address).await).expect("the form");
+        let Some(file) = fields.iter().find_map(|field| match &field.kind {
+            FormKind::LooseFile { file } if field.id == "invoiceOut" => Some(file.clone()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        assert_eq!(file.key, format!("{}-m3-lines10300", row.key));
+        assert_eq!(file.size, Some(1_000_053), "{file:?}");
+        let long = String::from_utf8(bytes_of(&*source, &address, &file.key).await).expect("UTF-8");
+        assert_eq!(long.len(), 1_000_053);
+        assert!(long.contains(r#"<line no="10300" sku="SKU-10300" qty="5" unit="EA" price="410.00">Corner casting guard</line>"#));
+        assert!(
+            long.ends_with("  </lines>\n</invoice>\n"),
+            "{}",
+            &long[long.len() - 40..]
+        );
+        let written = bytes_of(&*source, &address, &format!("{}-m3", row.key)).await;
+        assert_eq!(written.len(), 710, "the invoice as written");
+        return;
+    }
+    panic!("no waiting transfer at noon holds the invoice");
+}

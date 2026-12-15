@@ -64,8 +64,16 @@ pub(crate) fn link(key: &str) -> Value {
 
 /// The block `tab=recover` draws for transfer `t`, whose whole trace is
 /// `trace`: the form while it waits and the yard holds it (`held`), else a
-/// note saying it isn't waiting.
-pub(crate) fn view(source: &str, t: &lanes::Held, trace: &[lanes::Entry], held: bool) -> Value {
+/// note saying it isn't waiting. `lines`, where the config's
+/// `"form_message_lines"` sets it, makes its invoice a long one of that many
+/// lines of goods (#2886, `messages::form_file`).
+pub(crate) fn view(
+    source: &str,
+    t: &lanes::Held,
+    trace: &[lanes::Entry],
+    held: bool,
+    lines: usize,
+) -> Value {
     if t.state != "waiting" || !held {
         return json!({
             "type": "note", "tone": "info", "actions": [],
@@ -88,7 +96,7 @@ pub(crate) fn view(source: &str, t: &lanes::Held, trace: &[lanes::Entry], held: 
             Held::Message(place) => {
                 return json!({
                     "id": variable.name, "label": variable.name,
-                    "kind": { "type": "loose_file", "file": crate::messages::current_file(&t.key, flow, *place) },
+                    "kind": { "type": "loose_file", "file": crate::messages::form_file(&t.key, flow, *place, lines) },
                 });
             }
         };

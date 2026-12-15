@@ -7,11 +7,14 @@
 //   node testenv/perf/fixture-page.mjs --port <backend port> [--root <checkout>]
 //
 // The fixture must be built (`just wasm-fixture`); `testenv/fixture-sources.sh --stage` stages it as a release beside
-// its manifest. The source is `perf-yard` ("Perf yard"), `{"lanes": true, "form_fields": 40}` with no pinned clock, so
+// its manifest. The source is `perf-yard` ("Perf yard"), `{"lanes": true, "form_fields": 40, "form_message_lines": 10300}`
+// with no pinned clock, so
 // its yard moves with the wall clock, and it syncs only when asked (a ten-year interval, as the saved sources), so no
 // run lands while the budgets measure. Its page's address is `#/wasm-fixture.survey-desk/perf-yard`. Its config's
 // `"form_fields": 40` widens each lane's *Settings* form to 40 fields (#2878), which the keys budget types into; a copy
-// whose source was added before has its config set again. Prints `fixture-page: ready` at the end.
+// whose source was added before has its config set again. Its `"form_message_lines": 10300` makes the invoice of a waiting
+// transfer's *Recover with changes…* form 1,000,053 bytes (#2886), under the fixture's 1 MiB limit, which the keys budget
+// types into; *Messages* keeps the invoice as written. Prints `fixture-page: ready` at the end.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -53,7 +56,7 @@ if (!installed) {
   console.log(`fixture-page: updated ${KIND} from ${manifest}`);
 } else console.log(`fixture-page: ${KIND} is installed already`);
 
-const CONFIG = { lanes: true, form_fields: 40 };
+const CONFIG = { lanes: true, form_fields: 40, form_message_lines: 10300 };
 const sources = await invoke("list_sources", {});
 const added = sources.find((one) => one.id === SOURCE);
 if (added && JSON.stringify(added.config) !== JSON.stringify(CONFIG)) {

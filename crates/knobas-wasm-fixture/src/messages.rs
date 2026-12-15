@@ -57,6 +57,12 @@
 //! `<key>-r<n>`, which the variable holds from then on ([`current_file`]),
 //! and *Messages* lists after the flow's, following the version before it,
 //! so it reads as written again with *Compare with before*.
+//!
+//! **The keys budget's long invoice** (#2886): where the config says
+//! `"form_message_lines"`, a waiting transfer's recovery form names a long
+//! invoice of that many lines of goods ([`form_file`]), at the invoice's key
+//! with the count after it, which the byte read makes again from the key
+//! alone. *Messages* lists the invoice as written.
 
 use crate::family::pages::Shown;
 use crate::lanes::{Course, Spot};
@@ -205,6 +211,83 @@ fn rewritten_file(transfer: &str, flow: &str, place: usize, n: usize) -> Value {
     })
 }
 
+/// The place of the invoice, the XML message with a PDF inside.
+const INVOICE: usize = 3;
+
+/// What a long invoice's key holds after the invoice's own (#2886): its
+/// count of lines, so the byte read makes it again from the key alone.
+const LONG: &str = "-lines";
+
+/// The goods a long invoice's lines name, in turn, as the dev fake's.
+const GOODS: [&str; 5] = [
+    "Lashing rod, galvanised",
+    "Twistlock, semi-automatic",
+    "Turnbuckle, 70 t",
+    "Reefer plug cover",
+    "Corner casting guard",
+];
+
+/// The long invoice of `lines` lines of goods (#2886), which a waiting
+/// transfer's recovery form names where the config's
+/// `"form_message_lines"` asks: the keys budget types into it. Its key is
+/// the invoice's with the count after [`LONG`], its path the invoice's, and
+/// it never changes. *Messages* lists the invoice as written, so its own
+/// keys meet no long one.
+#[cfg_attr(not(since_1_16), allow(dead_code))]
+fn long_file(transfer: &str, flow: &str, lines: usize) -> Value {
+    let message = &MESSAGES[INVOICE - 1];
+    json!({
+        "key": format!("{}{LONG}{lines}", key(transfer, INVOICE)),
+        "path": format!("{flow}/{}", message.name),
+        "content_type": message.content_type,
+        "size": long_invoice(lines).len(),
+        "unchanging": true,
+    })
+}
+
+/// The loose file a waiting transfer's recovery form names for its message
+/// at `place` (#2883, #2886): the long invoice of `lines` lines where the
+/// config asks for one and no recovery wrote the invoice again, else the
+/// version the variable holds now ([`current_file`]).
+#[cfg_attr(not(since_1_16), allow(dead_code))]
+pub(crate) fn form_file(transfer: &str, flow: &str, place: usize, lines: usize) -> Value {
+    if lines > 0 && place == INVOICE && rewrites(transfer, place) == 0 {
+        return long_file(transfer, flow, lines);
+    }
+    current_file(transfer, flow, place)
+}
+
+/// The lines of the long invoice keyed `key` of transfer `transfer`, `None`
+/// for any other key.
+fn long_lines(transfer: &str, key: &str) -> Option<usize> {
+    key.strip_prefix(&self::key(transfer, INVOICE))?
+        .strip_prefix(LONG)?
+        .parse()
+        .ok()
+}
+
+/// The invoice with `lines` lines of goods after its attachment, before its
+/// end tag: the dev fake's long invoice (`?fake-page-message=<n>`), byte for
+/// byte.
+pub(crate) fn long_invoice(lines: usize) -> Vec<u8> {
+    let xml = String::from_utf8_lossy(MESSAGES[INVOICE - 1].bytes);
+    let end = xml.rfind("</invoice>").unwrap_or(xml.len());
+    let mut out = String::with_capacity(xml.len() + lines * 100);
+    out.push_str(&xml[..end]);
+    out.push_str("  <lines>\n");
+    for no in 1..=lines {
+        out.push_str(&format!(
+            "    <line no=\"{no}\" sku=\"SKU-{no:05}\" qty=\"{}\" unit=\"EA\" price=\"{}.00\">{}</line>\n",
+            no % 9 + 1,
+            (no * 37) % 900 + 10,
+            GOODS[(no - 1) % GOODS.len()],
+        ));
+    }
+    out.push_str("  </lines>\n");
+    out.push_str(&xml[end..]);
+    out.into_bytes()
+}
+
 /// A recovery's message (#2883): the variable `name` of transfer `transfer`
 /// handed back as `read`, the key the form was read with, and `edited`, its
 /// bytes. Refused, with the fixture's reason, where the variable holds
@@ -230,6 +313,12 @@ pub(crate) fn rewrite(
     };
     let n = rewrites(transfer, place);
     let now = version_key(transfer, place, n);
+    // A form that named the long invoice (#2886) was read from the invoice as
+    // written: what it sends back is a version of that one.
+    let read = match long_lines(transfer, read) {
+        Some(_) if n == 0 => now.as_str(),
+        _ => read,
+    };
     if read != now {
         return Err(format!(
             "{name} of {transfer} is {now} now, not {read}: it was written again since the form was read."
@@ -619,6 +708,17 @@ pub(crate) fn loose_bytes(
         };
         sink.write(&bytes)?;
         return Ok(Some(LooseAnswer::Kept { at }));
+    }
+    // The long invoice of a recovery form (#2886).
+    if let Some(lines) = long_lines(transfer, key) {
+        let bytes = long_invoice(lines);
+        if bytes.len() as u64 > sink.cap().min(LIMIT) {
+            return Ok(Some(LooseAnswer::TooLarge {
+                size: Some(bytes.len() as u64),
+            }));
+        }
+        sink.write(&bytes)?;
+        return Ok(Some(LooseAnswer::Read));
     }
     // A version a recovery wrote again (#2883).
     if let Some(bytes) = key
