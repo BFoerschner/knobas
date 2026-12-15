@@ -98,7 +98,7 @@ Only for a custom role that brings a page ([pages.md](pages.md)); every function
   - [ ] **expiry**: a kind whose items expire declares where its finished instant is, at least one resting state, each a value of its own state map and none twice, and a group, if it has one, with a label of at most 32 characters and a path ([reference/descriptor.md](reference/descriptor.md#a-kind-whose-items-expire)).
   - [ ] **opens at**: a kind whose items open on a page names a page a role it claims declares, and a path of plain segments holding `{key}` once, with no `?` or `#` ([reference/descriptor.md](reference/descriptor.md#where-a-kinds-items-open)).
   - [ ] **nav counts**: each tone a kind counts on the nav is one its own state map draws, named once ([reference/descriptor.md](reference/descriptor.md#tones-that-count-on-the-nav)).
-  - [ ] **direct actions**: each of `direct_actions` is one of your `source_actions`, named once ([reference/descriptor.md](reference/descriptor.md#direct_actions)).
+  - [ ] **direct actions**: each of `direct_actions` is one of your `source_actions`, named once, and none says both `only` and `check` ([reference/descriptor.md](reference/descriptor.md#direct_actions)).
 - [ ] Against the real instance: the role data check, the docs contract and the whole contract battery pass, run with a user that does not exist for the unauthorized case.
 - [ ] Every declared write performed and read back against the test instance.
 - [ ] Installed once into a real knobas from the local manifest, a source added, *Test connection* run, a sync looked at.
@@ -146,6 +146,6 @@ The reader sees the refusal's text. Each is one static check ([testing.md](testi
 | `the adapter's descriptor breaks the expiry rule (payload_paths): …` | an expiring kind with no path to its finished instant, no resting state, a resting state its state map does not name or names twice, or a group with a blank label or no path |
 | `the adapter's descriptor breaks the opens at rule (payload_paths): …` | a kind that opens on a page no role it claims declares, or at a path without `{key}` once, with `?` or `#`, a space, a backslash, or an empty, `.` or `..` segment |
 | `the adapter's descriptor breaks the nav counts rule (payload_paths): …` | a kind that counts a tone on the nav its state map does not draw, counts one twice, or is not a kind the descriptor declares |
-| `the adapter's descriptor breaks the direct actions rule (direct_actions): …` | a direct action that is not in `source_actions` (add it there, or drop it from `direct_actions`), or one named twice |
+| `the adapter's descriptor breaks the direct actions rule (direct_actions): …` | a direct action that is not in `source_actions` (add it there, or drop it from `direct_actions`), one named twice, or one declared direct only and a check (drop `only` or `check`) |
 
 A rule a knobas release adds does not strand an adapter a reader already has. It loads and its sources run, and Settings › Sources › *Installed adapters* names each rule it breaks on its row. The next release you publish is held to the rule, so fix it there.
