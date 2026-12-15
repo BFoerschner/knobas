@@ -8,6 +8,7 @@
  */
 import type { HeldValue, ValueColumn, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
 import { thousands } from "../counted";
+import { labelOrPass } from "../pass-name";
 
 /** The block, as the adapter sends it. */
 export type ValuesBlock = Extract<ViewBlock, { type: "values_by_step" }>;
@@ -137,16 +138,10 @@ export function heldAt(row: ValueRow, at: number): { value: HeldValue | undefine
   return { value: by === undefined ? (row.side === undefined || at < 0 ? row.start : undefined) : by.write.after, by };
 }
 
-/**
- * What a column is called where its name stands alone: its label, or *pass 87* for a loop's pass the adapter leaves
- * unnamed, which hands its own number (#2962), and so a tick of the steps bar. A step always has a label (battery clause 44).
- */
-export const columnName = ({ label, number }: Pick<ValueColumn, "label" | "number">): string => label ?? `pass ${number ?? ""}`;
-
 /** What column `at` is called; what stood before the first one by the block's label for it, *Before* where it has none. */
 export function columnWords({ columns, before }: { columns: readonly ValueColumn[]; before: string | undefined }, at: number): string {
   const column = columns[at];
-  return column === undefined ? (before ?? "Before") : columnName(column);
+  return column === undefined ? (before ?? "Before") : labelOrPass(column);
 }
 
 /** Since when a name holds what stood before the first column, in the block's words for it: *since before entry 27*, *since start*. */

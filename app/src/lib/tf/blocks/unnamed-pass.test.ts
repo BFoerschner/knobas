@@ -4,10 +4,11 @@
  */
 import { describe, expect, it } from "vitest";
 import type { StepPass, ValueColumn } from "../../ipc/entity";
+import { labelOrPass } from "../pass-name";
 import { blockSegments } from "../steps-bar";
 import { openRow, passHead, passRows, stepRows } from "./step-by-step";
 import { panelOf } from "./step-panel";
-import { columnName, columnWords, flatBlock, type ValuesBlock } from "./values-by-step";
+import { columnWords, flatBlock, type ValuesBlock } from "./values-by-step";
 import { columnWidth, trackWidth } from "./values-grid";
 
 const pass = (first: number, more: Partial<ValueColumn>): ValueColumn => ({ tone: "ok", first, last: first, ...more });
@@ -38,20 +39,20 @@ const loopRow = (window?: ValuesBlock["window"]) => stepRows(block(window))[1]!;
 describe("a pass the adapter leaves unnamed (#2962)", () => {
   it("reads pass 1 of 6 in a whole loop's row, with nothing after it", () => {
     const [first, , third] = passRows(loopRow(), undefined);
-    expect(passHead(first!)).toEqual({ said: "pass 1 of 6", label: null });
-    expect(passHead(third!)).toEqual({ said: "pass 3 of 6", label: "B03" });
+    expect(passHead(first!.pass!, first!.column)).toEqual({ said: "pass 1 of 6", label: null });
+    expect(passHead(third!.pass!, third!.column)).toEqual({ said: "pass 3 of 6", label: "B03" });
   });
 
   it("reads pass 87 in a cut loop's row, the number the adapter hands, and a named one its label alone", () => {
     const window = { first: 1, last: 6, total: 300 };
     const [first, , third] = passRows(loopRow(window), window);
-    expect(passHead(first!)).toEqual({ said: "pass 87", label: null });
-    expect(passHead(third!)).toEqual({ said: null, label: "B03" });
+    expect(passHead(first!.pass!, first!.column)).toEqual({ said: "pass 87", label: null });
+    expect(passHead(third!.pass!, third!.column)).toEqual({ said: null, label: "B03" });
   });
 
   it("reads pass 87 at the grid's head, in a name's history and at a step, and a named one its label", () => {
     const { columns } = flatBlock(block());
-    expect(columns.map(columnName)).toEqual(["Pick", "pass 87", "pass 88", "B03", "B04", "B05", "B06"]);
+    expect(columns.map(labelOrPass)).toEqual(["Pick", "pass 87", "pass 88", "B03", "B04", "B05", "B06"]);
     expect(columnWords({ columns, before: "Start" }, 1)).toBe("pass 87");
     expect(columnWords({ columns, before: "Start" }, -1)).toBe("Start");
     // Its column is narrow, as a named pass's is: *pass 87* fits it, and the loop is as wide either way.

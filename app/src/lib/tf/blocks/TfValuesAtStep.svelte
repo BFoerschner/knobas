@@ -23,7 +23,8 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
   import { held, nameButton, wasHeld } from "./TfHeldValue.svelte";
-  import { columnName, columnWords, lineOf, sinceBefore, type ValueRow } from "./values-by-step";
+  import { labelOrPass } from "../pass-name";
+  import { columnWords, lineOf, sinceBefore, type ValueRow } from "./values-by-step";
   import { atColumn, BEFORE, DRAWN, rowPressed, slidBy, type Change, type KeptValue, type OpenHistory } from "./values-views";
 
   let {
@@ -203,7 +204,7 @@
         <td>{@render nameButton(row.name, lineOf(row), row.key === open)}</td>
         <td>{@render held(value, hrefOf, DRAWN)}</td>
         <!-- What stood before the first column says so in the block's own words: *since start*, *since before entry 27*. -->
-        <td class="tf-dim">{#if by !== undefined && by.column >= 0}since {columnName(columns[by.column]!)}{:else if at >= 0}{sinceBefore(before)}{/if}</td>
+        <td class="tf-dim">{#if by !== undefined && by.column >= 0}since {labelOrPass(columns[by.column]!)}{:else if at >= 0}{sinceBefore(before)}{/if}</td>
       </tr>
     {/each}
   {/if}

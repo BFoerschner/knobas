@@ -54,7 +54,7 @@ import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, 
 import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
-import { COUNT, TALLY, courseOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { COUNT, TALLY, courseOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -778,14 +778,10 @@ function stepsOf(trace: Entry[], one: Transfer, shown: Shown): ViewBlock {
     const loop = steps.at(-1)!;
     loop.tone = span.tone;
     loop.tip = tip(`${name}, steps ${from} to ${to} of ${names.length}`, span);
-    const tick = { label: span.label, tone: span.tone, tip: tip(`pass ${span.pass}`, span), state };
-    if (one.about.flow !== TALLY) loop.passes!.push(tick);
-    else {
-      // A tally's box is only its number (#2962): its tick is left unnamed, and as knobas says *pass 6* itself, its tip
-      // says only how the run ended, on the last.
-      const { label, tip: _tip, ...rest } = tick;
-      loop.passes!.push({ ...rest, number: label, ...(span.last + 1 === trace.length ? { tip: ends } : {}) });
-    }
+    // A tally's box is only its number (#2962): its tick is left unnamed, and as knobas says *pass 6* itself, its tip
+    // says only how the run ended, on the last.
+    const told = one.about.flow !== TALLY ? tip(`pass ${span.pass}`, span) : span.last + 1 === trace.length ? ends : undefined;
+    loop.passes!.push(unnamed(one.about.flow, { label: span.label, tone: span.tone, ...(told === undefined ? {} : { tip: told }), state }));
   }
   return { type: "steps", steps, ...(shown.part === null ? {} : { window: shown.part.window }) };
 }

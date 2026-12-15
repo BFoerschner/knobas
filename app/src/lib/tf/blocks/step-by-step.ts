@@ -10,7 +10,8 @@
 import type { ValueColumn, ValueWrite, ViewWindow } from "../../ipc/entity";
 import { thousands } from "../counted";
 import { loopKeeps, loopParts, repeats, type LoopParts, type Repeat } from "./loop-own";
-import { columnName, placedWrites, type ValuesBlock } from "./values-by-step";
+import { labelOrPass } from "../pass-name";
+import { placedWrites, type ValuesBlock } from "./values-by-step";
 import { problem, problemStep } from "./step-calls";
 import { entryClock } from "./timeline";
 
@@ -69,14 +70,14 @@ export const passKey = (step: string, pass: ValueColumn): string => `${step}/${p
 export const passWords = ({ n, of }: { n: number; of: number | null }): string | null => (of === null ? null : `pass ${thousands(n)} of ${thousands(of)}`);
 
 /**
- * What a pass's row says by its fold (#2962): `said`, drawn quiet, then its `label`, `null` for none. A named pass says
- * *pass 3 of 6 B03* under a whole loop and *B03* under a cut one; an unnamed one *pass 1 of 6* and *pass 87*, the
- * number its adapter hands: knobas counts nothing in a cut loop. A step says its label.
+ * What the row of pass `pass` of a loop, its column `column`, says by its fold (#2962): `said`, knobas's words in the
+ * interface face, then its `label`, `null` for none. A named pass says *pass 3 of 6 B03* under a whole loop and *B03*
+ * under a cut one; an unnamed one *pass 1 of 6* and *pass 87*, the number its adapter hands: knobas counts nothing in a
+ * cut loop.
  */
-export function passHead({ pass, column }: StepRow): { said: string | null; label: string | null } {
+export function passHead(pass: NonNullable<StepRow["pass"]>, column: ValueColumn): { said: string | null; label: string | null } {
   const label = column.label ?? null;
-  if (pass === null) return { said: null, label: columnName(column) };
-  return { said: passWords(pass) ?? (label === null ? columnName(column) : null), label };
+  return { said: passWords(pass) ?? (label === null ? labelOrPass(column) : null), label };
 }
 
 /** What the address holds open: a step, and a pass of it where it is a loop; `null` for none. */

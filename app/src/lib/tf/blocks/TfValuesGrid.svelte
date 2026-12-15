@@ -20,7 +20,8 @@
   import { thousands } from "../counted";
   import { held, nameButton } from "./TfHeldValue.svelte";
   import { cellTip, columnEdges, columnWidth, drawnWidth, gridCells, gridWidth, NAMES, scrolledOver, scrolledTo, trackWidth, widened, type GridTracks } from "./values-grid";
-  import { columnName, lineOf, tipWords, type ValueRow } from "./values-by-step";
+  import { labelOrPass } from "../pass-name";
+  import { lineOf, tipWords, type ValueRow } from "./values-by-step";
   import { rowPressed, writeAt, type OpenHistory } from "./values-views";
 
   let {
@@ -191,8 +192,8 @@
         <th scope="col" class="tf-vbs-n">Name</th>
         {#if before !== undefined}<th scope="col" class="tf-vbs-h tf-vbs-muted" title={before}>{before}</th>{/if}
         {#each columns as column, at (at)}
-          <th scope="col" class={["tf-vbs-h", `tf-vbs-${column.tone}`, { "tf-vbs-on": at === stands }]} title={columnName(column)} aria-current={at === stands ? "step" : undefined}
-            >{#if column.state !== undefined && hrefAt !== null}<a href={hrefAt(column.state)}>{columnName(column)}</a>{:else}{columnName(column)}{/if}</th
+          <th scope="col" class={["tf-vbs-h", `tf-vbs-${column.tone}`, { "tf-vbs-on": at === stands }]} title={labelOrPass(column)} aria-current={at === stands ? "step" : undefined}
+            >{#if column.state !== undefined && hrefAt !== null}<a href={hrefAt(column.state)}>{labelOrPass(column)}</a>{:else}{labelOrPass(column)}{/if}</th
           >
         {/each}
         <td aria-hidden="true"></td>

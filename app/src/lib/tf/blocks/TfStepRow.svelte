@@ -29,7 +29,7 @@
   <td class="tf-sbs-num tf-mono">{#if row.pass === null}{row.column.number ?? ""}{:else}<span aria-hidden="true">{@render chevron(unfolded)}</span>{/if}</td>
   <th class="tf-sbs-step" scope="row">
     {#if row.pass !== null}
-      {@const { said, label } = passHead(row)}
+      {@const { said, label } = passHead(row.pass, row.column)}
       <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{#if said !== null}<span class="tf-sbs-of">{said}</span>{/if}{#if said !== null && label !== null}{" "}{/if}{#if label !== null}<span class="tf-sbs-label tf-mono">{label}</span>{/if}</button>
     {:else}
       <button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind tf-dim">{kind}</span>{/if}
