@@ -123,3 +123,18 @@ test("a change saved over the old one keeps its id, so every pattern that names 
   await settle();
   expect(stored.at(-1)).toEqual([{ id: "decode", name: "Decode payload", steps: [{ step: "base64_decode" }], end: "text" }]);
 });
+
+test("Keep for this field works on: the chain kept for the field in the file's pattern, and a kept chain opens as kept", async () => {
+  const { stored } = open({ pipelines: [] });
+  await settle();
+  const select = [...document.querySelectorAll("select")].find((s) => [...s.options].some((o) => o.value === "json"))!;
+  select.value = "json";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+  button("Keep for this field…")!.click();
+  flushSync();
+  button("Keep")!.click();
+  await settle();
+  expect(stored.at(-1)).toEqual([{ id: null, name: "data[].value as JSON view", steps: [], fields: [{ files: "*.json", field: "data[].value", end: "json" }] }]);
+  expect(document.body.textContent).toContain("Kept as data[].value as JSON view");
+});
