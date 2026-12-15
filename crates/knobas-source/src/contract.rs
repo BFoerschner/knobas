@@ -1132,8 +1132,10 @@ pub async fn walk_page_views(
     //     blank -- see `SourceView::check_problems`. Its links (spec #2838,
     //     #2847, interface 1.13.0), and a table row's (#2869), are worded
     //     and name only keys its page names -- see
-    //     `SourceView::check_problem_links`. On the same addresses, and on
-    //     every item's detail, which names no keys.
+    //     `SourceView::check_problem_links`. From 1.17.0 (#2972) a table
+    //     row's own view state stands beside its `path` and names only those
+    //     keys too. On the same addresses, and on every item's detail, which
+    //     names no keys.
     // 38. A timeline keeps its shape (#2794): at most `TIMELINE_ENTRIES`
     //     entries, a `total` only past what it sent, a `focus` only on an
     //     entry it sent (#2810), instants RFC 3339 and oldest first, chips
@@ -1250,6 +1252,13 @@ pub async fn walk_page_views(
     //     none, which would leave the row's children unread. Held in this loop, the
     //     tabs it reads included, and on every item's detail, which names no
     //     keys.
+    // 52. A panel, a lead, a links block and a page head's keys keep their
+    //     shape (#2972, interface 1.17.0): a panel headed and worded, its
+    //     link on the page's keys, holding no panel or page head at any
+    //     depth; a lead worded and short; one to eight links, each worded
+    //     and on the page's keys; a head's keys named and apart -- see
+    //     `SourceView::check_page_parts`. Held in this loop, the tabs it
+    //     reads included, and on every item's detail, which names no keys.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1343,6 +1352,9 @@ pub async fn walk_page_views(
                             .into_iter()
                             .map(|error| format!("page_view of {address:?}: clause 51: {error}")),
                     );
+                }
+                if let Err(error) = view.check_page_parts(keys) {
+                    faults.push(format!("page_view of {address:?}: clause 52: {error}"));
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
@@ -2724,7 +2736,7 @@ async fn check_views(
     }
 }
 
-/// Clauses 35 to 39, 44 and 48 to 50 on one answer of an item's detail
+/// Clauses 35 to 39, 44 and 48 to 51 on one answer of an item's detail
 /// (`check_views`), the first or a deferred section's: `id` names it in the
 /// panic, and `direct` is the descriptor's direct actions.
 fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::direct::DirectDecl]) {
@@ -2762,6 +2774,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::dire
     }
     if let Err(error) = view.check_call_trees(&[]) {
         panic!("the source view of {id}, which names no view state: clause 51: {error}");
+    }
+    if let Err(error) = view.check_page_parts(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 52: {error}");
     }
     // A detail sends nothing directly (`TfForm` on a detail has no `direct`),
     // so a form there saved by a direct-only action could only be queued,
@@ -4280,6 +4295,17 @@ mod tests {
         /// The same, its span's second piece starting before the first ends
         /// (clause 48).
         DrawsASpanWithPiecesOutOfOrder,
+        /// Claims `test:thing` with a page that names the key `tab`, whose
+        /// first address draws an item's way in (#2972, 1.17.0): a head with
+        /// keys, a lead, links, and a panel holding a table whose row opens
+        /// `tab=trace` on a press, with a length, two chips and a column said
+        /// from a start: conforming (clauses 37, 48 and 51).
+        DrawsAWayIn,
+        /// The same, its panel holding another panel in a stack (clause 52).
+        DrawsAPanelInAPanel,
+        /// The same, its row opening `view`, a key the page does not name
+        /// (clause 37).
+        DrawsARowOpeningAKeyThePageLacks,
         /// Declares the source action `save_thing` and claims `test:thing`
         /// with a page that names the key `tab`, whose first address draws a
         /// head with the tabs *Overview* and *Settings* (`tab=settings`), and
@@ -4626,6 +4652,9 @@ mod tests {
                         | Behavior::DrawsAGoneChipThatOpens
                         | Behavior::DrawsAChipOnAKeyThePageLacks
                         | Behavior::DrawsASpanWithPiecesOutOfOrder
+                        | Behavior::DrawsAWayIn
+                        | Behavior::DrawsAPanelInAPanel
+                        | Behavior::DrawsARowOpeningAKeyThePageLacks
                         | Behavior::DrawsAFormOnATab
                         | Behavior::DrawsAFormWithFieldsNamedAlike
                         | Behavior::DrawsAFormWithAChoiceOffItsOptions
@@ -5824,6 +5853,64 @@ mod tests {
                         count: None,
                         deferred: false,
                         blocks: vec![block],
+                    },
+                ])));
+            }
+            // An item's way in (#2972): the key its row opens, and whether its
+            // panel holds a panel.
+            let way_in = match self.behavior {
+                Behavior::DrawsAWayIn => Some(("tab", false)),
+                Behavior::DrawsAPanelInAPanel => Some(("tab", true)),
+                Behavior::DrawsARowOpeningAKeyThePageLacks => Some(("view", false)),
+                _ => None,
+            };
+            if let Some((key, nested)) = way_in
+                && address.page == "test:thing"
+                && address.path.is_empty()
+            {
+                let table = serde_json::json!({
+                    "type": "table", "empty": "None.", "no_match": null,
+                    "columns": [
+                        { "label": "Began", "kind": "instant", "since": "2026-12-01T12:00:00Z" },
+                        { "label": "Took", "kind": "length" },
+                        { "label": "It called", "kind": "chip" },
+                    ],
+                    "rows": [{ "key": "1", "path": "thing/1", "state": { key: ["trace"] }, "tone": "err",
+                        "cells": [
+                            { "type": "instant", "at": "2026-12-01T12:00:00.040Z" },
+                            { "type": "length", "ms": 18 },
+                            { "type": "chips", "chips": [
+                                { "context": "Inbound", "name": "Weigh", "path": "thing/2" },
+                                { "context": "Channels", "name": "EDI out" },
+                            ] },
+                        ] }],
+                });
+                let inner = if nested {
+                    serde_json::json!({ "type": "stack", "blocks": [table,
+                        { "type": "panel", "heading": "Inner", "block": { "type": "note", "text": "x" } }] })
+                } else {
+                    table
+                };
+                let blocks = serde_json::json!([
+                    { "type": "page_head", "crumbs": [], "title": "Thing 1", "chip": null, "tone": null,
+                      "sub": null, "keys": [{ "name": "orderNo", "value": "4711" }] },
+                    { "type": "lead", "text": "2 steps. No step reported a problem." },
+                    { "type": "links", "links": [{ "label": "Step through it", "path": "thing/1",
+                                                   "state": { "tab": ["trace"] } }] },
+                    { "type": "panel", "heading": "The run, step by step",
+                      "sub": "a row opens the step in the trace",
+                      "link": { "label": "every write", "path": "thing/1", "state": { "tab": ["changes"] } },
+                      "foot": "Both steps.", "block": inner },
+                ]);
+                let blocks =
+                    serde_json::from_value::<Vec<crate::view::Block>>(blocks).expect("blocks");
+                return Ok(Some(crate::view::SourceView::new(vec![
+                    crate::view::ViewSection {
+                        id: "page".into(),
+                        title: "Things".into(),
+                        count: None,
+                        deferred: false,
+                        blocks,
                     },
                 ])));
             }
@@ -7364,6 +7451,34 @@ mod tests {
         rejects(
             Behavior::DrawsASpanWithPiecesOutOfOrder,
             "clause 48: piece 1 of the span of row \"1\" (cell 1) starts before piece 0 ends",
+        )
+        .await;
+    }
+
+    // -- clauses 37, 48 and 51: an item's way in (#2972) --------------------
+
+    #[tokio::test]
+    async fn accepts_a_way_in_of_panels_a_lead_links_and_rows_that_open_on_a_press() {
+        run(Behavior::DrawsAWayIn)
+            .await
+            .expect("a head with keys, a lead, links and a panel of a row with a view state");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_panel_holding_a_panel() {
+        rejects(
+            Behavior::DrawsAPanelInAPanel,
+            "clause 52: panel \"The run, step by step\" holds a panel: a panel holds no panel and no \
+             page head",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_row_opening_a_key_the_page_does_not_name() {
+        rejects(
+            Behavior::DrawsARowOpeningAKeyThePageLacks,
+            "clause 37: row \"1\" sets key \"view\"",
         )
         .await;
     }

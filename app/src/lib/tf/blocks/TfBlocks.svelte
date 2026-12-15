@@ -250,6 +250,11 @@
   export interface ModelHost {
     /** The words of its button, *Model*: `null` where the view holds no picture drawn as a dialog. */
     words: () => string | null;
+    /**
+     * The file `key` of the picture the view holds as a dialog (#2972): an inline picture of the same key is its copy,
+     * which draws the model's legend, and a panel holding it with no link of its own offers *Larger*. `null` for none.
+     */
+    key: () => string | null;
     open: () => void;
   }
 
@@ -325,6 +330,11 @@
   import TfFileList from "./TfFileList.svelte";
   import TfValuesByStep from "./TfValuesByStep.svelte";
   import TfPicture from "./TfPicture.svelte";
+  import TfMarkLegend from "./TfMarkLegend.svelte";
+  import TfChip from "./TfChip.svelte";
+  import TfRunGlyph from "../builds/TfRunGlyph.svelte";
+  import { glyphOf } from "./TfBlockTable.svelte";
+  import { modelCopy } from "./panel";
   import TfForm from "./TfForm.svelte";
   import TfCallTree from "./TfCallTree.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
@@ -342,6 +352,18 @@
     {#each facts as fact, f (f)}
       <dt>{fact.label}</dt>
       <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
+    {/each}
+  </dl>
+{/snippet}
+
+<!-- A panel's facts (#2972) flow into columns by width on a wide page, each fact whole: its label over its value. -->
+{#snippet factColumns(facts: Fact[])}
+  <dl class="tf-facts-flow">
+    {#each facts as fact, f (f)}
+      <div class="tf-fact">
+        <dt>{fact.label}</dt>
+        <dd class:tf-err={fact.tone === "err"} class:tf-warn={fact.tone === "warn"} class:tf-ok={fact.tone === "ok"}>{fact.value}</dd>
+      </div>
     {/each}
   </dl>
 {/snippet}
@@ -408,6 +430,18 @@
       <div>
         <!-- The echo of a write pressed here stands after the chip (#2748), as the mockup's does: no line of its own, so nothing moves. -->
         <h1>{block.title}{#if block.chip !== null}{" "}<TfStateChip text={block.chip} tone={block.tone} class="tf-run-chip" />{/if}{#if echo !== null}{" "}<TfStateChip text={echo} tone="info" class="tf-queued-mark" />{/if}</h1>
+        {#if block.keys !== undefined && block.keys.length > 0}
+          <!-- The item's keys (#2972): a chip each, its name quiet and its value strong, in one row that wraps. -->
+          <ul class="tf-hkeys" aria-label="Keys">
+            {#each block.keys as pair, k (k)}
+              <!-- An empty value is said *empty*, quiet, so it is never read as a value that is the word. -->
+              <li>
+                {#if pair.value === ""}<span class="tf-cchip" title="{pair.name} · empty"><span class="tf-cchip-ctx tf-cut">{pair.name}</span><span class="tf-sr"> › </span><span class="tf-cchip-name tf-vt-pair-none">empty</span></span>
+                {:else}<TfChip chip={{ context: pair.name, name: pair.value, count: null, path: null }} />{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
         {#if block.sub !== null}<div class="tf-sub">{block.sub}</div>{/if}
       </div>
       {#if block.actions.length > 0 || host.live !== undefined || model !== null}
@@ -503,6 +537,8 @@
       <!-- Drawn only as the dialog. -->
     {:else if state !== null && reads !== undefined}
       <TfPicture file={block.file} width={block.width ?? null} height={block.height ?? null} marks={block.marks ?? []} {reads} hrefAt={(to) => state.hrefAt(to)} />
+      <!-- The inline copy of the model's dialog (one file `key`, #2972) says what its marks mean, as the dialog does. -->
+      {#if host.model?.key() === block.file.key}<TfMarkLegend marks={block.marks ?? []} />{/if}
     {:else}
       <p class="tf-item-meta">A picture block is drawn on an adapter's page, not here.</p>
     {/if}
@@ -514,6 +550,42 @@
   {:else if block.type === "call_tree"}
     <!-- Items under the items that started them (#2982): the page keeps its folds and branches as the reader jumps in it. -->
     <TfCallTree {block} {host} />
+  {:else if block.type === "panel"}
+    <!-- One block under a heading (#2972), as Builds' run page draws its *Artifacts*: the heading, a quiet line beside it, a
+         link at its right end, the block, and a quiet foot. A panel with no link of its own around the inline copy of the
+         model's dialog offers *Larger*, which opens the dialog as `M` does. -->
+    {@const link = block.link === undefined ? null : host.hrefOfPath(block.link.path, block.link.state ?? {})}
+    {@const larger = block.link === undefined && host.model !== undefined && modelCopy(block.block, host.model.key())}
+    <section class="tf-panel tf-headed tf-bpanel" aria-label={block.heading}>
+      <header>
+        <h3>{block.heading}</h3>
+        {#if block.sub !== undefined}<span class="tf-bpanel-sub">{block.sub}</span>{/if}
+        {#if link !== null && block.link !== undefined}<a class="tf-open" href={link}>{block.link.label}</a>
+        {:else if larger}<button type="button" class="tf-open" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button>{/if}
+      </header>
+      <div class="tf-bpanel-box" data-block="0">
+        {#if block.block.type === "facts"}{@render factColumns(block.block.facts)}{:else}<TfBlocks blocks={[block.block]} {host} />{/if}
+      </div>
+      {#if block.foot !== undefined}<p class="tf-bpanel-foot">{block.foot}</p>{/if}
+    </section>
+  {:else if block.type === "lead"}
+    <!-- The sentence the page opens with (#2972): larger than body text and in no box, a glyph before it where something is
+         wrong or moving. -->
+    <p class="tf-blead">
+      {#if block.tone === "err" || block.tone === "warn" || block.tone === "info"}<TfRunGlyph tone={glyphOf(block.tone)} word={block.tone === "info" ? "running" : block.tone === "err" ? "failed" : "warning"} />{/if}<span>{block.text}</span>
+    </p>
+  {:else if block.type === "links"}
+    <!-- The ways in (#2972): each opens an address on the page, the first as the primary. A detail, which stands on no
+         page, draws none. -->
+    {@const ways = block.links.flatMap((link) => {
+      const href = host.hrefOfPath(link.path, link.state ?? {});
+      return href === null ? [] : [{ label: link.label, href }];
+    })}
+    {#if ways.length > 0}
+      <nav class="tf-blinks" aria-label="Ways in">
+        {#each ways as way, w (w)}<a class={["tf-btn tf-sm", w === 0 && "tf-primary"]} href={way.href}>{way.label}</a>{/each}
+      </nav>
+    {/if}
   {:else if block.type === "actions"}
     <div class="tf-item-acts"><TfActionButtons actions={block.actions} small onpress={(action) => host.act(action, { entity: null, title: "", place: "head" })} /></div>
   {:else}

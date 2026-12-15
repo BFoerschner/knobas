@@ -84,10 +84,33 @@ pub enum ViewValue {
     /// a column is two lines high. At most [`PAIRS_MOST`], each name not
     /// blank and apart from the cell's others (battery clause 48).
     Pairs { pairs: Vec<Pair> },
+    /// A length of time to the millisecond (#2972, `knobas:adapter@1.17.0`
+    /// and later): a step's, said as *Step by step* says one, `8 ms` under a
+    /// second, `2.4 s` under ten, then `1 min 12 s`. `since` is the instant,
+    /// RFC 3339, it still counts from while what it measures runs: the shell
+    /// then says the time from `since` to now and counts it on, as a
+    /// [`ViewValue::Duration`]'s, and `ms` is what it was at the read (battery
+    /// clause 48). A component built against an earlier minor has it dropped
+    /// by the host.
+    Length {
+        ms: u64,
+        /// Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        since: Option<String>,
+    },
+    /// Several chips in one cell (#2972, `knobas:adapter@1.17.0` and later):
+    /// what a step called, a channel and a process. One to [`CHIPS_MOST`],
+    /// each holding its shape as a [`ViewValue::Chip`] does (battery clause
+    /// 48). The shell draws the first three and says how many more, every
+    /// chip named in the cell's title. A component built against an earlier
+    /// minor has it dropped by the host.
+    Chips { chips: Vec<Chip> },
 }
 
-/// One pair of a [`ViewValue::Pairs`] cell (#2974): a name, such as a
-/// business key's (`orderNo`), and the value it holds, `""` for none.
+/// One pair of a [`ViewValue::Pairs`] cell (#2974), and of a page head's
+/// `keys` (#2972): a name, such as a business key's (`orderNo`), and the
+/// value it holds, `""` for none.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct Pair {
@@ -137,6 +160,46 @@ pub fn check_pairs(on: &str, pairs: &[Pair]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The most chips one [`ViewValue::Chips`] cell holds (#2972).
+pub const CHIPS_MOST: usize = 8;
+
+/// Whether `chips`, a [`ViewValue::Chips`] cell at `on`, keeps its shape
+/// (#2972, battery clause 48): one to [`CHIPS_MOST`], each as
+/// [`Chip::check`] holds it.
+///
+/// # Errors
+///
+/// The first rule it breaks, in words.
+pub fn check_chips(on: &str, chips: &[Chip], keys: &[String]) -> Result<(), String> {
+    if chips.is_empty() {
+        return Err(format!(
+            "the chips of {on} are none: leave the cell empty instead"
+        ));
+    }
+    if chips.len() > CHIPS_MOST {
+        return Err(format!(
+            "the chips of {on} are {}, past the {CHIPS_MOST} a cell holds",
+            chips.len()
+        ));
+    }
+    for chip in chips {
+        chip.check(on, keys)?;
+    }
+    Ok(())
+}
+
+/// Whether `at` is an instant in RFC 3339 (#2972): a length's `since`, a
+/// column's `since`.
+///
+/// # Errors
+///
+/// `what`, in words, where it is not.
+pub fn check_instant(what: &str, at: &str) -> Result<(), String> {
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|_| ())
+        .map_err(|error| format!("{what} at {at:?}, not RFC 3339: {error}"))
 }
 
 /// A chip in two parts (spec #2939, #2941, `knobas:adapter@1.16.0` and
@@ -301,6 +364,8 @@ pub enum ColumnKind {
     Span,
     /// [`ViewValue::Pairs`] (1.17.0, #2974).
     Pairs,
+    /// [`ViewValue::Length`]s (1.17.0, #2972).
+    Length,
 }
 
 /// A length the adapter gives as numbers, never as a style (spec #2719,
@@ -342,8 +407,8 @@ pub struct TableColumn {
     /// second, `11:30:12`, as a server's log needs where five events share
     /// a minute. Only on an `instant` column, and only that word (battery
     /// clause 48). `None`, the default, says the minute, as Builds does. A
-    /// table never says the millisecond: a record read that finely is a
-    /// timeline. Left out when `None`.
+    /// table says a clock time to the millisecond only in a column said from
+    /// a start (`since`, #2972). Left out when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub grain: Option<String>,
@@ -356,6 +421,16 @@ pub struct TableColumn {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub searched: bool,
+    /// The start an `instant` column says its times from (#2972,
+    /// `knobas:adapter@1.17.0` and later), RFC 3339, such as a run's first
+    /// entry: its cells are said as *Step by step* says a step's *Began*,
+    /// `+40 ms`, each with its clock time to the millisecond in its title.
+    /// Only on an `instant` column and never beside `grain` (battery clause
+    /// 48). `None`, the default, says each on the clock. Left out when
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub since: Option<String>,
 }
 
 /// The one [`TableColumn::grain`] there is (#2976): an `instant` column
@@ -387,6 +462,35 @@ pub fn check_grain(column: &TableColumn) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Whether `column`'s `since` (#2972, battery clause 48) is an instant in
+/// RFC 3339 on an `instant` column with no `grain`.
+///
+/// # Errors
+///
+/// The first rule it breaks, in words.
+pub fn check_since(column: &TableColumn) -> Result<(), String> {
+    let Some(since) = &column.since else {
+        return Ok(());
+    };
+    if column.kind != ColumnKind::Instant {
+        return Err(format!(
+            "column {:?} has a `since` and is no `instant` column: only an instant is said from a start",
+            column.label
+        ));
+    }
+    if column.grain.is_some() {
+        return Err(format!(
+            "column {:?} has both a `since` and a `grain`: an instant said from a start is said to the \
+             millisecond",
+            column.label
+        ));
+    }
+    check_instant(
+        &format!("column {:?} is said from a start", column.label),
+        since,
+    )
 }
 
 /// That a [`Block::Table`](crate::view::Block::Table) reads its rows past
@@ -454,4 +558,23 @@ pub struct TableRow {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<crate::view::PageLink>>", optional)]
     pub links: Vec<crate::view::PageLink>,
+    /// The view state the row opens with (#2972, `knobas:adapter@1.17.0` and
+    /// later), in place of the address's own, as a link's: a step's row opens
+    /// its item's *Trace* at that step. Only beside a `path`, and naming only
+    /// keys its page names (battery clause 37). A row whose address is the
+    /// one its table stands on opens as a tab does, and starts no walk. A
+    /// component built against an earlier minor has it dropped by the host.
+    /// Left out when empty.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(type = "Record<string, string[]>", optional)]
+    pub state: crate::page::ViewState,
+    /// The row's tone (#2972, `knobas:adapter@1.17.0` and later), drawn as
+    /// *Step by step* draws a step's: `err` and `warn` mark its start, its
+    /// first words and its span, `info` its span, `muted` quiets its words,
+    /// and `ok` draws nothing. It says no word: keep the row's `state` cell.
+    /// A component built against an earlier minor has it dropped by the
+    /// host. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tone: Option<Tone>,
 }

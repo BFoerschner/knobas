@@ -17,11 +17,12 @@ const FAILED = "rail-89806311";
 const RUNNING = "reefer-89806319";
 
 /** The problem block: the box its heading stands in, the first `h3` of the shown page. */
-const problem = (): HTMLElement | null => shown()?.querySelector("h3")?.parentElement ?? null;
+const problem = (): HTMLElement | null => shown()?.querySelector(".tf-problem") ?? null;
 /** The facts' labels, as drawn. */
-const factLabels = () => [...(shown()?.querySelectorAll("dt") ?? [])].map(text);
+/** The facts, in their panel (#2972). */
+const factLabels = () => [...(shown()?.querySelectorAll(".tf-facts-flow dt") ?? [])].map(text);
 /** The facts' values, as drawn, by label. */
-const factValues = () => Object.fromEntries([...(shown()?.querySelectorAll("dt") ?? [])].map((dt) => [text(dt), text(dt.nextElementSibling as HTMLElement)]));
+const factValues = () => Object.fromEntries([...(shown()?.querySelectorAll(".tf-facts-flow dt") ?? [])].map((dt) => [text(dt), text(dt.nextElementSibling as HTMLElement)]));
 /** When the fake's transfers started: an instant to the second. */
 const INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 /** How long one took: seconds under a minute, else minutes and seconds (the fake's yard is under an hour old). */
@@ -46,7 +47,7 @@ test("a stopped transfer's Overview opens with its problem, drawn as the run pag
     "Answer: ordersOut",
     "2 other transfers of the Rail lane wait at Lift.",
   ]);
-  const facts = shown()!.querySelector("dl")!;
+  const facts = shown()!.querySelector(".tf-facts-flow")!;
   expect(problem()!.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING, "the facts come after it").toBeTruthy();
   expect(factLabels()).toEqual(["Lane", "Flow", "Container", "Bay", "Started", "Took"]);
   expect(factValues()["Started"]).toMatch(INSTANT);

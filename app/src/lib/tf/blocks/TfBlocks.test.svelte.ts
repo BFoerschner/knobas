@@ -136,3 +136,91 @@ test("a side_panel stacks when its box cannot leave its main block enough room (
     else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
   }
 });
+
+/**
+ * A values by step block fixed to `lives` (#2972): a row a name, its values in the order written with the step under
+ * each, a list as one row of its entries, and a life of more than five writes cut in its middle, how many between.
+ */
+test("a values by step block fixed to lives draws each name's life, a list as one row, a long life cut in its middle", () => {
+  const text = (value: string) => ({ type: "text", text: value }) as const;
+  const step = (number: string, label: string, first: number, last: number) => ({ label, number, tone: "ok", first, last }) as const;
+  const write = (name: string, entry: number, after: string) => ({ name, entry, at: `2026-12-01T12:00:${String(entry).padStart(2, "0")}Z`, after: text(after) });
+  const block: ViewBlock = {
+    type: "values_by_step",
+    view: "lives",
+    columns: [step("1", "Order received", 0, 0), step("2", "Count", 1, 9)],
+    writes: [write("status", 0, "open"), ...[1, 2, 3, 4, 5, 6, 7].map((n) => write("count", n, String(n))), write("lines[0]", 8, "A"), write("lines[1]", 9, "B")],
+    before: { label: "At the start", values: [{ name: "status", value: text("new") }] },
+  };
+  drawn = mount(TfBlocks, { target, props: { blocks: [block], host: HOST } });
+  flushSync();
+  const lives = [...target.querySelectorAll(".tf-lives > .tf-life")];
+  const said = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+  expect(lives.map((life) => said(life.querySelector("dt")))).toEqual(["status", "count", "lines"]);
+  // Its values in order, an arrow between two, the step that wrote each under it.
+  expect([...lives[0]!.querySelectorAll(".tf-life-v")].map((v) => [said(v.querySelector(".tf-life-held")), said(v.querySelector(".tf-life-by"))])).toEqual([
+    ["new", "At the start"],
+    ["open", "1 Order received"],
+  ]);
+  expect(lives[0]!.querySelectorAll(".tf-life-to")).toHaveLength(1);
+  // Seven writes: the first two, how many between, the last two.
+  expect([...lives[1]!.querySelectorAll(".tf-life-held")].map(said)).toEqual(["1", "2", "6", "7"]);
+  expect(said(lives[1]!.querySelector(".tf-life-more"))).toBe("3 more writes");
+  // A list: one row of its entries.
+  expect(said(lives[2]!.querySelector("dd"))).toBe("2 entries [0] A [1] B");
+});
+
+/**
+ * A row on the address its table stands on (#2972) opens there with the view state pressed, as a tab does, and starts
+ * no walk: a press on the row opens its own state, and one on a chip of the row on the same path opens the chip's.
+ */
+test("a row on its table's own address opens the state pressed, its own or its chip's, and starts no walk", () => {
+  const opened: Record<string, string[]>[] = [];
+  const walks: unknown[] = [];
+  const href = (path: string, state: Record<string, string[]> = {}) => `#/p/${path}?${new URLSearchParams(Object.entries(state).map(([k, v]) => [k, v.join(",")])).toString()}`;
+  const host: BlockHost = {
+    ...HOST,
+    hrefOfPath: href,
+    openRow: (...args) => walks.push(args),
+    viewState: {
+      values: () => [],
+      href: () => "#",
+      go: () => {},
+      enter: () => {},
+      hrefAt: (state) => href("transfer/1", state),
+      openAt: (state) => opened.push(state),
+    },
+  };
+  draw(
+    [
+      {
+        type: "table",
+        columns: [
+          { label: "Step", kind: "text", width: null },
+          { label: "It called", kind: "chip", width: null },
+        ],
+        rows: [
+          {
+            key: "step-1",
+            path: "transfer/1",
+            state: { tab: ["trace"], entry: ["4"] },
+            tone: "err",
+            cells: [
+              { type: "text", text: "Lift" },
+              { type: "chip", context: "Yard", name: "Changes", count: null, path: "transfer/1", state: { tab: ["changes"] } },
+            ],
+          },
+        ],
+        empty: "None.",
+        no_match: null,
+      },
+    ],
+    host,
+  );
+  const row = target.querySelector<HTMLElement>(".tf-vt-body > [role=row]")!;
+  expect(row.classList.contains("tf-vt-tone-err")).toBe(true);
+  row.querySelector<HTMLElement>("[role=gridcell]")!.click();
+  row.querySelector<HTMLElement>("a.tf-cchip")!.click();
+  expect(opened).toEqual([{ tab: ["trace"], entry: ["4"] }, { tab: ["changes"] }]);
+  expect(walks).toEqual([]);
+});

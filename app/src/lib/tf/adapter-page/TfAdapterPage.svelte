@@ -713,6 +713,7 @@
     // The picture as a dialog (#2949): the head's button opens it.
     model: {
       words: () => model?.dialog ?? null,
+      key: () => model?.file.key ?? null,
       open: openModel,
     },
     // The view of a *values by step* block (#2863) is the page's, whatever the item and its source; where the reader stood is the address's.
@@ -795,7 +796,7 @@
   const shownPath = $derived(place.path);
   $effect(() => {
     const [id, path] = [shownSource, shownPath];
-    if (id !== undefined && shown()) untrack(() => settleWalk(section, id, path, location.hash));
+    if (id !== undefined && shown()) untrack(() => settleWalk(section, id, path, location.hash, place.state));
   });
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
 
@@ -875,7 +876,8 @@
       const tab = keptTab();
       // The path shown, or where the page has not landed, the one the last step carried (#2891): `J` pressed faster than
       // a page lands loses nothing.
-      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path, tab), fileLists.at(-1)?.path() ?? (view === null ? carriedOn(on) : null));
+      // A row that names its view state opens with it, as a press on it does (#2972); any other keeps the tab.
+      stepWalk(key === "j" ? 1 : -1, (row) => pageHash(on.section, on.source, row.path, row.state ?? tab), fileLists.at(-1)?.path() ?? (view === null ? carriedOn(on) : null));
     };
     window.addEventListener("keydown", onkey);
     return () => window.removeEventListener("keydown", onkey);

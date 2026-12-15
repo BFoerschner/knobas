@@ -99,6 +99,21 @@
 .tf-vt-span-v.tf-vt-span-run { fill: color-mix(in srgb, var(--info) 18%, transparent); stroke: var(--info); stroke-width: 1px; }
 .tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
 .tf-vt-span-piece { fill: var(--ink-2); }
+/* A row's tone (#2972), as *Step by step* draws a step's row: `err` and `warn` a rule at its start, its first words and
+   its span in the tone; `info` its span; `muted` its words quieter; `ok` nothing. */
+.tf-vt-body > .tf-vt-row.tf-vt-tone-err { box-shadow: inset 3px 0 0 var(--err); }
+.tf-vt-body > .tf-vt-row.tf-vt-tone-warn { box-shadow: inset 3px 0 0 var(--warn); }
+.tf-vt-tone-err > .tf-vt-lead { color: var(--err); }
+.tf-vt-tone-warn > .tf-vt-lead { color: var(--warn); }
+.tf-vt-tone-muted > .tf-vt-cell { color: var(--ink-2); }
+.tf-vt-span-v.tf-vt-span-err, .tf-vt-span-v.tf-vt-span-err ~ .tf-vt-span-piece { fill: var(--err); stroke: var(--err); }
+.tf-vt-span-v.tf-vt-span-warn, .tf-vt-span-v.tf-vt-span-warn ~ .tf-vt-span-piece { fill: var(--warn); stroke: var(--warn); }
+.tf-vt-span-v.tf-vt-span-info, .tf-vt-span-v.tf-vt-span-info ~ .tf-vt-span-piece { fill: var(--info); stroke: var(--info); }
+.tf-vt-span-v.tf-vt-span-cut:is(.tf-vt-span-err, .tf-vt-span-warn, .tf-vt-span-info) { fill: transparent; }
+/* Several chips in a cell (#2972): side by side, clipped at the cell's edge, how many more after the third. */
+.tf-vt-chips { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.tf-vt-chips > .tf-cchip { flex: 0 1 auto; min-width: 0; }
+.tf-vt-more { flex: none; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); font-variant-numeric: tabular-nums; }
 /* A chip in two parts (spec #2939, #2941, `TfChip.svelte`): its context quiet and upright in the text's weight on a
    neutral tint to the chip's left edge, a rule, then its name in the chip's weight, and its count in tabular figures (a
    count is the interface face, not code's) (#2976). The tint is mixed from the sheet and the ink, never a tone. A gone
@@ -744,3 +759,49 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
   .tf-bform-foot > .tf-dwhy { order: -1; flex: 1 0 100%; }
   .tf-bform-say { flex: 1 0 100%; min-height: 0; margin-right: 0; }
 }
+
+/* ---------- An item's way in (#2972, `TfBlocks.svelte`) ---------- */
+/* A panel is Builds' headed panel (job.css `.tf-panel.tf-headed`): its heading above, a quiet line beside it, a link at
+   its right end. The block under it brings its own box, as it does anywhere, so the panel's box draws nothing; the foot
+   is a quiet line under the block, in no box. */
+.tf-bpanel > header { min-width: 0; }
+.tf-bpanel > header h3 { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.tf-bpanel-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-panel.tf-headed > .tf-bpanel-box { display: contents; }
+.tf-bpanel-box > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt, .tf-bcols, .tf-bside) { margin-block: 0; }
+.tf-panel.tf-headed > .tf-bpanel-foot { margin: 6px 0 0; background: none; border: 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
+/* A panel's facts flow into columns by width, each fact whole, its label over its value. */
+.tf-facts-flow { margin: 0; padding: 10px 14px; columns: 15em; column-gap: 24px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-facts-flow > .tf-fact { break-inside: avoid; padding-block: 3px; }
+.tf-facts-flow dt { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-facts-flow dd { margin: 0; overflow-wrap: anywhere; }
+.tf-facts-flow dd.tf-err { color: var(--err); } .tf-facts-flow dd.tf-warn { color: var(--warn); } .tf-facts-flow dd.tf-ok { color: var(--ok); }
+/* The lead: one sentence, larger than body text and in no box, a run glyph before it where something is wrong or moving. */
+.tf-blead { display: flex; align-items: baseline; gap: 8px; font-size: calc(var(--t-xl) * var(--fs)); font-weight: 400; color: var(--ink); line-height: 1.4; }
+.tf-pv section > .tf-blk > .tf-blead { margin-block: 14px 4px; }
+/* The ways in: one row of small buttons that wraps, the first the primary. */
+.tf-blinks { display: flex; flex-wrap: wrap; gap: var(--control-gap); }
+.tf-pv section > .tf-blk > .tf-blinks { margin-block: 8px 12px; }
+/* A page head's keys: a two-part chip each, in one row that wraps under the title. */
+.tf-hkeys { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 4px 0 2px; padding: 0; list-style: none; }
+.tf-hkeys > li { display: flex; min-width: 0; max-width: 100%; }
+/* In Builds' run header the keys take a line of their own under the title, before the sub line and after the toolbar. */
+.tf-bhead .tf-hkeys { order: 2; flex-basis: 100%; }
+/* The legend under the inline copy of the model (#2972): the dialog's, at the picture's foot. */
+.tf-model-legend.tf-model-legend-inline { border-top: 0; padding: 6px 0 0; }
+.tf-model-legend .tf-picture-badge.tf-err { --tone: var(--err); }
+/* A name's life (#2972, `TfValueLives.svelte`): a row a name, its values in order with an arrow between two, the step that
+   wrote each quiet under it; the loop's own in their muted box. */
+.tf-lives { display: grid; grid-template-columns: minmax(8em, max-content) minmax(0, 1fr); margin: 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-life { display: contents; }
+.tf-life > dt, .tf-life > dd { margin: 0; padding: 7px 12px; border-bottom: 1px solid var(--rule-2); }
+.tf-life:last-child > dt, .tf-life:last-child > dd { border-bottom: 0; }
+.tf-life > dt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-life > dd { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; min-width: 0; }
+.tf-life-v { display: inline-flex; flex-direction: column; min-width: 0; max-width: 22em; }
+.tf-life-held { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-life-by { color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; text-decoration: none; }
+a.tf-life-by:hover { color: var(--ink); text-decoration: underline; }
+.tf-life-to { color: var(--ink-2); line-height: 1.5; }
+.tf-lives-loop { margin-top: 12px; }
+.tf-lives-loop .tf-lives { background: transparent; color: var(--ink-2); }

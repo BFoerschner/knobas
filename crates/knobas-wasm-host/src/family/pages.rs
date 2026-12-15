@@ -117,6 +117,20 @@ pub(crate) const NARROW_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which an item's first tab says its way in (#2972): a
+/// panel, a lead and a links block; a page head its `keys`; a table row its
+/// `state` and `tone`, its column its `since`, its cells a `length` and
+/// `chips`; and a values by step block the view `lives`. A component built
+/// [`Version::before`] it has each dropped ([`trim_way_in`], [`trim_rows`]),
+/// and nothing is repaired: a panel stands as its block, a lead and a links
+/// block as an empty stack, a length and chips as an empty cell, a `lives`
+/// block offers the reader's views.
+pub(crate) const WAY_IN_FROM: Version = Version {
+    major: 1,
+    minor: 17,
+    patch: 0,
+};
+
 /// The version from which a picture block says its `dialog` and a mark its
 /// `detail` (spec #2939, #2949): a component built [`Version::before`] it
 /// has both dropped ([`trim_pictures`]), so its picture is drawn inline.
@@ -493,13 +507,50 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     trim_words(version, view);
     trim_forms(version, view);
     trim_narrowing(version, view);
-    if version.before(NARROW_FROM) {
+    trim_way_in(version, view);
+    if version.before(WAY_IN_FROM) {
         view.each_block_mut(|block| {
             if let Block::Table { rows, .. } = block {
                 trim_rows(version, rows);
             }
         });
     }
+}
+
+/// [`trim_view`] for an item's way in (#2972): before [`WAY_IN_FROM`] a
+/// panel stands as its block, a lead and a links block as an empty stack, a
+/// page head drops its `keys`, a table column its `since`, and a values by
+/// step block that names `lives` names no view. A row's are [`trim_rows`]'.
+fn trim_way_in(version: Version, view: &mut SourceView) {
+    use knobas_source::view::{Block, VALUES_LIVES};
+    if !version.before(WAY_IN_FROM) {
+        return;
+    }
+    // The panels first, each in its block's place, until none stands: the
+    // walk goes on into the block that took a panel's place, never back to
+    // it, so a block a panel held is trimmed below like any other.
+    while view
+        .every_block()
+        .iter()
+        .any(|block| matches!(block, Block::Panel { .. }))
+    {
+        view.each_block_mut(|block| {
+            if let Block::Panel { block: inner, .. } = block {
+                *block = std::mem::replace(&mut **inner, Block::Stack { blocks: Vec::new() });
+            }
+        });
+    }
+    view.each_block_mut(|block| match block {
+        Block::Lead { .. } | Block::Links { .. } => {
+            *block = Block::Stack { blocks: Vec::new() };
+        }
+        Block::PageHead { keys, .. } => keys.clear(),
+        Block::Table { columns, .. } => {
+            columns.iter_mut().for_each(|column| column.since = None);
+        }
+        Block::ValuesByStep { view, .. } if view.as_deref() == Some(VALUES_LIVES) => *view = None,
+        _ => {}
+    });
 }
 
 /// [`trim_view`] for values by step blocks: before [`STEPS_FROM`], every
@@ -672,23 +723,31 @@ fn trim_forms(version: Version, view: &mut SourceView) {
     });
 }
 
-/// [`trim_view`] for rows read by key: each chip and span cell an empty
-/// cell in its place before 1.16.0 ([`CELLS_FROM`]), and each pairs cell
-/// before 1.17.0 ([`NARROW_FROM`], #2974), so a row lines up with its
-/// view's columns.
+/// [`trim_view`] for rows, those read by key and past the mirror too: each
+/// chip and span cell an empty cell in its place before 1.16.0
+/// ([`CELLS_FROM`]); before 1.17.0 each pairs cell ([`NARROW_FROM`], #2974)
+/// and each length and chips cell, and a row's `state` and `tone`
+/// ([`WAY_IN_FROM`], #2972), so a row lines up with its view's columns.
 pub(crate) fn trim_rows(version: Version, rows: &mut [TableRow]) {
     use knobas_source::view::ViewValue;
-    if !version.before(NARROW_FROM) {
+    if !version.before(WAY_IN_FROM) {
         return;
     }
-    for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
-        let gone = match cell {
-            Some(ViewValue::Chip(_) | ViewValue::Span { .. }) => version.before(CELLS_FROM),
-            Some(ViewValue::Pairs { .. }) => version.before(NARROW_FROM),
-            _ => false,
-        };
-        if gone {
-            *cell = None;
+    let cells = version.before(CELLS_FROM);
+    for row in rows.iter_mut() {
+        row.state.clear();
+        row.tone = None;
+        for cell in &mut row.cells {
+            let gone = match cell {
+                Some(ViewValue::Chip(_) | ViewValue::Span { .. }) => cells,
+                Some(
+                    ViewValue::Pairs { .. } | ViewValue::Length { .. } | ViewValue::Chips { .. },
+                ) => true,
+                _ => false,
+            };
+            if gone {
+                *cell = None;
+            }
         }
     }
 }
@@ -1249,6 +1308,97 @@ mod tests {
         let mut view = narrowed();
         trim_view(NARROW_FROM, &mut view);
         assert_eq!(view, narrowed());
+    }
+
+    /// A 1.16.0 component's way in (#2972) is dropped and nothing repaired:
+    /// its panel stands as its block, its lead and links as an empty stack,
+    /// its head without keys, its row without a view state or a tone, its
+    /// length and chips cells empty in their places, its column said on the
+    /// clock, its `lives` view none; the rest kept, in rows read by key too.
+    /// A 1.17.0 component keeps it all.
+    #[test]
+    fn a_component_before_1_17_draws_no_way_in() {
+        use knobas_source::view::Block;
+        let way_in = || {
+            let blocks = serde_json::json!([
+                { "type": "page_head", "crumbs": [], "title": "Thing 1", "chip": null, "tone": null,
+                  "sub": null, "keys": [{ "name": "orderNo", "value": "4711" }] },
+                { "type": "lead", "text": "2 steps." },
+                { "type": "links", "links": [{ "label": "Step through it", "path": "thing/1" }] },
+                { "type": "panel", "heading": "The run", "block":
+                    { "type": "table", "empty": "None.", "no_match": null,
+                      "columns": [{ "label": "Began", "kind": "instant", "since": "2026-12-01T12:00:00Z" }],
+                      "rows": [{ "key": "1", "path": "thing/1", "state": { "tab": ["trace"] }, "tone": "err",
+                                 "cells": [
+                                    { "type": "instant", "at": "2026-12-01T12:00:00.040Z" },
+                                    { "type": "length", "ms": 18 },
+                                    { "type": "chips", "chips": [{ "context": "Yard", "name": "Weigh" }] },
+                                    { "type": "number", "number": 4 },
+                                 ] }] } },
+                { "type": "values_by_step", "view": "lives", "columns": [], "writes": [] },
+                { "type": "values_by_step", "view": "changes", "columns": [], "writes": [] },
+            ]);
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Overview".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: serde_json::from_value(blocks).expect("the blocks"),
+                }],
+            }])
+        };
+        let older = Version {
+            major: 1,
+            minor: 16,
+            patch: 0,
+        };
+        let mut view = way_in();
+        trim_view(older, &mut view);
+        let json = serde_json::to_value(&view).expect("json");
+        let blocks = &json["sections"][0]["blocks"][0]["blocks"];
+        assert_eq!(blocks[0].get("keys"), None, "{json}");
+        assert_eq!(blocks[0]["title"], "Thing 1", "the rest kept: {json}");
+        let empty = serde_json::json!({ "type": "stack", "blocks": [] });
+        assert_eq!((&blocks[1], &blocks[2]), (&empty, &empty), "{json}");
+        assert_eq!(
+            blocks[3]["type"], "table",
+            "the panel stands as its block: {json}"
+        );
+        assert_eq!(blocks[3]["columns"][0].get("since"), None, "{json}");
+        let row = &blocks[3]["rows"][0];
+        assert_eq!((row.get("state"), row.get("tone")), (None, None), "{json}");
+        assert_eq!(row["path"], "thing/1", "{json}");
+        assert_eq!(
+            row["cells"],
+            serde_json::json!([{ "type": "instant", "at": "2026-12-01T12:00:00.040Z" }, null, null,
+                               { "type": "number", "number": 4 }]),
+            "{json}"
+        );
+        assert_eq!(blocks[4].get("view"), None, "{json}");
+        assert_eq!(blocks[5]["view"], "changes", "{json}");
+        let rows_of = |view: &SourceView| {
+            view.every_block()
+                .into_iter()
+                .find_map(|block| match block {
+                    Block::Table { rows, .. } => Some(rows.clone()),
+                    _ => None,
+                })
+                .expect("a table")
+        };
+        let mut read = rows_of(&way_in());
+        trim_rows(older, &mut read);
+        assert_eq!(
+            read,
+            rows_of(&view),
+            "a row read by key is trimmed as the view's"
+        );
+        let mut view = way_in();
+        trim_view(WAY_IN_FROM, &mut view);
+        assert_eq!(view, way_in());
+        let mut read = rows_of(&way_in());
+        trim_rows(WAY_IN_FROM, &mut read);
+        assert_eq!(read, rows_of(&way_in()));
     }
 
     /// A picture drawn as a dialog, a mark with a detail (spec #2939, #2949).

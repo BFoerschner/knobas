@@ -16,9 +16,13 @@ import { problem, problemStep } from "./step-calls";
 import { holds } from "./runs";
 import { entryClock } from "./timeline";
 
-/** The block's `view` that draws it *Step by step*, and the one that draws its *Changes* (`knobas_source::view`). */
+/**
+ * The block's `view` that draws it *Step by step*, the one that draws its *Changes*, and the one that draws each name's
+ * life (#2972, `lives.ts`) (`knobas_source::view`).
+ */
 export const STEP_BY_STEP = "step_by_step";
 export const CHANGES = "changes";
+export const LIVES = "lives";
 
 /** One row of the table: a step, by its place among the block's columns, or a pass of a loop under it (#2946). */
 export interface StepRow {

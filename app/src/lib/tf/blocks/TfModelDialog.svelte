@@ -24,7 +24,8 @@
   - **A chip** opens what the step called with the model still open (`oncarry`): the page opens that item's own once it
     is drawn, or the page alone where it has none. History steps under this dialog (`travels`), so *Back* comes up to
     the model it was opened from.
-  - A legend says what a number, `×n` and the ring mean. **Its heading** is the block's `heading` where the adapter
+  - A legend says what a number, `×n` and the ring mean, and an error's tone where a mark has it (`TfMarkLegend`, #2972).
+    **Its heading** is the block's `heading` where the adapter
     hands one (*The model, version 12*), else its button's words (#2976).
 -->
 <script lang="ts" module>
@@ -50,6 +51,7 @@
   import { chipHref } from "./chip-href";
   import TfChip from "./TfChip.svelte";
   import TfPicture from "./TfPicture.svelte";
+  import TfMarkLegend from "./TfMarkLegend.svelte";
 
   let {
     block,
@@ -351,10 +353,6 @@
         <button type="button" class="tf-iconbtn tf-sm" aria-label="Whole" title="The whole model (0)" onclick={() => zoom(0)}>{@render glyph("M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4")}</button>
       </div>
     </div>
-    <ul class="tf-model-legend" aria-label="What the marks say">
-      <li><span class="tf-picture-badge">3</span> a step it reached, by its number</li>
-      <li><span class="tf-picture-count">×n</span> ran n times</li>
-      <li><span class="tf-model-ringed" aria-hidden="true"></span> the step you are on, then the one you pick</li>
-    </ul>
+    <TfMarkLegend {marks} dialog />
   {/snippet}
 </TfDialog>

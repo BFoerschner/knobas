@@ -232,7 +232,12 @@ impl SourceView {
                 // A mark opens a view state; it writes nothing.
                 | Block::Picture { .. }
                 // A row opens an address; it writes nothing.
-                | Block::CallTree { .. } => {}
+                | Block::CallTree { .. }
+                // A panel's block is walked on its own; a lead says, and a
+                // link opens an address (#2972): none writes.
+                | Block::Panel { .. }
+                | Block::Lead { .. }
+                | Block::Links { .. } => {}
                 // *Save* and *Test* are source actions (#2872): each is
                 // disabled with the reason, as a toolbar's action is.
                 Block::Form { save, test, .. } => {
@@ -618,27 +623,18 @@ impl SourceView {
     /// worded and names only keys of `keys`, the view state its page names
     /// (spec #2838, #2847): a key the page does not name is dropped from the
     /// address, so the link would lead elsewhere. A detail names none, so a
-    /// link there that sets a key is refused, as a timeline's chip is.
-    /// Battery clause 37.
+    /// link there that sets a key is refused, as a timeline's chip is. A
+    /// table row's own view state (#2972, 1.17.0) stands beside a `path` and
+    /// sets only `keys` as well. Battery clause 37.
     ///
     /// # Errors
     ///
     /// The first link that breaks it, in words.
     pub fn check_problem_links(&self, keys: &[String]) -> Result<(), String> {
         let each = |on: String, links: &[PageLink]| {
-            for link in links {
-                if link.label.trim().is_empty() {
-                    return Err(format!("a link of {on} (to {:?}) has no words", link.path));
-                }
-                if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
-                    return Err(format!(
-                        "link {:?} of {on} sets key {key:?}, which its page does not name in `state_keys` \
-                         ({keys:?})",
-                        link.label
-                    ));
-                }
-            }
-            Ok(())
+            links
+                .iter()
+                .try_for_each(|link| check_page_link(&on, link, keys))
         };
         for block in self.every_block() {
             match block {
@@ -648,7 +644,105 @@ impl SourceView {
                 Block::Table { rows, .. } => {
                     for row in rows {
                         each(format!("row {:?}", row.key), &row.links)?;
+                        check_row_state(row, keys)?;
                     }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the view's panels, leads, links blocks and page heads' keys,
+    /// those an arrangement holds too, keep their shape (#2972, interface
+    /// 1.17.0): a panel headed in at most [`PANEL_HEADING_MOST`] characters,
+    /// its `sub` and `foot` not blank, its link worded and setting only
+    /// `keys`, the view state its page names, holding no page head and no
+    /// panel at any depth; a lead worded in at most [`LEAD_MOST`]
+    /// characters; a links block of one to [`LINKS_MOST`] links, each worded
+    /// and setting only `keys`; a head's keys at most
+    /// [`PAIRS_MOST`](crate::table::PAIRS_MOST), each named and apart.
+    /// Battery clause 52.
+    ///
+    /// # Errors
+    ///
+    /// The first block that breaks it, in words.
+    pub fn check_page_parts(&self, keys: &[String]) -> Result<(), String> {
+        let link = |on: &str, link: &PageLink| check_page_link(on, link, keys);
+        for block in self.every_block() {
+            match block {
+                Block::Panel {
+                    heading,
+                    sub,
+                    link: to,
+                    foot,
+                    block,
+                } => {
+                    if heading.trim().is_empty() {
+                        return Err("a panel has a blank heading".to_owned());
+                    }
+                    let length = heading.chars().count();
+                    if length > PANEL_HEADING_MOST {
+                        return Err(format!(
+                            "panel {heading:?} is headed in {length} characters, past the \
+                             {PANEL_HEADING_MOST} a heading holds"
+                        ));
+                    }
+                    let on = format!("panel {heading:?}");
+                    if sub.as_deref().is_some_and(|sub| sub.trim().is_empty()) {
+                        return Err(format!("{on} has a blank `sub`: leave it out instead"));
+                    }
+                    if foot.as_deref().is_some_and(|foot| foot.trim().is_empty()) {
+                        return Err(format!("{on} has a blank `foot`: leave it out instead"));
+                    }
+                    if let Some(to) = to {
+                        link(&on, to)?;
+                    }
+                    if let Some(inner) = block
+                        .every_block()
+                        .into_iter()
+                        .find(|inner| matches!(inner, Block::Panel { .. } | Block::PageHead { .. }))
+                    {
+                        let what = if matches!(inner, Block::Panel { .. }) {
+                            "a panel"
+                        } else {
+                            "a page head"
+                        };
+                        return Err(format!(
+                            "{on} holds {what}: a panel holds no panel and no page head"
+                        ));
+                    }
+                }
+                Block::Lead { text, .. } => {
+                    if text.trim().is_empty() {
+                        return Err("a lead has no words".to_owned());
+                    }
+                    let length = text.chars().count();
+                    if length > LEAD_MOST {
+                        return Err(format!(
+                            "a lead is {length} characters, past the {LEAD_MOST} a lead holds: \
+                             one or two sentences"
+                        ));
+                    }
+                }
+                Block::Links { links } => {
+                    if links.is_empty() {
+                        return Err("a links block has no link: leave it out instead".to_owned());
+                    }
+                    if links.len() > LINKS_MOST {
+                        return Err(format!(
+                            "a links block has {} links, past the {LINKS_MOST} it holds",
+                            links.len()
+                        ));
+                    }
+                    for one in links {
+                        link("a links block", one)?;
+                    }
+                }
+                Block::PageHead {
+                    keys: pairs, title, ..
+                } => {
+                    crate::table::check_pairs(&format!("the keys of page head {title:?}"), pairs)?;
                 }
                 _ => {}
             }
@@ -666,7 +760,10 @@ impl SourceView {
     /// pairs, their names not blank and apart ([`crate::table::check_pairs`]);
     /// a table's `total` is not below its rows; a `searched` column is of a
     /// kind that holds words, in the table that names no `id`, in a view with
-    /// a search. Battery clause 48.
+    /// a search. From 1.17.0 (#2972): a chips cell of one to
+    /// [`CHIPS_MOST`](crate::table::CHIPS_MOST) chips, each as a chip; a
+    /// running length's `since` and a column's `since` in RFC 3339, the
+    /// column's on an `instant` column with no `grain`. Battery clause 48.
     ///
     /// [`Chip::check`]: crate::table::Chip::check
     ///
@@ -697,6 +794,7 @@ impl SourceView {
             for column in columns {
                 crate::table::check_grain(column)?;
                 check_searched(column, id, searchable)?;
+                crate::table::check_since(column)?;
             }
             if let Some(total) = total.filter(|total| *total < rows.len() as u64) {
                 return Err(format!(
@@ -715,6 +813,17 @@ impl SourceView {
                         }
                         Some(ViewValue::Pairs { pairs }) => {
                             crate::table::check_pairs(&on(), pairs)?;
+                        }
+                        Some(ViewValue::Chips { chips }) => {
+                            crate::table::check_chips(&on(), chips, keys)?;
+                        }
+                        Some(ViewValue::Length {
+                            since: Some(since), ..
+                        }) => {
+                            crate::table::check_instant(
+                                &format!("the length of {} runs from", on()),
+                                since,
+                            )?;
                         }
                         _ => {}
                     }
@@ -903,8 +1012,8 @@ impl SourceView {
                 .filter(|view| !VALUES_VIEWS.contains(&view.as_str()))
             {
                 return Err(format!(
-                    "a values by step block's `view` is {view:?}: it is `{STEP_BY_STEP}` or \
-                     `{VALUES_CHANGES}`, or left out for the reader to pick"
+                    "a values by step block's `view` is {view:?}: it is `{STEP_BY_STEP}`, \
+                     `{VALUES_CHANGES}` or `{VALUES_LIVES}`, or left out for the reader to pick"
                 ));
             }
             if let Some(pick) = pick.as_ref().filter(|pick| !keys.contains(pick)) {
@@ -1492,7 +1601,10 @@ impl SourceView {
                 | Block::FileList { .. }
                 | Block::ValuesByStep { .. }
                 | Block::Picture { .. }
-                | Block::CallTree { .. } => {}
+                | Block::CallTree { .. }
+                | Block::Panel { .. }
+                | Block::Lead { .. }
+                | Block::Links { .. } => {}
             }
         }
         Ok(())
@@ -1546,7 +1658,10 @@ impl SourceView {
                 | Block::Picture { .. }
                 // Its save and test are no `ViewAction`s: none is bulk-able.
                 | Block::Form { .. }
-                | Block::CallTree { .. } => None,
+                | Block::CallTree { .. }
+                | Block::Panel { .. }
+                | Block::Lead { .. }
+                | Block::Links { .. } => None
             };
             if let Some(error) = found {
                 return Err(error);
@@ -1632,7 +1747,10 @@ impl SourceView {
                 | Block::Picture { .. }
                 // Its save targets the form's own target, and names no items.
                 | Block::Form { .. }
-                | Block::CallTree { .. } => {}
+                | Block::CallTree { .. }
+                | Block::Panel { .. }
+                | Block::Lead { .. }
+                | Block::Links { .. } => {}
             }
         }
         Ok(())
@@ -2037,6 +2155,19 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   says so, with their number where known, and the shell reads them when
 ///   it is opened ([`Source::page_branch`](crate::Source::page_branch)). At
 ///   most one a view. Battery clause 51. `knobas:adapter@1.17.0` and later.
+/// - `panel`: One block under a heading (#2972; CONTEXT.md *panel*), as
+///   Builds' run page draws its *Artifacts*: `heading`, a quiet `sub` beside
+///   it, a `link` at its right end that opens an address on the page, the
+///   block, and a quiet `foot` under it. It arranges its one block, as a
+///   column does. Battery clause 52. `knobas:adapter@1.17.0` and later.
+/// - `lead`: The one sentence an item's first tab opens with (#2972), larger
+///   than body text and in no box, with the run glyph of its `tone` before
+///   it where something is wrong or moving. Battery clause 52.
+///   `knobas:adapter@1.17.0` and later.
+/// - `links`: The ways in (#2972; CONTEXT.md *links block*): a row of
+///   buttons, each a [`PageLink`] to an address on the page, the first the
+///   primary one. A link is no write. Battery clause 52.
+///   `knobas:adapter@1.17.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -2158,6 +2289,18 @@ pub enum Block {
         /// draws those two alone.
         crumbs: Vec<PageCrumb>,
         title: String,
+        /// The item's keys (#2972, `knobas:adapter@1.17.0` and later), such as
+        /// a process's business keys: drawn as one row of chips that wraps,
+        /// under the title and before `sub`, each its name quiet and its value
+        /// strong, an empty value said *empty*. At most
+        /// [`PAIRS_MOST`](crate::table::PAIRS_MOST), each name not blank and
+        /// apart (battery clause 52). A key text that cannot be cut into pairs
+        /// is one pair, the source's word for it as its name. A component
+        /// built against an earlier minor has it dropped by the host. Left out
+        /// when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<Pair>>", optional)]
+        keys: Vec<Pair>,
         /// The state word drawn as a chip beside the title. `None` draws none.
         chip: Option<String>,
         /// The chip's colour; `None` draws the neutral chip.
@@ -2377,8 +2520,10 @@ pub enum Block {
     ValuesByStep {
         /// The view the block is drawn in, which the reader can't switch
         /// (spec #2939, #2942, `knobas:adapter@1.16.0` and later): one of
-        /// [`VALUES_VIEWS`], [`STEP_BY_STEP`] or [`VALUES_CHANGES`] (battery
-        /// clause 44). `None`, the default, offers the reader the grid, *At
+        /// [`VALUES_VIEWS`], [`STEP_BY_STEP`], [`VALUES_CHANGES`] or, from
+        /// 1.17.0, [`VALUES_LIVES`] (#2972) (battery clause 44). A component
+        /// built against an earlier minor that names `lives` has it dropped
+        /// by the host. `None`, the default, offers the reader the grid, *At
         /// a step* and *Changes*, as before. Left out when `None`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -2558,11 +2703,64 @@ pub enum Block {
         /// (battery clause 51).
         rows: Vec<crate::call_tree::CallRow>,
     },
+    Panel {
+        /// Not blank, at most [`PANEL_HEADING_MOST`] characters (battery
+        /// clause 52).
+        heading: String,
+        /// A quiet line beside the heading, such as *a row opens the step in
+        /// the trace*. Not blank. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        sub: Option<String>,
+        /// Words at the heading's right end that open an address on the same
+        /// page and source, such as *every write*: worded, naming only keys
+        /// its page names (battery clause 52). `None`, where the block is the
+        /// inline copy of the view's dialog picture (one file `key`), draws
+        /// the shell's *Larger*, which opens the dialog. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        link: Option<PageLink>,
+        /// A quiet line under the block, such as *The first 8 of 21, in the
+        /// order they were written.* Not blank. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        foot: Option<String>,
+        /// Any block but a page head or a panel, a stack for several; no
+        /// panel stands inside it at any depth (battery clause 52).
+        #[ts(as = "Block")]
+        block: Box<Block>,
+    },
+    Lead {
+        /// Not blank, at most [`LEAD_MOST`] characters (battery clause 52).
+        text: String,
+        /// The glyph before it: `err`, `warn` and `info` draw one, `ok` and
+        /// `muted` none. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tone: Option<Tone>,
+    },
+    Links {
+        /// One to [`LINKS_MOST`], each worded and naming only keys its page
+        /// names (battery clause 52); the first is drawn as the primary.
+        links: Vec<PageLink>,
+    },
 }
+
+/// The most characters of a [`Block::Panel`]'s heading (#2972): a heading,
+/// never a sentence.
+pub const PANEL_HEADING_MOST: usize = 80;
+
+/// The most characters of a [`Block::Lead`] (#2972): one or two sentences.
+pub const LEAD_MOST: usize = 300;
+
+/// The most links of a [`Block::Links`] (#2972): the ways into an item, a
+/// failed one's problem links among them.
+pub const LINKS_MOST: usize = 8;
 
 impl Block {
     /// The blocks this one arranges, in reading order: a column's each, a
-    /// stack's, a side panel's panel then its main block. Empty for every
+    /// stack's, a side panel's panel then its main block, and a panel
+    /// block's one (#2972). Empty for every
     /// block that arranges none.
     #[must_use]
     pub fn arranged(&self) -> Vec<&Block> {
@@ -2570,6 +2768,7 @@ impl Block {
             Block::Columns { columns } => columns.iter().map(|c| &*c.block).collect(),
             Block::Stack { blocks } => blocks.iter().collect(),
             Block::SidePanel { panel, main, .. } => vec![&**panel, &**main],
+            Block::Panel { block, .. } => vec![&**block],
             // No wildcard arm (#2773): a block that comes to arrange others
             // is a decision here, not one every walk silently skips.
             Block::Facts { .. }
@@ -2592,7 +2791,9 @@ impl Block {
             | Block::ValuesByStep { .. }
             | Block::Picture { .. }
             | Block::Form { .. }
-            | Block::CallTree { .. } => Vec::new(),
+            | Block::CallTree { .. }
+            | Block::Lead { .. }
+            | Block::Links { .. } => Vec::new(),
         }
     }
 
@@ -2602,6 +2803,7 @@ impl Block {
             Block::Columns { columns } => columns.iter_mut().map(|c| &mut *c.block).collect(),
             Block::Stack { blocks } => blocks.iter_mut().collect(),
             Block::SidePanel { panel, main, .. } => vec![&mut **panel, &mut **main],
+            Block::Panel { block, .. } => vec![&mut **block],
             // No wildcard arm (#2773): a block that comes to arrange others
             // is a decision here, not one every walk silently skips.
             Block::Facts { .. }
@@ -2624,7 +2826,9 @@ impl Block {
             | Block::ValuesByStep { .. }
             | Block::Picture { .. }
             | Block::Form { .. }
-            | Block::CallTree { .. } => Vec::new(),
+            | Block::CallTree { .. }
+            | Block::Lead { .. }
+            | Block::Links { .. } => Vec::new(),
         }
     }
 
@@ -3346,9 +3550,13 @@ fn check_searched(column: &TableColumn, id: &str, searchable: bool) -> Result<()
     }
     Ok(())
 }
+/// The [`Block::ValuesByStep`] `view` that draws each name's life (#2972,
+/// `knobas:adapter@1.17.0` and later): a row a name of the item's own, its
+/// values in the order written, the step that wrote each under it.
+pub const VALUES_LIVES: &str = "lives";
 
 /// Every [`Block::ValuesByStep`] `view` there is (battery clause 44).
-pub const VALUES_VIEWS: [&str; 2] = [STEP_BY_STEP, VALUES_CHANGES];
+pub const VALUES_VIEWS: [&str; 3] = [STEP_BY_STEP, VALUES_CHANGES, VALUES_LIVES];
 
 /// The most bytes of a [`ValueWrite`]'s `expression` (spec #2939, #2942):
 /// 1 KiB, drawn on one line under its value (battery clause 44).
@@ -3747,6 +3955,44 @@ fn check_part_links(
 
 /// Whether a [`Block::ValuesByStep`]'s `keys` and `unset` each name a name
 /// once, and none blank (spec #2939, #2944). Battery clause 44.
+/// Whether `link` of `on` is worded and sets only `keys`, the view state its
+/// page names (battery clauses 37 and 51): a key the page does not name is
+/// dropped from the address, so the link would lead elsewhere.
+fn check_page_link(on: &str, link: &PageLink, keys: &[String]) -> Result<(), String> {
+    if link.label.trim().is_empty() {
+        return Err(format!("a link of {on} (to {:?}) has no words", link.path));
+    }
+    if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
+        return Err(format!(
+            "link {:?} of {on} sets key {key:?}, which its page does not name in `state_keys` \
+             ({keys:?})",
+            link.label
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `row`'s view state (#2972, battery clause 37) stands beside a
+/// `path` and sets only `keys`, the view state its page names.
+fn check_row_state(row: &TableRow, keys: &[String]) -> Result<(), String> {
+    if row.state.is_empty() {
+        return Ok(());
+    }
+    if row.path.is_none() {
+        return Err(format!(
+            "row {:?} has a view state and no `path`: a row opens its state on its path",
+            row.key
+        ));
+    }
+    if let Some(key) = row.state.keys().find(|key| !keys.contains(key)) {
+        return Err(format!(
+            "row {:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})",
+            row.key
+        ));
+    }
+    Ok(())
+}
+
 fn check_panel_names(keys: &[String], unset: &[String]) -> Result<(), String> {
     for (field, names) in [("keys", keys), ("unset", unset)] {
         let mut seen = std::collections::BTreeSet::new();
@@ -4931,6 +5177,7 @@ mod tests {
                     },
                 ],
                 pace: Some(crate::page::Pace::TwoSeconds),
+                keys: vec![],
             },
             Block::Table {
                 id: String::new(),
@@ -4941,6 +5188,7 @@ mod tests {
                         width: Some(Size::Pixels { px: 26 }),
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Transfer".into(),
@@ -4951,6 +5199,7 @@ mod tests {
                         }),
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Lane".into(),
@@ -4958,6 +5207,7 @@ mod tests {
                         width: Some(Size::Fraction { fr: 2 }),
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Container".into(),
@@ -4965,6 +5215,7 @@ mod tests {
                         width: Some(Size::Wrap { px: 120 }),
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Step".into(),
@@ -4975,6 +5226,7 @@ mod tests {
                         }),
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Moves".into(),
@@ -4982,6 +5234,7 @@ mod tests {
                         width: None,
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Started".into(),
@@ -4989,6 +5242,7 @@ mod tests {
                         width: None,
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Took".into(),
@@ -4996,6 +5250,7 @@ mod tests {
                         width: None,
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Manifest".into(),
@@ -5003,6 +5258,7 @@ mod tests {
                         width: None,
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Called".into(),
@@ -5010,6 +5266,7 @@ mod tests {
                         width: None,
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                     TableColumn {
                         label: "Ran".into(),
@@ -5017,6 +5274,7 @@ mod tests {
                         width: None,
                         grain: None,
                         searched: false,
+                        since: None,
                     },
                 ],
                 rows: vec![TableRow {
@@ -5101,6 +5359,8 @@ mod tests {
                         path: "transfer/reefer-89806319".into(),
                         state: [("tab".to_owned(), vec!["messages".to_owned()])].into(),
                     }],
+                    state: Default::default(),
+                    tone: None,
                 }],
                 empty: "No transfer started in the last 30 minutes.".into(),
                 no_match: Some("No transfer is in that state.".into()),
@@ -5605,7 +5865,10 @@ mod tests {
                 | Block::ValuesByStep { .. }
                 | Block::Picture { .. }
                 | Block::Form { .. }
-                | Block::CallTree { .. } => {}
+                | Block::CallTree { .. }
+                | Block::Panel { .. }
+                | Block::Lead { .. }
+                | Block::Links { .. } => {}
             }
         }
         probes
@@ -6724,6 +6987,13 @@ mod tests {
         let mut changes = sound.clone();
         changes["view"] = json!("changes");
         assert_eq!(check(&changes), Ok(()));
+        // #2972: the third view, each name's life.
+        changes["view"] = json!("lives");
+        assert_eq!(check(&changes), Ok(()));
+        changes["view"] = json!("life");
+        let error = check(&changes).expect_err("no such view");
+        assert!(error.contains(r#"`view` is "life""#), "{error}");
+        changes["view"] = json!("changes");
         changes.as_object_mut().unwrap().remove("view");
         changes.as_object_mut().unwrap().remove("pick");
         assert_eq!(check(&changes), Ok(()));
@@ -6778,7 +7048,7 @@ mod tests {
             (
                 "/view",
                 json!("grid"),
-                "a values by step block's `view` is \"grid\": it is `step_by_step` or `changes`",
+                "a values by step block's `view` is \"grid\": it is `step_by_step`, `changes` or `lives`",
             ),
             (
                 "/pick",
@@ -9179,5 +9449,288 @@ mod tests {
         });
         let error = bulk.check_bulk().unwrap_err();
         assert!(error.starts_with("a problem block's action"), "{error}");
+    }
+
+    /// One view of `blocks` in a stack, to hold against the checks.
+    fn stacked(blocks: Vec<serde_json::Value>) -> SourceView {
+        SourceView::new(vec![ViewSection {
+            id: "page".into(),
+            title: "Transfer".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![Block::Stack {
+                blocks: blocks
+                    .into_iter()
+                    .map(|block| serde_json::from_value(block).unwrap())
+                    .collect(),
+            }],
+        }])
+    }
+
+    /// #2972, battery clause 52: a panel headed and worded, its link on the
+    /// page's keys, holding no panel or page head at any depth; a lead worded
+    /// and short; a links block of one to eight worded links on the page's
+    /// keys; a head's keys named and apart. Each case is one thing put wrong.
+    #[test]
+    fn a_panel_a_lead_links_and_a_head_s_keys_keep_their_shape() {
+        use serde_json::json;
+        let keys = ["tab".to_owned(), "entry".to_owned()];
+        let check = |block: serde_json::Value| stacked(vec![block]).check_page_parts(&keys);
+        let link = json!({ "label": "every write", "path": "transfer/rail-1", "state": { "tab": ["changes"] } });
+        let note = json!({ "type": "note", "text": "Nothing yet." });
+        let panel = json!({ "type": "panel", "heading": "The run, step by step",
+            "sub": "a row opens the step in the trace", "link": link,
+            "foot": "The first 8 of 21.", "block": note });
+        assert_eq!(check(panel.clone()), Ok(()));
+        assert_eq!(
+            check(json!({ "type": "panel", "heading": "Facts", "block": note })),
+            Ok(()),
+            "a panel with a heading alone"
+        );
+        let fault = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut block = panel.clone();
+            change(&mut block);
+            check(block).unwrap_err()
+        };
+        let error = fault(&|b| b["heading"] = json!(" "));
+        assert_eq!(error, "a panel has a blank heading");
+        let error = fault(&|b| b["heading"] = json!("x".repeat(PANEL_HEADING_MOST + 1)));
+        assert!(error.contains("headed in 81 characters"), "{error}");
+        assert_eq!(
+            check({
+                let mut b = panel.clone();
+                b["heading"] = json!("x".repeat(PANEL_HEADING_MOST));
+                b
+            }),
+            Ok(())
+        );
+        let error = fault(&|b| b["sub"] = json!(""));
+        assert!(error.contains("blank `sub`"), "{error}");
+        let error = fault(&|b| b["foot"] = json!(" "));
+        assert!(error.contains("blank `foot`"), "{error}");
+        let error = fault(&|b| b["link"]["label"] = json!(""));
+        assert!(error.starts_with("a link of panel"), "{error}");
+        let error = fault(&|b| b["link"]["state"] = json!({ "view": ["x"] }));
+        assert!(
+            error.starts_with(
+                r#"link "every write" of panel "The run, step by step" sets key "view""#
+            ),
+            "{error}"
+        );
+        let inner = panel.clone();
+        let error = fault(
+            &|b| b["block"] = json!({ "type": "stack", "blocks": [note, { "type": "columns", "columns": [{ "block": inner }] }] }),
+        );
+        assert!(
+            error.ends_with("holds a panel: a panel holds no panel and no page head"),
+            "{error}"
+        );
+        let head = json!({ "type": "page_head", "crumbs": [], "title": "T", "chip": null, "tone": null, "sub": null });
+        let error = fault(&|b| b["block"] = head.clone());
+        assert!(error.contains("holds a page head"), "{error}");
+
+        // A lead.
+        assert_eq!(
+            check(json!({ "type": "lead", "text": "6 steps.", "tone": "warn" })),
+            Ok(())
+        );
+        assert_eq!(
+            check(json!({ "type": "lead", "text": "x".repeat(LEAD_MOST) })),
+            Ok(())
+        );
+        let error =
+            check(json!({ "type": "lead", "text": "x".repeat(LEAD_MOST + 1) })).unwrap_err();
+        assert!(error.starts_with("a lead is 301 characters"), "{error}");
+        assert_eq!(
+            check(json!({ "type": "lead", "text": "  " })).unwrap_err(),
+            "a lead has no words"
+        );
+
+        // The ways in.
+        let way = |label: &str| json!({ "label": label, "path": "transfer/rail-1", "state": { "tab": ["trace"] } });
+        assert_eq!(
+            check(json!({ "type": "links", "links": [way("Step through it")] })),
+            Ok(())
+        );
+        let eight: Vec<_> = (0..LINKS_MOST).map(|n| way(&format!("way {n}"))).collect();
+        assert_eq!(check(json!({ "type": "links", "links": eight })), Ok(()));
+        let nine: Vec<_> = (0..=LINKS_MOST).map(|n| way(&format!("way {n}"))).collect();
+        let error = check(json!({ "type": "links", "links": nine })).unwrap_err();
+        assert!(error.starts_with("a links block has 9 links"), "{error}");
+        let error = check(json!({ "type": "links", "links": [] })).unwrap_err();
+        assert!(error.starts_with("a links block has no link"), "{error}");
+        let error = check(json!({ "type": "links", "links": [way(" ")] })).unwrap_err();
+        assert!(error.starts_with("a link of a links block"), "{error}");
+        let error = check(json!({ "type": "links", "links": [{ "label": "x", "path": "p", "state": { "view": ["x"] } }] }))
+            .unwrap_err();
+        assert!(error.contains(r#"sets key "view""#), "{error}");
+
+        // A head's keys.
+        let keyed = |pairs: serde_json::Value| {
+            let mut head = head.clone();
+            head["keys"] = pairs;
+            check(head)
+        };
+        assert_eq!(
+            keyed(
+                json!([{ "name": "orderNo", "value": "4711" }, { "name": "customer", "value": "" }])
+            ),
+            Ok(())
+        );
+        let error = keyed(
+            json!([{ "name": "orderNo", "value": "1" }, { "name": "orderNo", "value": "2" }]),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(r#"pair 1 of the keys of page head "T" is named "orderNo""#),
+            "{error}"
+        );
+        let error = keyed(json!([{ "name": " ", "value": "1" }])).unwrap_err();
+        assert!(
+            error.contains("pair 0 of the keys of page head \"T\" has a blank name"),
+            "{error}"
+        );
+        let many: Vec<_> = (0..=crate::table::PAIRS_MOST)
+            .map(|n| json!({ "name": format!("k{n}"), "value": "" }))
+            .collect();
+        let error = keyed(json!(many)).unwrap_err();
+        assert!(error.contains("are 17, past the 16"), "{error}");
+        // Left out on the wire when empty; a head without keys is as it was.
+        let wire =
+            serde_json::to_value(serde_json::from_value::<Block>(head.clone()).unwrap()).unwrap();
+        assert!(wire.get("keys").is_none(), "{wire}");
+    }
+
+    /// #2972, battery clause 37: a row's view state stands beside a path and
+    /// sets only the page's keys; left out on the wire when empty.
+    #[test]
+    fn a_row_s_view_state_stands_beside_its_path_on_the_page_s_keys() {
+        use serde_json::json;
+        let keys = ["tab".to_owned(), "entry".to_owned()];
+        let table = |row: serde_json::Value| {
+            stacked(vec![json!({ "type": "table", "columns": [], "empty": "None.", "no_match": null, "rows": [row] })])
+                .check_problem_links(&keys)
+        };
+        let row = json!({ "key": "step-4", "cells": [], "path": "transfer/rail-1",
+            "state": { "tab": ["trace"], "entry": ["9"] }, "tone": "err" });
+        assert_eq!(table(row.clone()), Ok(()));
+        let mut pathless = row.clone();
+        pathless.as_object_mut().unwrap().remove("path");
+        let error = table(pathless).unwrap_err();
+        assert!(
+            error.starts_with(r#"row "step-4" has a view state and no `path`"#),
+            "{error}"
+        );
+        let mut off = row.clone();
+        off["state"] = json!({ "view": ["x"] });
+        let error = table(off).unwrap_err();
+        assert!(
+            error.starts_with(r#"row "step-4" sets key "view""#),
+            "{error}"
+        );
+        let plain: TableRow =
+            serde_json::from_value(json!({ "key": "a", "cells": [], "path": "p" })).unwrap();
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(
+            wire.get("state").is_none() && wire.get("tone").is_none(),
+            "{wire}"
+        );
+    }
+
+    /// #2972, battery clause 48: a length, running from an instant in RFC
+    /// 3339; a chips cell of one to eight chips, each as a chip; an instant
+    /// column said from a start in RFC 3339, with no grain.
+    #[test]
+    fn a_length_chips_and_a_column_said_from_a_start_keep_their_shape() {
+        use serde_json::json;
+        let keys = ["tab".to_owned()];
+        let table = |columns: serde_json::Value, cell: serde_json::Value| {
+            stacked(vec![
+                json!({ "type": "table", "columns": columns, "empty": "None.", "no_match": null,
+                "rows": [{ "key": "step-1", "cells": [cell] }] }),
+            ])
+            .check_table_cells(&keys)
+        };
+        let cell = |cell: serde_json::Value| table(json!([]), cell);
+        assert_eq!(cell(json!({ "type": "length", "ms": 18 })), Ok(()));
+        assert_eq!(
+            cell(json!({ "type": "length", "ms": 18, "since": "2026-12-01T11:59:40.120Z" })),
+            Ok(())
+        );
+        let error = cell(json!({ "type": "length", "ms": 18, "since": "yesterday" })).unwrap_err();
+        assert!(
+            error.starts_with(
+                r#"the length of row "step-1" (cell 0) runs from at "yesterday", not RFC 3339"#
+            ),
+            "{error}"
+        );
+        let chip = |name: &str| json!({ "context": "Rail lane", "name": name, "path": "", "state": { "tab": ["trace"] } });
+        assert_eq!(
+            cell(json!({ "type": "chips", "chips": [chip("Count"), chip("Weigh")] })),
+            Ok(())
+        );
+        let error = cell(json!({ "type": "chips", "chips": [] })).unwrap_err();
+        assert!(
+            error.starts_with("the chips of row \"step-1\" (cell 0) are none"),
+            "{error}"
+        );
+        let nine: Vec<_> = (0..=crate::table::CHIPS_MOST)
+            .map(|n| chip(&format!("c{n}")))
+            .collect();
+        let error = cell(json!({ "type": "chips", "chips": nine })).unwrap_err();
+        assert!(error.contains("are 9, past the 8"), "{error}");
+        let error =
+            cell(json!({ "type": "chips", "chips": [chip("Count"), chip(" ")] })).unwrap_err();
+        assert!(
+            error.starts_with("a chip of row \"step-1\" (cell 0) has no name"),
+            "{error}"
+        );
+        let mut wrong = chip("Weigh");
+        wrong["state"] = json!({ "view": ["x"] });
+        let error = cell(json!({ "type": "chips", "chips": [wrong] })).unwrap_err();
+        assert!(error.contains(r#"sets key "view""#), "{error}");
+
+        let column = |kind: &str, extra: serde_json::Value| {
+            let mut column = json!({ "label": "Began", "kind": kind, "width": null });
+            column
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            table(json!([column]), json!(null))
+        };
+        assert_eq!(
+            column("instant", json!({ "since": "2026-11-18T14:19:58.330Z" })),
+            Ok(())
+        );
+        let error = column("duration", json!({ "since": "2026-11-18T14:19:58.330Z" })).unwrap_err();
+        assert!(
+            error.contains("has a `since` and is no `instant` column"),
+            "{error}"
+        );
+        let error = column(
+            "instant",
+            json!({ "since": "2026-11-18T14:19:58.330Z", "grain": "second" }),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("has both a `since` and a `grain`"),
+            "{error}"
+        );
+        let error = column("instant", json!({ "since": "14:19" })).unwrap_err();
+        assert!(
+            error.contains(r#"column "Began" is said from a start at "14:19", not RFC 3339"#),
+            "{error}"
+        );
+        // Left out on the wire when unset.
+        let plain: TableColumn =
+            serde_json::from_value(json!({ "label": "At", "kind": "instant", "width": null }))
+                .unwrap();
+        assert!(serde_json::to_value(&plain).unwrap().get("since").is_none());
+        let still: ViewValue =
+            serde_json::from_value(json!({ "type": "length", "ms": 3 })).unwrap();
+        assert_eq!(
+            serde_json::to_value(&still).unwrap(),
+            json!({ "type": "length", "ms": 3 })
+        );
     }
 }
