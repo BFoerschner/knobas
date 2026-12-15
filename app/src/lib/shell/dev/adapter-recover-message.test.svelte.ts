@@ -139,13 +139,47 @@ test("Edit on the EDIFACT message reads Müller as Windows-1252, a change marks 
   expect(recoverOff()).toBe("Change a field to save.");
 });
 
+/** A browser store that keeps what is set in it, for a test to look into (as `adapter-form`'s). */
+function keptStorage(): Storage & { all: () => string[] } {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (key) => map.get(key) ?? null,
+    key: (index) => [...map.keys()][index] ?? null,
+    removeItem: (key) => void map.delete(key),
+    setItem: (key, value) => void map.set(key, String(value)),
+    all: () => [...map].flat(),
+  };
+}
+
+const local = keptStorage();
+const session = keptStorage();
+/** The entries of either browser store that hold the edit. */
+const held = () => [...local.all(), ...session.all()].filter((entry) => entry.includes("Bäcker"));
+
 test("Recover asks naming the message, sends it as ISO 8859-1 bytes, and Messages lists it as written again", async () => {
+  const sessionWas = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  Object.defineProperty(window, "localStorage", { value: local, configurable: true, writable: true });
+  Object.defineProperty(window, "sessionStorage", { value: session, configurable: true, writable: true });
+  try {
+    await recoverWithAMessage();
+  } finally {
+    if (sessionWas !== undefined) Object.defineProperty(window, "sessionStorage", sessionWas);
+  }
+});
+
+async function recoverWithAMessage(): Promise<void> {
   await openForm();
   press(button(message("ordersOut"), "Edit"));
   await until(() => editor("ordersOut") !== null, "the editor never opened");
   press(button(message("ordersOut"), "Read as Windows-1252"));
   flushSync();
   type(editor("ordersOut")!, editor("ordersOut")!.value.replace("Müller GmbH", "Müller-Bäcker GmbH"));
+  // Nothing of the edit is kept as a draft: no browser storage key holds it.
+  expect(held()).toEqual([]);
   press(button(form(), "Recover"));
   await until(() => dialog() !== null, "Recover asked nothing");
   expect(text(dialog())).toContain(`Recover transfer ${WAITING} with changes to ordersOut?`);
@@ -171,4 +205,5 @@ test("Recover asks naming the message, sends it as ISO 8859-1 bytes, and Message
     () => [...(viewer()?.querySelectorAll<HTMLButtonElement>("header .tf-seg button") ?? [])].some((b) => text(b) === "Compare with before"),
     "the new version offered no Compare with before",
   );
-});
+  expect(held(), "no browser storage key holds the message afterwards").toEqual([]);
+}
