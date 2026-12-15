@@ -506,7 +506,7 @@
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     {#key host.valuesView?.address()}
-      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
+      <TfValuesByStep {block} kept={host.valuesView ?? null} place={host.viewState} keys={host.steps ?? null} item={host.valuesView?.item() ?? "item"} loose={host.viewState === null ? null : (host.loose ?? null)} hrefOf={(opens) => host.hrefOfPath(opens.path, opens.state ?? {})} hrefAt={host.viewState?.hrefAt ?? null} />
     {/key}
   {:else if block.type === "picture"}
     <!-- An image with marks on it (#2866), its bytes read from the page's source; a detail has no page to read from. One

@@ -11,6 +11,9 @@
   A parameter that repeats (#2947) is drawn lighter, and its group's heading counts them: *2, 1 as in the pass before*,
   *1, 1 as passed in*. A pass's writes of the names its loop keeps stand in the loop's box under the groups. On a loop's
   own row (`own`), what it wrote at its own entries, only the groups that hold something are drawn.
+
+  A press on a name or a value opens it in the value dialog (#2973), a parameter at each pass where its loop ran more
+  than once, and one on a file's chip the dialog on the file; a value's words can be marked with the pointer first.
 -->
 <script lang="ts">
   import type { PageLink, ValueWrite } from "../../ipc/entity";
@@ -19,13 +22,14 @@
   import { keptRows, repeatWords, type Repeat } from "./loop-own";
   import { groupWords, type StepGroups } from "./step-by-step";
   import { tipWords } from "./values-by-step";
-  import { DRAWN } from "./values-views";
+  import { DRAWN, nameAsk, rowPressed, type OpenValue } from "./values-views";
 
   let {
     groups,
     item,
     hrefOf,
     own = false,
+    onvalue = null,
   }: {
     groups: StepGroups;
     /** The word of the item's kind: *Set in the transfer*. */
@@ -33,6 +37,8 @@
     hrefOf: (opens: PageLink) => string | null;
     /** What a loop wrote at its own entries, on its row (#2947): an empty group is left out, not said *Nothing.* */
     own?: boolean;
+    /** Opens the value dialog (#2973); `null` where none is drawn. */
+    onvalue?: OpenValue | null;
   } = $props();
 
   const words = $derived(groupWords(item));
@@ -56,7 +62,7 @@
     <h4><span class="tf-sbs-sign" aria-hidden="true">=</span> {words.set} {@render count(groups.set)}</h4>
     {@render values(groups.set)}
   </section>{/if}
-  {#if groups.kept.length > 0}<TfLoopBox rows={keptRows(groups.kept)} {hrefOf} />{/if}
+  {#if groups.kept.length > 0}<TfLoopBox rows={keptRows(groups.kept)} until={groups.kept.at(-1)?.entry} {hrefOf} {onvalue} />{/if}
 </div>
 
 {#snippet count(writes: readonly ValueWrite[])}
@@ -70,9 +76,12 @@
     <dl class="tf-sbs-values">
       {#each writes as write, at (at)}
         {@const again = groups.repeats.get(write)}
-        <div class={["tf-sbs-w", { "tf-sbs-again": again !== undefined }]}>
-          <dt class="tf-mono" title={again === undefined ? undefined : why[again]}>{write.name}{#if write.local !== undefined}{" "}<span class="tf-dim">{write.local}</span>{/if}</dt>
-          <dd title={write.after === undefined ? undefined : tipWords(write.after)}>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN)}{/if}</dd>
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions: the name in it is a button, which the keys press -->
+        <div class={["tf-sbs-w", { "tf-sbs-again": again !== undefined }]} onclick={(event) => {
+          if (onvalue !== null && rowPressed(event) !== null) onvalue(nameAsk(write, write));
+        }}>
+          <dt class="tf-mono" title={again === undefined ? undefined : why[again]}>{#if onvalue !== null}<button type="button" class="tf-vbs-name tf-mono" aria-haspopup="dialog">{write.name}</button>{:else}{write.name}{/if}{#if write.local !== undefined}{" "}<span class="tf-dim">{write.local}</span>{/if}</dt>
+          <dd title={write.after === undefined ? undefined : tipWords(write.after)}>{#if write.after !== undefined}{@render held(write.after, hrefOf, DRAWN, onvalue === null ? null : (file) => onvalue({ kind: "file", file, write }))}{/if}</dd>
           {#if write.expression !== undefined}<dd class="tf-sbs-expr tf-mono" title={write.expression}>= {write.expression}</dd>{/if}
         </div>
       {/each}

@@ -66,6 +66,11 @@ export type DialogAsk =
       write?: ValueWrite | typeof BEFORE | undefined;
       /** When opened on a folded list's base name (e.g. `bays`), list writes of every `bays[digits]` entry. */
       list?: boolean;
+      /**
+       * Where no write was pressed (a panel's value, a loop's box): the last entry the place drawn covers, so the write
+       * that left the value drawn there is picked, else what stood before the first column.
+       */
+      until?: number | undefined;
     }
   | {
       kind: "file";
@@ -73,6 +78,8 @@ export type DialogAsk =
       write?: ValueWrite | typeof BEFORE | undefined;
       /** True when the pressed chip came from a write's `before` rather than its `after`. */
       fromBefore?: boolean;
+      /** As a name's: where no write was pressed, the last entry the place drawn covers. */
+      until?: number | undefined;
     };
 
 /** A step's heading in the dialog: its number (if handed) and its label. */
@@ -126,6 +133,29 @@ export function standingRole(write: Pick<ValueWrite, "name" | "side">): string {
   if (write.side === "in") return `passed in as ${write.name}`;
   if (write.side === "out") return `came back as ${write.name}`;
   return `set ${write.name}`;
+}
+
+/**
+ * Whether `a` and `b` are one write: by its name, line, side and entry, which a read of the watch keeps (an entry keeps
+ * its index however far the trace grows), and not by the object, which each read makes anew.
+ */
+export const sameWrite = (a: ValueWrite, b: ValueWrite): boolean => a.entry === b.entry && a.name === b.name && a.local === b.local && a.side === b.side;
+
+/** The entry of `entries` a press on `write` picks, else the last one at or before `until`, else the last one. */
+function pickedOf(entries: readonly DialogEntry[], write: ValueWrite | typeof BEFORE | undefined, until?: number | undefined): number {
+  if (write === BEFORE) return Math.max(0, entries.findIndex((entry) => entry.write === undefined));
+  if (write !== undefined) {
+    const exact = entries.findIndex((entry) => entry.write !== undefined && sameWrite(entry.write, write));
+    if (exact >= 0) return exact;
+  }
+  if (until !== undefined) {
+    let at = 0;
+    entries.forEach((entry, n) => {
+      if (entry.write === undefined || entry.write.entry <= until) at = n;
+    });
+    return at;
+  }
+  return Math.max(0, entries.length - 1);
 }
 
 /** Whether `entry` falls before `block`'s first column. */
@@ -200,24 +230,10 @@ function buildFileDialog(block: ValuesBlock, ask: Extract<DialogAsk, { kind: "fi
     });
   }
 
-  let picked = 0;
-  if (ask.write === BEFORE) {
-    picked = 0;
-  } else if (ask.write !== undefined) {
-    if (!ask.fromBefore) {
-      const exact = entries.findIndex((entry) => entry.write === ask.write);
-      if (exact >= 0) picked = exact;
-    } else {
-      // Find the most recent entry at or before the write whose `before` was clicked.
-      const atEntry = ask.write.entry;
-      let best = -1;
-      for (let i = 0; i < entries.length; i += 1) {
-        const e = entries[i]!;
-        if (e.write === undefined || e.write.entry <= atEntry) best = i;
-      }
-      if (best >= 0) picked = best;
-    }
-  }
+  // A chip in a write's `before` stands for what held the file until then: the last holding at or before it.
+  const pressed = ask.write === BEFORE || ask.write === undefined ? ask.write : ask.fromBefore === true ? undefined : ask.write;
+  const until = ask.write !== BEFORE && ask.write !== undefined && ask.fromBefore === true ? ask.write.entry : ask.until;
+  const picked = pickedOf(entries, pressed, until);
 
   return {
     title: ask.file.opens.label,
@@ -264,7 +280,7 @@ function buildParamDialog(block: ValuesBlock, ask: Extract<DialogAsk, { kind: "n
         });
       }
     }
-    const picked = Math.max(0, entries.findIndex((entry) => entry.write === pressed));
+    const picked = pickedOf(entries, pressed);
     return {
       title: ask.name,
       tag: undefined,
@@ -303,7 +319,7 @@ function buildParamDialog(block: ValuesBlock, ask: Extract<DialogAsk, { kind: "n
       write,
     };
   });
-  const picked = pressed === undefined ? Math.max(0, entries.length - 1) : Math.max(0, entries.findIndex((entry) => entry.write === pressed));
+  const picked = pickedOf(entries, pressed, ask.until);
   return {
     title: ask.name,
     tag: undefined,
@@ -361,13 +377,7 @@ function buildNameDialog(block: ValuesBlock, ask: Extract<DialogAsk, { kind: "na
     });
   }
 
-  let picked = Math.max(0, entries.length - 1);
-  if (ask.write === BEFORE) {
-    picked = 0;
-  } else if (ask.write !== undefined) {
-    const exact = entries.findIndex((entry) => entry.write === ask.write);
-    if (exact >= 0) picked = exact;
-  }
+  const picked = pickedOf(entries, ask.write, ask.until);
 
   return {
     title: ask.name,
@@ -381,36 +391,21 @@ function buildNameDialog(block: ValuesBlock, ask: Extract<DialogAsk, { kind: "na
 }
 
 /**
- * Resolve a link from outside the block (#2973, for #2972): opens `name`, picking its write in the step/pass
- * `stepPick` names where that step holds a write of it, else its latest write (or its value in `before`).
- * Returns `null` if the block holds nothing by `name`.
+ * What a link from outside the block opens (#2973, for #2972; ruled on a Fable consult, 2026-12-15): the item's own
+ * name `name`, which the block's `open` key holds, at its write in the step `step` (the `pick` key's value) where that
+ * step holds one, else its latest write, else what stood before the first column. Only the item's own: a name with no
+ * `side` and no `local` line. `null` where the block holds no such name, and the dialog stays shut.
  */
-export function askForOpenParam(block: ValuesBlock, name: string, stepPick: string | null): DialogAsk | null {
-  if (name === "") return null;
-  if (stepPick !== null) {
-    const open = openRow(stepRows(block), stepPick, block.window);
-    const col = open?.pass?.column ?? open?.step.column ?? null;
-    if (col !== null) {
-      const inStep = block.writes.filter((w) => holds(col, w.entry) && w.name === name);
-      const picked = inStep.at(-1);
-      if (picked !== undefined) {
-        return { kind: "name", name: picked.name, local: picked.local, side: picked.side, write: picked };
-      }
-    }
-  }
-  const latest = block.writes.filter((w) => w.name === name).at(-1);
-  if (latest !== undefined) {
-    return { kind: "name", name: latest.name, local: latest.local, side: latest.side, write: latest };
-  }
-  const started = block.before?.values.find((v) => v.name === name);
-  if (started !== undefined) {
-    return { kind: "name", name: started.name, local: started.local, write: BEFORE };
-  }
-  // Also allow opening a folded list by its base name (e.g. `bays`).
-  if (block.writes.some((w) => listEntry(w.name)?.base === name) || block.before?.values.some((v) => listEntry(v.name)?.base === name)) {
-    return { kind: "name", name, list: true };
-  }
-  return null;
+export function askOfOpen(block: ValuesBlock, name: string, step: string | null): DialogAsk | null {
+  const own = (one: { name: string; side?: WriteSide | undefined; local?: string | undefined }) => one.name === name && one.side === undefined && one.local === undefined;
+  const writes = block.writes.filter(own);
+  const stood = block.before?.values.some(own) === true;
+  if (writes.length === 0 && !stood) return null;
+  const open = step === null ? null : openRow(stepRows(block), step, block.window);
+  const column = open === null ? null : (open.pass ?? open.step).column;
+  const there = column === null ? undefined : writes.filter((write) => holds(column, write.entry)).at(-1);
+  const write = there ?? writes.at(-1);
+  return { kind: "name", name, write: write ?? BEFORE };
 }
 
 /** Find the loose file `file.follows` inside `block`, if any write or `before` entry holds it (*Compare with before*). */
@@ -425,29 +420,4 @@ export function followedInBlock(block: Pick<ValuesBlock, "writes" | "before">, f
     if (write.after?.type === "file" && write.after.file.key === target) return write.after.file;
   }
   return null;
-}
-
-/** Sanitize a variable/parameter name into a safe single file name for `try_piped` (`checked_name`). */
-export function safeTryName(name: string): string {
-  const cleaned = name
-    .replace(/[^A-Za-z0-9._-]+/g, "_")
-    .replace(/^\.+/, "")
-    .slice(0, 120);
-  return cleaned === "" ? "value" : cleaned;
-}
-
-/**
- * Whether a click event on a value container should open the dialog: plain left click, no modifier, not on a link or
- * nested button, and no non-empty text selection inside `currentTarget` ("Text that can be marked", #2973).
- */
-export function valuePressed(event: MouseEvent): boolean {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
-  const target = event.target instanceof Element ? event.target : null;
-  const host = event.currentTarget instanceof Element ? event.currentTarget : null;
-  if (target !== null && target !== host && target.closest("a, button") !== null && target.closest("a, button") !== host) return false;
-  const selection = getSelection();
-  if (selection !== null && !selection.isCollapsed && selection.toString() !== "") {
-    if (host === null || host.contains(selection.anchorNode) || host.contains(selection.focusNode)) return false;
-  }
-  return true;
 }

@@ -293,6 +293,9 @@ export function spansOf(trace: readonly Entry[], first = 0, last = trace.length 
 /** The view-state key that holds the step *Step by step* opens (#2942), as the fixture's `variables::PICK`. */
 export const STEP_PICK = "step";
 
+/** The view-state key a link opens a value by in the value dialog (#2973), as the fixture's `variables::OPEN_VALUE`. */
+export const OPEN_VALUE = "value";
+
 /** The kind of the step named `step`, as the fixture's `variables::kind`. */
 const KINDS: Record<string, string> = {
   Berth: "Berthing",
@@ -498,7 +501,8 @@ export const named = (name: string, local: string | null) => ({ name, ...(local 
 
 /** What a variable of transfer `transfer` of flow `flow` held, as the fixture's `variables::held` hands it to a block. */
 export function valueOf(transfer: string, flow: string, held: HeldValue, stay: ViewState): BlockValue {
-  if ("message" in held) return { type: "file", file: messageFile(transfer, flow, held.message), opens: messageOpens(transfer, held.message, stay) };
+  // Its tag is the end of the message's id (#2973), as the fixture's 1.17.0 build hands it.
+  if ("message" in held) return { type: "file", file: messageFile(transfer, flow, held.message), opens: messageOpens(transfer, held.message, stay), tag: `m${held.message}` };
   return held.text.length > VALUE_TEXT ? { type: "text", text: held.text.slice(0, VALUE_TEXT), cut: true } : { type: "text", text: held.text };
 }
 
@@ -534,6 +538,7 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     type: "values_by_step",
     view: view ?? "step_by_step",
     pick: STEP_PICK,
+    open: OPEN_VALUE,
     columns: stepsOf(about.flow, spans, trace).map(({ span, loop, passes }) => ({
       ...column(span),
       ...run.describe(span.first),

@@ -72,7 +72,7 @@
 </script>
 
 <script lang="ts">
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
 
   import { jsonQueryOpen } from "../../ipc/api";
   import { folderRenderFrame } from "../../ipc/app";
@@ -109,6 +109,8 @@
     before = null,
     version = 1,
     reads,
+    copy = false,
+    wrap = false,
     defaults = appDefaults,
     pipelines = appPipelines,
     stepCommands = appCommandSteps,
@@ -122,6 +124,10 @@
     /** Its place from 1 among its view's files at its path (#2891): *Download* counts a later one's name. */
     version?: number;
     reads: LooseReads;
+    /** Draw a *Copy* button in the header for non-binary text (#2973). */
+    copy?: boolean;
+    /** Draw a *Wrap* toggle in the header while Source's lines are drawn (#2973). */
+    wrap?: boolean;
     defaults?: RendererDefaults;
     pipelines?: NamedPipelines;
     stepCommands?: CommandSteps;
@@ -129,6 +135,22 @@
     frame?: (document: string) => Promise<string>;
     render?: RenderPort;
   } = $props();
+
+  let wrapped = $state(false);
+  let copied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(copiedTimer));
+  async function copyText() {
+    if (drawn === null || drawn.binary) return;
+    try {
+      await navigator.clipboard?.writeText(drawn.text);
+      copied = true;
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copied = false), 2000);
+    } catch (cause) {
+      push({ text: `Could not copy it: ${ipcErrorMessage(cause)}`, tone: "err" });
+    }
+  }
 
   // -- the read: once per file opened -----------------------------------------------------------------------------
 
@@ -408,7 +430,7 @@
   });
 </script>
 
-<article class="tf-fileview tf-loose" data-shows={shown?.id ?? read.kind}>
+<article class={["tf-fileview tf-loose", { "tf-loose-wrap": wrap && wrapped }]} data-shows={shown?.id ?? read.kind}>
   <header {@attach opensArea(headParts)}>
     <span class="tf-p">{#if cut > 0}<span class="tf-pdir">{path.slice(0, cut)}</span>{/if}{path.slice(cut)}</span>
     <span class="tf-dim tf-small tf-fmeta" title={facts}>{facts}</span>
@@ -422,8 +444,14 @@
       {#if heading !== null && heading.picker !== null}
         <TfRendererSwitch {...heading.picker} off={head === null} onpick={(r) => (switched = r.id)} onmakedefault={(r) => void makeDefault(r)} />
       {/if}
+      {#if wrap && shown?.id === "source"}
+        <button type="button" class="tf-btn tf-sm" aria-pressed={wrapped} disabled={head === null} onclick={() => (wrapped = !wrapped)}>Wrap</button>
+      {/if}
       {#if heading !== null && heading.pipeline}
         <button type="button" class="tf-btn tf-sm" disabled={head === null} bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
+      {/if}
+      {#if copy}
+        <button type="button" class="tf-btn tf-sm" disabled={drawn === null || drawn.binary} onclick={() => void copyText()}>{copied ? "Copied" : "Copy"}</button>
       {/if}
       {#if reads.save !== undefined}
         <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? (compared ? "Save this version's output to Downloads" : "Save what it shows to Downloads")} onclick={() => void download()}>Download</button>

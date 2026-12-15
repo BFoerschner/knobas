@@ -11,18 +11,18 @@
   - **It opens with its focus in view**, the column the address names or else the one the item stands in, set before the first frame paints. After that the scroll is the reader's: a read
     lands new columns and writes under it, and one whose window slid on leaves the columns in view where they are.
   - A value stands on one line, its first characters alone, whole on hover as far as a tip goes. A file is the chip that opens it.
-  - **A press on a cell or a name** opens the name's history beside the grid (#2864), at the write whose value stands in
-    the cell. The scroll stays, but where the room the history takes would hide the pressed column or the one the item stands in.
+  - **A press on a cell or a name** opens the value dialog over the page (#2973), at the write whose value stands in the
+    cell, and one on a file's chip the dialog on the file. The scroll stays.
 -->
 <script lang="ts">
-  import { tick, untrack } from "svelte";
+  import { untrack } from "svelte";
   import type { PageLink, ValueColumn } from "../../ipc/entity";
   import { thousands } from "../counted";
   import { held, nameButton } from "./TfHeldValue.svelte";
   import { cellTip, columnEdges, columnWidth, drawnWidth, gridCells, gridWidth, NAMES, scrolledOver, scrolledTo, trackWidth, widened, type GridTracks } from "./values-grid";
   import { labelOrPass } from "../pass-name";
   import { lineOf, tipWords, type ValueRow } from "./values-by-step";
-  import { rowPressed, writeAt, type OpenHistory } from "./values-views";
+  import { BEFORE, nameAsk, rowPressed, writeAt, type OpenValue } from "./values-views";
 
   let {
     columns,
@@ -30,8 +30,7 @@
     rows,
     focus,
     stands,
-    open,
-    onopen,
+    onvalue,
     hrefOf,
     hrefAt,
   }: {
@@ -43,9 +42,8 @@
     focus: number;
     /** The place of the column the item stands in, `-1` where none is drawn. */
     stands: number;
-    /** The key of the name whose history stands beside the view. */
-    open: string | null;
-    onopen: OpenHistory;
+    /** Opens the value dialog on a name, a value or a file's chip (#2973). */
+    onvalue: OpenValue;
     hrefOf: (opens: PageLink) => string | null;
     hrefAt: ((state: Record<string, string[]>) => string) | null;
   } = $props();
@@ -142,35 +140,10 @@
     const on = rowPressed(event);
     if (on === null) return;
     const cell = (event.target as Element).closest<HTMLTableCellElement>("td");
-    if (cell === null) {
-      void keepInView(null);
-      return onopen(row, undefined, "name");
-    }
+    if (cell === null) return onvalue(nameAsk(row, undefined));
     const at = columnOf(cell);
     if (at >= columns.length) return;
-    void keepInView(event.clientX);
-    onopen(row, writeAt(row, at, columns), on);
-  }
-
-  /**
-   * The column the item stands in, where it was in view, and the one pressed at `x`, which a stretch over several columns
-   * doesn't say, kept in view once the history has its room. The pressed one comes first where there's no room for both.
-   */
-  async function keepInView(x: number | null) {
-    const box = scroller;
-    if (box === undefined || box.clientWidth === 0) return;
-    const edges = columnEdges(tracks);
-    const over = x === null ? null : x - box.getBoundingClientRect().left + box.scrollLeft - NAMES;
-    const column = over === null ? undefined : edges.find(({ left, width }) => over >= left && over < left + width);
-    const on = edges[stands];
-    const seen = on !== undefined && on.left >= box.scrollLeft && NAMES + on.left + trackWidth(tracks, stands) / 2 <= box.scrollLeft + box.clientWidth;
-    await tick();
-    for (const kept of [seen ? on : undefined, column]) {
-      if (kept === undefined) continue;
-      const end = NAMES + kept.left + kept.width - box.clientWidth;
-      if (end > box.scrollLeft) box.scrollLeft = end;
-    }
-    if (column !== undefined && column.left < box.scrollLeft) box.scrollLeft = column.left;
+    onvalue(nameAsk(row, writeAt(row, at, columns)));
   }
 
   /** The most characters of a value a cell draws: more than its column shows. */
@@ -205,15 +178,15 @@
           <tr class="tf-vbs-g"><th colspan={across} scope="rowgroup"><span>{group.title} <span class="tf-dim">{group.says}</span></span></th></tr>
           {#each group.rows as row (row.key)}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
-            <tr class={{ "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row)}>
+            <tr onclick={(event) => pressed(event, row)}>
               <th scope="row" class="tf-vbs-n" title={lineOf(row) === undefined ? row.name : `${row.name}, ${lineOf(row)}`}
-                >{@render nameButton(row.name, lineOf(row), row.key === open)}</th
+                >{@render nameButton(row.name, lineOf(row))}</th
               >
-              {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : tipWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start, hrefOf, DRAWN)}</div>{/if}</td>{/if}
+              {#if before !== undefined}<td class="tf-vbs-c" title={row.start === undefined ? undefined : tipWords(row.start)}>{#if row.start !== undefined}<div>{@render held(row.start, hrefOf, DRAWN, (file) => onvalue({ kind: "file", file, write: BEFORE }))}</div>{/if}</td>{/if}
               {#each gridCells(row, columns.length) as cell (cell.at)}
                 {#if cell.kind === "set"}
                   <td class={["tf-vbs-c", { "tf-vbs-chg": cell.was !== undefined && !cell.ended }]} title={cellTip(cell)}
-                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{thousands(cell.sets)}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
+                    ><div>{#if cell.ended}{@render gone(true)}{" "}{/if}{@render held(cell.value, hrefOf, DRAWN, (file) => onvalue({ kind: "file", file, write: writeAt(row, cell.at, columns) }))}{#if cell.sets > 1}{" "}<span class="tf-vbs-x">{thousands(cell.sets)}×</span>{/if}{#if cell.gone}{" "}{@render gone(false)}{/if}</div></td
                   >
                 {:else if cell.kind === "holds"}
                   <td class={["tf-vbs-line", { "tf-vbs-ends": cell.ends }]} colspan={cell.span} title={cellTip(cell)}><i></i><span class="tf-sr">holds</span></td>

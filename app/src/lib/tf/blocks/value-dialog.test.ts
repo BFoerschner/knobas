@@ -7,12 +7,12 @@
  *   scoped to their step).
  * - *Where it stands* for a held loose file (every name holding the same `file.key`, with *passed in as …*, *came back
  *   as …*, *set …*, `before` holding it, and `fromBefore` fallback).
- * - External link resolution (`askForOpenParam`), `followedInBlock`, `safeTryName`, and `valueWords` with file tags.
+ * - A link from outside the block (`askOfOpen`), `followedInBlock`, and `valueWords` with file tags.
  */
 import { describe, expect, test } from "vitest";
 
 import type { HeldValue, LooseFile, ValueWrite } from "../../ipc/entity";
-import { askForOpenParam, buildValueDialog, followedInBlock, safeTryName, standingRole } from "./value-dialog";
+import { askOfOpen, buildValueDialog, followedInBlock, standingRole } from "./value-dialog";
 import { valueWords, type ValuesBlock } from "./values-by-step";
 import { BEFORE } from "./values-views";
 
@@ -22,7 +22,6 @@ const loose = (key: string, path: string, follows?: string): LooseFile => ({
   key,
   path,
   size: 120,
-  format: "xml",
   ...(follows === undefined ? {} : { follows }),
 });
 
@@ -65,17 +64,18 @@ const sampleBlock: ValuesBlock = {
     ],
   },
   columns: [
-    { first: 1, last: 2, label: "Intake", number: 1 },
-    { first: 4, last: 5, label: "Lift", number: 2 },
+    { first: 1, last: 2, label: "Intake", tone: "ok", number: "1" },
+    { first: 4, last: 5, label: "Lift", tone: "ok", number: "2" },
     {
       first: 10,
       last: 18,
       label: "Count bays",
-      number: 3,
+      tone: "ok",
+      number: "3",
       passes: [
-        { first: 11, last: 12, label: "B01" },
-        { first: 14, last: 15, label: "B02" },
-        { first: 17, last: 18, label: "B03" },
+        { first: 11, last: 12, label: "B01", tone: "ok" },
+        { first: 14, last: 15, label: "B02", tone: "ok" },
+        { first: 17, last: 18, label: "B03", tone: "ok" },
       ],
     },
   ],
@@ -168,31 +168,37 @@ describe("buildValueDialog", () => {
   });
 });
 
-describe("askForOpenParam and helpers", () => {
-  test("resolves name at the picked step, pass, or latest write", () => {
-    expect(askForOpenParam(sampleBlock, "status", "1")).toEqual({
-      kind: "name",
-      name: "status",
-      local: undefined,
-      side: undefined,
-      write: wStatus1,
-    });
-    expect(askForOpenParam(sampleBlock, "status", null)).toEqual({
-      kind: "name",
-      name: "status",
-      local: undefined,
-      side: undefined,
-      write: wStatus2,
-    });
-    expect(askForOpenParam(sampleBlock, "bay", "10/14")).toEqual({
-      kind: "name",
-      name: "bay",
-      local: undefined,
-      side: "in",
-      write: wBayIn2,
-    });
-    expect(askForOpenParam(sampleBlock, "missing", "1")).toBeNull();
-    expect(askForOpenParam(sampleBlock, "bays", null)).toEqual({ kind: "name", name: "bays", list: true });
+describe("a pick that holds through a read", () => {
+  /** The block as the next read of the watch hands it: the same writes, each a new object. */
+  const reread = (block: ValuesBlock): ValuesBlock => structuredClone(block);
+
+  test("the pressed write is found by its name, side and entry, not by the object", () => {
+    const m = buildValueDialog(reread(sampleBlock), { kind: "name", name: "bay", side: "in", write: wBayIn3 }, "transfer");
+    expect(m.picked).toBe(2);
+    const f = buildValueDialog(reread(sampleBlock), { kind: "file", file: msg412, write: wBodyIn }, "transfer");
+    expect(f.picked).toBe(0);
+  });
+
+  test("with no write pressed, the last write at or before `until` is picked, else what stood before", () => {
+    expect(buildValueDialog(sampleBlock, { kind: "name", name: "status", until: 2 }, "transfer").picked).toBe(1);
+    expect(buildValueDialog(sampleBlock, { kind: "name", name: "status", until: 0 }, "transfer").picked).toBe(0);
+    expect(buildValueDialog(sampleBlock, { kind: "name", name: "status" }, "transfer").picked).toBe(2);
+  });
+});
+
+describe("askOfOpen and helpers", () => {
+  test("a link opens an item's own name at its write in the picked step, else its latest, else what stood before", () => {
+    expect(askOfOpen(sampleBlock, "status", "1")).toEqual({ kind: "name", name: "status", write: wStatus1 });
+    expect(askOfOpen(sampleBlock, "status", null)).toEqual({ kind: "name", name: "status", write: wStatus2 });
+    // A step that wrote no `status` opens its latest write.
+    expect(askOfOpen(sampleBlock, "status", "10")).toEqual({ kind: "name", name: "status", write: wStatus2 });
+    expect(askOfOpen({ ...sampleBlock, writes: [] }, "status", "1")).toEqual({ kind: "name", name: "status", write: BEFORE });
+  });
+
+  test("a parameter, a local name or a name the block doesn't hold opens nothing", () => {
+    expect(askOfOpen(sampleBlock, "bay", "10/14")).toBeNull();
+    expect(askOfOpen(sampleBlock, "temp", null)).toBeNull();
+    expect(askOfOpen(sampleBlock, "missing", "1")).toBeNull();
   });
 
   test("followedInBlock finds the loose file a file follows", () => {
@@ -200,12 +206,10 @@ describe("askForOpenParam and helpers", () => {
     expect(followedInBlock(sampleBlock, msg411.file)).toBeNull();
   });
 
-  test("standingRole, safeTryName, and valueWords with file tags", () => {
+  test("standingRole and valueWords with file tags", () => {
     expect(standingRole({ name: "body", side: "in" })).toBe("passed in as body");
     expect(standingRole({ name: "response", side: "out" })).toBe("came back as response");
     expect(standingRole({ name: "orderMessage" })).toBe("set orderMessage");
-    expect(safeTryName("bays[0000]")).toBe("bays_0000_");
-    expect(safeTryName("...")).toBe("value");
     expect(valueWords(msg412)).toBe("orderMessage 412");
     expect(valueWords(fileVal("k", "plain", "p.xml"))).toBe("plain");
   });

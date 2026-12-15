@@ -66,7 +66,7 @@ test("an open row lists its writes in order, and a loop folds once more by pass"
   // A loop lists its passes, and opens none; its own writes stand before them and after them, its list entry by entry,
   // each by its full name (#2947).
   const own = changes.writes().map(([, what, name, value]) => `${what} ${name} ${value}`);
-  expect(own).toEqual([...Array.from({ length: 12 }, (_, n) => `= set bays[${n}] B${String(n + 1).padStart(2, "0")}`), "= set status counting", "= set bay B01", "= set ordersOut ordersOut", "= set reader local to Scan gone", "= set expected local to Compare 7", "= set index 12"]);
+  expect(own).toEqual([...Array.from({ length: 12 }, (_, n) => `= set bays[${n}] B${String(n + 1).padStart(2, "0")}`), "= set status counting", "= set bay B01", "= set ordersOut ordersOut m2", "= set reader local to Scan gone", "= set expected local to Compare 7", "= set index 12"]);
   await changes.press("B03");
   expect(changes.open(), "the pass opens under its loop").toEqual(["2", "B03"]);
   const pass = changes.writes("B03");

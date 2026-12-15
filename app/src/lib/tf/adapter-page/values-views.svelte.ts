@@ -4,7 +4,7 @@
  * the window, so a pick covers every source and item of the page at once.
  *
  * And **where the reader stood in a block**, per address and for as long as the window lives: the step picked, the name
- * filter and the open history, which a message opened from the block would otherwise cost them on the way back.
+ * filter, which a message opened from the block would otherwise cost them on the way back.
  */
 import type { ValuesPlace } from "../blocks/values-views";
 import { pageValuesView, setPageValuesView, type ValuesView } from "../../ipc/sources";
@@ -46,7 +46,7 @@ export const placeAt = (at: string): ValuesPlace | undefined => places.get(at);
 /** The reader stands at `place` in the block of address `at`; as the block opens by itself, nothing is kept. */
 export function keepPlace(at: string, place: ValuesPlace): void {
   places.delete(at);
-  if (place.picked === null && place.filter === "" && place.history === null) return;
+  if (place.picked === null && place.filter === "") return;
   places.set(at, place);
   if (places.size > PLACES) places.delete(places.keys().next().value!);
 }
