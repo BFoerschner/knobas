@@ -1,6 +1,6 @@
 <!--
   **Step by step** (spec #2939, #2942; CONTEXT.md *Step by step*): a *values by step* block whose `view` fixes it, drawn
-  as the run's table with a row for each step, every row folded, one open at a time. What the table says is derived in
+  as the run's table with a row for each step, one open at a time. What the table says is derived in
   `step-by-step.ts`; the open step's groups are `TfStepGroups.svelte`.
 
   - **Columns**: the step's number as the adapter hands it, its name with its kind, *Began* (time since the run began),
@@ -10,6 +10,10 @@
     is the button the keys reach. The open step is in the address, under the key the block names (`pick`): knobas writes
     it and asks the source nothing (`onlyPicked`), so Back, a reload and a copied address bring it back. A detail, which
     has no view state, keeps it here.
+  - **Where the address names no step** (#2978) knobas opens one by itself, without writing the address: the first row
+    drawn, or where the item failed (the page head's state in `err` or `warn`) the first row in `err` and a loop's first
+    pass in `err` (`firstOpen`). A reader who folds every row keeps them folded while on the item (`StepsHost.folded`),
+    through the watch and a change of tabs. Not with *Every step open*; a detail, with no head to read, opens the first.
   - **The page's keys** (#2943, Björn's ruling of 2026-12-13): `J` and `↓` open the next step, `K` and `↑` the one
     before, closing the open one as a press does, and stop at the first and the last; with none open, `J` opens the first
     and `K` the last. Each writes the address as a press does. `⇧J` and `⇧K` walk the items of the list the page was
@@ -48,12 +52,14 @@
   import { chipHref as hrefOfChip } from "./chip-href";
   import TfChip from "./TfChip.svelte";
   import { problemRows, rowTone } from "./step-calls";
+  import { untrack } from "svelte";
   import { joinStepKeys, keepInView, runNow, stepPick } from "./step-pick.svelte";
   import { stepHead, stepHeads, stepKeys } from "./TfStepRow.svelte";
   import type { Chip, ValueLine } from "../../ipc/entity";
   import {
     barOf,
     drawnBy,
+    firstOpen,
     isLoop,
     keptOnly,
     openGroups,
@@ -107,7 +113,21 @@
   const isDrawn = $derived(drawnBy({ problems, every, closed }));
   /** A loop's passes drawn under it: with *Only problems*, those with a problem. */
   const passesOf = (row: StepRow): StepRow[] => passRows(row, block.window).filter((pass) => isDrawn(pass, row));
-  const pick = stepPick(() => ({ block, place, rows }));
+  /** On a detail, which has no page to keep it: whether the reader folded every row (#2978). */
+  let foldedHere = $state(false);
+  // Where the address names no step, knobas opens one by itself (#2978): the first row drawn, or the one that failed.
+  // With every step open nothing changes, and a reader who folded every row keeps them folded.
+  const pick = stepPick(() => ({ block, place, rows }), {
+    opens: () => (every ? null : firstOpen(drawn, keys?.failed() ?? false, block.window)),
+    folded: () => keys?.folded() ?? foldedHere,
+    fold: () => (keys === null ? (foldedHere = true) : keys.fold()),
+  });
+  // The page's model rings the row knobas opened, as one the address names.
+  $effect(() => {
+    const [host, key, value] = [keys, block.pick, pick.ownKey];
+    if (host === null || key === undefined || value === null) return;
+    return untrack(() => host.opened(key, value));
+  });
   const open = $derived(pick.open);
   /** The key of the open row: the open pass's, else its step's. */
   const openKey = $derived(pick.openKey);

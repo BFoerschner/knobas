@@ -16,8 +16,13 @@ const [LOAD, DISCHARGE] = ["feeder-89806315", "reefer-89806316"] as const;
 /** The panel's values by name. */
 const valueOf = (name: string): string[] | undefined => stepPanel()?.values.find(([said]) => said!.split(" ")[0] === name);
 
-test("the panel says the transfer's own values at the end with nothing open, and follows the open step", async () => {
+test("the panel says the transfer's own values as the step knobas opened left them, at the end with nothing open, and follows the open step", async () => {
   await openStepByStep(LOAD);
+  // knobas opened the first step by itself (#2978): the panel lists the values as it left them, not as at the end.
+  expect(stepPanel()?.heading).toBe("Values of the transfer as step 1, Pick, left them");
+  expect(valueOf("status")?.[1]).toBe("set here");
+  await stepByStep.press("1");
+  expect(stepByStep.open(), "folded by the reader").toBeNull();
   expect(stepPanel()?.heading).toBe("Values of the transfer at the end");
   const names = stepPanel()!.values.map(([name]) => name!.split(" ")[0]);
   expect(names).toEqual([...names].sort((a, b) => a!.localeCompare(b!)));
@@ -43,7 +48,7 @@ test("a key carries its tag, and the value not set yet says so until the step th
   expect(valueOf("container")?.[0]).toBe("container key");
   expect(valueOf("status")?.[0], "a name that is no key has no tag").toBe("status");
 
-  await stepByStep.press("1");
+  expect(stepByStep.open(), "the first, which knobas opened").toBe("1");
   expect(valueOf("bay"), "Lift sets the bay: before it, not set yet").toEqual(["bay", "not set yet"]);
   await stepByStep.press("2");
   expect(valueOf("bay")?.slice(0, 3)).toEqual(["bay", "set here", expect.stringMatching(/^B\d\d$/)]);
@@ -113,9 +118,8 @@ test("a block that names its values in its own word says it in the panel, its sw
   expect(stepSwitches()).toEqual(["Clock times", "Only problems", "Every step open", "Transfer variables*"]);
   const pill = [...(stepByStep.element()?.querySelectorAll<HTMLElement>(".tf-sbs-bar .tf-fchips button") ?? [])].at(-1)!;
   expect(pill.title).toBe("Show the transfer variables beside the steps");
-  expect(stepPanel()?.heading).toBe("Transfer variables at the end");
+  expect(stepPanel()?.heading).toBe("Transfer variables as step 1, Pick, left them");
   expect(stepByStep.element()?.querySelector("aside.tf-sbs-panel")?.getAttribute("aria-label")).toBe("Transfer variables");
-  await stepByStep.press("1");
   expect(stepByStep.groups().map(({ heading }) => heading)).toContain("= Set in the transfer 2");
 
   location.hash = `${YARD}/transfer/${LOAD}?tab=changes`;

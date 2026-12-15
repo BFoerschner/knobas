@@ -36,8 +36,8 @@ test("a call the source no longer has keeps its name, says no longer on the serv
   const was = location.hash;
   press(gone);
   await new Promise((done) => setTimeout(done, 30));
-  expect(location.hash, "a press on it does nothing, and opens no row").toBe(was);
-  expect(stepByStep.open()).toBeNull();
+  expect(location.hash, "a press on it does nothing, and changes no row").toBe(was);
+  expect(stepByStep.open(), "the step that failed, which knobas opened (#2978)").toBe(number);
 });
 
 test("the failed step's folded row carries its error line in its tone with its chip, and Only problems keeps it with any warned step", async () => {
@@ -70,9 +70,13 @@ test("a step's lines stand in a row of their own under its row, across it from t
   expect(cells.map((cell) => cell.colSpan), "the fold and the number empty, then one cell to the row's end").toEqual([1, 1, 5]);
   expect(text(cells[0]) + text(cells[1])).toBe("");
   expect(row.classList.contains("tf-sbs-err"), "in the step's tone").toBe(true);
-  const line = row.querySelector<HTMLElement>(".tf-sbs-lines > li")!;
+  // knobas opened the step that failed (#2978): a press on its lines folds it.
+  expect(stepByStep.open()).toBe(number);
+  press(row.querySelector("td:last-child")!);
+  await until(() => stepByStep.open() === null, "a press on the lines never folded the step");
+  const line = stepLineRow(number)!.querySelector<HTMLElement>(".tf-sbs-lines > li")!;
   expect(line.title, "folded, its title says it whole").toMatch(/^Lift failed\. /);
-  press(row.querySelector(".tf-sbs-lines > li")!);
+  press(line);
   await until(() => stepByStep.open() === number, "a press on the lines never opened the step");
   expect(stepLines(number)).toHaveLength(1);
   press(stepLineRow(number)!.querySelector("td:last-child")!);

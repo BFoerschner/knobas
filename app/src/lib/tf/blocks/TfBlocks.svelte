@@ -261,6 +261,19 @@
     model: () => string | null;
     /** It joins the page's keys while it is drawn, taking `J`, `K`, `↑` and `↓` from the items; answers its leave. */
     join: (steps: StepKeys) => () => void;
+    /** Whether the item failed (#2978): the page head's state is drawn in `err` or `warn`. *Step by step* then opens the step that failed. */
+    failed: () => boolean;
+    /**
+     * Whether the reader folded every step on the item the page shows (#2978): *Step by step* opens none by itself again
+     * while they are on it, through a read of the watch and a change of tabs. `fold` says they did.
+     */
+    folded: () => boolean;
+    fold: () => void;
+    /**
+     * *Step by step* opened the row keyed `value` by itself, under its block's `pick` `key` (#2978): the model's ring
+     * stands on it as on a step the address names. Answers its leave, as the row closes or the block goes.
+     */
+    opened: (key: string, value: string) => () => void;
   }
 
   /** A file list's viewer as the page's keys reach it (#2846). */

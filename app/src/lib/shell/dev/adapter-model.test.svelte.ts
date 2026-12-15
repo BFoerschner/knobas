@@ -142,6 +142,26 @@ test("the ring stands on the open step's mark, and on the loop's marks while one
   expect(marks().filter((one) => one.includes("[ring]")).length).toBe(3);
 });
 
+test("on Step by step with no step in the address the ring stands on the step knobas opened, and the address stays (#2978)", async () => {
+  // The stopped *Count* failed in its loop's third pass: *Step by step* opens the loop and that pass.
+  await openPage(at("tab=variables"));
+  await until(() => opener() !== null && shown()?.querySelector("tr.tf-sbs-pass.tf-sbs-on") !== null, "Step by step never opened the pass that failed");
+  await opened("m");
+  expect(marks()).toEqual(["1", "2×3[ring]*", "2×3[ring]", "2×3[ring]"]);
+  expect(state(), "the address names no step").toEqual({ tab: "variables" });
+  // `Enter` goes to the step the ring stands on, as from one the address names.
+  keyOn(document.activeElement as HTMLElement, "Enter");
+  await until(() => dialog() === null && state()["step"] !== undefined, "Enter never went to the ringed step");
+  expect(state()["step"]).toBe("1");
+});
+
+test("on Trace, which draws no Step by step, nothing is ringed: knobas opens a step only where Step by step is drawn (#2978)", async () => {
+  await openPage(at("tab=trace"));
+  await until(() => opener() !== null, "the head never drew Model");
+  await opened("m");
+  expect(marks()).toEqual(["1", "2×3", "2×3", "2×3"]);
+});
+
 test("a press on a mark goes to its step at once: on Step by step it opens there, on Changes there, every other key kept", async () => {
   await openPage(at("tab=variables&step=0"));
   await until(() => opener() !== null, "the head never drew Model");
@@ -261,7 +281,8 @@ test("a mark with forty facts shows a card of its first four, as one with four d
 test("a mark says the number its step's row says on Step by step, a loop's boxes each the loop's", async () => {
   await openPage(at("tab=variables"));
   await until(() => (shown()?.querySelectorAll("td.tf-sbs-num").length ?? 0) > 0 && opener() !== null, "Step by step never drew");
-  const rows = [...shown()!.querySelectorAll("td.tf-sbs-num")].map((cell) => `${text(cell)} ${text(cell.parentElement?.querySelector(".tf-sbs-name"))}`);
+  // The steps' rows: the loop is open on the pass that failed (#2978), whose rows are no steps'.
+  const rows = [...shown()!.querySelectorAll("tr.tf-sbs-row:not(.tf-sbs-pass) > td.tf-sbs-num")].map((cell) => `${text(cell)} ${text(cell.parentElement?.querySelector(".tf-sbs-name"))}`);
   expect(rows).toEqual(["1 Open", "2 Count bays"]);
   await opened("m");
   expect(leftToRight().map((one) => text(one.querySelector(".tf-picture-badge")).replace(/×\d+$/, ""))).toEqual(["1", "2", "2", "2"]);

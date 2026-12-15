@@ -542,6 +542,15 @@
   $effect(() => {
     if (modelOpen && modelHere && model === null) untrack(closeModel);
   });
+  /** The item on which the reader folded every step of *Step by step* (#2978): it opens none by itself there until they leave it. */
+  let foldedOn = $state<string | null>(null);
+  $effect(() => {
+    if (hereItem !== foldedOn) untrack(() => (foldedOn = null));
+  });
+  /** The step *Step by step* opened by itself, where the address names none (#2978), under its block's `pick`. */
+  let ownStep = $state<{ key: string; value: string } | null>(null);
+  /** Where the model's ring stands (#2981): the address's step, else the one *Step by step* opened by itself (#2978). */
+  const ringAt = $derived(ownStep === null || (place.state[ownStep.key]?.length ?? 0) > 0 ? place.state : { ...place.state, [ownStep.key]: [ownStep.value] });
   /** The model dialog while it is open: its keys win over every other key of the page (#2949). */
   let modelKeys: ModelKeys | null = null;
   /** The answer opens on its own head, with the crumbs: otherwise the page draws the lead's alone. */
@@ -708,6 +717,19 @@
       join: (steps) => {
         stepLists.push(steps);
         return () => stepLists.splice(stepLists.indexOf(steps), 1);
+      },
+      failed: () => {
+        const tone = pageHead(view)?.tone;
+        return tone === "err" || tone === "warn";
+      },
+      folded: () => foldedOn !== null && foldedOn === hereItem,
+      fold: () => (foldedOn = hereItem),
+      opened: (key, value) => {
+        const one = { key, value };
+        ownStep = one;
+        return () => {
+          if (ownStep === one) ownStep = null;
+        };
       },
     },
     // The picture as a dialog (#2949): the head's button opens it.
@@ -932,7 +954,7 @@
   {#key hereItem}
   <TfModelDialog
     block={model}
-    at={place.state}
+    at={ringAt}
     reads={host.loose}
     hrefAt={(path, state) => host.hrefOfPath(path === "" ? place.path : path, state)}
     item={host.valuesView?.item() ?? "item"}

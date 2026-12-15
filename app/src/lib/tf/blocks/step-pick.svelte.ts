@@ -18,12 +18,30 @@ export interface StepPick {
   readonly open: OpenRows | null;
   /** The key of the open row: the open pass's, else its step's. */
   readonly openKey: string | null;
+  /** The key of the row knobas opened by itself, the address naming none (#2978); `null` where it opened none. */
+  readonly ownKey: string | null;
   /** Opens the row keyed `key`, closing the open one; `null` closes every one. */
   write(key: string | null): void;
 }
 
-/** The open row of `block` among `rows` (every step of the block), from the address where `place` and `pick` allow it. */
-export function stepPick(of: () => { block: ValuesBlock; place: ViewStateHost | null; rows: readonly StepRow[] }): StepPick {
+/**
+ * The row a view opens by itself where the address names none (#2978), which *Step by step* has and *Changes* has not.
+ * It is knobas' opening, never written to the address, so *Back* goes back and a copied link names no step.
+ */
+export interface OwnOpening {
+  /** The key of the row to open: `null` for none. */
+  opens: () => string | null;
+  /** Whether the reader folded every row on this item: it then opens none by itself. */
+  folded: () => boolean;
+  /** The reader closed every row. */
+  fold: () => void;
+}
+
+/**
+ * The open row of `block` among `rows` (every step of the block), from the address where `place` and `pick` allow it;
+ * with none there, the one `opening` opens by itself, until the reader folds it.
+ */
+export function stepPick(of: () => { block: ValuesBlock; place: ViewStateHost | null; rows: readonly StepRow[] }, opening: OwnOpening | null = null): StepPick {
   /** The open row where the block's pick can't be written to an address: a detail, or a block that names no key. */
   let own = $state<string | null>(null);
   const writes = $derived.by(() => {
@@ -34,9 +52,11 @@ export function stepPick(of: () => { block: ValuesBlock; place: ViewStateHost | 
     const { block, place } = of();
     return writes ? (place!.values(block.pick!)[0] ?? null) : own;
   });
+  /** What knobas opens by itself: only where the address names nothing and the reader folded nothing. */
+  const unasked = $derived(picked !== null || opening === null || opening.folded() ? null : opening.opens());
   const open = $derived.by(() => {
     const { block, rows } = of();
-    return openRow(rows, picked, block.window);
+    return openRow(rows, picked ?? unasked, block.window);
   });
   const openKey = $derived(open === null ? null : (open.pass ?? open.step).key);
   return {
@@ -46,10 +66,15 @@ export function stepPick(of: () => { block: ValuesBlock; place: ViewStateHost | 
     get openKey() {
       return openKey;
     },
+    get ownKey() {
+      return picked === null ? openKey : null;
+    },
     write(key) {
       const { block, place } = of();
-      if (writes) place!.go(block.pick!, key === null ? [] : [key]);
-      else own = key;
+      // Closing every row folds knobas' own opening for good on this item, and an address that names none stays as it is.
+      if (key === null) opening?.fold();
+      if (!writes) own = key;
+      else if (key !== null || picked !== null) place!.go(block.pick!, key === null ? [] : [key]);
     },
   };
 }
@@ -94,10 +119,13 @@ export function joinStepKeys(
   });
 }
 
-/** Brings the open row (`selector` in `table`) into view: the one the address names as the table first draws, and each a key opens. */
+/**
+ * Brings the open row (`selector` in `table`) into view: the one open as the table first draws, the address's or knobas'
+ * own (#2978), and each a key opens. By its key: a read of the watch, which draws the rows anew, scrolls nothing.
+ */
 export function keepInView(table: () => HTMLElement | null | undefined, pick: StepPick, selector: string): void {
   $effect(() => {
-    if (pick.open === null) return;
+    if (pick.openKey === null) return;
     // `bind:this` hands `null` once the table is gone, as under a filter that keeps no write.
     const at = table();
     if (at === undefined || at === null) return;

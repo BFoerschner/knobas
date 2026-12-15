@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ValueColumn } from "../../ipc/entity";
-import { drawnBy, passRows, stepRows, walk, whenWords } from "./step-by-step";
+import { drawnBy, firstOpen, passRows, stepRows, walk, whenWords } from "./step-by-step";
+import { problemRows } from "./step-calls";
 
 describe("Step by step's switches (#2944)", () => {
   it("Clock times says when a step began on the clock, to the millisecond, in the reader's zone, as Changes says it", () => {
@@ -65,5 +66,65 @@ describe("Step by step's switches (#2944)", () => {
     expect(drawn(drawnBy({ problems: false, every: true, closed: new Set(["2"]) }))).toEqual(["Pick", "Weigh", "Count", "bay 1", "bay 2", "Sail"]);
     expect(drawn(drawnBy({ problems: false, every: false, closed: new Set(["2"]) })), "a closed row counts only with every step open").toContain("box 1");
     expect(walk(rows, "0", 1, undefined, true, drawnBy({ problems: true, every: false, closed: new Set() }))?.key, "J from the hidden Pick").toBe("2");
+  });
+});
+
+describe("the row knobas opens by itself where the address names none (#2978)", () => {
+  /** Ten steps; the eighth failed, and the ninth and tenth caught or passed on its error: all three are `err`. */
+  const failedAt8: ValueColumn[] = Array.from({ length: 10 }, (_, n) => ({ label: `Step ${n + 1}`, tone: n >= 7 ? ("err" as const) : ("ok" as const), first: n * 2, last: n * 2 + 1 }));
+  /** A loop whose third pass failed, after a step whose error line was caught. */
+  const loop: ValueColumn[] = [
+    { label: "Open", tone: "ok", first: 0, last: 1, lines: [{ tone: "err", text: "Caught: the gate stuck" }] },
+    {
+      label: "Count",
+      tone: "err",
+      loop: "bays",
+      first: 2,
+      last: 9,
+      passes: [
+        { label: "B01", tone: "ok", first: 2, last: 3 },
+        { label: "B02", tone: "warn", first: 4, last: 5 },
+        { label: "B03", tone: "ok", first: 6, last: 7, lines: [{ tone: "err", text: "One container more than the plan" }] },
+        { label: "B04", tone: "err", first: 8, last: 9 },
+      ],
+    },
+    { label: "Close", tone: "err", first: 10, last: 11 },
+  ];
+
+  it("opens the first row of an item that did not fail, also where a step of it reported an error that was caught", () => {
+    expect(firstOpen(stepRows({ columns: failedAt8 }), false, undefined)).toBe("0");
+    expect(firstOpen(stepRows({ columns: loop }), false, undefined)).toBe("0");
+  });
+
+  it("opens the first row drawn in err of an item that failed, not the last", () => {
+    expect(firstOpen(stepRows({ columns: failedAt8 }), true, undefined)).toBe("14");
+  });
+
+  it("opens a loop that failed, and in it its first pass drawn in err, by its tone or a line", () => {
+    const columns = loop.map((column, n) => (n === 0 ? { ...column, lines: [] } : column));
+    expect(firstOpen(stepRows({ columns }), true, undefined)).toBe("2/6");
+  });
+
+  it("a step drawn in err by an error line alone is the one that failed", () => {
+    expect(firstOpen(stepRows({ columns: loop }), true, undefined), "Open's caught error draws it in err").toBe("0");
+  });
+
+  it("opens a loop alone, no pass of it, where it is the first row, or where no pass of it is in err", () => {
+    const [, count] = loop;
+    const passes = count!.passes!.map((pass) => ({ ...pass, tone: "ok" as const, lines: [] }));
+    const columns: ValueColumn[] = [{ ...count!, passes, tone: "err" }, { label: "Close", tone: "ok", first: 10, last: 11 }];
+    expect(firstOpen(stepRows({ columns }), false, undefined)).toBe("2");
+    expect(firstOpen(stepRows({ columns }), true, undefined)).toBe("2");
+  });
+
+  it("opens the first row of an item that failed with no row in err, and none of a block with no rows", () => {
+    const warned = failedAt8.map((column) => ({ ...column, tone: column.tone === "err" ? ("warn" as const) : column.tone }));
+    expect(firstOpen(stepRows({ columns: warned }), true, undefined)).toBe("0");
+    expect(firstOpen([], true, undefined)).toBeNull();
+  });
+
+  it("reckons among the rows it is handed: with Only problems, the first of those", () => {
+    const rows = problemRows(stepRows({ columns: failedAt8 }), true);
+    expect(firstOpen(rows, false, undefined)).toBe("14");
   });
 });

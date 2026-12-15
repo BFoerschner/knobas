@@ -28,13 +28,17 @@ async function walk(name: string, open: string | null, mods: KeyboardEventInit =
 test("J, K, ↓ and ↑ open the next and the previous step, stop at the ends, write the address and ask nobody", async () => {
   await openStepByStep(LOAD);
   reads.length = 0;
-  await walk("j", "1");
-  const first = state().get("step");
+  // knobas opened the first by itself (#2978): `K` stays on it, and the keys walk on from it.
+  expect(stepByStep.open()).toBe("1");
+  key("k");
+  await new Promise((done) => setTimeout(done, 30));
+  expect(stepByStep.open(), "K stays on the first").toBe("1");
+  expect(state().has("step"), "and writes nothing").toBe(false);
   await walk("j", "2");
   await walk("ArrowDown", "3");
   await walk("k", "2");
   await walk("ArrowUp", "1");
-  expect(state().get("step")).toBe(first);
+  expect(state().get("step"), "the address names the first step's entry").toBe("0");
   key("k");
   key("ArrowUp");
   await new Promise((done) => setTimeout(done, 30));
@@ -52,10 +56,10 @@ test("presses faster than the address lands each move one step", async () => {
   key("j");
   key("j");
   key("j");
-  await until(() => stepByStep.open() === "3", `three presses opened ${String(stepByStep.open())}`);
+  await until(() => stepByStep.open() === "4", `three presses from the first opened ${String(stepByStep.open())}`);
   key("k");
   key("k");
-  await until(() => stepByStep.open() === "1", `two back opened ${String(stepByStep.open())}`);
+  await until(() => stepByStep.open() === "2", `two back opened ${String(stepByStep.open())}`);
 });
 
 test("⇧J and ⇧K walk the yard's transfers on Variables and keep the tab; on Trace and Messages J and K still do", async () => {
