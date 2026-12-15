@@ -350,7 +350,8 @@ a.tf-vbs-v { text-decoration: none; }
 /* A step's head (#2976): its name whole first, in the heavy weight, then how often a loop ran, then its kind, quiet and in
    the text's weight, which gives way first where the column is short. A row's header cell is no heavier than the text. */
 .tf-sbs-table tbody th { font-weight: var(--wt-ui, 400); }
-.tf-sbs-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.tf-sbs-table tbody th .tf-sbs-name { font-weight: 600; }
+.tf-sbs-head { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
 .tf-sbs-head > .tf-sbs-name { flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tf-sbs-head > .tf-sbs-times { flex: none; }
 .tf-sbs-kind { flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--ink-2); font-weight: var(--wt-ui, 400); text-overflow: ellipsis; white-space: nowrap; }

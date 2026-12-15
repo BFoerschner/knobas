@@ -2280,15 +2280,31 @@ fn on_changes(mut bar: Value, tab: Option<&str>, t: &lanes::Held, trace: &[lanes
     if tab != Some(crate::variables::CHANGES_TAB) {
         return bar;
     }
-    let entry = |state: &Value| state["entry"][0].as_str().and_then(|at| at.parse::<usize>().ok());
+    let entry = |state: &Value| {
+        state["entry"][0]
+            .as_str()
+            .and_then(|at| at.parse::<usize>().ok())
+    };
     let at = |step: String| json!({ "tab": [crate::variables::CHANGES_TAB], "step": [step] });
-    for step in bar["steps"].as_array_mut().into_iter().flatten() {
-        let Some(opened) = entry(&step["state"]).and_then(|at| crate::variables::opened(t.flow, trace, at)) else {
+    for step in bar
+        .get_mut("steps")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let Some(opened) =
+            entry(&step["state"]).and_then(|at| crate::variables::opened(t.flow, trace, at))
+        else {
             continue;
         };
         step["state"] = at(opened.first.to_string());
-        let several = opened.looped.as_ref().is_some_and(|(_, passes)| *passes > 1);
-        for pass in step["passes"].as_array_mut().into_iter().flatten() {
+        let several = opened
+            .looped
+            .as_ref()
+            .is_some_and(|(_, passes)| *passes > 1);
+        // `get_mut`, not an index: indexing a step without passes would give it `"passes": null`.
+        let passes = step.get_mut("passes").and_then(Value::as_array_mut);
+        for pass in passes.into_iter().flatten() {
             let Some(first) = entry(&pass["state"]) else {
                 continue;
             };
