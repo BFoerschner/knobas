@@ -565,19 +565,37 @@ export const stepSwitches = Object.assign(
 );
 
 /**
- * The history open beside a values by step view (#2864), `null` where none is: its name with its line, and each write in
- * order, its step, its time and what it was and became, the one it was opened at marked `*`.
+ * The value dialog (#2973), `null` while it is shut: its title and sub line, its list's heading (`null` where it lists
+ * one write and draws no list), each write in order as its step, its time where it has one, and what it says (a value's
+ * first words, or how a message stands there), the picked one's step marked `*`, the path the viewer draws and its foot.
  */
-export const valueHistory = Object.assign(
-  (): { name: string; writes: string[][] } | null => {
-    const panel = valueHistory.element();
-    if (panel === null) return null;
+export const valueDialog = Object.assign(
+  (): { title: string; sub: string; heading: string | null; writes: string[][]; viewing: string | null; foot: string[] } | null => {
+    const box = valueDialog.element();
+    if (box === null) return null;
+    const list = box.querySelector(".tf-vd-list");
     return {
-      name: text(panel.querySelector("h3")),
-      writes: [...panel.querySelectorAll("li")].map((row) => [...row.children].map((part, n) => `${text(part)}${n === 0 && row.getAttribute("aria-current") === "true" ? "*" : ""}`)),
+      title: text(box.querySelector("h2")),
+      sub: text(box.querySelector(".tf-dsub")),
+      heading: list === null ? null : text(list.querySelector("h3")),
+      writes: [...box.querySelectorAll<HTMLElement>(".tf-vd-row")].map((row) => {
+        const [step, at] = [text(row.querySelector(".tf-vd-step")), row.querySelector(".tf-vd-at")];
+        const marked = `${step}${row.getAttribute("aria-current") === "true" ? "*" : ""}`;
+        return [marked, ...(at === null ? [] : [text(at)]), text(row.querySelector(".tf-vd-said"))];
+      }),
+      viewing: box.querySelector(".tf-vd-viewer .tf-fileview header .tf-p")?.textContent ?? null,
+      foot: [...box.querySelectorAll<HTMLElement>(".tf-vd-foot > div")].map((fact) => `${text(fact.querySelector("dt"))}: ${text(fact.querySelector("dd"))}`),
     };
   },
-  { element: (): HTMLElement | null => shown()?.querySelector<HTMLElement>('[role=region][aria-label^="History of"]') ?? null },
+  {
+    element: (): HTMLElement | null => document.querySelector<HTMLElement>(".tf-dialog.tf-vd"),
+    /** Picks the write whose step reads `step` (`*` left out), the `n`th of those that do. */
+    pick: (step: string, n = 0): void => {
+      const rows = [...(valueDialog.element()?.querySelectorAll<HTMLElement>(".tf-vd-row") ?? [])].filter((row) => text(row.querySelector(".tf-vd-step")) === step);
+      if (rows[n] === undefined) throw new Error(`no write at ${step} among ${JSON.stringify(valueDialog()?.writes)}`);
+      press(rows[n]);
+    },
+  },
 );
 
 /** The fake with `view` picked on the fixture's page before, and none on another. */

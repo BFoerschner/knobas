@@ -86,7 +86,7 @@ test("an open step shows what was passed in, what came back and what it set, wit
   expect(stepByStep.groups()).toEqual([
     { heading: "→ Passed in 1", values: [["unit", expect.any(String), "= $container"]] },
     { heading: "← Came back 0", values: [] },
-    { heading: "= Set in the transfer 2", values: [["status", "picking"], ["statusIn", "statusIn"]] },
+    { heading: "= Set in the transfer 2", values: [["status", "picking"], ["statusIn", "statusIn m1"]] },
   ]);
   expect(text(stepByStep.element()?.querySelector(".tf-sbs-out"))).toContain("Nothing.");
   await stepByStep.press("2");

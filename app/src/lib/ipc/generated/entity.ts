@@ -2651,7 +2651,15 @@ file: LooseFile,
 /**
  * Gives the chip's words and the address a press opens.
  */
-opens: PageLink, };
+opens: PageLink, 
+/**
+ * A short quiet tag drawn beside the chip's words, and in place of
+ * them in a list's entry (`[0000] 418`), to tell two files of one
+ * name apart (#2973, `knobas:adapter@1.17.0` and later): e.g. the
+ * end of a message's id. Not blank, at most [`FILE_TAG_MOST`]
+ * characters (battery clauses 38 and 44). Left out when `None`.
+ */
+tag?: string, };
 
 /**
  * One `@@` hunk.
@@ -7326,6 +7334,15 @@ view?: string,
  * default, opens no step. Left out when `None`.
  */
 pick?: string, 
+/**
+ * The view-state key that names a value to open in the value dialog
+ * from a link outside the block (#2973, `knobas:adapter@1.17.0` and
+ * later), such as *The error it carried* on *Overview* (#2972): the
+ * value's name, opened at the step `pick` names where it holds a
+ * write of it, else its latest write. One of the keys the page names,
+ * apart from `pick` (battery clause 44). Left out when `None`.
+ */
+open?: string, 
 /**
  * In the order of their `first`, and apart: no entry in the runs of
  * two (battery clause 44). A column's runs (#2964) may lie between

@@ -75,7 +75,7 @@
   } from "./step-by-step";
   import { ownWords, type ValuesBlock } from "./values-by-step";
   import TfWindowPart from "./TfWindowPart.svelte";
-  import { rowPressed } from "./values-views";
+  import { rowPressed, type OpenValue } from "./values-views";
 
   let {
     block,
@@ -84,6 +84,7 @@
     item,
     hrefOf,
     switches,
+    onvalue = null,
   }: {
     block: ValuesBlock;
     /** The address's view state, which the block's `pick` names the open step in; `null` on a detail. */
@@ -94,6 +95,8 @@
     hrefOf: (opens: PageLink) => string | null;
     /** The toolbar's switches (#2944), kept for the page. */
     switches: PageSwitches;
+    /** Opens the value dialog on a value of a step's groups, its panel or a loop's box (#2973); `null` where none is drawn. */
+    onvalue?: OpenValue | null;
   } = $props();
 
   /** The switches' states (#2944), each by its name on the page: `<view>.<switch>`. */
@@ -230,7 +233,7 @@
 
 {#snippet groupsRow(rowGroups: StepGroups, pass: boolean)}
   <tr class={["tf-sbs-open", { "tf-sbs-pass": pass }]}>
-    <td colspan="7"><TfStepGroups groups={rowGroups} {item} {hrefOf} /></td>
+    <td colspan="7"><TfStepGroups groups={rowGroups} {item} {hrefOf} {onvalue} /></td>
   </tr>
 {/snippet}
 
@@ -278,7 +281,7 @@
         {/each}
       </tbody>
     </table>
-    {#if panel !== null}<TfStepPanel {panel} heading={own.heading} {hrefOf} />{/if}
+    {#if panel !== null}<TfStepPanel {panel} heading={own.heading} until={open === null ? undefined : (open.pass ?? open.step).column.last} {hrefOf} {onvalue} />{/if}
   </div>
 </div>
 
@@ -292,7 +295,7 @@
   {#if rowGroups}
     <tr class="tf-sbs-own">
       <td colspan="7">
-        {#if keptOnly(rowGroups)}<TfLoopBox rows={keptRows(rowGroups.kept)} {hrefOf} />{:else}<TfStepGroups groups={rowGroups} {item} {hrefOf} own />{/if}
+        {#if keptOnly(rowGroups)}<TfLoopBox rows={keptRows(rowGroups.kept)} until={rowGroups.kept.at(-1)?.entry} {hrefOf} {onvalue} />{:else}<TfStepGroups groups={rowGroups} {item} {hrefOf} {onvalue} own />{/if}
       </td>
     </tr>
   {/if}

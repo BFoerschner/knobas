@@ -57,7 +57,7 @@ import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, 
 import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF, type YardAnswer } from "./lane-settings";
-import { AT_ONCE, COUNT, TALLY, courseOf, loopLine, openedOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { AT_ONCE, COUNT, TALLY, courseOf, loopLine, openedOf, endsOf, filled, heldBefore, named, OPEN_VALUE, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -76,9 +76,9 @@ export const ASK = "ask";
 /**
  * The keys of the page's view state, as the fixture's descriptor names them. As its 1.17.0 build (#2974), `q`, the
  * search's own key, is not among them: the yard's list narrows as the reader types, and the words are knobas' own. `ask`
- * is what the reader asks the server for instead.
+ * is what the reader asks the server for instead. `value` is the name a link opens in the value dialog (#2973).
  */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", ASK, "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", ASK, "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK, OPEN_VALUE];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };

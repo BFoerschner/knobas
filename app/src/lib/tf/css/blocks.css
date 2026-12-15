@@ -301,6 +301,8 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 /* A name is the button of its history, and the row it stands in answers a press on a value. */
 .tf-vbs-name.tf-mono { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font-weight: 600; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .tf-vbs-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* A name in *Step by step*'s groups, panel and loop's box (#2973): the button that opens it, in the words around it. */
+.tf-vbs-name.tf-vbs-said { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .tf-vbs-h { box-shadow: inset 0 3px 0 var(--vbs-tone); }
 .tf-vbs-h > a { color: inherit; text-decoration: none; }
 .tf-vbs-h > a:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -315,13 +317,20 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-vbs-g .tf-dim { font-weight: var(--wt-ui, 400); }
 .tf-vbs-grid tbody tr:not(.tf-vbs-g):hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
 .tf-vbs-grid tbody tr:hover > .tf-vbs-n { background: var(--sheet-2); }
-/* The row whose history stands beside the view. */
-.tf-vbs-grid tbody tr.tf-vbs-open { background: color-mix(in srgb, var(--ink) 5%, transparent); }
-:is(.tf-vbs-grid tbody tr.tf-vbs-open > .tf-vbs-n, .tf-vbs-tbl tbody tr.tf-vbs-open > td) { background: var(--sheet-2); }
 .tf-vbs-c > div { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .tf-vbs-v { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tf-vbs-v.tf-mono { font-weight: 600; }
 a.tf-vbs-v { text-decoration: none; }
+/* A file's chip that opens the value dialog (#2973): a button drawn as the chip. */
+/* `.tf button` sets the font to the words around it, which would take the chip's own size and weight. */
+button.tf-vbs-v.tf-chip, button.tf-tl-chip { border: 0; font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; line-height: inherit; text-align: left; cursor: pointer; }
+/* A trace's change (#2973): its name the button that opens it, its chip a button drawn as the chip. */
+button.tf-tl-name { padding: 0; border: 0; background: none; color: inherit; font-size: inherit; line-height: inherit; text-align: left; cursor: pointer; }
+button.tf-tl-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* A file's tag (#2973), quiet after the chip's words. */
+.tf-vbs-tag { font-weight: var(--wt-ui, 400); opacity: .75; }
+/* A value's text is marked with the pointer where it stands, and copied (#2973): a press that marks nothing opens it. */
+:is(.tf-vbs, .tf-sbs) .tf-vbs-v:not(.tf-chip) { user-select: text; }
 /* A chip's tint is the standing column's while the item runs, so it has an edge of its own. */
 .tf-vbs-v.tf-chip { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 25%, transparent); }
 .tf-vbs-x { flex: none; font-size: calc(var(--t-2xs) * var(--fs)); font-weight: 600; color: var(--ink-2); }
@@ -546,35 +555,9 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-vbs-c-name { width: var(--vbs-name); } .tf-vbs-c-was { width: var(--vbs-was); }
 .tf-vbs-writes { margin-left: 6px; white-space: nowrap; }
 .tf-vbs-ms { color: var(--muted); }
-/* A name's history (#2864), beside the view or over its foot and as long as the window gives it: each write its column and
-   its time over what it was and what it became. */
-.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); display: flex; flex-direction: column; gap: 18px; }
+/* The views' room by the block's width, so that a value has all the room the rest leaves. */
+.tf-vbs-body { --vbs-side: clamp(150px, 22cqi, 250px); --vbs-name: clamp(140px, 19cqi, 230px); --vbs-was: clamp(110px, 16cqi, 190px); }
 .tf-vbs-view { min-width: 0; }
-/* Its room is after the view, so neither opening nor closing it moves a row: it stands at the window's foot until the view's
-   own end is in sight. */
-.tf-vbs-hist { position: sticky; bottom: 16px; z-index: 2; display: flex; flex-direction: column; min-width: 0; max-height: clamp(150px, 26vh, 220px); background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; box-shadow: var(--shadow); font-size: calc(var(--t-sm) * var(--fs)); }
-.tf-vbs-hhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--rule-2); }
-.tf-vbs-hhead > div { min-width: 0; }
-.tf-vbs-hhead h3 { margin: 0; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
-.tf-vbs-none { margin: 0; padding: 10px 12px; color: var(--ink-2); }
-.tf-vbs-hist > ol { position: relative; min-height: 0; margin: 0; padding: 4px 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; list-style: none; }
-.tf-vbs-hist li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 10px; align-items: baseline; padding: 6px 12px; }
-.tf-vbs-hist li + li { border-top: 1px solid var(--rule-2); }
-.tf-vbs-hist li[aria-current="true"] { background: var(--sheet-2); box-shadow: inset 2px 0 0 var(--ink); }
-.tf-vbs-hist li > b { font-weight: 600; overflow-wrap: anywhere; }
-.tf-vbs-hist li > time { color: var(--ink-2); }
-.tf-vbs-hist li > div { grid-column: 1 / -1; min-width: 0; line-height: 1.6; overflow-wrap: anywhere; }
-.tf-vbs-hist .tf-vbs-v:not(.tf-chip) { display: inline; overflow-wrap: anywhere; white-space: pre-wrap; }
-.tf-vbs-hist .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
-/* A value asked for whole: in a box of its own, so the writes after it stay near. */
-.tf-vbs-hist li > .tf-vbs-whole { max-height: 320px; overflow-y: auto; }
-/* By the block's own width: the window's rail and insets take of it too. Where it's wide enough the history stands beside
-   the view and stays in view, and the steps and the names give the value their room. A narrower block has it over the
-   view's foot. */
-@container vbs (min-width: 861px) {
-  .tf-vbs-beside { --vbs-side: clamp(130px, 15cqi, 250px); --vbs-name: clamp(130px, 14cqi, 230px); --vbs-was: clamp(100px, 12cqi, 190px); --vbs-step: clamp(90px, 9cqi, 190px); display: grid; grid-template-columns: minmax(0, 1fr) clamp(260px, 26cqi, 340px); align-items: start; }
-  .tf-vbs-hist { top: 16px; bottom: auto; z-index: auto; box-shadow: none; max-height: clamp(200px, 100vh - 360px, 720px); }
-}
 /* A narrower window wraps the head's actions and the views' bar, so what stands above takes more. */
 @media (max-width: 1100px) { .tf-vbs-side { max-height: clamp(200px, 100vh - 420px, 720px); } }
 @media (max-width: 900px) { .tf-vbs-at { grid-template-columns: minmax(0, 1fr); } .tf-vbs-side { position: static; max-height: 220px; } }
@@ -647,6 +630,30 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-model-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; padding: 10px 16px; list-style: none; border-top: 1px solid var(--rule); color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 .tf-model-legend > li { display: inline-flex; align-items: center; gap: 6px; }
 .tf-model-ringed { display: inline-block; width: 18px; height: 12px; margin: 0 4px; border-radius: 3px; box-shadow: 0 0 0 2px var(--sheet-2), 0 0 0 4px var(--ink); }
+/* The value dialog (#2973): the file viewer's dialog as wide as the model's room allows, its writes in a list on the
+   left where there are several, the viewer on the right scrolling on its own, and the foot under both. */
+.tf-dialog.tf-viewer.tf-vd { width: min(1400px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
+.tf-dialog.tf-viewer.tf-vd .tf-body { flex: 1; min-height: 0; overflow: hidden; }
+.tf-dialog.tf-vd .tf-body > .tf-vd-main { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.tf-dialog.tf-vd .tf-body > .tf-vd-main.tf-vd-split { grid-template-columns: clamp(220px, 24%, 320px) minmax(0, 1fr); }
+.tf-vd-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--sheet); border-right: 1px solid var(--rule); --focus-o: var(--focus-in); }
+.tf-vd-list > h3 { margin: 0; padding: 12px 14px 6px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; }
+.tf-vd-list > ol { margin: 0; padding: 0 6px 8px; list-style: none; }
+.tf-vd-row { display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; padding: 6px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); font: inherit; font-size: calc(var(--t-sm) * var(--fs)); text-align: left; cursor: pointer; }
+.tf-vd-row:hover { background: var(--sheet-2); }
+.tf-vd-row[aria-current="true"] { background: var(--sel-row); color: var(--on-sel-row); }
+.tf-vd-row[aria-current="true"] .tf-tl-ms { color: inherit; }
+.tf-vd-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
+.tf-vd-step { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.tf-vd-at { flex: none; font-variant-numeric: tabular-nums; opacity: .75; }
+.tf-vd-said { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; }
+.tf-vd-viewer { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; }
+.tf-vd-viewer > .tf-vnote { margin: 0 0 8px; padding: 0; border: 0; }
+.tf-vd-none { margin: 0; padding: 24px 6px; }
+.tf-vd-foot { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0; padding: 10px 16px; background: var(--sheet); border-top: 1px solid var(--rule); font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-vd-foot > div { display: flex; gap: 8px; align-items: baseline; min-width: 0; max-width: 100%; }
+.tf-vd-foot dt { flex: none; color: var(--ink-2); }
+.tf-vd-foot dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.tf-picture-mark { padding: 0; background: transparent; font: inherit; cursor: pointer; }
 button.tf-picture-mark:not(.tf-picture-frame) { border: 0; }
 button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }

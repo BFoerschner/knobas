@@ -7,7 +7,7 @@
  */
 import { expect, test } from "vitest";
 
-import { cells, drawnRows, key, lines, openPage, press, rowOf, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { cells, drawnRows, key, lines, openPage, press, rowOf, shown, text, until, usePageHarness, valueDialog, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -34,13 +34,14 @@ async function opened(n: number, name: string): Promise<void> {
   expect(files().filter((row) => row.endsWith(" *"))).toEqual([`${name} *`]);
 }
 
-test("a trace chip on the step that wrote a message opens Messages with it picked", async () => {
+test("a trace chip on the step that wrote a message opens it in the value dialog, and from there Messages with it picked", async () => {
   await openPage(`${AT}?tab=trace`);
-  const chip = () => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a.tf-tl-chip") ?? [])].find((a) => text(a.closest("li")).startsWith("ordersOut")) ?? null;
+  const chip = () => [...(shown()?.querySelectorAll<HTMLElement>("button.tf-tl-chip") ?? [])].find((one) => text(one.closest("li")).startsWith("ordersOut")) ?? null;
   await until(() => chip() !== null, "the trace never drew the chip");
   // *Lift*, the second step, wrote the second message: its heading's change carries the chip.
   expect(text(chip()!.closest("li.tf-tl-e")?.querySelector(".tf-tl-label"))).toContain("Lift");
   press(chip()!);
+  press(valueDialog.element()!.querySelector<HTMLAnchorElement>("a.tf-btn")!);
   await opened(2, "ordersOut");
 });
 
