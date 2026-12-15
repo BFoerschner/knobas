@@ -119,7 +119,7 @@
         const reads = host.loose;
         const land = (one: LooseHeld) => (held = new Map(held).set(file.key, one));
         if (reads === undefined) {
-          land({ kind: "refused", why: "a message is read on its page" });
+          land({ kind: "refused", why: "a loose file is read on its page" });
           continue;
         }
         land({ kind: "reading" });
@@ -199,7 +199,7 @@
         ? directOnly
           ? `${saveLabel} is sent from its page.`
           : looseChanged(block.fields, edits)
-            ? "A message is saved from its page."
+            ? "An edited file is saved from its page."
             : "A secret is saved from its page."
         : null),
   );

@@ -10,8 +10,9 @@ import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import type { DirectAction } from "../../ipc/entity";
-import { frameLoose } from "../../ipc/sources";
-import { dialog, dialogButton, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+import { frameLoose, unframeLoose } from "../../ipc/sources";
+import { suiteClock } from "../test-clock";
+import { advanceWatch, dialog, dialogButton, fakeClock, openPage, press, reads, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -64,16 +65,21 @@ const recoverOff = (): string | null => {
 /** Every byte read asked, by key, and every action sent directly, since the page opened. */
 const asked: string[] = [];
 const sent: DirectAction[] = [];
+/** The bytes each byte read answered, by key. */
+const answered = new Map<string, Uint8Array>();
 /** The key whose byte read the source answers *too large*, past its own limit. */
 let tooLarge: string | null = null;
 
 const watching = (handlers: Handlers): Handlers => ({
   ...handlers,
-  loose_bytes: (args) => {
+  loose_bytes: async (args) => {
     const key = (args["file"] as { key: string }).key;
     asked.push(key);
     if (key === tooLarge) return frameLoose({ outcome: "too_large", size: 3 * 1024 * 1024, cap: null });
-    return handlers["loose_bytes"]!(args);
+    const answer = await handlers["loose_bytes"]!(args);
+    const raw = answer instanceof ArrayBuffer ? new Uint8Array(answer) : Uint8Array.from(answer as ArrayLike<number>);
+    answered.set(key, unframeLoose(raw).bytes);
+    return answer;
   },
   direct_action: (args) => {
     sent.push(args["action"] as DirectAction);
@@ -81,15 +87,20 @@ const watching = (handlers: Handlers): Handlers => ({
   },
 });
 
-/** Open the waiting transfer's form through its *Problem* block's link, and wait for its messages to be read. */
-async function openForm(large: string | null = null): Promise<void> {
+/**
+ * Open the waiting transfer's form through its *Problem* block's link, and wait for its messages to be read. `faked`:
+ * the clock is faked ({@link fakeClock}), so the wait moves it on a little at each look, as the page's own timers need.
+ */
+async function openForm(large: string | null = null, faked = false): Promise<void> {
   asked.length = 0;
   sent.length = 0;
+  answered.clear();
   tooLarge = large;
   await openPage(`${YARD}/transfer/${WAITING}`, watching);
   const link = (): HTMLAnchorElement | undefined => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a") ?? [])].find((a) => text(a) === "Recover with changes…");
   await until(() => link() !== undefined, "the problem block never linked the form");
   press(link()!);
+  for (let look = 0; faked && look < 60 && form() === null; look += 1) await advanceWatch(50);
   await until(() => form() !== null, "the form never drew");
   await until(() => !text(form()).includes("Reading "), "the messages were never read");
 }
@@ -104,9 +115,17 @@ test("the form reads each message once when it opens, and the gzip one says it c
   expect(edit.title).toBe("A binary file is not edited here");
   press(edit);
   expect(editor("statusIn"), "no editor on a binary file").toBeNull();
-  // A watch read lands the same keys: nothing is read again.
-  location.hash = location.hash;
+});
+
+test("a watch read of the form asks for no message again", async () => {
+  // The suite's own instant, the clock faked from it so the watch reads only when moved on.
+  fakeClock(suiteClock());
+  await openForm(null, true);
   expect(asked).toHaveLength(3);
+  const before = reads.length;
+  await advanceWatch(10_000);
+  await until(() => reads.slice(before).some((read) => read.endsWith("?tab=recover")), "the watch never read the form again");
+  expect(asked, "the same keys landed: nothing read again").toHaveLength(3);
 });
 
 test("one too large says why it can't be edited, in the Code page's words", async () => {
@@ -144,7 +163,10 @@ test("Edit on the EDIFACT message reads Müller as Windows-1252, a change marks 
   expect(recoverOff()).toBe("Change a field to save.");
 });
 
-/** A browser store that keeps what is set in it, for a test to look into (as `adapter-form`'s). */
+/**
+ * A browser store that keeps what is set in it, for a test to look into (as `adapter-form`'s): the test environment
+ * has none of its own, and the app reaches `localStorage` and `sessionStorage` where it writes, never earlier.
+ */
 function keptStorage(): Storage & { all: () => string[] } {
   const map = new Map<string, string>();
   return {
@@ -166,13 +188,16 @@ const session = keptStorage();
 const held = () => [...local.all(), ...session.all()].filter((entry) => entry.includes("Bäcker"));
 
 test("Recover asks naming the message, sends it as ISO 8859-1 bytes, and Messages lists it as written again", async () => {
-  const sessionWas = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+  const was = { localStorage: Object.getOwnPropertyDescriptor(window, "localStorage"), sessionStorage: Object.getOwnPropertyDescriptor(window, "sessionStorage") };
   Object.defineProperty(window, "localStorage", { value: local, configurable: true, writable: true });
   Object.defineProperty(window, "sessionStorage", { value: session, configurable: true, writable: true });
   try {
     await recoverWithAMessage();
   } finally {
-    if (sessionWas !== undefined) Object.defineProperty(window, "sessionStorage", sessionWas);
+    for (const [name, descriptor] of Object.entries(was)) {
+      if (descriptor === undefined) delete (window as unknown as Record<string, unknown>)[name];
+      else Object.defineProperty(window, name, descriptor);
+    }
   }
 });
 
@@ -198,9 +223,13 @@ async function recoverWithAMessage(): Promise<void> {
   const latin1 = (words: string) => Uint8Array.from([...words].map((c) => c.charCodeAt(0)));
   const holds = (needle: Uint8Array) => bytes.some((_, at) => needle.every((byte, i) => bytes[at + i] === byte));
   expect(holds(latin1("Müller-Bäcker GmbH")), "ü and ä one byte each").toBe(true);
-  // The gzip message is handed back as read.
-  expect(fields.find((one) => one.id === "statusIn")).toMatchObject({ kind: "bytes", read: `${WAITING}-m5` });
-  expect(fields.find((one) => one.id === "statusIn")).not.toMatchObject({ edited: null });
+  // The gzip message and the IDoc nobody edited are handed back as read, byte for byte.
+  for (const [id, key] of [["statusIn", `${WAITING}-m5`], ["desadvOut", `${WAITING}-m4`]] as const) {
+    const field = fields.find((one) => one.id === id);
+    expect(field).toMatchObject({ kind: "bytes", read: key });
+    const back = Uint8Array.from(atob(field?.kind === "bytes" ? (field.edited ?? "") : ""), (c) => c.charCodeAt(0));
+    expect(back, `${id} as read`).toEqual(answered.get(key));
+  }
 
   location.hash = `${YARD}/transfer/${WAITING}?tab=messages&message=${WAITING}-m2-r1`;
   const rows = () => [...(shown()?.querySelectorAll(".tf-filelist-file") ?? [])].map(text);
