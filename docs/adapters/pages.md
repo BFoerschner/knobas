@@ -458,6 +458,7 @@ An entry's fields and one *Save* (1.15.0, #2872), such as the settings of someth
 | `choice` | `value`, one of its `options`, each a `value` and a `label` | a choice of the labels |
 | `on_off` | `value`, `true` or `false` | a checkbox |
 | `secret` | `set`, whether a value is set, and never the value (#2875) | an empty field that says *set* or *not set* ([below](#a-secret-and-a-save-sent-directly)) |
+| `loose_file` | `file`, a [loose file](#naming-one) named by its key and path, and never its bytes (1.16.0, #2883) | the file's path and *Edit*, which opens its text in an editor ([below](#a-loose-file-in-a-form)) |
 
 A `description` and a `hint`, such as a unit, are drawn with the field. A `read_only` field is drawn and never edited, and *Test* and a direct *Save* send it as read. `title` names the form. `item` is the entity id the form writes to; leave it out and the form targets the address it stands on, as a page head's action does, and its writes carry the address ([Writes](#writes)).
 
@@ -572,11 +573,45 @@ From 1.16.0 (spec #2879) a form can recover something rather than store settings
 - **The ask.** `"save": {"id": "recover_with_changes", "label": "Recover", "ask": "Recover transfer rail-4711"}`. On the press knobas asks once, completing your sentence head with the labels of the changed fields: *Recover transfer rail-4711 with changes to status?* Without `ask`, *Save* asks nothing.
 - **The address after.** `"after": {}` names a view state on the same page and path, here the transfer's *Overview*, which knobas opens once a direct write is done. Without it the form stays and is read again.
 
-Check inside the action that the target hasn't moved since the form was read: the fixture holds a read-only field with the step the transfer waits at and refuses with a reason where it waits elsewhere or no longer waits. After a done direct write knobas reads the item back and, where its kind declares resting states, follows it until it rests. A component built against 1.15.0 has `only`, `ask` and `after` dropped. The battery's clause 49 holds a direct-only action to no `check` and off every button knobas queues, an `ask` to words, and `after` to keys your page names in `state_keys`. Draw such a form on a page, never on an item's detail, which sends nothing directly. While a direct-only *Save* is out knobas says *Recover, sending…*, and its answer in the button's words as you wrote them (*Recover refused: …*): it never inflects your label.
+Check inside the action that the target hasn't moved since the form was read: the fixture holds a read-only field with the step the transfer waits at and refuses with a reason where it waits elsewhere or no longer waits. After a done direct write knobas reads the item back and, where its kind declares resting states, follows it until it rests. A component built against 1.15.0 has `only`, `ask` and `after` dropped. The battery's clause 49 holds a direct-only action to no `check` and off every button knobas queues, an `ask` to words, and `after` to keys your page names in `state_keys`. Draw such a form on a page, never on an item's detail, which sends nothing directly. While a direct-only *Save* is out knobas says *Recover, sending…*, and its answer in the button's words as you wrote them: *Recover, done.* where you send no `line`, *Recover refused: …* with your reason, *Could not send Recover: …* with the error, and, while the source did not answer its last read, that *Recover* was not sent. It never inflects your label, so write one that reads well before a comma.
 
 #### What holds a form
 
-The battery's clause 46 holds every field's `id` not blank, apart from the form's others, and neither `id` nor one that starts with `knobas:`, which knobas uses itself; each label not blank; a choice's value among its options; a number's value a number or empty; `save` (and `test`) a source action you declare; `test` one you declare in `direct_actions` as a check; and, on a form with a `secret` field, `save` one you declare in `direct_actions` with no `check`. `SourceView::check_forms(&source_actions, &direct_actions)` is the same check for a unit test. Clause 47 holds `direct_actions` themselves: each one of your source actions, named once, and every source action you don't declare there refused by `direct_action` by name. Install holds the first half too (the **direct actions** rule), and the local check names each action you send directly; handed an instance (`--views`), it holds every form your pages draw to clause 46 as well ([What knobas checks](#what-knobas-checks)). The battery never sends an action you declare direct, so send *Test* and a direct *Save* yourself, against a test instance ([testing.md](testing.md#writes)), and read the item back after the save.
+The battery's clause 46 holds every field's `id` not blank, apart from the form's others, and neither `id` nor one that starts with `knobas:`, which knobas uses itself; each label not blank; a choice's value among its options; a number's value a number or empty; `save` (and `test`) a source action you declare; `test` one you declare in `direct_actions` as a check; and, on a form with a `secret` field, `save` one you declare in `direct_actions` with no `check`. `SourceView::check_forms(&source_actions, &direct_actions)` is the same check for a unit test. Clause 47 holds `direct_actions` themselves: each one of your source actions, named once, and every source action you don't declare there refused by `direct_action` by name. Install holds the first half too (the **direct actions** rule), and the local check names each action you send directly; handed an instance (`--views`), it holds every form your pages draw to clause 46 as well ([What knobas checks](#what-knobas-checks)). The battery never sends an action you declare direct, so send *Test* and a direct *Save* yourself, against a test instance ([testing.md](testing.md#writes)), and read the item back after the save. Clause 49 holds a direct-only action, the ask and the address after ([above](#direct-only-the-ask-and-the-address-after)), and clause 50 a loose-file field ([below](#a-loose-file-in-a-form)); the local check's `--views` holds both.
+
+### A loose file in a form
+
+From 1.16.0 (spec #2879, #2883) a form's field may hold a [loose file](#loose-files), so a reader can change a message before they recover the transfer that waits on it. The field names the file as a file list does and never carries its bytes:
+
+```json
+{"id": "desadvOut", "label": "desadvOut",
+ "kind": {"type": "loose_file",
+          "file": {"key": "reefer-89806313-m4", "path": "Load/desadvOut", "content_type": "text/plain", "size": 121}}}
+```
+
+The fixture's recovery form (`src/recovery.rs`) draws each text variable of the waiting transfer as a text field and each message variable as such a field, its `file` the message the variable holds now (`messages::current_file`).
+
+What knobas does with it:
+
+- **Reads it once, when the form opens.** knobas reads the bytes through your `loose_bytes`, once while the form is drawn, by `key`; a read under the watch that names the same key reads nothing, and a new key is read once. An `unchanging` file comes from the session's read cache. No byte of it enters the view, the held read or a backup.
+- **Edits it as text.** *Edit* opens the bytes in an editor, read as UTF-8. Where they aren't valid UTF-8, knobas offers *Read as Windows-1252* until the reader types, and saves the text in the set the reader read it in. It refuses to edit a binary file (a NUL byte, or a format known by its first bytes, such as gzip), a file longer than the read's cap, a file gone, and a read that failed, and says why. It keeps *Save* off while the text holds a character the set can't hold (*Line 3 holds "ő", which Windows-1252 can't hold.*) and while the reader edits bytes that aren't UTF-8 read as UTF-8.
+- **Marks it changed, without sides.** A changed file is marked *changed*, its label joins the [ask](#direct-only-the-ask-and-the-address-after), and a key that moves under an edit says *Written again on the source*.
+- **Sends it directly.** A changed file makes *Save* a direct write, as a changed secret does: it never enters the queue. A done direct write drops the edit with the secrets.
+
+`direct-action` hands each loose-file field as a bytes value:
+
+```json
+{"kind": "bytes", "id": "desadvOut", "read": "reefer-89806313-m4", "edited": "RURJX0RDNDAgODAwIDAwMDAwMDAw…"}
+```
+
+`read` is the file's key as the form read it. `edited` is the bytes as edited, base64. A field the reader left alone carries the bytes as read, so compare them yourself, as you compare a plain field's `read` and `edited`. `edited` is `null` only where knobas never read the bytes whole: too large, gone, or a failed read. In Rust, `DirectField::Bytes { id, read, edited }`, and `DirectAction::bytes(id)` gives the bytes. The host refuses a bytes value past 50 MiB and hands none to a component built against 1.15.0, whose loose-file fields it drops from the view.
+
+Two things are yours:
+
+- **Check that the target hasn't moved.** knobas compares nothing. The fixture's `messages::rewrite` refuses where the variable's key is no longer `read`: *desadvOut of reefer-89806313 is reefer-89806313-m4-r1 now, not reefer-89806313-m4: it was written again since the form was read.* It checks every message before it writes any. Where the bytes differ from the version read, it writes a new version, `reefer-89806313-m4-r1`, which `follows` the one before at the same `path`, so *Messages* lists it as written again and offers *Compare with before*. Write a changed file as a new version and never over the one read.
+- **Keep the bytes out of your errors.** The host drops every log line you write during a direct action, and takes out of your error and your answer's `line` and `reason` every run of 8 bytes or more of a loose file the action carried, read as UTF-8 and, where the file isn't UTF-8, as Windows-1252. A shorter quote, or one you escaped or encoded first, gets through. So name the field and the fault, never the content: *ordersOut is no EDIFACT interchange*, not the segment it starts with. The fixture quotes that segment in ISO 8859-1 on purpose, so a test can see the host take it out; don't copy it.
+
+The battery's clause 50 holds each loose-file field's `key` and `path` not blank, and a form that holds one saved by an action you declare in `direct_actions` with no `check`, on your page and on every item's detail. `SourceView::check_loose_fields(&direct_actions)` is the same check for a unit test.
 
 ### A long item
 
@@ -890,7 +925,7 @@ These rules live in your views, which `knobas-adapter-check` reads only when you
 
 ## What knobas checks
 
-Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**, and the **direct actions** rule (each of `direct_actions` one of your `source_actions`, named once). The contract battery holds the same four as clauses 29 to 32, and the last as the first half of clause 47, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone.
+Install and update refuse a page's fault in one sentence each ([checklist.md](checklist.md#the-gate)): the **pages** rule (a page on your own custom role, one per role, its name, `state_keys` and `draws`), **expiry**, **opens at** and **nav counts**, and the **direct actions** rule (each of `direct_actions` one of your `source_actions`, named once, and none direct only and a check). The contract battery holds the same four as clauses 29 to 32, and the last as the first half of clause 47, with their data halves: clause 30 checks the finished instant on real records, and clause 31 wants `page-view` to answer a view at the address of each such kind's first record. Clause 33 holds the tables of the views it reads, each page's first address and clause 31's, to name themselves apart, and fails a page's first address whose `page-view` fails: through knobas' host, a view whose tables do not name themselves apart is such a failed read. Clause 42 hands each page that `draws` kinds the full sync's live records of them and the counts of exactly those records, and holds that `rail-draw-with-counts` (1.12.0) draws what `rail-draw` draws from the records alone.
 
 What your blocks say is in your views, which no install check reads. The battery holds them against a running source, and each rule is also a function of `view::SourceView` that you can call in a unit test. [testing.md](testing.md#the-batterys-clauses) says what each clause wants.
 
@@ -909,6 +944,8 @@ What your blocks say is in your views, which no install check reads. The battery
 | a `values_by_step` block: its `view` and `pick`, a loop's `passes` and `keeps`, a parameter's `after`, an `expression`, what a step `called`, its `lines`, `keys` and `unset` | 44 | `check_values_by_step(&state_keys)` | yes |
 | a `picture`, its `marks`, its `dialog` and each mark's `detail` | 45 | `check_pictures(&state_keys)` | no |
 | a `form`, its fields and its `save` and `test` actions | 46 | `check_forms(&source_actions, &direct_actions)` | no |
+| direct only: no queued button offering such an action, a form's `ask` and its `after` | 49 | `check_direct_only(&direct_actions, &state_keys)` | yes, where no form may be saved by a direct-only action |
+| a form's loose-file fields and the action that saves them | 50 | `check_loose_fields(&direct_actions)` | yes |
 | a table's `chip` and `span` cells | 48 | `check_table_cells(&state_keys)` | yes |
 
 Each answers the first fault in words. `state_keys` are your page's, and an item's detail has none: hand `&[]` for one, so a step, a chip or a column that sets a key fails there.
@@ -930,6 +967,8 @@ for held in [
     view.check_pictures(&state_keys),
     view.check_table_cells(&state_keys),
     view.check_forms(&descriptor.source_actions, &descriptor.direct_actions),
+    view.check_direct_only(&descriptor.direct_actions, &state_keys),
+    view.check_loose_fields(&descriptor.direct_actions),
 ] {
     assert_eq!(held, Ok(()), "{address:?}");
 }
@@ -943,7 +982,7 @@ Run the local check over your release before you publish it ([testing.md](testin
 cargo run -p knobas-wasm-host --bin knobas-adapter-check -- dist/knobas-adapter.json --views instance.json
 ```
 
-It runs install's own checks. On success it names each page it held to the page rules, each kind a write is followed on until it rests, with the end it is followed to ([writes.md](writes.md#followed-until-it-rests)), and each source action you send directly: `source action test_lane_settings may be sent directly, as a check that changes nothing`, or `source action save_lane_settings may be sent directly, as a write` (a write you declare direct is still queued where the reader typed no secret). It reads your descriptor as knobas loads it, so a component that exports no `direct-action` names none: its `direct_actions` are dropped, and a form's *Test* then fails clause 46. On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, where install names only the first. With `--views` and an instance of your adapter ([testing.md](testing.md#reading-your-views---views)), it then reads your pages as the battery does: each page's first address, each address your rail's rows open and every tab a head names, on its own address. It holds each view to the view clauses, 46 among them, and names every fault with its clause and address. Leave `--views` out and it reads nothing at run time. A rule names its first fault, so fix and run it again until it passes.
+It runs install's own checks. On success it names each page it held to the page rules, each kind a write is followed on until it rests, with the end it is followed to ([writes.md](writes.md#followed-until-it-rests)), and each source action you send directly: `source action test_lane_settings may be sent directly, as a check that changes nothing`, or `source action save_lane_settings may be sent directly, as a write` (a write you declare direct is still queued where the reader typed no secret and changed no loose file), or, for one you declare direct only, `source action recover_with_changes is sent only directly, as a write, and never queued`. It refuses one you declare direct only and a check, as install does (clause 49). It reads your descriptor as knobas loads it, so a component that exports no `direct-action` names none: its `direct_actions` are dropped, and a form's *Test* then fails clause 46. On a refusal it prints install's reason, then every static rule the descriptor breaks, each in install's words, where install names only the first. With `--views` and an instance of your adapter ([testing.md](testing.md#reading-your-views---views)), it then reads your pages as the battery does: each page's first address, each address your rail's rows open and every tab a head names, on its own address. It holds each view to the view clauses, 46, 49 and 50 among them, and names every fault with its clause and address. Leave `--views` out and it reads nothing at run time. A rule names its first fault, so fix and run it again until it passes.
 
 ## Checklist for a page
 
@@ -979,4 +1018,6 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] A queued *Save* reads only the fields it is handed; a form's `test` is declared in `direct_actions` as a check and changes nothing; a form with a `secret` field has its `save` declared there too, without `check`, and checks inside the action that the item hasn't moved; clauses 46 and 47 pass.
 - [ ] `direct_action` answers each action you declare direct and refuses every other by name, `protocol` with no status; after a direct *Save*, a refresh of the item says whether a secret is set and never what it is.
 - [ ] A form's history, where you draw one, is a table in a side panel, a row per version, newest first and marked current in words, with *Revert…* a queued row action that asks.
+- [ ] An action that only a form sends, such as a recovery, is declared direct only and no check, and no button of yours offers it; its `ask` has words, its `after` sets only `state_keys`, and its form stands on a page, never a detail; clause 49 passes ([Direct only](#direct-only-the-ask-and-the-address-after)).
+- [ ] A loose-file field names its file by a key and a path, its form is saved by a direct write, and your action checks that the key it was read with is still current, writes a changed file as a new version that `follows` the one read, and never quotes the bytes in an error, a `line` or a log line; clause 50 passes ([A loose file in a form](#a-loose-file-in-a-form)).
 - [ ] The local check passes, names your page, each kind you expect a write to be followed on, and each action you send directly; with `--views` and a test instance, it names each address it read and no fault.

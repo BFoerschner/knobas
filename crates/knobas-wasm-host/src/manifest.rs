@@ -350,7 +350,10 @@ impl Rule {
             Self::Expiry => knobas_source::expiry::check(descriptor),
             Self::OpensAt => knobas_source::page::check_opens_at(descriptor),
             Self::NavCounts => knobas_source::contract::check_nav_counts(descriptor),
-            Self::DirectActions => knobas_source::direct::check(descriptor),
+            // Clause 47's static half, then clause 49's (#2885): a
+            // direct-only action is a write, never a check.
+            Self::DirectActions => knobas_source::direct::check(descriptor)
+                .and_then(|()| knobas_source::direct::check_only(descriptor)),
         }
     }
 }
@@ -411,16 +414,23 @@ pub fn descriptor_faults(descriptor: &SourceDescriptor) -> Vec<String> {
 /// local check (`knobas-adapter-check`) says it (#2877): a check, which a
 /// form's *Test* names, or a write, which a form's *Save* that changes a
 /// secret is sent as. "May": the same write is still queued where the
-/// reader typed no secret. Read off the descriptor as the host loads it,
-/// which drops the declaration of a component that exports no
-/// `direct-action`, so an author sees that theirs survived. No install
-/// check.
+/// reader typed no secret. A write declared direct only (#2882, #2885) is
+/// never queued, and its line says so. Read off the descriptor as the host
+/// loads it, which drops the declaration of a component that exports no
+/// `direct-action`, and `only` before 1.16.0, so an author sees that theirs
+/// survived. No install check.
 #[must_use]
 pub fn direct_lines(descriptor: &SourceDescriptor) -> Vec<String> {
     descriptor
         .direct_actions
         .iter()
         .map(|decl| {
+            if decl.only && !decl.check {
+                return format!(
+                    "source action {} is sent only directly, as a write, and never queued",
+                    decl.id
+                );
+            }
             let what = if decl.check {
                 "a check that changes nothing"
             } else {
@@ -1332,8 +1342,10 @@ mod rule_tests {
 
     /// The local check fails a component whose `direct_actions` break
     /// battery clause 47's static half (#2877), as install refuses it: one
-    /// that is no source action it declares, and one named twice. A check
-    /// and a write it declares, each a source action, install.
+    /// that is no source action it declares, and one named twice; and,
+    /// clause 49's static half (#2885), one declared direct only and a check.
+    /// A check and a write it declares, each a source action, install, and so
+    /// does a write declared direct only.
     #[test]
     fn install_refuses_a_direct_action_that_is_no_source_action_or_is_named_twice() {
         let direct = |actions: serde_json::Value, ids: serde_json::Value| {
@@ -1345,7 +1357,16 @@ mod rule_tests {
             serde_json::json!([{ "id": "test_berth", "check": true }, { "id": "save_berth" }]),
         );
         assert!(check_descriptor(&manifest(), &kept).is_ok());
+        let only = direct(
+            both.clone(),
+            serde_json::json!([{ "id": "test_berth", "check": true }, { "id": "save_berth", "only": true }]),
+        );
+        assert!(check_descriptor(&manifest(), &only).is_ok());
         for (ids, says) in [
+            (
+                serde_json::json!([{ "id": "test_berth", "check": true, "only": true }]),
+                "direct action \"test_berth\" is declared direct only and a check",
+            ),
             (
                 serde_json::json!([{ "id": "test_bearth", "check": true }]),
                 "direct action \"test_bearth\" is no source action the descriptor declares",
