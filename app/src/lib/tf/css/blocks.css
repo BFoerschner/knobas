@@ -618,7 +618,9 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
    deeper. The card stands over the room beside its mark, at most 320 px wide, and the zoom's three buttons in its corner. */
 .tf-dialog.tf-viewer.tf-model { width: min(1920px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
 .tf-dialog.tf-viewer.tf-model .tf-body { flex: 1; min-height: 0; overflow: hidden; }
-.tf-model-view { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #FFFFFF; touch-action: none; cursor: grab; }
+/* It takes the height the legend leaves, over the dialogs' rule that keeps a body's parts at their own (`dialogs.css`). */
+.tf-model-view { position: relative; min-height: 0; overflow: hidden; background: #FFFFFF; touch-action: none; cursor: grab; }
+.tf-dialog.tf-model .tf-body > .tf-model-view { flex: 1 1 0; }
 .tf-model-view:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .tf-model-view.tf-model-dragging { cursor: grabbing; }
 .tf-model-stage { position: absolute; top: 0; left: 0; }
