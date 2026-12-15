@@ -364,6 +364,12 @@ pub fn values_by_step(
                     column["loop"] = json!(line);
                     let pass_of = |pass: &Span| {
                         let mut column = column_of(pass);
+                        // A Tally's box is only its number (#2962): its
+                        // pass is left unnamed and hands it.
+                        if about.flow == TALLY {
+                            column["number"] = column["label"].take();
+                            column.as_object_mut().map(|column| column.remove("label"));
+                        }
                         run.times(pass.first, &mut column);
                         column
                     };

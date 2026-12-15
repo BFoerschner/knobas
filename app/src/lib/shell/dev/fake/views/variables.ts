@@ -470,6 +470,13 @@ export function valueOf(transfer: string, flow: string, held: HeldValue, stay: V
  * #2861), with what it held before them. It opens on `entry` where the block covers it, else on the newest of them, and a column's
  * header on what `opening` answers for its first entry. The transfer stands at its last entry, whatever the address says.
  */
+/** A tally's box is only its number (#2962): its pass is left unnamed and hands it, as the fixture's 1.16.0 build. */
+export function unnamed<T extends { label?: string; number?: string }>(flow: string, pass: T): T {
+  if (flow !== TALLY) return pass;
+  const { label, ...rest } = pass;
+  return { ...rest, number: label } as T;
+}
+
 export function valuesByStepOf(transfer: string, about: About, trace: readonly Entry[], entry: number | undefined, { first, end, stay }: { first: number; end: number; stay: ViewState }, opening: (at: number) => Record<string, string[]>, view?: "changes"): ViewBlock {
   const last = end - 1;
   const value = (held: HeldValue) => valueOf(transfer, about.flow, held, stay);
@@ -484,7 +491,7 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     columns: stepsOf(about.flow, spans, trace).map(({ span, loop, passes }) => ({
       ...column(span),
       ...run.describe(span.first),
-      ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...column(pass), ...run.times(pass.first) })) }),
+      ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...unnamed(about.flow, column(pass)), ...run.times(pass.first) })) }),
       // Whatever passes the window holds: the loop of the whole run keeps them, and writes them in this window too.
       ...(loop === undefined || passes.length === 0 ? {} : run.keepsAt(span.first)),
     })),

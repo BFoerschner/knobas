@@ -1918,6 +1918,12 @@ fn before_1_16(view: &mut SourceView) {
                 });
                 let flat = std::mem::take(columns).into_iter().flat_map(|mut column| {
                     let mut passes = std::mem::take(&mut column.passes);
+                    // A Tally's unnamed pass (#2962) was labelled by its number.
+                    for pass in &mut passes {
+                        if pass.label.is_none() {
+                            pass.label = pass.number.take();
+                        }
+                    }
                     column.looped = None;
                     column.keeps.clear();
                     if let [head, .., tail] = passes.as_mut_slice() {
