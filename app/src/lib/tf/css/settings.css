@@ -115,6 +115,8 @@ select.tf-stg-in { padding-inline-start: 4px; }
 .tf-stg-st { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 /* the whole of what the last sync left out, on the source's page: wraps anywhere and can be selected (#2985) */
 .tf-stg-said { min-width: 0; overflow-wrap: anywhere; }
+.tf-stg-alert:has(> .tf-stg-said) { align-items: flex-start; }
+.tf-stg-alert:has(> .tf-stg-said) > .tf-dot { flex: none; margin-top: .5em; }
 .tf-stg-go { color: var(--ink-2); }
 .tf-stg-alert {
   display: flex; gap: 10px; align-items: center; padding: 10px 14px; border: 1px solid var(--rule);
