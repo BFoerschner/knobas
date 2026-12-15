@@ -8,7 +8,8 @@
 
   No spinner. A spinner is the same picture for "downloading 60 MB" and "wedged
   on a port that is already taken", and the difference between those is the
-  only thing worth showing here.
+  only thing worth showing here. A step that counts (an adapter's changed declarations reading the items again,
+  #2980) draws a bar and how far it is under its line, so a wait of minutes is seen to move.
 
   When the database cannot start, one line under *Retry* offers a newer knobas (ADR-0052, decisions D14): the updater
   needs no database, so a pre-release build whose migration fails can still be replaced. Its room is kept whether or not
@@ -20,6 +21,7 @@
   import { installInputModality } from "../tf/input-modality";
   import type { Updates } from "../tf/update.svelte";
   import { bootLine, bootStep } from "../tf/settings/updates";
+  import TfProgress from "../tf/TfProgress.svelte";
 
   onMount(() => installInputModality());
 
@@ -60,6 +62,8 @@
 
   /** The line under the heading, or `null` when there is nothing true to say. */
   const detail = $derived(db.state === "starting" ? db.detail : null);
+  /** How far a step that counts is (#2980), or `null` for one that does not. */
+  const progress = $derived(db.state === "starting" ? (db.progress ?? null) : null);
 
   /**
    * What *Copy details* copies (ux28): the backend's report of the failed
@@ -143,6 +147,11 @@
       {#if detail}
         <p>{detail}</p>
       {/if}
+      {#if progress}
+        <div class="boot-prog">
+          <TfProgress done={progress.done} total={progress.total} label={detail ?? "Starting"} />
+        </div>
+      {/if}
     {/if}
   </div>
 </div>
@@ -207,6 +216,11 @@
 
   .boot-fail {
     color: var(--err);
+  }
+
+  /* A step that counts: the long wait's bar (`TfProgress`), the line's width, a gap under the line. */
+  .boot-prog {
+    margin-top: 14px;
   }
 
   /* The cause is the sentence the reader came for: the body's ink, not the secondary one. */

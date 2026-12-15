@@ -1438,7 +1438,7 @@ async fn bring_up_app<R: tauri::Runtime>(
         provision = Some(needs);
         detail
     };
-    set_db_state(handle, DbState::Starting { detail });
+    set_db_state(handle, DbState::starting(detail));
 
     let lifecycle = handle.state::<Lifecycle>();
     // How far the start got and every connection it tried, for a failure's
@@ -1509,12 +1509,7 @@ async fn bring_up_app<R: tauri::Runtime>(
         // every step from here on is `starting`, naming itself, so a slow
         // disk's boot screen says what it is waiting on.
         let step = |detail: &str| {
-            set_db_state(
-                handle,
-                DbState::Starting {
-                    detail: Some(detail.to_owned()),
-                },
-            );
+            set_db_state(handle, DbState::starting(Some(detail.to_owned())));
         };
         step("closing any timer left running");
         // **Before anything can read the timer row** (#278): a timer that
@@ -1565,7 +1560,26 @@ async fn bring_up_app<R: tauri::Runtime>(
         // parents from them, so a sync that ran first would resolve against
         // nothing and be recomputed a moment later. Failure is logged, not
         // fatal -- every search command writes them again on its way in.
-        if let Err(error) = commands::search::searcher(&pool, &registry).await {
+        //
+        // Declarations that changed owe the items whose stored rows read
+        // what changed (#2980, migration `0112`): over Björn's 148,000 items
+        // one such start stood here 3 min 25 s with nothing moving. The
+        // items are read again a batch at a time, and the screen says why
+        // and how far it is. A start with nothing owed draws none of it.
+        let rereading = |at: knobas_search::Rereading| {
+            let count = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+            set_db_state(
+                handle,
+                DbState::Starting {
+                    detail: Some(REREADING.to_owned()),
+                    progress: Some(commands::app::StartProgress {
+                        done: count(at.done),
+                        total: count(at.total),
+                    }),
+                },
+            );
+        };
+        if let Err(error) = commands::search::declare_rereading(&pool, &registry, rereading).await {
             tracing::error!(?error, "the adapters' declarations could not be stored");
         }
         // Every name of the mirror into the launcher's picker (the
@@ -1866,9 +1880,7 @@ async fn restart_server<R: tauri::Runtime>(handle: &tauri::AppHandle<R>) {
     };
     set_db_state(
         handle,
-        DbState::Starting {
-            detail: Some("restarting the database server".to_owned()),
-        },
+        DbState::starting(Some("restarting the database server".to_owned())),
     );
     let restarted = db.restart().await;
     let watch = db.watch();
@@ -1914,6 +1926,10 @@ fn naming_the_profile(
         error.into()
     }
 }
+
+/// The boot screen's line while a changed adapter's declarations are read
+/// into the stored items again (#2980), above its bar.
+const REREADING: &str = "An adapter was updated. Reading the items again, once.";
 
 /// Record a transition and tell the frontend about it.
 ///

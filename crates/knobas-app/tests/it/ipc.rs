@@ -738,9 +738,9 @@ fn a_command_that_beats_the_database_is_told_to_try_again() {
 #[test]
 fn app_status_answers_before_the_database_does() {
     let lifecycle = knobas_app::Lifecycle::new();
-    lifecycle.set(knobas_app::DbState::Starting {
-        detail: Some("first run: downloading and initialising PostgreSQL".to_owned()),
-    });
+    lifecycle.set(knobas_app::DbState::starting(Some(
+        "first run: downloading and initialising PostgreSQL".to_owned(),
+    )));
 
     let status = invoke_managing("app_status", serde_json::json!({}), move |app| {
         app.manage(lifecycle);

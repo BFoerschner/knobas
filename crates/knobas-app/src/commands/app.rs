@@ -36,6 +36,13 @@ pub enum DbState {
         /// A line for the boot screen -- "downloading PostgreSQL 18.6", which
         /// on a first run is tens of seconds.
         detail: Option<String>,
+        /// How far the step `detail` names is, for a step that counts: the
+        /// boot screen draws it as a bar with *62,000 of 148,000 items* under
+        /// the line (#2980, an adapter's changed declarations). Absent for a
+        /// step that does not count.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        progress: Option<StartProgress>,
     },
     Migrating,
     Ready,
@@ -67,7 +74,24 @@ pub enum DbState {
     },
 }
 
+/// `done` of `total` items, for the boot screen's bar (`DbState::Starting`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export_to = "app.ts")]
+pub struct StartProgress {
+    pub done: u32,
+    pub total: u32,
+}
+
 impl DbState {
+    /// Coming up, the boot screen saying `detail` and no count.
+    #[must_use]
+    pub fn starting(detail: Option<String>) -> DbState {
+        DbState::Starting {
+            detail,
+            progress: None,
+        }
+    }
+
     /// A failure with `message` alone: no start behind it to report on.
     #[must_use]
     pub fn failed(message: impl Into<String>) -> DbState {
@@ -193,7 +217,7 @@ impl Lifecycle {
     #[must_use]
     pub fn with_registry(registry: Arc<dyn AdapterRegistry>) -> Self {
         Self {
-            db: Mutex::new(DbState::Starting { detail: None }),
+            db: Mutex::new(DbState::starting(None)),
             app: Mutex::new(None),
             server: Mutex::new(None),
             generation: AtomicU64::new(0),
@@ -280,7 +304,7 @@ impl Lifecycle {
     pub fn begin_retry(&self) -> bool {
         let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(*db, DbState::Failed { .. }) {
-            *db = DbState::Starting { detail: None };
+            *db = DbState::starting(None);
             true
         } else {
             false
@@ -1369,15 +1393,27 @@ mod tests {
     #[test]
     fn db_state_serialises_as_the_contract_declares() {
         assert_eq!(
-            serde_json::to_value(DbState::Starting {
-                detail: Some("downloading postgres".into())
-            })
-            .unwrap(),
+            serde_json::to_value(DbState::starting(Some("downloading postgres".into()))).unwrap(),
             serde_json::json!({ "state": "starting", "detail": "downloading postgres" })
         );
         assert_eq!(
-            serde_json::to_value(DbState::Starting { detail: None }).unwrap(),
+            serde_json::to_value(DbState::starting(None)).unwrap(),
             serde_json::json!({ "state": "starting", "detail": null })
+        );
+        assert_eq!(
+            serde_json::to_value(DbState::Starting {
+                detail: Some("reading the items again".into()),
+                progress: Some(StartProgress {
+                    done: 62_000,
+                    total: 148_000
+                }),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "state": "starting",
+                "detail": "reading the items again",
+                "progress": { "done": 62_000, "total": 148_000 }
+            })
         );
         assert_eq!(
             serde_json::to_value(DbState::Migrating).unwrap(),
@@ -1493,7 +1529,7 @@ mod tests {
         assert!(life.begin_retry(), "a failure can be retried");
         assert_eq!(
             life.get(),
-            DbState::Starting { detail: None },
+            DbState::starting(None),
             "the retry moves the state, so the boot screen stops saying `failed`"
         );
         assert!(

@@ -230,6 +230,7 @@ Three sizes is the complete set. A rule outside `chrome.css` doesn't set a butto
 - **The settings switch** (`.tf-stg-sw`, amended 2026-12-12, #2910: a boolean in an adapter's schema drew as a bare checkbox in mid-column on its source's page). An on/off on a settings row whose label names the thing is the switch: a `button` with `role="switch"` and `aria-checked`, 36 by 20 px, round, `--ink` when on. It stands at the start of the control column, its top on the label's first line, with no word beside it. A row's `<label>` names it where the row has one. It says nothing about when it saves: its section does, by its *Save* and *Not saved*, or by having neither (*Syncing* saves as it changes; a schema's switch in *What it syncs* waits for *Save sync settings*, as the fields around it do). In a form grid an on/off is a tick with its words on a whole row (`.tf-ck`, [Forms](#forms)), so one schema boolean is a switch on its source's page and a tick in *Add a source*. A tick with a sentence of its own on a settings row (`.tf-stg-tick`) stays a tick. `settings.css` draws the switch, and the gate refuses another.
 - **A menu's filter** (`.tf-ctx-filter`, #2983): a submenu of more than eight rows (rules not counted) has a field at its top that narrows the rows by name as typed, case aside, anywhere in the name; the right-click menu's *Open with ›* is the first. It is the menu's control, `Item.filter` in `context/TfContextMenu.svelte`, never a view's. The field spans the menu's width at the small control's height (`--control-h-sm`), on `--field` with the field's border and radius, drawn only by `layers.css`. Opened by a key, the submenu puts focus in it; a letter typed on a row goes to it; `↓` goes to the rows, `Enter` picks the first row left, and `Esc` clears its words, then closes the submenu (`filterKeys`). With nothing left it says *Nothing by that name*.
 - **A dialog's way down** (`.tf-dway`, #2983): a value viewer opened over another, from a part of what the one under it put out, says as its sub line (`TfDialog`'s `subtitle`, a snippet there) the levels under it: each level's part, a button that closes every dialog above that level, its chain in the bar's words (`stepName`) or the saved pipeline's name it opened with, and its own part last in ink (`data[0].value › base64 decode › details`). The parts are text, underlined as the crumbs are, at the sub line's size and never a button's height; `›` stands between them, and the line wraps between parts. The title stays the part's name. The first level has none: its sub line names its file and line. `dialogs.css` draws it, and the gate refuses another.
+- **A long wait's bar** (`.tf-prog`, `TfProgress`, #2980): where a wait is known to take long, a 4 px track on `--rule-2` with a fill in `--info` as wide as the share done, and one line under it in `--t-sm` and `--ink-2`, its figures tabular (*62,000 of 148,000 items*, or the caller's own words). With no total the track is indeterminate: a third of it walks along, on the compositor, and stands still where the reader asked for less motion. It is never a `<progress>`, which WKWebView drew as a tall block. The boot screen draws it under the step's line while an adapter's changed declarations are read again. `chrome.css` draws it, and the gate refuses another.
 - **Exempt:** the × removers inside chips and links (the view editor's ×, a link's ×) are part of the chip, not controls.
 
 ### Labels
@@ -442,6 +443,7 @@ There is no third way to draw danger.
 | A menu's opener (`TfMenu`) | `.tf-r button[aria-haspopup="menu"]` |
 | A menu's filter | `.tf-ctx-filter input` |
 | A dialog's way down | `.tf-dsub .tf-dway` |
+| A long wait's bar | `.tf-prog .tf-prog-track[role="progressbar"]` |
 | The clone's sign | `.tf-clonesign .tf-signbtn` |
 | An adapter page's *Live* control | `.tf-fhead .tf-acts .tf-btn.tf-live` |
 | A path on one line | `.tf-path .tf-path-tail` |
@@ -470,6 +472,7 @@ A strip's or a row's trailing group of actions is `.tf-trail`: pushed to the end
 - **(r)** a `role="switch"` has no `tf-stg-sw` class, or a rule outside `settings.css` sets a `width`, a `height` or a `border-radius` on `.tf-stg-sw` (#2910);
 - **(s)** a rule outside `layers.css` sets a height, padding, font size or radius on a menu's filter (`.tf-ctx-filter`) (#2983);
 - **(t)** a rule outside `dialogs.css` sets a height, padding, font size or radius on a dialog's way down (`.tf-dway` and its parts) (#2983);
+- **(u)** a rule outside `chrome.css` sets a height, a radius or a background on a long wait's bar (`.tf-prog` and its parts) (#2980);
 - **(d)** an allowlist entry has no reason;
 - **(e)** an allowlist entry matches nothing.
 

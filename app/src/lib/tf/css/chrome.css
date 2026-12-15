@@ -505,3 +505,14 @@ div.tf-wgap { flex: none; }
 .tf-xicon { display: inline-block; width: .762em; height: .7em; vertical-align: baseline; overflow: visible; fill: none; stroke: currentColor; stroke-width: 10; stroke-linecap: round; }
 .tf-toast .tf-xicon, .tf-prmk .tf-xicon { stroke-width: 12; }
 .tf-moreicon { display: inline-block; width: 1em; height: 1em; vertical-align: -.15em; fill: currentColor; }
+
+/* A long wait's bar (`TfProgress.svelte`, #2980): the update box's 4 px track, a fill as wide as the share done, and one
+   line of how far under it. With no total the fill is a third of the track walking along it, on the compositor; still
+   at the start where the reader asked for less motion. The style gate refuses another stylesheet that sizes it. */
+.tf-prog-track { position: relative; height: 4px; border-radius: 2px; background: var(--rule-2); overflow: hidden; }
+.tf-prog-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 2px; background: var(--info); }
+.tf-prog-any > .tf-prog-fill { width: 33%; animation: tf-prog-walk 1.6s ease-in-out infinite; }
+@keyframes tf-prog-walk { from { transform: translateX(-100%); } to { transform: translateX(303%); } }
+@media (prefers-reduced-motion: reduce) { .tf-prog-any > .tf-prog-fill { animation: none; } }
+.tf-prog-n { margin-top: 6px; height: 18px; font-size: calc(var(--t-sm) * var(--fs)); line-height: 18px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tf-prog + .tf-prog { margin-top: 14px; }
