@@ -253,3 +253,33 @@ test("a whole message from its head: all of its bytes after a byte-order mark", 
   await until(() => ran.length > 0, "the viewer ran");
   expect(ran[0]).toEqual([{ step: "take", from: 0, to: bytes.length - 3, read: "bytes" }, { step: "base64_decode" }]);
 });
+
+test("a message a pattern's default pipeline runs on still opens whole from its head: Take cuts the message, not what the bar made", async () => {
+  await menuOver([DECODE]);
+  const { default: TfLooseDraw } = await import("../render/TfLooseDraw.svelte");
+  const { createSaved } = await import("../../render/pipelines.svelte");
+  const bytes = new TextEncoder().encode('{"a":"é"}');
+  const ran: PipeStep[][] = [];
+  const reads = {
+    id: "loose:fixture",
+    page: "messages",
+    bytes: async () => ({ read: { outcome: "read" as const }, bytes }),
+    piped: async (_file: unknown, steps: PipeStep[]) => (ran.push(steps), { outcome: "done", name: "x", output: { kind: "text", text: "{}" } }) as unknown as PipeRun,
+  };
+  const empty = () => createSaved({ read: async () => [], save: async () => [] });
+  const defaults = createSaved({ read: async () => [], save: async () => [] });
+  defaults.hold([{ pattern: "*/invoiceOut", renderer: "", pipeline: "tidy" }] as never);
+  const pipelines = createSaved({ read: async () => [], save: async () => [] });
+  pipelines.hold([TIDY] as never);
+  views.push(mount(TfLooseDraw, { target, props: { file: { key: "m-2", path: "Shipping/invoiceOut" }, reads, defaults: defaults as never, pipelines: pipelines as never, stepCommands: empty() as never, commands: {} as never, render: plainPort } }));
+  const head = () => target.querySelector<HTMLElement>(".tf-loose > header");
+  await until(() => ran.some((steps) => steps[0]?.step === "xpath"), "the default pipeline ran on the message", { timeout: 10_000 });
+  await until(() => head() !== null, "the head");
+  await settle();
+  rightClick(head()!.querySelector(".tf-p")!);
+  item("open-with", menus()[0]).click();
+  await settle();
+  item("with-p:decode").click();
+  await until(() => ran.some((steps) => steps[0]?.step === "take"), "the viewer ran");
+  expect(ran.find((steps) => steps[0]?.step === "take")).toEqual([{ step: "take", from: 0, to: bytes.length, read: "bytes" }, { step: "base64_decode" }]);
+});

@@ -126,6 +126,14 @@ export function wholeFile(size: number, marked: boolean): { from: number; to: nu
   return { from: 0, to: marked ? Math.max(0, size - 3) : size };
 }
 
+/**
+ * A whole file the page holds as text, `size` bytes: all of it after a byte-order mark. A text decoded with the mark
+ * taken off (the working tree's files are) says it by its bytes: `whole`, it is three short of the file.
+ */
+export function wholeText(size: number, text: string, whole: boolean): { from: number; to: number } {
+  return wholeFile(size, text.charCodeAt(0) === 0xfeff || (whole && textBytes(text, 0, text.length).to === size - 3));
+}
+
 /** Whether bytes start with UTF-8's byte-order mark. */
 export const startsMarked = (bytes: ArrayLike<number>): boolean => bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
 

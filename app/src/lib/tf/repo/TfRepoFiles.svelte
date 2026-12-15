@@ -133,7 +133,7 @@
   import TfPartViewer from "../render/TfPartViewer.svelte";
   import type { LookedAt } from "../render/TfValueViewer.svelte";
   import { opensArea } from "../context/thing";
-  import { wholeFile, type OpenHow, type Opens } from "../../render/open-with";
+  import { wholeText, type OpenHow, type Opens } from "../../render/open-with";
   import type { FileDrawFrom, FileDrawRepo } from "../render/file-draw";
   import { onRefreshed } from "./refreshed.svelte";
   import { ago } from "../../shell/time";
@@ -2183,14 +2183,17 @@
   };
   /** The whole file opened from its head (#2983), and the run it opened with. */
   let headOpened = $state<{ value: LookedAt; how: OpenHow; path: string; ports: NonNullable<ReturnType<NonNullable<FileDrawFrom["values"]>>> } | null>(null);
-  /** The whole file as read, from its head, where the bar holds no step and a pipeline runs: all of its bytes. */
+  /**
+   * The whole file as read, from its head, where a pipeline runs: all of its bytes, whatever the bar holds, since its
+   * `Take` cuts the file and not what the bar made of it.
+   */
   function headParts(): Opens[] {
     const values = fileFrom.values;
     const shown = file;
-    if (shown === null || values === null || fileMade !== null || (steps !== null && steps.length > 0)) return [];
+    if (shown === null || values === null || fileMade !== null) return [];
     const ports = values(shown.path);
     const name = shown.path.slice(shown.path.lastIndexOf("/") + 1);
-    const value: LookedAt = { ...wholeFile(shown.size, shown.text.charCodeAt(0) === 0xfeff), read: "bytes", name, field: null, length: shown.size, fileName: null, line: null };
+    const value: LookedAt = { ...wholeText(shown.size, shown.text, !shown.truncated), read: "bytes", name, field: null, length: shown.size, fileName: null, line: null };
     return [{ what: "the file", open: (how) => (headOpened = { value, how, path: shown.path, ports }) }];
   }
   /** The repository as the file's leaves read and move in it (#2581): what needs one, the Code page's own half. */

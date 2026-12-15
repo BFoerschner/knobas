@@ -26,7 +26,7 @@
     is drawn it still saves this version's output, not the comparison, and its title says so (#2869).
   - **The value viewer** (#2845): a value in the XML or JSON view opens in it as in a file, `Take` first, its chain run
     by `reads.piped` on the message's bytes. A chain kept for a field applies where its pattern takes the path.
-  - ***Open with ›*** on the head (#2983): where the bar holds no step, the whole message opens in the value viewer
+  - ***Open with ›*** on the head (#2983): whatever the bar holds, the whole message opens in the value viewer
     through a saved pipeline, a fixed step or none, `Take` cutting all of its bytes.
   - ***Run…*** (#2851, ADR-0060 amended 2026-12-10), where the host says where its source is (`reads.runs`): the
     commands that read the whole file on stdin and hold no placeholder, run on what the chain gives, which the backend
@@ -380,10 +380,10 @@
 
   /** The whole message opened from its head (#2983), and the run it opened with. */
   let headOpened = $state<{ value: LookedAt; how: OpenHow; ports: NonNullable<ReturnType<NonNullable<FileDrawFrom["values"]>>> } | null>(null);
-  /** The whole message as read, where the bar holds no step: all of its bytes. */
+  /** The whole message as read: all of its bytes, whatever the bar holds, since its `Take` cuts the message. */
   function headParts(): Opens[] {
     const values = from.values;
-    if (read.kind !== "read" || chain !== null || values === null) return [];
+    if (read.kind !== "read" || values === null) return [];
     const bytes = read.bytes;
     const ports = values(path);
     const value: LookedAt = { ...wholeFile(bytes.length, startsMarked(bytes)), read: "bytes", name, field: null, length: bytes.length, fileName: null, line: null };
