@@ -9,10 +9,10 @@
 import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
-import type { DirectAction } from "../../ipc/entity";
+import type { DirectAction, SourceView } from "../../ipc/entity";
 import { frameLoose, unframeLoose } from "../../ipc/sources";
 import { suiteClock } from "../test-clock";
-import { advanceWatch, dialog, dialogButton, fakeClock, openPage, press, reads, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
+import { advanceWatch, dialog, dialogButton, fakeClock, key, openPage, press, reads, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -71,6 +71,19 @@ const answered = new Map<string, Uint8Array>();
 let tooLarge: string | null = null;
 /** The key whose byte read the source answers *no longer there*, nothing kept. */
 let gone: string | null = null;
+/** The field the source draws read-only, `null` for none. */
+let fixed: string | null = null;
+
+/** `view` with field {@link fixed} of its form drawn read-only, as an adapter may draw one. */
+function readOnly(view: SourceView): SourceView {
+  return {
+    ...view,
+    sections: view.sections.map((section) => ({
+      ...section,
+      blocks: section.blocks.map((block) => (block.type !== "form" ? block : { ...block, fields: block.fields.map((one) => (one.id === fixed ? { ...one, read_only: true } : one)) })),
+    })),
+  };
+}
 
 const watching = (handlers: Handlers): Handlers => ({
   ...handlers,
@@ -88,6 +101,7 @@ const watching = (handlers: Handlers): Handlers => ({
     sent.push(args["action"] as DirectAction);
     return handlers["direct_action"]!(args);
   },
+  page_view: async (args) => readOnly((await handlers["page_view"]!(args)) as SourceView),
 });
 
 /**
@@ -100,6 +114,7 @@ async function openForm(large: string | null = null, faked = false, lost: string
   answered.clear();
   tooLarge = large;
   gone = lost;
+  fixed = null;
   await openPage(`${YARD}/transfer/${WAITING}`, watching);
   const link = (): HTMLAnchorElement | undefined => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a") ?? [])].find((a) => text(a) === "Recover with changes…");
   await until(() => link() !== undefined, "the problem block never linked the form");
@@ -138,6 +153,17 @@ test("one too large says why it can't be edited, in the Code page's words", asyn
   expect(says("desadvOut")).toBe("The file is longer than knobas shows, so it is not edited here");
   expect(button(message("desadvOut"), "Edit").getAttribute("aria-disabled")).toBe("true");
   expect(says("ordersOut"), "the others read as ever").toBe("");
+});
+
+test("a read-only one offers View, and its Edit is off with the reason", async () => {
+  await openForm();
+  fixed = "ordersOut";
+  // A read lands the field read-only, as the source draws it now.
+  key("r");
+  await until(() => button(message("ordersOut"), "Edit").getAttribute("aria-disabled") === "true", "the read never landed the field read-only");
+  expect(button(message("ordersOut"), "Edit").title).toBe("The source draws this field read-only, so it is not edited here");
+  const view = button(message("ordersOut"), "View");
+  expect([view.getAttribute("aria-disabled"), view.title], "View reads it all the same, with no reason to be off").toEqual([null, ""]);
 });
 
 test("one no longer there says why it can't be edited, in the Code page's words", async () => {

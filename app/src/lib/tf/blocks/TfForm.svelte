@@ -152,6 +152,8 @@
     });
   });
 
+  /** Why *Edit* is off on a loose-file field the source draws read-only, a draw from the mirror among them. */
+  const READ_ONLY_FILE = "The source draws this field read-only, so it is not edited here";
   const heldFor = (field: LooseField): LooseHeld => held.get(field.kind.file.key) ?? { kind: "reading" };
   const charsetOf = (field: FormField): Charset => charsets.get(field.id) ?? "utf-8";
   /** The bytes as read, decoded in the field's set: what its editor opens on; empty until read. */
@@ -533,7 +535,9 @@
         {@const panel = one.kind === "read" ? panelOf(field) : null}
         {@const problem = looseProblem(field)}
         {@const off = one.kind !== "read" || readOnly}
-        {@const offWhy = why ?? (one.kind === "reading" ? `Reading ${path}…` : undefined)}
+        <!-- Why *Edit* (and *View*, before the bytes are read) is off. *View* is never off on a field the reader can't
+             change: it only reads. Read off a page, the read is refused, so `why` says that too. -->
+        {@const offWhy = why ?? (one.kind === "reading" ? `Reading ${path}…` : readOnly ? READ_ONLY_FILE : undefined)}
         {@const reads = views.get(field.id)?.reads}
         <!-- A message (#2883): its path, size, set, *Edit*, *View* and, changed, *Show changes* (#2884) where a field's
              control stands, what it says under them, and the open panel across the form. Each part names its field
@@ -558,7 +562,7 @@
             class="tf-btn tf-sm"
             aria-pressed={panel === "view"}
             aria-disabled={one.kind !== "read" || host.loose === undefined ? "true" : undefined}
-            title={offWhy}
+            title={one.kind !== "read" ? offWhy : undefined}
             onclick={() => {
               if (one.kind === "read" && host.loose !== undefined && isLoose(field)) openPanel(field, "view");
             }}>View</button
