@@ -401,6 +401,11 @@ test("a chip opens its item with that item's model open, history steps back to t
   await until(() => dialog()?.querySelector("img")?.alt === "Count/model", "the Count's model never opened again");
   key("]", { metaKey: true });
   await until(() => location.hash === at("tab=trace", LONG) && dialog()?.querySelector("img")?.alt === "Tally/model", "⌘] never came back to the Tally's model");
+  // The mouse's back button steps under it as ⌘[ does.
+  window.dispatchEvent(new MouseEvent("mouseup", { button: 3, bubbles: true, cancelable: true }));
+  await until(() => location.hash === first && dialog()?.querySelector("img")?.alt === "Count/model", "the mouse's back button never stepped back under the model");
+  key("]", { metaKey: true });
+  await until(() => location.hash === at("tab=trace", LONG) && dialog()?.querySelector("img")?.alt === "Tally/model", "⌘] never came back to the Tally's model again");
 
   await escaped();
   key("[", { metaKey: true });
