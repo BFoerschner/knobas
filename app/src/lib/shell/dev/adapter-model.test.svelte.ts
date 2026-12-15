@@ -10,6 +10,7 @@ import { flushSync } from "svelte";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import type { SourceView, ViewBlock } from "../../ipc/entity";
+import { zoom } from "../../tf/zoom.svelte";
 import { LONG, STOPPED_COUNT } from "./fake/views/adapter-page";
 import { drawPicturesAs } from "./fake/views/pictures";
 import { dialog, head, key, keyOn, openPage, press, shown, text, until, usePageHarness, YARD, type Handlers } from "./page-harness";
@@ -315,6 +316,19 @@ test("the drawing stands whole and centred, zooms with +, - and the wheel, moves
   expect(drawn()).toEqual({ width: 1020, x: 390, y: 676 });
 });
 
+test("⌘ with the wheel over the drawing steps the drawing's zoom, not the window's", async () => {
+  await openPage(at("tab=trace&step=0"));
+  await until(() => opener() !== null, "the head never drew Model");
+  await opened("m");
+  await until(() => stage().style.width !== "", "the drawing was never placed");
+  const asked = zoom.asked;
+  const room = dialog()!.querySelector<HTMLElement>(".tf-model-view")!;
+  room.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, metaKey: true, clientX: 900, clientY: 750, bubbles: true, cancelable: true }));
+  flushSync();
+  expect([zoom.level, zoom.asked], "the window's zoom stays").toEqual([1, asked]);
+  expect(drawn().width, "one step in, as +").toBeCloseTo(1275, 6);
+});
+
 test("a drag that ends on a mark doesn't press it", async () => {
   await openPage(at("tab=trace&step=0"));
   await until(() => opener() !== null, "the head never drew Model");
@@ -332,7 +346,20 @@ test("a drag that ends on a mark doesn't press it", async () => {
   await until(() => dialog() === null && state()["step"] === "1", "a press after the drag never went");
 });
 
-test("an SVG grows up to twice its size whole, and the dialog opens a large one on the reader's step", async () => {
+test("a press on a zoom button or in the card that moves a little is still a press, no drag", async () => {
+  await openPage(at("tab=trace&step=0"));
+  await until(() => opener() !== null, "the head never drew Model");
+  await opened("m");
+  await until(() => stage().style.width !== "", "the drawing was never placed");
+  const zoomIn = dialog()!.querySelector<HTMLButtonElement>('.tf-model-zoom button[aria-label="Zoom in"]')!;
+  pointer(zoomIn, "pointerdown", 1700, 1400);
+  pointer(zoomIn, "pointermove", 1690, 1400);
+  pointer(zoomIn, "pointerup", 1690, 1400);
+  press(zoomIn);
+  expect(drawn().width, "the button's click went through").toBeCloseTo(1275, 6);
+});
+
+test("an SVG grows up to twice its size whole", async () => {
   drawPicturesAs("shapes");
   await openPage(at("tab=trace"));
   await until(() => opener() !== null, "the head never drew Model");
@@ -340,6 +367,17 @@ test("an SVG grows up to twice its size whole, and the dialog opens a large one 
   await until(() => dialog() !== null && dialog()!.querySelector(".tf-model-stage")?.getAttribute("style") !== null, "the dialog never placed the SVG");
   // 880 × 130 in room for 1,752 × 1,452: 1.99 times its width, under the cap of 2.
   expect(drawn().width).toBeCloseTo(1752, 6);
+});
+
+test("a drawing of 4,000 × 3,000 opens at its own size on the reader's step, as near the middle as its edge lets it", async () => {
+  drawPicturesAs("big");
+  await openPage(at("tab=trace&step=1"));
+  await until(() => opener() !== null, "the head never drew Model");
+  key("m");
+  await until(() => dialog() !== null && (dialog()!.querySelector<HTMLElement>(".tf-model-stage")?.style.width ?? "") !== "", "the dialog never placed the drawing");
+  // Whole it would stand at 0.438 of its size. Step 1's box is at (3,050, 2,130), 300 × 120: its middle (3,200, 2,190)
+  // in the room's (900, 750), x held where the drawing's right edge meets the room's less its 24 px.
+  expect(drawn()).toEqual({ width: 4000, x: 1800 - 24 - 4000, y: 750 - 2190 });
 });
 
 test("a chip opens its item with that item's model open, history steps back to the first model and on again, and Esc drops it", async () => {

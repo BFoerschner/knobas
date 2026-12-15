@@ -6,7 +6,7 @@
   - **The drawing gets all the room** (`model-view.ts`): drawn whole and centred, a vector up to twice its own size, a
     PNG, JPEG or GIF at its own size at most. One too large to read whole opens at its own size, the step the address
     is on in the middle. The wheel zooms at the pointer, a drag moves it, `+` and `-` zoom, `0` shows it whole, and the
-    three buttons in its corner do the same. A badge keeps its size at every zoom. A drag that ends on a mark is no
+    three buttons in its corner do the same; `⌘` with the wheel and a pinch zoom it too, not the window. A badge keeps its size at every zoom. A drag that ends on a mark is no
     press on it.
   - **The ring** stands on each mark whose every key holds the address's value, a loop's while one of its passes is open
     (`model.ts`); those marks are drawn last, on top. `J` and `K` pick the marks in the order the adapter sent them, the
@@ -20,7 +20,7 @@
     the keys, inside the room and never on its mark: its `tip` under its badge, its first four facts, each value cut to
     a line, and the chips of what it called, wrapped. *Go to this step* stands in it for the mark the keys picked. The
     pointer can leave the mark for the card, which stays while it is in it, so its chips can be pressed. With nothing
-    under the pointer and nothing picked there is no card.
+    under the pointer and nothing picked with the keys there is no card.
   - **A chip** opens what the step called with the model still open (`oncarry`): the page opens that item's own once it
     is drawn, or the page alone where it has none. History steps under this dialog (`travels`), so *Back* comes up to
     the model it was opened from.
@@ -150,18 +150,30 @@
     seen.observe(node);
     return () => seen.disconnect();
   };
-  /** The wheel zooms at the pointer: not passive, so the page behind never scrolls. */
+  /**
+   * The wheel zooms at the pointer: not passive, so the page behind never scrolls. ⌘ or Ctrl with the wheel, and a pinch,
+   * step the drawing's zoom as `+` and `-` do, not the window's (`installZoomInput`'s `data-own-zoom`, as a PDF's).
+   */
   const wheeled: Attachment<HTMLElement> = (node) => {
     const on = (event: WheelEvent) => {
       if (view === null || room === null || own === null) return;
       event.preventDefault();
+      if (event.ctrlKey || event.metaKey) return;
       const lines = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? room.height : 1;
       const edge = node.getBoundingClientRect();
       touched = true;
       view = zoomedAt(view, Math.exp(-event.deltaY * lines * 0.002), { x: event.clientX - edge.left, y: event.clientY - edge.top }, room, own, grows);
     };
+    const stepped = (event: Event) => {
+      const steps = (event as CustomEvent<number>).detail;
+      for (let n = 0; n < Math.abs(steps); n++) zoom(steps > 0 ? 1 : -1);
+    };
     node.addEventListener("wheel", on, { passive: false });
-    return () => node.removeEventListener("wheel", on);
+    node.addEventListener("knobas-zoom", stepped);
+    return () => {
+      node.removeEventListener("wheel", on);
+      node.removeEventListener("knobas-zoom", stepped);
+    };
   };
   /** The drawing's size and place, through the CSSOM: CSP refuses an inline style in markup. */
   function placed(at: View | null, of: Size | null): Attachment<HTMLElement> {
@@ -181,6 +193,8 @@
   function down(event: PointerEvent): void {
     swallow = false;
     if (event.button !== 0 || view === null) return;
+    // The card and the zoom's buttons stand over the room, but a press in them moves nothing: its click is theirs.
+    if (event.target instanceof Element && event.target.closest(".tf-model-card, .tf-model-zoom") !== null) return;
     drag = { x: event.clientX, y: event.clientY, from: view, moved: false };
   }
   function moved(event: PointerEvent): void {
@@ -281,6 +295,7 @@
       data-arrive
       role="region"
       aria-label="The picture"
+      data-own-zoom
       {@attach measured}
       {@attach wheeled}
       onpointerdown={down}
