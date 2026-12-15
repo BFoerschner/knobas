@@ -5,7 +5,7 @@
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { thousands } from "../counted";
-import { columnAt, columnName, tipWords, type ValueRow } from "./values-by-step";
+import { columnAt, tipWords, type ValueRow } from "./values-by-step";
 
 /** A cell of a row, from column `at`. A value that holds and an empty stretch are one cell over `span` columns. */
 export type GridCell =
