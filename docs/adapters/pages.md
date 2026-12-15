@@ -656,7 +656,7 @@ The battery's clause 50 holds each loose-file field's `key` and `path` not blank
 
 ### Call tree
 
-From 1.17.0 (#2982) a view may hold a `call_tree` block: items under the items that started them, one of them the item the page shows. A reader jumps up and down in it, from a process to the one that called it and to the ones it called. The fixture's reefer transfer three levels down, on its *Overview*, shortened:
+From 1.17.0 (#2982) a view may hold a `call_tree` block: items under the items that started them, one of them the item the page shows. A reader jumps up and down in it, from a process to the one that called it and to the ones it called. The fixture's reefer transfer three levels down, on its *Overview* in the panel *What started it and what it started* ([An item's way in](#an-items-way-in)), shortened:
 
 ```json
 {"type": "call_tree", "rows": [
@@ -736,7 +736,7 @@ The side panel's block stays in view while the main one scrolls beside it; a pan
 
 ### An item's way in
 
-From 1.17.0 (#2972) an item's first tab can be the way into it, as Orchestra's process *Overview* is: one sentence on how it went, the ways in under it, and each of its blocks in a panel under a heading. The fixture's transfer *Overview* is one (`way_in.rs`).
+From 1.17.0 (#2972) an item's first tab can be the way into it, as Orchestra's process *Overview* is: one sentence on how it went, the ways in under it, and each of its blocks in a panel under a heading. The fixture's transfer *Overview* is one (`way_in.rs`). Keep it to what matters most. The fixture's has two columns: the run step by step, what started it and what it started, and what the server logged in the main column, and the model and the other transfers of its lane beside them. Nothing stands under the columns. It hands no facts, no messages and no variables: the head's keys, the lead and the other tabs say those (Björn, 2026-12-15).
 
 ```json
 [{"type": "lead", "text": "4 steps, 5 messages written. No step reported a problem."},
@@ -749,23 +749,19 @@ From 1.17.0 (#2972) an item's first tab can be the way into it, as Orchestra's p
    {"width": {"type": "fraction", "fr": 1}, "block": {"type": "stack", "blocks": [
      {"type": "panel", "heading": "The run, step by step", "sub": "a row opens the step in the trace",
       "block": {"type": "table", "id": "run", "...": "below"}},
+     {"type": "panel", "heading": "What started it and what it started",
+      "block": {"type": "call_tree", "rows": ["..."]}},
      {"type": "panel", "heading": "What the server logged for it", "sub": "5 entries of its trace",
       "link": {"label": "every entry", "path": "transfer/reefer-89806316", "state": {"tab": ["trace"]}},
       "block": {"type": "timeline", "entries": ["..."]}}]}},
    {"width": {"type": "pixels", "px": 380}, "block": {"type": "stack", "blocks": [
      {"type": "panel", "heading": "The Discharge flow", "block": {"type": "picture", "...": "the dialog's copy"}},
-     {"type": "panel", "heading": "With the same lane, Reefer lane", "block": {"type": "table", "id": "lane", "...": ""}}]}}]},
- {"type": "columns", "columns": [
-   {"width": {"type": "fraction", "fr": 4}, "block": {"type": "panel", "heading": "Variables, from start to end", "...": ""}},
-   {"width": {"type": "fraction", "fr": 3}, "block": {"type": "panel", "heading": "Messages",
-     "link": {"label": "all 5, side by side", "path": "transfer/reefer-89806316", "state": {"tab": ["messages"]}},
-     "block": {"type": "file_list", "...": "as the short list"}}}]},
- {"type": "panel", "heading": "Facts", "block": {"type": "facts", "facts": ["..."]}}]
+     {"type": "panel", "heading": "With the same lane, Reefer lane", "block": {"type": "table", "id": "lane", "...": ""}}]}}]}]
 ```
 
 - A **`lead`** is one sentence, or two, plain words larger than body text and in no box: what happened, in counts, and how it went. It has no tone and draws no mark: the head's state chip and steps bar say how the item stands. Leave out what the head already says, such as how long it took. Hand no `note` in its place. An item that stopped hands no lead: its problem block opens the tab and says it, headed by the step that failed and how long it ran (*Step 2, Lift, failed after 5.5 s:*).
 - A **`links`** block is the ways in: one to eight `{"label", "path", "state"}`, each opening an address on the page, the first drawn as the primary button. A link writes nothing. They are the default buttons, the size a page's head draws. A process that stopped moves its problem block's links here, after the first, *Open the step that failed*, and its problem hands no actions, which its head's toolbar holds. On an item's detail, which stands on no page, none is drawn. knobas draws the blocks in the order you hand them, so the order is yours: the fixture hands a stopped transfer's problem block, then its links, and a running or completed one's lead, then its links.
-- A **`panel`** is one block in a box, its heading in the box: a header band on the table head's tint with the `heading`, a quiet `sub` line beside it and a `link` at its right end, then the block, then a quiet `foot` on the same tint. The box is the block's frame, so a table, a list or facts in it draws no border of its own. The block may be any but a page head or a panel, at any depth: a `stack` for several, a `columns` to set two side by side. A panel arranges its block, as a column does. Some blocks draw otherwise in a panel, and you choose none of it:
+- A **`panel`** is one block in a box, its heading in the box: a header band on the table head's tint with the `heading`, a quiet `sub` line beside it and a `link` at its right end, then the block, then a quiet `foot` on the same tint. The box is the block's frame, so a table, a list, a [call tree](#call-tree) or facts in it draws no border of its own. The block may be any but a page head or a panel, at any depth: a `stack` for several, a `columns` to set two side by side. A panel arranges its block, as a column does. Some blocks draw otherwise in a panel, and you choose none of it:
   - A `facts` block is a grid of pairs filled across, each label quiet beside its value, four pairs a row on a wide page. A fact's value is your words: say an instant as you would to a reader, with its zone, not as RFC 3339.
   - A `file_list` is a line a file, its name as the chip *Variables* draws a held file by, then its `line` and size, quiet. Its count line is the panel's `foot`, so hand none.
   - A `timeline` has no bar, a rule between entries, and each entry's `label` at the row's end, such as *step 2, Lift*. Its count line is the panel's `foot`. An entry is not pressed: the panel's `link` is the way to the whole.
@@ -804,7 +800,7 @@ From 1.17.0 (#2972) an item's first tab can be the way into it, as Orchestra's p
 - A table none of whose columns has a label draws no header row.
 - A **`chips`** cell holds one to eight chips, each as a `chip` cell's: knobas draws the first three and says how many more, every chip named in the cell's title. It may stand in a `chip` column.
 
-**Each name's life.** A [values by step](#values-by-step) block with `"view": "lives"` draws a row for each of the item's own names, never a parameter or a local one: its values in the order written, what stood before the first step first, an arrow between two, under each the step that wrote it (after it, on one line, in a panel) (`3 Map order`, its column's `number` and `label`, a link where the column has a `state`). A list, names `base[digits]`, is one row of its entries. A name written more than five times shows its first two and last two writes and *n more writes* between, which opens its history. The loop's own names stand last under *The loop's own, set by the engine*. It needs nothing the block does not already hold for *Step by step*. The fixture hands it in its *Overview*'s *Variables, from start to end* panel.
+**Each name's life.** A [values by step](#values-by-step) block with `"view": "lives"` draws a row for each of the item's own names, never a parameter or a local one: its values in the order written, what stood before the first step first, an arrow between two, under each the step that wrote it (after it, on one line, in a panel) (`3 Map order`, its column's `number` and `label`, a link where the column has a `state`). A list, names `base[digits]`, is one row of its entries. A name written more than five times shows its first two and last two writes and *n more writes* between, which opens its history. The loop's own names stand last under *The loop's own, set by the engine*. It needs nothing the block does not already hold for *Step by step*. The fixture hands none: its *Overview* holds no variables (Björn, 2026-12-15).
 
 Clause 52 holds the panel, the lead, the links and the head's keys: a heading not blank and at most 80 characters, a `sub` and `foot` not blank where given, a link worded and on your `state_keys`, no panel or page head inside a panel; a lead not blank and at most 300 characters; one to eight links, each worded and on your keys; at most 16 keys, each named and apart. Clause 48 holds the `chips`, a length's `since` and a column's `since`; clause 44 takes `lives`. (Clause 51 is the [call tree](#call-tree)'s.) The ways knobas draws these, a panel's box, the default buttons, the facts' grid, a toned row's word and the strong name, were ruled on 2026-12-15 against the mockup (`docs/decisions/2026-12-15-an-item-s-way-in-drawn-as-the-mockup.md`). knobas drops all of it from a component built against 1.16.0 or earlier and repairs nothing: a panel stands as its block, a lead and a links block draw nothing, a length and a chips cell are empty, and a `lives` block offers the reader's own views.
 
