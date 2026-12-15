@@ -11,7 +11,7 @@ import { expect, test } from "vitest";
 
 import type { DirectAction } from "../../ipc/entity";
 import type { DirectReply } from "../../ipc/sources";
-import { dialog, dialogButton, key, openPage, press, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
+import { dialog, dialogButton, dialogLines, key, openPage, press, shown, text, until, usePageHarness, writes, YARD, type Handlers } from "./page-harness";
 
 usePageHarness();
 
@@ -106,7 +106,9 @@ test("Recover asks with the changed labels, says Recover, sending…, is sent di
   answer = (fake) => new Promise((resolve) => (land = () => resolve(fake())));
   press(button("Recover"));
   await until(() => dialog() !== null, "Recover asked nothing");
-  expect(text(dialog())).toContain(`Recover transfer ${WAITING} with changes to ${name}?`);
+  // The title says what it does to what; the body says what follows without asking again (design system, Dialogs).
+  expect(text(dialog()!.querySelector("h2"))).toBe(`Recover transfer ${WAITING} with changes to ${name}?`);
+  expect(dialogLines()).toEqual(["It goes straight to the source, once, and is never queued. Your changes stay here until it answers."]);
   expect(sent, "nothing sent before the answer").toEqual([]);
   press(dialogButton("Recover"));
   await until(() => said() === "Recover, sending…", "Recover, sending… never stood");

@@ -87,7 +87,7 @@
   import { stampLabel } from "../../time/format";
   import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { askOf, changedLine, changedValues, directFields, directShape, directWordsOf, doingOf, fieldProblem, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, changedValues, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -431,12 +431,16 @@
     else void saveDirect();
   }
 
-  /** A *Save* sent directly that asks (#2882): asked once in the page's dialog, sent only once confirmed. */
-  async function askThenSave(sentence: string): Promise<void> {
+  /**
+   * A *Save* sent directly that asks (#2882): asked once in the page's dialog, sent only once confirmed. The question is
+   * its title, as a dialog's title says what it does to what, and the body says what follows without asking again
+   * (design system, *Dialogs*).
+   */
+  async function askThenSave(question: string): Promise<void> {
     const confirm = host.confirm;
     if (confirm === undefined) return;
     asking = true;
-    const yes = await confirm({ title: saveLabel, sentence, primary: saveLabel }).finally(() => (asking = false));
+    const yes = await confirm({ title: question, body: DIRECT_FOLLOWS, primary: saveLabel }).finally(() => (asking = false));
     if (yes) await saveDirect();
   }
 

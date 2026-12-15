@@ -531,7 +531,7 @@
   }
 
   /** A form's ask while it is open (#2882): what it says and how the form hears the answer. */
-  let formAsk = $state<{ title: string; sentence: string; primary: string; answer: (yes: boolean) => void } | null>(null);
+  let formAsk = $state<{ title: string; body: string; primary: string; answer: (yes: boolean) => void } | null>(null);
 
   /** Close the ask with the reader's answer. */
   function answerAsk(yes: boolean): void {
@@ -876,7 +876,7 @@
   {@const ask = formAsk}
   <!-- A form's ask (#2882), drawn by the page as a write's dialog is: confirmed, the form sends; *Cancel* keeps the edit. -->
   <TfDialog title={ask.title} onclose={() => answerAsk(false)}>
-    {#snippet body()}<p>{ask.sentence}</p>{/snippet}
+    {#snippet body()}<p>{ask.body}</p>{/snippet}
     {#snippet footer()}
       <button type="button" class="tf-btn tf-ghost" onclick={() => answerAsk(false)}>Cancel</button>
       <button type="button" class="tf-btn tf-primary" onclick={() => answerAsk(true)}>{ask.primary}</button>

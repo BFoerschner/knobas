@@ -241,6 +241,9 @@ export interface Said {
   text: string;
 }
 
+/** What follows a direct *Save* that asks (#2882), in its dialog's body under the question. */
+export const DIRECT_FOLLOWS = "It goes straight to the source, once, and is never queued. Your changes stay here until it answers.";
+
 /** What the form says while *Test* is out (#2874), where its answer will stand. */
 export const TESTING: Said = { tone: "muted", text: "Testing…" };
 
