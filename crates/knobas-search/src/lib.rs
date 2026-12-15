@@ -122,9 +122,11 @@ pub struct Rereading {
 }
 
 /// How many owed items the app reads again in one transaction: about a second
-/// a batch over the saved scale database's tickets (0.8 ms an item, all eight
-/// stored tables owed), so the boot screen moves about once a second and a
-/// sync waiting on the declarations' key waits no longer than that.
+/// a batch, so the boot screen moves about once a second and a sync waiting on
+/// the declarations' key waits no longer than that. Measured on the saved
+/// scale database grown to 119,310 items (#2980, 2026-12-15, a debug build):
+/// Jira's declarations replaced whole owed its 69,555 tickets and views every
+/// stored table, and they were read again at 1.1 ms an item, 75 s in all.
 pub const REREAD_BATCH: u32 = 1_000;
 
 /// Read the items a declaration change owes again, `batch` at a time, a
@@ -543,9 +545,14 @@ impl Searcher {
         if changed {
             let mut tx = searcher.pool.begin().await?;
             // The trigger records the items the change owes instead of
-            // reading them again (`0112`): on 119,310 items, 3.2 s for a
-            // change that owes every ticket, where reading them all again
-            // in one statement took 110.8 s. The app's pool cancels a
+            // reading them again (`0112`), and owes only the stored tables
+            // whose keys changed. On 119,310 items (#2980): a changed state
+            // tone owes nothing and takes 0.4 s; a change that owes every
+            // ticket's every table takes 3.2 s here and 1.1 ms an item in
+            // [`REREAD_BATCH`]es after it, where before one statement read
+            // them all again at 1.6 ms an item (110.8 s; the #745 review's
+            // 7.6 s at 100,000 items was the parents alone, over 13,334
+            // small seeded rows). The app's pool cancels a
             // statement after thirty seconds, and a slower machine should
             // not have every search retry the write and be cancelled with
             // it, so the limit is lifted for this transaction alone (`local`

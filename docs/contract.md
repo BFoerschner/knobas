@@ -21,7 +21,7 @@ Archived (`docs/archive/contract-2026-08-m1-freeze.md` §1). The migration itsel
 export function ping(): Promise<string>;
 export function appStatus(): Promise<AppStatus>;
 export function frontendReady(): Promise<void>;
-export type DbState = { state: "starting"; detail: string | null } | { state: "migrating" }
+export type DbState = { state: "starting"; detail: string | null; progress?: StartProgress } | { state: "migrating" }
                     | { state: "ready" } | { state: "failed"; message: string };
 
 // sources.ts
