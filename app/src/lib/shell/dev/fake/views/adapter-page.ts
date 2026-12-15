@@ -1124,17 +1124,18 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   // The others it counts are what the yard holds, or on a draw from the mirror what the mirror keeps.
   const problem = problemOf(found, yard, actions, sourceId, takes, shown.stay);
   const factsBlock: ViewBlock = { type: "facts", facts: [...facts, ...timesOf(found.row)].map(([label, value]) => ({ label, value, tone: null })) };
-  const messages = shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part);
   const fact = (label: string) => facts.find(([named]) => named === label)?.[1] ?? "";
   // Once its trace is read, the way in (#2972), as the fixture's 1.17.0 build draws it; a draw from the mirror keeps the facts.
   const valuesOf = (view: "lives" | undefined) =>
     trace === null
       ? null
       : withCalls(valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown), view), trace, found.lane, view === "lives" ? windowLinksOf(shown, VARIABLES_TAB, trace.length) : {});
-  const steps = valuesOf(undefined);
-  const lives = valuesOf("lives");
-  const overview: ViewBlock[] =
-    trace === null || trace.length === 0 || steps?.type !== "values_by_step" || lives?.type !== "values_by_step"
+  // Built for *Overview* alone: another tab, a trace of 500 entries among them, pays nothing for it.
+  const overview = (): ViewBlock[] => {
+    const messages = shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part);
+    const steps = valuesOf(undefined);
+    const lives = valuesOf("lives");
+    return trace === null || trace.length === 0 || steps?.type !== "values_by_step" || lives?.type !== "values_by_step"
       ? [...(problem === null ? [] : [problem]), factsBlock, messages]
       : wayIn({
           key,
@@ -1151,6 +1152,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
             .filter((one) => one.lane === found.lane && one.row.key !== key)
             .map((one) => ({ key: one.row.key, flow: flowOf(one), state: one.state, tone: TONE[one.state] })),
         });
+  };
   return page([
     // A transfer's address names a pace of its own (#2743), as the fixture's does.
     head({ title, chip, tone: TONE[chip], sub, crumbs: [{ name: key, path: null }], pace: "2s",
@@ -1202,7 +1204,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
                 ? []
                 : [recoveryOf(sourceId, found, trace, takes)]
             : [
-                ...overview,
+                ...overview(),
                 // What started it and what it started (#2982), as the fixture's 1.17.0 build draws it; not from the mirror.
                 ...(traced ? [callTreeOf(found, held)] : []),
               ]),
