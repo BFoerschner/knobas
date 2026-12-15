@@ -270,23 +270,23 @@ export const TEST_WORDS: DirectWords = { writes: false, done: "The test passed. 
 export const SAVE_WORDS: DirectWords = { writes: true, done: "Saved.", refused: "Not saved", failed: "Could not save" };
 
 /**
- * What the form says while a direct write by a button labelled `label` is out (#2882): *Saving…* for *Save*, slice 5's,
- * else the button's words as the adapter wrote them, *Recover, sending…*. The shell never inflects a source's words
- * (the design system's press rule, F-261): a source's own action keeps its button's words, as in *Add label backport,
- * sent*.
+ * What the form says while a direct write by a button the adapter labelled `label` is out (#2882): *Saving…*, slice
+ * 5's, where the adapter gave no label and the button reads the shell's *Save*, else the button's words as the adapter
+ * wrote them, *Recover, sending…*, even where it wrote *Save* itself. The shell never inflects a source's words (the
+ * design system's press rule, F-261): a source's own action keeps its button's words, as in *Add label backport, sent*.
  */
-export function doingOf(label: string): Said {
-  return label === "Save" ? SAVING : { tone: "muted", text: `${label}, sending…` };
+export function doingOf(label: string | undefined): Said {
+  return label === undefined ? SAVING : { tone: "muted", text: `${label}, sending…` };
 }
 
 /**
- * A direct write's words for a button labelled `label` (#2882), the label kept as the adapter wrote it: *Recover,
- * done.*, *Recover refused: <reason>*, *Could not send Recover: <error>*, with no answer that *Recover* may have gone
- * through and is not sent again, and while the source is silent that *Recover* was not sent. *Save*'s are
- * {@link SAVE_WORDS}, slice 5's.
+ * A direct write's words for a button the adapter labelled `label` (#2882), the label kept as the adapter wrote it:
+ * *Recover, done.*, *Recover refused: <reason>*, *Could not send Recover: <error>*, with no answer that *Recover* may
+ * have gone through and is not sent again, and while the source is silent that *Recover* was not sent. A button the
+ * adapter left unlabelled reads the shell's *Save*, said in {@link SAVE_WORDS}, slice 5's.
  */
-export function directWordsOf(label: string): DirectWords {
-  if (label === "Save") return SAVE_WORDS;
+export function directWordsOf(label: string | undefined): DirectWords {
+  if (label === undefined) return SAVE_WORDS;
   return {
     writes: true,
     done: `${label}, done.`,

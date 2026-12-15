@@ -292,10 +292,10 @@
   const ask = $derived(askOf(block, edits));
   /** Whether the ask of a *Save* sent directly is open: a second press asks nothing more. */
   let asking = false;
-  /** A direct write's words: its button's where it is direct only (#2882), else slice 5's *Save* (#2875). */
-  const saveWords = $derived(directOnly ? directWordsOf(saveLabel) : SAVE_WORDS);
+  /** A direct write's words: the adapter's button's where it is direct only (#2882), else slice 5's *Save* (#2875). */
+  const saveWords = $derived(directOnly ? directWordsOf(block.save.label) : SAVE_WORDS);
   /** What stands while a direct write is out: *Recover, sending…*, *Saving…*. */
-  const doing = $derived(directOnly ? doingOf(saveLabel) : SAVING);
+  const doing = $derived(directOnly ? doingOf(block.save.label) : SAVING);
   const changed = $derived(changedValues(block.fields, edits));
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
   const countLine = $derived(changedLine(edits.size));

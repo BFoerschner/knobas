@@ -47,8 +47,13 @@ describe("a direct write's words", () => {
     });
   });
 
-  test("Save's are slice 5's", () => {
-    expect(directWordsOf("Save")).toEqual(SAVE_WORDS);
-    expect(doingOf("Save")).toEqual({ tone: "muted", text: "Saving…" });
+  test("a Save the adapter left unlabelled is said in slice 5's words, the shell's own", () => {
+    expect(directWordsOf(undefined)).toEqual(SAVE_WORDS);
+    expect(doingOf(undefined)).toEqual({ tone: "muted", text: "Saving…" });
+  });
+
+  test("a button the adapter labelled Save itself keeps the adapter's words, as any other label does", () => {
+    expect(doingOf("Save")).toEqual({ tone: "muted", text: "Save, sending…" });
+    expect(directWordsOf("Save")).toMatchObject({ done: "Save, done.", refused: "Save refused", failed: "Could not send Save" });
   });
 });
