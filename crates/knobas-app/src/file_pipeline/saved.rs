@@ -295,7 +295,8 @@ mod tests {
 
     #[test]
     fn one_saved_before_reads_with_no_renderer_and_is_stored_without_one() {
-        let stored = serde_json::json!([{ "id": "p", "name": "P", "steps": [{ "step": "base64_decode" }] }]);
+        let stored =
+            serde_json::json!([{ "id": "p", "name": "P", "steps": [{ "step": "base64_decode" }] }]);
         let read: Vec<NamedPipeline> = serde_json::from_value(stored).expect("reads");
         assert_eq!(read[0].end, None);
         let written = serde_json::to_value(&read).expect("writes");
