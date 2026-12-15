@@ -516,10 +516,11 @@
     modelOpen = false;
     stampModel(false);
   }
+  /** The address the page stands on, as one string: a route drawn anew at the same address is no arrival. */
+  const arrivedAt = $derived(`${rest.join("/")}?${query ?? ""}`);
   // An entry arrived at, or the page shown again: open as its entry says, or as the chip that opened it carries.
   $effect(() => {
-    void rest;
-    void query;
+    void arrivedAt;
     if (!visible) return;
     untrack(() => {
       const carried = carrying !== null && carrying === location.hash;
