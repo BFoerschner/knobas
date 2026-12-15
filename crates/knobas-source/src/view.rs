@@ -440,13 +440,14 @@ impl SourceView {
     /// left unnamed with their `number`, never both, never neither, never a
     /// blank one; no tip of one is blank, and each names only those keys. A
     /// `window` (#2861) is a part of a whole ([`ViewWindow::check`]). Battery
-    /// clause 36.
+    /// clause 36. A step's `loop` (#2976) is left out or says something.
     ///
     /// # Errors
     ///
     /// The first fault, in words: a window that is no part of a whole, a
-    /// step or a pass that names a key `keys` lacks, or a pass with a blank
-    /// label, number or tip, with neither a label nor a number, or with both.
+    /// step with a blank `loop`, a step or a pass that names a key `keys`
+    /// lacks, or a pass with a blank label, number or tip, with neither a
+    /// label nor a number, or with both.
     pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::Steps { steps, window } = block else {
@@ -460,6 +461,17 @@ impl SourceView {
                 if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
                     return Err(format!(
                         "step {:?} sets key {key:?}, which its page does not name in `state_keys` ({keys:?})",
+                        step.name
+                    ));
+                }
+                if step
+                    .looped
+                    .as_ref()
+                    .is_some_and(|line| line.trim().is_empty())
+                {
+                    return Err(format!(
+                        "step {:?} has a blank `loop`: say what it loops over, or leave it out for a step \
+                         that is no loop",
                         step.name
                     ));
                 }
@@ -618,7 +630,8 @@ impl SourceView {
     /// 1.16.0): a chip worded and setting only `keys`, the view state its
     /// page names, a gone one leading nowhere ([`Chip::check`]); a span whose
     /// `to` is not before its `from`, its pieces inside it and in order
-    /// ([`crate::table::check_span`]). Battery clause 48.
+    /// ([`crate::table::check_span`]). A column's `grain` (#2976) is
+    /// `second`, on an `instant` column. Battery clause 48.
     ///
     /// [`Chip::check`]: crate::table::Chip::check
     ///
@@ -627,9 +640,12 @@ impl SourceView {
     /// The first cell that breaks it, in words.
     pub fn check_table_cells(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
-            let Block::Table { rows, .. } = block else {
+            let Block::Table { rows, columns, .. } = block else {
                 continue;
             };
+            for column in columns {
+                crate::table::check_grain(column)?;
+            }
             for row in rows {
                 for (n, cell) in row.cells.iter().enumerate() {
                     let on = || format!("row {:?} (cell {n})", row.key);
@@ -801,11 +817,15 @@ impl SourceView {
                 later,
                 keys: named_keys,
                 unset,
+                values,
             } = block
             else {
                 continue;
             };
             check_panel_names(named_keys, unset)?;
+            if let Some(word) = values {
+                check_values_word(word)?;
+            }
             if let Some(view) = view
                 .as_ref()
                 .filter(|view| !VALUES_VIEWS.contains(&view.as_str()))
@@ -971,11 +991,29 @@ impl SourceView {
                 height,
                 marks,
                 dialog,
+                heading,
             } = block
             else {
                 continue;
             };
             let LooseFile { key, path, .. } = file;
+            if heading
+                .as_ref()
+                .is_some_and(|words| words.trim().is_empty())
+            {
+                return Err(format!(
+                    "picture {:?} has a blank `heading`: leave it out to head the dialog with its \
+                     button's words",
+                    file.key
+                ));
+            }
+            if heading.is_some() && dialog.is_none() {
+                return Err(format!(
+                    "picture {:?} has a `heading` and no `dialog`: only a picture drawn as a dialog is \
+                     headed",
+                    file.key
+                ));
+            }
             if dialog.as_ref().is_some_and(|words| words.trim().is_empty()) {
                 return Err(format!(
                     "picture {:?} has a blank `dialog`: give the words of its button, such as \"Model\", or \
@@ -2321,6 +2359,16 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(as = "Option<Vec<String>>", optional)]
         unset: Vec<String>,
+        /// The source's own word for the item's values, as a heading reads,
+        /// such as `Process variables` (#2976, 1.17.0): *Step by step*'s
+        /// panel, its switch and *Changes*' choice of writes say it in place
+        /// of *Values of the transfer*. The groups of a step keep the kind's
+        /// word (*Set in the transfer*). Not blank, at most
+        /// [`VALUES_WORD_MOST`] characters (battery clause 44). Left out when
+        /// `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        values: Option<String>,
     },
     Picture {
         /// The image, of one of [`PICTURE_TYPES`] and never changing. Its
@@ -2354,6 +2402,14 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         dialog: Option<String>,
+        /// The dialog's heading, where it says more than its button, such as
+        /// *The model, version 12* (#2976, 1.17.0): the shell composes none.
+        /// Only beside `dialog`, and not blank (battery clause 45). `None`
+        /// heads the dialog with `dialog`'s words. Dropped with `dialog` from
+        /// a component built against an earlier minor. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        heading: Option<String>,
     },
     Form {
         /// The item *Save* targets, as an entity id. `None`, the default, is
@@ -2639,6 +2695,15 @@ pub struct Step {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<StepPass>>", optional)]
     pub passes: Vec<StepPass>,
+    /// What the step loops over, as a line, where it is a loop (#2976,
+    /// `knobas:adapter@1.17.0` and later): the line a values by step
+    /// column's `loop` holds, such as `once for each box`. It makes the step
+    /// a loop whatever its `passes`, so one that ran none says `×0` on the
+    /// bar. Said after its tip on hover and to a screen reader, so leave it
+    /// out of the tip. Not blank (battery clause 36). Left out when `None`.
+    #[serde(rename = "loop", default, skip_serializing_if = "Option::is_none")]
+    #[ts(rename = "loop", optional)]
+    pub looped: Option<String>,
 }
 
 /// One time round a loop, a [`Step`] with `passes` (spec #2857, #2865): drawn
@@ -3061,6 +3126,31 @@ pub const STEP_BY_STEP: &str = "step_by_step";
 /// The [`Block::ValuesByStep`] `view` that draws its *Changes* (spec #2939,
 /// #2942).
 pub const VALUES_CHANGES: &str = "changes";
+
+/// The most characters of a [`Block::ValuesByStep`]'s `values`, the source's
+/// word for the item's values (#2976): a heading, never a sentence (battery
+/// clause 44).
+pub const VALUES_WORD_MOST: usize = 40;
+
+/// Whether a values by step block's `values` is a word a heading can say
+/// (#2976): not blank, at most [`VALUES_WORD_MOST`] characters.
+fn check_values_word(word: &str) -> Result<(), String> {
+    if word.trim().is_empty() {
+        return Err(
+            "a values by step block has a blank `values`: name the item's values, such as \
+             \"Process variables\", or leave it out for knobas' own words"
+                .to_owned(),
+        );
+    }
+    let length = word.chars().count();
+    if length > VALUES_WORD_MOST {
+        return Err(format!(
+            "a values by step block's `values` is {length} characters, past the {VALUES_WORD_MOST} a \
+             heading holds: {word:?}"
+        ));
+    }
+    Ok(())
+}
 
 /// Every [`Block::ValuesByStep`] `view` there is (battery clause 44).
 pub const VALUES_VIEWS: [&str; 2] = [STEP_BY_STEP, VALUES_CHANGES];
@@ -4654,6 +4744,7 @@ mod tests {
                         label: String::new(),
                         kind: ColumnKind::State,
                         width: Some(Size::Pixels { px: 26 }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Transfer".into(),
@@ -4662,16 +4753,19 @@ mod tests {
                             least: 160,
                             most: Some(220),
                         }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Lane".into(),
                         kind: ColumnKind::Text,
                         width: Some(Size::Fraction { fr: 2 }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Container".into(),
                         kind: ColumnKind::Mono,
                         width: Some(Size::Wrap { px: 120 }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Step".into(),
@@ -4680,36 +4774,43 @@ mod tests {
                             least: 90,
                             most: None,
                         }),
+                        grain: None,
                     },
                     TableColumn {
                         label: "Moves".into(),
                         kind: ColumnKind::Number,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Started".into(),
                         kind: ColumnKind::Instant,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Took".into(),
                         kind: ColumnKind::Duration,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Manifest".into(),
                         kind: ColumnKind::Size,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Called".into(),
                         kind: ColumnKind::Chip,
                         width: None,
+                        grain: None,
                     },
                     TableColumn {
                         label: "Ran".into(),
                         kind: ColumnKind::Span,
                         width: None,
+                        grain: None,
                     },
                 ],
                 rows: vec![TableRow {
@@ -4965,6 +5066,7 @@ mod tests {
                             .into(),
                         ),
                         passes: vec![],
+                        looped: None,
                     },
                     Step {
                         name: "Weigh".into(),
@@ -4987,6 +5089,7 @@ mod tests {
                                 state: None,
                             },
                         ],
+                        looped: None,
                     },
                 ],
                 window: Some(ViewWindow {
@@ -5164,6 +5267,7 @@ mod tests {
                 }),
                 keys: vec!["container".into()],
                 unset: vec!["sealedBy".into()],
+                values: None,
             },
             Block::Picture {
                 file: LooseFile {
@@ -5200,6 +5304,7 @@ mod tests {
                     }),
                 }],
                 dialog: Some("Model".into()),
+                heading: None,
             },
             Block::Form {
                 item: Some("yard:lane-reefer".into()),
@@ -5808,6 +5913,19 @@ mod tests {
             &|block| block["dialog"] = " ".into(),
             r#"picture "model-load" has a blank `dialog`"#,
         );
+        // #2976: a heading of its own, only beside `dialog`, and not blank.
+        stands(&|block| block["heading"] = "The model, version 12".into());
+        refused(
+            &|block| block["heading"] = " ".into(),
+            r#"picture "model-load" has a blank `heading`"#,
+        );
+        refused(
+            &|block| {
+                block["heading"] = "The model, version 12".into();
+                drop(block.as_object_mut().unwrap().remove("dialog"));
+            },
+            r#"picture "model-load" has a `heading` and no `dialog`"#,
+        );
         refused(
             &|block| block["marks"][1]["detail"] = serde_json::json!({}),
             r#"mark "2" of picture "model-load" has a detail with nothing in it"#,
@@ -5982,6 +6100,34 @@ mod tests {
         );
         let gone = serde_json::json!({ "type": "chip", "name": "Weigh", "gone": true });
         assert_eq!(table(gone).check_table_cells(&keys), Ok(()));
+        // #2976: a column says its instants to the second, and only an
+        // instant column does, by the one word there is.
+        let grained = |kind: &str, grain: &str| {
+            let block: Block = serde_json::from_value(serde_json::json!({
+                "type": "table", "empty": "None.", "no_match": null, "rows": [],
+                "columns": [{ "label": "At", "kind": kind, "width": null, "grain": grain }],
+            }))
+            .unwrap();
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Yard".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![block],
+            }])
+            .check_table_cells(&keys)
+        };
+        assert_eq!(grained("instant", "second"), Ok(()));
+        let error = grained("instant", "millisecond").unwrap_err();
+        assert!(
+            error.contains(r#"column "At" has grain "millisecond""#),
+            "{error}"
+        );
+        let error = grained("duration", "second").unwrap_err();
+        assert!(
+            error.contains(r#"column "At" has a grain and is no `instant` column"#),
+            "{error}"
+        );
         let error = fault(chip(serde_json::json!({ "name": " " })));
         assert!(
             error.starts_with(r#"a chip of row "rail-1" (cell 1) has no name"#),
@@ -6184,6 +6330,18 @@ mod tests {
         changes.as_object_mut().unwrap().remove("view");
         changes.as_object_mut().unwrap().remove("pick");
         assert_eq!(check(&changes), Ok(()));
+        // #2976: the source's word for the item's values, not blank and short.
+        let mut worded = sound.clone();
+        worded["values"] = json!("Process variables");
+        assert_eq!(check(&worded), Ok(()));
+        worded["values"] = json!("x".repeat(VALUES_WORD_MOST));
+        assert_eq!(check(&worded), Ok(()));
+        worded["values"] = json!("x".repeat(VALUES_WORD_MOST + 1));
+        let error = check(&worded).expect_err("too long");
+        assert!(error.contains("`values` is 41 characters"), "{error}");
+        worded["values"] = json!(" ");
+        let error = check(&worded).expect_err("blank");
+        assert!(error.contains("blank `values`"), "{error}");
         // 1 KiB of expression stands.
         let mut said = sound.clone();
         said["writes"][3]["expression"] = json!("x".repeat(EXPRESSION));
@@ -8381,6 +8539,7 @@ mod tests {
                     .collect()
             }),
             passes: vec![],
+            looped: None,
         };
         let view = |steps: Vec<Step>| {
             SourceView::new(vec![ViewSection {
@@ -8402,6 +8561,20 @@ mod tests {
             step("Weigh", None),
         ]);
         assert_eq!(fine.check_steps(&keys), Ok(()));
+        // #2976: a loop says what it loops over, or says nothing.
+        let said = |line: &str| {
+            view(vec![Step {
+                looped: Some(line.into()),
+                ..step("Weigh", None)
+            }])
+            .check_steps(&keys)
+        };
+        assert_eq!(said("once for each box"), Ok(()));
+        let error = said(" ").unwrap_err();
+        assert!(
+            error.contains(r#"step "Weigh" has a blank `loop`"#),
+            "{error}"
+        );
         let stray = view(vec![
             step("Load", Some(&[("tab", "trace")])),
             step("Weigh", Some(&[("tab", "trace"), ("at", "3")])),
@@ -8466,6 +8639,7 @@ mod tests {
                         tip: "Weigh, step".into(),
                         state: None,
                         passes: serde_json::from_value(passes).expect("passes"),
+                        looped: None,
                     }],
                     window: None,
                 }],

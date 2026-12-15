@@ -1781,11 +1781,13 @@ fn as_before_1_16(view: &mut SourceView) {
                             label: "Flow".into(),
                             kind: ColumnKind::Text,
                             width: Some(Size::Wrap { px: 64 }),
+                            grain: None,
                         },
                         (_, ColumnKind::Span) => TableColumn {
                             label: "Started".into(),
                             kind: ColumnKind::Instant,
                             width: px(84),
+                            grain: None,
                         },
                         ("Transfer", _) => TableColumn {
                             width: Some(Size::Between {
@@ -1992,11 +1994,19 @@ async fn the_chip_and_span_cells_cross_typed_and_a_1_15_component_draws_neither(
 /// #2939, #2942): the block's `view` and `pick`, a column's number, kind and
 /// instants, a loop's passes nested (#2946), and the writes of a step's
 /// parameters with their expressions; and a steps bar's unnamed ticks
-/// (#2962), each labelled by its number as before.
+/// (#2962), each labelled by its number as before, and its loops' lines
+/// (#2976).
 fn before_1_16(view: &mut SourceView) {
     panel_and_calls_before_1_16(view);
     view.each_block_mut(|block| {
         if let Block::Steps { steps, .. } = block {
+            // A loop says what it runs over (#2976), and `Lash`, a loop that
+            // ran once, hands its one pass: before, a step of its own.
+            for step in steps.iter_mut() {
+                if step.looped.take().is_some() && step.name == "Lash" {
+                    step.passes.clear();
+                }
+            }
             for pass in steps.iter_mut().flat_map(|step| step.passes.iter_mut()) {
                 if pass.label.is_none() {
                     // Its tip said the pass, as the Tally's box: `pass 6`,
@@ -2876,6 +2886,7 @@ async fn the_picture_block_crosses_typed_and_a_1_13_component_draws_none() {
         height,
         marks,
         dialog: None,
+        heading: None,
     }) = view.every_block().pop().cloned()
     else {
         panic!("a picture: {view:?}");
@@ -3934,6 +3945,69 @@ async fn a_transfer_s_head_draws_its_steps_each_opening_its_trace_entry() {
             &knobas_wasm_host::fixture_component_v1_10()
         ))
         .contains(&"entry".to_owned())
+    );
+}
+
+/// The steps bar on *Changes* leads to that tab's steps (#2976): each step
+/// and pass names `{"tab": ["changes"], "step": [..]}`, the value *Changes*
+/// picks it by, so knobas marks the one the address stands on; every other
+/// tab's bar leads to *Trace*. A loop says what it runs over: `Seal`, which
+/// found nothing, with no pass, and `Lash`, which ran once, with its one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_changes_the_steps_bar_leads_to_its_steps_and_says_its_loops() {
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let (mut on_changes, mut elsewhere, mut found_nothing, mut ran_once) = (0, 0, 0, 0);
+    for (address, view) in every_transfer_s_tabs(source.as_ref()).await {
+        let tab = address
+            .state
+            .get("tab")
+            .and_then(|tab| tab.first())
+            .cloned();
+        for block in view.every_block() {
+            let Block::Steps { steps, .. } = block else {
+                continue;
+            };
+            for step in steps {
+                let opens = |state: &Option<knobas_source::page::ViewState>| {
+                    state.as_ref().and_then(|state| state.get("tab")).cloned()
+                };
+                let leads = std::iter::once(opens(&step.state))
+                    .chain(step.passes.iter().map(|pass| opens(&pass.state)));
+                for to in leads {
+                    if tab.as_deref() == Some("changes") {
+                        on_changes += 1;
+                        assert_eq!(
+                            to,
+                            Some(vec!["changes".to_owned()]),
+                            "{address:?}: {step:?}"
+                        );
+                    } else {
+                        elsewhere += 1;
+                        assert_eq!(to, Some(vec!["trace".to_owned()]), "{address:?}: {step:?}");
+                    }
+                }
+                match (step.name.as_str(), step.looped.as_deref()) {
+                    ("Seal", Some("once for each customs hold")) => {
+                        assert!(step.passes.is_empty(), "{step:?}");
+                        found_nothing += 1;
+                    }
+                    ("Lash", Some("once for each lashing gang")) => {
+                        assert_eq!(step.passes.len(), 1, "{step:?}");
+                        ran_once += 1;
+                    }
+                    ("Seal" | "Lash", looped) => panic!("{} says no loop: {looped:?}", step.name),
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(
+        on_changes > 0 && elsewhere > 0,
+        "{on_changes} on Changes, {elsewhere} elsewhere"
+    );
+    assert!(
+        found_nothing > 0 && ran_once > 0,
+        "Seal {found_nothing}, Lash {ran_once}"
     );
 }
 

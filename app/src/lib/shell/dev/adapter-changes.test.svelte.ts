@@ -6,7 +6,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import { COUNTED } from "./fake/views/adapter-page";
-import { cells, changes, drawnRows, key, lines, openChanges, openPage, openSliding, openVariables, press, reads, said, shown, slidingValues, text, unfixedViews, until, usePageHarness, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
+import { cells, changes, steps, drawnRows, key, lines, openChanges, openPage, openSliding, openVariables, press, reads, said, shown, slidingValues, text, unfixedViews, until, usePageHarness, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => vi.restoreAllMocks());
@@ -38,6 +38,10 @@ test("Changes draws a folded row per step that wrote something, with the names i
   expect(changes.open()).toEqual([]);
   expect(changes.writes()).toEqual([]);
   expect(changes.says()).toBe("23 writes");
+  // Its three tints said at the bar's right (#2976), each by its sign and words as well as its tint.
+  const legend = shown()?.querySelector<HTMLElement>(".tf-chg-bar .tf-chg-legend");
+  expect([...(legend?.querySelectorAll("li") ?? [])].map(text)).toEqual(["→ passed in", "← came back", "= set in the transfer"]);
+  expect([...(legend?.querySelectorAll("li > span") ?? [])].map((sign) => sign.className)).toEqual(["tf-chg-n tf-chg-in", "tf-chg-n tf-chg-out", "tf-chg-n tf-chg-set"]);
 });
 
 test("an open row lists its writes in order, and a loop folds once more by pass", async () => {
@@ -173,7 +177,7 @@ test("J and K walk the folded rows into an open loop's passes, and ⇧J walks th
   await walk("ArrowUp", "2");
   await walk("k", "1");
   expect(new URLSearchParams(location.hash.split("?")[1]).get("tab")).toBe("changes");
-  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step");
+  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step M model");
   expect(reads, "a walk asks the source nothing").toEqual([]);
 });
 
@@ -187,7 +191,7 @@ test("⇧J and ⇧K walk the yard's transfers on Changes, keeping the tab", asyn
   await until(() => location.hash === `${YARD}/transfer/${LOAD}` && tab() !== null, "the transfer never opened");
   press(tab()!);
   await until(() => changes().length === 5, "the changes never drew");
-  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step ⇧J ⇧K row");
+  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step ⇧J ⇧K row M model");
   key("J", { shiftKey: true });
   expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=changes`);
   await until(() => changes().length > 0 && location.hash.includes(next) && text(shown()?.querySelector("h1")).length > 0, "the next transfer never drew");
@@ -265,4 +269,17 @@ test("on a block without view, J and K walk the items on Changes as on every oth
   expect(changes.open(), "J opened no row").toEqual([]);
   key("k");
   await until(() => location.hash === `${YARD}/transfer/${LOAD}?tab=variables`, `K opened ${location.hash}, not the transfer before`);
+});
+
+test("on Changes the steps bar marks the step the address has open, and says each loop as Step by step does (#2976)", async () => {
+  await openChanges(LOAD);
+  await until(() => steps().length === 5, "the bar never drew");
+  expect(steps.names()).toEqual(["Pick", "Lift", "Lash ×1", "Seal ×0", "Sail"]);
+  const current = () => [...(shown()?.querySelectorAll('.tf-stepsbar a[aria-current="step"]') ?? [])].map((one) => one.getAttribute("aria-label")!.split(",")[0]);
+  expect(current(), "no step open, none marked").toEqual([]);
+  await changes.press("2");
+  await until(() => current().length > 0, "the bar never marked the open step");
+  expect(current()).toEqual(["Lift"]);
+  await changes.press("4");
+  await until(() => current()[0] === "Seal", `the mark never moved: ${current().join()}`);
 });

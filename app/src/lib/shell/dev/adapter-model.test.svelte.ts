@@ -65,7 +65,8 @@ test("Model and M open the dialog on every tab of the transfer, and the picture 
     await until(() => (shown()?.querySelectorAll(".tf-picture").length ?? 0) === inline, `${href}: ${inline} picture inline`);
     expect(opener()!.getAttribute("aria-keyshortcuts")).toBe("M");
     await opened("button");
-    expect(text(dialog()!.querySelector("h2"))).toBe("Model");
+    // Headed in words of its own (#2976), the button keeping the shorter ones.
+    expect(text(dialog()!.querySelector("h2"))).toBe("The Count flow, as the yard runs it");
     expect(dialog()!.querySelector("img")?.alt).toBe("Count/model");
     await escaped();
     await opened("m");

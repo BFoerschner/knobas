@@ -79,6 +79,47 @@ test("a step that names no view state draws no press", async () => {
   expect(steps.drawn()).toEqual(["ok", "warn"]);
 });
 
+test("the step the address stands on is marked under its segment, a loop by its pass too, and moves as the address does (#2976)", async () => {
+  const view: SourceView = {
+    actions: [],
+    sections: [
+      {
+        id: "page",
+        title: "Somewhere",
+        count: null,
+        deferred: false,
+        blocks: [
+          { type: "page_head", crumbs: [], title: "Somewhere", chip: null, tone: null, sub: null, facts: [], actions: [] },
+          {
+            type: "steps",
+            steps: [
+              { name: "Load", tone: "ok", tip: "Load, done", state: { tab: ["trace"], entry: ["0"] } },
+              { name: "Weigh", tone: "ok", tip: "Weigh, done", loop: "once for each box", state: { tab: ["trace"], entry: ["1"] }, passes: [
+                { label: "B01", tone: "ok", state: { tab: ["trace"], entry: ["2"] } },
+                { label: "B02", tone: "ok", state: { tab: ["trace"], entry: ["3"] } },
+              ] },
+              { name: "Seal", tone: "ok", tip: "Seal, done", loop: "once for each hold", state: { tab: ["trace"], entry: ["4"] } },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const current = () => [...(shown()?.querySelectorAll('.tf-stepsbar [aria-current="step"]') ?? [])].map((one) => one.getAttribute("aria-label"));
+  await openPage(`${YARD}/somewhere?tab=trace&entry=0`, (handlers) => ({ ...handlers, page_view: () => view }));
+  await until(() => steps().length === 3, "the steps never drew");
+  expect(steps.names()).toEqual(["Load", "Weigh ×2", "Seal ×0"]);
+  expect(steps()[2]!.tip, "a loop's line after its tip").toBe("Seal, done · once for each hold");
+  expect(current()).toEqual(["Load, done"]);
+  expect(shown()?.querySelectorAll(".tf-sbcur").length, "one line under it").toBe(1);
+  location.hash = `${YARD}/somewhere?tab=trace&entry=3`;
+  await until(() => current().length > 0 && current()[0] !== "Load, done", "the mark never moved");
+  expect(current(), "the loop, and its pass").toEqual(["Weigh, done · once for each box", "B02"]);
+  location.hash = `${YARD}/somewhere?tab=messages&entry=3`;
+  await until(() => current().length === 0, "a step that leads to another tab stays unmarked");
+  expect(shown()?.querySelector(".tf-stepsbar")?.classList.contains("tf-sbmarks"), "the room stays").toBe(true);
+});
+
 // -- A loop's passes (#2865).
 
 const bays = (n: number) => Array.from({ length: n }, (_, i) => `B${String(i + 1).padStart(2, "0")}`);
@@ -86,7 +127,7 @@ const bays = (n: number) => Array.from({ length: n }, (_, i) => `B${String(i + 1
 test("a loop is one segment named with how many passes ran, a tick for each, and a tick opens Trace at its pass's first entry", async () => {
   await openPage(`${YARD}/transfer/${COUNTED}`);
   await until(() => steps().length > 0, "the steps never drew");
-  expect(steps.names()).toEqual(["Open", "Locate to Compare · 12 passes", "Close"]);
+  expect(steps.names()).toEqual(["Open", "Locate to Compare ×12", "Close"]);
   expect(steps.drawn()).toEqual(["ok", "ok", "ok"]);
   const passes = steps.passes(1);
   expect(passes.map((pass) => pass.says)).toEqual(bays(12).map((bay, i) => `${bay}: pass ${i + 1}`));
@@ -106,7 +147,7 @@ test("a loop is one segment named with how many passes ran, a tick for each, and
 test("a loop that stopped is drawn in its last pass's tone, and that pass's tick alone is in it", async () => {
   await openPage(`${YARD}/transfer/${STOPPED_COUNT}`);
   await until(() => steps().length > 0, "the steps never drew");
-  expect(steps.names()).toEqual(["Open", "Locate to Compare · 3 passes"]);
+  expect(steps.names()).toEqual(["Open", "Locate to Compare ×3"]);
   expect(steps.drawn()).toEqual(["ok", "err"]);
   expect(steps.passes(1).map((pass) => pass.drawn)).toEqual(["ok", "ok", "err"]);
   expect(steps.passes(1)[2]!.says).toBe("B03: pass 3. Compare failed. The bay holds one container more than its plan.");
@@ -115,7 +156,7 @@ test("a loop that stopped is drawn in its last pass's tone, and that pass's tick
 test("a loop of 130 passes is one segment of the window it is drawn from", async () => {
   await openPage(`${YARD}/transfer/${LONG}`);
   await until(() => steps().length > 0, "the steps never drew");
-  expect(steps.names()).toEqual(["Place to Weigh · 125 passes shown"]);
+  expect(steps.names()).toEqual(["Place to Weigh ×125 shown"]);
   expect(steps.passes(0)).toHaveLength(125);
   // A tally's box is only its number: its tick is left unnamed, and knobas says it (#2962).
   expect(steps.passes(0)[0]!.says).toBe("pass 6");
@@ -130,7 +171,7 @@ test("a pass that names no view state draws a tick no press reaches, and says it
   };
   await openPage(`${YARD}/somewhere`, (handlers) => ({ ...handlers, page_view: () => view }));
   await until(() => steps().length === 1, "the steps never drew");
-  expect(steps.names()).toEqual(["Weigh · 1 pass"]);
+  expect(steps.names()).toEqual(["Weigh ×1"]);
   expect(steps()).toEqual([{ tip: "Weigh, done", pressable: true }]);
   expect(steps.passes(0)).toEqual([{ says: "B01", drawn: "ok", opens: null }]);
 });

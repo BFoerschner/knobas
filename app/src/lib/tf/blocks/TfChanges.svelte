@@ -4,6 +4,7 @@
 
   - **A folded row**: the step's number, its name with its kind, *Began*, *Took*, the names of the item's values it set,
     and its writes counted in the three groups' tints and signs (`→ 5 ← 1 = 1`). Knobas counts; the adapter hands nothing.
+    A legend at the bar's right says what each tint is (#2976).
   - **Open**, its writes in order: *At*, *What*, *Name*, *Value*, *Before*. A loop folds once more: it opens to its
     passes that wrote something, each with its own counts, between its own writes, and a pass opens to its writes. A
     loop that ran once, and one that found nothing, open straight to their writes.
@@ -28,7 +29,7 @@
   import { isLoop, openRow, stepRows, walk, whenWords, type StepRow } from "./step-by-step";
   import { joinStepKeys, keepInView, runNow, stepPick } from "./step-pick.svelte";
   import { stepHead, stepHeads, stepKeys, when as whenCell } from "./TfStepRow.svelte";
-  import { columnWords, type ValuesBlock } from "./values-by-step";
+  import { columnWords, ownWords, type ValuesBlock } from "./values-by-step";
   import TfWindowPart from "./TfWindowPart.svelte";
   import { DRAWN, narrowed, rowPressed, type Change, type OpenHistory } from "./values-views";
 
@@ -206,7 +207,7 @@
   <div class="tf-fbar tf-chg-bar">
     <div class="tf-seg" role="group" aria-label="Which writes">
       <button type="button" aria-pressed={!switches.own} onclick={() => flip("own", false)}>Everything</button>
-      <button type="button" aria-pressed={switches.own} onclick={() => flip("own", true)}>The {item}'s values</button>
+      <button type="button" aria-pressed={switches.own} onclick={() => flip("own", true)}>{ownWords(block, item).choice}</button>
     </div>
     <!-- Its words are this block's own and narrow what is drawn alone, so a read lands under them (`data-own-words`). -->
     <label class="tf-fsearch"
@@ -220,6 +221,12 @@
     <span class="tf-vbs-says tf-chg-count">{shownWords(shown.length, changes.length)}</span>
     {#if keys !== null && listing}{@render stepKeys(keys)}{/if}
     {#if block.window !== undefined}<TfWindowPart part={block.window} earlier={block.earlier} later={block.later} hrefAt={place?.hrefAt ?? null} />{/if}
+    <!-- What the three tints say (#2976), each by its sign and words besides its tint, at the bar's right. -->
+    <ul class="tf-chg-legend" aria-label="What the counts' tints say">
+      {#each GROUPS as [group, mark, word] (group)}
+        <li><span class="tf-chg-n tf-chg-{group}" aria-hidden="true">{mark}</span> {group === "set" ? `${word} in the ${item}` : word}</li>
+      {/each}
+    </ul>
   </div>
   {#if folded.length === 0}
     <p class="tf-item-meta">{changes.length === 0 ? "Nothing was written yet." : filtering ? `No write to a name with “${filter.trim()}” in it.` : "No step set a value of its own."}</p>

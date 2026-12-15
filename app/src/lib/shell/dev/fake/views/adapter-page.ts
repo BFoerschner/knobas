@@ -57,7 +57,7 @@ import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, 
 import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF, type YardAnswer } from "./lane-settings";
-import { AT_ONCE, COUNT, TALLY, courseOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { AT_ONCE, COUNT, TALLY, courseOf, loopLine, openedOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -771,6 +771,28 @@ function openingAt(at: number, trace: Entry[], shown: Shown): Record<string, str
 }
 
 /**
+ * The steps bar `bar` as the transfer's tab `tab` draws it (#2976), as the fixture's `on_changes`: on *Changes* each step
+ * and pass opens that tab at itself, by the value *Changes* picks it by, so knobas marks the one the address stands on.
+ */
+function onChanges(bar: ViewBlock, tab: string | undefined, flow: string, trace: Entry[]): ViewBlock {
+  if (tab !== CHANGES_TAB || bar.type !== "steps") return bar;
+  const entry = (state: Record<string, string[]> | undefined) => (state?.["entry"]?.[0] === undefined ? undefined : Number(state["entry"][0]));
+  const at = (step: string) => ({ tab: [CHANGES_TAB], [STEP_PICK]: [step] });
+  const steps = bar.steps.map((step): Step => {
+    const first = entry(step.state);
+    const opened = first === undefined ? null : openedOf(flow, trace, first);
+    if (opened === null) return step;
+    const several = (opened.looped?.passes ?? 0) > 1;
+    const passes = step.passes?.map((pass) => {
+      const its = entry(pass.state);
+      return its === undefined ? pass : { ...pass, state: at(several ? `${opened.first}/${its}` : String(opened.first)) };
+    });
+    return { ...step, state: at(String(opened.first)), ...(passes === undefined ? {} : { passes }) };
+  });
+  return { ...bar, steps };
+}
+
+/**
  * A transfer's steps bar (#2792), as the fixture's `steps`: a segment per step the entries `shown` fall in, one for a
  * loop's passes however many, with a tick for each (#2865). Each before the last passed, the last is toned by how the
  * trace ends after it (or running), and each opens *Trace* at its first entry shown.
@@ -784,13 +806,17 @@ function stepsOf(trace: Entry[], one: Transfer, shown: Shown): ViewBlock {
   for (const span of spansOf(trace, shown.first, shown.end - 1)) {
     const state = openingAt(span.first, trace, shown);
     if (span.pass === null || repeats === null) {
-      steps.push({ name: span.label, tone: span.tone, tip: tip(`${span.label}, step ${span.step} of ${names.length}`, span), state });
+      // A loop says what it runs over (#2976): *Lash*, a loop of one pass, hands that pass, *Seal*, which found nothing, none.
+      const line = loopLine(span.label);
+      const passes = span.label === "Lash" ? [{ label: "gang 1", tone: span.tone, state }] : undefined;
+      steps.push({ name: span.label, tone: span.tone, tip: tip(`${span.label}, step ${span.step} of ${names.length}`, span), state, ...(line === undefined ? {} : { loop: line, ...(passes === undefined ? {} : { passes }) }) });
       looped = false;
       continue;
     }
     const [from, to] = repeats;
     const name = `${names[from - 1]} to ${names[to - 1]}`;
-    if (!looped) steps.push({ name, tone: span.tone, tip: "", state, passes: [] });
+    const line = loopLine(one.about.flow);
+    if (!looped) steps.push({ name, tone: span.tone, tip: "", state, passes: [], ...(line === undefined ? {} : { loop: line }) });
     looped = true;
     const loop = steps.at(-1)!;
     loop.tone = span.tone;
@@ -1090,7 +1116,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
         // Its flow's picture (#2866), as the fixture's 1.14.0 build names it.
         { name: "Diagram", key: "tab", value: DIAGRAM_TAB },
       ] }),
-    ...(trace === null ? [] : [stepsOf(trace, found, shown)]),
+    ...(trace === null ? [] : [onChanges(stepsOf(trace, found, shown), tab, found.about.flow, trace)]),
     // Its picture as a dialog (#2949), on every tab, as the fixture's 1.16.0 build sends it.
     ...(trace === null ? [] : [modelOf(key, found.about.flow, trace)].filter((block) => block !== null)),
     ...(tab === "trace"

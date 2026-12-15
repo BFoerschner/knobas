@@ -124,6 +124,10 @@
 /* A passing step is quiet (its tint with ink words), so a failed or running step is the only loud thing on the bar. */
 .tf-stepsbar { margin: 0 22px 14px; height: 30px; border-radius: 5px; overflow: hidden; }
 .tf-stepsbar > svg { display: block; }
+/* A *Steps* block's bar keeps 3 px under its segments for the line under the open step (#2976), from its first frame:
+   its empty room too. */
+.tf-stepsbar.tf-sbmarks { height: 33px; }
+.tf-sbcur { fill: var(--ink); }
 /* Its room while the log is read, and where the log has no steps: a quiet outline, its words muted (the nothing-moves pass). */
 .tf-stepsbar.tf-sbnone { box-sizing: border-box; border: 1px solid var(--rule); display: flex; align-items: center; padding: 0 10px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 /* What part of a longer whole the bar is drawn from (#2861, a *Steps* block's alone): a quiet line at its start. */

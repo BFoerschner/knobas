@@ -626,6 +626,7 @@
     // *Step by step* takes `J`, `K`, `↑` and `↓` from the items while it is drawn (#2943), which `⇧J` and `⇧K` walk then.
     steps: {
       walks: () => source !== undefined && walkOn(section, source.id, place.path) !== null,
+      model: () => model?.dialog ?? null,
       join: (steps) => {
         stepLists.push(steps);
         return () => stepLists.splice(stepLists.indexOf(steps), 1);

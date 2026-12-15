@@ -92,6 +92,17 @@ pub(crate) const WINDOW_LINKS_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a page's blocks say the words of #2976: a step of
+/// a steps bar its `loop`, a values by step block its `values`, a picture
+/// drawn as a dialog its `heading`, and a table's instant column its
+/// `grain`. A component built [`Version::before`] it has each dropped
+/// ([`trim_words`]), so it draws as before.
+pub(crate) const WORDS_FROM: Version = Version {
+    major: 1,
+    minor: 17,
+    patch: 0,
+};
+
 /// The version from which a picture block says its `dialog` and a mark its
 /// `detail` (spec #2939, #2949): a component built [`Version::before`] it
 /// has both dropped ([`trim_pictures`]), so its picture is drawn inline.
@@ -430,13 +441,14 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]),
 /// a picture's dialog ([`trim_pictures`]), and a form's ask and address
 /// after ([`trim_forms`]); before 1.17.0, a values by step block's window
-/// links ([`trim_window_links`]).
+/// links ([`trim_window_links`]) and the words of #2976 ([`trim_words`]).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     trim_pictures(version, view);
     trim_steps(version, view);
     trim_runs(version, view);
     trim_window_links(version, view);
+    trim_words(version, view);
     trim_forms(version, view);
     if version.before(CELLS_FROM) {
         view.each_block_mut(|block| {
@@ -521,6 +533,25 @@ fn trim_window_links(version: Version, view: &mut SourceView) {
         if let Block::ValuesByStep { earlier, later, .. } = block {
             (*earlier, *later) = (None, None);
         }
+    });
+}
+
+/// [`trim_view`] for the words of #2976: before [`WORDS_FROM`] a step's
+/// `loop`, a values by step block's `values`, a picture's `heading` and a
+/// table column's `grain` are dropped, so each draws as before.
+fn trim_words(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(WORDS_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| match block {
+        Block::Steps { steps, .. } => steps.iter_mut().for_each(|step| step.looped = None),
+        Block::ValuesByStep { values, .. } => *values = None,
+        Block::Picture { heading, .. } => *heading = None,
+        Block::Table { columns, .. } => {
+            columns.iter_mut().for_each(|column| column.grain = None);
+        }
+        _ => {}
     });
 }
 
@@ -1036,6 +1067,56 @@ mod tests {
         let mut view = ticks(unnamed.clone());
         trim_view(STEPS_FROM, &mut view);
         assert_eq!(view, ticks(unnamed));
+    }
+
+    /// The words of #2976 are 1.17.0: a 1.16.0 component's step says no
+    /// `loop`, its values by step block no `values`, its dialog no
+    /// `heading` and its instant column no `grain`, each dropped and the
+    /// rest kept; a 1.17.0 component keeps all four.
+    #[test]
+    fn a_component_before_1_17_says_none_of_the_words_of_2976() {
+        use knobas_source::view::Block;
+        let worded = || {
+            let blocks = serde_json::json!([
+                { "type": "steps", "steps": [
+                    { "name": "Seal", "tone": "ok", "tip": "Seal, step", "loop": "once for each hold" },
+                ] },
+                { "type": "values_by_step", "columns": [], "writes": [], "values": "Process variables" },
+                { "type": "picture", "dialog": "Model", "heading": "The model, version 12",
+                  "file": { "key": "model-load", "path": "Load/model", "content_type": "image/svg+xml",
+                            "unchanging": true } },
+                { "type": "table", "empty": "None.", "no_match": null, "rows": [],
+                  "columns": [{ "label": "Logged", "kind": "instant", "grain": "second" }] },
+            ]);
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Run".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: serde_json::from_value(blocks).expect("the blocks"),
+                }],
+            }])
+        };
+        let mut view = worded();
+        trim_view(
+            Version {
+                major: 1,
+                minor: 16,
+                patch: 0,
+            },
+            &mut view,
+        );
+        let json = serde_json::to_value(&view).expect("json");
+        let blocks = &json["sections"][0]["blocks"][0]["blocks"];
+        assert_eq!(blocks[0]["steps"][0].get("loop"), None, "{json}");
+        assert_eq!(blocks[1].get("values"), None, "{json}");
+        assert_eq!(blocks[2].get("heading"), None, "{json}");
+        assert_eq!(blocks[2]["dialog"], "Model", "the rest kept: {json}");
+        assert_eq!(blocks[3]["columns"][0].get("grain"), None, "{json}");
+        let mut view = worded();
+        trim_view(WORDS_FROM, &mut view);
+        assert_eq!(view, worded());
     }
 
     /// A picture drawn as a dialog, a mark with a detail (spec #2939, #2949).

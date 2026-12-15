@@ -1,6 +1,7 @@
 <!--
   An adapter page's table (spec #2719, #2732): the columns the adapter names, each of a kind, and rows of typed values
-  the shell says in its own words, the same words as on Builds: an instant as a run's time, a duration as a run's
+  the shell says in its own words, the same words as on Builds: an instant as a run's time (to the second where its
+  column's `grain` says `second`, #2976), a duration as a run's
   length, a size as an artifact's. A state is drawn by its tone as the Builds rail's glyph; steps are a mark each up to
   ten, then a bar that fills with *step n of m* beside it.
 
@@ -99,7 +100,7 @@
   import TfRunGlyph from "../builds/TfRunGlyph.svelte";
   import { thousands } from "../counted";
   import { stateWord } from "../state-word";
-  import { clockLabel, runLengthLabel } from "../../time/format";
+  import { clockLabel, runLengthLabel, secondLabel } from "../../time/format";
   import TfStateChip from "../TfStateChip.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
@@ -465,7 +466,8 @@
   {:else if value.type === "number"}
     {thousands(value.number)}
   {:else if value.type === "instant"}
-    <time datetime={value.at}>{clockLabel(value.at, new Date(), true)}</time>
+    <!-- To the second where its column says so (#2976): a server's log, five events in a minute. -->
+    <time datetime={value.at}>{columns[c]?.grain === "second" ? secondLabel(value.at, new Date(), true) : clockLabel(value.at, new Date(), true)}</time>
   {:else if value.type === "duration"}
     {#if value.since !== null}
       <span class="tf-vt-running">{runLengthLabel(elapsedSeconds(value.since, runClock.now))}</span>

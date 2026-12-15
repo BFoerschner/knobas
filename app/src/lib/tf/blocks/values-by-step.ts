@@ -6,10 +6,21 @@
  * A **row** is a name together with its line: two paths of an item may each hold a local value of the same name. A
  * **column** is meant by its place in the block's columns, from 0; `-1` is before the first one.
  */
+import { inSentence } from "../adapter-page/address";
 import type { EarlierLink, HeldValue, ValueColumn, ValueRun, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
 import { thousands } from "../counted";
 import { labelOrPass } from "../pass-name";
 import { cutTo, heldBy, runsOf } from "./runs";
+
+/**
+ * What the item's own values are called (#2976): by the kind, *Values of the transfer*, or by the source's own word where
+ * the block hands one (`values`, *Process variables*), as written. `heading` heads *Step by step*'s panel and is its
+ * switch, `title` is the switch's title, `choice` is *Changes*' choice of writes. A step's groups keep the kind's word.
+ */
+export function ownWords({ values }: { values?: string | undefined }, item: string): { heading: string; title: string; choice: string } {
+  if (values === undefined) return { heading: `Values of the ${item}`, title: `Show the ${item}'s values beside the steps`, choice: `The ${item}'s values` };
+  return { heading: values, title: `Show the ${inSentence(values)} beside the steps`, choice: values };
+}
 
 /** The block, as the adapter sends it. */
 export type ValuesBlock = Extract<ViewBlock, { type: "values_by_step" }>;

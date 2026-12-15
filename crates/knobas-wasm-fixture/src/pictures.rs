@@ -132,7 +132,9 @@ const DIALOG: &str = "Model";
 /// opening that step (`step`, a loop's three marks the loop) on the tab
 /// open, and saying in its detail its kind, when it began, and for a loop
 /// how many passes ran it and the loop it called, a chip opening the loop on
-/// *Variables*. Where the boxes don't fit, no marks, as inline. `None` for a
+/// *Variables*. Headed in words of its own beside the button's from the
+/// 1.17.0 build on (#2976).
+/// Where the boxes don't fit, no marks, as inline. `None` for a
 /// flow with no picture and in an older build.
 pub(crate) fn model(transfer: &str, flow: &str, trace: &[lanes::Entry]) -> Option<Value> {
     if !cfg!(since_1_16) {
@@ -146,6 +148,9 @@ pub(crate) fn model(transfer: &str, flow: &str, trace: &[lanes::Entry]) -> Optio
             "content_type": "image/png", "size": picture.bytes.len(), "unchanging": true,
         },
     });
+    if cfg!(since_1_17) {
+        block["heading"] = json!(format!("The {flow} flow, as the yard runs it"));
+    }
     let steps = lanes::Course::of(flow).map_or(0, |course| course.steps.len());
     if !fits(picture, steps) {
         return Some(block);

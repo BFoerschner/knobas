@@ -151,6 +151,20 @@ export function stampLabel(iso: string, now: Date = new Date(), bare = false): s
   return dayWord(at, now) === null && !thisPastWeek(at, now) ? `${dateWords(at, now)} ${clockOf(at)}` : clockLabel(iso, now, bare);
 }
 
+/**
+ * {@link stampLabel}'s ladder said to the second, for an adapter table's column whose `grain` is `second` (#2976), as a
+ * server's log needs where five events share a minute: `11:30:12`, `yesterday 16:05:09`, `Wed 14:32:40`, `4 Nov
+ * 14:32:40`. Never the millisecond: a record read that finely is a timeline. `""` for an instant that is not one.
+ */
+export function secondLabel(iso: string, now: Date = new Date(), bare = false): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const clock = `${clockOf(at)}:${pad(at.getSeconds())}`;
+  const word = dayWord(at, now);
+  if (word !== null) return bare && word === "today" ? clock : `${word} ${clock}`;
+  return `${thisPastWeek(at, now) ? DAYS[at.getDay()] : dateWords(at, now)} ${clock}`;
+}
+
 /** The time alone, for a row under a heading that already names its day (F-049). `""` for an instant that is not one. */
 export function timeLabel(iso: string): string {
   const at = new Date(iso);

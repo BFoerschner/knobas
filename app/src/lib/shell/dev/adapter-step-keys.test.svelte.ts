@@ -44,7 +44,7 @@ test("J, K, ↓ and ↑ open the next and the previous step, stop at the ends, w
   await new Promise((done) => setTimeout(done, 30));
   expect(stepByStep.open(), "J stops at the last").toBe("5");
   expect(reads, "a walk asks the source nothing").toEqual([]);
-  expect(strip(), "opened from no list: the step keys alone").toBe("J K step");
+  expect(strip(), "opened from no list: the step keys alone, and M for the model the view holds (#2976)").toBe("J K step M model");
 });
 
 test("presses faster than the address lands each move one step", async () => {
@@ -68,7 +68,7 @@ test("⇧J and ⇧K walk the yard's transfers on Variables and keep the tab; on 
   await until(() => location.hash === `${YARD}/transfer/${LOAD}` && tab("variables") !== null, "the transfer never opened");
   press(tab("variables")!);
   await until(() => stepByStep().length === 5, "the steps never drew");
-  expect(strip()).toBe("J K step ⇧J ⇧K row");
+  expect(strip()).toBe("J K step ⇧J ⇧K row M model");
 
   key("J", { shiftKey: true });
   expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=variables`);
@@ -76,7 +76,7 @@ test("⇧J and ⇧K walk the yard's transfers on Variables and keep the tab; on 
   key("K", { shiftKey: true });
   expect(location.hash).toBe(`${YARD}/transfer/${LOAD}?tab=variables`);
   await until(() => stepByStep().length === 5, "the transfer before never drew");
-  await until(() => strip() === "J K step ⇧J ⇧K row", `after ⇧K: ${strip()}`);
+  await until(() => strip() === "J K step ⇧J ⇧K row M model", `after ⇧K: ${strip()}`);
 
   // On *Trace* plain `J` walks the transfers, as it does on every tab without *Step by step*.
   press(tab("trace")!);

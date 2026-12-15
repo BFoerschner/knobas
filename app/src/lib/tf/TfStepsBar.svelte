@@ -9,6 +9,10 @@
   of `Tab`, the last pass' until the reader walks them with `←` `→` `Home` `End`. With no segments, the bar keeps its room
   as a quiet outline, saying `empty` once there is something to say. A bar drawn from a part of a longer whole says which
   (`part`, #2861) in a quiet line at its start, beside its segments, so it takes no height.
+
+  **The open step** (#2976): where the caller says which segments are open (`current`, a *Steps* block's), a 2 px line in
+  the ink stands under each, in room the bar keeps under its segments from its first frame, and the segment's link and
+  an open pass's tick say `aria-current="step"`. Builds' bar marks none and keeps no such room.
 -->
 <script lang="ts" generics="T extends BarSegment">
   import { fitLabel } from "./time/day-view";
@@ -22,6 +26,7 @@
     held = false,
     part = null,
     passHref = () => null,
+    current = null,
   }: {
     /** The steps in order, placed in percent of the bar; the bar fits them to its width. */
     segments: readonly T[];
@@ -35,7 +40,11 @@
     part?: string | null;
     /** Where a press on the tick of pass `pass` (from 0) of a loop leads; `null` draws a tick no press reaches. */
     passHref?: (segment: T, pass: number) => string | null;
+    /** Whether a segment is open, and which of its passes: `null` for a bar that marks none (Builds'). */
+    current?: ((segment: T) => { open: boolean; passes: ReadonlySet<number> }) | null;
   } = $props();
+  /** The height of the segments; a bar that marks its open step keeps 3 px under them for the line. */
+  const SEGMENTS = 30;
 
   let barPx = $state(0);
   let pen: CanvasRenderingContext2D | null = null;
@@ -99,7 +108,7 @@
 
 {#snippet face(segment: T, i: number)}
   <title>{segment.tip}</title>
-  <svg x={`${segment.x}%`} width={`${segment.width}%`} height="100%" aria-hidden="true">
+  <svg x={`${segment.x}%`} width={`${segment.width}%`} height={SEGMENTS} aria-hidden="true">
     <rect class={`tf-sbseg tf-${segment.state}`} width="100%" height="100%" />
     {#if i > 0}<rect class="tf-sbgap" width="2" height="100%" />{/if}
     {#if stepLabel(segment.name, segment.width) !== null}<text class:tf-sbcmd={isCommand(segment.name)} x="10" y="19">{stepLabel(segment.name, segment.width)}</text>{/if}
@@ -113,7 +122,8 @@
   {@const gaps = apart(segment, passes.length)}
   {@const hrefs = passes.map((_, p) => passHref(segment, p))}
   {@const stop = stopOf(loop, hrefs)}
-  <svg role="group" aria-label={segment.name} x={`${segment.x}%`} width={`${segment.width}%`} height="100%">
+  {@const open = current?.(segment).passes ?? new Set<number>()}
+  <svg role="group" aria-label={segment.name} x={`${segment.x}%`} width={`${segment.width}%`} height={SEGMENTS}>
     <rect class="tf-sbstrip" y="23" width="100%" height="7" />
     {#each passes as pass, p (p)}
       {@const href = hrefs[p] ?? null}
@@ -123,7 +133,7 @@
         <rect class={`tf-sbtick tf-${pass.state}`} x={`${p * each}%`} y={pass.state === "ok" ? 27 : 24} width={`${each}%`} height={pass.state === "ok" ? 3 : 6} />
         {#if gaps && p > 0}<rect class="tf-sbstrip" x={`${p * each}%`} y="23" width="1" height="7" />{/if}
       {/snippet}
-      {#if href !== null}<a {href} aria-label={pass.tip} tabindex={p === stop ? 0 : -1} onkeydown={walk} onfocus={() => (stops[loop] = p)}>{@render tick()}</a>{:else}<g role="img" aria-label={pass.tip}>{@render tick()}</g>{/if}
+      {#if href !== null}<a {href} aria-label={pass.tip} aria-current={open.has(p) ? "step" : undefined} tabindex={p === stop ? 0 : -1} onkeydown={walk} onfocus={() => (stops[loop] = p)}>{@render tick()}</a>{:else}<g role="img" aria-label={pass.tip}>{@render tick()}</g>{/if}
     {/each}
   </svg>
 {/snippet}
@@ -136,12 +146,14 @@
 
 {#snippet bar()}
   {#if fitted.length > 0}
-    <div class="tf-stepsbar" class:tf-heldbelow={held} {@attach measureBar}>
-      <svg role="group" aria-label="Steps" width="100%" height="30">
+    <div class="tf-stepsbar" class:tf-heldbelow={held} class:tf-sbmarks={current !== null} {@attach measureBar}>
+      <svg role="group" aria-label="Steps" width="100%" height={current === null ? SEGMENTS : SEGMENTS + 3}>
         {#each fitted as segment, i (i)}
           {@const to = link(segment)}
+          {@const on = current?.(segment).open ?? false}
+          {#if on}<rect class="tf-sbcur" x={`${segment.x}%`} y={SEGMENTS + 1} width={`${segment.width}%`} height="2" />{/if}
           {#if to !== null}
-            <a href={to.href} aria-label={segment.tip} onclick={to.onclick}>{@render face(segment, i)}</a>
+            <a href={to.href} aria-label={segment.tip} aria-current={on ? "step" : undefined} onclick={to.onclick}>{@render face(segment, i)}</a>
           {:else}
             <g role="img" aria-label={segment.tip}>{@render face(segment, i)}</g>
           {/if}
@@ -152,6 +164,6 @@
   {:else}
     <!-- The bar's room from the first frame (the nothing-moves pass, 2026-11-17): the run page's log is read live from the
          source, and the bar landing with it pushed the run's panels 29 px down. An empty track while it reads, then what it found. -->
-    <div class="tf-stepsbar tf-sbnone" class:tf-heldbelow={held}>{#if empty !== null}<span>{empty}</span>{/if}</div>
+    <div class="tf-stepsbar tf-sbnone" class:tf-heldbelow={held} class:tf-sbmarks={current !== null}>{#if empty !== null}<span>{empty}</span>{/if}</div>
   {/if}
 {/snippet}

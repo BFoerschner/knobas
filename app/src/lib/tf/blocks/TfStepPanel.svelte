@@ -6,7 +6,7 @@
   as the block's other views draw one.
 
   With a loop or one of its passes open, the names it keeps follow in a section of their own, *The loop's own, kept by
-  the engine* (#2947). A list is one row with its count of entries, each at its place, in either.
+  the engine* (#2947). A list is one row with its count of entries, each at its place, the entries wrapped in rows, in either.
 -->
 <script lang="ts">
   import type { PageLink } from "../../ipc/entity";
@@ -18,19 +18,19 @@
 
   let {
     panel,
-    item,
+    heading,
     hrefOf,
   }: {
     panel: Panel;
-    /** The word of the item's kind, which the heading names it by: *Values of the transfer*. */
-    item: string;
+    /** What the item's own values are called (`ownWords`, #2976): *Values of the transfer*, or the source's *Process variables*. */
+    heading: string;
     hrefOf: (opens: PageLink) => string | null;
   } = $props();
 </script>
 
-<aside class="tf-sbs-panel" aria-label="Values of the {item}">
+<aside class="tf-sbs-panel" aria-label={heading}>
   <header>
-    <h3>Values of the {item}</h3>
+    <h3>{heading}</h3>
     <span class="tf-sbs-as">{panel.heading}</span>
   </header>
   {#if panel.values.length === 0}
@@ -54,9 +54,11 @@
   <ul class="tf-sbs-pvalues">
     {#each list as one (one.name)}
       {@const since = one.here ? "set here" : one.unset ? "not set yet" : one.since}
+      {@const said = one.list === null ? since : `${counted(one.list.length, "entry", "entries", thousands)}, ${since}`}
       <li class={{ "tf-sbs-here": one.here }}>
         <span class="tf-sbs-pname tf-mono">{one.name}{#if one.key}{" "}<span class="tf-sbs-key">key</span>{/if}</span>
-        <span class="tf-sbs-since">{one.list === null ? since : `${counted(one.list.length, "entry", "entries", thousands)}, ${since}`}</span>
+        <!-- Where it is cut, its title says it whole. -->
+        <span class="tf-sbs-since" title={said}>{said}</span>
         {#if one.list !== null}
           <div class="tf-sbs-plist">
             {#each one.list as entry, n (entry.at)}{#if n > 0}{" "}{/if}<span class="tf-sbs-entry" title={tipWords(entry.value)}><span class="tf-mono tf-dim">[{entry.at}]</span>{" "}{@render held(entry.value, hrefOf, DRAWN)}</span>{/each}

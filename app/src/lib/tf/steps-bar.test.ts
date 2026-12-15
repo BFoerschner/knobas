@@ -1,10 +1,11 @@
 /** The steps bar's fitting of step names to its width (#1003; shared since #2791). */
 import { expect, test } from "vitest";
 
+import type { Step } from "../ipc/entity";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { blockSegments, fitSteps, isCommand, MARKED, SEGMENT_FILL, TONE_SEGMENT, type SegmentState } from "./steps-bar";
+import { blockSegments, fitSteps, openSteps, isCommand, MARKED, SEGMENT_FILL, TONE_SEGMENT, type SegmentState } from "./steps-bar";
 import { KNOBAS } from "./theme/app-derive";
 import { APART } from "./theme/app-check";
 import { deltaE, simulate } from "./theme/colour";
@@ -101,16 +102,17 @@ test("a loop shares the bar by the root of its passes, so a hundred of them leav
   // The root of 64 passes is 8 shares beside the two of one each; the loop stands in its last pass's tone.
   expect(segments.map(({ name, state, x, width, passes }) => [name, state, x, width, passes?.length])).toEqual([
     ["Open", "ok", 0, 10, undefined],
-    ["Scan · 64 passes", "err", 10, 80, 64],
+    ["Scan ×64", "err", 10, 80, 64],
     ["Close", "ok", 90, 10, undefined],
   ]);
 });
 
 test("a loop drawn from a part of a longer whole says how many of its passes are shown", () => {
   const loop = (n: number) => [{ name: "Place to Weigh", tone: "ok" as const, tip: "", passes: Array.from({ length: n }, () => ({ label: "6", tone: "ok" as const })) }];
-  expect(blockSegments(loop(125), true)[0]!.name).toBe("Place to Weigh · 125 passes shown");
-  expect(blockSegments(loop(1), true)[0]!.name).toBe("Place to Weigh · 1 pass shown");
-  expect(blockSegments(loop(125))[0]!.name).toBe("Place to Weigh · 125 passes");
+  // As *Step by step*'s row says how often a loop ran (#2976).
+  expect(blockSegments(loop(125), true)[0]!.name).toBe("Place to Weigh ×125 shown");
+  expect(blockSegments(loop(1), true)[0]!.name).toBe("Place to Weigh ×1 shown");
+  expect(blockSegments(loop(1250))[0]!.name).toBe("Place to Weigh ×1,250");
 });
 
 test("a Steps block's steps share the bar equally before fitting, in order, each its tip (#2792)", () => {
@@ -126,4 +128,30 @@ test("a Steps block's steps share the bar equally before fitting, in order, each
     ["Seal", "run", "Seal, running", 50, 25],
     ["Sail", "warn", "Sail, waiting", 75, 25],
   ]);
+});
+
+test("a step the adapter says is a loop is one, though it ran no pass: ×0 in its own tone, its loop said after its tip (#2976)", () => {
+  const [seal, lash] = blockSegments([
+    { name: "Seal", tone: "ok", tip: "Seal, step 4 of 5", loop: "once for each customs hold" },
+    { name: "Lash", tone: "ok", tip: "Lash, step 3 of 5", loop: "once for each lashing gang", passes: [{ label: "gang 1", tone: "warn" }] },
+  ]);
+  expect([seal!.name, seal!.state, seal!.tip, seal!.passes]).toEqual(["Seal ×0", "ok", "Seal, step 4 of 5 · once for each customs hold", undefined]);
+  expect([lash!.name, lash!.state, lash!.tip, lash!.passes?.length]).toEqual(["Lash ×1", "warn", "Lash, step 3 of 5 · once for each lashing gang", 1]);
+  expect(seal!.width, "one share each").toBe(50);
+});
+
+test("the open step is the one whose every key the address holds, or whose pass's is (#2976)", () => {
+  const steps: Step[] = [
+    { name: "Open", tone: "ok", tip: "", state: { tab: ["changes"], step: ["0"] } },
+    { name: "Count", tone: "ok", tip: "", state: { tab: ["changes"], step: ["1"] }, passes: [
+      { label: "B01", tone: "ok", state: { tab: ["changes"], step: ["1/2"] } },
+      { label: "B02", tone: "ok", state: { tab: ["changes"], step: ["1/5"] } },
+    ] },
+    { name: "Close", tone: "ok", tip: "" },
+  ];
+  const named = (open: Set<unknown>) => steps.flatMap((step) => [open.has(step) ? step.name : [], ...(step.passes ?? []).map((pass) => (open.has(pass) ? pass.label! : []))]).flat();
+  expect(named(openSteps(steps, { tab: ["changes"], step: ["0"] }))).toEqual(["Open"]);
+  expect(named(openSteps(steps, { tab: ["changes"], step: ["1/5"] }))).toEqual(["B02"]);
+  expect(named(openSteps(steps, { tab: ["trace"], step: ["0"] })), "on another tab, none").toEqual([]);
+  expect(named(openSteps(steps, {})), "a step that names nothing is never open").toEqual([]);
 });

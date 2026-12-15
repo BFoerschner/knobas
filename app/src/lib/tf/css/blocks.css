@@ -86,22 +86,29 @@
 .tf-vt-span-v.tf-vt-span-run { fill: color-mix(in srgb, var(--info) 18%, transparent); stroke: var(--info); stroke-width: 1px; }
 .tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
 .tf-vt-span-piece { fill: var(--ink-2); }
-/* A chip in two parts (spec #2939, #2941, `TfChip.svelte`): its context quiet and upright in the text's weight, a mark,
-   then its name in the chip's weight, and its count in tabular figures (a count is the interface face, not code's). A gone one is slanted with a dashed edge. */
+/* A chip in two parts (spec #2939, #2941, `TfChip.svelte`): its context quiet and upright in the text's weight on a
+   neutral tint to the chip's left edge, a rule, then its name in the chip's weight, and its count in tabular figures (a
+   count is the interface face, not code's) (#2976). The tint is mixed from the sheet and the ink, never a tone. A gone
+   one is slanted with a dashed edge and a dashed rule, on no tint. */
 .tf-cchip {
-  display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; padding: 1px 7px; border: 1px solid var(--rule);
+  display: inline-flex; align-items: stretch; min-width: 0; max-width: 100%; overflow: hidden; border: 1px solid var(--rule);
   border-radius: 3px; background: var(--sheet-2); color: var(--ink); font-size: calc(var(--t-xs) * var(--fs)); white-space: nowrap;
   text-decoration: none; vertical-align: middle;
 }
+.tf-cchip > * { padding-block: 1px; }
 a.tf-cchip:hover { border-color: var(--ink-2); }
 /* Short of room, the quiet context gives way first, so the name stays read the longest. */
-.tf-cchip-ctx { flex: 0 1000 auto; min-width: 1.5em; color: var(--ink-2); font-weight: 400; }
-.tf-cchip-mark { flex: none; color: var(--ink-2); }
-.tf-cchip-name { flex: 0 1 auto; min-width: 0; font-weight: 600; }
-.tf-cchip-n { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.tf-cchip-ctx {
+  flex: 0 1000 auto; min-width: 1.5em; padding-inline: 7px 6px; border-right: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--ink) 6%, var(--sheet-2)); color: var(--ink-2); font-weight: 400;
+}
+.tf-cchip-name { flex: 0 1 auto; min-width: 0; padding-inline: 6px 7px; font-weight: 600; }
+.tf-cchip-name:first-child { padding-left: 7px; }
+.tf-cchip-name:has(+ .tf-cchip-n) { padding-right: 5px; }
+.tf-cchip-n { flex: none; padding-right: 7px; font-variant-numeric: tabular-nums; color: var(--ink-2); }
 .tf-cchip.tf-cchip-gone { border-style: dashed; background: transparent; }
 /* The slant leans past the box, and the cut clips it: room for the last letter's lean. */
-.tf-cchip-gone .tf-cchip-ctx { font-style: italic; padding-inline-end: 0.2em; }
+.tf-cchip-gone .tf-cchip-ctx { border-right-style: dashed; background: transparent; font-style: italic; padding-inline-end: 0.2em; }
 
 /* ---------- An adapter page's filters (#2734, `TfBlockFilters.svelte`): the page's filter bar, as every list's ---------- */
 /* In the page's body, under its head: a band of its own, not the sticky one a list page holds at its top. */
@@ -333,13 +340,21 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-num { width: 44px; color: var(--ink-2); }
 .tf-sbs-t { width: 104px; text-align: right; font-variant-numeric: tabular-nums; }
 .tf-sbs-table th.tf-sbs-t { text-align: right; }
-.tf-sbs-run { width: 22%; }
+/* *Of the run* and *It called* leave the step's name its room (#2976: a 36-character name was cut at 1,900 px wide). */
+.tf-sbs-run { width: 17%; }
 .tf-sbs-row { cursor: pointer; }
-.tf-sbs-row:hover > * { background: var(--sheet-2); }
 .tf-sbs-row.tf-sbs-on > * { background: var(--sheet-2); border-bottom-color: transparent; }
 .tf-sbs-row.tf-sbs-on > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
 .tf-sbs-name { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .tf-sbs-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+/* A step's head (#2976): its name whole first, in the heavy weight, then how often a loop ran, then its kind, quiet and in
+   the text's weight, which gives way first where the column is short. A row's header cell is no heavier than the text. */
+.tf-sbs-table tbody th { font-weight: var(--wt-ui, 400); }
+.tf-sbs-table tbody th .tf-sbs-name { font-weight: 600; }
+.tf-sbs-head { display: flex; align-items: baseline; gap: 5px; min-width: 0; }
+.tf-sbs-head > .tf-sbs-name { flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-sbs-head > .tf-sbs-times { flex: none; }
+.tf-sbs-kind { flex: 0 1000 auto; min-width: 0; overflow: hidden; color: var(--ink-2); font-weight: var(--wt-ui, 400); text-overflow: ellipsis; white-space: nowrap; }
 .tf-sbs-row.tf-sbs-err .tf-sbs-name { color: var(--err); }
 .tf-sbs-span { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--rule-2); }
 .tf-sbs-span > i { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--ink-2); }
@@ -388,7 +403,7 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-entry .tf-vbs-v:not(.tf-chip) { display: inline; white-space: nowrap; }
 .tf-sbs-own > td { height: auto; padding: 4px 12px 10px 36px; white-space: normal; overflow: visible; background: var(--sheet-2); box-shadow: inset 3px 0 0 var(--ink); }
 .tf-sbs-ploop { margin: 0; padding: 6px 12px; border-top: 1px solid var(--rule); background: var(--sheet-2); color: var(--ink-2); font-size: inherit; font-weight: var(--wt-ui, 400); }
-.tf-sbs-plist { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.tf-sbs-plist { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
 /*
  * The folded *Changes* (spec #2939, #2948): *Step by step*'s rows, the last column what a step set and its writes counted
  * in the three groups' tints and signs; open, its writes in a table of their own, each row in its group's tint.
@@ -396,6 +411,10 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-chg-bar { position: static; flex-wrap: wrap; gap: 6px var(--control-gap); margin: 0 0 8px; padding: 0; border: 0; background: none; }
 .tf-chg-bar .tf-vbs-says, .tf-chg-bar .tf-vbs-part { margin: 0; padding: 0; }
 .tf-chg-sum { width: 44%; color: var(--ink-2); }
+/* The legend of the counts' tints (#2976), at the bar's right, quiet. */
+.tf-chg-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0 0 0 auto; padding: 0; list-style: none; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-chg-legend > li { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.tf-chg-legend .tf-chg-n { min-width: 1em; text-align: center; }
 .tf-chg-line { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .tf-chg-set { flex: 0 1 auto; min-width: 0; margin-right: 4px; overflow: hidden; color: var(--ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .tf-chg-n { flex: none; display: inline-block; padding: 0 6px; border-radius: 4px; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 18px; }
@@ -423,15 +442,24 @@ a.tf-vbs-v { text-decoration: none; }
 @container vbs (max-width: 640px) {
   .tf-sbs-params { grid-template-columns: minmax(0, 1fr); }
   .tf-sbs-arrow { display: none; }
-  .tf-sbs-run { width: 22%; }
 }
 /* What a step called and its lines (#2945): *It called* holds its chips on one line, cut at the cell's end; a line stands
    under the step's name in its tone, its chips after its words, and the row grows to hold it. */
-.tf-sbs-call { width: 24%; }
+.tf-sbs-call { width: 20%; }
 .tf-sbs-table td.tf-sbs-call { text-overflow: clip; }
 .tf-sbs-call > .tf-cchip + .tf-cchip { margin-left: 4px; }
-.tf-sbs-table tr:has(> th > .tf-sbs-lines) > :is(th, td) { height: auto; padding-top: 6px; padding-bottom: 6px; vertical-align: top; }
-.tf-sbs-lines { margin: 2px 0 0; padding: 0; list-style: none; font-weight: var(--wt-ui, 400); white-space: normal; }
+/* A step's lines (#2976): a row of their own under the step's, across it from the name, one with it: no rule between the
+   two, the same hover, the same marker at its left. Folded, the first line on one line, whole in its title. */
+.tf-sbs-row:has(+ .tf-sbs-said) > * { border-bottom-color: transparent; }
+.tf-sbs-said { cursor: pointer; }
+.tf-sbs-table .tf-sbs-said > td { height: auto; padding-top: 0; padding-bottom: 7px; white-space: normal; text-overflow: clip; }
+.tf-sbs-row:hover > *, .tf-sbs-row:has(+ .tf-sbs-said:hover) > *, .tf-sbs-row:hover + .tf-sbs-said > *, .tf-sbs-said:hover > * { background: var(--sheet-2); }
+.tf-sbs-said.tf-sbs-on > *, .tf-sbs-said.tf-sbs-pass > * { background: var(--sheet-2); }
+.tf-sbs-said.tf-sbs-pass.tf-sbs-on > *, .tf-sbs-row.tf-sbs-pass:hover + .tf-sbs-said > *, .tf-sbs-row.tf-sbs-pass:has(+ .tf-sbs-said:hover) > *, .tf-sbs-said.tf-sbs-pass:hover > * { background: var(--muted-bg); }
+.tf-sbs-said.tf-sbs-on > :first-child, .tf-sbs-said.tf-sbs-pass > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-said.tf-sbs-err > :first-child { box-shadow: inset 3px 0 0 var(--err); }
+.tf-sbs-lines.tf-sbs-cut > li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-sbs-lines { margin: 0; padding: 0; list-style: none; font-weight: var(--wt-ui, 400); white-space: normal; }
 .tf-sbs-lines > li { overflow-wrap: anywhere; }
 .tf-sbs-lines > li + li { margin-top: 2px; }
 .tf-sbs-l-err { color: var(--err); }
@@ -452,14 +480,16 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-as { color: var(--ink-2); }
 .tf-sbs-panel > .tf-sbs-none { padding: 8px 12px; }
 .tf-sbs-pvalues { margin: 0; padding: 0; list-style: none; }
-.tf-sbs-pvalues > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 12px; border-bottom: 1px solid var(--rule-2); }
+/* A value's name whole, its *since* beside it at the right where both fit, else on a line under it, cut where even that
+   line is short (#2976: a name of twenty characters and a *since* of forty were drawn over each other). */
+.tf-sbs-pvalues > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 6px 12px; border-bottom: 1px solid var(--rule-2); }
 .tf-sbs-pvalues > li:last-child { border-bottom: 0; }
 .tf-sbs-pvalues > li.tf-sbs-here { box-shadow: inset 3px 0 0 var(--ink); }
-.tf-sbs-pname { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.tf-sbs-pname { flex: 0 1 auto; max-width: 100%; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .tf-sbs-key { color: var(--ink-2); font-family: var(--sans); font-size: calc(var(--t-2xs) * var(--fs)); font-weight: var(--wt-ui, 400); }
-.tf-sbs-since { color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); text-align: right; white-space: nowrap; }
+.tf-sbs-since { flex: 0 1 auto; min-width: 0; margin-left: auto; overflow: hidden; color: var(--ink-2); font-size: calc(var(--t-2xs) * var(--fs)); text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .tf-sbs-here > .tf-sbs-since { color: var(--ink); font-weight: 600; }
-.tf-sbs-pv, .tf-sbs-was { grid-column: 1 / -1; min-width: 0; }
+.tf-sbs-pv, .tf-sbs-was { flex: 1 0 100%; min-width: 0; }
 .tf-sbs-pv .tf-vbs-v:not(.tf-chip) { display: inline; white-space: normal; overflow-wrap: anywhere; }
 .tf-sbs-pv .tf-vbs-v.tf-chip { display: inline-block; max-width: 100%; vertical-align: bottom; }
 .tf-sbs-was { font-size: calc(var(--t-2xs) * var(--fs)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -552,11 +582,19 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-model-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
 .tf-model-picture { min-width: 0; padding: 16px; overflow: auto; }
 .tf-model-picture > .tf-picture { margin: 0 auto; }
+/* An SVG in the dialog grows to its room (#2976): as wide as the picture's area, and no taller than the dialog leaves it
+   under its head and the legend, whichever it meets first. Its plate's padding and edge are the 34 px. */
+.tf-model-picture > .tf-picture.tf-picture-grow { max-width: calc(var(--tf-picture-aspect, 1) * (var(--tf-dialog-max) - 230px) + 34px); }
 .tf-model-pane { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-left: 1px solid var(--rule); background: var(--sheet); }
 .tf-model-pane > h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: calc(var(--t-md) * var(--fs)); font-weight: 600; }
 .tf-model-pane .tf-item-facts { margin: 0; }
 .tf-model-called { margin: 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -6px 0 0; padding: 0; list-style: none; }
+/* In the pane a chip is never cut (#2976): its name wraps, its context and its count stay whole. */
+.tf-model-chips > li { min-width: 0; max-width: 100%; }
+.tf-model-chips .tf-cchip { white-space: normal; }
+.tf-model-chips .tf-cchip-ctx { flex: none; white-space: nowrap; }
+.tf-model-chips .tf-cchip-name.tf-cut { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
 .tf-model-go { align-self: flex-start; }
 .tf-model-picture > .tf-model-go { display: flex; margin: 12px auto 0; }
 .tf-model-pane .tf-picture-badge, .tf-model-legend .tf-picture-badge { --tone: var(--ink); position: static; flex: none; transform: none; background: var(--tone); color: var(--sheet); }

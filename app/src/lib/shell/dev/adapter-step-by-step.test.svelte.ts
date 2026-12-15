@@ -104,6 +104,27 @@ test("an open step shows what was passed in, what came back and what it set, wit
   expect(stepByStep.element()?.querySelector(".tf-vbs-gone")).toBeNull();
 });
 
+test("a step that set nothing in the transfer draws no Set group, and Came back still says Nothing. (#2976)", async () => {
+  // *Pick*, step 1, with its writes to the transfer taken away: it passed `unit` in and nothing came back.
+  const quiet = (handlers: Handlers): Handlers => {
+    const drop = (view: unknown) => {
+      for (const block of (view as SourceView | null)?.sections.flatMap((section) => section.blocks) ?? []) {
+        if (block.type !== "values_by_step") continue;
+        const pick = block.columns.find((column) => column.number === "1")!;
+        block.writes = block.writes.filter((write) => write.side !== undefined || write.entry < pick.first || write.entry > pick.last);
+      }
+      return view;
+    };
+    return { ...handlers, page_view: async (args: Record<string, unknown>) => drop(await handlers["page_view"]!(args)), page_held: async (args: Record<string, unknown>) => drop(await handlers["page_held"]!(args)) };
+  };
+  await openStepByStep(LOAD, "", quiet);
+  await stepByStep.press("1");
+  expect(stepByStep.groups().map(({ heading }) => heading)).toEqual(["→ Passed in 1", "← Came back 0"]);
+  expect(text(stepByStep.element()?.querySelector(".tf-sbs-out"))).toContain("Nothing.");
+  await stepByStep.press("2");
+  expect(stepByStep.groups().map(({ heading }) => heading), "a step that set something keeps its group").toEqual(["→ Passed in 1", "← Came back 1", "= Set in the transfer 4"]);
+});
+
 test("a block without view keeps the grid, At a step and Changes, and a parameter holds only in its own column there", async () => {
   await openVariables(LOAD, undefined, unfixedViews);
   expect(valuesViews()).toEqual(["Grid*", "At a step", "Changes"]);
