@@ -166,8 +166,10 @@ describe("a press on a row of an adapter page's rail (#2971)", () => {
 
   it("that opens elsewhere (Ctrl, ⌘, ⇧, ⌥) folds nothing", () => {
     mountRail(storage());
-    for (const key of ["ctrlKey", "metaKey", "shiftKey", "altKey"] as const) press(nameOf("Lanes"), { [key]: true });
-    expect(shown()).toEqual(["Orchestra", "Lanes", "Reefer", "Loose"]);
+    for (const key of ["ctrlKey", "metaKey", "shiftKey", "altKey"] as const) {
+      press(nameOf("Lanes"), { [key]: true });
+      expect(shown(), key).toEqual(["Orchestra", "Lanes", "Reefer", "Loose"]);
+    }
   });
 
   it("by Enter on the name (a click with no count) does as a press", () => {
