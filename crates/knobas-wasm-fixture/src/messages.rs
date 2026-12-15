@@ -292,8 +292,8 @@ pub(crate) fn long_invoice(lines: usize) -> Vec<u8> {
 /// handed back as `read`, the key the form was read with, and `edited`, its
 /// bytes. Refused, with the fixture's reason, where the variable holds
 /// another message now; written again, as a new version the variable then
-/// holds, where the bytes differ from the version read. `Ok(None)` is
-/// unchanged.
+/// holds, where the bytes differ from the version read; left as it is
+/// where they don't, or where `edited` is `None`.
 ///
 /// # Errors
 ///
@@ -304,7 +304,7 @@ pub(crate) fn rewrite(
     name: &str,
     read: &str,
     edited: Option<&[u8]>,
-) -> Result<Option<String>, String> {
+) -> Result<(), String> {
     let Some(place) = (1..=MESSAGES.len())
         .rev()
         .find(|place| MESSAGES[place - 1].name == name && read.starts_with(&key(transfer, *place)))
@@ -325,18 +325,25 @@ pub(crate) fn rewrite(
         ));
     }
     let Some(edited) = edited else {
-        return Ok(None);
+        return Ok(());
     };
     if version_bytes(transfer, place, n).as_deref() == Some(edited) {
-        return Ok(None);
+        return Ok(());
     }
     let next = version_key(transfer, place, n + 1);
     memory::set(&format!("{REWRITTEN}{next}"), edited)?;
     memory::set_text(
         &format!("{REWRITTEN}{}", key(transfer, place)),
         &(n + 1).to_string(),
-    )?;
-    Ok(Some(next))
+    )
+}
+
+/// Whether the message variable `name` holds is an EDIFACT interchange,
+/// which a recovery checks opens as one (#2883).
+pub(crate) fn is_edifact(name: &str) -> bool {
+    MESSAGES
+        .iter()
+        .any(|message| message.name == name && message.content_type == "application/edifact")
 }
 
 /// What the kept memory holds the message keyed `key` under once its bytes

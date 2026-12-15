@@ -67,7 +67,7 @@ impl Needles {
     /// and the passwords family for the values a secret call carried.
     #[must_use]
     pub fn redact_error(&self, error: knobas_source::SourceError) -> knobas_source::SourceError {
-        error_words(error, |words| self.redact_text(words))
+        map_error_words(error, |words| self.redact_text(words))
     }
 
     /// Redact `buf` into `out`. Unless `last`, stop where fewer bytes are
@@ -161,7 +161,7 @@ where
 
 /// `error` with `clean` applied to its words, variant for variant; a status
 /// and a moved revision carry none.
-pub fn error_words(
+pub fn map_error_words(
     error: knobas_source::SourceError,
     clean: impl Fn(&str) -> String,
 ) -> knobas_source::SourceError {
@@ -265,7 +265,7 @@ impl<'a> Quoted<'a> {
     /// [`Self::redact_text`] over `error`'s words.
     #[must_use]
     pub fn redact_error(&self, error: knobas_source::SourceError) -> knobas_source::SourceError {
-        error_words(error, |words| self.redact_text(words))
+        map_error_words(error, |words| self.redact_text(words))
     }
 }
 

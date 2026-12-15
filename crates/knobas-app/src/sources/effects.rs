@@ -357,7 +357,7 @@ pub(crate) struct Unsaid {
 }
 
 /// The source an entity id names: what precedes its first `:`.
-fn source_of(entity: &str) -> &str {
+pub(super) fn source_of(entity: &str) -> &str {
     entity.split_once(':').map_or(entity, |(source, _)| source)
 }
 
