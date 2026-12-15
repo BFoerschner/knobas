@@ -1,6 +1,6 @@
 <!--
   **Step by step** (spec #2939, #2942; CONTEXT.md *Step by step*): a *values by step* block whose `view` fixes it, drawn
-  as the run's table with a row for each step, every row folded, one open at a time. What the table says is derived in
+  as the run's table with a row for each step, one open at a time. What the table says is derived in
   `step-by-step.ts`; the open step's groups are `TfStepGroups.svelte`.
 
   - **Columns**: the step's number as the adapter hands it, its name with its kind, *Began* (time since the run began),
