@@ -25,6 +25,7 @@
 //! against themselves in their own test suite.
 
 pub mod arrange;
+pub mod call_tree;
 pub mod clone_urls;
 pub mod code_pages;
 pub mod contract;
@@ -3583,6 +3584,26 @@ pub trait Source: Send + Sync {
         keys: &[String],
     ) -> Result<Option<Vec<table::TableRow>>, SourceError> {
         let _ = (address, table, keys);
+        Ok(None)
+    }
+
+    /// The children of row `key` of `address`'s call tree, read from the
+    /// source (#2982): what the shell asks when the reader opens a row whose
+    /// children were not sent (`unsent`), each a
+    /// [`CallRow`](call_tree::CallRow) as the tree draws it, its own
+    /// children sent or not, none of them `here`. The keys are apart from
+    /// every other row of the tree. Read in the person's lane, as the view
+    /// is; nothing is stored.
+    ///
+    /// `Ok(None)`, the default, is a source that reads no branch: the row
+    /// says its children can't be read. A failed read is an error, which
+    /// the row says in place of its children.
+    async fn page_branch(
+        &self,
+        address: &page::PageAddress,
+        key: &str,
+    ) -> Result<Option<Vec<call_tree::CallRow>>, SourceError> {
+        let _ = (address, key);
         Ok(None)
     }
 

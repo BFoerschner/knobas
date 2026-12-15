@@ -75,6 +75,17 @@ const ONE_OF_EACH: { [T in ViewBlock["type"]]: Extract<ViewBlock, { type: T }> }
   },
   steps: { type: "steps", steps: [{ name: "Load", tone: "err", tip: "Load failed", state: { tab: ["trace"] } }] },
   problem: { type: "problem", heading: "Lift", detail: "The crane did not answer.", context: null, actions: [PRESS, REFUSED] },
+  call_tree: {
+    type: "call_tree",
+    rows: [
+      {
+        key: "rail-1",
+        chip: { context: "Rail lane", name: "Discharge", count: null, path: "transfer/rail-1" },
+        state: { word: "running", tone: "info" },
+        rows: [{ key: "feeder-2", here: true, chip: { context: "Feeder lane", name: "Load", count: null, path: "transfer/feeder-2" }, unsent: { count: 2 } }],
+      },
+    ],
+  },
   form: {
     type: "form",
     item: "yard:lane-reefer",

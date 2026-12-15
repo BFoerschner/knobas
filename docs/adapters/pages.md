@@ -651,6 +651,45 @@ Two things are yours:
 
 The battery's clause 50 holds each loose-file field's `key` and `path` not blank, and a form that holds one saved by an action you declare in `direct_actions` with no `check`, on your page and on every item's detail. `SourceView::check_loose_fields(&direct_actions)` is the same check for a unit test.
 
+### Call tree
+
+From 1.17.0 (#2982) a view may hold a `call_tree` block: items under the items that started them, one of them the item the page shows. A reader jumps up and down in it, from a process to the one that called it and to the ones it called. The fixture's reefer transfer three levels down, on its *Overview*, shortened:
+
+```json
+{"type": "call_tree", "rows": [
+  {"key": "rail-19956958", "chip": {"context": "Rail lane", "path": "transfer/rail-19956958"}, "rows": [
+    {"key": "feeder-39913916", "chip": {"context": "Feeder lane", "path": "transfer/feeder-39913916"}, "rows": [
+      {"key": "reefer-89806311", "here": true,
+       "chip": {"context": "Reefer lane", "path": "transfer/reefer-89806311"},
+       "quiet": [{"type": "instant", "at": "2026-12-01T11:57:00Z"}],
+       "rows": [{"key": "reefer-89806311/boxes", "chip": {"context": "Reefer lane", "name": "Weigh box", "count": 130},
+                 "unsent": {"count": 130}}]},
+      {"key": "reefer-89806312", "unsent": {"count": 1}}]},
+    {"key": "feeder-39913917", "unsent": {"count": 2}}]}]}
+```
+
+`rows` are the tops, each a row with the rows it started under it. A row has:
+
+- **`key`**, apart from every other row of the tree, the rows a branch read brings included. knobas keeps a row folded or open by it while the reader jumps, so give an item the same key on every address that draws it.
+- **`chip`**, what it is, the [chip in two parts](#table) a table's cell holds: `context` (a scenario) and `name` (a process model), and `count` where the row is the same thing started many times (`create api ×130`). A press on the row opens the chip's `path` and `state` on the same page. A chip with no `path` leads nowhere, and a `gone` one says *no longer on the server*.
+- **`state`**, `{"word", "tone"}`, drawn as a state is in a table, and up to two **`quiet`** values after it, typed as a table's cells are: `text`, `mono`, `number`, `instant`, `duration` or `size`. A clock time and a length, say. knobas says each in its own words.
+- **`rows`**, its children you sent, or **`unsent`**, `{"count"}`, that it has children you did not send, with their number where you know it. Never both.
+- **`here`** on exactly one row: the item the page shows. knobas draws it marked and not as a link.
+
+A row you can't say an item for is a **`line`** in place of a chip, on a row of its own with nothing else: *What started it is no longer on the server*, *Looking for what started it*. The fixture draws one above a feeder whose rail transfer the yard's log no longer reaches.
+
+What knobas does with it:
+
+- **Opens on the row `here`.** The way from the top down to it is open, and so is what it started. Every other row starts folded, sent or not. Send the rows on the way with all their children, and the rest with `unsent`.
+- **Reads a branch when it is opened.** A row with `unsent` asks your `page-branch` for its children when the reader opens it (`Source::page_branch`, in the WIT [`page-branches`](reference/interface.md#interface-page-branches-exported-optional-since-1170)), handed the address and the row's `key`. Answer them as the tree's rows, none `here`, keyed apart from every row the tree holds. A read that fails is said in the row's place, with a way to read it again. A component that exports no `page-branch` answers none, and the row says its children can't be read; the battery refuses that for a row you sent `unsent`. A branch whose children went since you sent the tree answers no rows, and the row says nothing is under it now. The fixture answers a feeder's reefers and a reefer's 130 boxes (`calls::branch`).
+- **Keeps the tree while the reader jumps.** A press on a row opens its address. Where the next address draws a call tree too, knobas keeps what the reader unfolded, the branches it read and the tree's scroll, and moves the mark to the new row `here`. *Back* goes back row by row. So draw the same tree, keyed alike, on every address it holds.
+- **Keeps it under the watch.** A new answer of the address redraws each row's chip, state and quiet values in place and folds and scrolls nothing. A branch the reader opened stays as last read until the reader folds it and opens it again.
+- **Walks it by keyboard.** `↑` and `↓` walk the rows, `←` folds a row or goes to its parent, `→` opens it, `Enter` opens its address. A screen reader hears a tree with levels. These are knobas' keys; you declare none.
+
+Hold a tree to at most 2,000 rows, counted through every level, and a branch read's answer too: send a branch past that unsent. One view holds one call tree.
+
+The battery's clause 51 holds the tree of each view it reads, and reads each row you sent `unsent` once, holding its answer to the same rules with no row `here`; an answer of none is a fault. `SourceView::check_call_trees(&state_keys)` and `call_tree::check_rows(on, &rows, &state_keys, here)` are the same checks for a unit test.
+
 ### A long item
 
 A [steps](#steps) bar, a [timeline](#timeline), [values by step](#values-by-step) and a [file list](#file-list) may all be drawn from one trace. Where that trace is longer than the 500 entries a timeline takes, read it from its newest end and cut all four at the same window, so that a step, an entry, a value and a file agree (1.14.0, #2861). The fixture has a transfer whose trace has 527 entries and sends this of it:
@@ -986,6 +1025,7 @@ What your blocks say is in your views, which no install check reads. The battery
 | direct only: no queued button offering such an action, a form's `ask` and its `after` | 49 | `check_direct_only(&direct_actions, &state_keys)` | yes, where no form may be saved by a direct-only action |
 | a form's loose-file fields and the action that saves them | 50 | `check_loose_fields(&direct_actions)` | yes |
 | a table's `chip`, `span` and `pairs` cells, a column's `grain` and `searched`, and a table's `total` | 48 | `check_table_cells(&state_keys)` | yes |
+| a `call_tree`: one a view, its rows, their keys, chips and lines, `quiet` values, `unsent` and the one row `here`; each branch read's answer | 51 | `check_call_trees(&state_keys)`; a branch's answer `call_tree::check_rows(on, &rows, &state_keys, false)` | yes |
 
 Each answers the first fault in words. `state_keys` are your page's, and an item's detail has none: hand `&[]` for one, so a step, a chip or a column that sets a key fails there.
 
@@ -1008,6 +1048,7 @@ for held in [
     view.check_forms(&descriptor.source_actions, &descriptor.direct_actions),
     view.check_direct_only(&descriptor.direct_actions, &state_keys),
     view.check_loose_fields(&descriptor.direct_actions),
+    view.check_call_trees(&state_keys),
 ] {
     assert_eq!(held, Ok(()), "{address:?}");
 }
@@ -1061,4 +1102,5 @@ It runs install's own checks. On success it names each page it held to the page 
 - [ ] A form's history, where you draw one, is a table in a side panel, a row per version, newest first and marked current in words, with *Revert…* a queued row action that asks.
 - [ ] An action that only a form sends, such as a recovery, is declared direct only and no check, and no button of yours offers it; its `ask` has words, its `after` sets only `state_keys`, and its form stands on a page, never a detail; clause 49 passes ([Direct only](#direct-only-the-ask-and-the-address-after)).
 - [ ] A loose-file field names its file by a key and a path, its form is saved by a direct write, and your action checks that the key it was read with is still current, writes a changed file as a new version that `follows` the one read, and never quotes the bytes in an error, a `line` or a log line; clause 50 passes ([A loose file in a form](#a-loose-file-in-a-form)).
+- [ ] A `call_tree` marks exactly one row `here`, keys every row apart from every other and alike on every address that draws it, sends the way to the row `here` with its children and the rest `unsent`, and holds at most 2,000 rows; `page_branch` answers each row you sent `unsent`, none `here`; clause 51 passes ([Call tree](#call-tree)).
 - [ ] The local check passes, names your page, each kind you expect a write to be followed on, and each action you send directly; with `--views` and a test instance, it names each address it read and no fault.

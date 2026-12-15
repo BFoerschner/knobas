@@ -413,6 +413,29 @@ pub(crate) fn page_rows(
     Ok(Some(rows))
 }
 
+/// The children of row `key` of a transfer's call tree (#2982): a
+/// transfer's or a reefer's boxes ([`crate::calls::branch`]). `None` for a
+/// page that is not the fixture's and a yard with no clock; an empty answer
+/// for a key of no row. A faulted fixture fails the read.
+#[cfg(since_1_17)]
+pub(crate) fn page_branch(
+    fixture: &Fixture,
+    address: &PageAddress,
+    key: &str,
+) -> Result<Option<Vec<knobas_adapter_sdk::spi::call_tree::CallRow>>, SourceError> {
+    if address.page != ROLE {
+        return Ok(None);
+    }
+    fixture.healthy()?;
+    let Some(now) = fixture.lanes else {
+        return Ok(None);
+    };
+    let rows = crate::calls::branch(key, now).unwrap_or_default();
+    serde_json::from_value(Value::Array(rows))
+        .map(Some)
+        .map_err(|error| SourceError::protocol(format!("the fixture's branch rows: {error}")))
+}
+
 /// The view of `address` as far as `records`, the mirror's transfers, draw
 /// it (#2738): the yard from the transfers the sync kept, each as it stood
 /// when the sync wrote it, drawn with the blocks [`page_view`] draws; a
@@ -1579,6 +1602,9 @@ fn transfer(
             }
             blocks.push(json!({ "type": "facts", "facts": facts }));
             blocks.extend(short_messages(t, shown));
+            // What started it and what it started (#2982), from the 1.17.0 build on.
+            #[cfg(since_1_17)]
+            blocks.extend(now.map(|now| crate::calls::tree(t, now)));
         }
     }
     page(blocks)

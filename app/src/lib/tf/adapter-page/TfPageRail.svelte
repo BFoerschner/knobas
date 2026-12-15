@@ -24,7 +24,7 @@
 
 <script lang="ts">
   import TfRunGlyph from "../builds/TfRunGlyph.svelte";
-  import { glyphOf } from "../blocks/TfBlockTable.svelte";
+  import { glyphOf } from "../blocks/TfPlainValue.svelte";
   import type { RailLine, RailMemory } from "./rail.svelte";
   import { menuThing } from "../context/thing";
 

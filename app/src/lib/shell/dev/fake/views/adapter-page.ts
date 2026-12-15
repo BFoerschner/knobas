@@ -48,7 +48,7 @@
  * values and each changed message as a new version (`messages.ts`' `fakeRewrite`). A transfer that isn't waiting
  * answers the form's address with a note.
  */
-import type { Chip, DirectAction, EarlierLink, EntryChange, FormField, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { CallRow, Chip, DirectAction, EarlierLink, EntryChange, FormField, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { DirectReply, Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
@@ -1168,8 +1168,137 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
               ? trace === null
                 ? []
                 : [recoveryOf(sourceId, found, trace, takes)]
-            : [...overview, shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part)]),
+            : [
+                ...overview,
+                shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part),
+                // What started it and what it started (#2982), as the fixture's 1.17.0 build draws it; not from the mirror.
+                ...(traced ? [callTreeOf(found, held)] : []),
+              ]),
   ]);
+}
+
+// ---- the call tree (#2982), as the fixture's `calls.rs` draws it ----
+
+/** How many boxes a reefer transfer weighs, as the fixture's `calls::BOXES`. */
+export const BOXES = 130;
+/** The line said where what started a transfer is no longer in the yard, as the fixture's `calls::GONE`. */
+export const CALLS_GONE = "What started it is no longer in the yard";
+/** What a reefer's group of boxes is keyed by after its own key, and a box after its reefer's, before its number. */
+const GROUP = "/boxes";
+const BOX = "/box-";
+
+/**
+ * Who started whom in the fake's log, by a transfer's place in it (newest 0): the fixture's rule (a rail transfer starts
+ * feeders, a feeder the reefers that start after it) over the fake's lanes, which take turns, so in each nine places
+ * the oldest rail starts the two feeders after it, the first feeder two reefers and the second one, and the next rail
+ * one feeder, which starts none. The rest start nothing.
+ */
+const STARTS: Readonly<Record<number, readonly number[]>> = { 8: [7, 4], 7: [6, 3], 4: [0], 5: [1] };
+
+/** A transfer's place in the log, from its key (`reefer-89806313` is 6); `null` for no transfer's key. */
+function placeOf(key: string): number | null {
+  const match = /^(rail|feeder|reefer)-(\d+)$/.exec(key);
+  if (match === null) return null;
+  const i = 89806319 - Number(match[2]);
+  return i >= 0 && LANES[i % 3]!.toLowerCase().startsWith(match[1]!) ? i : null;
+}
+
+/** The place of what started the transfer at `i`; `null` for a top. */
+function parentAt(i: number): number | null {
+  const [base, m] = [i - (i % 9), i % 9];
+  const up = Object.entries(STARTS).find(([, started]) => started.includes(m));
+  return up === undefined ? null : base + Number(up[0]);
+}
+
+/** The places of the transfers the one at `i` started, in the order they started (the oldest first). */
+const startedAt = (i: number): number[] => (STARTS[i % 9] ?? []).map((m) => i - (i % 9) + m);
+
+/** The transfer at place `i` in `held`, the log; `undefined` where the log holds none there (past its end, deleted). */
+const heldAt = (held: readonly Transfer[], i: number) => held.find((one) => one.row.key === keyAt(i, LANES[i % 3]!.split(" ")[0]!.toLowerCase()));
+
+/** The row of `one`: its lane and flow as the chip, leading to its address; its state; when it started and how long it took. */
+function callRow(one: Transfer): CallRow {
+  const took = one.row.cells.find((cell) => cell?.type === "duration");
+  return {
+    key: one.row.key,
+    chip: { context: LANES.find((lane) => lane.toLowerCase().startsWith(one.lane))!, name: one.about.flow, count: null, path: `transfer/${one.row.key}` },
+    state: { word: one.state, tone: TONE[one.state] },
+    quiet: [{ type: "instant", at: spelled(one.started) }, ...(took === undefined || took === null ? [] : [took])],
+  };
+}
+
+/** `row` with its children not sent, `count` of them. */
+const unsentRow = (row: CallRow, count: number): CallRow => ({ ...row, unsent: { count } });
+
+/** The row of a reefer's boxes: one, counted, leading nowhere. */
+const groupOf = (one: Transfer): CallRow => ({ key: `${one.row.key}${GROUP}`, chip: { context: "Reefer lane", name: "Weigh box", count: BOXES, path: null } });
+
+/** The rows of what the transfer `one` started, each with its own children unsent: a reefer's group of boxes, the transfers it started that the log holds. */
+function childRows(one: Transfer, held: readonly Transfer[]): CallRow[] {
+  if (one.lane === "reefer") return [unsentRow(groupOf(one), BOXES)];
+  const i = placeOf(one.row.key);
+  return (i === null ? [] : startedAt(i))
+    .flatMap((at) => heldAt(held, at) ?? [])
+    .map((child) => {
+      const n = childRows(child, held).length;
+      return n === 0 ? callRow(child) : unsentRow(callRow(child), n);
+    });
+}
+
+/**
+ * The call tree of `found`, as the fixture's `calls::tree` draws it: the way from its top down to it, each transfer on
+ * the way with what it started sent and the rest unsent; `found` marked `here`, what it started sent and their children
+ * unsent. Where what started one on the way is no longer in the log, a line says so above the rest.
+ */
+function callTreeOf(found: Transfer, held: readonly Transfer[]): ViewBlock {
+  let below: CallRow = { ...callRow(found), here: true };
+  const own = childRows(found, held);
+  if (own.length > 0) below.rows = own;
+  let lost = false;
+  for (let i = placeOf(found.row.key), up = i === null ? null : parentAt(i); up !== null; up = parentAt(up)) {
+    const above = heldAt(held, up);
+    if (above === undefined) {
+      lost = true;
+      break;
+    }
+    const key = below.key;
+    const rows = childRows(above, held).map((child) => (child.key === key ? below : child));
+    below = { ...callRow(above), rows };
+  }
+  return { type: "call_tree", rows: [...(lost ? [{ key: `${found.row.key}/lost`, line: CALLS_GONE }] : []), below] };
+}
+
+/** The boxes of the reefer `one`, each a row that leads nowhere, weighed in turn over its first 40 s: those weighed by `now` are done. */
+function boxesOf(one: Transfer, now: number): CallRow[] {
+  return Array.from({ length: BOXES }, (_, n) => {
+    const done = one.started + ((n + 1) * 40_000) / BOXES <= now;
+    return {
+      key: `${one.row.key}${BOX}${n + 1}`,
+      chip: { context: "Reefer lane", name: "Weigh box", count: null, path: null },
+      state: done ? { word: "done", tone: "ok" } : { word: "waiting", tone: "muted" },
+      quiet: [{ type: "mono", text: `box ${n + 1}` }],
+    };
+  });
+}
+
+/**
+ * The children of row `key` of a transfer's call tree (#2982), as the fixture's `page_branch` answers them: a transfer's,
+ * each with its own unsent, or a reefer's boxes; none for a key of no row. `null` for another page and a source with no
+ * yard; an unreachable fixture fails the read.
+ */
+export function fakePageBranch(source: SourceSummary | undefined, sourceId: string, address: PageAddress, key: string, now = Date.now()): CallRow[] | null {
+  if (source === undefined) throw { code: "not_found", message: `no source with id "${sourceId}"`, source_id: sourceId };
+  if (source.adapter_kind !== "wasm-fixture" || address.page !== FIXTURE_PAGE_ROLE) return null;
+  const config = (source.config ?? {}) as Record<string, unknown>;
+  if (config["fault"] === "unreachable") {
+    throw { code: "unreachable", message: "the fixture was told to be unreachable", source_id: sourceId };
+  }
+  if (config["lanes"] !== true) return null;
+  const held = logged(now, sourceId);
+  const reefer = key.endsWith(GROUP) ? held.find((one) => one.row.key === key.slice(0, -GROUP.length)) : undefined;
+  if (reefer !== undefined) return boxesOf(reefer, now);
+  const one = held.find((it) => it.row.key === key);
+  return one === undefined ? [] : childRows(one, held);
 }
 
 /**

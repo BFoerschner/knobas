@@ -230,7 +230,9 @@ impl SourceView {
                 // A value says what was written, and a chip opens an address.
                 | Block::ValuesByStep { .. }
                 // A mark opens a view state; it writes nothing.
-                | Block::Picture { .. } => {}
+                | Block::Picture { .. }
+                // A row opens an address; it writes nothing.
+                | Block::CallTree { .. } => {}
                 // *Save* and *Test* are source actions (#2872): each is
                 // disabled with the reason, as a toolbar's action is.
                 Block::Form { save, test, .. } => {
@@ -253,6 +255,35 @@ impl SourceView {
             .flat_map(|s| &s.blocks)
             .flat_map(Block::every_block)
             .collect()
+    }
+
+    /// Whether the view holds at most one [`Block::CallTree`], those an
+    /// arrangement holds too, and each keeps its shape on a page that names
+    /// `keys`, as [`check_rows`](crate::call_tree::check_rows) says, with
+    /// one row `here` (#2982). Battery clause 51.
+    ///
+    /// # Errors
+    ///
+    /// The first rule a tree breaks, in words.
+    pub fn check_call_trees(&self, keys: &[String]) -> Result<(), String> {
+        let trees: Vec<&[crate::call_tree::CallRow]> = self
+            .every_block()
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::CallTree { rows } => Some(rows.as_slice()),
+                _ => None,
+            })
+            .collect();
+        if trees.len() > 1 {
+            return Err(format!(
+                "the view holds {} call trees: a view holds one, and a branch read names its row alone",
+                trees.len()
+            ));
+        }
+        for rows in trees {
+            crate::call_tree::check_rows("the call tree", rows, keys, true)?;
+        }
+        Ok(())
     }
 
     /// Whether the view's tables, those an arrangement holds too, name
@@ -1460,7 +1491,8 @@ impl SourceView {
                 | Block::Timeline { .. }
                 | Block::FileList { .. }
                 | Block::ValuesByStep { .. }
-                | Block::Picture { .. } => {}
+                | Block::Picture { .. }
+                | Block::CallTree { .. } => {}
             }
         }
         Ok(())
@@ -1513,7 +1545,8 @@ impl SourceView {
                 | Block::ValuesByStep { .. }
                 | Block::Picture { .. }
                 // Its save and test are no `ViewAction`s: none is bulk-able.
-                | Block::Form { .. } => None,
+                | Block::Form { .. }
+                | Block::CallTree { .. } => None,
             };
             if let Some(error) = found {
                 return Err(error);
@@ -1598,7 +1631,8 @@ impl SourceView {
                 | Block::ValuesByStep { .. }
                 | Block::Picture { .. }
                 // Its save targets the form's own target, and names no items.
-                | Block::Form { .. } => {}
+                | Block::Form { .. }
+                | Block::CallTree { .. } => {}
             }
         }
         Ok(())
@@ -1992,6 +2026,17 @@ pub fn check_tree_sections(declared: &DeclaredTreeSections, kinds: &[&str]) -> R
 ///   draw from the mirror the fields are read-only and *Save* is disabled.
 ///   `test` is a source action sent at once for *Test* (#2874). Battery clause
 ///   46. `knobas:adapter@1.15.0` and later.
+/// - `call_tree`: Items under the items that started them, one of them the
+///   item the page shows (#2982; CONTEXT.md *call tree*), which a reader jumps
+///   up and down in: each a [`CallRow`](crate::call_tree::CallRow) with a
+///   chip in two parts that leads to an address of the page, a state and up
+///   to two quiet values, or a line saying what isn't known. The row `here`
+///   is marked and leads nowhere; the shell opens the block on it, the way
+///   from the top down to it open and its own children open, and keeps what
+///   the reader unfolded while they jump. A row whose children were not sent
+///   says so, with their number where known, and the shell reads them when
+///   it is opened ([`Source::page_branch`](crate::Source::page_branch)). At
+///   most one a view. Battery clause 51. `knobas:adapter@1.17.0` and later.
 ///
 /// Named `ViewBlock` in the generated TypeScript (#1326), because the shell's
 /// barrel already exports a time-tracking `Block`.
@@ -2508,6 +2553,11 @@ pub enum Block {
         #[ts(optional)]
         after: Option<crate::page::ViewState>,
     },
+    CallTree {
+        /// The tops, in the source's order, each with the rows it started
+        /// (battery clause 51).
+        rows: Vec<crate::call_tree::CallRow>,
+    },
 }
 
 impl Block {
@@ -2541,7 +2591,8 @@ impl Block {
             | Block::FileList { .. }
             | Block::ValuesByStep { .. }
             | Block::Picture { .. }
-            | Block::Form { .. } => Vec::new(),
+            | Block::Form { .. }
+            | Block::CallTree { .. } => Vec::new(),
         }
     }
 
@@ -2572,7 +2623,8 @@ impl Block {
             | Block::FileList { .. }
             | Block::ValuesByStep { .. }
             | Block::Picture { .. }
-            | Block::Form { .. } => Vec::new(),
+            | Block::Form { .. }
+            | Block::CallTree { .. } => Vec::new(),
         }
     }
 
@@ -5487,6 +5539,46 @@ mod tests {
                 }),
                 after: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
             },
+            Block::CallTree {
+                rows: vec![crate::call_tree::CallRow {
+                    state: Some(crate::call_tree::CallState {
+                        word: "done".into(),
+                        tone: Tone::Ok,
+                    }),
+                    quiet: vec![ViewValue::Instant {
+                        at: "2026-12-15T09:00:00Z".into(),
+                    }],
+                    rows: vec![
+                        crate::call_tree::CallRow {
+                            here: true,
+                            unsent: Some(crate::call_tree::Unsent { count: Some(130) }),
+                            ..crate::call_tree::CallRow::of(
+                                "b",
+                                Chip {
+                                    context: "Orders".into(),
+                                    name: "create api".into(),
+                                    count: Some(130),
+                                    path: Some("process/b".into()),
+                                    state: [("tab".to_owned(), vec!["trace".to_owned()])].into(),
+                                    gone: false,
+                                },
+                            )
+                        },
+                        crate::call_tree::CallRow::line("c", "No longer on the server"),
+                    ],
+                    ..crate::call_tree::CallRow::of(
+                        "a",
+                        Chip {
+                            context: "Orders".into(),
+                            name: "order".into(),
+                            count: None,
+                            path: None,
+                            state: crate::page::ViewState::new(),
+                            gone: false,
+                        },
+                    )
+                }],
+            },
         ];
         for block in &probes {
             match block {
@@ -5512,7 +5604,8 @@ mod tests {
                 | Block::FileList { .. }
                 | Block::ValuesByStep { .. }
                 | Block::Picture { .. }
-                | Block::Form { .. } => {}
+                | Block::Form { .. }
+                | Block::CallTree { .. } => {}
             }
         }
         probes
@@ -7560,7 +7653,7 @@ mod tests {
         let json = serde_json::to_string(&view).unwrap();
         let back: SourceView = serde_json::from_str(&json).unwrap();
         assert_eq!(back, view);
-        assert_eq!(view.sections[0].blocks.len(), 23, "a block lost its probe");
+        assert_eq!(view.sections[0].blocks.len(), 24, "a block lost its probe");
     }
 
     /// #2794: a timeline entry's `heading` and `chips`, a chip's `state` and

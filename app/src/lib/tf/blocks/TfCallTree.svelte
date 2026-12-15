@@ -1,0 +1,242 @@
+<!--
+  **A call tree block** (#2982, `docs/adapters/pages.md` *Call tree*): items under the items that started them, one of
+  them the item the page shows. Drawn as the page's rail is (`.tf-pl`): one-line rows indented by depth, the fold's
+  chevron, the row `here` the rail's pill (`aria-current="page"`). A row says what it is as a chip in two parts
+  (`TfChip`), its state as a table's state cell does and its quiet values after it, said as a table says them
+  (`TfPlainValue`). A `line` row says what isn't known, slanted and muted.
+
+  A press on a row opens its chip's address, a real link, so *Back* goes back row by row; the chevron folds alone, and
+  a press on the row `here`, or on one that leads nowhere (a group of boxes, a gone chip, a detail's tree), folds it.
+  It opens on `here`, the way down to it open, and brings it into view inside the block once. Opening a row whose
+  children were not sent reads them (`host.callTree.branch`): a quiet line while it reads, then the rows, or that they
+  can't be read here, or the read's failure with *Try again*. The page keeps the folds, the branches and the scroll
+  (`call-tree.svelte.ts`) so the tree stands as the reader jumps in it; a press that leaves keeps the block where it
+  stood in the page.
+
+  A tree by keyboard (`role="tree"`): one row holds the keys; `↑` and `↓` walk the rows drawn, `←` folds or goes to
+  the parent, `→` opens or goes to the first child, `Home` and `End`, `Enter` opens the row's address. Only while focus
+  is in the tree, and every other key goes on to the page.
+-->
+<script lang="ts">
+  import { tick, untrack } from "svelte";
+  import type { CallRow, ViewBlock } from "../../ipc/entity";
+  import type { BlockHost } from "./TfBlocks.svelte";
+  import { lineKey, onKey, readsBranch, toRead, visible, type Line } from "./call-tree";
+  import { TreeKeep, type BranchRead } from "./call-tree.svelte";
+  import { chipHref } from "./chip-href";
+  import TfChip from "./TfChip.svelte";
+  import { isPlain, plainValue } from "./TfPlainValue.svelte";
+  import { thousands } from "../counted";
+
+  let { block, host }: { block: Extract<ViewBlock, { type: "call_tree" }>; host: BlockHost } = $props();
+
+  /** A detail's tree keeps its own: it stands on no page. */
+  const own = new TreeKeep();
+  const keep = $derived(host.callTree?.keep() ?? own);
+  /** A detail reads no branch: its unsent rows say they can't be read here. */
+  const read = $derived<BranchRead | null>(host.callTree?.branch ?? null);
+
+  // Each answer is placed over what is kept before it is drawn: the first opens on `here`, the watch's folds nothing.
+  untrack(() => keep.place(block.rows));
+  $effect.pre(() => {
+    const [kept, rows] = [keep, block.rows];
+    untrack(() => kept.place(rows));
+  });
+
+  const lines = $derived(visible(block.rows, keep.state));
+  // A row open whose children were not sent, with nothing read of them yet, is read now.
+  $effect(() => {
+    const keys = toRead(block.rows, keep.state);
+    untrack(() => {
+      for (const key of keys) keep.read(key, read);
+    });
+  });
+
+  /** The row that holds the keys: the one the reader stood on, else `here`, else the first. */
+  const tabbable = $derived.by(() => {
+    const keys = lines.map(lineKey);
+    if (keep.active !== null && keys.includes(keep.active)) return keep.active;
+    return keep.state.here !== null && keys.includes(keep.state.here) ? keep.state.here : (keys[0] ?? null);
+  });
+
+  let box = $state<HTMLElement | null>(null);
+  const rowEl = (key: string) => box?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) ?? null;
+  /** The page's scroller the block stands in. */
+  const scroller = () => box?.closest<HTMLElement>(".tf-main, .tf-scroller") ?? null;
+
+  /** Bring the row keyed `key` into view inside the block, scrolling the block alone: to a third of its height, or the least. */
+  function bringIn(key: string | null, least: boolean) {
+    const row = key === null ? null : rowEl(key);
+    if (box === null || row === null) return;
+    const [outer, inner] = [box.getBoundingClientRect(), row.getBoundingClientRect()];
+    if (inner.top >= outer.top && inner.bottom <= outer.bottom) return;
+    const at = box.scrollTop + inner.top - outer.top;
+    box.scrollTop = least ? (inner.top < outer.top ? at : at - box.clientHeight + inner.height) : at - box.clientHeight / 3;
+  }
+
+  // Drawn for a tree first, `here` comes into view inside the block; drawn again, the block stands at the scroll kept.
+  // Moved to another `here`, the block keeps its scroll and brings the new mark in only where it is out of view, and a
+  // press that left keeps the block where it stood in the page.
+  let placedHere: string | null | undefined = undefined;
+  $effect(() => {
+    const here = keep.state.here;
+    void lines;
+    if (box === null) return;
+    untrack(() => {
+      if (keep.bring) {
+        keep.bring = false;
+        bringIn(here, false);
+        keep.scroll = box!.scrollTop;
+      } else if (placedHere === undefined) {
+        box!.scrollTop = keep.scroll;
+      } else if (here !== placedHere) {
+        bringIn(here, true);
+      }
+      placedHere = here;
+      const anchor = keep.anchor;
+      const page = scroller();
+      if (anchor !== null && page !== null && here !== null) {
+        keep.anchor = null;
+        void tick().then(() => {
+          if (box === null) return;
+          const moved = box.getBoundingClientRect().top - page.getBoundingClientRect().top - anchor;
+          if (moved !== 0) page.scrollTop += moved;
+        });
+      }
+    });
+  });
+
+  /** Where a row leads, as its link's `href`: nowhere for the row `here`, a chip with no path or a gone one, a host with no page. */
+  const hrefOf = (row: CallRow): string | null => (row.here === true || row.chip === undefined ? null : chipHref(row.chip, host.hrefOfPath));
+
+  function toggle(line: Extract<Line, { kind: "row" }>, open = !line.open) {
+    if (!line.expandable) return;
+    keep.toggle(line.key, open, readsBranch(line.row), read);
+  }
+
+  /** A press that leaves by a row's link: the block's place in the page is noted, to stand there on the next address. */
+  function leaving() {
+    const page = scroller();
+    if (box !== null && page !== null) keep.anchor = box.getBoundingClientRect().top - page.getBoundingClientRect().top;
+  }
+
+  /**
+   * A press on a row: on its chevron it folds; on its link it goes the link's own way; anywhere else it goes through the
+   * link, so the shell sees a plain press of it, or, on a row that leads nowhere, folds. A modified press (a new window)
+   * keeps the link's own way and folds nothing.
+   */
+  function press(line: Extract<Line, { kind: "row" }>, event: MouseEvent & { currentTarget: HTMLElement }) {
+    keep.active = line.key;
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const at = event.target as Element;
+    if (at.closest(".tf-prl-fold") !== null) return toggle(line);
+    const link = event.currentTarget.querySelector<HTMLAnchorElement>("a.tf-ctree-go");
+    if (link !== null && link.contains(at)) return leaving();
+    if (link !== null) return link.click();
+    toggle(line);
+  }
+
+  function focusOn(key: string) {
+    keep.active = key;
+    void tick().then(() => rowEl(key)?.focus());
+  }
+
+  function onTreeKey(event: KeyboardEvent) {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
+    const at = (event.target as Element).closest<HTMLElement>("[role=treeitem]")?.dataset["key"];
+    if (at === undefined) return;
+    const act = onKey(lines, at, event.key);
+    if (act === null) return;
+    event.preventDefault();
+    if ("focus" in act) return focusOn(act.focus);
+    const line = lines.find((one) => lineKey(one) === at)!;
+    if ("fold" in act || "unfold" in act) return line.kind === "row" ? toggle(line, "unfold" in act) : undefined;
+    // `Enter`: the row's address, else its fold; on a failed read, the read again.
+    if (line.kind === "failed") return keep.read(line.parent, read);
+    if (line.kind !== "row") return;
+    const link = rowEl(at)?.querySelector<HTMLAnchorElement>("a.tf-ctree-go") ?? null;
+    if (link !== null) link.click();
+    else toggle(line);
+  }
+
+  /** What a row is called on its chevron: its chip's name and count, else its line. */
+  const rowName = (row: CallRow) => (row.chip === undefined ? (row.line ?? row.key) : [row.chip.name || row.chip.context, row.chip.count ? `×${thousands(row.chip.count)}` : null].filter((part) => part !== null).join(" "));
+
+  /** How many children, said: `130 children`, `a child`; `children` where unknown. */
+  const children = (count: number | null) => (count === null ? "children" : count === 1 ? "child" : `${thousands(count)} children`);
+</script>
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+  class="tf-ctree"
+  role="tree"
+  aria-label="Call tree"
+  tabindex="-1"
+  bind:this={box}
+  onscroll={() => {
+    if (box !== null) keep.scroll = box.scrollTop;
+  }}
+  onkeydown={onTreeKey}
+  onfocusin={(event) => {
+    const key = (event.target as Element).closest<HTMLElement>("[role=treeitem]")?.dataset["key"];
+    if (key !== undefined) keep.active = key;
+  }}
+>
+  {#each lines as line (lineKey(line))}
+    {@const key = lineKey(line)}
+    {#if line.kind === "row"}
+      {@const row = line.row}
+      {@const href = hrefOf(row)}
+      <!-- The row's keys are the tree's (`onTreeKey`); a press goes through its link as `Enter` does. -->
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <div
+        class="tf-tr tf-pi tf-ctree-row tf-d{Math.min(line.depth, 8)}"
+        role="treeitem"
+        aria-level={line.depth + 1}
+        aria-setsize={line.size}
+        aria-posinset={line.pos}
+        aria-expanded={line.expandable ? line.open : undefined}
+        aria-selected={line.here}
+        aria-current={line.here ? "page" : undefined}
+        tabindex={key === tabbable ? 0 : -1}
+        data-key={key}
+        onclick={(event) => press(line, event)}
+      >
+        <!-- The rail's chevron, out of the way of the keys: the row holds them, and `←` and `→` fold it. -->
+        {#if line.expandable}<button type="button" class="tf-prl-fold" tabindex="-1" aria-label="{line.open ? 'Fold' : 'Unfold'} {rowName(row)}"></button>{:else}<span class="tf-prl-gap" aria-hidden="true"></span>{/if}
+        {#if row.line !== undefined}
+          <span class="tf-ctree-line tf-cut">{row.line}</span>
+        {:else}
+          {#if row.state !== undefined}{@render plainValue({ type: "state", ...row.state }, null)}{/if}
+          {#if row.chip !== undefined}
+            {#if href !== null}
+              <a class="tf-ctree-go" {href} tabindex="-1"><TfChip chip={row.chip} /></a>
+            {:else}
+              <TfChip chip={row.chip} />
+            {/if}
+          {/if}
+          {#if (row.quiet ?? []).length > 0}
+            <span class="tf-pi-when tf-ctree-quiet">
+              {#each (row.quiet ?? []).slice(0, 2) as value, q (q)}{#if isPlain(value)}{#if q > 0}{" "}{/if}<span>{@render plainValue(value, null)}</span>{/if}{/each}
+            </span>
+          {/if}
+        {/if}
+      </div>
+    {:else}
+      <!-- What stands in place of a row's children: being read, not to be read here, or the read's failure. -->
+      <div class="tf-tr tf-ctree-note tf-d{Math.min(line.depth, 8)}" role="treeitem" aria-level={line.depth + 1} aria-setsize={1} aria-posinset={1} aria-selected={false} tabindex={key === tabbable ? 0 : -1} data-key={key}>
+        <span class="tf-prl-gap" aria-hidden="true"></span>
+        {#if line.kind === "reading"}
+          <span class="tf-ctree-quietline">Reading its {children(line.count)}…</span>
+        {:else if line.kind === "none"}
+          <span class="tf-ctree-quietline">Its {children(line.count)} can't be read here.</span>
+        {:else if line.kind === "empty"}
+          <span class="tf-ctree-quietline">Nothing under it now.</span>
+        {:else}
+          <span class="tf-ctree-err tf-cut">Could not read them: {line.error}</span>
+          <button type="button" class="tf-btn tf-sm tf-ghost" tabindex="-1" onclick={() => keep.read(line.parent, read)}>Try again</button>
+        {/if}
+      </div>
+    {/if}
+  {/each}
+</div>

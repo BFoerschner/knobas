@@ -285,6 +285,39 @@ pub async fn page_view<R: tauri::Runtime>(
     answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
 }
 
+/// The children of row `key` of `address`'s call tree on source
+/// `source_id` (#2982, [`crud::page_branch`]): read when the reader opens a
+/// row whose children were not sent. In the interactive lane, as a person's;
+/// the page counts it toward the source's four in flight. `None` is no
+/// branch read, which the row says.
+///
+/// # Errors
+///
+/// `not_found` for a source id no source is configured under;
+/// `unauthorized` / `unreachable` / `internal` as the adapter's own failure
+/// maps, which the row says in place of its children;
+/// [`IpcErrorCode::NotReady`](crate::IpcErrorCode::NotReady) before bring-up.
+#[tauri::command]
+pub async fn page_branch<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    source_id: String,
+    address: knobas_source::page::PageAddress,
+    key: String,
+) -> Result<Option<Vec<knobas_source::call_tree::CallRow>>, IpcError> {
+    let state = crate::sources::state(&app)?;
+    crud::page_branch(
+        &state.pool,
+        &state.secrets,
+        &state.registry,
+        &state.live,
+        &source_id,
+        &address,
+        &key,
+    )
+    .await
+    .map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+}
+
 /// Send a source action **directly** (spec #2870, #2874,
 /// [`crud::direct_action`]): a form's *Test*, or its *Save* where a secret
 /// changed (#2875, its target read back before the answer), at once, never queued, to the

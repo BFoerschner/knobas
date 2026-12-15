@@ -201,30 +201,31 @@
 .tf-pl-note { font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); padding: 12px 8px; }
 /* The rail is a tree of one-line rows (the rail-tree pass, 2026-11-13): a pipeline (`.tf-pi`) or a fold's summary
    (`.tf-tfold`), 26 px each, so the windowed list's estimate is exact. A 12 px glyph column leads; a guide line runs
-   down each ancestor's glyph column; the depth is a number the classes set (no inline styles), 14 px a level. */
-.tf-pl .tf-d0 { --d: 0; } .tf-pl .tf-d1 { --d: 1; } .tf-pl .tf-d2 { --d: 2; } .tf-pl .tf-d3 { --d: 3; }
-.tf-pl .tf-d4 { --d: 4; } .tf-pl .tf-d5 { --d: 5; } .tf-pl .tf-d6 { --d: 6; } .tf-pl .tf-d7 { --d: 7; } .tf-pl .tf-d8 { --d: 8; }
-.tf-pl .tf-tr {
+   down each ancestor's glyph column; the depth is a number the classes set (no inline styles), 14 px a level.
+   A call tree block (`.tf-ctree`, #2982) is drawn as this tree too. */
+:is(.tf-pl, .tf-ctree) .tf-d0 { --d: 0; } :is(.tf-pl, .tf-ctree) .tf-d1 { --d: 1; } :is(.tf-pl, .tf-ctree) .tf-d2 { --d: 2; } :is(.tf-pl, .tf-ctree) .tf-d3 { --d: 3; }
+:is(.tf-pl, .tf-ctree) .tf-d4 { --d: 4; } :is(.tf-pl, .tf-ctree) .tf-d5 { --d: 5; } :is(.tf-pl, .tf-ctree) .tf-d6 { --d: 6; } :is(.tf-pl, .tf-ctree) .tf-d7 { --d: 7; } :is(.tf-pl, .tf-ctree) .tf-d8 { --d: 8; }
+:is(.tf-pl, .tf-ctree) .tf-tr {
   position: relative; isolation: isolate; display: flex; align-items: center; gap: 6px; height: var(--control-h-sm);
   padding: 0 8px 0 calc(8px + var(--d, 0) * 14px); font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink); text-decoration: none;
   white-space: nowrap; cursor: pointer;
   background: repeating-linear-gradient(90deg, var(--rule-2) 0 1px, transparent 1px 14px) 14px 0 / calc(var(--d, 0) * 14px) 100% no-repeat;
 }
 /* Hover and the selection start at the row's own indent, so the guides to its left stay drawn. */
-.tf-pl .tf-tr::after { content: ""; position: absolute; inset: 1px 0 1px calc(3px + var(--d, 0) * 14px); border-radius: 4px; z-index: -1; }
-.tf-pl .tf-tr:hover::after { background: var(--sheet-2); }
+:is(.tf-pl, .tf-ctree) .tf-tr::after { content: ""; position: absolute; inset: 1px 0 1px calc(3px + var(--d, 0) * 14px); border-radius: 4px; z-index: -1; }
+:is(.tf-pl, .tf-ctree) .tf-tr:hover::after { background: var(--sheet-2); }
 /* An inset ink pill, as every rail's selected row, a folder's too (#2570: the table's scope); the glyph's tones are
    re-declared for the ink. */
-.tf-pi[aria-current="true"], .tf-tfold[aria-current="true"] {
+.tf-pi[aria-current="true"], .tf-tfold[aria-current="true"], .tf-ctree .tf-pi[aria-current="page"] {
   color: var(--on-sel-row);
   --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); --muted: var(--on-ink-muted); --rule: var(--on-ink-muted);
 }
-.tf-pl :is(.tf-pi, .tf-tfold)[aria-current="true"]::after { background: var(--sel-row); }
+.tf-pl :is(.tf-pi, .tf-tfold)[aria-current="true"]::after, .tf-ctree .tf-pi[aria-current="page"]::after { background: var(--sel-row); }
 .tf-tfold[aria-current="true"] .tf-fold-nm { color: inherit; }
 /* The ring follows the pill, inside it. */
-.tf-pl .tf-tr:focus-visible { outline: none; }
-:where(:root[data-focus-ring]) .tf-pl .tf-tr:focus-visible::after { outline: var(--focus-w) solid color-mix(in srgb, var(--focus-c) var(--focus-a), transparent); outline-offset: var(--focus-in); }
-:where(:root[data-focus-ring="fade"]) .tf-pl .tf-tr:focus-visible::after { transition: outline-color var(--focus-fade) ease-out; }
+:is(.tf-pl, .tf-ctree) .tf-tr:focus-visible { outline: none; }
+:where(:root[data-focus-ring]) :is(.tf-pl, .tf-ctree) .tf-tr:focus-visible::after { outline: var(--focus-w) solid color-mix(in srgb, var(--focus-c) var(--focus-a), transparent); outline-offset: var(--focus-in); }
+:where(:root[data-focus-ring="fade"]) :is(.tf-pl, .tf-ctree) .tf-tr:focus-visible::after { transition: outline-color var(--focus-fade) ease-out; }
 /* The glyph (`TfRunGlyph`): a quiet tick for a pass, a filled disc for a failure, so red is the loud thing on a scan.
    The marks cut into a filled shape are the row's ground (`--rg-x`), the fill on a selected row. */
 .tf-rg { flex: none; width: 12px; height: 12px; --rg-x: var(--sheet); }

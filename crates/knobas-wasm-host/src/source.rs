@@ -1959,6 +1959,15 @@ impl Source for WasmSource {
         crate::family::pages::page_rows(self, address, table, keys).await
     }
 
+    /// `page-branches.page-branch` (1.17.0, #2982): `family::pages`.
+    async fn page_branch(
+        &self,
+        address: &knobas_source::page::PageAddress,
+        key: &str,
+    ) -> Result<Option<Vec<knobas_source::call_tree::CallRow>>, SourceError> {
+        crate::family::pages::page_branch(self, address, key).await
+    }
+
     /// `page-draws.page-draw` (1.9.0, #2738): `family::pages`.
     fn page_draw(
         &self,

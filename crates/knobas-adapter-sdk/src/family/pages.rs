@@ -159,6 +159,31 @@ mod direct_actions {
     }
 }
 
+/// `page-branches.page-branch` (1.17.0, #2982): the address decoded, the
+/// adapter's rows encoded as a JSON array of `CallRow`s, none for no branch
+/// read.
+#[cfg(since_1_17)]
+mod page_branches {
+    use crate::Adapter;
+    use crate::bindings::exports::knobas::adapter::page_branches::Guest;
+    use crate::bindings::knobas::adapter::types as wit;
+    use crate::convert::{self, error_to_wit, from_json, to_json};
+
+    impl<A: Adapter> Guest for A {
+        fn page_branch(
+            instance: wit::Instance,
+            address: String,
+            key: String,
+        ) -> Result<Option<String>, wit::SourceError> {
+            let address: knobas_source::page::PageAddress =
+                from_json(&address, "page address").map_err(error_to_wit)?;
+            Adapter::page_branch(&A::new(convert::instance(instance)), &address, &key)
+                .map(|rows| rows.map(|rows| to_json(&rows)))
+                .map_err(error_to_wit)
+        }
+    }
+}
+
 /// The mirror's records a draw is handed, each `PageRecord`'s JSON: none
 /// where one does not decode, which draws nothing.
 fn page_records(records: &[String]) -> Option<Vec<knobas_source::page::PageRecord>> {

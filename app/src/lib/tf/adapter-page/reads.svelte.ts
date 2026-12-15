@@ -12,7 +12,8 @@
  * of its first press, or kept hidden, asks for that first answer alone and nothing of the source ({@link PageReads.draw}).
  *
  * One instance per page: {@link PageReads.read} with a new address starts blank, unless only its view state changed (a
- * pill, the search, a tab: what is drawn stays until the new answer lands, #2734); with the same one it reads the source
+ * pill, the search, a tab: what is drawn stays until the new answer lands, #2734) or the page says the new address keeps
+ * what is drawn (a row of a call tree, #2982); with the same one it reads the source
  * again behind what is drawn: the watch's tick, `R`, the page shown again (`watch.svelte.ts`, #2742). Its answer says
  * how the read ended, which the watch paces itself by. A block that holds a field the reader is typing in stays as
  * drawn ({@link PageReads}'s `unsaved`): no read replaces unsaved input.
@@ -52,15 +53,20 @@ export class PageReads {
   readonly #ports: PageReadPorts;
   /** The ids of the drawn sections that hold a field with unsaved input: a landing keeps them as drawn. */
   readonly #unsaved: () => ReadonlySet<string>;
+  /** Whether a read of `to` keeps what is drawn of `from` until its answer lands: a jump in a call tree (#2982). */
+  readonly #keeps: (from: [string, PageAddress], to: [string, PageAddress]) => boolean;
   /** The address read last, as one string, and when the answer drawn for it was read. */
   #at: string | null = null;
   #drawnAt: string | null = null;
   /** Each read's turn: an answer of an earlier one lands nowhere. */
   #turn = 0;
+  /** The address read last was reached by a jump in a call tree, which kept what was drawn (#2982). */
+  #jumped = false;
 
-  constructor(ports: PageReadPorts, unsaved: () => ReadonlySet<string> = () => new Set()) {
+  constructor(ports: PageReadPorts, unsaved: () => ReadonlySet<string> = () => new Set(), keeps: (from: [string, PageAddress], to: [string, PageAddress]) => boolean = () => false) {
     this.#ports = ports;
     this.#unsaved = unsaved;
+    this.#keeps = keeps;
   }
 
   /**
@@ -124,8 +130,12 @@ export class PageReads {
     if (fresh) {
       // Only the view state changed (a pill, the search, a tab): what is drawn stays until the new address's answer
       // lands over it, so the filter bar keeps its field and its focus, and nothing goes blank under the press (#2734).
-      // A kept answer keeps its held line too: it is still as old as it was, and the source is being read.
-      const kept = this.#at !== null && untrack(() => this.view !== null) && samePlace(this.#at, at);
+      // A kept answer keeps its held line too: it is still as old as it was, and the source is being read. So does a press
+      // on a row of a call tree, or *Back* to one (#2982): the tree stands as it was until the next address's answer lands.
+      const drawnOne = this.#at !== null && untrack(() => this.view !== null);
+      const jump = drawnOne && !samePlace(this.#at!, at) && this.#keeps(JSON.parse(this.#at!) as [string, PageAddress], [sourceId, address]);
+      const kept = jump || (drawnOne && samePlace(this.#at!, at));
+      this.#jumped = jump;
       this.#at = at;
       this.#drawnAt = null;
       if (!kept) {
@@ -150,6 +160,8 @@ export class PageReads {
         (held) => {
           if (turn !== this.#turn || source?.landed === true || held === null || (this.view !== null && this.drawn === at)) return;
           const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
+          // A jump in a call tree waits for the source over the mirror's draw, which draws no tree (#2982): the tree stays.
+          if (drawn === true && this.#jumped && this.view !== null) return;
           this.#drawnAt = heldAt ?? null;
           this.view = drawn === true ? fromSync(view) : view;
           this.heldAt = heldAt ?? null;

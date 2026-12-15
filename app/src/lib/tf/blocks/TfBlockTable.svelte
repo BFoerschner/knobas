@@ -74,7 +74,6 @@
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
-  import type { GlyphTone } from "../builds/builds";
 
   /** The most columns a table draws: an adapter's columns are a handful, and a row's cells are cut to them. */
   export const MAX_COLUMNS = 24;
@@ -83,9 +82,6 @@
 
   /** Whether a column of `kind` aligns right: figures, read down a column by their last digit. */
   export const alignsRight = (kind: ColumnKind) => kind === "number" || kind === "instant" || kind === "duration" || kind === "size";
-
-  /** A state's tone as the Builds glyph draws it: in motion is the running dot. */
-  export const glyphOf = (tone: Tone): GlyphTone => (tone === "info" ? "run" : tone);
 
   /**
    * The width of a table's column of row actions (#2748): fixed, so the column stands where it stood whatever a row's
@@ -110,12 +106,9 @@
 
   import type { Size, TableRow, ViewBlock, ViewValue } from "../../ipc/entity";
   import { Windowed } from "../../shell/windowed.svelte";
-  import { elapsedSeconds, runClock } from "../builds/run-clock.svelte";
-  import { sizeText } from "../builds/run-reads";
-  import TfRunGlyph from "../builds/TfRunGlyph.svelte";
+  import { runClock } from "../builds/run-clock.svelte";
   import { thousands } from "../counted";
-  import { stateWord } from "../state-word";
-  import { clockLabel, runLengthLabel, secondLabel } from "../../time/format";
+  import { clockLabel } from "../../time/format";
   import TfStateChip from "../TfStateChip.svelte";
   import TfActionButtons from "./TfActionButtons.svelte";
   import type { ActOn, BlockHost } from "./TfBlocks.svelte";
@@ -129,6 +122,7 @@
   import { bulkOffers, leftWords, offerDisabled, offerLabel, type BulkOffer } from "./bulk";
   import { chipHref } from "./chip-href";
   import TfChip from "./TfChip.svelte";
+  import { isPlain, plainValue } from "./TfPlainValue.svelte";
   import { spanBar, spanScale, type SpanScale } from "./span";
   import Marked from "../filter/Marked.svelte";
   import { enterWhenRanked, heldOrder } from "../filter/ranked.svelte";
@@ -565,8 +559,6 @@
   {@const at = (part: number) => marked?.get(`${c}:${part}`)}
   {#if value === null || value === undefined}
     <!-- An empty cell. -->
-  {:else if value.type === "state"}
-    <TfRunGlyph tone={glyphOf(value.tone)} word={stateWord(value.word)} />
   {:else if value.type === "text"}
     <span class="tf-cut"><Marked text={value.text} pairs={at(0)} /></span>
   {:else if value.type === "mono"}
@@ -586,19 +578,9 @@
             >{/if}</span
         >{/each}</span
     >
-  {:else if value.type === "number"}
-    {thousands(value.number)}
-  {:else if value.type === "instant"}
-    <!-- To the second where its column says so (#2976): a server's log, five events in a minute. -->
-    <time datetime={value.at}>{columns[c]?.grain === "second" ? secondLabel(value.at, new Date(), true) : clockLabel(value.at, new Date(), true)}</time>
-  {:else if value.type === "duration"}
-    {#if value.since !== null}
-      <span class="tf-vt-running">{runLengthLabel(elapsedSeconds(value.since, runClock.now))}</span>
-    {:else}
-      {runLengthLabel(value.seconds)}
-    {/if}
-  {:else if value.type === "size"}
-    {sizeText(value.bytes)}
+  {:else if isPlain(value)}
+    <!-- A state, a figure, a time, a length or a size, said as a call tree's row says it too (#2982). -->
+    {@render plainValue(value, columns[c]?.grain ?? null)}
   {:else if value.type === "chip"}
     {@const href = chipHref(value, host.hrefOfPath)}
     <TfChip

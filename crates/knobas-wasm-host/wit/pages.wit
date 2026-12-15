@@ -139,14 +139,34 @@ interface direct-actions {
     direct-action: func(instance: instance, action: json) -> result<json, source-error>;
 }
 
+/// A branch of a call tree read when the reader opens it (1.17.0, #2982):
+/// `knobas_source::Source::page_branch`. A component that does not export
+/// it, any built against 1.16.0 or earlier, draws no call tree, and a row
+/// whose children were not sent says they can't be read.
+interface page-branches {
+    use types.{json, instance, source-error};
+
+    /// The children of row `key` of `address`'s call tree (`address` a
+    /// `PageAddress`'s JSON), read from the source, as a JSON array of
+    /// `CallRow`s drawn as the tree's rows are: each keyed apart from every
+    /// other row of the tree, its own children sent or not, none of them
+    /// `here`. knobas asks when the reader opens a row whose children were
+    /// not sent (`unsent`), and stores nothing. None is no branch read,
+    /// which the row says. It has the adapter's HTTP allowance; a failed
+    /// read is an error, which the row says in place of its children.
+    page-branch: func(instance: instance, address: json, key: string) -> result<option<json>, source-error>;
+}
+
 /// What a component of this family implements, which `world adapter`
 /// includes and the host looks up as optional, so a component built against
 /// 1.0 to 1.8 still loads (and one built against 1.11.0 or earlier without
 /// `rail-counts`, one built against 1.14.0 or earlier without
-/// `direct-actions`).
+/// `direct-actions`, one built against 1.16.0 or earlier without
+/// `page-branches`).
 world pages-exports {
     export page-views;
     export page-draws;
     export rail-counts;
     export direct-actions;
+    export page-branches;
 }

@@ -190,6 +190,8 @@ export const QUIET: ReadonlySet<string> = new Set([
   "page_older",
   // The rows a watch's read left out, by their keys (#2766): the source's own read, never kept here.
   "page_rows",
+  // The children of a call tree's row (#2982): the source's own read on a press, never kept here.
+  "page_branch",
   // A watch's catch-up (#2746): refreshes whose moves drop answers by their own event (`item:refreshed`), as
   // `refresh_entity`'s; one that moved nothing tells nothing.
   "page_catch_up",

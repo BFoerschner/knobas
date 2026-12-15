@@ -34,7 +34,7 @@
   import { submitWrite, submitWrites } from "../../ipc/entity";
   import { kindRegistry } from "../../shell/kind-registry.svelte";
   import { kindSingular } from "../../shell/kinds";
-  import { directAction, looseBytes, loosePiped, loosePipedSave, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
+  import { directAction, looseBytes, loosePiped, loosePipedSave, pageBranch, pageCatchUp, pageHeld, pageOlder, pageRail, pageRailDrawn, pageRows, pageView } from "../../ipc/sources";
   import type { CatchUpPorts } from "./catch-up";
   import type { LeftOutPorts } from "./left-out.svelte";
   import type { OlderPorts } from "./older.svelte";
@@ -43,7 +43,12 @@
   import type { WritePorts } from "./writes.svelte";
 
   /** The page's reads, and the write queue its actions go through (#2748), injectable so a test needs no bridge. */
-  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts & DirectPorts;
+  export type AdapterPagePorts = PageReadPorts & RailPorts & OlderPorts & CatchUpPorts & LeftOutPorts & WritePorts & LoosePorts & DirectPorts & BranchPorts;
+
+  /** A call tree's read of a row's children (#2982), on a press. */
+  interface BranchPorts {
+    pageBranch: typeof pageBranch;
+  }
 
   /** A form's *Test*, sent directly (#2874). */
   interface DirectPorts {
@@ -57,7 +62,7 @@
     loosePipedSave: typeof loosePipedSave;
   }
 
-  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, looseBytes, loosePiped, loosePipedSave, directAction, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
+  const BRIDGE: AdapterPagePorts = { pageView, pageHeld, pageRail, pageRailDrawn, pageOlder, pageCatchUp, pageRows, pageBranch, looseBytes, loosePiped, loosePipedSave, directAction, submitWrite: (payload) => submitWrite(payload), submitWrites: (payloads) => submitWrites(payloads) };
 </script>
 
 <script lang="ts">
@@ -90,6 +95,7 @@
   import { OlderRows } from "./older.svelte";
   import { LeftOut } from "./left-out.svelte";
   import { CatchUp, keysOnScreen, seenRows } from "./catch-up";
+  import { TreeKeep } from "../blocks/call-tree.svelte";
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
@@ -173,8 +179,21 @@
     if (event.target instanceof HTMLElement) typing.delete(event.target);
   }
 
-  /** What the page draws, from the held answer and the source (`reads.svelte.ts`). */
-  const reads = new PageReads(untrack(() => ports), unsaved);
+  /**
+   * What the page keeps of a call tree (#2982), one per source: the folds, the branches read and the scroll, which a
+   * press on a row, opening another address of the source, finds again, as does *Back*.
+   */
+  const trees = new Map<string, TreeKeep>();
+  function treeOf(id: string): TreeKeep {
+    let one = trees.get(id);
+    if (one === undefined) trees.set(id, (one = new TreeKeep()));
+    return one;
+  }
+  /**
+   * What the page draws, from the held answer and the source (`reads.svelte.ts`). An address a row of the drawn call tree
+   * leads to keeps the drawn view until its own answer lands, as a tab does (#2982): the tree stands, and the block with it.
+   */
+  const reads = new PageReads(untrack(() => ports), unsaved, (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true);
 
   /**
    * The address to read, as its source and its address in one string: a new route that names the same address (the
@@ -661,6 +680,16 @@
         if (valuesAt !== null) keepPlace(valuesAt, place);
       },
       switches: () => (page === undefined ? ownSwitches() : pageSwitches(page.role)),
+    },
+    // A call tree (#2982): kept per source, its branches read on the address drawn, a person's read, one of the four in flight.
+    callTree: {
+      keep: () => treeOf(source?.id ?? sourceId ?? ""),
+      branch: (key) => {
+        const drawn = reads.drawn;
+        if (drawn === null) return Promise.reject(new Error("nothing is drawn"));
+        const [id, address] = JSON.parse(drawn) as [string, PageAddress];
+        return heldInFlight(id, () => ports.pageBranch(id, address, key));
+      },
     },
     // Nothing is read past a table drawn from the mirror (#2738): its few rows end where the source's own table does not.
     older: {

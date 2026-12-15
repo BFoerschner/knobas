@@ -32,11 +32,12 @@
 /// `pages.wit` (#2874) and a block that crosses inside a view's JSON
 /// (#2872). 1.16.0 adds no file, only `payload-items` to `payloads.wit`
 /// (#2937) and a kind's `opens_at.with` inside the descriptor's JSON.
-/// 1.17.0 adds no file and no function, only a queued form *Save*'s values
-/// as read, `knobas:read` inside a source action's `fields` in the write's
-/// JSON (#2935), which the host drops for an older component, and a values
-/// by step block's `earlier` and `later` and a column's `runs` inside a
-/// view's JSON (#2959, #2964). Each
+/// 1.17.0 adds no file, only `page-branches` to `pages.wit` (#2982), a
+/// queued form *Save*'s values as read, `knobas:read` inside a source
+/// action's `fields` in the write's JSON (#2935), which the host drops for an
+/// older component, and a values by step block's `earlier` and `later`, a
+/// column's `runs` and a call tree block inside a view's JSON (#2959, #2964,
+/// #2982). Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the

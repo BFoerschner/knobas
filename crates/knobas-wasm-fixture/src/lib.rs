@@ -233,6 +233,8 @@
 //!   without one it does not translate (`none`).
 
 mod builds;
+#[cfg(since_1_17)]
+mod calls;
 #[cfg(since_1_11)]
 mod channels;
 mod client;
@@ -2217,6 +2219,16 @@ impl Adapter for Fixture {
         keys: &[String],
     ) -> Result<Option<Vec<knobas_adapter_sdk::spi::table::TableRow>>, SourceError> {
         family::pages::page_rows(self, address, table, keys)
+    }
+
+    /// The children of a row of a transfer's call tree (#2982).
+    #[cfg(since_1_17)]
+    fn page_branch(
+        &self,
+        address: &knobas_adapter_sdk::spi::page::PageAddress,
+        key: &str,
+    ) -> Result<Option<Vec<knobas_adapter_sdk::spi::call_tree::CallRow>>, SourceError> {
+        family::pages::page_branch(self, address, key)
     }
 
     /// The page drawn from the mirror's transfers (#2738).
