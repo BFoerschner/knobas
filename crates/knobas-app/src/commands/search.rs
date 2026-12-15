@@ -557,6 +557,28 @@ pub async fn searcher(
     )
 }
 
+/// [`declare`] at bring-up, calling `progress` as it reads the items a
+/// changed declaration owes again (#2980): the boot screen's bar.
+///
+/// # Errors
+///
+/// `internal` if the declarations cannot be written or an owed batch cannot
+/// be read again.
+pub async fn declare_rereading(
+    pool: &PgPool,
+    registry: &dyn AdapterRegistry,
+    progress: impl FnMut(knobas_search::Rereading),
+) -> Result<(), IpcError> {
+    knobas_search::Searcher::declaring_with(
+        pool.clone(),
+        registry.descriptors(),
+        knobas_search::REREAD_BATCH,
+        progress,
+    )
+    .await?;
+    Ok(())
+}
+
 /// Store this process's declarations and build nothing else: [`searcher`]
 /// for a command that wants the stored copy written (the census, `under:`,
 /// the Docs spaces read it) and never searches, so it skips the

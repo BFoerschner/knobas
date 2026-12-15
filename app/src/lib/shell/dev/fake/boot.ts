@@ -1,6 +1,6 @@
 /**
  * `?fake-ipc`: The boot screen: `app_status` (held on one state by
- * `?fake-db=starting|migrating|failed`; with no source under `?fake-empty=sources`, a fresh profile, ux31) and
+ * `?fake-db=starting|storing|rereading|migrating|failed`; with no source under `?fake-empty=sources`, a fresh profile, ux31) and
  * `demo_load`. `?fake-secret-store=memory` answers as a process under
  * `KNOBAS_SECRET_STORE=memory` does: credentials for this session only (#1585).
  */
@@ -16,7 +16,9 @@ const DEMO_STATUS = {
 };
 
 /**
- * `?fake-db=starting|migrating|failed` holds the boot screen on one state.
+ * `?fake-db=starting|migrating|failed` holds the boot screen on one state. `storing` is the step that writes the
+ * adapters' declarations, and `rereading` the same step reading the items again after an adapter's declarations
+ * changed, 62,000 of 148,000 (#2980).
  *
  * Without it the fake answers `ready` immediately, which is right for QA of
  * every other screen and useless for QA of this one — the loading screen would
@@ -26,6 +28,14 @@ function fakeDbState(params: URLSearchParams): DbState {
   switch (params.get("fake-db")) {
     case "starting":
       return { state: "starting", detail: "first run: downloading and initialising PostgreSQL" };
+    case "storing":
+      return { state: "starting", detail: "storing the adapters' declarations" };
+    case "rereading":
+      return {
+        state: "starting",
+        detail: "An adapter was updated. Reading the items again, once.",
+        progress: { done: 62_000, total: 148_000 },
+      };
     case "migrating":
       return { state: "migrating" };
     case "failed":

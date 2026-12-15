@@ -95,7 +95,14 @@ export type DbState = { "state": "starting",
  * A line for the boot screen -- "downloading PostgreSQL 18.6", which
  * on a first run is tens of seconds.
  */
-detail: string | null, } | { "state": "migrating" } | { "state": "ready" } | { "state": "failed", 
+detail: string | null, 
+/**
+ * How far the step `detail` names is, for a step that counts: the
+ * boot screen draws it as a bar with *62,000 of 148,000 items* under
+ * the line (#2980, an adapter's changed declarations). Absent for a
+ * step that does not count.
+ */
+progress?: StartProgress, } | { "state": "migrating" } | { "state": "ready" } | { "state": "failed", 
 /**
  * Why, shown to the user as text.
  */
@@ -906,6 +913,11 @@ scope?: string, };
  * What a renderer reads on stdin: the file's text, or its bytes.
  */
 export type RendererInput = "text" | "bytes";
+
+/**
+ * `done` of `total` items, for the boot screen's bar (`DbState::Starting`).
+ */
+export type StartProgress = { done: number, total: number, };
 
 /**
  * What a try is run on.

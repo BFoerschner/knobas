@@ -8,7 +8,8 @@
 
   No spinner. A spinner is the same picture for "downloading 60 MB" and "wedged
   on a port that is already taken", and the difference between those is the
-  only thing worth showing here.
+  only thing worth showing here. A step that counts (an adapter's changed declarations reading the items again,
+  #2980) draws a bar and how far it is under its line, so a wait of minutes is seen to move.
 
   When the database cannot start, one line under *Retry* offers a newer knobas (ADR-0052, decisions D14): the updater
   needs no database, so a pre-release build whose migration fails can still be replaced. Its room is kept whether or not
@@ -60,6 +61,19 @@
 
   /** The line under the heading, or `null` when there is nothing true to say. */
   const detail = $derived(db.state === "starting" ? db.detail : null);
+  /** How far a step that counts is (#2980), or `null` for one that does not. */
+  const progress = $derived(db.state === "starting" ? (db.progress ?? null) : null);
+
+  /**
+   * The bar's fill, as a share of its width: set through the element's style object, which the CSP allows (an inline
+   * `style` attribute it does not), as the update box's track does.
+   */
+  function filled(done: number, total: number) {
+    const share = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
+    return (node: HTMLElement) => {
+      node.style.width = `${Math.round(share * 1000) / 10}%`;
+    };
+  }
 
   /**
    * What *Copy details* copies (ux28): the backend's report of the failed
@@ -143,6 +157,19 @@
       {#if detail}
         <p>{detail}</p>
       {/if}
+      {#if progress}
+        <div
+          class="boot-track"
+          role="progressbar"
+          aria-label={detail ?? "Starting"}
+          aria-valuemin={0}
+          aria-valuemax={progress.total}
+          aria-valuenow={progress.done}
+        >
+          <i {@attach filled(progress.done, progress.total)}></i>
+        </div>
+        <p class="boot-count">{progress.done.toLocaleString("en")} of {progress.total.toLocaleString("en")} items</p>
+      {/if}
     {/if}
   </div>
 </div>
@@ -207,6 +234,31 @@
 
   .boot-fail {
     color: var(--err);
+  }
+
+  /* A step that counts: the update box's track (`.tf-upd-track`), the line's width, and how far under it. */
+  .boot-track {
+    position: relative;
+    margin-top: 14px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--rule-2);
+    overflow: hidden;
+  }
+
+  .boot-track > i {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 0;
+    border-radius: 2px;
+    background: var(--info);
+  }
+
+  .boot-b .boot-count {
+    margin-top: 6px;
+    font-variant-numeric: tabular-nums;
   }
 
   /* The cause is the sentence the reader came for: the body's ink, not the secondary one. */
