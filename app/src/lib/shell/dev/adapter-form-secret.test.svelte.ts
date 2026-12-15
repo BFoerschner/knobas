@@ -115,6 +115,13 @@ test("the gate code says whether one is set, is empty, shows what was typed, is 
   expect(gateWord()).toBe("set");
   expect(gate().type).toBe("password");
   expect(gate().value, "empty until typed in").toBe("");
+  expect(gate().placeholder).toBe("Unchanged. Type a new one to replace it.");
+  // #2915: *set*, *Show* and the mark live in one tail group so a narrower form moves them together under a full-width box.
+  const tail = gate().parentElement?.querySelector(".tf-bform-secret-tail");
+  expect(tail).not.toBeNull();
+  expect(tail?.querySelector(".tf-bform-hint")?.textContent).toBe("set");
+  expect(tail?.querySelector("button")?.textContent).toBe("Show");
+  expect(tail?.querySelector(".tf-bform-slot")).not.toBeNull();
   expect(formButton("Show"), "nothing typed to show").toBeNull();
   expect(button("Save").title).toBe("Change a field to save.");
 

@@ -59,6 +59,36 @@ export const NARROW = "(max-width: 900px)";
 /** A side panel's track where the adapter gives none: the room of the shell's own narrow sidebars. */
 export const PANEL: Size = { type: "between", least: 200, most: 280 };
 
+/** The gap between a side panel and its main block (`.tf-bside`, `blocks.css`). */
+export const SIDE_GAP = 18;
+
+/**
+ * The least width (px) a side panel's main block keeps beside the panel (#2914): below this, the panel stacks above the
+ * main block in reading order instead of crowding what the reader works in.
+ */
+export const SIDE_MAIN_MIN = 500;
+
+/**
+ * The narrowest box (px) in which a `side_panel` with panel track `width` leaves its main block at least `mainMin` px
+ * beside the panel (#2914).
+ */
+export function sidePanelMinWidth(width: Size | null | undefined, mainMin = SIDE_MAIN_MIN): number {
+  const size = width ?? PANEL;
+  switch (size.type) {
+    case "pixels":
+      return clamp(size.px, PX_BOUNDS) + SIDE_GAP + mainMin;
+    case "fraction":
+      return (clamp(size.fr, FR_BOUNDS) + 1) * mainMin + SIDE_GAP;
+    case "between": {
+      const least = clamp(size.least, PX_BOUNDS);
+      if (size.most === null) return Math.max(least, mainMin) + SIDE_GAP + mainMin;
+      return Math.max(least, clamp(size.most, PX_BOUNDS)) + SIDE_GAP + mainMin;
+    }
+    case "wrap":
+      return Math.max(clamp(size.px, PX_BOUNDS), mainMin) + SIDE_GAP + mainMin;
+  }
+}
+
 /** An arrangement's tracks: `sizes` in order on a wide window, one column on a narrow one. */
 export function arrangedTracks(sizes: readonly (Size | null | undefined)[], narrow: boolean): string {
   return narrow ? track(null) : trackList(sizes);
@@ -78,5 +108,47 @@ export function arranged(sizes: readonly (Size | null | undefined)[]): Attachmen
     const changed = (event: MediaQueryListEvent) => set(event.matches);
     query.addEventListener("change", changed);
     return () => query.removeEventListener("change", changed);
+  };
+}
+
+/**
+ * Puts a `side_panel`'s tracks on the element as its `--tf-tracks`, stacking it (`.tf-bside-stacked`) whenever the
+ * window matches {@link NARROW} or the element's own box is narrower than {@link sidePanelMinWidth} (#2914).
+ */
+export function sidePanel(width: Size | null | undefined): Attachment<HTMLElement> {
+  const sizes: readonly (Size | null | undefined)[] = [width ?? PANEL, null];
+  const minWidth = sidePanelMinWidth(width);
+  return (node) => {
+    const query = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : null;
+    let narrow = query?.matches ?? false;
+    let measured = node.clientWidth;
+    const apply = () => {
+      const stacked = narrow || (measured > 0 && measured < minWidth);
+      node.style.setProperty("--tf-tracks", arrangedTracks(sizes, stacked));
+      node.classList.toggle("tf-bside-stacked", stacked);
+    };
+    apply();
+    const cleanups: (() => void)[] = [];
+    if (query !== null && typeof query.addEventListener === "function") {
+      const changed = (event: MediaQueryListEvent) => {
+        narrow = event.matches;
+        apply();
+      };
+      query.addEventListener("change", changed);
+      cleanups.push(() => query.removeEventListener("change", changed));
+    }
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver((entries) => {
+        const next = entries[0]?.contentBoxSize?.[0]?.inlineSize ?? node.clientWidth;
+        if (next === measured) return;
+        measured = next;
+        apply();
+      });
+      observer.observe(node);
+      cleanups.push(() => observer.disconnect());
+    }
+    return () => {
+      for (const stop of cleanups) stop();
+    };
   };
 }
