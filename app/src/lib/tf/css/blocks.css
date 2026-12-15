@@ -86,20 +86,28 @@
 .tf-vt-span-v.tf-vt-span-run { fill: color-mix(in srgb, var(--info) 18%, transparent); stroke: var(--info); stroke-width: 1px; }
 .tf-vt-span-v.tf-vt-span-cut:not(.tf-vt-span-run) { fill: transparent; stroke: var(--ink-2); stroke-width: 1px; }
 .tf-vt-span-piece { fill: var(--ink-2); }
-/* A chip in two parts (spec #2939, #2941, `TfChip.svelte`): its context quiet and upright in the text's weight, a mark,
-   then its name in the chip's weight, and its count in tabular figures (a count is the interface face, not code's). A gone one is slanted with a dashed edge. */
+/* A chip in two parts (spec #2939, #2941, `TfChip.svelte`): its context quiet and upright in the text's weight on a
+   neutral tint to the chip's left edge, a rule, then its name in the chip's weight, and its count in tabular figures (a
+   count is the interface face, not code's) (#2976). The tint is mixed from the sheet and the ink, never a tone. A gone
+   one is slanted with a dashed edge and a dashed rule, on no tint. */
 .tf-cchip {
-  display: inline-flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; padding: 1px 7px; border: 1px solid var(--rule);
+  display: inline-flex; align-items: stretch; min-width: 0; max-width: 100%; overflow: hidden; border: 1px solid var(--rule);
   border-radius: 3px; background: var(--sheet-2); color: var(--ink); font-size: calc(var(--t-xs) * var(--fs)); white-space: nowrap;
   text-decoration: none; vertical-align: middle;
 }
+.tf-cchip > * { padding-block: 1px; }
 a.tf-cchip:hover { border-color: var(--ink-2); }
 /* Short of room, the quiet context gives way first, so the name stays read the longest. */
-.tf-cchip-ctx { flex: 0 1000 auto; min-width: 1.5em; color: var(--ink-2); font-weight: 400; }
-.tf-cchip-mark { flex: none; color: var(--ink-2); }
-.tf-cchip-name { flex: 0 1 auto; min-width: 0; font-weight: 600; }
-.tf-cchip-n { flex: none; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.tf-cchip-ctx {
+  flex: 0 1000 auto; min-width: 1.5em; padding-inline: 7px 6px; border-right: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--ink) 6%, var(--sheet-2)); color: var(--ink-2); font-weight: 400;
+}
+.tf-cchip-name { flex: 0 1 auto; min-width: 0; padding-inline: 6px 7px; font-weight: 600; }
+.tf-cchip-name:first-child { padding-left: 7px; }
+.tf-cchip-name:has(+ .tf-cchip-n) { padding-right: 5px; }
+.tf-cchip-n { flex: none; padding-right: 7px; font-variant-numeric: tabular-nums; color: var(--ink-2); }
 .tf-cchip.tf-cchip-gone { border-style: dashed; background: transparent; }
+.tf-cchip-gone .tf-cchip-ctx { border-right-style: dashed; background: transparent; }
 /* The slant leans past the box, and the cut clips it: room for the last letter's lean. */
 .tf-cchip-gone .tf-cchip-ctx { font-style: italic; padding-inline-end: 0.2em; }
 
@@ -574,6 +582,11 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-model-pane .tf-item-facts { margin: 0; }
 .tf-model-called { margin: 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -6px 0 0; padding: 0; list-style: none; }
+/* In the pane a chip is never cut (#2976): its name wraps, its context and its count stay whole. */
+.tf-model-chips > li { min-width: 0; max-width: 100%; }
+.tf-model-chips .tf-cchip { white-space: normal; }
+.tf-model-chips .tf-cchip-ctx { flex: none; white-space: nowrap; }
+.tf-model-chips .tf-cchip-name.tf-cut { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
 .tf-model-go { align-self: flex-start; }
 .tf-model-picture > .tf-model-go { display: flex; margin: 12px auto 0; }
 .tf-model-pane .tf-picture-badge, .tf-model-legend .tf-picture-badge { --tone: var(--ink); position: static; flex: none; transform: none; background: var(--tone); color: var(--sheet); }

@@ -39,7 +39,9 @@ test("a chip reads its context, then its name and count, and a press opens its a
   const reefer = chipOf("reefer-89806319");
   expect(reefer?.tagName).toBe("A");
   expect(parts(reefer)).toEqual(["Reefer lane", "›", "Discharge"]);
-  // The quiet context and the name are told apart by a mark, not colour alone (their weight is the stylesheet's).
+  // The quiet context and the name are told apart by a rule and their weight, not colour alone (both the stylesheet's);
+  // the mark between them is said to a screen reader alone (#2976).
+  expect(reefer!.children[1]!.className).toBe("tf-sr");
   // The count that walked its twelve passes: its flow's loop is said `×12`.
   const counted = chipOf("rail-89806299");
   expect(parts(counted)).toEqual(["Rail lane", "›", "Count", "×12"]);

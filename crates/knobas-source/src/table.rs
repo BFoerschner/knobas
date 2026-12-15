@@ -276,6 +276,47 @@ pub struct TableColumn {
     /// widths leave.
     #[serde(default)]
     pub width: Option<Size>,
+    /// How finely an `instant` column says its times (#2976,
+    /// `knobas:adapter@1.16.0` and later): [`GRAIN_SECOND`] says each to the
+    /// second, `11:30:12`, as a server's log needs where five events share
+    /// a minute. Only on an `instant` column, and only that word (battery
+    /// clause 48). `None`, the default, says the minute, as Builds does. A
+    /// table never says the millisecond: a record read that finely is a
+    /// timeline. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub grain: Option<String>,
+}
+
+/// The one [`TableColumn::grain`] there is (#2976): an `instant` column
+/// that says its times to the second.
+pub const GRAIN_SECOND: &str = "second";
+
+/// Whether `column`'s `grain` is one there is, on a column that says
+/// instants (#2976, battery clause 48).
+///
+/// # Errors
+///
+/// A grain other than [`GRAIN_SECOND`], or one on a column of another kind,
+/// in words.
+pub fn check_grain(column: &TableColumn) -> Result<(), String> {
+    let Some(grain) = &column.grain else {
+        return Ok(());
+    };
+    if column.kind != ColumnKind::Instant {
+        return Err(format!(
+            "column {:?} has a grain and is no `instant` column: only an instant is said to the second",
+            column.label
+        ));
+    }
+    if grain != GRAIN_SECOND {
+        return Err(format!(
+            "column {:?} has grain {grain:?}: the one grain there is is \"{GRAIN_SECOND}\", or leave it \
+             out to say the minute",
+            column.label
+        ));
+    }
+    Ok(())
 }
 
 /// That a [`Block::Table`](crate::view::Block::Table) reads its rows past

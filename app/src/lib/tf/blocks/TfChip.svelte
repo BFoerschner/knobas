@@ -1,14 +1,15 @@
 <!--
   **A chip in two parts** (spec #2939, #2941): what a step called, say. Its `context` comes first and quiet (a
-  scenario), then a mark, then its `name` (a process) in the chip's weight, then its `count` where given, said `×10` in
-  figures. The parts are told apart by weight, the mark between them and the count's `×`, not by colour alone,
-  so they read the same in both themes and in colour-blind mode.
+  scenario) on a neutral tint, then a rule, then its `name` (a process) in the chip's weight, then its `count` where
+  given, said `×10` in figures (#2976, as the mockup draws it). The parts are told apart by weight, the rule between
+  them and the count's `×`, not by colour alone, so they read the same in both themes and in colour-blind mode. With
+  no context there is no tint and no rule.
 
   With `href` it is a link to the address it opens, on the same page and source; `onopen` takes the press first, as a
   table row's link does, to open a row's own path as the row does. Without one it is drawn the same, opening nothing.
 
   **Gone**: the source no longer has what it names. It keeps its name, says *no longer on the server* in place of its
-  context, slanted, with a dashed edge, and leads nowhere, whatever `href` says.
+  context, slanted, with a dashed edge and a dashed rule on no tint, and leads nowhere, whatever `href` says.
 
   A table's chip cell draws it (`TfBlockTable.svelte`), and so may any block that names a call by a chip.
 -->
@@ -38,8 +39,8 @@
 </script>
 
 {#snippet parts()}
-  <span class="tf-cchip-ctx tf-cut">{gone ? GONE : chip.context}</span><span class="tf-cchip-mark" aria-hidden="true">›</span><span
-    class="tf-cchip-name tf-cut">{chip.name}</span
+  {#if gone || chip.context !== ""}<span class="tf-cchip-ctx tf-cut">{gone ? GONE : chip.context}</span><span class="tf-sr"> › </span>{/if}<span class="tf-cchip-name tf-cut"
+    >{chip.name}</span
   >{#if count !== null}<span class="tf-cchip-n">{count}</span>{/if}
 {/snippet}
 

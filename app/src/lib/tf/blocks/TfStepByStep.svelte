@@ -190,8 +190,8 @@
     <!-- Its lines (#2976), a row of their own across the row from the name: pressed, it opens or closes the step as its row does. -->
     <!-- svelte-ignore a11y_click_events_have_key_events: the name above it is a button, which the keys press -->
     <tr class={["tf-sbs-said", `tf-sbs-${rowTone(row.column)}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null }]} onclick={(event) => pressed(event, row)}>
-      <td class="tf-sbs-fold" aria-hidden="true"></td>
-      <td class="tf-sbs-num"></td>
+      <td aria-hidden="true"></td>
+      <td aria-hidden="true"></td>
       <td colspan="5">{@render lines(unfolded ? row.column.lines! : row.column.lines!.slice(0, 1), !unfolded)}</td>
     </tr>
   {/if}
