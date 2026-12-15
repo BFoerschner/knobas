@@ -225,13 +225,11 @@ Without it, a loop of 130 passes over two steps is 260 segments. With it, knobas
 ### Problem
 
 ```json
-{"type": "problem", "heading": "Lash", "detail": "The spreader did not lock onto the container.",
- "context": "2 other transfers of the Feeder lane wait at Lash.",
- "actions": [{"write_op": "source_action", "label": "Retry…", "fields": [], "values": {"id": "retry_transfer"},
-              "entity": "yard:feeder-39913917", "confirm": "Retry feeder-39913917 from Lash? It runs the step again with what it had."}]}
+{"type": "problem", "heading": "Step 3, Lash, failed after 10 s:", "detail": "The spreader did not lock onto the container.",
+ "context": "2 other transfers of the Feeder lane wait at Lash."}
 ```
 
-Builds' problem block (1.11.0), the one loud thing on a page: `heading` names what stopped, `detail` is your own words drawn preformatted, `context` a quiet line under the actions, and `actions` the writes that answer it ([Writes](#writes)). `detail`, `context` and `actions` may be left out. A blank heading fails the battery's clause 37. Its actions are never bulk-able, but one may name its items: a *Recover all 3…* that names every transfer stopped at the same step answers the problem for all of them at once ([Writes](#writes)).
+Builds' problem block (1.11.0), the one loud thing on a page: `heading` names what stopped, `detail` is your own words drawn preformatted, `context` a quiet line under the actions, and `actions` the writes that answer it ([Writes](#writes)). `detail`, `context` and `actions` may be left out. The example is the fixture's failed transfer as its *Overview* opens from 1.17.0 on ([An item's way in](#an-items-way-in)): headed by the step that failed and how long it ran, its *Retry…* in the head's toolbar and its links among the ways in. A waiting transfer's problem keeps its actions, such as *Recover all 3…*. A blank heading fails the battery's clause 37. Its actions are never bulk-able, but one may name its items: a *Recover all 3…* that names every transfer stopped at the same step answers the problem for all of them at once ([Writes](#writes)).
 
 `links` (1.13.0, #2847) are drawn beside the actions. Each has a `label` and opens an address on the same page and source, its `path` and its `state`, as a timeline's chip does: `{"label": "Message read: ordersOut", "path": "transfer/feeder-39913917", "state": {"tab": ["messages"], "message": ["feeder-39913917-m2"]}}` opens a transfer's message. A link writes nothing, so knobas reads nothing for it until it is pressed and leaves it enabled over a draw from the mirror, where the actions beside it are disabled. Leave `links` out and the block draws as it did before 1.13.0. Clause 37 fails a link without words, and one whose `state` sets a key that is not one of your `state_keys`. On an item's detail, which has no view state, knobas does not draw a link.
 
@@ -438,13 +436,13 @@ Where your boxes don't fit the picture you have, send no marks and say why in a 
 #### The picture as a dialog
 
 ```json
-{"type": "picture", "dialog": "Model", "width": 1020, "height": 148,
- "file": {"key": "model-count", "path": "Count/model", "content_type": "image/png", "unchanging": true},
+{"type": "picture", "dialog": "Model", "width": 300, "height": 456,
+ "file": {"key": "model-count-upright", "path": "Count/model-upright", "content_type": "image/png", "unchanging": true},
  "marks": [
-   {"x": 60, "y": 66, "width": 148, "height": 48, "shape": "box", "radius": 5, "label": "1", "tone": "ok",
+   {"x": 76, "y": 44, "width": 148, "height": 48, "shape": "box", "radius": 5, "label": "1", "tone": "ok",
     "tip": "Open, step 1 of 5", "state": {"step": ["0"]},
     "detail": {"facts": [{"label": "Kind", "value": "Start", "tone": null}]}},
-   {"x": 248, "y": 66, "width": 148, "height": 48, "shape": "box", "radius": 5, "label": "2", "tone": "ok", "count": 3,
+   {"x": 76, "y": 124, "width": 148, "height": 48, "shape": "box", "radius": 5, "label": "2", "tone": "ok", "count": 3,
     "tip": "Locate, step 2 of 5, pass 3", "state": {"step": ["1"]},
     "detail": {"facts": [{"label": "Kind", "value": "Lookup", "tone": null},
                          {"label": "Passes", "value": "3", "tone": null}],
@@ -452,7 +450,7 @@ Where your boxes don't fit the picture you have, send no marks and say why in a 
                            "path": "transfer/rail-19956946", "state": {"tab": ["variables"], "step": ["1"]}}]}}]}
 ```
 
-A picture with `dialog` (1.16.0, #2949) is the item's model, drawn over the page and never inline. `dialog` is the words of its button, such as *Model*, and may not be blank. knobas draws the button in the page head and binds `M` while the tab's view holds such a picture. So send the copy on every tab's view where the reader should reach the model. Give it the same file `key` as the picture another tab draws inline, and knobas reads its bytes once a session for both. The fixture sends a *Model* copy on every tab of a transfer and keeps the picture inline on *Diagram* (`pictures.rs`).
+A picture with `dialog` (1.16.0, #2949) is the item's model, drawn over the page and never inline. `dialog` is the words of its button, such as *Model*, and may not be blank. knobas draws the button in the page head and binds `M` while the tab's view holds such a picture. So send the copy on every tab's view where the reader should reach the model. Give it the same file `key` as the picture another tab draws inline, and knobas reads its bytes once a session for both. The fixture sends a *Model* copy on every tab of a transfer, from 1.17.0 on the flow's upright picture, which its *Overview* draws inline in a 380-pixel side column, and keeps the wide picture inline on *Diagram* (`pictures.rs`). A model the side column holds reads best drawn upright, its steps one under the other, at most about 340 pixels wide.
 
 - **The drawing gets all the room** (#2981): the dialog is as large as the window allows, and the drawing is drawn whole in it and centred. A picture of `image/svg+xml` grows up to twice your `width` and `height`, so its words stay in proportion to the page's; a PNG, JPEG or GIF stands at its own size at most. One too large to read whole, under half its own size, opens at its own size with the step the address is on in the middle. The wheel zooms at the pointer, a drag moves it, `+` and `-` zoom, `0` shows it whole again, and three buttons in its corner do the same. `⌘` with the wheel and a pinch zoom the drawing too, not the window. A mark's badge keeps its size at every zoom. So draw the model at the size its words read well at, and send that size.
 - **The ring** stands on each mark whose every state key matches the address, so set only the keys that name the mark's step, as the fixture sets `step`. A pass's `pick` value, `9/27`, matches a mark that names its loop's entry, `9`. Where a mark's key equals the address's, that match comes first. **A press on a mark goes there at once** (#2977): it closes the dialog and sets the mark's `state` over the address, keeping the tab and every other key. So from *Step by step* it opens the step there, and from *Changes* there. A touch screen goes the same way. A drag that ends on a mark is no press on it. `J` and `K` pick the marks in the order you sent them, move the ring onto every mark of the picked step and bring it into view. `Enter` goes to the picked one, as *Go to this step* in its card does. `Esc` closes it and changes nothing. This overtakes #2939's story 63, where a press only picked a mark and filled a pane, and *Go to this step* or `Enter` went there.
@@ -741,22 +739,37 @@ The side panel's block stays in view while the main one scrolls beside it; a pan
 From 1.17.0 (#2972) an item's first tab can be the way into it, as Orchestra's process *Overview* is: one sentence on how it went, the ways in under it, and each of its blocks in a panel under a heading. The fixture's transfer *Overview* is one (`way_in.rs`).
 
 ```json
-[{"type": "lead", "text": "6 steps, 3 messages written. Step 4, Lift, reported an error.", "tone": "err"},
+[{"type": "lead", "text": "4 steps, 5 messages written. No step reported a problem."},
  {"type": "links", "links": [
-   {"label": "Step through it", "path": "transfer/rail-89806311", "state": {"tab": ["trace"], "entry": ["0"]}},
-   {"label": "Where it ended", "path": "transfer/rail-89806311", "state": {"tab": ["trace"], "entry": ["14"]}},
-   {"label": "What it changed", "path": "transfer/rail-89806311", "state": {"tab": ["changes"]}}]},
- {"type": "panel", "heading": "The run, step by step", "sub": "a row opens the step in the trace",
-  "block": {"type": "table", "id": "run", "...": "below"}},
- {"type": "panel", "heading": "Messages",
-  "link": {"label": "all 21, side by side", "path": "transfer/rail-89806311", "state": {"tab": ["messages"]}},
-  "foot": "The first 8 of 21, in the order they were written.",
-  "block": {"type": "file_list", "...": "as the short list"}}]
+   {"label": "Step through it", "path": "transfer/reefer-89806316", "state": {"tab": ["trace"], "entry": ["0"]}},
+   {"label": "The slowest step: Berth, 28 % of the time", "path": "transfer/reefer-89806316", "state": {"tab": ["trace"], "entry": ["0"]}},
+   {"label": "Where it ended", "path": "transfer/reefer-89806316", "state": {"tab": ["trace"], "entry": ["4"]}},
+   {"label": "What it changed", "path": "transfer/reefer-89806316", "state": {"tab": ["changes"]}}]},
+ {"type": "columns", "columns": [
+   {"width": {"type": "fraction", "fr": 1}, "block": {"type": "stack", "blocks": [
+     {"type": "panel", "heading": "The run, step by step", "sub": "a row opens the step in the trace",
+      "block": {"type": "table", "id": "run", "...": "below"}},
+     {"type": "panel", "heading": "What the server logged for it", "sub": "5 entries of its trace",
+      "link": {"label": "every entry", "path": "transfer/reefer-89806316", "state": {"tab": ["trace"]}},
+      "block": {"type": "timeline", "entries": ["..."]}}]}},
+   {"width": {"type": "pixels", "px": 380}, "block": {"type": "stack", "blocks": [
+     {"type": "panel", "heading": "The Discharge flow", "block": {"type": "picture", "...": "the dialog's copy"}},
+     {"type": "panel", "heading": "With the same lane, Reefer lane", "block": {"type": "table", "id": "lane", "...": ""}}]}}]},
+ {"type": "columns", "columns": [
+   {"width": {"type": "fraction", "fr": 4}, "block": {"type": "panel", "heading": "Variables, from start to end", "...": ""}},
+   {"width": {"type": "fraction", "fr": 3}, "block": {"type": "panel", "heading": "Messages",
+     "link": {"label": "all 5, side by side", "path": "transfer/reefer-89806316", "state": {"tab": ["messages"]}},
+     "block": {"type": "file_list", "...": "as the short list"}}}]},
+ {"type": "panel", "heading": "Facts", "block": {"type": "facts", "facts": ["..."]}}]
 ```
 
-- A **`lead`** is one sentence, or two, larger than body text and in no box: what happened, in counts, and how it went. Leave out what the head already says, such as how long it took. `tone` is optional: `err`, `warn` and `info` draw a run glyph before it, and `ok` and `muted` draw none. Hand no `note` in its place.
-- A **`links`** block is the ways in: one to eight `{"label", "path", "state"}`, each opening an address on the page, the first drawn as the primary button. A link writes nothing. A process that stopped may move its problem block's links here. On an item's detail, which stands on no page, none is drawn. knobas draws the blocks in the order you hand them, so the order is yours: the fixture hands a stopped transfer's problem block between its lead and its links, since the problem answers the lead, and a running or completed one's links right under it.
-- A **`panel`** is one block under a `heading`, drawn as Builds draws its *Artifacts*: the heading, a quiet `sub` line beside it, a `link` at its right end, the block, and a quiet `foot` under it. The block may be any but a page head or a panel, at any depth: a `stack` for several, a `columns` to set two side by side. A panel arranges its block, as a column does. A `facts` block that is a panel's block flows into columns on a wide page, each fact its label over its value. You cannot choose how many.
+- A **`lead`** is one sentence, or two, plain words larger than body text and in no box: what happened, in counts, and how it went. It has no tone and draws no mark: the head's state chip and steps bar say how the item stands. Leave out what the head already says, such as how long it took. Hand no `note` in its place. An item that stopped hands no lead: its problem block opens the tab and says it, headed by the step that failed and how long it ran (*Step 2, Lift, failed after 5.5 s:*).
+- A **`links`** block is the ways in: one to eight `{"label", "path", "state"}`, each opening an address on the page, the first drawn as the primary button. A link writes nothing. They are the default buttons, the size a page's head draws. A process that stopped moves its problem block's links here, after the first, *Open the step that failed*, and its problem hands no actions, which its head's toolbar holds. On an item's detail, which stands on no page, none is drawn. knobas draws the blocks in the order you hand them, so the order is yours: the fixture hands a stopped transfer's problem block, then its links, and a running or completed one's lead, then its links.
+- A **`panel`** is one block in a box, its heading in the box: a header band on the table head's tint with the `heading`, a quiet `sub` line beside it and a `link` at its right end, then the block, then a quiet `foot` on the same tint. The box is the block's frame, so a table, a list or facts in it draws no border of its own. The block may be any but a page head or a panel, at any depth: a `stack` for several, a `columns` to set two side by side. A panel arranges its block, as a column does. Some blocks draw otherwise in a panel, and you choose none of it:
+  - A `facts` block is a grid of pairs filled across, each label quiet beside its value, four pairs a row on a wide page. A fact's value is your words: say an instant as you would to a reader, with its zone, not as RFC 3339.
+  - A `file_list` is a line a file, its name as the chip *Variables* draws a held file by, then its `line` and size, quiet. Its count line is the panel's `foot`, so hand none.
+  - A `timeline` has no bar, a rule between entries, and each entry's `label` at the row's end, such as *step 2, Lift*. Its count line is the panel's `foot`. An entry is not pressed: the panel's `link` is the way to the whole.
+  - A `values_by_step` block with `"view": "lives"` draws each value with the step that wrote it after it, on one line.
 - **The model, larger.** A panel with no `link` whose block is, or stacks, an inline [picture](#picture) of the same file `key` as the view's [dialog picture](#the-picture-as-a-dialog) gets knobas' own *Larger*, which opens the dialog as `M` does. That inline copy also draws the dialog's legend under it: a step it reached by its number, *reported an error* where a mark is `err`, *ran n times* where one has a `count`.
 - A page head's **`keys`** are the item's keys, `[{"name": "orderNo", "value": "4711"}]`, drawn as one row of chips under the title, name quiet and value strong, an empty value said *empty*. Hand them in the head of every tab. A key text you cannot cut into pairs is one pair, your word for it as its name: `{"name": "Business key", "value": "4711 / ACME"}`.
 
@@ -764,30 +777,36 @@ From 1.17.0 (#2972) an item's first tab can be the way into it, as Orchestra's p
 
 ```json
 {"type": "table", "id": "run",
- "columns": [{"label": "", "kind": "state", "width": {"type": "pixels", "px": 26}},
+ "columns": [{"label": "", "kind": "mono", "width": {"type": "pixels", "px": 34}},
+             {"label": "Step", "kind": "text", "width": {"type": "between", "least": 120, "most": 220}},
              {"label": "Began", "kind": "instant", "width": null, "since": "2026-12-01T11:58:20.000Z"},
              {"label": "Took", "kind": "length", "width": {"type": "pixels", "px": 72}},
              {"label": "Of the run", "kind": "span", "width": {"type": "fraction", "fr": 1}},
-             {"label": "It called", "kind": "chip", "width": null}],
+             {"label": "It called", "kind": "chip", "width": null},
+             {"label": "It set", "kind": "mono", "width": null}],
  "rows": [{"key": "step-4", "path": "transfer/rail-89806311", "state": {"tab": ["trace"], "entry": ["9"]}, "tone": "err",
-           "cells": [{"type": "state", "word": "failed", "tone": "err"},
+           "cells": [{"type": "mono", "text": "4"},
+                     {"type": "text", "text": "Lift"},
                      {"type": "instant", "at": "2026-12-01T11:58:20.040Z"},
                      {"type": "length", "ms": 18},
                      {"type": "span", "from": "2026-12-01T11:58:20.040Z", "to": "2026-12-01T11:58:20.058Z"},
                      {"type": "chips", "chips": [{"context": "Rail lane", "name": "Restow", "path": "", "state": {"scope": ["rail"]}},
-                                                 {"context": "Channel", "name": "CRANE_LIFT"}]}]}],
+                                                 {"context": "Channel", "name": "CRANE_LIFT"}]},
+                     {"type": "mono", "text": "gang, status, bay"}]}],
  "empty": "No step has run yet.", "no_match": null}
 ```
 
 - A row's **`state`** is the view state it opens with, in place of the address's own, beside its `path`: a press anywhere on the row, or `Enter`, opens both. A row whose address is the one its table stands on, a step's row opening the item's own *Trace*, opens there as a tab does and starts no walk, so the keys there stay that tab's. Rows that open other addresses go with the press as the list `J` and `K` walk, each step opening the next row's path and state. Clause 37 holds the state: only beside a `path`, and only `state_keys`.
 - A **`length`** is a length to the millisecond, said as *Step by step* says one: `8 ms`, `2.4 s`, `1 min 12 s`. With `since`, an RFC 3339 instant, it runs and knobas counts it on from there. Its column is `"kind": "length"`. Hand no length worded as text.
 - An `instant` column's **`since`** is the start it says its times from, the run's first entry: each cell is said `+40 ms`, its clock time to the millisecond in its title. Not beside `grain`.
-- A row's **`tone`** draws it as *Step by step* draws a step's row: `err` and `warn` mark its start, its first words after any state cell and its span; `info` its span; `muted` quiets its words; `ok` nothing. It says no word, so keep the row's `state` cell.
+- A row's **`tone`** draws it as *Step by step* draws a step's row: `err` and `warn` mark its start, its first words after any state cell and its span; `info` its span; `muted` quiets its words; `ok` nothing. Where it marks the row, knobas says *Error:* or *Warning:* to a screen reader before its first words, so the run needs no `state` column; hand one where you have a word of your own.
+- In a table with a column said from a start (`since`), the first `text` column is drawn strong, as *Step by step* draws a step's name. Hand the step's number as `mono`, before it.
+- A table none of whose columns has a label draws no header row.
 - A **`chips`** cell holds one to eight chips, each as a `chip` cell's: knobas draws the first three and says how many more, every chip named in the cell's title. It may stand in a `chip` column.
 
-**Each name's life.** A [values by step](#values-by-step) block with `"view": "lives"` draws a row for each of the item's own names, never a parameter or a local one: its values in the order written, what stood before the first step first, an arrow between two, under each the step that wrote it (`3 Map order`, its column's `number` and `label`, a link where the column has a `state`). A list, names `base[digits]`, is one row of its entries. A name written more than five times shows its first two and last two writes and *n more writes* between, which opens its history. The loop's own names stand last under *The loop's own, set by the engine*. It needs nothing the block does not already hold for *Step by step*. The fixture hands it in its *Overview*'s *Variables, from start to end* panel.
+**Each name's life.** A [values by step](#values-by-step) block with `"view": "lives"` draws a row for each of the item's own names, never a parameter or a local one: its values in the order written, what stood before the first step first, an arrow between two, under each the step that wrote it (after it, on one line, in a panel) (`3 Map order`, its column's `number` and `label`, a link where the column has a `state`). A list, names `base[digits]`, is one row of its entries. A name written more than five times shows its first two and last two writes and *n more writes* between, which opens its history. The loop's own names stand last under *The loop's own, set by the engine*. It needs nothing the block does not already hold for *Step by step*. The fixture hands it in its *Overview*'s *Variables, from start to end* panel.
 
-Clause 51 holds the panel, the lead, the links and the head's keys: a heading not blank and at most 80 characters, a `sub` and `foot` not blank where given, a link worded and on your `state_keys`, no panel or page head inside a panel; a lead not blank and at most 300 characters; one to eight links, each worded and on your keys; at most 16 keys, each named and apart. Clause 48 holds the `chips`, a length's `since` and a column's `since`; clause 44 takes `lives`. knobas drops all of it from a component built against 1.16.0 or earlier and repairs nothing: a panel stands as its block, a lead and a links block draw nothing, a length and a chips cell are empty, and a `lives` block offers the reader's own views.
+Clause 51 holds the panel, the lead, the links and the head's keys: a heading not blank and at most 80 characters, a `sub` and `foot` not blank where given, a link worded and on your `state_keys`, no panel or page head inside a panel; a lead not blank and at most 300 characters; one to eight links, each worded and on your keys; at most 16 keys, each named and apart. Clause 48 holds the `chips`, a length's `since` and a column's `since`; clause 44 takes `lives`. The ways knobas draws these, a panel's box, the default buttons, the facts' grid, a toned row's word and the strong name, were ruled on 2026-12-15 against the mockup (`docs/decisions/2026-12-15-an-item-s-way-in-drawn-as-the-mockup.md`). knobas drops all of it from a component built against 1.16.0 or earlier and repairs nothing: a panel stands as its block, a lead and a links block draw nothing, a length and a chips cell are empty, and a `lives` block offers the reader's own views.
 
 ### Sizes
 
