@@ -54,9 +54,10 @@ describe("a pass the adapter leaves unnamed (#2962)", () => {
     expect(columns.map(columnName)).toEqual(["Pick", "pass 87", "pass 88", "B03", "B04", "B05", "B06"]);
     expect(columnWords({ columns, before: "Start" }, 1)).toBe("pass 87");
     expect(columnWords({ columns, before: "Start" }, -1)).toBe("Start");
-    // Its column is as wide as its words need, a short label's narrow.
-    expect(trackWidth({ columns, before: undefined }, 1)).toBe(columnWidth("pass 87"));
+    // Its column is narrow, as a named pass's is: *pass 87* fits it, and the loop is as wide either way.
+    expect(trackWidth({ columns, before: undefined }, 1)).toBe(columnWidth("B03"));
     expect(trackWidth({ columns, before: undefined }, 3)).toBe(columnWidth("B03"));
+    expect(trackWidth({ columns, before: undefined }, 0)).toBe(columnWidth("Pick"));
   });
 
   it("reads pass 87 in the panel's heading, and a named one pass B03", () => {
