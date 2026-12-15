@@ -151,7 +151,7 @@ pub struct About {
     pub fails: bool,
     /// Whether it walks two paths at once (#2964): its
     /// [`crate::lanes::AT_ONCE`] steps run side by side.
-    #[cfg(since_1_16)]
+    #[cfg(since_1_17)]
     pub paired: bool,
 }
 
@@ -233,12 +233,12 @@ fn changes(about: &About, entry: &Entry, held: &[Variable]) -> Vec<Change> {
     // The step before is over, or the transfer is: what was local to it goes.
     let over = entry.told == Told::Began || (entry.told, entry.tone) == (Told::Rested, "ok");
     // But for a step that runs on beside the one that begins (#2964).
-    #[cfg(since_1_16)]
+    #[cfg(since_1_17)]
     let beside = |v: &Variable| {
         let (first, second) = crate::lanes::AT_ONCE;
         about.paired && entry.step_name == second && v.local == Some(first)
     };
-    #[cfg(not(since_1_16))]
+    #[cfg(not(since_1_17))]
     let beside = |_: &Variable| false;
     let mut written: Vec<Change> = held
         .iter()

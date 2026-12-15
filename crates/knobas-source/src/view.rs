@@ -358,47 +358,16 @@ impl SourceView {
                 }
             }
             let first = start.unwrap_or(0);
-            if let Some(earlier) = earlier {
-                if first == 0 {
-                    return Err(format!(
-                        "a timeline's `earlier` link {:?} stands on one that begins at the first entry: \
-                         nothing is before it",
-                        earlier.label
-                    ));
-                }
-                // A `later` one may name none: where the trace is the page's
-                // first tab, or it has no tabs, the plain address is the
-                // newest end.
-                if earlier.state.is_empty() {
-                    return Err(format!(
-                        "a timeline's `earlier` link {:?} names no view state: a press would open the plain \
-                         address and not those entries",
-                        earlier.label
-                    ));
-                }
-            }
-            if let Some(later) = later
-                && total.is_none_or(|total| first.saturating_add(entries.len() as u64) >= total)
-            {
-                return Err(format!(
-                    "a timeline's `later` link {:?} stands on one that ends at the last entry: \
-                     nothing is after it",
-                    later.label
-                ));
-            }
-            for (field, link) in [("earlier", earlier), ("later", later)] {
-                let Some(link) = link else { continue };
-                if link.label.trim().is_empty() {
-                    return Err(format!("a timeline's `{field}` link has no words"));
-                }
-                if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
-                    return Err(format!(
-                        "a timeline's `{field}` link {:?} sets key {key:?}, which its page does not name in \
-                         `state_keys` ({keys:?})",
-                        link.label
-                    ));
-                }
-            }
+            let more_after =
+                total.is_some_and(|total| first.saturating_add(entries.len() as u64) < total);
+            check_part_links(
+                "a timeline",
+                first,
+                more_after,
+                earlier.as_ref(),
+                later.as_ref(),
+                keys,
+            )?;
             let mut before: Option<chrono::DateTime<chrono::FixedOffset>> = None;
             for (n, entry) in entries.iter().enumerate() {
                 let at = chrono::DateTime::parse_from_rfc3339(&entry.at).map_err(|error| {
@@ -805,11 +774,13 @@ impl SourceView {
     /// its `keys` and
     /// `unset` each naming a name once, none blank; and (#2945) on every step
     /// and pass each of its `lines` `err` or `warn` with words, and every chip
-    /// it `called` or a line names held by [`Chip::check`]; and (#2964) a
+    /// it `called` or a line names held by [`Chip::check`]; (#2964) a
     /// column's or a pass's `runs` in order and apart, from its `first` to its
     /// `last`, the runs of all columns apart and the columns in the order of
     /// their `first`, the runs of a loop's passes apart and inside the loop's
-    /// runs, and each write, `focus` and `stands` held by a column's runs.
+    /// runs, and each write, `focus` and `stands` held by a column's runs;
+    /// and (#2959) its `earlier` and `later` held as a timeline's are
+    /// ([`check_window_links`]).
     /// Battery clause 44.
     ///
     /// # Errors
@@ -826,6 +797,8 @@ impl SourceView {
                 focus,
                 stands,
                 window,
+                earlier,
+                later,
                 keys: named_keys,
                 unset,
             } = block
@@ -851,6 +824,7 @@ impl SourceView {
             if let Some(window) = window {
                 window.check("a values by step block")?;
             }
+            check_window_links(window.as_ref(), earlier.as_ref(), later.as_ref(), keys)?;
             check_columns(columns, window.as_ref(), keys)?;
             let named = |name: &str, local: Option<&str>, what: &str| {
                 if name.trim().is_empty() || local.is_some_and(|line| line.trim().is_empty()) {
@@ -2316,6 +2290,24 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         window: Option<ViewWindow>,
+        /// The way to the entries before the window (#2959,
+        /// `knobas:adapter@1.17.0` and later), as a [`Block::Timeline`]'s
+        /// `earlier`: drawn after the words that say the window. Only beside
+        /// a `window` whose `first` is past 0, and its `state` names a key
+        /// (battery clause 44). A component built against an earlier minor
+        /// has it dropped by the host. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        earlier: Option<EarlierLink>,
+        /// The way back to the newest entries (#2959, 1.17.0), as a
+        /// [`Block::Timeline`]'s `later`, drawn after `earlier`. Only beside
+        /// a `window` that ends before the last entry (battery clause 44).
+        /// Its `state` is empty where the plain address shows the newest
+        /// end. A component built against an earlier minor has it dropped
+        /// by the host. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        later: Option<EarlierLink>,
         /// Names of the item's keys (spec #2939, #2944, 1.16.0): *Step by
         /// step*'s panel tags each *key*. Each named once and not blank
         /// (battery clause 44). Left out when empty.
@@ -2505,12 +2497,14 @@ pub const TIMELINE_ENTRIES: usize = 500;
 
 /// The way to another part of a [`Block::Timeline`] than the one it shows, the
 /// one before it (`earlier`) or one after it (`later`) (spec #2857, #2861,
-/// `knobas:adapter@1.14.0` and later): words, such as *Read the 500 before*
-/// or *Read the newest*, and the view state a press opens, on the same page, source
-/// and path in place of the address's own. Every key it names is one the page
-/// names ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and
-/// an `earlier` link names at least one; a `later` link's empty state is the
-/// plain address (battery clause 38).
+/// `knobas:adapter@1.14.0` and later), and from 1.17.0 of a
+/// [`Block::ValuesByStep`]'s window (#2959): words, such as *Read the 500
+/// before* or *Read the newest*, and the view state a press opens, on the
+/// same page, source and path in place of the address's own. Every key it
+/// names is one the page names
+/// ([`RolePage::state_keys`](crate::role::RolePage::state_keys)), and an
+/// `earlier` link names at least one; a `later` link's empty state is the
+/// plain address (battery clauses 38 and 44).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct EarlierLink {
@@ -2875,21 +2869,22 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ValueLine>>", optional)]
     pub lines: Vec<ValueLine>,
-    /// Its entries where they are not one run (#2964, 1.16.0), as an engine
+    /// Its entries where they are not one run (#2964, 1.17.0), as an engine
     /// that runs two paths of an item at once hands them: one path's step
     /// holds entries 4, 8, 12 and 13, the other's 6, 7, 9 and 10. In order
     /// and apart, the first beginning at `first` and the last ending at
     /// `last`; the runs of all a block's columns stand apart, and so do those
     /// of a loop's passes, each inside its loop's runs (battery clause 44).
     /// A write belongs to the column one of whose runs holds its entry. A
-    /// window cuts a column to the runs it holds. Left out when empty: a
+    /// window cuts a column to the runs it holds. A component built against
+    /// an earlier minor has them dropped by the host. Left out when empty: a
     /// column without runs is one run, `first` to `last`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ValueRun>>", optional)]
     pub runs: Vec<ValueRun>,
 }
 
-/// One run of a [`ValueColumn`]'s entries (#2964, 1.16.0): from `first` to
+/// One run of a [`ValueColumn`]'s entries (#2964, 1.17.0): from `first` to
 /// `last`, both inclusive, from 0 in the item's whole record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
@@ -3372,6 +3367,94 @@ fn check_calls(column: &ValueColumn, keys: &[String]) -> Result<(), String> {
         }
         for chip in &line.chips {
             chip.check(&format!("line {n} of column {of:?}"), keys)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a [`Block::ValuesByStep`]'s `earlier` and `later` (#2959) are held
+/// as clause 38 holds a timeline's ([`check_part_links`]), each beside a
+/// `window`. Battery clause 44.
+fn check_window_links(
+    window: Option<&ViewWindow>,
+    earlier: Option<&EarlierLink>,
+    later: Option<&EarlierLink>,
+    keys: &[String],
+) -> Result<(), String> {
+    let Some(window) = window else {
+        let named = [("earlier", earlier), ("later", later)];
+        if let Some((field, link)) = named.into_iter().find_map(|(f, l)| l.map(|l| (f, l))) {
+            return Err(format!(
+                "a values by step block's `{field}` link {:?} stands on a block with no `window`: \
+                 a block that covers every entry has none before it or after it",
+                link.label
+            ));
+        }
+        return Ok(());
+    };
+    let more_after = window.last.saturating_add(1) < window.total;
+    check_part_links(
+        "a values by step block",
+        window.first,
+        more_after,
+        earlier,
+        later,
+        keys,
+    )
+}
+
+/// Whether the ways from a part of a longer whole to the entries before it
+/// (`earlier`) and back to the newest (`later`) can be pressed, for `what`,
+/// such as *a timeline*: an `earlier` only where the part begins past the
+/// first entry (`first`) and with a view state, a `later` only where entries
+/// stand after it (`more_after`), and each worded and setting only keys of
+/// `keys`, the view state its page names. A `later` may name none: where
+/// the part is on the page's first tab, or it has no tabs, the plain address
+/// is the newest end. Battery clauses 38 (#2861) and 44 (#2959).
+fn check_part_links(
+    what: &str,
+    first: u64,
+    more_after: bool,
+    earlier: Option<&EarlierLink>,
+    later: Option<&EarlierLink>,
+    keys: &[String],
+) -> Result<(), String> {
+    if let Some(earlier) = earlier {
+        if first == 0 {
+            return Err(format!(
+                "{what}'s `earlier` link {:?} stands on one that begins at the first entry: \
+                 nothing is before it",
+                earlier.label
+            ));
+        }
+        if earlier.state.is_empty() {
+            return Err(format!(
+                "{what}'s `earlier` link {:?} names no view state: a press would open the plain \
+                 address and not those entries",
+                earlier.label
+            ));
+        }
+    }
+    if let Some(later) = later
+        && !more_after
+    {
+        return Err(format!(
+            "{what}'s `later` link {:?} stands on one that ends at the last entry: \
+             nothing is after it",
+            later.label
+        ));
+    }
+    for (field, link) in [("earlier", earlier), ("later", later)] {
+        let Some(link) = link else { continue };
+        if link.label.trim().is_empty() {
+            return Err(format!("{what}'s `{field}` link has no words"));
+        }
+        if let Some(key) = link.state.keys().find(|key| !keys.contains(key)) {
+            return Err(format!(
+                "{what}'s `{field}` link {:?} sets key {key:?}, which its page does not name in \
+                 `state_keys` ({keys:?})",
+                link.label
+            ));
         }
     }
     Ok(())
@@ -5071,6 +5154,14 @@ mod tests {
                     last: 526,
                     total: 527,
                 }),
+                earlier: Some(EarlierLink {
+                    label: "Read the 500 before".into(),
+                    state: [("from".to_owned(), vec!["0".to_owned()])].into(),
+                }),
+                later: Some(EarlierLink {
+                    label: "Read the newest".into(),
+                    state: crate::page::ViewState::new(),
+                }),
                 keys: vec!["container".into()],
                 unset: vec!["sealedBy".into()],
             },
@@ -6633,6 +6724,129 @@ mod tests {
             block[field] = names;
             let error = check(&block).expect_err(field);
             assert!(error.contains(says), "{field}: {error}");
+        }
+    }
+
+    /// A window's way to the entries before it and back to the newest
+    /// (#2959): clause 44 holds a values by step block's `earlier` and
+    /// `later` as clause 38 holds a timeline's, each worded and on the
+    /// page's keys, no `earlier` at the first entry or with no view state, no
+    /// `later` at the last, and neither without a window.
+    #[test]
+    fn a_values_by_step_window_leads_to_the_entries_before_and_the_newest() {
+        use serde_json::json;
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [{ "label": "Pick", "tone": "ok", "first": 26, "last": 525 }],
+            "writes": [{ "name": "status", "entry": 26, "at": "2026-12-01T11:59:40Z", "after": { "type": "text", "text": "open" } }],
+            "focus": 525,
+            "window": { "first": 26, "last": 525, "total": 600 },
+            "earlier": { "label": "Read the 500 before", "state": { "tab": ["variables"], "from": ["0"] } },
+            "later": { "label": "Read the newest", "state": { "tab": ["variables"] } },
+        });
+        let keys = ["tab".to_owned(), "from".to_owned()];
+        let check = |block: &serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block.clone()).unwrap()],
+            }])
+            .check_values_by_step(&keys)
+        };
+        assert_eq!(check(&sound), Ok(()));
+        let block: Block = serde_json::from_value(sound.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&block).unwrap(), sound, "round trip");
+        let mut bare = sound.clone();
+        bare.as_object_mut().unwrap().remove("earlier");
+        bare.as_object_mut().unwrap().remove("later");
+        let block: Block = serde_json::from_value(bare.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&block).unwrap(),
+            bare,
+            "left out when `None`"
+        );
+        assert_eq!(check(&bare), Ok(()), "a window with neither link");
+        // A `later` to the plain address, where that shows the newest end.
+        let mut plain = sound.clone();
+        plain["later"]["state"] = json!({});
+        assert_eq!(check(&plain), Ok(()));
+
+        let at_the_start = |mut block: serde_json::Value| {
+            block["window"] = json!({ "first": 0, "last": 499, "total": 600 });
+            block["columns"][0]["first"] = json!(0);
+            block["columns"][0]["last"] = json!(499);
+            block["writes"][0]["entry"] = json!(0);
+            block["focus"] = json!(499);
+            block
+        };
+        let at_the_end = |mut block: serde_json::Value| {
+            block["window"]["last"] = json!(599);
+            block["columns"][0]["last"] = json!(599);
+            block
+        };
+        // A window past its whole is refused as one, never read for its end.
+        let mut past = sound.clone();
+        past["window"]["last"] = json!(u64::MAX);
+        assert!(
+            check(&past)
+                .expect_err("a window past its whole")
+                .contains("window is 26 to 18446744073709551615 of 600"),
+        );
+        let mut no_window = sound.clone();
+        no_window.as_object_mut().unwrap().remove("window");
+        no_window["columns"][0]["first"] = json!(0);
+        no_window["writes"][0]["entry"] = json!(0);
+        let cases = [
+            (
+                at_the_start(sound.clone()),
+                "`earlier` link \"Read the 500 before\" stands on one that begins at the first entry",
+            ),
+            (
+                {
+                    let mut block = sound.clone();
+                    block["earlier"]["state"] = json!({});
+                    block
+                },
+                "`earlier` link \"Read the 500 before\" names no view state",
+            ),
+            (
+                at_the_end(sound.clone()),
+                "`later` link \"Read the newest\" stands on one that ends at the last entry",
+            ),
+            (
+                {
+                    let mut block = sound.clone();
+                    block["later"]["label"] = json!(" ");
+                    block
+                },
+                "a values by step block's `later` link has no words",
+            ),
+            (
+                {
+                    let mut block = sound.clone();
+                    block["earlier"]["state"]["entry"] = json!(["3"]);
+                    block
+                },
+                "`earlier` link \"Read the 500 before\" sets key \"entry\", which its page does not name",
+            ),
+            (
+                no_window.clone(),
+                "`earlier` link \"Read the 500 before\" stands on a block with no `window`",
+            ),
+            (
+                {
+                    let mut block = no_window;
+                    block.as_object_mut().unwrap().remove("earlier");
+                    block
+                },
+                "`later` link \"Read the newest\" stands on a block with no `window`",
+            ),
+        ];
+        for (block, says) in cases {
+            let error = check(&block).expect_err(says);
+            assert!(error.contains(says), "{says}: {error}");
         }
     }
 

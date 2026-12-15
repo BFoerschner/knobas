@@ -28,7 +28,8 @@
   import { isLoop, openRow, stepRows, walk, whenWords, type StepRow } from "./step-by-step";
   import { joinStepKeys, keepInView, runNow, stepPick } from "./step-pick.svelte";
   import { stepHead, stepHeads, stepKeys, when as whenCell } from "./TfStepRow.svelte";
-  import { columnWords, windowWords, type ValuesBlock } from "./values-by-step";
+  import { columnWords, type ValuesBlock } from "./values-by-step";
+  import TfWindowPart from "./TfWindowPart.svelte";
   import { DRAWN, narrowed, rowPressed, type Change, type OpenHistory } from "./values-views";
 
   let {
@@ -218,7 +219,7 @@
     </div>
     <span class="tf-vbs-says tf-chg-count">{shownWords(shown.length, changes.length)}</span>
     {#if keys !== null && listing}{@render stepKeys(keys)}{/if}
-    {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
+    {#if block.window !== undefined}<TfWindowPart part={block.window} earlier={block.earlier} later={block.later} hrefAt={place?.hrefAt ?? null} />{/if}
   </div>
   {#if folded.length === 0}
     <p class="tf-item-meta">{changes.length === 0 ? "Nothing was written yet." : filtering ? `No write to a name with “${filter.trim()}” in it.` : "No step set a value of its own."}</p>

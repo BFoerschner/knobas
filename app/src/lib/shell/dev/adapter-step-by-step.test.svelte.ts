@@ -142,7 +142,54 @@ test("a pass's parameter holds in its pass alone: no line runs on to the step af
 test("the window of a long record is said above the table", async () => {
   await openStepByStep(LONG);
   await until(() => text(shown()).includes("Showing entries"), "the window was never said");
-  expect(text(stepByStep.element()?.querySelector(".tf-vbs-part"))).toMatch(/^Showing entries \d+ to \d+ of \d+\.$/);
+  expect(text(stepByStep.element()?.querySelector(".tf-vbs-part"))).toMatch(/^Showing entries \d+ to \d+ of \d+\./);
+});
+
+/** The words after *Showing* and the links drawn after them, by their words. */
+const part = () => {
+  const said = shown()?.querySelector(".tf-vbs-part") ?? null;
+  return { words: text(said), links: [...(said?.querySelectorAll("a") ?? [])] };
+};
+const link = (words: string): HTMLAnchorElement | undefined => part().links.find((a) => text(a) === words);
+
+test.each(["variables", "changes"])("a long record on %s leads from its window to the 500 before and back to the newest (#2959)", async (tab) => {
+  await openPage(`${YARD}/transfer/${LONG}?tab=${tab}`);
+  await until(() => part().words.startsWith("Showing entries"), `${tab}: the window was never said`);
+  expect(part().words, `${tab}: the newest window leads to the one before`).toMatch(/^Showing entries 27 to 526 of 527\. Read the 500 before$/);
+  expect(link("Read the newest"), "nothing is after the last").toBeUndefined();
+
+  reads.length = 0;
+  press(link("Read the 500 before")!);
+  await until(() => part().words.startsWith("Showing entries 0 to 499"), `${tab}: the 500 before never drew: ${part().words}`);
+  expect(state().get("tab"), "the link keeps its tab").toBe(tab);
+  expect(state().get("from")).toBe("0");
+  expect(part().words).toBe("Showing entries 0 to 499 of 527. Read the newest");
+  expect(reads.some((read) => read.includes("from=0")), "the window before is the source's to read").toBe(true);
+
+  press(link("Read the newest")!);
+  await until(() => part().words.startsWith("Showing entries 27 to 526"), `${tab}: the newest never drew again: ${part().words}`);
+  expect(state().get("tab")).toBe(tab);
+  expect(state().has("from")).toBe(false);
+});
+
+test("a component that hands no window links says its window alone (#2959)", async () => {
+  const bare = (view: unknown): unknown => {
+    for (const section of (view as SourceView | null)?.sections ?? [])
+      for (const block of section.blocks)
+        if (block.type === "values_by_step") {
+          delete block.earlier;
+          delete block.later;
+        }
+    return view;
+  };
+  await openStepByStep(LONG, "", (handlers: Handlers) => ({
+    ...handlers,
+    page_view: async (args: Record<string, unknown>) => bare(await handlers["page_view"]!(args)),
+    page_held: async (args: Record<string, unknown>) => bare(await handlers["page_held"]!(args)),
+  }));
+  await until(() => text(shown()).includes("Showing entries"), "the window was never said");
+  expect(text(stepByStep.element()?.querySelector(".tf-vbs-part"))).toBe("Showing entries 27 to 526 of 527.");
+  expect(stepByStep.element()?.querySelectorAll(".tf-vbs-part a")).toHaveLength(0);
 });
 
 test("a block whose view is changes draws Changes, with no switch and no steps", async () => {

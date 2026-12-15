@@ -6,7 +6,7 @@
  * A **row** is a name together with its line: two paths of an item may each hold a local value of the same name. A
  * **column** is meant by its place in the block's columns, from 0; `-1` is before the first one.
  */
-import type { HeldValue, ValueColumn, ValueRun, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
+import type { EarlierLink, HeldValue, ValueColumn, ValueRun, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
 import { thousands } from "../counted";
 import { labelOrPass } from "../pass-name";
 import { cutTo, heldBy, runsOf } from "./runs";
@@ -222,6 +222,16 @@ const placeWords = ({ first, last, total }: ViewWindow): string => `${thousands(
 
 /** The part of a whole a block covers, as each block that covers one says it: *entries 27 to 526 of 527*. */
 export const windowWords = (window: ViewWindow): string => `entries ${placeWords(window)}`;
+
+/**
+ * A block's ways to the window before its own and back to the newest (#2959), `earlier` first, each as its words and
+ * the address with its view state in place of the shown one's, as a timeline's are. None where `hrefAt` is `null`: a
+ * detail has no view state to lead by.
+ */
+export function windowLinks({ earlier, later }: { earlier?: EarlierLink | undefined; later?: EarlierLink | undefined }, hrefAt: ((state: Record<string, string[]>) => string) | null): { label: string; href: string }[] {
+  if (hrefAt === null) return [];
+  return [earlier, later].flatMap((link) => (link === undefined ? [] : [{ label: link.label, href: hrefAt(link.state ?? {}) }]));
+}
 
 /** {@link windowWords} where they stand alone, as at a steps bar's start: *Entries 27 to 526 of 527*. */
 export const windowTitle = (window: ViewWindow): string => `Entries ${placeWords(window)}`;

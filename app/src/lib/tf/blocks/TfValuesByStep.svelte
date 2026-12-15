@@ -28,8 +28,9 @@
   import TfValueHistory from "./TfValueHistory.svelte";
   import { CHANGES, STEP_BY_STEP } from "./step-by-step";
   import TfStepByStep from "./TfStepByStep.svelte";
+  import TfWindowPart from "./TfWindowPart.svelte";
   import { ownSwitches } from "../adapter-page/page-switches.svelte";
-  import { flatBlock, focusColumn, lineOf, standsColumn, valueRows, windowWords, type ValuesBlock } from "./values-by-step";
+  import { flatBlock, focusColumn, lineOf, standsColumn, valueRows, type ValuesBlock } from "./values-by-step";
   import { BEFORE, changesOf, firstView, pickedColumn, VIEWS, type OpenedHistory, type OpenHistory } from "./values-views";
 
   let {
@@ -131,7 +132,7 @@
   {#if fixed === STEP_BY_STEP}
     <TfStepByStep block={nested} {place} {keys} {item} {hrefOf} {switches} />
   {:else if rows.length === 0}
-    <p class="tf-item-meta">No values are recorded.{#if block.window !== undefined}{" "}Showing {windowWords(block.window)}.{/if}</p>
+    <p class="tf-item-meta">No values are recorded.{#if block.window !== undefined}{" "}<TfWindowPart part={block.window} earlier={block.earlier} later={block.later} {hrefAt} />{/if}</p>
   {:else if view !== undefined}
     <!-- *Changes* says its window and its count in its own bar, under the reader's switch of views where it has one. -->
     {#if view !== "changes" || fixed === null}
@@ -146,7 +147,7 @@
             {#if view === "grid"}A value stands where a step set or changed it, with 2× where it did so twice. A line after it means it still holds, and a bar at its end means it's gone.
             {:else}Every name as one step left it, with what that step changed first.{/if}
           </span>
-          {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
+          {#if block.window !== undefined}<TfWindowPart part={block.window} earlier={block.earlier} later={block.later} {hrefAt} />{/if}
         {/if}
       </div>
     {/if}

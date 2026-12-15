@@ -67,7 +67,8 @@
     type StepGroups,
     type StepRow,
   } from "./step-by-step";
-  import { windowWords, type ValuesBlock } from "./values-by-step";
+  import { type ValuesBlock } from "./values-by-step";
+  import TfWindowPart from "./TfWindowPart.svelte";
   import { rowPressed } from "./values-views";
 
   let {
@@ -215,7 +216,7 @@
         </div>
       {/if}
       {#if keys !== null && rows.length > 0}{@render stepKeys(keys)}{/if}
-      {#if block.window !== undefined}<span class="tf-vbs-part">Showing {windowWords(block.window)}.</span>{/if}
+      {#if block.window !== undefined}<TfWindowPart part={block.window} earlier={block.earlier} later={block.later} hrefAt={place?.hrefAt ?? null} />{/if}
     </div>
   {/if}
   <div class={["tf-sbs-body", { "tf-sbs-paneled": panel !== null }]}>

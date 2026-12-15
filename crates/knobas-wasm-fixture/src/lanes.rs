@@ -82,7 +82,7 @@
 //!   as in the older builds. A step of a looped flow is named by its place
 //!   in the flow and its pass ([`Spot`]), so a row's *step 3 of 5* stays the
 //!   flow's. What each entry of a trace changed is `crate::variables`'.
-//! * **Two paths at once** (#2964, from the 1.16.0 build on): of any twenty
+//! * **Two paths at once** (#2964, from the 1.17.0 build on): of any twenty
 //!   rail transfers in a row, one ([`PAIRED`]) walks a `Discharge` whose
 //!   `Lift` begins while its `Unlash` runs ([`AT_ONCE`]). Each says what it
 //!   did in turn, so the two steps' entries interleave, as an engine that
@@ -160,14 +160,14 @@ const LOOPED: [(i64, &str, Fate, Spot); 4] = [
 /// half hour the tests pin, so its 40 s are over by then. Its flow is forced
 /// to `Discharge`; the seed gives it that flow at noon and at 12:30, the
 /// instants the host's tests compare builds at, but not at every instant, so
-/// the yard's rows of the 1.16.0 build and an older one agree only there.
-#[cfg(since_1_16)]
+/// the yard's rows of the 1.17.0 build and an older one agree only there.
+#[cfg(since_1_17)]
 const PAIRED: i64 = 17;
 
 /// The two steps of a [`PAIRED`] transfer's `Discharge` that run at once:
 /// the second begins while the first runs, and each then says once more
 /// what it did, the first before the second (#2964).
-#[cfg(since_1_16)]
+#[cfg(since_1_17)]
 pub const AT_ONCE: (&str, &str) = ("Unlash", "Lift");
 
 /// A place in a transfer's walk: a step of its flow, from 1, and the pass of
@@ -753,7 +753,7 @@ impl Transfer {
     }
 
     /// Whether it walks two paths at once (#2964): a [`PAIRED`] rail one.
-    #[cfg(since_1_16)]
+    #[cfg(since_1_17)]
     fn paired(&self) -> bool {
         LANES[self.lane].0 == "rail" && self.number.rem_euclid(20) == PAIRED
     }
@@ -764,7 +764,7 @@ impl Transfer {
         if let Some((_, flow, ..)) = self.looped() {
             return flow;
         }
-        #[cfg(since_1_16)]
+        #[cfg(since_1_17)]
         if self.paired() {
             return "Discharge";
         }
@@ -838,7 +838,7 @@ impl Transfer {
             container: self.container(),
             bay: self.bay(),
             fails: self.fate() == Fate::Failed,
-            #[cfg(since_1_16)]
+            #[cfg(since_1_17)]
             paired: self.paired(),
         }
     }
@@ -1289,7 +1289,7 @@ impl Trace {
         self.push(secs, 1, ("info", Told::Began, place, text));
         #[cfg(not(since_1_14))]
         let _ = fails;
-        #[cfg(since_1_16)]
+        #[cfg(since_1_17)]
         if self.about.paired {
             self.at_once(secs, place);
         }
@@ -1313,7 +1313,7 @@ impl Trace {
     /// unlashing; the second, that it lifted, then the first that it
     /// unlashed the rest, then the second that it lifted the rest. So each
     /// step's entries are two runs, the second's between the first's.
-    #[cfg(since_1_16)]
+    #[cfg(since_1_17)]
     fn at_once(&mut self, secs: i64, place: usize) {
         let (first, second) = AT_ONCE;
         let worked = |text: &str| ("info", Told::Worked, text.to_owned());
