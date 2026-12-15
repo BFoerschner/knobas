@@ -60,6 +60,7 @@
     opens = null,
     total = null,
     part = null,
+    panelled = false,
   }: {
     files: FileListEntry[];
     /** The view-state key that holds the picked file's key. */
@@ -76,6 +77,11 @@
     total?: number | null;
     /** The entries of a longer whole the files come from (#2861); `null` for a list drawn from the whole. */
     part?: ViewWindow | null;
+    /**
+     * In a panel (#2972): a line a file, its name as the chip *Variables* draws a held file by, then its words and size,
+     * quiet. The panel's foot says how many it shows, so the list says nothing under its files.
+     */
+    panelled?: boolean;
   } = $props();
 
   /** The key the address picks, if it picks one. */
@@ -137,7 +143,7 @@
   });
 </script>
 
-<div class="tf-filelist">
+<div class={["tf-filelist", { "tf-filelist-panelled": panelled }]}>
   <nav class="tf-filelist-files" aria-label="Files">
     {#each files as entry (entry.file.key)}
       {@const current = opens === null && entry === shown}
@@ -149,7 +155,7 @@
     {:else}
       <p class="tf-dim tf-filelist-none">No files.</p>
     {/each}
-    {#if (total !== null && total > files.length) || part !== null}
+    {#if !panelled && ((total !== null && total > files.length) || part !== null)}
       <p class="tf-dim tf-filelist-cut">
         {#if total !== null && total > files.length}Showing the first {thousands(files.length)} of {thousands(total)} files.{#if opens !== null && place !== null}{" "}<a href={place.hrefAt(opens)}>All files</a>{/if}{/if}
         {#if part !== null}From {windowWords(part)}.{/if}
@@ -175,6 +181,6 @@
 
 {#snippet row(entry: FileListEntry)}
   {@const said = [...(entry.line === undefined ? [] : [entry.line]), ...(again(entry) ? ["written again"] : [])].join(" · ")}
-  <span class="tf-filelist-name"><b class="tf-mono">{nameOf(entry.file.path)}</b>{#if said !== ""}<span class="tf-dim">{said}</span>{/if}</span>
+  <span class="tf-filelist-name">{#if panelled}<span class="tf-chip tf-info tf-filelist-chip">{nameOf(entry.file.path)}</span>{:else}<b class="tf-mono">{nameOf(entry.file.path)}</b>{/if}{#if said !== ""}<span class="tf-dim">{said}</span>{/if}</span>
   {#if entry.file.size !== undefined}<span class="tf-filelist-size tf-dim">{sized(entry.file.size)}</span>{/if}
 {/snippet}

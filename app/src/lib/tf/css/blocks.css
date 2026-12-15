@@ -52,6 +52,8 @@
    not, so a first pick never draws the bar over the row under the pointer, and its header is tall enough for its small
    buttons whether or not a row is picked. */
 .tf-vt-head { position: relative; }
+/* A table none of whose columns has a label (#2972): its header row is kept for the grid, out of sight. */
+.tf-vt-head.tf-vt-headless { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .tf-vt-head.tf-vt-picking { position: sticky; top: 0; z-index: 3; min-height: calc(var(--control-h-sm) + 6px); }
 .tf-vt-bulk { position: absolute; inset: 0 0 0 32px; display: flex; align-items: center; gap: var(--control-gap); padding: 0 10px; overflow: hidden; white-space: nowrap; background: var(--info-bg); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vt-bulk b { margin-right: 8px; font-weight: 600; }
@@ -106,6 +108,8 @@
 .tf-vt-tone-err > .tf-vt-lead { color: var(--err); }
 .tf-vt-tone-warn > .tf-vt-lead { color: var(--warn); }
 .tf-vt-tone-muted > .tf-vt-cell { color: var(--ink-2); }
+/* The names of a run's table (#2972): its first column of words, strong, as *Step by step* draws a step's name. */
+.tf-vt-strong { font-weight: 600; }
 .tf-vt-span-v.tf-vt-span-err, .tf-vt-span-v.tf-vt-span-err ~ .tf-vt-span-piece { fill: var(--err); stroke: var(--err); }
 .tf-vt-span-v.tf-vt-span-warn, .tf-vt-span-v.tf-vt-span-warn ~ .tf-vt-span-piece { fill: var(--warn); stroke: var(--warn); }
 .tf-vt-span-v.tf-vt-span-info, .tf-vt-span-v.tf-vt-span-info ~ .tf-vt-span-piece { fill: var(--info); stroke: var(--info); }
@@ -159,6 +163,7 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-pv { --page-inset: 22px; }
 .tf-pv section > .tf-blk > :not(.tf-crumbs, .tf-fhead, .tf-tabs), .tf-pv section > .tf-heldnote, .tf-pv .tf-full > :is(.tf-heldnote, .tf-cfail) { margin-inline: var(--page-inset); }
 .tf-pv section > .tf-blk > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt) { margin-block: 12px; }
+.tf-pv section > .tf-blk > :is(.tf-bpanel, .tf-bcols) { margin-block: 14px; }
 .tf-pv section > .tf-blk > .tf-fhead + .tf-item-facts { margin-block: 0 4px; }
 @media (max-width: 900px) { .tf-pv { --page-inset: 16px; } }
 .tf-main.tf-zen .tf-pv:has(.tf-filelist-view, .tf-bform-open) { --page-inset: 0px; }
@@ -761,27 +766,62 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 }
 
 /* ---------- An item's way in (#2972, `TfBlocks.svelte`) ---------- */
-/* A panel is Builds' headed panel (job.css `.tf-panel.tf-headed`): its heading above, a quiet line beside it, a link at
-   its right end. The block under it brings its own box, as it does anywhere, so the panel's box draws nothing; the foot
-   is a quiet line under the block, in no box. */
-.tf-bpanel > header { min-width: 0; }
-.tf-bpanel > header h3 { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.tf-bpanel-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
-.tf-panel.tf-headed > .tf-bpanel-box { display: contents; }
-.tf-bpanel-box > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt, .tf-bcols, .tf-bside) { margin-block: 0; }
-.tf-panel.tf-headed > .tf-bpanel-foot { margin: 6px 0 0; background: none; border: 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
-/* A panel's facts flow into columns by width, each fact whole, its label over its value. */
-.tf-facts-flow { margin: 0; padding: 10px 14px; columns: 15em; column-gap: 24px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; font-size: calc(var(--t-sm) * var(--fs)); }
-.tf-facts-flow > .tf-fact { break-inside: avoid; padding-block: 3px; }
-.tf-facts-flow dt { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+/* A panel is one box, the one panel whose heading stands in it (design system, *Heading steps*, ruled 2026-12-15): a
+   35 px header band on the table head's tint, the heading small and strong, a quiet line beside it, a link at its right
+   end; then the block on the sheet; then a quiet foot on the same tint. The box is the block's frame, so a table, a list
+   of lives, a timeline, a file list or facts in it draws no border, radius or fill of its own. Drawn as `.tf-bpanel`
+   alone, never `.tf-panel.tf-headed`, whose heading stands above its box. */
+.tf-bpanel { display: flex; flex-direction: column; min-width: 0; background: var(--sheet); --under: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: clip; }
+.tf-bpanel > header { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 35px; box-sizing: border-box; padding: 4px 14px; background: var(--sheet-2); border-bottom: 1px solid var(--rule-2); }
+.tf-bpanel > header h3 { flex: 0 1 auto; min-width: 0; margin: 0; overflow-wrap: anywhere; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; color: var(--ink); }
+.tf-bpanel-sub { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-bpanel-link { flex: none; margin-left: auto; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+.tf-bpanel-link:hover { color: var(--ink); }
+.tf-bpanel > header .tf-open { flex: none; margin: -3px -7px -3px auto; border: 0; background: none; font: inherit; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink); cursor: pointer; }
+.tf-bpanel-box { min-width: 0; }
+.tf-bpanel-box > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt, .tf-bcols, .tf-bside, .tf-lives, .tf-facts-flow, .tf-filelist, .tf-vbs) { margin-block: 0; }
+.tf-bpanel-box > :is(.tf-vt, .tf-lives, .tf-facts-flow) { border: 0; border-radius: 0; background: none; }
+/* A table's own head row stands on the sheet, a rule under it, so two tinted bands never stack. */
+.tf-bpanel-box > .tf-vt .tf-vt-head { background: none; border-bottom-color: var(--rule-2); }
+/* A values by step block draws its lives on the panel's sheet, a row a name on one line: each value with the step that
+   wrote it after it, quiet. The loop's own keep their muted box, inset. */
+.tf-bpanel-box > .tf-vbs .tf-vbs-view > .tf-lives { border: 0; border-radius: 0; background: none; }
+.tf-bpanel-box > .tf-vbs .tf-life > :is(dt, dd) { padding-block: 6px; }
+.tf-bpanel-box > .tf-vbs .tf-life-v { flex-direction: row; align-items: baseline; gap: 5px; max-width: none; }
+.tf-bpanel-box > .tf-vbs .tf-lives-loop { margin: 0 12px 12px; }
+/* A timeline: no bar, a rule between entries, its label at the row's end. */
+.tf-bpanel-box > .tf-tl-panelled .tf-tl-list { padding: 0; border: 0; border-radius: 0; background: none; }
+.tf-tl-panelled .tf-tl-e { grid-template-columns: 96px 8px minmax(0, 1fr) auto; padding: 6px 14px; border-bottom: 1px solid var(--rule-2); }
+.tf-tl-panelled .tf-tl-e:last-child { border-bottom: 0; }
+.tf-tl-panelled .tf-tl-label { grid-column: 4; grid-row: 1; text-align: right; }
+.tf-tl-panelled .tf-tl-text { grid-column: 3; grid-row: 1; }
+.tf-tl-panelled .tf-tl-changes { grid-column: 3; }
+/* A file list: a line a file, its name as a held file's chip, its words and size after it, quiet. */
+.tf-filelist.tf-filelist-panelled { display: block; }
+.tf-filelist-panelled .tf-filelist-files { position: static; gap: 0; padding: 0; border: 0; border-radius: 0; background: none; }
+.tf-filelist-panelled .tf-filelist-file { padding: 6px 14px; border-radius: 0; border-bottom: 1px solid var(--rule-2); }
+.tf-filelist-panelled .tf-filelist-file:last-child { border-bottom: 0; }
+.tf-filelist-panelled .tf-filelist-name { flex-direction: row; align-items: baseline; gap: 10px; }
+.tf-filelist-panelled .tf-filelist-name .tf-dim { font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-filelist-chip { flex: none; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The model's inline copy on the picture's plate, at its own size, and its legend as the box's foot band. */
+.tf-bpanel-box > .tf-picture { max-width: none; margin: 0; border: 0; border-radius: 0; }
+.tf-bpanel-box > .tf-picture > .tf-picture-room { max-width: var(--tf-picture-w); margin-inline: auto; }
+.tf-bpanel-box > .tf-model-legend.tf-model-legend-inline { margin: 0; padding: 8px 14px; background: var(--sheet-2); border-top: 1px solid var(--rule-2); }
+.tf-bpanel-foot { margin: 0; padding: 8px 14px; background: var(--sheet-2); border-top: 1px solid var(--rule-2); color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+/* A panel's facts: a grid of pairs filled across, the label quiet beside its value, four pairs a row on a wide page. */
+.tf-facts-flow { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 2px 24px; margin: 0; padding: 10px 14px; font-size: calc(var(--t-sm) * var(--fs)); }
+.tf-facts-flow > .tf-fact { display: grid; grid-template-columns: 106px minmax(0, 1fr); gap: 10px; padding-block: 2px; }
+.tf-facts-flow dt { color: var(--ink-2); }
 .tf-facts-flow dd { margin: 0; overflow-wrap: anywhere; }
 .tf-facts-flow dd.tf-err { color: var(--err); } .tf-facts-flow dd.tf-warn { color: var(--warn); } .tf-facts-flow dd.tf-ok { color: var(--ok); }
-/* The lead: one sentence, larger than body text and in no box, a run glyph before it where something is wrong or moving. */
-.tf-blead { display: flex; align-items: baseline; gap: 8px; font-size: calc(var(--t-xl) * var(--fs)); font-weight: 400; color: var(--ink); line-height: 1.4; }
-.tf-pv section > .tf-blk > .tf-blead { margin-block: 14px 4px; }
-/* The ways in: one row of small buttons that wraps, the first the primary. */
+/* The lead: one sentence of plain words, larger than body text and in no box. */
+.tf-blead { margin: 0; font-size: calc(var(--t-xl) * var(--fs)); font-weight: 400; color: var(--ink); line-height: 1.4; }
+.tf-pv section > .tf-blk > .tf-blead { margin-block: 16px 4px; }
+/* The ways in: one row of the default buttons that wraps, the first the primary. */
 .tf-blinks { display: flex; flex-wrap: wrap; gap: var(--control-gap); }
-.tf-pv section > .tf-blk > .tf-blinks { margin-block: 8px 12px; }
+.tf-bpanel-box > .tf-blinks { padding: 12px 14px; }
+.tf-pv section > .tf-blk > .tf-blinks { margin-block: 10px 16px; }
 /* A page head's keys: a two-part chip each, in one row that wraps under the title. */
 .tf-hkeys { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 4px 0 2px; padding: 0; list-style: none; }
 .tf-hkeys > li { display: flex; min-width: 0; max-width: 100%; }

@@ -332,18 +332,29 @@
   import TfPicture from "./TfPicture.svelte";
   import TfMarkLegend from "./TfMarkLegend.svelte";
   import TfChip from "./TfChip.svelte";
-  import TfRunGlyph from "../builds/TfRunGlyph.svelte";
-  import { glyphOf } from "./TfBlockTable.svelte";
   import { modelCopy } from "./panel";
   import TfForm from "./TfForm.svelte";
   import TfCallTree from "./TfCallTree.svelte";
   import TfCrumbs from "../TfCrumbs.svelte";
   import { headHoldsSteps, pageCrumbs, tabOpen } from "./page-head";
   import { arranged, sidePanel } from "./size";
-  import { windowLinks, windowTitle } from "./values-by-step";
+  import { windowLinks, windowTitle, windowWords } from "./values-by-step";
+  import { shownLine } from "./timeline";
+  import { thousands } from "../counted";
   import TfBlocks from "./TfBlocks.svelte";
 
   let { blocks, host }: { blocks: ViewBlock[]; host: BlockHost } = $props();
+
+  /** What a timeline or a file list in a panel says under it (#2972), as its count line would; `null` for nothing. */
+  function footOf(block: ViewBlock): string | null {
+    if (block.type === "timeline") return shownLine(block.entries.length, block.entries.length, block.total, block.start);
+    if (block.type !== "file_list") return null;
+    const said = [
+      ...(block.total !== undefined && block.total !== null && block.total > block.files.length ? [`The first ${thousands(block.files.length)} of ${thousands(block.total)} files.`] : []),
+      ...(block.window === undefined || block.window === null ? [] : [`From ${windowWords(block.window)}.`]),
+    ];
+    return said.length === 0 ? null : said.join(" ");
+  }
 </script>
 
 <!-- Label and value pairs, as a facts block and a page head draw them; a state's tone colours its value. -->
@@ -392,6 +403,17 @@
           return { open: open.has(segment.step) || passes.size > 0, passes };
         }}
   />
+{/snippet}
+
+<!-- A timeline (#2794), and in a panel (#2972) its compact form, whose count line the panel's foot says. -->
+{#snippet timeline(block: Extract<ViewBlock, { type: "timeline" }>, panelled: boolean)}
+  {@const others = windowLinks(block, host.viewState?.hrefAt ?? null)}
+  <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} {panelled} />
+{/snippet}
+
+<!-- A file list (#2842), and in a panel (#2972) a line a file, whose count line the panel's foot says. -->
+{#snippet fileList(block: Extract<ViewBlock, { type: "file_list" }>, panelled: boolean)}
+  <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} part={block.window ?? null} {panelled} />
 {/snippet}
 
 {#each blocks as block, n (n)}
@@ -483,8 +505,7 @@
     </div>
   {:else if block.type === "timeline"}
     <!-- An item's history entry by entry (#2794): its filter is its own; a chip opens an address on the page. -->
-    {@const others = windowLinks(block, host.viewState?.hrefAt ?? null)}
-    <TfTimeline entries={block.entries} total={block.total} focus={block.focus} start={block.start} {others} hrefOf={(chip) => host.hrefOfPath(chip.path, chip.state ?? {})} />
+    {@render timeline(block, false)}
   {:else if block.type === "columns"}
     <!-- Side by side on the adapter's typed tracks; one column, in reading order, on a narrow window. -->
     <div class="tf-bcols" {@attach arranged(block.columns.map((column) => column.width))}>
@@ -523,7 +544,7 @@
     <TfProblem heading={block.heading} detail={block.detail} context={block.context} actions={block.actions.length > 0 || links.length > 0 ? acts : undefined} />
   {:else if block.type === "file_list"}
     <!-- Loose files and the viewer beside the picked one (#2842): the pick is a key of the address's view state. -->
-    <TfFileList files={block.files} pick={block.pick} place={host.viewState} reads={host.viewState === null || block.opens !== undefined ? null : (host.loose ?? null)} keys={host.files ?? null} opens={block.opens ?? null} total={block.total ?? null} part={block.window ?? null} />
+    {@render fileList(block, false)}
   {:else if block.type === "values_by_step"}
     <!-- What an item held by step (#2862, #2863): its views are built from the block alone; a chip and a column's name open an address. -->
     {#key host.valuesView?.address()}
@@ -551,29 +572,32 @@
     <!-- Items under the items that started them (#2982): the page keeps its folds and branches as the reader jumps in it. -->
     <TfCallTree {block} {host} />
   {:else if block.type === "panel"}
-    <!-- One block under a heading (#2972), as Builds' run page draws its *Artifacts*: the heading, a quiet line beside it, a
-         link at its right end, the block, and a quiet foot. A panel with no link of its own around the inline copy of the
+    <!-- One block in a box (#2972), the mockup's panel: a header row on the table head's tint (the heading, a quiet line
+         beside it, a link at its right end), the block, and a quiet foot on the same tint. The box is the block's frame, so
+         a table or a list in it draws none of its own. A panel with no link of its own around the inline copy of the
          model's dialog offers *Larger*, which opens the dialog as `M` does. -->
     {@const link = block.link === undefined ? null : host.hrefOfPath(block.link.path, block.link.state ?? {})}
     {@const larger = block.link === undefined && host.model !== undefined && modelCopy(block.block, host.model.key())}
-    <section class="tf-panel tf-headed tf-bpanel" aria-label={block.heading}>
+    <!-- A timeline's and a file list's count line is the panel's foot, where the panel names none of its own. -->
+    {@const foot = block.foot ?? footOf(block.block)}
+    <section class="tf-bpanel" aria-label={block.heading}>
       <header>
         <h3>{block.heading}</h3>
         {#if block.sub !== undefined}<span class="tf-bpanel-sub">{block.sub}</span>{/if}
-        {#if link !== null && block.link !== undefined}<a class="tf-open" href={link}>{block.link.label}</a>
-        {:else if larger}<button type="button" class="tf-open" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button>{/if}
+        {#if link !== null && block.link !== undefined}<a class="tf-bpanel-link" href={link}>{block.link.label}</a>
+        {:else if larger}<button type="button" class="tf-open tf-bpanel-larger" aria-keyshortcuts="M" title="Larger (M)" onclick={() => host.model?.open()}>Larger</button>{/if}
       </header>
       <div class="tf-bpanel-box" data-block="0">
-        {#if block.block.type === "facts"}{@render factColumns(block.block.facts)}{:else}<TfBlocks blocks={[block.block]} {host} />{/if}
+        {#if block.block.type === "facts"}{@render factColumns(block.block.facts)}
+        {:else if block.block.type === "timeline"}{@render timeline(block.block, true)}
+        {:else if block.block.type === "file_list"}{@render fileList(block.block, true)}
+        {:else}<TfBlocks blocks={[block.block]} {host} />{/if}
       </div>
-      {#if block.foot !== undefined}<p class="tf-bpanel-foot">{block.foot}</p>{/if}
+      {#if foot !== null}<p class="tf-bpanel-foot">{foot}</p>{/if}
     </section>
   {:else if block.type === "lead"}
-    <!-- The sentence the page opens with (#2972): larger than body text and in no box, a glyph before it where something is
-         wrong or moving. -->
-    <p class="tf-blead">
-      {#if block.tone === "err" || block.tone === "warn" || block.tone === "info"}<TfRunGlyph tone={glyphOf(block.tone)} word={block.tone === "info" ? "running" : block.tone === "err" ? "failed" : "warning"} />{/if}<span>{block.text}</span>
-    </p>
+    <!-- The sentence the page opens with (#2972): plain words, larger than body text and in no box, as the mockup's. -->
+    <p class="tf-blead">{block.text}</p>
   {:else if block.type === "links"}
     <!-- The ways in (#2972): each opens an address on the page, the first as the primary. A detail, which stands on no
          page, draws none. -->
@@ -583,7 +607,7 @@
     })}
     {#if ways.length > 0}
       <nav class="tf-blinks" aria-label="Ways in">
-        {#each ways as way, w (w)}<a class={["tf-btn tf-sm", w === 0 && "tf-primary"]} href={way.href}>{way.label}</a>{/each}
+        {#each ways as way, w (w)}<a class={["tf-btn", w === 0 && "tf-primary"]} href={way.href}>{way.label}</a>{/each}
       </nav>
     {/if}
   {:else if block.type === "actions"}

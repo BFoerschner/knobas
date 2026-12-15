@@ -155,9 +155,12 @@ One step per level, on every page and in every column of it:
 | Page title | `--t-3xl`, 600, `wdth` 85 (a code value as a title holds to `--t-2xl`) |
 | Dialog or drawer title | `--t-xl` |
 | Panel or section heading, side rails' included | `--t-lg`, 600, `wdth` 88 |
+| An adapter page's panel heading, in its box | `--t-sm`, 600, `--ink` |
 | A group's label inside a panel, a rail or a section | `--t-xs`, 600, `--ink-2` |
 
 A panel's heading goes above its box, with the panel's action on the same line, and what follows it is the box. `.tf-panel > header` draws this, on every page, on a panel marked `tf-headed`, whose first child is the heading (amended 2026-11-11: a class, not `:has(> header)`, `docs/decisions/2026-11-11-smooth-on-slow-laptops.md`). A panel with no heading is a plain box.
+
+*Amended 2026-12-15, #2972* (`docs/decisions/2026-12-15-an-item-s-way-in-drawn-as-the-mockup.md`; Björn of the first draw: "far off the real mock … and looks bad"): an adapter page's `panel` block is the one panel whose heading stands in its box, as the mockup draws an item's *Overview*. `.tf-bpanel` draws it, never with `tf-panel tf-headed`: a 1 px `--rule` box, 6 px radius, on `--sheet`; a 35 px header band on `--sheet-2` with `--rule-2` under it, the heading at the level above, a quiet `sub` at `--t-xs` and the link underlined at its right end; then the block; then a quiet foot on the same tint with `--rule-2` over it. The box is the block's frame: a table, a list of lives, a timeline, a file list or facts in it draws no border, radius or fill of its own, and a table's head row in it stands on `--sheet`, so two tinted bands never stack. Builds' panels and every other page keep the heading above.
 
 Markdown a file or a comment holds keeps its own order above its body: h1 `--t-2xl`, h2 `--t-xl`, h3 `--t-lg`, h4 `--t-md`.
 
@@ -212,7 +215,7 @@ They are on `:root` in `tokens.css`. A button takes a fixed `height` from its si
 
 ### Three sizes, chosen by place
 
-- **Default** (`.tf-btn`): page headers (`.tf-acts`), dialog footers and the top bar.
+- **Default** (`.tf-btn`): page headers (`.tf-acts`), dialog footers and the top bar, and an item's ways in on an adapter page (`.tf-blinks`, #2972), the first the primary: the row the mockup's *Overview* opens with is the page's choice of where to go, as a header's actions are.
 - **Small** (`.tf-btn.tf-sm`): everything inside a page body. Rows, section headings, panel toolbars, tab strips, side rails, segmented-control buttons and pill toggles.
 - **Large** (`.tf-btn.tf-lg`): only the one decision a screen exists for (the specimen's *Link them* / *Not related* / *Decide later*, the ticket preview's go button, the ticket page card's foot, and *Run all steps* while Start work's steps are unrun, when the foot steps aside; once a step has run the foot is back and the stepper's button is default size). No other button is large.
 
@@ -436,6 +439,8 @@ There is no third way to draw danger.
 | A form's tick | `.tf-formgrid .tf-ck input` |
 | The settings switch | `.tf-stg-row .tf-stg-sw[role="switch"]` |
 | A panel's heading, above its box | `.tf-panel.tf-headed > header` |
+| An item's panel, its heading in its box | `.tf-bpanel > header` |
+| An item's ways in, the first the primary | `.tf-blinks .tf-btn.tf-primary` |
 | A code value | `.tf-key` |
 | A state's chip | `.tf-chip.tf-err` |
 | A row's fading group | `.tf-rowend .tf-rowacts` |
@@ -456,7 +461,7 @@ A strip's or a row's trailing group of actions is `.tf-trail`: pushed to the end
 
 - **(a)** a rule outside `chrome.css` sets `height`, `min-height`, `padding`, `font-size` (or the `font` shorthand) or `border-radius` on a control, or a disabled control's `opacity` or `cursor` (the disabled look is one rule): a selector whose subject names `.tf-btn`, `.tf-sm`, `.tf-lg`, `.tf-iconbtn`, `.tf-chipbtn` or `.tf-refresh`, or is a `button` inside `.tf-seg` or `.tf-fchips`;
 - **(b)** the unported button classes `btn`, `tb-btn` or `x` appear in a stylesheet or in a component's `class`;
-- **(c)** a row of buttons has a `gap` other than `var(--control-gap)`: an actions container (`.tf-acts`, any local `…acts` row with or without the hyphen, the bare `.acts`, `.tf-trail`, a dialog's `footer`; a `…facts` name is not one), or a row of controls under another name (the filter bar `.tf-fbar`, the pill toggles `.tf-fchips`, the large decision `.tf-decide`, any `…-btns` row, a dialog's title-line cluster `.tf-dctl`);
+- **(c)** a row of buttons has a `gap` other than `var(--control-gap)`: an actions container (`.tf-acts`, any local `…acts` row with or without the hyphen, the bare `.acts`, `.tf-trail`, a dialog's `footer`; a `…facts` name is not one), or a row of controls under another name (the filter bar `.tf-fbar`, the pill toggles `.tf-fchips`, the large decision `.tf-decide`, any `…-btns` row, a dialog's title-line cluster `.tf-dctl`, an item's ways in `.tf-blinks`);
 - **(f)** a field in a row of buttons (`.tf-fsearch`, or a `select` or `input` inside a row of buttons or a `.tf-fsel`) sets a literal `height` or `min-height`, or vertical padding: it takes `height: var(--control-h…)`;
 - **(g)** an actions container outside a page header (`.tf-fhead`, `.tf-stg-h`) is pushed to the end and laid out by hand (`margin-left: auto` with `display: flex`): a strip's or a row's trailing group is `.tf-trail`;
 - **(h)** a `font-size` or a `font` shorthand's size is not a `--t-*` token, apart from the reading face and code (a rule that sets `--serif` or `--mono`), the Docs title and the PDF's text layer;

@@ -345,6 +345,11 @@
 
   /** The first column of words, `text`, `mono` or `key` (#2972): what a row's `err` or `warn` tone draws in its tone. */
   const leadColumn = $derived(columns.findIndex((column) => column.kind === "text" || column.kind === "mono" || column.kind === "key"));
+  /**
+   * The column of names drawn strong (#2972, ruled 2026-12-15): in a table with a column said from a start (`since`), a
+   * run's table, its first `text` column, as *Step by step* draws a step's name. `-1` in any other table.
+   */
+  const strongColumn = $derived(columns.some((column) => column.since !== undefined) ? columns.findIndex((column) => column.kind === "text") : -1);
 
   /**
    * The picked row's key (#2733): what the arrows move and `Enter` opens, drawn in the frame after the key. Picking calls
@@ -721,7 +726,10 @@
       </div>
     {/if}
     {#each columns as column, c (c)}
-      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} class:tf-vt-lead={c === leadColumn} role="gridcell">{@render cell(row.cells[c], row, c, marked)}</div>
+      <!-- A row in the error's or the warning's tone says its word before its first words (#2972), as *Step by step*'s line does. -->
+      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} class:tf-vt-lead={c === leadColumn} class:tf-vt-strong={c === strongColumn} role="gridcell"
+        >{#if c === leadColumn && (row.tone === "err" || row.tone === "warn")}<span class="tf-sr">{row.tone === "err" ? "Error: " : "Warning: "}</span>{/if}{@render cell(row.cells[c], row, c, marked)}</div
+      >
     {/each}
     {#if linking}
       <!-- A press on a link is the link's: one on the row's own path opens it as the row does, so `J` and `K` walk on. -->
@@ -768,7 +776,8 @@
   onfocusout={(event) => (focusIn = event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))}
 >
   <div role="grid" aria-rowcount={rows.length + 1}>
-    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={bulking} role="row" aria-rowindex={1}>
+    <!-- A table none of whose columns has a label draws no header row (#2972): it stays for the grid's count, out of sight. -->
+    <div class="tf-vt-row tf-vt-head" class:tf-vt-picking={bulking} class:tf-vt-headless={!bulking && columns.every((column) => column.label === "")} role="row" aria-rowindex={1}>
       {#if bulking}
         <div class="tf-vt-cell tf-vt-pick" role="columnheader">
           <input

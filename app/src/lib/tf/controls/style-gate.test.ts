@@ -13,7 +13,7 @@
  * - (c) a row of buttons (an actions container: `.tf-acts`, a local `…acts` row or the bare `.acts`,
  *   `.tf-trail`, a dialog footer; or a row that holds controls under another name: the filter bar
  *   `.tf-fbar`, the pill toggles `.tf-fchips`, the large decision `.tf-decide`, a `…-btns` row, a dialog's
- *   title-line cluster `.tf-dctl`, a narrowed table's foot `.tf-vt-foot`) has a
+ *   title-line cluster `.tf-dctl`, a narrowed table's foot `.tf-vt-foot`, an item's ways in `.tf-blinks`) has a
  *   `gap` other than `var(--control-gap)`;
  * - (f) a field in a row of buttons (the filter bar's `.tf-fsearch`, or a `select` or `input` in a
  *   row of buttons or a `.tf-fsel`) is sized by vertical padding or a literal height: it takes the
@@ -104,9 +104,9 @@ const DIALOG = /\.(?:[\w-]*dialog[\w-]*|tf-steps)(?![\w-])/;
 /**
  * Rows of controls not named for actions (rule c, review of #2238): the filter bar, the pill
  * toggles, the link review's large decision, a `…-btns` row (the view editor's `.tf-vw-btns`) and a
- * dialog's title-line cluster of actions and Close (`.tf-dctl`, #2415).
+ * dialog's title-line cluster of actions and Close (`.tf-dctl`, #2415), and an item's ways in (`.tf-blinks`, #2972).
  */
-const BUTTON_ROW = /\.(?:tf-fbar|tf-fchips|tf-decide|tf-dctl|tf-vt-foot|[\w-]+-btns)(?![\w-])/;
+const BUTTON_ROW = /\.(?:tf-fbar|tf-fchips|tf-decide|tf-dctl|tf-vt-foot|tf-blinks|[\w-]+-btns)(?![\w-])/;
 
 /** The rooms UI's sheet, which keeps its own type until it goes (rule h does not read it). */
 const OLD_SHEET = "unported.css";

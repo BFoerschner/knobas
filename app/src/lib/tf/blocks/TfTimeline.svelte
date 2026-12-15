@@ -38,6 +38,7 @@
     start,
     others = [],
     hrefOf,
+    panelled = false,
   }: {
     entries: TimelineEntry[];
     total: number | undefined;
@@ -49,6 +50,11 @@
     others?: { label: string; href: string }[];
     /** The address a chip opens, as its link's `href`; `null` where the view stands on no page, which draws it unlinked. */
     hrefOf: (chip: TimelineChip) => string | null;
+    /**
+     * In a panel (#2972): no bar, since the panel's foot says how many it shows; a rule between entries, and each entry's
+     * label at the row's end.
+     */
+    panelled?: boolean;
   } = $props();
 
   let show = $state<TimelineShow>("all");
@@ -131,8 +137,8 @@
   {:else}<span class={["tf-mono tf-tl-value", { "tf-tl-was": was }]} title={wholeValue(value)}>{valueLine(value)}</span>{@render cut(value)}{/if}
 {/snippet}
 
-<div class="tf-tl">
-  <div class="tf-tl-bar">
+<div class={["tf-tl", { "tf-tl-panelled": panelled }]}>
+  {#if !panelled}<div class="tf-tl-bar">
     <div class="tf-seg" role="group" aria-label="Show">
       {#each SHOWS as [mode, words] (mode)}
         <button type="button" aria-pressed={show === mode} onclick={() => pick(mode)}>{words}</button>
@@ -140,7 +146,7 @@
     </div>
     <!-- Holds its room whether or not it says anything, so a press moves nothing under it. -->
     <span class="tf-tl-count">{line ?? ""}{#each others as other, o (o)}{o === 0 ? " " : " · "}<a href={other.href}>{other.label}</a>{/each}</span>
-  </div>
+  </div>{/if}
   {#if entries.length === 0}
     <p class="tf-item-meta">Nothing is recorded yet.</p>
   {:else if shown.length === 0}

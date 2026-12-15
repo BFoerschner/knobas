@@ -215,6 +215,23 @@
       </div>
     </section>
 
+    <!-- An adapter page's panel block (#2972): the one panel whose heading stands in its box, here around an item's ways in. -->
+    <section class="tf-bpanel" aria-labelledby="tf-ctl-bpanel">
+      <header>
+        <h3 id="tf-ctl-bpanel">An item's panel, its heading in its box</h3>
+        <span class="tf-bpanel-sub">a quiet line beside it</span>
+        <a class="tf-bpanel-link" href="#/controls">its link</a>
+      </header>
+      <div class="tf-bpanel-box">
+        <nav class="tf-blinks" aria-label="Ways in">
+          <a class="tf-btn tf-primary" href="#/controls">Step through it</a>
+          <a class="tf-btn" href="#/controls">Where it ended</a>
+          <a class="tf-btn" href="#/controls">What it changed</a>
+        </nav>
+      </div>
+      <p class="tf-bpanel-foot">A quiet foot on the header's tint.</p>
+    </section>
+
     <section class="tf-panel tf-headed" aria-labelledby="tf-ctl-panel">
       <header><h3 id="tf-ctl-panel">A panel's heading, above its box</h3></header>
       <div class="tf-rows">
