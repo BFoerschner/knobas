@@ -844,6 +844,16 @@ pub(crate) async fn descriptor(
     .await
 }
 
+/// The interface version a queued form *Save*'s values as read
+/// ([`knobas_source::READ_FIELD`]) reach a component from (#2935): an
+/// older one reads a source action's every field as the form's, so
+/// [`WasmSource::write`] drops the key for it.
+const READ_FIELD_FROM: crate::Version = crate::Version {
+    major: 1,
+    minor: 17,
+    patch: 0,
+};
+
 /// A configured source of an external adapter.
 pub struct WasmSource {
     adapter: WasmAdapter,
@@ -1309,11 +1319,7 @@ impl Source for WasmSource {
     async fn write(&self, mut op: WriteOp) -> Result<WriteReceipt, SourceError> {
         self.descriptor.declares(&op)?;
         if let WriteOp::SourceAction { fields, .. } = &mut op
-            && self.adapter.version().before(crate::Version {
-                major: 1,
-                minor: 17,
-                patch: 0,
-            })
+            && self.adapter.version().before(READ_FIELD_FROM)
         {
             fields.remove(knobas_source::READ_FIELD);
         }

@@ -210,6 +210,17 @@ impl Source for Fake {
         }) {
             return Err(moved);
         }
+        // A dialog's source action the source answers moved (#2935): it
+        // carries no values as read, so the version is `file_at` alone.
+        if let (Some(theirs), WriteOp::SourceAction { id, .. }) =
+            (self.file_at.lock().unwrap().clone(), &op)
+            && id == "add_label"
+        {
+            return Err(SourceError::Moved {
+                current: format!("labels at {theirs}"),
+                base: theirs,
+            });
+        }
         *self.asked.lock().unwrap() += 1;
         let answer = *self.answer.lock().unwrap();
         let door = {
@@ -1759,6 +1770,30 @@ async fn a_queued_save_over_a_field_that_moved_is_held_and_sent_against_what_was
         serde_json::json!({ "speed": "30", "knobas:read": r#"{"speed":"40"}"# })
     );
     assert_eq!(h.delivered(), ["save_lane_settings: "]);
+}
+
+/// #2935: *Apply anyway* writes the source's `base` into a source action's
+/// values as read, and only where the payload carries them: a dialog's
+/// action the source held as moved is sent again with the fields it had,
+/// never handed a `knobas:read` it did not carry.
+#[tokio::test]
+async fn a_dialog_s_action_held_as_moved_is_sent_again_as_it_was() {
+    let h = harness().await;
+    let pull = mirror_pull(&h, "o/r#21", "Bound the retry jitter", "open").await;
+    h.file_at("b2");
+    let write = add_label(&h, &pull, "bug").await;
+    let held = h.reload(write.id).await;
+    assert_eq!(held.state, WriteState::Held, "{held:?}");
+    assert_eq!(held.held_snapshot.as_ref().unwrap()["base"], "b2");
+
+    flusher::apply_anyway(&h.deps, write.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        h.reload(write.id).await.payload["SourceAction"]["fields"],
+        serde_json::json!({ "label": "bug" })
+    );
 }
 
 /// A row no `WriteOp` decodes is refused at its first flush, even over a

@@ -15,9 +15,9 @@
 //! *Save* carries each changed field's value as read too, and one made
 //! against a value the lane no longer holds, neither the one read nor the
 //! one to store, is refused as moved, naming the setting as it is now.
-//! *Save* refuses a speed limit that
-//! is no number (an empty one is none), a mode it has no option for, a blank
-//! name and a field the form doesn't draw, with the fixture's reason.
+//! *Save* refuses a speed limit that is no number (an empty one is none), a
+//! mode it has no option for, a blank name and a field the form doesn't
+//! draw, with the fixture's reason.
 //!
 //! *Test* (#2874) is the source action [`TEST`], declared as a direct check:
 //! sent at once with every field of the form, it refuses a speed limit over

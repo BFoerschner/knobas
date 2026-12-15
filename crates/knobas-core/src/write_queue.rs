@@ -1389,12 +1389,12 @@ pub fn unconfirmed(
 /// a form's queued *Save* carries under `knobas_source::READ_FIELD` (#2935):
 /// an adapter that finds a changed field moved names every changed field's
 /// value now as `base`, so the resend is made against what the reader saw.
-/// A source action without the key (a dialog's) is never answered with a
-/// `base` of that spelling; were one, the key is added and an adapter that
-/// knows nothing of it ignores it, `knobas:` being knobas's own.
-/// `update_page`'s `base_version` and
-/// `set_parameter`'s `base` are refused at the source rather than reported
-/// as moved, so they never reach a hold with a `base`.
+/// [`apply_anyway`] writes the base only into a payload that holds the
+/// path: a source action without the key (a dialog's) that its adapter
+/// answered `Moved` is sent again as it was, never handed a key it did not
+/// carry. `update_page`'s `base_version` and `set_parameter`'s `base` are
+/// refused at the source rather than reported as moved, so they never reach
+/// a hold with a `base`.
 ///
 /// It reads knobas' own `WriteOp` serde shape, so ADR-0007's requirement 3
 /// binds it, and a miss **fails safe**: a path that no longer names the field
@@ -1661,6 +1661,7 @@ pub async fn apply_anyway(pool: &PgPool, id: i64) -> Result<Option<QueuedWrite>,
     let row = sqlx::query_as::<_, QueuedWrite>(transition!(
         "state = 'pending', \
          payload = case when held_snapshot ? 'base' and cardinality($2::text[]) > 0 \
+                             and payload #> $2::text[] is not null \
                         then jsonb_set(payload, $2::text[], held_snapshot -> 'base') \
                         else payload end, \
          target_snapshot = case when held_snapshot ? 'base' or held_snapshot ? 'unconfirmed' \
