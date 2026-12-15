@@ -20,7 +20,7 @@ use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
 use zeroize::Zeroize as _;
 
-use crate::redact::Needles;
+use crate::redact::{Needles, Quoted};
 use crate::source::WasmSource;
 use crate::{LoadError, Version, convert, wit};
 
@@ -173,7 +173,9 @@ pub(crate) fn trim_direct(source: &Exports, descriptor: &mut SourceDescriptor) {
 /// password write is (`passwords::secret_call`): every log line the component
 /// writes during the call dropped, none of its requests sent twice, and
 /// every secret value the action carries redacted from its error and from
-/// the decoder's words. Refused by name with nothing sent
+/// the decoder's words, and every loose file's text too, wherever a run of
+/// it stands (#2883, [`Quoted`]). A loose file past
+/// [`knobas_source::view::BYTES_CAP`] is refused, nothing sent. Refused by name with nothing sent
 /// ([`knobas_source::direct::undeclared`], battery clause 47) for an action
 /// the descriptor does not declare direct and for a component that exports
 /// no `direct-action`. It needs no permission: a source action needs none.
@@ -203,30 +205,19 @@ pub(crate) async fn direct_action(
             field.id()
         )));
     }
-    // A loose file's text, as the message it is and line by line (#2883),
-    // is kept out of the error and the answer as a secret is: a component
-    // that quotes the message, or a line of it, leaks none of it.
-    let protected = Needles::new(
-        action
-            .secrets()
-            .map(|secret| secret.expose().to_owned())
-            .chain(
-                action
-                    .fields
-                    .iter()
-                    .filter_map(DirectField::bytes)
-                    .flat_map(|bytes| {
-                        let text = String::from_utf8_lossy(bytes).into_owned();
-                        let lines: Vec<String> = text
-                            .lines()
-                            .map(str::trim)
-                            .filter(|line| line.len() >= QUOTED_AT_LEAST)
-                            .map(str::to_owned)
-                            .collect();
-                        std::iter::once(text).chain(lines)
-                    }),
-            ),
-    );
+    if let Some((id, size)) = action.fields.iter().find_map(|field| {
+        field
+            .bytes()
+            .filter(|bytes| bytes.len() as u64 > knobas_source::view::BYTES_CAP)
+            .map(|bytes| (field.id(), bytes.len()))
+    }) {
+        return Err(SourceError::protocol(format!(
+            "the field {id:?} holds {size} bytes, more than the {} MiB a loose file is handed to a \
+             direct action at, so nothing was sent",
+            knobas_source::view::BYTES_CAP / (1024 * 1024)
+        )));
+    }
+    let protected = Needles::new(action.secrets().map(|secret| secret.expose().to_owned()));
     let answer = crate::family::passwords::secret_call(
         source,
         index,
@@ -234,23 +225,24 @@ pub(crate) async fn direct_action(
         protected.clone(),
         "its direct action answered no direct answer",
     )
-    .await?;
-    Ok(redacted(answer, &protected))
+    .await;
+    // A loose file's text (#2883) is kept out of the error and the answer as
+    // a secret is, wherever a run of it stands ([`Quoted`]).
+    let quoted = Quoted::new(action.fields.iter().filter_map(DirectField::bytes));
+    let answer = answer.map_err(|error| quoted.redact_error(error))?;
+    Ok(redacted(answer, |words| {
+        quoted.redact_text(&protected.redact_text(words))
+    }))
 }
 
-/// The shortest line of a loose file handed to a direct action (#2883)
-/// that the host takes out of the component's words: a shorter one is a
-/// word such as `}` or `UNA`, which an error says for itself.
-const QUOTED_AT_LEAST: usize = 8;
-
-/// `answer` with every value of `protected` taken out of its words: a
+/// `answer` with `protect` run over its words: a
 /// *Done* line's text and a refusal's reason, which the app draws beside the
 /// form, so an adapter that repeats a secret it was handed leaks none (spec
 /// #2870, story 50), as [`crate::family::passwords::secret_call`] takes them
 /// out of its error. The words as the component wrote them are cleared.
-fn redacted(answer: DirectAnswer, protected: &Needles) -> DirectAnswer {
+fn redacted(answer: DirectAnswer, protect: impl Fn(&str) -> String) -> DirectAnswer {
     let clean = |mut words: String| {
-        let kept = protected.redact_text(&words);
+        let kept = protect(&words);
         words.zeroize();
         kept
     };

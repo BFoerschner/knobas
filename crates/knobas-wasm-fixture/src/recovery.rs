@@ -19,7 +19,9 @@
 //! * **The recovery** ([`recover`]): refused with the fixture's reason where
 //!   the yard no longer holds the transfer, where it no longer waits, or
 //!   where it waits at another step than the form was read at, or where a
-//!   message's variable holds another version than the form was read with;
+//!   message's variable holds another version than the form was read with,
+//!   or where the edited EDIFACT message no longer opens its interchange
+//!   (its reason quoting the first segment, which the host takes out);
 //!   done, it keeps a changed message as a new version
 //!   (`messages::rewrite`), the new values in the kept memory under
 //!   [`KEPT`], and lands a
@@ -161,9 +163,26 @@ pub(crate) fn recover(
             messages.push((id.as_str(), read.as_str(), bytes));
         }
     }
-    for (id, read, _) in &messages {
+    for (id, read, edited) in &messages {
         if let Err(reason) = crate::messages::rewrite(key, id, read, None) {
             return refused(reason);
+        }
+        // An EDIFACT message must still open its interchange; refused, it
+        // quotes the first segment in ISO 8859-1, as a server's reader of
+        // it would, and the host takes the quote out (#2883).
+        if let Some(bytes) = edited
+            && *id == "ordersOut"
+            && !bytes.starts_with(b"UNA")
+            && !bytes.starts_with(b"UNB")
+        {
+            let first = bytes
+                .split(|byte| *byte == b'\'')
+                .next()
+                .unwrap_or_default();
+            let latin1: String = first.iter().copied().map(char::from).collect();
+            return refused(format!(
+                "{id} is no EDIFACT interchange: it starts with {latin1}"
+            ));
         }
     }
     for (id, read, edited) in messages {

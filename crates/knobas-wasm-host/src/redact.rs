@@ -67,20 +67,7 @@ impl Needles {
     /// and the passwords family for the values a secret call carried.
     #[must_use]
     pub fn redact_error(&self, error: knobas_source::SourceError) -> knobas_source::SourceError {
-        use knobas_source::SourceError;
-        match error {
-            SourceError::Unreachable(detail) => SourceError::Unreachable(self.redact_text(&detail)),
-            SourceError::Unconfirmed { status, message } => SourceError::Unconfirmed {
-                status,
-                message: self.redact_text(&message),
-            },
-            SourceError::Protocol { status, message } => SourceError::Protocol {
-                status,
-                message: self.redact_text(&message),
-            },
-            SourceError::Sink(detail) => SourceError::Sink(self.redact_text(&detail)),
-            other @ (SourceError::Unauthorized { .. } | SourceError::Moved { .. }) => other,
-        }
+        error_words(error, |words| self.redact_text(words))
     }
 
     /// Redact `buf` into `out`. Unless `last`, stop where fewer bytes are
@@ -172,6 +159,116 @@ where
     }
 }
 
+/// `error` with `clean` applied to its words, variant for variant; a status
+/// and a moved revision carry none.
+pub fn error_words(
+    error: knobas_source::SourceError,
+    clean: impl Fn(&str) -> String,
+) -> knobas_source::SourceError {
+    use knobas_source::SourceError;
+    match error {
+        SourceError::Unreachable(detail) => SourceError::Unreachable(clean(&detail)),
+        SourceError::Unconfirmed { status, message } => SourceError::Unconfirmed {
+            status,
+            message: clean(&message),
+        },
+        SourceError::Protocol { status, message } => SourceError::Protocol {
+            status,
+            message: clean(&message),
+        },
+        SourceError::Sink(detail) => SourceError::Sink(clean(&detail)),
+        other @ (SourceError::Unauthorized { .. } | SourceError::Moved { .. }) => other,
+    }
+}
+
+/// The shortest run of a loose file's text that [`Quoted`] takes out of the
+/// host's words: a shorter one is a word such as `UNA` or `}`, which an
+/// error says for itself.
+pub const QUOTED_AT_LEAST: usize = 8;
+
+/// The loose files a direct action hands over (#2883), kept out of what the
+/// host answers of it: every run of at least [`QUOTED_AT_LEAST`] bytes of
+/// the words that one of them holds, read as UTF-8 or, where it isn't, as
+/// Windows-1252 (`knobas_core::code_text::decode`), becomes [`REDACTED`].
+/// So a component that quotes a message, a segment of a one-line EDIFACT
+/// interchange or a part of a line, decoded as its own reader decodes it,
+/// leaks none of it. A quote shorter than that, or one the component
+/// escaped or encoded first, gets through.
+pub struct Quoted<'a>(Vec<&'a [u8]>);
+
+impl<'a> Quoted<'a> {
+    /// The files' bytes as handed over.
+    #[must_use]
+    pub fn new(files: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        Self(files.into_iter().collect())
+    }
+
+    /// `words` with every run a file holds replaced by [`REDACTED`].
+    #[must_use]
+    pub fn redact_text(&self, words: &str) -> String {
+        let bytes = words.as_bytes();
+        if self.0.is_empty() || bytes.len() < QUOTED_AT_LEAST {
+            return words.to_owned();
+        }
+        // Each window of the words, to where it starts; a file is walked
+        // once, its windows looked up only where their first two bytes are
+        // those of a window of the words.
+        let mut wanted: std::collections::HashMap<&[u8], Vec<usize>> =
+            std::collections::HashMap::new();
+        let mut leads = vec![false; 1 << 16];
+        for (at, window) in bytes.windows(QUOTED_AT_LEAST).enumerate() {
+            wanted.entry(window).or_default().push(at);
+            leads[usize::from(window[0]) << 8 | usize::from(window[1])] = true;
+        }
+        let mut covered = vec![false; bytes.len()];
+        for file in &self.0 {
+            let utf8 = String::from_utf8_lossy(file);
+            let windows_1252 = match &utf8 {
+                std::borrow::Cow::Borrowed(_) => None,
+                std::borrow::Cow::Owned(_) => knobas_core::code_text::decode(file),
+            };
+            for text in std::iter::once(utf8.as_ref()).chain(windows_1252.as_deref()) {
+                for window in text.as_bytes().windows(QUOTED_AT_LEAST) {
+                    if wanted.is_empty() {
+                        break;
+                    }
+                    if !leads[usize::from(window[0]) << 8 | usize::from(window[1])] {
+                        continue;
+                    }
+                    if let Some(starts) = wanted.remove(window) {
+                        for at in starts {
+                            covered[at..at + QUOTED_AT_LEAST].fill(true);
+                        }
+                    }
+                }
+            }
+        }
+        if !covered.contains(&true) {
+            return words.to_owned();
+        }
+        let mut out = String::with_capacity(words.len());
+        let mut in_run = false;
+        for (at, c) in words.char_indices() {
+            if covered[at..at + c.len_utf8()].contains(&true) {
+                if !in_run {
+                    out.push_str(std::str::from_utf8(REDACTED).unwrap_or("[redacted]"));
+                }
+                in_run = true;
+            } else {
+                out.push(c);
+                in_run = false;
+            }
+        }
+        out
+    }
+
+    /// [`Self::redact_text`] over `error`'s words.
+    #[must_use]
+    pub fn redact_error(&self, error: knobas_source::SourceError) -> knobas_source::SourceError {
+        error_words(error, |words| self.redact_text(words))
+    }
+}
+
 /// Take every header holding a spelling out of `headers`.
 pub fn headers(headers: &mut http::HeaderMap, needles: &Needles) {
     let leaking: Vec<http::HeaderName> = headers
@@ -213,6 +310,37 @@ mod tests {
         let body = RedactedBody::new(Chunks(chunks.into_iter()), needles());
         let bytes = body.collect().await.unwrap().to_bytes();
         String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    /// #2883: a loose file's text is kept out of the host's words wherever a
+    /// run of 8 bytes of it stands: a segment of a one-line EDIFACT
+    /// interchange in ISO 8859-1, quoted as Windows-1252 reads it, and a part
+    /// of a line of a UTF-8 file. Words it doesn't hold, and a quote shorter
+    /// than 8 bytes, stay.
+    #[test]
+    fn a_loose_file_quoted_in_part_is_redacted_in_either_set() {
+        let edifact: &[u8] = b"UNA:+.? 'UNB+UNOC:3+4012345000009:14'NAD+BY+++M\xfcller GmbH+Hafenstra\xdfe 12+Bremen'UNZ+1+42'";
+        let utf8 = "Kunde: Jürgen Kőszeg\nLieferung 7\n".as_bytes();
+        let quoted = Quoted::new([edifact, utf8]);
+        assert_eq!(
+            quoted.redact_text("segment NAD+BY+++Müller GmbH+Hafenstraße 12 refused"),
+            "segment [redacted] refused"
+        );
+        assert_eq!(
+            quoted.redact_text("buyer Müller GmbH unknown"),
+            "buyer [redacted] unknown"
+        );
+        assert_eq!(
+            quoted.redact_text("no Jürgen Kőszeg here"),
+            "no[redacted] here",
+            "the space before the name is the file's own"
+        );
+        assert_eq!(quoted.redact_text("UNA and Müller"), "UNA and Müller");
+        assert_eq!(quoted.redact_text("short"), "short");
+        assert_eq!(
+            Quoted::new([]).redact_text("NAD+BY+++Müller GmbH"),
+            "NAD+BY+++Müller GmbH"
+        );
     }
 
     #[tokio::test]

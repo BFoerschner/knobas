@@ -354,9 +354,11 @@ fn message_key(fields: &[FormField], id: &str) -> String {
 /// 8859-1 and `statusIn` handed back as read, it is done; *Messages* lists
 /// the new version of `ordersOut` following the one read, and its bytes are
 /// those sent, `ü` a single byte. The fixture logged the message it was
-/// handed, and the host dropped the line. Sent again from the same form,
-/// the message's key has moved on and it is refused with the fixture's
-/// reason.
+/// handed, and the host dropped the line. Before that, a form read at
+/// another version of the message is refused, a refusal quoting the
+/// message reaches the reader with the quote taken out, and a message past
+/// 50 MiB is refused by the host. Sent again from the same form, the
+/// transfer has moved on and it is refused with the fixture's reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
     const ID: &str = "yard-recover-2883";
@@ -394,6 +396,54 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
     let at_name = edited.windows(6).position(|w| w == b"M\xfcller").unwrap();
     edited.splice(at_name..at_name + 6, b"M\xfcller-B\xe4cker".iter().copied());
     let gzip = bytes_of(&*source, &form, &status).await;
+    let with = |read: &str, edited: &[u8]| {
+        let mut action = recovered(&entity, &fields, &[]);
+        action.fields.push(DirectField::Bytes {
+            id: "ordersOut".into(),
+            read: read.to_owned(),
+            edited: Some(DirectBytes::new(edited.to_vec())),
+        });
+        action
+    };
+    // A form read at another version of the message is refused, nothing
+    // written (the fixture's version check, not its step check).
+    let DirectAnswer::Refused { reason } = source
+        .direct_action(with(&format!("{orders}-r1"), &edited))
+        .await
+        .expect("it crosses")
+    else {
+        panic!("refused");
+    };
+    assert!(
+        reason.contains("written again since the form was read"),
+        "{reason}"
+    );
+    // A refusal that quotes the message, as ISO 8859-1 decodes it, reaches
+    // the reader with the quote taken out.
+    let headless = &read[read.windows(4).position(|w| w == b"NAD+").unwrap()..];
+    let DirectAnswer::Refused { reason } = source
+        .direct_action(with(&orders, headless))
+        .await
+        .expect("it crosses")
+    else {
+        panic!("refused");
+    };
+    assert!(
+        reason.starts_with("ordersOut is no EDIFACT interchange: it starts with [redacted]")
+            && !reason.contains("ller")
+            && !reason.contains("Bremen"),
+        "{reason}"
+    );
+    // Past 50 MiB a loose file is refused by the host, nothing sent.
+    let past = vec![b'x'; usize::try_from(knobas_source::view::BYTES_CAP).unwrap() + 1];
+    let error = source
+        .direct_action(with(&orders, &past))
+        .await
+        .expect_err("refused by the host");
+    assert!(
+        error.to_string().contains("more than the 50 MiB"),
+        "{error}"
+    );
     let mut action = recovered(&entity, &fields, &[]);
     action.fields.extend([
         DirectField::Bytes {
@@ -454,7 +504,9 @@ async fn a_changed_message_crosses_as_bytes_and_its_log_lines_are_dropped() {
         "the message reached the log: {ours:?}"
     );
     assert!(
-        ours.iter().any(|line| line.contains("they were dropped")),
+        ours.iter().any(
+            |line| line.contains("while it read or wrote a protected value; they were dropped")
+        ),
         "{ours:?}"
     );
 
