@@ -1085,7 +1085,10 @@ fn filters(counted: &[&lanes::Held]) -> Value {
     let (search, note) = {
         let (mut search, _before) = (search, note);
         search["ask"] = json!({ "key": "ask", "label": "Ask the server for a transfer" });
-        (search, "The server's search matches a part of the field chosen.")
+        (
+            search,
+            "The server's search matches a part of the field chosen.",
+        )
     };
     json!({
         "type": "filters",
@@ -1391,10 +1394,7 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
 #[cfg(since_1_17)]
 fn older_count(source: &str, now: i64, narrow: &Narrow) -> usize {
     lanes::logged_before(source, now, "", now - narrow.range.2).map_or(0, |logged| {
-        logged
-            .iter()
-            .filter(|(t, _)| narrow.keeps(t, now))
-            .count()
+        logged.iter().filter(|(t, _)| narrow.keeps(t, now)).count()
     })
 }
 

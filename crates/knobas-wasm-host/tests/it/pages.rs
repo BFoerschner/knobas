@@ -1761,7 +1761,9 @@ fn without_narrowing(view: &mut SourceView) {
             if let Some(at) = columns.iter().position(|c| c.kind == ColumnKind::Pairs) {
                 without_column(columns, rows, at);
             }
-            columns.iter_mut().for_each(|column| column.searched = false);
+            columns
+                .iter_mut()
+                .for_each(|column| column.searched = false);
         }
         Block::Filters {
             search: Some(search),
@@ -4792,7 +4794,13 @@ async fn the_yard_s_list_narrows_as_the_reader_types_from_1_17() {
         .collect();
     assert_eq!(
         searched,
-        ["Transfer", "Container", "Lane and flow", "At", "Seal and gang"]
+        [
+            "Transfer",
+            "Container",
+            "Lane and flow",
+            "At",
+            "Seal and gang"
+        ]
     );
     // In *Manifest*'s place.
     let pairs_at = 7;
@@ -4824,7 +4832,11 @@ async fn the_yard_s_list_narrows_as_the_reader_types_from_1_17() {
         assert!(said[0].1.starts_with("SL-"), "{said:?}");
         assert_eq!(said[1].1.is_empty(), gang.is_none(), "{} {said:?}", row.key);
     }
-    assert_eq!(*total, Some(rows.len() as u64), "the yard's range holds no log row");
+    assert_eq!(
+        *total,
+        Some(rows.len() as u64),
+        "the yard's range holds no log row"
+    );
     // Read to the log's start, the rows held and those past them are the total, with words asked of the server and
     // without.
     for state in [
@@ -4875,10 +4887,7 @@ async fn the_yard_s_list_narrows_as_the_reader_types_from_1_17() {
         panic!("a search");
     };
     assert_eq!(search.ask, None);
-    let Some(Block::Table {
-        columns, total, ..
-    }) = blocks.last()
-    else {
+    let Some(Block::Table { columns, total, .. }) = blocks.last() else {
         panic!("a table");
     };
     assert_eq!(*total, None);
