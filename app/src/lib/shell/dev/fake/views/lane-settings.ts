@@ -416,7 +416,8 @@ function fakeDirectSave(source: string, action: DirectAction): DirectReply {
     if (field.kind === "secret") {
       if (field.id !== "gate") return { kind: "refused", reason: `a lane's settings have no secret "${field.id}"` };
       code = field.edited;
-    } else if (field.read !== field.edited) changed[field.id] = field.edited;
+    } else if (field.kind === "bytes") return { kind: "refused", reason: `a lane's settings hold no loose file "${field.id}"` };
+    else if (field.read !== field.edited) changed[field.id] = field.edited;
   }
   if (code !== null && code.trim() === "") return { kind: "refused", reason: "a gate code can't be blank" };
   const next = saved(settings, changed);

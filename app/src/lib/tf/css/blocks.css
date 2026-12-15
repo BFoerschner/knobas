@@ -611,6 +611,16 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-bform-grid.tf-formgrid > span.tf-bform-desc { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
 .tf-bform-grid.tf-formgrid > .tf-bform-f > input[aria-invalid="true"] { border-color: var(--err); }
+/* A loose-file field (#2883): its path, size and *Edit* on one line, then what it says and the shared editor
+   (`.tf-editor`, in `branches.css`), across the form. */
+.tf-bform-row > .tf-bform-lbl { font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); }
+.tf-bform-f.tf-bform-loose { flex-direction: column; align-items: stretch; gap: 6px; }
+.tf-bform-loosehead { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tf-bform-loosehead > .tf-mono { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-bform-loose > p { margin: 0; }
+.tf-bform-loose > .tf-bform-desc { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-bform-loose > .tf-bform-bad { color: var(--err); font-weight: 600; font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-bform-loose > .tf-bform-offer { display: flex; align-items: center; gap: 8px; }
 /* The foot: what the form says (`.tf-bform-say`), why *Save* is off just left of the buttons, a control gap from them as
    a dialog's footer has it, then the buttons. What the form says keeps 12 px from what follows it. A line that runs long
    wraps under itself; the buttons stay at the top. */

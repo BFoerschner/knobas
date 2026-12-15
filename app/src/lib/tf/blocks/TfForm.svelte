@@ -47,15 +47,32 @@
   otherwise.
   Where the form names an address after, a direct write that is done drops the edit, which the source now holds, and
   the page opens that view state (`viewState.openAt`), its *Overview*; without one the form stays and is read again.
+
+  A **loose-file** field (spec #2879, #2883; ADR-0069 *Edited and sent back*) is a message: its path and size, and
+  *Edit*. Its bytes are read once when the form is drawn (`host.loose.bytes`, which the backend keeps for the session
+  where the file never changes); a watch read that lands the same key reads nothing again, and the bytes live in this
+  component alone. *Reading …* stands while they are read. *Edit* opens the shared editor (`TfTextEditor`) on them
+  decoded in UTF-8; where they aren't valid UTF-8 it offers *Read as Windows-1252*, never applied by itself, and the set
+  picked holds for the field. A file that is binary, too large or no longer there says why in the Code page's words and
+  *Edit* stays off; one the source kept says so in the viewer's line and is edited as any other. An edit is kept while
+  it differs from the bytes as read in that set: marked *changed*, it makes *Save* a direct write, and a character the
+  set can't hold is named with its line under the editor and holds *Save* off with that reason. *Save* hands it as its
+  key and its bytes written in the set picked; an unedited one as its bytes as read (`loose-field.ts`). *Reset* puts it
+  back.
 -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import type { FormField, ViewAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
+  import { ipcErrorMessage } from "../../ipc";
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
+  import TfTextEditor from "../TfTextEditor.svelte";
+  import { sized } from "../../render/pipeline";
+  import { stampLabel } from "../../time/format";
+  import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { askOf, changedLine, changedValues, directFields, directShape, directWordsOf, doingOf, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, changedValues, directFields, directShape, directWordsOf, doingOf, fieldProblem, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -80,14 +97,111 @@
     }
   });
 
+  // ---- loose-file fields (#2883): each message's bytes, read once, and the set it is edited in ----
+
+  /** What each loose file's byte read came to, by its key: read once while the form stands. */
+  let held = $state.raw(new Map<string, LooseHeld>());
+  /** The character set each loose-file field is edited in, by field id: UTF-8 until *Read as Windows-1252*. */
+  let charsets = $state.raw(new Map<string, Charset>());
+  /** The loose-file fields whose editor is open, by id. */
+  let opened = $state.raw(new Set<string>());
+
+  type LooseField = FormField & { kind: Extract<FormField["kind"], { type: "loose_file" }> };
+  const isLoose = (field: FormField): field is LooseField => field.kind.type === "loose_file";
+  /** The keys of the form's loose files, as one string: a watch read that lands the same ones reads nothing. */
+  const looseKeys = $derived(block.fields.flatMap((field) => (isLoose(field) ? [field.kind.file.key] : [])).join("\n"));
+  $effect(() => {
+    void looseKeys;
+    untrack(() => {
+      for (const field of block.fields) {
+        if (!isLoose(field) || held.has(field.kind.file.key)) continue;
+        const file = field.kind.file;
+        const reads = host.loose;
+        const land = (one: LooseHeld) => (held = new Map(held).set(file.key, one));
+        if (reads === undefined) {
+          land({ kind: "refused", why: "a message is read on its page" });
+          continue;
+        }
+        land({ kind: "reading" });
+        reads.bytes(file).then(
+          (got) => land(heldOf(got)),
+          (error: unknown) => land({ kind: "refused", why: ipcErrorMessage(error) }),
+        );
+      }
+    });
+  });
+
+  const heldFor = (field: LooseField): LooseHeld => held.get(field.kind.file.key) ?? { kind: "reading" };
+  const charsetOf = (field: FormField): Charset => charsets.get(field.id) ?? "utf-8";
+  /** The bytes as read, decoded in the field's set: what its editor opens on; empty until read. */
+  function asRead(field: LooseField): string {
+    const one = heldFor(field);
+    return one.kind === "read" ? decoded(one, charsetOf(field)) : "";
+  }
+
+  /** The reader typed `text` into a loose file's editor: kept as an edit while it differs from the bytes as read. */
+  function editLoose(field: LooseField, text: string): void {
+    if (saving) return;
+    const next = new Map(edits);
+    if (text === asRead(field)) next.delete(field.id);
+    else next.set(field.id, text);
+    edits = keptEdits(block.fields, next);
+    began = keptBegan(block.fields, edits, began);
+    forgetSaid();
+  }
+
+  function toggleEditor(field: LooseField): void {
+    const next = new Set(opened);
+    if (!next.delete(field.id)) next.add(field.id);
+    opened = next;
+  }
+
+  /** Why loose file `field`'s edit can't be written back, under its editor; `null` for none. */
+  function looseProblem(field: LooseField): string | null {
+    const edit = edits.get(field.id);
+    const one = heldFor(field);
+    if (edit === undefined || one.kind !== "read") return null;
+    const charset = charsetOf(field);
+    if (charset === "utf-8" && !one.utf8) return "Its bytes are not UTF-8, so writing it back in UTF-8 would change bytes you didn't edit. Read it as Windows-1252.";
+    return unholdable(edit, charset);
+  }
+
+  /** Why *Save* can't send a loose file's edit: the first field's reason, by its label. */
+  const looseWhy = $derived.by(() => {
+    for (const field of block.fields) {
+      const why = isLoose(field) ? looseProblem(field) : null;
+      if (why !== null) return `${field.label}: ${why}`;
+    }
+    return null;
+  });
+
+  /** A loose file's bytes as a direct action hands them: the edit in its set, else the bytes as read, else none. */
+  function bytesOf(field: FormField): Uint8Array | null {
+    if (!isLoose(field)) return null;
+    const edit = edits.get(field.id);
+    const one = heldFor(field);
+    if (edit !== undefined) {
+      const written = encoded(edit, charsetOf(field));
+      return "bytes" in written ? written.bytes : null;
+    }
+    return one.kind === "read" || one.kind === "binary" ? one.bytes : null;
+  }
+
   const id = $props.id();
   const saveLabel = $derived(block.save.label ?? "Save");
   /** The page's adapter declares *Save* direct only (#2882): it is always sent directly, never queued. */
   const directOnly = $derived(host.directOnly?.(block.save.id) ?? false);
-  /** A secret is typed (#2875), or *Save* is direct only (#2882): *Save* is a direct write. */
-  const writesDirect = $derived(directOnly || secretChanged(block.fields, edits));
+  /** A secret is typed (#2875), a loose file edited (#2883), or *Save* is direct only (#2882): *Save* is a direct write. */
+  const writesDirect = $derived(directOnly || secretChanged(block.fields, edits) || looseChanged(block.fields, edits));
   const blocked = $derived(
-    saveBlocked(block, edits) ?? (writesDirect && host.direct === undefined ? (directOnly ? `${saveLabel} is sent from its page.` : "A secret is saved from its page.") : null),
+    saveBlocked(block, edits, looseWhy) ??
+      (writesDirect && host.direct === undefined
+        ? directOnly
+          ? `${saveLabel} is sent from its page.`
+          : looseChanged(block.fields, edits)
+            ? "A message is saved from its page."
+            : "A secret is saved from its page."
+        : null),
   );
   /** What *Save* asks once on the press (#2882); `null` where it carries no ask. */
   const ask = $derived(askOf(block, edits));
@@ -173,7 +287,7 @@
    */
   async function callDirect(direct: (call: DirectCall) => Promise<DirectReply>, id: string, words: DirectWords): Promise<{ answer: Said; done: boolean }> {
     try {
-      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: words.writes, unsent: words.unsent, signal: waiting.signal });
+      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits, bytesOf), writes: words.writes, unsent: words.unsent, signal: waiting.signal });
       return { answer: saidOfReply(reply, words), done: reply.kind === "done" };
     } catch (error) {
       return { answer: saidOfFailure(error, words), done: false };
@@ -272,7 +386,8 @@
       return;
     }
     if (done) {
-      const secret = new Set(block.fields.filter((field) => field.kind.type === "secret").map((field) => field.id));
+      // The source holds a typed secret and an edited message now (#2883): neither is kept.
+      const secret = new Set(block.fields.filter((field) => field.kind.type === "secret" || field.kind.type === "loose_file").map((field) => field.id));
       edits = new Map([...edits].filter(([field]) => !secret.has(field)));
       began = keptBegan(block.fields, edits, began);
       shown = new Set();
@@ -310,7 +425,7 @@
       {@const problem = fieldProblem(field, edits)}
       {@const fid = `${id}-${field.id}`}
       {@const readOnly = field.read_only === true}
-      {@const wide = kind.type === "long_text" || kind.type === "on_off"}
+      {@const wide = kind.type === "long_text" || kind.type === "on_off" || kind.type === "loose_file"}
       <!-- A wide field and a tick take the whole row (Controls, *Forms*): a long text under its label, and an on/off a
            tick with its label beside it, as a source action's dialog draws one. Each says what changed at the end of
            its label's row; what stands under either takes the whole row too. -->
@@ -321,6 +436,45 @@
             {field.label}{#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}</label
           >
           {@render fieldSaid(field, problem)}
+        </div>
+      {:else if kind.type === "loose_file" && isLoose(field)}
+        {@const one = heldFor(field)}
+        {@const path = kind.file.path}
+        {@const why = notEditable(one, path)}
+        {@const open = opened.has(field.id) && one.kind === "read"}
+        {@const problem = looseProblem(field)}
+        <!-- A message (#2883): its path, size and *Edit* on its row, the editor under it across the form. -->
+        <div class="tf-bform-row tf-bform-above"><span class="tf-bform-lbl" id={fid}>{field.label}</span>{@render fieldSaid(field, null)}</div>
+        <div class="tf-bform-f tf-fwide tf-bform-loose" role="group" aria-labelledby={fid}>
+          <div class="tf-bform-loosehead">
+            <span class="tf-mono">{path}</span>
+            {#if kind.file.size !== undefined}<span class="tf-bform-hint">{sized(kind.file.size)}</span>{/if}
+            <button
+              type="button"
+              class="tf-btn tf-sm"
+              aria-expanded={open}
+              aria-disabled={one.kind !== "read" || readOnly ? "true" : undefined}
+              title={why ?? (one.kind === "reading" ? `Reading ${path}…` : undefined)}
+              onclick={() => {
+                if (one.kind === "read" && !readOnly) toggleEditor(field);
+              }}>Edit</button
+            >
+          </div>
+          {#if one.kind === "reading"}<p class="tf-bform-desc tf-dim" role="status">Reading {path}…</p>
+          {:else if why !== null}<p class="tf-bform-desc" role="status">{why}</p>
+          {:else if one.kind === "read" && one.kept !== null}
+            <p class="tf-banner tf-info tf-loose-kept" role="status">The server no longer has {path}. This is the copy the source kept {stampLabel(one.kept)}.</p>
+          {/if}
+          {#if open}
+            {#if offersWindows1252(one) && charsetOf(field) === "utf-8" && !edits.has(field.id)}
+              <div class="tf-banner tf-info tf-bform-offer" role="status">
+                <span>These bytes are not UTF-8.</span>
+                <button type="button" class="tf-btn tf-sm" onclick={() => (charsets = new Map(charsets).set(field.id, "windows-1252"))}>Read as Windows-1252</button>
+              </div>
+            {/if}
+            {#if problem !== null}<p class="tf-bform-bad" role="alert">{problem}</p>{/if}
+            <TfTextEditor text={edits.get(field.id) ?? asRead(field)} label="Edit {path}" onedit={(typed) => editLoose(field, typed)} />
+          {/if}
         </div>
       {:else if kind.type === "long_text"}
         <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render fieldSaid(field, problem)}</div>

@@ -8,10 +8,16 @@
  * A **secret** field (#2875) holds no value as read, only whether one is set: its value as read is empty, so a secret
  * left empty holds no edit and is unchanged. A typed one is marked *changed*, never with a value; it is no value of a
  * queued *Save*, and while one is typed *Save* goes directly ({@link secretChanged}), as a direct write.
+ *
+ * A **loose-file** field (spec #2879, #2883) holds a message: its value as read is its loose file's key, and its edit is
+ * the reader's text, which the form keeps only while it differs from the bytes as read in the set picked
+ * (`loose-field.ts`), so an edit to nothing is one too. Edited, it is marked *changed*, never a value of a queued *Save*,
+ * and *Save* goes directly ({@link looseChanged}) with it as bytes; left alone it is handed back as read.
  */
 import type { DirectField, FormField, FormKind, Tone, ViewBlock } from "../../ipc/entity";
 import type { DirectReply } from "../../ipc/sources";
 import { ipcErrorMessage } from "../../ipc";
+import { base64Of } from "./loose-field";
 
 export type FormBlock = Extract<ViewBlock, { type: "form" }>;
 
@@ -20,18 +26,30 @@ export type Edits = ReadonlyMap<string, string>;
 
 /** Field `kind`'s value as the source holds it, as text; a secret's is empty, as it carries none (#2875). */
 export function readValue(kind: FormKind): string {
-  if (kind.type === "secret") return "";
+  if (kind.type === "secret" || kind.type === "loose_file") return "";
   return kind.type === "on_off" ? String(kind.value) : kind.value;
 }
 
 /** What field `kind` reads as on the source, which a change under an edit is told by: a secret's is whether it is set. */
 function readState(kind: FormKind): string {
+  if (kind.type === "loose_file") return kind.file.key;
   return kind.type === "secret" ? String(kind.set) : readValue(kind);
+}
+
+/** Whether `field` holds the reader's edit: a loose file's any edit the form kept (#2883), else one off its value as read. */
+function edited(field: FormField, edits: Edits): boolean {
+  const edit = edits.get(field.id);
+  return edit !== undefined && (field.kind.type === "loose_file" || edit !== readValue(field.kind));
 }
 
 /** Whether the reader typed a secret into a field they may change (#2875): a *Save* then goes as a direct write. */
 export function secretChanged(fields: readonly FormField[], edits: Edits): boolean {
   return fields.some((field) => field.kind.type === "secret" && field.read_only !== true && (edits.get(field.id) ?? "") !== "");
+}
+
+/** Whether the reader edited a loose file (#2883): a *Save* then goes as a direct write, as a changed secret's does. */
+export function looseChanged(fields: readonly FormField[], edits: Edits): boolean {
+  return fields.some((field) => field.kind.type === "loose_file" && field.read_only !== true && edits.has(field.id));
 }
 
 /** The value field `field` shows: the reader's edit, else its value as read. */
@@ -59,7 +77,9 @@ export function sayValue(kind: FormKind, value: string): string {
 export function changedValues(fields: readonly FormField[], edits: Edits): [string, string][] {
   return fields.flatMap((field) => {
     const edit = edits.get(field.id);
-    return field.read_only !== true && field.kind.type !== "secret" && edit !== undefined && edit !== readValue(field.kind) ? [[field.id, edit] as [string, string]] : [];
+    return field.read_only !== true && field.kind.type !== "secret" && field.kind.type !== "loose_file" && edit !== undefined && edit !== readValue(field.kind)
+      ? [[field.id, edit] as [string, string]]
+      : [];
   });
 }
 
@@ -68,8 +88,7 @@ export function changedValues(fields: readonly FormField[], edits: Edits): [stri
  * `null` while it holds its value as read.
  */
 export function markOf(field: FormField, edits: Edits): string | null {
-  const edit = edits.get(field.id);
-  if (edit === undefined || edit === readValue(field.kind)) return null;
+  if (!edited(field, edits)) return null;
   const sides = markSides(field, edits);
   return sides === null ? "changed" : `${sides.was} → ${sides.is}`;
 }
@@ -81,7 +100,7 @@ export function markOf(field: FormField, edits: Edits): string | null {
 export function markSides(field: FormField, edits: Edits): { was: string; is: string } | null {
   const edit = edits.get(field.id);
   const read = readValue(field.kind);
-  if (edit === undefined || edit === read || field.kind.type === "secret") return null;
+  if (edit === undefined || edit === read || field.kind.type === "secret" || field.kind.type === "loose_file") return null;
   return { was: `was ${sayValue(field.kind, read)}`, is: `is ${sayValue(field.kind, edit)}` };
 }
 
@@ -127,12 +146,16 @@ function numberProblem(block: FormBlock, edits: Edits): string | null {
   return bad === undefined ? null : `${bad.label} is not a number.`;
 }
 
-/** Why *Save* can't be pressed now, in a line beside it; `null` while it can. */
-export function saveBlocked(block: FormBlock, edits: Edits): string | null {
+/**
+ * Why *Save* can't be pressed now, in a line beside it; `null` while it can. `loose` is why a loose file's edit can't be
+ * written back (#2883), a character its set can't hold, named by the form, which holds the sets picked.
+ */
+export function saveBlocked(block: FormBlock, edits: Edits, loose: string | null = null): string | null {
   if (block.save.disabled !== undefined) return block.save.disabled;
   const bad = numberProblem(block, edits);
   if (bad !== null) return bad;
-  if (changedValues(block.fields, edits).length === 0 && !secretChanged(block.fields, edits)) return "Change a field to save.";
+  if (loose !== null) return loose;
+  if (changedValues(block.fields, edits).length === 0 && !secretChanged(block.fields, edits) && !looseChanged(block.fields, edits)) return "Change a field to save.";
   return null;
 }
 
@@ -147,6 +170,8 @@ export function sourceChange(field: FormField, edits: Edits, began: Edits): stri
   const read = readState(field.kind);
   if (!edits.has(field.id) || from === undefined || from === read) return null;
   if (field.kind.type === "secret") return "Changed on the source";
+  // A loose file's key moved under the edit (#2883): the source wrote the message again.
+  if (field.kind.type === "loose_file") return "Written again on the source";
   return `Now ${sayValue(field.kind, read)} on the source`;
 }
 
@@ -166,20 +191,23 @@ export function keptBegan(fields: readonly FormField[], edits: Edits, began: Edi
  */
 export function keptEdits(fields: readonly FormField[], edits: Edits): Map<string, string> {
   const kept = new Map<string, string>();
-  for (const field of fields) {
-    const edit = edits.get(field.id);
-    if (edit !== undefined && edit !== readValue(field.kind)) kept.set(field.id, edit);
-  }
+  for (const field of fields) if (edited(field, edits)) kept.set(field.id, edits.get(field.id)!);
   return kept;
 }
 
 /**
  * Every field of the form as a direct action carries it (#2874): its id, its value as read, and its value as edited,
  * the value as read where the reader left it or can't edit it. A secret (#2875) carries whether one is set and the
- * value the reader typed, `null` where they typed none: one they didn't type is never sent.
+ * value the reader typed, `null` where they typed none: one they didn't type is never sent. A loose file (#2883) carries
+ * its key as read and `bytesOf` its bytes as edited, in base64: the edit written in the set picked, or the bytes as
+ * read where it holds none, `null` where they were never read whole.
  */
-export function directFields(fields: readonly FormField[], edits: Edits): DirectField[] {
+export function directFields(fields: readonly FormField[], edits: Edits, bytesOf: (field: FormField) => Uint8Array | null = () => null): DirectField[] {
   return fields.map((field): DirectField => {
+    if (field.kind.type === "loose_file") {
+      const bytes = bytesOf(field);
+      return { kind: "bytes", id: field.id, read: field.kind.file.key, edited: bytes === null ? null : base64Of(bytes) };
+    }
     if (field.kind.type === "secret") {
       const typed = field.read_only === true ? "" : (edits.get(field.id) ?? "");
       return { kind: "secret", id: field.id, set: field.kind.set, edited: typed === "" ? null : typed };
@@ -194,7 +222,10 @@ export function directFields(fields: readonly FormField[], edits: Edits): Direct
  * sends changed, kept as a string with no secret in it.
  */
 export function directShape(fields: readonly FormField[], edits: Edits): string {
-  return JSON.stringify(directFields(fields, edits).map((field) => (field.kind === "secret" ? { ...field, edited: field.edited !== null } : field)));
+  // A loose file's text as typed, never its bytes: they are written only when the action is sent.
+  return JSON.stringify(
+    directFields(fields, edits).map((field) => (field.kind === "secret" ? { ...field, edited: field.edited !== null } : field.kind === "bytes" ? { ...field, edited: edits.get(field.id) ?? null } : field)),
+  );
 }
 
 /** Why *Test* can't be pressed now, as its title says; `null` while it can, or where the form has no *Test*. */

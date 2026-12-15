@@ -37,19 +37,21 @@
  * and a version's *Revert…* keep what they set.
  *
  * *Recover with changes…* (spec #2879, #2882, the fixture's 1.16.0 build): a waiting transfer's problem block links its
- * form at `tab=recover`, the step it waits at read-only and its text variables as fields ({@link recoveryOf}), saved by
+ * form at `tab=recover`, the step it waits at read-only, its text variables as fields and each message it holds as a
+ * loose-file field (#2883) ({@link recoveryOf}), saved by
  * `recover_with_changes`, which the page's adapter declares direct only, asking *Recover transfer <key>* and opening
  * *Overview* once done. Sent directly ({@link fakeYardDirect}), it is refused with the fixture's reason where the
- * transfer moved on since the form was read; done, it runs again, keeping the new values. A transfer that isn't waiting
+ * transfer moved on since the form was read, or a message was written again since; done, it runs again, keeping the new
+ * values and each changed message as a new version (`messages.ts`' `fakeRewrite`). A transfer that isn't waiting
  * answers the form's address with a note.
  */
-import type { Chip, DirectAction, EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { Chip, DirectAction, EntryChange, FormField, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
 import type { DirectReply, Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
-import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
+import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
 import { COUNT, TALLY, courseOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
@@ -948,8 +950,9 @@ function recoveryOf(sourceId: string, one: Transfer, trace: readonly Entry[], ta
     return { type: "note", tone: "info", text: `${key} is not waiting at a step, so there is nothing to recover with changes.`, actions: [] };
   }
   const step = one.steps[one.step - 1]!;
-  const variables = heldBefore(one.about, trace, trace.length).flatMap((variable) => {
-    if (!("text" in variable.value)) return [];
+  const variables = heldBefore(one.about, trace, trace.length).flatMap((variable): FormField[] => {
+    // A message, a loose-file field (#2883).
+    if (!("text" in variable.value)) return [{ id: variable.name, label: variable.name, kind: { type: "loose_file", file: currentMessageFile(key, one.about.flow, variable.value.message) } }];
     const value = variable.value.text;
     const kind = value.length > 80 || value.includes("\n") ? ("long_text" as const) : ("text" as const);
     return [{ id: variable.name, label: variable.name, ...(variable.local === null ? {} : { description: `Local to ${variable.local}` }), kind: { type: kind, value } }];
@@ -979,6 +982,14 @@ export function fakeYardDirect(action: DirectAction): DirectReply | null {
   const read = action.fields.find((field) => field.id === "waitsAt");
   const at = read?.kind === "plain" ? read.read : undefined;
   if (at !== step) return { kind: "refused", reason: `${key} waits at ${step} now, not at ${at ?? "the step the form was read at"}: it moved on since the form was read.` };
+  // Each message as handed back (#2883): the version read is still the one its variable holds, else refused; a changed one
+  // is written again.
+  const messages = action.fields.flatMap((field) => (field.kind === "bytes" ? [{ ...field, bytes: field.edited === null ? null : Uint8Array.from(atob(field.edited), (c) => c.charCodeAt(0)) }] : []));
+  for (const message of messages) {
+    const refused = fakeRewrite(key, message.id, message.read, null, false);
+    if (refused !== null) return { kind: "refused", reason: refused };
+  }
+  for (const message of messages) fakeRewrite(key, message.id, message.read, message.bytes, true);
   const values: Record<string, string> = {};
   for (const field of action.fields) if (field.kind === "plain" && field.id !== "waitsAt") values[field.id] = field.edited;
   RECOVERED.set(key, values);
