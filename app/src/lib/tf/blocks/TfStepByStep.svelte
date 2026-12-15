@@ -25,8 +25,8 @@
 
   - **What a step called** (#2945): *It called*, after *Of the run*, its chips (`TfChip.svelte`), each opening its address
     on the page; a gone one says *no longer on the server* and leads nowhere. A press on a chip is the chip's, never the
-    row's. A step's errors and warnings stand under its name in their tone with their chips, the first on the folded row
-    and all of them open, and an `err` line draws its row and its bar in that tone (`step-calls.ts`). *Only problems*,
+    row's. A step's errors and warnings stand in a row of their own under its row, across it from the name (#2976), in their
+    tone with their chips, the first on one line on the folded row and all of them open, a press on them the row's, and an `err` line draws its row and its bar in that tone (`step-calls.ts`). *Only problems*,
     a switch beside the others, keeps the rows whose column has an `err` or `warn` tone or a line.
 
   - **A loop's own box** (#2947, `TfLoopBox.svelte`): unfolded, a loop's row draws its writes at its own entries where
@@ -172,8 +172,7 @@
   {@const pieces = loop ? (row.column.passes ?? []).map(stepTimes) : [times]}
   <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
   <tr class={["tf-sbs-row", `tf-sbs-${rowTone(row.column)}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null, "tf-sbs-loop": loop }]} onclick={(event) => pressed(event, row)}>
-    {#snippet under()}{#if (row.column.lines?.length ?? 0) > 0}{@render lines(unfolded ? row.column.lines! : row.column.lines!.slice(0, 1))}{/if}{/snippet}
-    {@render stepHead(row, unfolded, block.window, run === null ? null : whenWords(row.column.began, clock, run), now, under)}
+    {@render stepHead(row, unfolded, block.window, run === null ? null : whenWords(row.column.began, clock, run), now)}
     <td class="tf-sbs-run">
       {#if run !== null && times.began !== null}
         <span class="tf-sbs-span">
@@ -187,13 +186,22 @@
     </td>
     <td class="tf-sbs-call">{#each row.column.called ?? [] as chip, n (n)}<TfChip {chip} href={chipHref(chip)} />{/each}</td>
   </tr>
+  {#if (row.column.lines?.length ?? 0) > 0}
+    <!-- Its lines (#2976), a row of their own across the row from the name: pressed, it opens or closes the step as its row does. -->
+    <!-- svelte-ignore a11y_click_events_have_key_events: the name above it is a button, which the keys press -->
+    <tr class={["tf-sbs-said", `tf-sbs-${rowTone(row.column)}`, { "tf-sbs-on": on, "tf-sbs-pass": row.pass !== null }]} onclick={(event) => pressed(event, row)}>
+      <td class="tf-sbs-fold" aria-hidden="true"></td>
+      <td class="tf-sbs-num"></td>
+      <td colspan="5">{@render lines(unfolded ? row.column.lines! : row.column.lines!.slice(0, 1), !unfolded)}</td>
+    </tr>
+  {/if}
 {/snippet}
 
-<!-- A step's errors and warnings (#2945), each in its tone with its chips. -->
-{#snippet lines(said: readonly ValueLine[])}
-  <ul class="tf-sbs-lines">
+<!-- A step's errors and warnings (#2945), each in its tone with its chips; `cut`, on a folded row, the first on one line, whole in its title. -->
+{#snippet lines(said: readonly ValueLine[], cut: boolean)}
+  <ul class={["tf-sbs-lines", { "tf-sbs-cut": cut }]}>
     {#each said as line, n (n)}
-      <li class={`tf-sbs-l-${line.tone}`}><span class="tf-sr">{line.tone === "err" ? "Error: " : "Warning: "}</span>{line.text}{#each line.chips ?? [] as chip, c (c)}{" "}<TfChip {chip} href={chipHref(chip)} />{/each}</li>
+      <li class={`tf-sbs-l-${line.tone}`} title={cut ? line.text : undefined}><span class="tf-sr">{line.tone === "err" ? "Error: " : "Warning: "}</span>{line.text}{#each line.chips ?? [] as chip, c (c)}{" "}<TfChip {chip} href={chipHref(chip)} />{/each}</li>
     {/each}
   </ul>
 {/snippet}

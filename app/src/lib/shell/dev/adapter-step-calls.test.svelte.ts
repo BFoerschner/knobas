@@ -6,7 +6,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import { LONG } from "./fake/views/adapter-page";
-import { key, openStepByStep, press, stepByStep, stepCalled, stepLines, stepSwitches, text, until, usePageHarness, YARD } from "./page-harness";
+import { key, openStepByStep, press, stepByStep, stepCalled, stepLineRow, stepLines, stepSwitches, text, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => vi.restoreAllMocks());
@@ -48,7 +48,7 @@ test("the failed step's folded row carries its error line in its tone with its c
   const lines = stepLines(number);
   expect(lines).toHaveLength(1);
   expect(lines[0]).toMatch(/^err: Error: Lift failed\. .+ Rail lane›Lift$/);
-  expect(failed.querySelector(".tf-sbs-lines a.tf-cchip")?.getAttribute("href"), "its chip opens the lane").toBe(`${YARD}?scope=rail`);
+  expect(stepLineRow(number)?.querySelector(".tf-sbs-lines a.tf-cchip")?.getAttribute("href"), "its chip opens the lane").toBe(`${YARD}?scope=rail`);
 
   expect(stepSwitches()).toContain("Only problems");
   const all = stepByStep().length;
@@ -57,6 +57,30 @@ test("the failed step's folded row carries its error line in its tone with its c
   expect(stepByStep().map(([n]) => n!.replace("*", ""))).toEqual([number]);
 
   expect(stepSwitches()).toContain("Only problems*");
+});
+
+test("a step's lines stand in a row of their own under its row, across it from the name, and a press on them opens the step (#2976)", async () => {
+  await openStepByStep(FAILED);
+  const failed = stepByStep.element()!.querySelector<HTMLElement>("tr.tf-sbs-row.tf-sbs-err")!;
+  const number = text(failed.querySelectorAll("td")[1]!);
+  expect(failed.querySelector(".tf-sbs-lines"), "no line stands in the name's cell").toBeNull();
+  const row = stepLineRow(number)!;
+  expect(row, "the lines' row follows the step's").not.toBeNull();
+  const cells = [...row.children] as HTMLTableCellElement[];
+  expect(cells.map((cell) => cell.colSpan), "the fold and the number empty, then one cell to the row's end").toEqual([1, 1, 5]);
+  expect(text(cells[0]) + text(cells[1])).toBe("");
+  expect(row.classList.contains("tf-sbs-err"), "in the step's tone").toBe(true);
+  const line = row.querySelector<HTMLElement>(".tf-sbs-lines > li")!;
+  expect(line.title, "folded, its title says it whole").toMatch(/^Lift failed\. /);
+  press(row.querySelector(".tf-sbs-lines > li")!);
+  await until(() => stepByStep.open() === number, "a press on the lines never opened the step");
+  expect(stepLines(number)).toHaveLength(1);
+  press(stepLineRow(number)!.querySelector("td:last-child")!);
+  await until(() => stepByStep.open() === null, "a second press never closed it");
+  // *Only problems* keeps the lines with their step, and lists no row of them.
+  stepSwitches.press("Only problems");
+  await until(() => stepByStep().length === 1, "Only problems kept every row");
+  expect(stepLineRow(number)).not.toBeNull();
 });
 
 test("with Only problems on, J moves from an open step it hides to the next one it keeps", async () => {
@@ -78,10 +102,11 @@ test("Only problems keeps a warned step too: the tally that failed at the scale,
   const rows = [...stepByStep.element()!.querySelectorAll<HTMLElement>("tr.tf-sbs-row")];
   expect(rows.length).toBeGreaterThan(0);
   // Each line says its tone in words to a screen reader, besides its colour.
-  const lined = rows.flatMap((row) => [...row.querySelectorAll("li")].map(text));
+  const said = (row: HTMLElement): HTMLElement[] => [row, ...(row.nextElementSibling?.classList.contains("tf-sbs-said") ? [row.nextElementSibling as HTMLElement] : [])];
+  const lined = rows.flatMap((row) => said(row).flatMap((one) => [...one.querySelectorAll("li")].map(text)));
   expect(lined.some((line) => line.startsWith("Warning: ")), `a warned step stands: ${lined.join(" | ")}`).toBe(true);
   // A step's own tone, without a line, is said by colour alone: its class is the only reading of it.
-  for (const row of rows) expect(row.matches(".tf-sbs-err, .tf-sbs-warn") || row.querySelector("li") !== null, text(row)).toBe(true);
+  for (const row of rows) expect(row.matches(".tf-sbs-err, .tf-sbs-warn") || said(row).some((one) => one.querySelector("li") !== null), text(row)).toBe(true);
 });
 
 test("Only problems is kept for the page", async () => {

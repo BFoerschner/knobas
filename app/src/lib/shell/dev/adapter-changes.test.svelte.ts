@@ -173,7 +173,7 @@ test("J and K walk the folded rows into an open loop's passes, and ⇧J walks th
   await walk("ArrowUp", "2");
   await walk("k", "1");
   expect(new URLSearchParams(location.hash.split("?")[1]).get("tab")).toBe("changes");
-  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step");
+  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step M model");
   expect(reads, "a walk asks the source nothing").toEqual([]);
 });
 
@@ -187,7 +187,7 @@ test("⇧J and ⇧K walk the yard's transfers on Changes, keeping the tab", asyn
   await until(() => location.hash === `${YARD}/transfer/${LOAD}` && tab() !== null, "the transfer never opened");
   press(tab()!);
   await until(() => changes().length === 5, "the changes never drew");
-  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step ⇧J ⇧K row");
+  expect(text(shown()?.querySelector(".tf-chg .tf-sbs-keys"))).toBe("J K step ⇧J ⇧K row M model");
   key("J", { shiftKey: true });
   expect(location.hash).toBe(`${YARD}/transfer/${next}?tab=changes`);
   await until(() => changes().length > 0 && location.hash.includes(next) && text(shown()?.querySelector("h1")).length > 0, "the next transfer never drew");

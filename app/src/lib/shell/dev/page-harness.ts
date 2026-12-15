@@ -543,9 +543,14 @@ export const stepPanelSections = (): string[] => {
 export const stepCalled = (number: string): string[] =>
   [...stepByStep.row(number).querySelectorAll<HTMLElement>(".tf-sbs-call .tf-cchip")].map((chip) => `${chip.getAttribute("title") ?? ""}${chip instanceof HTMLAnchorElement ? ` → ${chip.getAttribute("href") ?? ""}` : ""}`);
 
+/** The row of *Step by step*'s step numbered `number`'s lines (#2945), a row of its own under it (#2976); `null` for none. */
+export const stepLineRow = (number: string): HTMLElement | null => {
+  const next = stepByStep.row(number).nextElementSibling;
+  return next instanceof HTMLElement && next.classList.contains("tf-sbs-said") ? next : null;
+};
 /** The lines under *Step by step*'s row numbered `number` (#2945): each its tone and its words, its chips' titles after. */
 export const stepLines = (number: string): string[] =>
-  [...stepByStep.row(number).querySelectorAll<HTMLElement>(".tf-sbs-lines > li")].map((line) => `${line.className.replace("tf-sbs-l-", "")}: ${text(line)}`);
+  [...(stepLineRow(number)?.querySelectorAll<HTMLElement>(".tf-sbs-lines > li") ?? [])].map((line) => `${line.className.replace("tf-sbs-l-", "")}: ${text(line)}`);
 
 /** *Step by step*'s switches (#2944): each pill's words, `*` after one that is on; `.press(words)` flips one. */
 export const stepSwitches = Object.assign(

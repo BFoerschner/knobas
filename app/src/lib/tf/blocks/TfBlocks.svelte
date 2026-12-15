@@ -235,6 +235,8 @@
   export interface StepsHost {
     /** Whether `⇧J` and `⇧K` walk items here: the address was opened from a table. */
     walks: () => boolean;
+    /** The words of the button of the picture the view holds as a dialog (#2949), which `M` opens: the keys strip says it (#2976). `null` for none. */
+    model: () => string | null;
     /** It joins the page's keys while it is drawn, taking `J`, `K`, `↑` and `↓` from the items; answers its leave. */
     join: (steps: StepKeys) => () => void;
   }

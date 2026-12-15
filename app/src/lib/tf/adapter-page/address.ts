@@ -181,12 +181,17 @@ export function onlyPicked(was: string, next: string, drawn: SourceView | null):
  * (`InstalledPage.item_paths`, `transfer/{key}`) `path` matches, a capital that only starts a sentence put down: *transfer*.
  * *item* where `path` is no item's address (#2942: *Set in the transfer*).
  */
+/**
+ * A word as it reads inside a sentence: a capital that only starts it put down (*Transfer* → *transfer*, *Process
+ * variables* → *process variables*), one that names something kept (*BPMN*, *ID*) left as written.
+ */
+export const inSentence = (word: string): string => (/^[A-Z][a-z ]/.test(word) ? `${word[0]!.toLowerCase()}${word.slice(1)}` : word);
+
 export function itemWord(paths: Readonly<Record<string, string>>, path: string, singular: (kind: string) => string): string {
   for (const [kind, pattern] of Object.entries(paths)) {
     const [before, after = ""] = pattern.split("{key}");
     if (path.length > before!.length + after.length && path.startsWith(before!) && path.endsWith(after)) {
-      const word = singular(kind);
-      return /^[A-Z][a-z ]/.test(word) ? `${word[0]!.toLowerCase()}${word.slice(1)}` : word;
+      return inSentence(singular(kind));
     }
   }
   return "item";

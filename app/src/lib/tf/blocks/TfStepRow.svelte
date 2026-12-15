@@ -4,16 +4,16 @@
   Each view draws the rest of its row after the head, and the rest of the table's head after `stepHeads`.
 
   - **The head**: the fold, the step's number as the adapter hands it (a pass's fold in its place, set in under its
-    loop), its name with how often a loop ran and its kind (quieter and in the text's weight, giving way first where room is short, #2976), or a pass's words and name, *Began* and *Took*. `under`
-    stands under the name, as *Step by step*'s errors and warnings do.
+    loop), its name with how often a loop ran and its kind (quieter and in the text's weight, giving way first where room is short, #2976), or a pass's words and name, *Began* and *Took*.
   - **The table's head**: the five cells over a row's head, so a cell added to the head is added to both views at once.
   - **When**: an instant as `whenWords` says it, its milliseconds drawn quieter: a row's *Began*, a write's *At*.
-  - **The keys strip**: `J` and `K` walk the steps, and `⇧J` and `⇧K` the rows of the table the page was opened from.
+  - **The keys strip**: `J` and `K` walk the steps, `⇧J` and `⇧K` the rows of the table the page was opened from, and
+    `M` opens the picture the view holds as a dialog, said by its button's words (#2976).
 -->
 <script module lang="ts">
-  import type { Snippet } from "svelte";
   import type { ViewWindow } from "../../ipc/entity";
   import { keyHint } from "../../shell/platform";
+  import { inSentence } from "../adapter-page/address";
   import type { StepsHost } from "./TfBlocks.svelte";
   import { isLoop, lengthWords, passHead, stepTimes, timesWords, type StepRow } from "./step-by-step";
 
@@ -21,7 +21,7 @@
 </script>
 
 <!-- `unfolded`: whether the row shows what is under it. `began`: its *Began*, as `whenWords` says it. `now`: the clock *Took* counts to while it runs. -->
-{#snippet stepHead(row: StepRow, unfolded: boolean, window: ViewWindow | undefined, began: { words: string; ms: string } | null, now: number, under?: Snippet)}
+{#snippet stepHead(row: StepRow, unfolded: boolean, window: ViewWindow | undefined, began: { words: string; ms: string } | null, now: number)}
   {@const times = stepTimes(row.column)}
   {@const loop = row.pass === null && isLoop(row.column)}
   {@const kind = [row.column.kind, loop ? row.column.loop : undefined].filter((said) => said !== undefined).join(", ")}
@@ -35,7 +35,6 @@
       <!-- The name whole first, then as much of the kind as fits (#2976): the kind gives way before the name does. -->
       <span class="tf-sbs-head"><button type="button" class="tf-sbs-name" aria-expanded={unfolded}>{row.column.label}</button>{#if loop}{" "}<span class="tf-sbs-times tf-mono" title="How often it ran">{timesWords(row.column, window)}</span>{/if}{#if kind !== ""}{" "}<span class="tf-sbs-kind" title={kind}>{kind}</span>{/if}</span>
     {/if}
-    {@render under?.()}
   </th>
   <td class="tf-sbs-t tf-mono">{@render when(row.column.began, began)}</td>
   <td class="tf-sbs-t tf-mono">{#if times.began !== null}{lengthWords((times.ended ?? now) - times.began)}{/if}</td>
@@ -59,5 +58,6 @@
   <p class="tf-sbs-keys">
     <span title="Open the next and the previous step"><kbd>J</kbd> <kbd>K</kbd> step</span>
     {#if keys.walks()}<span title="The next and the previous row of the table this was opened from"><kbd>{keyHint("⇧J")}</kbd> <kbd>{keyHint("⇧K")}</kbd> row</span>{/if}
+    {#if keys.model() !== null}<span title="The {keys.model()} button, in the page head"><kbd>M</kbd> {inSentence(keys.model()!)}</span>{/if}
   </p>
 {/snippet}

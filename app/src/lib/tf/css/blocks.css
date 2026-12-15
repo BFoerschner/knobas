@@ -335,7 +335,6 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-table th.tf-sbs-t { text-align: right; }
 .tf-sbs-run { width: 22%; }
 .tf-sbs-row { cursor: pointer; }
-.tf-sbs-row:hover > * { background: var(--sheet-2); }
 .tf-sbs-row.tf-sbs-on > * { background: var(--sheet-2); border-bottom-color: transparent; }
 .tf-sbs-row.tf-sbs-on > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
 .tf-sbs-name { max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
@@ -437,8 +436,17 @@ a.tf-vbs-v { text-decoration: none; }
 .tf-sbs-call { width: 24%; }
 .tf-sbs-table td.tf-sbs-call { text-overflow: clip; }
 .tf-sbs-call > .tf-cchip + .tf-cchip { margin-left: 4px; }
-.tf-sbs-table tr:has(> th > .tf-sbs-lines) > :is(th, td) { height: auto; padding-top: 6px; padding-bottom: 6px; vertical-align: top; }
-.tf-sbs-lines { margin: 2px 0 0; padding: 0; list-style: none; font-weight: var(--wt-ui, 400); white-space: normal; }
+/* A step's lines (#2976): a row of their own under the step's, across it from the name, one with it: no rule between the
+   two, the same hover, the same marker at its left. Folded, the first line on one line, whole in its title. */
+.tf-sbs-row:has(+ .tf-sbs-said) > * { border-bottom-color: transparent; }
+.tf-sbs-said { cursor: pointer; }
+.tf-sbs-table .tf-sbs-said > td { height: auto; padding-top: 0; padding-bottom: 7px; white-space: normal; text-overflow: clip; }
+.tf-sbs-row:hover > *, .tf-sbs-row:has(+ .tf-sbs-said:hover) > *, .tf-sbs-row:hover + .tf-sbs-said > *, .tf-sbs-said:hover > * { background: var(--sheet-2); }
+.tf-sbs-said.tf-sbs-on > *, .tf-sbs-said.tf-sbs-pass > * { background: var(--sheet-2); }
+.tf-sbs-said.tf-sbs-on > :first-child, .tf-sbs-said.tf-sbs-pass > :first-child { box-shadow: inset 3px 0 0 var(--ink); }
+.tf-sbs-said.tf-sbs-err > :first-child { box-shadow: inset 3px 0 0 var(--err); }
+.tf-sbs-lines.tf-sbs-cut > li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-sbs-lines { margin: 0; padding: 0; list-style: none; font-weight: var(--wt-ui, 400); white-space: normal; }
 .tf-sbs-lines > li { overflow-wrap: anywhere; }
 .tf-sbs-lines > li + li { margin-top: 2px; }
 .tf-sbs-l-err { color: var(--err); }
