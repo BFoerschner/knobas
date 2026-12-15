@@ -318,6 +318,18 @@
     }
   }
 
+  /** *Save pipeline…* (#2983): the bar's steps saved by a name alone, with the renderer drawing their output. */
+  async function savePipelineNamed(name: string) {
+    const chain = $state.snapshot(edited ?? []);
+    try {
+      await pipelines.save(savedAs(pipelines.list, name, chain, shown?.id ?? null));
+      push({ text: `Saved as ${name}.` });
+    } catch (cause) {
+      push({ text: `Could not save the pipeline: ${ipcErrorMessage(cause)}`, tone: "err" });
+      throw cause;
+    }
+  }
+
   /** Why *Download* is off, or `null` where it can be pressed. */
   const notSaved = $derived.by((): string | null => {
     if (read.kind === "reading") return "The file is still being read";
@@ -428,6 +440,7 @@
         saves={looseSaves(path)}
         savedName={fromDefault?.pipeline.name ?? ""}
         onsave={savePipeline}
+        onsavename={savePipelineNamed}
         {path}
         shownAs={shown?.name ?? "Source"}
         failedAt={failure?.index ?? null}

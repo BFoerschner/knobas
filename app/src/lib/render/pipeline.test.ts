@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { STEP_CHOICES, nameAfter, pipedBytes, pipedFile, stepName, suggestion } from "./pipeline";
+import { STEP_CHOICES, freeName, nameAfter, pipedBytes, pipedFile, savedAs, stepName, suggestion, usesOf } from "./pipeline";
 
 test("an unwrap step takes its extension off the name, as the backend renames the output", () => {
   expect(nameAfter("fixtures/events.json.gz", [{ step: "gunzip" }])).toBe("fixtures/events.json");
@@ -84,5 +84,44 @@ describe("the XPath step (#2901)", () => {
   test("a chain's bytes are its text's or its base64's", () => {
     expect([...pipedBytes({ outcome: "done", name: "a", output: { kind: "text", text: "é" } })]).toEqual([0xc3, 0xa9]);
     expect([...pipedBytes({ outcome: "done", name: "a", output: { kind: "bytes", base64: btoa("\u0000\u00ff"), size: 2 } })]).toEqual([0, 255]);
+  });
+});
+
+describe("a pipeline saved by its name (#2983)", () => {
+  const kept = { files: "*.xml", field: "MIME_DATA", end: "pdf" };
+  const list = [
+    { id: "gz", name: "Gzipped", steps: [{ step: "gunzip" as const }], end: "json" },
+    { id: "pdf", name: "Attachment", steps: [{ step: "base64_decode" as const }], fields: [kept] },
+  ];
+
+  test("a new one is saved with the renderer it ends in, and every other keeps its own", () => {
+    const out = savedAs(list, " Decode payload ", [{ step: "base64_decode" }], "json");
+    expect(out.at(-1)).toEqual({ id: null, name: "Decode payload", steps: [{ step: "base64_decode" }], end: "json" });
+    expect(out[0]).toEqual({ id: "gz", name: "Gzipped", steps: [{ step: "gunzip" }], end: "json" });
+    expect(out[1]!.fields).toEqual([kept]);
+  });
+
+  test("one saved over keeps its id and fields, and takes the new renderer where one is given", () => {
+    const over = savedAs(list, "attachment", [{ step: "base64_decode" }, { step: "gunzip" }], "xml");
+    expect(over).toHaveLength(2);
+    expect(over[1]).toEqual({ id: "pdf", name: "Attachment", steps: [{ step: "base64_decode" }, { step: "gunzip" }], fields: [kept], end: "xml" });
+    expect(savedAs(list, "Gzipped", [])[0]!.end).toBe("json");
+  });
+
+  test("what else uses one: the patterns whose default names it and the fields it is kept for", () => {
+    const defaults = [
+      { pattern: "*.json.gz", pipeline: "gz" },
+      { pattern: "*.md", pipeline: null },
+      { pattern: "*.xml", pipeline: "pdf" },
+    ];
+    expect(usesOf(list[0]!, defaults)).toEqual(["*.json.gz"]);
+    expect(usesOf(list[1]!, defaults)).toEqual(["*.xml", "MIME_DATA in *.xml"]);
+    expect(usesOf({ id: "none" }, defaults)).toEqual([]);
+  });
+
+  test("a new one beside an old one of the same name takes a free name", () => {
+    expect(freeName(list, "Decode")).toBe("Decode");
+    expect(freeName(list, "gzipped")).toBe("gzipped 2");
+    expect(freeName([...list, { name: "Gzipped 2" }], "Gzipped")).toBe("Gzipped 3");
   });
 });

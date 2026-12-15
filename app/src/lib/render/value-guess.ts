@@ -30,6 +30,28 @@ export interface Said {
 /** The renderer a chain's output is drawn by. */
 export type End = "image" | "pdf" | "xml" | "json" | "text" | "hex" | "archive";
 
+/** The renderers the value viewer draws by, as its *Render as* names them; `auto` lets the bytes decide. */
+export const END_WORDS: readonly { id: End | "auto"; label: string }[] = [
+  { id: "auto", label: "As the bytes say" },
+  { id: "image", label: "Image" },
+  { id: "pdf", label: "PDF" },
+  { id: "xml", label: "XML view" },
+  { id: "json", label: "JSON view" },
+  { id: "text", label: "Text" },
+  { id: "hex", label: "Hex" },
+];
+
+/** A saved renderer in words (#2983): the value viewer's name for it, else its id as saved. */
+export function endWord(end: string): string {
+  return END_WORDS.find((e) => e.id === end)?.label ?? end;
+}
+
+/** A saved renderer as the value viewer draws by it; one it has not (a file renderer's id) lets the bytes decide. */
+export function endOf(end: string | undefined | null): End | "auto" {
+  const known = END_WORDS.find((e) => e.id === end);
+  return known === undefined ? "auto" : known.id;
+}
+
 /** What bytes are, by how they start. */
 export interface Sniffed {
   kind: "image" | "pdf" | "zip" | "gzip" | "zstd" | "xml" | "json" | "text";

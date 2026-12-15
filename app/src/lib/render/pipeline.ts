@@ -228,19 +228,48 @@ export function pipelinePattern(path: string): string {
 
 /**
  * The named pipelines with `steps` saved as `name` (#2265): the one already called that (any case) changed in
- * place, keeping its id, so every pattern that names it follows; else one more, new.
+ * place, keeping its id, so every pattern that names it follows; else one more, new. `end`, where given, is the
+ * renderer the steps end in (#2983), saved with them; left out, the one saved keeps its own.
  */
 export function savedAs(
-  list: readonly { id: string; name: string; steps: PipeStep[]; fields?: KeptField[] }[],
+  list: readonly { id: string; name: string; steps: PipeStep[]; fields?: KeptField[]; end?: string }[],
   name: string,
   steps: readonly PipeStep[],
+  end?: string | null,
 ): NamedPipelineDraft[] {
   const key = name.trim().toLowerCase();
-  // Every pipeline's kept fields go with it: a save of one must not lose another's (the XML view, section 18).
-  const drafts: NamedPipelineDraft[] = list.map((p) => ({ id: p.id, name: p.name, steps: p.steps, ...(p.fields === undefined ? {} : { fields: p.fields }) }));
+  // Every pipeline's kept fields and renderer go with it: a save of one must not lose another's (the XML view, section 18).
+  const drafts: NamedPipelineDraft[] = list.map(draftOf);
   const at = drafts.findIndex((p) => p.name.toLowerCase() === key);
-  if (at === -1) return [...drafts, { id: null, name: name.trim(), steps: [...steps] }];
-  return drafts.map((p, i) => (i === at ? { ...p, steps: [...steps] } : p));
+  const ends = end === undefined || end === null || end === "" ? {} : { end };
+  if (at === -1) return [...drafts, { id: null, name: name.trim(), steps: [...steps], ...ends }];
+  return drafts.map((p, i) => (i === at ? { ...p, steps: [...steps], ...ends } : p));
+}
+
+/** A stored pipeline as a draft that keeps all it holds: its id, kept fields and renderer. */
+export function draftOf(p: { id: string; name: string; steps: PipeStep[]; fields?: KeptField[]; end?: string }): NamedPipelineDraft {
+  return { id: p.id, name: p.name, steps: p.steps, ...(p.fields === undefined ? {} : { fields: p.fields }), ...(p.end === undefined ? {} : { end: p.end }) };
+}
+
+/**
+ * What else a named pipeline is for (#2983), so a change to it is said first: the patterns whose default names it and
+ * the fields it is kept for, in words (`*.json.gz`, `MIME_DATA in *.xml`).
+ */
+export function usesOf(
+  pipeline: { id: string; fields?: KeptField[] },
+  defaults: readonly { pattern: string; pipeline: string | null }[],
+): string[] {
+  const patterns = defaults.filter((d) => d.pipeline === pipeline.id).map((d) => d.pattern);
+  const fields = (pipeline.fields ?? []).map((f) => `${f.field} in ${f.files}`);
+  return [...new Set([...patterns, ...fields])];
+}
+
+/** A free name beside `name` among `list`'s: `name` itself, else `name 2`, `name 3`. */
+export function freeName(list: readonly { name: string }[], name: string): string {
+  const taken = new Set(list.map((p) => p.name.toLowerCase()));
+  const base = name.trim();
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; ; n += 1) if (!taken.has(`${base} ${n}`.toLowerCase())) return `${base} ${n}`;
 }
 
 /** A step the viewer offers (never applies) for bytes that look wrapped or not UTF-8, and what they look like. */

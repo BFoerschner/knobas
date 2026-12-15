@@ -1479,6 +1479,18 @@
     }
   }
 
+  /** *Save pipeline…* (#2983): the bar's steps saved by a name alone, with the renderer drawing their output. */
+  async function savePipelineNamed(path: string, name: string) {
+    const chain = $state.snapshot(pipes.get(path) ?? []);
+    try {
+      await pipelines.save(savedAs(pipelines.list, name, chain, renderer?.id ?? null));
+      push({ text: `Saved as ${name}.` });
+    } catch (cause) {
+      push({ text: `Could not save the pipeline: ${ipcErrorMessage(cause)}`, tone: "err" });
+      throw cause;
+    }
+  }
+
   /**
    * **Suggestion chips** (#2265): with no pipeline on the file (none added, none a default), bytes that look gzip,
    * zstd or base64 offer their unwrap step, and text whose bytes are not UTF-8 offers Windows-1252 (#2841); it is
@@ -2880,6 +2892,7 @@
           savePattern={pipelinePattern(file.path)}
           savedName={fromDefault?.pipeline.name ?? ""}
           onsave={(name, pattern) => savePipeline(at, name, pattern)}
+          onsavename={(name) => savePipelineNamed(at, name)}
           path={file.path}
           shownAs={drawn !== null && drawn !== file ? `${renderer?.name ?? "Source"} · ${drawn.path.slice(drawn.path.lastIndexOf("/") + 1)}` : (renderer?.name ?? "Source")}
           failedAt={pipeFailure?.index ?? null}

@@ -490,12 +490,18 @@ id: string, name: string, steps: Array<PipeStep>,
 /**
  * The fields it is kept for; none for a pipeline only a file pattern names.
  */
-fields?: Array<KeptField>, };
+fields?: Array<KeptField>, 
+/**
+ * The renderer its output is drawn by (#2983), as the value viewer names
+ * one (`json`, `xml`, `text`, `image`, `pdf`, `hex`) or a file renderer's
+ * id; none for one saved before, drawn as the bytes say.
+ */
+end?: string, };
 
 /**
  * A named pipeline as the viewer or Settings sends it: a new one has no id.
  */
-export type NamedPipelineDraft = { id: string | null, name: string, steps: Array<PipeStep>, fields?: Array<KeptField>, };
+export type NamedPipelineDraft = { id: string | null, name: string, steps: Array<PipeStep>, fields?: Array<KeptField>, end?: string, };
 
 /**
  * Manifest installation state shown in Settings.

@@ -15,6 +15,8 @@
     *Download*.
   - **Keep for this field…** keeps the chain as a named pipeline for every field whose names end the same way, in the
     files a pattern takes.
+  - **Save pipeline…** (#2983) saves the chain and the renderer it ends in by a name alone. A chain opened with a saved
+    pipeline and changed is saved over it or as a new one, and the form says first what else uses the old one.
 
   It belongs to no renderer: the XML view opens it, and Source opens it on a selection.
 -->
@@ -42,6 +44,7 @@
 
   import TfDialog from "../settings/TfDialog.svelte";
   import TfValueKeep from "./TfValueKeep.svelte";
+  import TfValueSave from "./TfValueSave.svelte";
   import TfFilePipeline from "./TfFilePipeline.svelte";
   import TfPdf from "./TfPdf.svelte";
   import TfLines from "../code/TfLines.svelte";
@@ -50,9 +53,10 @@
   import { ipcErrorMessage } from "../../ipc";
   import type { CommandStep, NamedPipeline } from "../../ipc/app";
   import type { PipeRun, PipeStep } from "../../ipc/entity";
-  import { savedAs, sized, stepName } from "../../render/pipeline";
+  import { freeName, savedAs, sized, stepName, usesOf } from "../../render/pipeline";
+  import { rendererDefaults } from "../../render/defaults.svelte";
   import type { RenderPort } from "../../render/port";
-  import { endFor, sizeWord, sniffBytes, type End, type Guess } from "../../render/value-guess";
+  import { END_WORDS, endFor, endOf, sizeWord, sniffBytes, type End, type Guess } from "../../render/value-guess";
   import { offeredField } from "../../render/value-kept";
 
   let {
@@ -61,6 +65,8 @@
     guess = null,
     kept = null,
     first = null,
+    named = null,
+    defaults = rendererDefaults.list,
     pipelines,
     commands = [],
     run,
@@ -79,6 +85,10 @@
     kept?: { pipeline: NamedPipeline; end: string } | null;
     /** A chain to start on that is neither: a right-click's *Send it through*. */
     first?: { steps: PipeStep[]; end: End | null } | null;
+    /** A saved pipeline to start on: a right-click's *Open with › ⟨name⟩* (#2983). */
+    named?: NamedPipeline | null;
+    /** The defaults per file pattern: what else uses a saved pipeline, said before it is changed. */
+    defaults?: readonly { pattern: string; pipeline: string | null }[];
     /** The named pipelines: *Keep* adds to them. */
     pipelines: readonly NamedPipeline[];
     commands?: readonly CommandStep[];
@@ -86,34 +96,40 @@
     run: (steps: PipeStep[]) => Promise<PipeRun>;
     /** *Download*: the output saved to Downloads as `name`; answers the path. `null` where nothing saves it: no *Download*. */
     save: ((steps: PipeStep[], name: string) => Promise<string>) | null;
-    /** Stores the named pipelines. */
+    /** Stores the named pipelines; answers them as stored. */
     keep: (list: ReturnType<typeof savedAs>) => Promise<unknown>;
     render: RenderPort;
     layers?: Layers;
     onclose: () => void;
   } = $props();
 
-  const RENDERERS: readonly { id: End | "auto"; label: string }[] = [
-    { id: "auto", label: "As the bytes say" },
-    { id: "image", label: "Image" },
-    { id: "pdf", label: "PDF" },
-    { id: "xml", label: "XML view" },
-    { id: "json", label: "JSON view" },
-    { id: "text", label: "Text" },
-    { id: "hex", label: "Hex" },
-  ];
+  const RENDERERS = END_WORDS;
 
   // svelte-ignore state_referenced_locally
-  const start = kept !== null ? { steps: kept.pipeline.steps, end: kept.end as End } : first !== null ? first : guess !== null ? { steps: guess.steps, end: guess.end } : { steps: [] as PipeStep[], end: "text" as End };
+  const start: { steps: PipeStep[]; end: End | "auto" | null } =
+    named !== null
+      ? { steps: named.steps, end: endOf(named.end) }
+      : kept !== null
+        ? { steps: kept.pipeline.steps, end: kept.end as End }
+        : first !== null
+          ? first
+          : guess !== null
+            ? { steps: guess.steps, end: guess.end }
+            : { steps: [] as PipeStep[], end: "text" as End };
   let steps = $state<PipeStep[]>([...start.steps]);
   /** The renderer the person picked, or the one the chain started with; `auto` lets the bytes decide. */
   let picked = $state<End | "auto">(start.end ?? "auto");
   /** Where the chain came from, as the bar says it. */
   // svelte-ignore state_referenced_locally
-  let origin = $state<"kept" | "guess" | "given" | "edited" | "none">(kept !== null ? "kept" : first !== null ? "given" : guess !== null ? "guess" : "none");
+  let origin = $state<"named" | "kept" | "guess" | "given" | "edited" | "none">(named !== null ? "named" : kept !== null ? "kept" : first !== null ? "given" : guess !== null ? "guess" : "none");
   /** The name the chain is kept under: the field's kept chain, or the one kept from this dialog (the prop is as it opened). */
   // svelte-ignore state_referenced_locally
-  let keptName = $state<string | null>(kept?.pipeline.name ?? null);
+  let keptName = $state<string | null>(named?.name ?? kept?.pipeline.name ?? null);
+  /** The saved pipeline the chain stands for, and what it holds as saved: a change to the chain is told by it (#2983). */
+  // svelte-ignore state_referenced_locally
+  let tied = $state<{ id: string; name: string; steps: PipeStep[]; end: End | "auto" } | null>(
+    named !== null ? { id: named.id, name: named.name, steps: named.steps, end: endOf(named.end) } : kept !== null ? { id: kept.pipeline.id, name: kept.pipeline.name, steps: kept.pipeline.steps, end: kept.end as End } : null,
+  );
 
   const take = $derived<PipeStep>({ step: "take", from: value.from, to: value.to, read: value.read });
   let ran = $state.raw<PipeRun | null>(null);
@@ -216,7 +232,21 @@
   // The bar numbers steps after the value: the backend's index counts `Take` as step 1.
   const failedAt = $derived(failure === null ? null : failure.index - 1);
 
-  const status = $derived(origin === "kept" && keptName !== null ? `Kept as ${keptName}` : origin === "guess" ? "knobas's guess" : origin === "none" ? null : "Not kept");
+  /** Whether the chain or its renderer differs from the saved pipeline it stands for. */
+  const changed = $derived(tied !== null && (picked !== tied.end || JSON.stringify(steps) !== JSON.stringify(tied.steps)));
+  const status = $derived(
+    origin === "named" && keptName !== null
+      ? `Saved as ${keptName}`
+      : origin === "kept" && keptName !== null
+        ? `Kept as ${keptName}`
+        : origin === "guess"
+          ? "knobas's guess"
+          : origin === "none"
+            ? null
+            : tied !== null && changed
+              ? `Changed from ${tied.name}`
+              : "Not kept",
+  );
 
   function change(next: PipeStep[]) {
     steps = next;
@@ -255,6 +285,43 @@
       push({ text: `Could not keep it: ${ipcErrorMessage(cause)}`, tone: "err" });
     } finally {
       storing = false;
+    }
+  }
+
+  // ---- Save pipeline (#2983) ----
+  let naming = $state<string | null>(null);
+  let savingNamed = $state(false);
+  /** What else a saved pipeline is used for: the patterns whose default names it, the fields it is kept for. */
+  const usesOfId = (id: string) => {
+    const p = pipelines.find((one) => one.id === id);
+    return p === undefined ? [] : usesOf(p, defaults);
+  };
+  const saveOver = $derived(tied === null ? null : { name: tied.name, uses: usesOfId(tied.id) });
+  const nameTaken = $derived.by(() => {
+    const typed = naming?.trim().toLowerCase() ?? "";
+    const p = typed === "" ? undefined : pipelines.find((one) => one.name.toLowerCase() === typed);
+    return p === undefined ? null : { name: p.name, uses: usesOf(p, defaults) };
+  });
+  const canSave = $derived(tied === null ? steps.length > 0 || picked !== "auto" : changed);
+  function openSave() {
+    naming = tied === null ? "" : freeName(pipelines, tied.name);
+  }
+  async function doSave(how: "over" | "new") {
+    const name = how === "over" && tied !== null ? tied.name : (naming ?? "").trim();
+    if (name === "") return;
+    savingNamed = true;
+    try {
+      const stored = (await keep(savedAs(pipelines, name, steps, picked === "auto" ? null : picked))) as NamedPipeline[] | undefined;
+      const mine = stored?.find((p) => p.name.toLowerCase() === name.toLowerCase());
+      push({ text: `Saved as ${name}.` });
+      naming = null;
+      tied = { id: mine?.id ?? tied?.id ?? "", name, steps: [...steps], end: picked };
+      keptName = name;
+      origin = "named";
+    } catch (cause) {
+      push({ text: `Could not save it: ${ipcErrorMessage(cause)}`, tone: "err" });
+    } finally {
+      savingNamed = false;
     }
   }
 
@@ -311,7 +378,7 @@
       onreset={() => {
         steps = [...start.steps];
         picked = start.end ?? "auto";
-        origin = kept !== null ? "kept" : guess !== null ? "guess" : "none";
+        origin = named !== null ? "named" : kept !== null ? "kept" : guess !== null ? "guess" : "none";
       }}
       edited={origin === "edited"}
       {commands}
@@ -319,12 +386,18 @@
     />
     <div class="tf-xv-flow" aria-live="polite">
       <span>{flow}</span>
-      {#if value.field !== null && keeping === null && origin !== "kept"}
+      {#if canSave && naming === null && keeping === null}
+        <button type="button" class="tf-btn tf-sm tf-ghost" onclick={openSave}>Save pipeline…</button>
+      {/if}
+      {#if value.field !== null && keeping === null && naming === null && origin !== "kept"}
         <button type="button" class="tf-btn tf-sm tf-ghost" onclick={openKeep}>Keep for this field…</button>
       {/if}
     </div>
     {#if keeping !== null}
       <TfValueKeep bind:keeping saving={storing} onkeep={() => void doKeep()} oncancel={() => (keeping = null)} />
+    {/if}
+    {#if naming !== null}
+      <TfValueSave bind:name={naming} over={changed ? saveOver : null} taken={nameTaken} saving={savingNamed} onsave={(how) => void doSave(how)} oncancel={() => (naming = null)} />
     {/if}
     <div class="tf-vstage" data-shows={failure !== null || refused !== null ? "missing" : drawn}>
       {#if refused !== null}

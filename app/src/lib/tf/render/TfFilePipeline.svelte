@@ -53,6 +53,7 @@
     saves = null,
     savedName = "",
     onsave,
+    onsavename,
     onaddcommand,
     source = "bytes",
     renderers = null,
@@ -90,6 +91,8 @@
     savedName?: string;
     /** Saves the steps as `name`, the default for `pattern`; no button without it. */
     onsave?: ((name: string, pattern: string) => Promise<void>) | undefined;
+    /** *Save pipeline…* (#2983): the steps saved by a name alone, with the renderer they end in; no button without it. */
+    onsavename?: ((name: string) => Promise<void>) | undefined;
     /** Starts a new command step where the bar stands. Without it, *Add a command step…* goes to Settings › Renderers, where they are made. */
     onaddcommand?: (() => void) | undefined;
     /** What the chain starts from: a file's bytes, or a value taken out of a file. */
@@ -115,22 +118,25 @@
   let typing: ReturnType<typeof setTimeout> | null = null;
   /** The step a dragged grip is over, for its highlight. */
   let over = $state<number | null>(null);
-  /** The *Save as default* form, while it is open. */
-  let saving = $state<{ name: string; pattern: string } | null>(null);
+  /** The *Save as default* form, or with no pattern *Save pipeline…*'s (#2983), while it is open. */
+  let saving = $state<{ name: string; pattern: string | null } | null>(null);
   /** The pattern field's width in characters, set as the form opens: a longer pattern shows its end, and typing moves nothing. */
-  const patternSize = $derived(saving === null ? 20 : untrack(() => Math.min(60, Math.max(20, (saving?.pattern.length ?? 0) + 1))));
+  const patternSize = $derived(saving === null ? 20 : untrack(() => Math.min(60, Math.max(20, (saving?.pattern?.length ?? 0) + 1))));
   let storing = $state(false);
   let saveFace = $state<HTMLButtonElement | null>(null);
   /** What *Save* waits for, in words beside it (design system, the enabled rule). */
-  const saveNeeds = $derived(saving === null ? null : saving.name.trim() === "" ? "Name it first." : saving.pattern.trim() === "" ? "Say which files it is the default for." : null);
+  const saveNeeds = $derived(
+    saving === null ? null : saving.name.trim() === "" ? "Name it first." : saving.pattern !== null && saving.pattern.trim() === "" ? "Say which files it is the default for." : null,
+  );
 
   async function save() {
-    if (saving === null || onsave === undefined) return;
+    if (saving === null || saveNeeds !== null) return;
     const { name, pattern } = saving;
-    if (name.trim() === "" || pattern.trim() === "") return;
+    const store = pattern === null ? (onsavename === undefined ? null : () => onsavename(name.trim())) : onsave === undefined ? null : () => onsave(name.trim(), pattern.trim());
+    if (store === null) return;
     storing = true;
     try {
-      await onsave(name.trim(), pattern.trim());
+      await store();
       saving = null;
     } catch {
       // `onsave` said why; the form stays for another try.
@@ -363,6 +369,16 @@
         >
       {/if}
     {/if}
+    {#if onsavename !== undefined && saved === null && steps.length > 0 && saving === null}
+      <button
+        type="button"
+        class="tf-btn tf-sm"
+        onclick={(event) => {
+          saveFace = event.currentTarget;
+          saving = { name: savedName, pattern: null };
+        }}>Save pipeline…</button
+      >
+    {/if}
     {#if edited && steps.length > 0}
       <button type="button" class="tf-btn tf-sm tf-ghost" onclick={reset}>Reset</button>
     {/if}
@@ -380,7 +396,9 @@
       }}
     >
       <label>Name <input aria-label="Pipeline name" bind:value={saving.name} placeholder="Gzipped JSON" spellcheck="false" /></label>
-      <label>Default for <input class="tf-pmono" aria-label="File pattern" size={patternSize} bind:value={saving.pattern} spellcheck="false" /></label>
+      {#if saving.pattern !== null}
+        <label>Default for <input class="tf-pmono" aria-label="File pattern" size={patternSize} bind:value={saving.pattern} spellcheck="false" /></label>
+      {/if}
       {#if saveNeeds !== null}<p class="tf-dwhy" role="status">{saveNeeds}</p>{/if}
       <button type="submit" class="tf-btn tf-sm tf-primary" disabled={storing || saveNeeds !== null}>Save</button>
       <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => (saving = null)}>Cancel</button>
