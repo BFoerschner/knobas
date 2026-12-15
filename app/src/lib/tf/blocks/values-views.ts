@@ -171,6 +171,7 @@ export function rowPressed(event: MouseEvent): Pressed | null {
   const on = event.target instanceof Element ? event.target : null;
   if (on !== null && on.closest("a") !== null) return null;
   const selection = getSelection();
-  if (selection !== null && !selection.isCollapsed && (event.currentTarget as HTMLElement).contains(selection.anchorNode)) return null;
+  const host = event.currentTarget as HTMLElement;
+  if (selection !== null && !selection.isCollapsed && selection.toString() !== "" && (host.contains(selection.anchorNode) || host.contains(selection.focusNode))) return null;
   return on !== null && on.closest(".tf-vbs-name") !== null ? "name" : "value";
 }

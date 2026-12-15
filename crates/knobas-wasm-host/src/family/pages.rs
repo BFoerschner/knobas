@@ -117,6 +117,16 @@ pub(crate) const NARROW_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a held file carries a `tag` and a values by step
+/// block carries `open` for a link from outside the block (#2973): a component
+/// built [`Version::before`] it has both dropped ([`trim_value_dialog`]), so
+/// its chips and blocks draw as before.
+pub(crate) const VALUE_DIALOG_FROM: Version = Version {
+    major: 1,
+    minor: 17,
+    patch: 0,
+};
+
 /// The version from which a picture block says its `dialog` and a mark its
 /// `detail` (spec #2939, #2949): a component built [`Version::before`] it
 /// has both dropped ([`trim_pictures`]), so its picture is drawn inline.
@@ -491,6 +501,7 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     trim_runs(version, view);
     trim_window_links(version, view);
     trim_words(version, view);
+    trim_value_dialog(version, view);
     trim_forms(version, view);
     trim_narrowing(version, view);
     if version.before(NARROW_FROM) {
@@ -593,6 +604,55 @@ fn trim_words(version: Version, view: &mut SourceView) {
         Block::Picture { heading, .. } => *heading = None,
         Block::Table { columns, .. } => {
             columns.iter_mut().for_each(|column| column.grain = None);
+        }
+        _ => {}
+    });
+}
+
+/// [`trim_view`] for a held file's `tag` and a values by step block's `open`
+/// key (#2973): before [`VALUE_DIALOG_FROM`] both are dropped, so an older
+/// component draws as before.
+fn trim_value_dialog(version: Version, view: &mut SourceView) {
+    use knobas_source::view::{Block, HeldValue};
+    if !version.before(VALUE_DIALOG_FROM) {
+        return;
+    }
+    let untag = |value: &mut HeldValue| {
+        if let HeldValue::File { tag, .. } = value {
+            *tag = None;
+        }
+    };
+    view.each_block_mut(|block| match block {
+        Block::ValuesByStep {
+            open,
+            writes,
+            before,
+            ..
+        } => {
+            *open = None;
+            for write in writes {
+                if let Some(value) = &mut write.before {
+                    untag(value);
+                }
+                if let Some(value) = &mut write.after {
+                    untag(value);
+                }
+            }
+            if let Some(before) = before {
+                for held in &mut before.values {
+                    untag(&mut held.value);
+                }
+            }
+        }
+        Block::Timeline { entries, .. } => {
+            for change in entries.iter_mut().flat_map(|entry| &mut entry.changes) {
+                if let Some(value) = &mut change.before {
+                    untag(value);
+                }
+                if let Some(value) = &mut change.after {
+                    untag(value);
+                }
+            }
         }
         _ => {}
     });
@@ -1189,6 +1249,85 @@ mod tests {
         let mut view = worded();
         trim_view(WORDS_FROM, &mut view);
         assert_eq!(view, worded());
+    }
+
+    /// A held file's `tag` and a values by step block's `open` key are 1.17.0
+    /// (#2973): a 1.16.0 component has both dropped, across writes, `before`
+    /// and timeline changes, while a 1.17.0 component keeps them.
+    #[test]
+    fn a_component_before_1_17_carries_no_file_tag_or_open_key() {
+        let file = |key: &str, tag: &str| {
+            serde_json::json!({
+                "type": "file",
+                "file": { "key": key, "path": "Order/orderMessage", "unchanging": true },
+                "opens": { "label": "orderMessage", "path": "transfer/1", "state": { "tab": ["messages"], "message": [key] } },
+                "tag": tag,
+            })
+        };
+        let tagged = || {
+            let blocks = serde_json::json!([
+                {
+                    "type": "values_by_step",
+                    "pick": "step",
+                    "open": "value",
+                    "columns": [{ "label": "Send", "tone": "ok", "first": 0, "last": 0 }],
+                    "before": { "label": "Start", "values": [{ "name": "orderMessage", "value": file("m-1", "411") }] },
+                    "writes": [{
+                        "name": "orderMessage", "entry": 0, "at": "2026-12-01T11:59:40.250Z",
+                        "before": file("m-1", "411"),
+                        "after": file("m-2", "412"),
+                    }],
+                    "focus": 0,
+                },
+                {
+                    "type": "timeline",
+                    "entries": [{
+                        "at": "2026-12-01T11:59:40.250Z", "tone": "ok", "label": "Send", "text": "Sent",
+                        "changes": [{ "name": "orderMessage", "before": file("m-1", "411"), "after": file("m-2", "412") }],
+                    }],
+                },
+            ]);
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Values".into(),
+                count: None,
+                deferred: false,
+                blocks: serde_json::from_value(blocks).expect("blocks"),
+            }])
+        };
+        let mut view = tagged();
+        trim_view(
+            Version {
+                major: 1,
+                minor: 16,
+                patch: 0,
+            },
+            &mut view,
+        );
+        let json = serde_json::to_value(&view).expect("json");
+        let blocks = &json["sections"][0]["blocks"];
+        assert_eq!(blocks[0].get("open"), None, "{json}");
+        assert_eq!(blocks[0]["pick"], "step", "pick kept: {json}");
+        assert_eq!(
+            blocks[0]["before"]["values"][0]["value"].get("tag"),
+            None,
+            "{json}"
+        );
+        assert_eq!(blocks[0]["writes"][0]["before"].get("tag"), None, "{json}");
+        assert_eq!(blocks[0]["writes"][0]["after"].get("tag"), None, "{json}");
+        assert_eq!(
+            blocks[1]["entries"][0]["changes"][0]["before"].get("tag"),
+            None,
+            "{json}"
+        );
+        assert_eq!(
+            blocks[1]["entries"][0]["changes"][0]["after"].get("tag"),
+            None,
+            "{json}"
+        );
+        let mut view = tagged();
+        trim_view(VALUE_DIALOG_FROM, &mut view);
+        assert_eq!(view, tagged());
     }
 
     /// A list narrowed as the reader types is 1.17.0 (#2974): a 1.16.0

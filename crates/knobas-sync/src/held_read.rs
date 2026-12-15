@@ -76,14 +76,16 @@ pub fn page_ask(address: &knobas_source::page::PageAddress) -> String {
 }
 
 /// The view-state keys `view`'s *values by step* blocks pick their open
-/// step by (spec #2939, #2942): the page writes them and asks the source
-/// nothing.
+/// step or value by (spec #2939, #2942; #2973): the page writes them and asks
+/// the source nothing.
 fn picks(view: &knobas_source::view::SourceView) -> impl Iterator<Item = &str> {
     view.every_block()
         .into_iter()
-        .filter_map(|block| match block {
-            knobas_source::view::Block::ValuesByStep { pick, .. } => pick.as_deref(),
-            _ => None,
+        .flat_map(|block| match block {
+            knobas_source::view::Block::ValuesByStep { pick, open, .. } => {
+                [pick.as_deref(), open.as_deref()].into_iter().flatten()
+            }
+            _ => [None, None].into_iter().flatten(),
         })
 }
 
@@ -184,11 +186,17 @@ pub fn draws_open(
     };
     let step = open.split('/').next().unwrap_or_default();
     view.every_block().into_iter().any(|block| match block {
-        knobas_source::view::Block::ValuesByStep { pick, columns, .. } => {
-            pick.as_deref() == Some(key)
-                && columns
-                    .iter()
-                    .any(|column| column.first.to_string() == step)
+        knobas_source::view::Block::ValuesByStep {
+            pick,
+            open: open_key,
+            columns,
+            ..
+        } => {
+            open_key.as_deref() == Some(key)
+                || (pick.as_deref() == Some(key)
+                    && columns
+                        .iter()
+                        .any(|column| column.first.to_string() == step))
         }
         _ => false,
     })
