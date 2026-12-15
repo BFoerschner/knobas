@@ -14,7 +14,7 @@
 import type { OneOff, OneOffBatch, OneOffDraft, OneOffEnded, OneOffLine, OneOffResult, OneOffRunRow, OneOffTarget } from "../../../ipc/oneoff";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
-import { firstPlaceholder } from "../../../render/oneoff";
+import { fill, firstPlaceholder } from "../../../render/oneoff";
 import { fakeLooseBytes, fakeLoosePiped } from "./views/messages";
 import { unframeLoose } from "../../../ipc/sources";
 
@@ -73,6 +73,8 @@ const SEEDED: OneOff[] = [
   base("schemas", "Order schemas", "xsd2json {dir} --out {outdir}"),
   // Reads the whole file on stdin and names none: what *Run…* offers on an EDIFACT message (#2851).
   { ...base("edicheck", "EDIFACT check", "edicheck --strict", ["*.edi"]), stdin: "file" },
+  // Takes the selected line range in the Source view (#2894).
+  base("blame", "Blame the selected lines", "git blame -L {line},{endline} -- {relfile}"),
 ];
 
 /** A 1 x 1 PNG. */
@@ -313,10 +315,23 @@ export function handlers(): Handlers {
       const base = loose !== null ? `${LOOSE_ROOT}${nextRun + 1}` : onMade ? `/Users/mara/Library/Application Support/knobas/knobas-rendered/3f2a91c0d4e5/site.${(token ?? "").slice(0, 8)}` : root;
       const id = `fake-run-${++nextRun}`;
       const sep = base.includes("\\") ? "\\" : "/";
-      const at = (path: string) => (path === "" ? base : `${base}${sep}${sep === "/" ? path : path.replaceAll("/", sep)}`);
-      const fileOf = target.kind === "file" || (target.kind === "made" && !target.dir) ? target.path : "";
-      const dirOf = target.kind === "folder" || (target.kind === "made" && target.dir) ? target.path : "";
-      const argv = (command.command.match(/"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^"|"$/g, "").replace("{file}", at(fileOf)).replace("{dir}", at(dirOf)));
+      const fileOf = target.kind === "file" || (target.kind === "made" && !target.dir) ? target.path : null;
+      const dirOf = target.kind === "folder" || (target.kind === "made" && target.dir) ? target.path : fileOf !== null ? fileOf.slice(0, Math.max(0, fileOf.lastIndexOf("/"))) : null;
+      const range = target.kind === "file" || (target.kind === "made" && !target.dir) ? (target.lines ?? null) : null;
+      const filled = fill(command.command, {
+        root: base,
+        sep,
+        file: fileOf,
+        dir: dirOf,
+        files: target.kind === "files" || target.kind === "made_files" ? target.paths : [],
+        line: range?.[0] ?? null,
+        endline: range?.[1] ?? null,
+        sha: target.kind === "commit" ? target.sha : null,
+        base: target.kind === "range" ? target.base : null,
+        head: target.kind === "range" ? target.head : null,
+        branch: onMade || loose !== null ? null : "feature/retry-window",
+      });
+      const argv = "argv" in filled ? filled.argv : (command.command.match(/"[^"]*"|\S+/g) ?? []).map((w) => w.replace(/^"|"$/g, ""));
       const run: FakeRun = {
         row: { id, command: command.id, name: command.name, entity_id: String(args["entityId"]), target, argv, cwd: base, branch: onMade || loose !== null ? null : "feature/retry-window", head: onMade || loose !== null ? null : "7d3f2a1c", started_at: Date.now(), duration_ms: null, ended: null, lines: 0, findings: 0, kept: true },
         lines: [],

@@ -53,6 +53,7 @@
     repo = null,
     typed = $bindable(""),
     opener = $bindable(null),
+    code = $bindable(null),
   }: {
     /** The file as drawn: the pipeline's output where one ran, else the file as read; `null` for none. */
     drawn: { path: string; text: string; binary: boolean } | null;
@@ -73,9 +74,14 @@
     typed?: string;
     /** What *Open in…* opens in an API client while the API explorer draws the file. */
     opener?: SpecOpener | null;
+    /** Source's `<pre class="tf-code">` when the file is drawn as Source (`route === "lines"`), else `null`. */
+    code?: HTMLElement | null;
   } = $props();
 
   const route = $derived(routeOf(renderer, drawn, bytes !== null, repo === null ? "outside" : repo.jar === null ? "unread" : "read"));
+  $effect(() => {
+    if (route !== "lines") code = null;
+  });
   /** A text file drawn as an image (an SVG): its bytes, for `TfBytesImage`, which sanitizes an SVG. */
   const image = $derived.by(() => {
     if (route !== "svg" || drawn === null) return null;
@@ -221,7 +227,7 @@
   <div class="tf-rendered" bind:this={rendered}><TfCommandOutput renderer={renderer!} text={drawn.text} {commands} /></div>
   {#if find}<TfFindBar root={() => rendered} within="in this file" />{/if}
 {:else if route === "lines"}
-  <TfLines text={drawn.text} path={drawn.path} {render} line={repo?.line ?? null} bind:typed opens={sourceParts} />
+  <TfLines text={drawn.text} path={drawn.path} {render} line={repo?.line ?? null} bind:typed bind:code opens={sourceParts} />
 {/if}
 {#if opened !== null}
   {#key opened}

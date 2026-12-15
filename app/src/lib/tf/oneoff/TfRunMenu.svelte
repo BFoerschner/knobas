@@ -43,6 +43,7 @@
     priority = 1,
     small = true,
     off = null,
+    lines = null,
     store = sharedStore,
     layers = sharedLayers,
   }: {
@@ -69,11 +70,23 @@
     small?: boolean;
     /** Why nothing can be run yet, which draws the button off: a loose file still being read, or one not read (#2891). */
     off?: string | null;
+    /** The Source view's selected lines (`[first, last]`, from 1), read when the menu opens (#2894). */
+    lines?: (() => [number, number] | null) | null;
     store?: OneOffs;
     layers?: Layers;
   } = $props();
 
   let open = $state(false);
+  /** The line range snapshotted when the menu opened, so moving focus into the menu cannot lose it (#2894). */
+  let pickedLines = $state<[number, number] | null>(null);
+  /** Captured on `pointerdown` before a click on *Run…* can disturb the browser selection. */
+  let capturedLines: { value: [number, number] | null } | null = null;
+  $effect(() => {
+    if (!open) {
+      pickedLines = null;
+      capturedLines = null;
+    }
+  });
   /** The repository's own file, read when the menu opens (section 22); its dialog when shown. */
   let fromRepo = $state<OneOffRepoCommands | null>(null);
   let showRepo = $state(false);
@@ -137,22 +150,30 @@
   const notCloned = $derived(made === null && target.kind !== "loose" && checkout !== undefined && root === null);
   const sep = $derived(root !== null && /^[A-Za-z]:\\/.test(root) ? "\\" : "/");
 
+  /** The target with the snapshotted line range applied when the menu is open on a file. */
+  const effectiveTarget = $derived<OneOffTarget>(
+    target.kind === "file" ? { ...target, lines: pickedLines ?? target.lines ?? null } : target,
+  );
   /** The run of `command` on this thing, as the target it runs on. */
   function targetFor(command: OneOff): OneOffTarget {
-    return target.kind === "repository" && takesFolder(command, "", own, facts) && !takesRepository(command, facts) ? { kind: "folder", path: "" } : target;
+    return effectiveTarget.kind === "repository" && takesFolder(command, "", own, facts) && !takesRepository(command, facts) ? { kind: "folder", path: "" } : effectiveTarget;
   }
   /** A generated folder's runs: on the file shown, or on the folder's top. */
   const madeTarget = (file: boolean): OneOffTarget =>
-    made === null ? target : { kind: "made", renderer: made.renderer, folder: made.folder, path: file ? (made.shown ?? "") : "", dir: !file, lines: null };
+    made === null
+      ? effectiveTarget
+      : { kind: "made", renderer: made.renderer, folder: made.folder, path: file ? (made.shown ?? "") : "", dir: !file, lines: file ? pickedLines : null };
 
   function willRun(command: OneOff, t: OneOffTarget = targetFor(command)): string {
     const file = t.kind === "file" || (t.kind === "made" && !t.dir) ? t.path : null;
+    const range = t.kind === "file" || (t.kind === "made" && !t.dir) ? (t.lines ?? null) : null;
     const filled = fill(command.command, {
       root: root ?? repo,
       sep,
       file,
       dir: t.kind === "folder" || (t.kind === "made" && t.dir) ? t.path : file !== null ? file.slice(0, Math.max(0, file.lastIndexOf("/"))) : null,
-      line: t.kind === "file" ? (t.lines?.[0] ?? null) : null,
+      line: range?.[0] ?? null,
+      endline: range?.[1] ?? null,
       sha: t.kind === "commit" ? t.sha : null,
       base: t.kind === "range" ? t.base : null,
       head: t.kind === "range" ? t.head : null,
@@ -160,7 +181,7 @@
     return "argv" in filled ? shown(filled.argv) : command.command;
   }
 
-  const thing = $derived(made === null ? target : madeTarget(made.shown !== null));
+  const thing = $derived(made === null ? effectiveTarget : madeTarget(made.shown !== null));
   function last(command: OneOff, t: OneOffTarget = targetFor(command)) {
     return store.rows.find((r) => r.command === command.id && r.entity_id === entityId && sameTarget(r.target, t));
   }
@@ -178,7 +199,10 @@
   $effect(() => {
     const p = priority;
     return store.menu(p, () => {
-      if (!notCloned && off === null) open = true;
+      if (!notCloned && off === null) {
+        pickedLines = lines?.() ?? null;
+        open = true;
+      }
     });
   });
   $effect(() => {
@@ -211,9 +235,19 @@
     aria-label="Run…"
     disabled={notCloned || off !== null}
     title={off ?? (notCloned ? "Not cloned on this machine" : "Run one of your commands on this (X)")}
+    onmousedown={(event) => event.preventDefault()}
+    onpointerdown={() => {
+      if (!open && !notCloned && off === null) capturedLines = { value: lines?.() ?? null };
+    }}
     onclick={(event) => {
       event.stopPropagation();
-      open = !open;
+      if (!open) {
+        pickedLines = capturedLines !== null ? capturedLines.value : (lines?.() ?? null);
+        capturedLines = null;
+        open = true;
+      } else {
+        open = false;
+      }
     }}
     ><!-- A narrow generated folder's bar draws the glyph instead of the word (code.css, Fable 2026-11-25). --><svg
       class="tf-oo-runglyph"

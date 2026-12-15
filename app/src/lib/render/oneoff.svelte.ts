@@ -103,20 +103,20 @@ export function targetOf(
   at:
     | { kind: "repository" }
     | { kind: "folder"; path: string }
-    | { kind: "file"; path: string; line: number | null }
+    | { kind: "file"; path: string; line: number | null; lines?: [number, number] | null }
     | { kind: "commit"; sha: string }
-    | { kind: "made"; renderer: string; folder: string; path: string; dir: boolean; line: number | null },
+    | { kind: "made"; renderer: string; folder: string; path: string; dir: boolean; line: number | null; lines?: [number, number] | null },
   command: OneOff | null = null,
 ): OneOffTarget {
   switch (at.kind) {
     case "made":
-      return { kind: "made", renderer: at.renderer, folder: at.folder, path: at.path, dir: at.dir, lines: at.line === null ? null : [at.line, at.line] };
+      return { kind: "made", renderer: at.renderer, folder: at.folder, path: at.path, dir: at.dir, lines: at.lines ?? (at.line === null ? null : [at.line, at.line]) };
     case "repository":
       return command !== null && kindOf(command.command, command.stdin) === "folder" ? { kind: "folder", path: "" } : { kind: "repository" };
     case "folder":
       return { kind: "folder", path: at.path };
     case "file":
-      return { kind: "file", path: at.path, lines: at.line === null ? null : [at.line, at.line], at: null };
+      return { kind: "file", path: at.path, lines: at.lines ?? (at.line === null ? null : [at.line, at.line]), at: null };
     case "commit":
       return { kind: "commit", sha: at.sha };
   }
