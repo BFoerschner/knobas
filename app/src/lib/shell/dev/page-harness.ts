@@ -13,7 +13,7 @@ import { flushSync, mount, unmount } from "svelte";
 import { afterEach, vi } from "vitest";
 
 import App from "../../../App.svelte";
-import type { NamedValue, PageAddress, SourceView, ValueWrite, ViewBlock } from "../../ipc/entity";
+import type { NamedValue, PageAddress, SourceView, ValueColumn, ValueWrite, ViewBlock } from "../../ipc/entity";
 import type { ValuesView } from "../../ipc/sources";
 import { viewStateQuery } from "../../tf/adapter-page/address";
 import { colourBlind } from "../../tf/colour-blind.svelte";
@@ -358,8 +358,10 @@ const stepButtons = (): HTMLButtonElement[] => [...(stepList()?.querySelectorAll
 
 /** The folded *Changes* (spec #2939, #2948): a row per step that wrote something, and under an open one its writes. */
 const changeRows = (): HTMLElement[] => [...(changes.element()?.querySelectorAll<HTMLElement>("tr.tf-chg-row") ?? [])];
+/** What names a pass's row: its label, or where the adapter leaves it unnamed, what knobas says of it, *pass 6* (#2962). */
+const passName = (row: HTMLElement): string => text(row.querySelector(".tf-sbs-label")) || text(row.querySelector(".tf-sbs-name"));
 /** What names a row of *Changes*: a step's number, or a pass's label, as {@link stepByStep} names its rows; a step with no number by its label. */
-const changeName = (row: HTMLElement): string => (row.classList.contains("tf-sbs-pass") ? text(row.querySelector(".tf-sbs-label")) : text(row.children[1]) || text(row.querySelector(".tf-sbs-name")));
+const changeName = (row: HTMLElement): string => (row.classList.contains("tf-sbs-pass") ? passName(row) : text(row.children[1]) || text(row.querySelector(".tf-sbs-name")));
 /**
  * The folded *Changes*' rows, each its number (the open ones marked `*`), its name with its kind, *Began*, *Took*, and
  * what it set with its counts: `["1*", "Pick Yard pick", "+0 ms", "8 ms", "status, statusIn → 1 = 2"]`.
@@ -430,7 +432,7 @@ const stepCells = (row: HTMLElement): HTMLElement[] => [...row.querySelectorAll<
 /** What names a row: a step's number, or a pass's label, which a pass's row says in place of a number (#2946). */
 const rowName = (row: HTMLElement): string => {
   const number = text(stepCells(row)[0]);
-  return row.classList.contains("tf-sbs-pass") ? text(row.querySelector(".tf-sbs-label")) : number;
+  return row.classList.contains("tf-sbs-pass") ? passName(row) : number;
 };
 /**
  * *Step by step*'s rows, each its number, its name with its kind, *Began* and *Took*, the open one's number marked `*`.
@@ -593,7 +595,13 @@ function withoutStepByStep<T>(view: T, older: boolean): T {
       if (!older) continue;
       // A loop's passes were columns of their own (#2946); the fixture's `Lash`, a loop of one pass, and its `Seal`, of
       // none, were steps.
-      const flat = block.columns.flatMap(({ loop: _l, passes, ...column }) => (passes === undefined || passes.length === 0 || column.label === "Lash" ? [column] : passes));
+      // A tally's unnamed pass (#2962) was labelled by its number.
+      const named = (pass: ValueColumn): ValueColumn => {
+        if (pass.label !== undefined) return pass;
+        const { number, ...rest } = pass;
+        return number === undefined ? rest : { ...rest, label: number };
+      };
+      const flat = block.columns.flatMap(({ loop: _l, passes, ...column }) => (passes === undefined || passes.length === 0 || column.label === "Lash" ? [column] : passes.map(named)));
       block.columns = flat.map(({ number: _n, kind: _k, began: _b, ended: _e, ...column }) => column);
       block.writes = block.writes.filter((write) => write.side === undefined).map(({ expression: _x, ...write }) => write);
       // The panel's names (#2944).

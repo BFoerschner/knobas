@@ -412,6 +412,11 @@ pub struct InstalledPage {
     /// rather than on its detail; the shell puts the item's key in `{key}`'s
     /// place.
     pub item_paths: std::collections::BTreeMap<String, String>,
+    /// The source actions its adapter declares **direct only** (spec #2879,
+    /// #2882, [`knobas_source::direct::DirectDecl::only`]): never queued. A
+    /// form whose *Save* is one of these sends it as a direct write,
+    /// whatever changed.
+    pub direct_only: Vec<String>,
 }
 
 /// A source an adapter page is drawn for: an enabled filler of its role.

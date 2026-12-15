@@ -151,7 +151,11 @@
 //!   neither. From the 1.15.0 build, **`"form_fields"`** widens each lane's
 //!   *Settings* form to that many fields with a bay a field
 //!   ([`lane_settings::widen`], #2878): the form of 40 fields the speed
-//!   budgets type into. **`"breaks_view"`** breaks the *Settings* tab for
+//!   budgets type into. From the 1.16.0 build, **`"form_message_lines"`**
+//!   makes the invoice of a waiting transfer's *Recover with changes…* form
+//!   a long one of that many lines of goods ([`messages::long_file`],
+//!   #2886): the 1 MB message the keys budget types into.
+//!   **`"breaks_view"`** breaks the *Settings* tab for
 //!   the local check's view mode to fail ([`lane_settings::broken`]).
 //!   From the 1.16.0 build, **`"traces": true`** keeps each ended
 //!   transfer's trace as an item of its own under it ([`traces`], #2937),
@@ -250,6 +254,8 @@ mod messages;
 mod monitors;
 #[cfg(since_1_14)]
 mod pictures;
+#[cfg(since_1_16)]
+mod recovery;
 #[cfg(since_1_5)]
 mod tickets;
 #[cfg(since_1_16)]
@@ -431,6 +437,11 @@ pub struct Fixture {
     /// `"form_fields"` asks for more than its own (#2878); 0 for its own.
     #[cfg_attr(not(since_1_15), allow(dead_code))]
     form_fields: usize,
+    /// How many lines of goods the invoice a waiting transfer's recovery
+    /// form holds when the config's `"form_message_lines"` asks for a long
+    /// one (#2886, [`messages::long_file`]); 0 for the invoice as written.
+    #[cfg_attr(not(since_1_16), allow(dead_code))]
+    form_message_lines: usize,
     /// What the config's `"breaks_view"` breaks on a lane's *Settings* tab,
     /// for the local check's tests ([`lane_settings::broken`]); `None` for
     /// nothing.
@@ -581,6 +592,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "lanes",
                 "traces",
                 "form_fields",
+                "form_message_lines",
                 "breaks_view",
                 "now",
                 "harbours",
@@ -1053,6 +1065,9 @@ impl Adapter for Fixture {
                 .and_then(|fault| yard.as_ref().map(|_| fault).map_err(Clone::clone)),
             lanes: yard.ok().flatten(),
             form_fields: read("form_fields")
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0),
+            form_message_lines: read("form_message_lines")
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(0),
             breaks_view: config
@@ -1860,7 +1875,8 @@ impl Adapter for Fixture {
     }
 
     /// A lane's *Test* (#2874) and its *Save* where the gate code changed
-    /// (#2875), the source actions it sends directly;
+    /// (#2875), and from the 1.16.0 build a waiting transfer's *Recover
+    /// with changes…* (#2882), the source actions it sends directly;
     /// any other is refused by name, unless `"performs_undeclared"` makes it
     /// answer every one, so a test sees the host refuse it first.
     #[cfg(since_1_15)]
@@ -1869,6 +1885,18 @@ impl Adapter for Fixture {
         action: knobas_adapter_sdk::spi::direct::DirectAction,
     ) -> Result<knobas_adapter_sdk::spi::direct::DirectAnswer, SourceError> {
         self.healthy()?;
+        // A waiting transfer's *Recover with changes…* (#2882), direct only.
+        #[cfg(since_1_16)]
+        if action.id == recovery::RECOVER_WITH_CHANGES {
+            let key = self.key(&action.entity).unwrap_or_default();
+            let Some(now) = self.lanes else {
+                return Err(SourceError::protocol(format!(
+                    "the yard holds no transfer {:?}",
+                    action.entity
+                )));
+            };
+            return recovery::recover(key, now, &action);
+        }
         if action.id == lane_settings::TEST || action.id == lane_settings::SAVE {
             let answer = if action.id == lane_settings::TEST {
                 lane_settings::test(&self.test_asks, &action)?

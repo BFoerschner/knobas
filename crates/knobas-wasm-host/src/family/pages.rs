@@ -12,7 +12,7 @@
 //! action sent directly (`direct-actions`, 1.15.0, #2874) is called as a
 //! password write is ([`direct_action`]).
 
-use knobas_source::direct::{DirectAction, DirectAnswer, DirectLine};
+use knobas_source::direct::{DirectAction, DirectAnswer, DirectField, DirectLine};
 use knobas_source::page::{PageAddress, PageRail, PageRecord, RecordCount};
 use knobas_source::table::TableRow;
 use knobas_source::view::SourceView;
@@ -20,7 +20,7 @@ use knobas_source::{SourceDescriptor, SourceError};
 use wasmtime::component::{Component, ComponentExportIndex};
 use zeroize::Zeroize as _;
 
-use crate::redact::Needles;
+use crate::redact::{Needles, Quoted};
 use crate::source::WasmSource;
 use crate::{LoadError, Version, convert, wit};
 
@@ -60,9 +60,10 @@ pub(crate) const CELLS_FROM: Version = Version {
 /// `pick` (#2942), `keys` and `unset` (#2944); a column its `number`,
 /// `kind`, `began` and `ended` (#2942), `loop` and `passes` (#2946),
 /// `keeps` (#2947), `called` and `lines` (#2945); and a write its `side`
-/// and `expression` (#2942), all of spec #2939. A component built
-/// [`Version::before`] it has each dropped ([`trim_steps`]), so it draws as
-/// before.
+/// and `expression` (#2942), all of spec #2939. From it too a steps bar's
+/// tick may leave out its `label` and hand its `number` (#2962). A
+/// component built [`Version::before`] it has each dropped
+/// ([`trim_steps`]), so it draws as before.
 pub(crate) const STEPS_FROM: Version = Version {
     major: 1,
     minor: 16,
@@ -73,6 +74,26 @@ pub(crate) const STEPS_FROM: Version = Version {
 /// `detail` (spec #2939, #2949): a component built [`Version::before`] it
 /// has both dropped ([`trim_pictures`]), so its picture is drawn inline.
 pub(crate) const DIALOG_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
+/// The version from which a source action may be declared direct only, a
+/// form's *Save* carry an ask and a form name an address after (spec
+/// #2879, #2882): a component built [`Version::before`] it has all three
+/// dropped ([`trim`], [`trim_forms`]), so its form saves as in 1.15.0.
+pub(crate) const DIRECT_ONLY_FROM: Version = Version {
+    major: 1,
+    minor: 16,
+    patch: 0,
+};
+
+/// The version from which a form holds a loose-file field and a direct
+/// action carries bytes (spec #2879, #2883): a component built
+/// [`Version::before`] it has every loose-file field dropped from its forms
+/// ([`trim_forms`]), and is never handed a bytes value ([`direct_action`]).
+pub(crate) const LOOSE_FIELDS_FROM: Version = Version {
     major: 1,
     minor: 16,
     patch: 0,
@@ -153,7 +174,9 @@ pub(crate) fn trim_direct(source: &Exports, descriptor: &mut SourceDescriptor) {
 /// password write is (`passwords::secret_call`): every log line the component
 /// writes during the call dropped, none of its requests sent twice, and
 /// every secret value the action carries redacted from its error and from
-/// the decoder's words. Refused by name with nothing sent
+/// the decoder's words, and every loose file's text too, wherever a run of
+/// it stands (#2883, [`Quoted`]). A loose file past
+/// [`knobas_source::view::BYTES_CAP`] is refused, nothing sent. Refused by name with nothing sent
 /// ([`knobas_source::direct::undeclared`], battery clause 47) for an action
 /// the descriptor does not declare direct and for a component that exports
 /// no `direct-action`. It needs no permission: a source action needs none.
@@ -169,6 +192,32 @@ pub(crate) async fn direct_action(
         ));
     };
     descriptor.declares_direct(&action.id)?;
+    if source.adapter().version().before(LOOSE_FIELDS_FROM)
+        && let Some(field) = action
+            .fields
+            .iter()
+            .find(|field| matches!(field, DirectField::Bytes { .. }))
+    {
+        return Err(SourceError::protocol(format!(
+            "{} adapter is built against knobas:adapter@{}, which hands no loose file to a direct \
+             action, so the field {:?} was not sent and nothing was",
+            source.adapter().kind(),
+            source.adapter().version(),
+            field.id()
+        )));
+    }
+    if let Some((id, size)) = action.fields.iter().find_map(|field| {
+        field
+            .bytes()
+            .filter(|bytes| bytes.len() as u64 > knobas_source::view::BYTES_CAP)
+            .map(|bytes| (field.id(), bytes.len()))
+    }) {
+        return Err(SourceError::protocol(format!(
+            "the field {id:?} holds {size} bytes, more than the {} MiB a loose file is handed to a \
+             direct action at, so nothing was sent",
+            knobas_source::view::BYTES_CAP / (1024 * 1024)
+        )));
+    }
     let protected = Needles::new(action.secrets().map(|secret| secret.expose().to_owned()));
     let answer = crate::family::passwords::secret_call(
         source,
@@ -177,18 +226,24 @@ pub(crate) async fn direct_action(
         protected.clone(),
         "its direct action answered no direct answer",
     )
-    .await?;
-    Ok(redacted(answer, &protected))
+    .await;
+    // A loose file's text (#2883) is kept out of the error and the answer as
+    // a secret is, wherever a run of it stands ([`Quoted`]).
+    let quoted = Quoted::new(action.fields.iter().filter_map(DirectField::bytes));
+    let answer = answer.map_err(|error| quoted.redact_error(error))?;
+    Ok(redacted(answer, |words| {
+        quoted.redact_text(&protected.redact_text(words))
+    }))
 }
 
-/// `answer` with every value of `protected` taken out of its words: a
+/// `answer` with `protect` run over its words: a
 /// *Done* line's text and a refusal's reason, which the app draws beside the
 /// form, so an adapter that repeats a secret it was handed leaks none (spec
 /// #2870, story 50), as [`crate::family::passwords::secret_call`] takes them
 /// out of its error. The words as the component wrote them are cleared.
-fn redacted(answer: DirectAnswer, protected: &Needles) -> DirectAnswer {
+fn redacted(answer: DirectAnswer, protect: impl Fn(&str) -> String) -> DirectAnswer {
     let clean = |mut words: String| {
-        let kept = protected.redact_text(&words);
+        let kept = protect(&words);
         words.zeroize();
         kept
     };
@@ -350,12 +405,14 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 /// Drop from `view` what a component built against `version` could not
 /// have drawn: before 1.16.0, every chip and span cell of its tables, each
 /// an empty cell in its place ([`CELLS_FROM`], #2941), every field
-/// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]), and
-/// a picture's dialog ([`trim_pictures`]).
+/// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]),
+/// a picture's dialog ([`trim_pictures`]), and a form's ask and address
+/// after ([`trim_forms`]).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     trim_pictures(version, view);
     trim_steps(version, view);
+    trim_forms(version, view);
     if version.before(CELLS_FROM) {
         view.each_block_mut(|block| {
             if let Block::Table { rows, .. } = block {
@@ -367,13 +424,19 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
 
 /// [`trim_view`] for values by step blocks: before [`STEPS_FROM`], every
 /// field it names, so the block draws as before. A loop's passes go with
-/// it, and what they would say with them.
+/// it, and what they would say with them. A steps bar's tick keeps its
+/// label and drops a `number` (#2962), which an older knobas never read.
 fn trim_steps(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     if !version.before(STEPS_FROM) {
         return;
     }
     view.each_block_mut(|block| {
+        if let Block::Steps { steps, .. } = block {
+            for pass in steps.iter_mut().flat_map(|step| step.passes.iter_mut()) {
+                pass.number = None;
+            }
+        }
         if let Block::ValuesByStep {
             view,
             pick,
@@ -416,6 +479,39 @@ fn trim_pictures(version: Version, view: &mut SourceView) {
             *dialog = None;
             for mark in marks {
                 mark.detail = None;
+            }
+        }
+    });
+}
+
+/// [`trim_view`] for forms: before [`DIRECT_ONLY_FROM`] (#2882) a form's
+/// address after and each of its actions' ask are dropped, so *Save* asks
+/// nothing and the form stays once a direct write is done; and before
+/// [`LOOSE_FIELDS_FROM`] (#2883) each loose-file field.
+fn trim_forms(version: Version, view: &mut SourceView) {
+    use knobas_source::view::{Block, FormKind};
+    if !version.before(DIRECT_ONLY_FROM) && !version.before(LOOSE_FIELDS_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| {
+        if let Block::Form {
+            save,
+            test,
+            after,
+            fields,
+            ..
+        } = block
+        {
+            if version.before(LOOSE_FIELDS_FROM) {
+                fields.retain(|field| !matches!(field.kind, FormKind::LooseFile { .. }));
+            }
+            if !version.before(DIRECT_ONLY_FROM) {
+                return;
+            }
+            *after = None;
+            save.ask = None;
+            if let Some(test) = test {
+                test.ask = None;
             }
         }
     });
@@ -528,8 +624,14 @@ pub(crate) fn rail_draw_with_counts(
 /// Drop from `descriptor` what a component built against `version` could
 /// not have declared: each claim's page, each kind's expiry (#2751), where
 /// its items open (#2740) and the tones it counts on the nav (#2741), before
-/// 1.9.0; the kinds handed beside a kind's items (#2937), before 1.16.0.
+/// 1.9.0; the kinds handed beside a kind's items (#2937) and a direct action
+/// declared direct only (#2882), before 1.16.0.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
+    if version.before(DIRECT_ONLY_FROM) {
+        for decl in &mut descriptor.direct_actions {
+            decl.only = false;
+        }
+    }
     if version.before(WITH_FROM) {
         for opens in descriptor
             .payload_paths
@@ -831,6 +933,53 @@ mod tests {
         assert_eq!(view, panel());
     }
 
+    /// A steps bar of one loop, its ticks as `passes` hands them.
+    fn ticks(passes: serde_json::Value) -> SourceView {
+        let block = serde_json::json!({ "type": "steps", "steps": [
+            { "name": "Weigh", "tone": "ok", "tip": "Weigh, step", "passes": passes },
+        ] });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Run".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![serde_json::from_value(block).expect("a steps block")],
+        }])
+    }
+
+    /// An unnamed pass (#2962) is 1.16.0: a component built against an
+    /// older minor hands every tick a label, and the bar it draws is the
+    /// same, a stray `number` beside the label dropped, as an older knobas
+    /// read none (clause 36 would refuse it). A 1.16.0 component keeps its
+    /// unnamed ticks' numbers.
+    #[test]
+    fn a_component_before_1_16_hands_every_tick_its_label() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let named = serde_json::json!([
+            { "label": "B01", "tone": "ok" },
+            { "label": "B02", "tone": "err", "tip": "stopped" },
+        ]);
+        let mut view = ticks(named.clone());
+        trim_view(older, &mut view);
+        assert_eq!(view, ticks(named.clone()), "nothing it draws changes");
+        let mut stray = named.clone();
+        stray[1]["number"] = "2".into();
+        let mut view = ticks(stray);
+        trim_view(older, &mut view);
+        assert_eq!(view, ticks(named), "a stray number dropped");
+        let unnamed = serde_json::json!([
+            { "number": "87", "tone": "ok" },
+            { "label": "B02", "tone": "err" },
+        ]);
+        let mut view = ticks(unnamed.clone());
+        trim_view(STEPS_FROM, &mut view);
+        assert_eq!(view, ticks(unnamed));
+    }
+
     /// A picture drawn as a dialog, a mark with a detail (spec #2939, #2949).
     fn dialog_picture() -> SourceView {
         let block = serde_json::json!({ "type": "picture", "dialog": "Model",
@@ -874,5 +1023,95 @@ mod tests {
         let mut view = dialog_picture();
         trim_view(DIALOG_FROM, &mut view);
         assert_eq!(view, dialog_picture());
+    }
+
+    /// A recovery form (spec #2879, #2882): its *Save* asks and the form
+    /// opens `{}` once a direct write is done.
+    fn recovery_form() -> SourceView {
+        let block = serde_json::json!({ "type": "form", "item": "yard:T-1",
+            "fields": [{ "id": "status", "label": "status", "kind": { "type": "text", "value": "held" } }],
+            "save": { "id": "recover_with_changes", "label": "Recover", "ask": "Recover transfer T-1" },
+            "after": {} });
+        SourceView::new(vec![knobas_source::view::ViewSection {
+            id: "page".into(),
+            title: "Recover".into(),
+            count: None,
+            deferred: false,
+            blocks: vec![serde_json::from_value(block).expect("a form")],
+        }])
+    }
+
+    /// A component built before 1.16.0 asks nothing on a form's *Save*,
+    /// names no address after, and declares no action direct only (#2882):
+    /// its form saves as in 1.15.0. A 1.16.0 component keeps all three.
+    #[test]
+    fn a_component_before_1_16_declares_no_direct_only_action_and_no_ask() {
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut view = recovery_form();
+        trim_view(older, &mut view);
+        let json = serde_json::to_value(&view.sections[0].blocks[0]).expect("json");
+        assert_eq!(json.get("after"), None, "{json}");
+        assert_eq!(json["save"].get("ask"), None, "{json}");
+        assert_eq!(json["save"]["label"], "Recover", "the rest kept: {json}");
+        let mut view = recovery_form();
+        trim_view(DIRECT_ONLY_FROM, &mut view);
+        assert_eq!(view, recovery_form());
+
+        let declaring = || {
+            let mut descriptor = crate::placeholder_descriptor();
+            descriptor.source_actions = vec!["recover_with_changes".into()];
+            descriptor.direct_actions =
+                vec![knobas_source::direct::DirectDecl::new("recover_with_changes").only()];
+            descriptor
+        };
+        let mut descriptor = declaring();
+        trim(older, &mut descriptor);
+        assert_eq!(
+            descriptor.direct_actions,
+            [knobas_source::direct::DirectDecl::new(
+                "recover_with_changes"
+            )]
+        );
+        let mut descriptor = declaring();
+        trim(DIRECT_ONLY_FROM, &mut descriptor);
+        assert!(descriptor.direct_only("recover_with_changes"));
+    }
+
+    /// A component built before 1.16.0 draws no loose-file field (spec
+    /// #2879, #2883): the host drops it from its form, the rest kept, as an
+    /// older knobas, which could not read one, never saw it. A 1.16.0
+    /// component keeps it.
+    #[test]
+    fn a_component_before_1_16_draws_no_loose_file_field() {
+        let with_message = || {
+            let mut view = recovery_form();
+            view.each_block_mut(|block| {
+                if let knobas_source::view::Block::Form { fields, .. } = block {
+                    fields.push(
+                        serde_json::from_value(serde_json::json!({ "id": "ordersOut", "label": "ordersOut",
+                            "kind": { "type": "loose_file", "file": { "key": "T-1-m2", "path": "Load/ordersOut" } } }))
+                        .expect("a loose-file field"),
+                    );
+                }
+            });
+            view
+        };
+        let older = Version {
+            major: 1,
+            minor: 15,
+            patch: 0,
+        };
+        let mut view = with_message();
+        trim_view(older, &mut view);
+        let json = serde_json::to_value(&view.sections[0].blocks[0]).expect("json");
+        assert_eq!(json["fields"].as_array().map(Vec::len), Some(1), "{json}");
+        assert_eq!(json["fields"][0]["id"], "status", "{json}");
+        let mut view = with_message();
+        trim_view(LOOSE_FIELDS_FROM, &mut view);
+        assert_eq!(view, with_message());
     }
 }

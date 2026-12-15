@@ -35,17 +35,26 @@
  * A lane's own address (`scope=<lane>`) has a *Settings* tab (#2872, the fixture's 1.15.0 build), read at a minute's
  * pace, drawing the lane's settings as a form (`lane-settings.ts`) with the lane's history beside it (#2876); its *Save*
  * and a version's *Revert…* keep what they set.
+ *
+ * *Recover with changes…* (spec #2879, #2882, the fixture's 1.16.0 build): a waiting transfer's problem block links its
+ * form at `tab=recover`, the step it waits at read-only, its text variables as fields and each message it holds as a
+ * loose-file field (#2883) ({@link recoveryOf}), saved by
+ * `recover_with_changes`, which the page's adapter declares direct only, asking *Recover transfer <key>* and opening
+ * *Overview* once done. Sent directly ({@link fakeYardDirect}), it is refused with the fixture's reason where the
+ * transfer moved on since the form was read, or a message was written again since; done, it runs again, keeping the new
+ * values and each changed message as a new version (`messages.ts`' `fakeRewrite`). A transfer that isn't waiting
+ * answers the form's address with a note.
  */
-import type { Chip, EntryChange, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
-import type { Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
+import type { Chip, DirectAction, EntryChange, FormField, PageAddress, PageRail, RailCount, RailRow, Size, SourceView, Step, TableColumn, TableRow, TimelineChip, Tone, ValueColumn, ViewAction, ViewBlock } from "../../../../ipc/entity";
+import type { DirectReply, Keep, KeepFrom, KindKeeps, PageOlder, ParentKindKeeps, SourceSummary } from "../../../../ipc/sources";
 import { keepSeed, onFakeReset } from "../../fake-seed";
 import { keyOf } from "../../../../time/format";
 import { addressOfWrite } from "../../../../tf/adapter-page/address";
 import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, fakeChannelAction } from "./adapter-channels";
-import { MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
+import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF } from "./lane-settings";
-import { COUNT, TALLY, courseOf, endsOf, filled, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
+import { COUNT, TALLY, courseOf, endsOf, filled, heldBefore, named, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
 export const FIXTURE_PAGE_ROLE = "wasm-fixture:survey-desk";
@@ -769,7 +778,10 @@ function stepsOf(trace: Entry[], one: Transfer, shown: Shown): ViewBlock {
     const loop = steps.at(-1)!;
     loop.tone = span.tone;
     loop.tip = tip(`${name}, steps ${from} to ${to} of ${names.length}`, span);
-    loop.passes!.push({ label: span.label, tone: span.tone, tip: tip(`pass ${span.pass}`, span), state });
+    // A tally's box is only its number (#2962): its tick is left unnamed, and as knobas says *pass 6* itself, its tip
+    // says only how the run ended, on the last.
+    const told = one.about.flow !== TALLY ? tip(`pass ${span.pass}`, span) : span.last + 1 === trace.length ? ends : undefined;
+    loop.passes!.push(unnamed(one.about.flow, { label: span.label, tone: span.tone, ...(told === undefined ? {} : { tip: told }), state }));
   }
   return { type: "steps", steps, ...(shown.part === null ? {} : { window: shown.part.window }) };
 }
@@ -905,11 +917,87 @@ function problemOf(one: Transfer, held: Transfer[], actions: ViewAction[], sourc
   const lane = one.head.facts[0]![1];
   const context =
     others === 0 ? `No other transfer of the ${lane} waits at ${step}.` : others === 1 ? `1 other transfer of the ${lane} waits at ${step}.` : `${others} other transfers of the ${lane} wait at ${step}.`;
-  // Its links (#2847): the message its step read and the answer it got.
-  const links = messageLinks(one.row.key, one.step, stay);
+  // Its links (#2847): the message its step read and the answer it got; a waiting one it holds, its form (#2882).
+  const links = [...messageLinks(one.row.key, one.step, stay), ...(one.state === "waiting" && takes ? [RECOVER_LINK(one.row.key)] : [])];
   if (one.state === "failed") return { type: "problem", heading: step, detail: failedWords(one.about), context, actions, links };
   const [waits, words] = waitingOf(one, held, sourceId);
   return { type: "problem", heading: step, detail: words ?? STOPPED.waiting ?? null, context, actions: takes ? waits : letGo(waits, one.row.key), links };
+}
+
+/** The value of key `tab` that opens a waiting transfer's form of *Recover with changes…* (#2882). */
+export const RECOVER_TAB = "recover";
+
+/** The source action that form's *Save* sends, declared direct only (#2882). */
+export const RECOVER_WITH_CHANGES = "recover_with_changes";
+
+/** The problem block's link to waiting transfer `key`'s form (#2882), as the fixture's `recovery::link`. */
+const RECOVER_LINK = (key: string) => ({ label: "Recover with changes…", path: `transfer/${key}`, state: { tab: [RECOVER_TAB] } });
+
+/** The values a done recovery kept, by transfer key (#2882): the fixture's kept memory. */
+const RECOVERED = new Map<string, Record<string, string>>();
+onFakeReset(() => RECOVERED.clear());
+
+/** The values transfer `key`'s last done recovery kept (#2882); `undefined` for none. */
+export function fakeRecovered(key: string): Readonly<Record<string, string>> | undefined {
+  return RECOVERED.get(key);
+}
+
+/**
+ * What `tab=recover` draws for transfer `one` (#2882), as the fixture's `recovery::view`: while it waits and the yard
+ * holds it (`takes`), a form of the step it waits at, read-only, and its text variables as it holds them now; else a
+ * note saying it isn't waiting.
+ */
+function recoveryOf(sourceId: string, one: Transfer, trace: readonly Entry[], takes: boolean): ViewBlock {
+  const key = one.row.key;
+  if (one.state !== "waiting" || !takes) {
+    return { type: "note", tone: "info", text: `${key} is not waiting at a step, so there is nothing to recover with changes.`, actions: [] };
+  }
+  const step = one.steps[one.step - 1]!;
+  const variables = heldBefore(one.about, trace, trace.length).flatMap((variable): FormField[] => {
+    // A message, a loose-file field (#2883).
+    if (!("text" in variable.value)) return [{ id: variable.name, label: variable.name, kind: { type: "loose_file", file: currentMessageFile(key, one.about.flow, variable.value.message) } }];
+    const value = variable.value.text;
+    const kind = value.length > 80 || value.includes("\n") ? ("long_text" as const) : ("text" as const);
+    return [{ id: variable.name, label: variable.name, ...(variable.local === null ? {} : { description: `Local to ${variable.local}` }), kind: { type: kind, value } }];
+  });
+  return {
+    type: "form",
+    item: one.row.entity ?? `${sourceId}:${key}`,
+    title: `Recover ${key} at ${step}`,
+    fields: [{ id: "waitsAt", label: "Waits at", read_only: true, kind: { type: "text", value: step } }, ...variables],
+    save: { id: RECOVER_WITH_CHANGES, label: "Recover", ask: `Recover transfer ${key}` },
+    after: {},
+  };
+}
+
+/**
+ * A source action sent directly to the yard (#2882): *Recover with changes…*, as the fixture's `recovery::recover`,
+ * refused with the fixture's reason where the transfer no longer waits at the step the form was read at; done, it runs
+ * again and keeps the new values. `null` for any other, which the caller answers.
+ */
+export function fakeYardDirect(action: DirectAction): DirectReply | null {
+  if (action.id !== RECOVER_WITH_CHANGES) return null;
+  const key = keyOf(action.entity);
+  const found = transfers(Date.now(), "").find((one) => one.row.key === key);
+  if (found === undefined) return { kind: "refused", reason: `The yard no longer holds ${key}.` };
+  if (found.state !== "waiting") return { kind: "refused", reason: `${key} is ${found.state} now, not waiting: it moved on since the form was read.` };
+  const step = found.steps[found.step - 1]!;
+  const read = action.fields.find((field) => field.id === "waitsAt");
+  const at = read?.kind === "plain" ? read.read : undefined;
+  if (at !== step) return { kind: "refused", reason: `${key} waits at ${step} now, not at ${at ?? "the step the form was read at"}: it moved on since the form was read.` };
+  // Each message as handed back (#2883): the version read is still the one its variable holds, else refused; a changed one
+  // is written again.
+  const messages = action.fields.flatMap((field) => (field.kind === "bytes" ? [{ ...field, bytes: field.edited === null ? null : Uint8Array.from(atob(field.edited), (c) => c.charCodeAt(0)) }] : []));
+  for (const message of messages) {
+    const refused = fakeRewrite(key, message.id, message.read, null, false);
+    if (refused !== null) return { kind: "refused", reason: refused };
+  }
+  for (const message of messages) fakeRewrite(key, message.id, message.read, message.bytes, true);
+  const values: Record<string, string> = {};
+  for (const field of action.fields) if (field.kind === "plain" && field.id !== "waitsAt") values[field.id] = field.edited;
+  RECOVERED.set(key, values);
+  HOLDS.set(key, "running");
+  return { kind: "done", line: null };
 }
 
 /**
@@ -998,6 +1086,10 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
             ? trace === null
               ? []
               : diagramOf(found.about.flow, trace)
+            : tab === RECOVER_TAB
+              ? trace === null
+                ? []
+                : [recoveryOf(sourceId, found, trace, takes)]
             : [...overview, shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part)]),
   ]);
 }

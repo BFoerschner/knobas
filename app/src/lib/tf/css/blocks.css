@@ -126,7 +126,7 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-pv section > .tf-blk > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt) { margin-block: 12px; }
 .tf-pv section > .tf-blk > .tf-fhead + .tf-item-facts { margin-block: 0 4px; }
 @media (max-width: 900px) { .tf-pv { --page-inset: 16px; } }
-.tf-main.tf-zen .tf-pv:has(.tf-filelist-view) { --page-inset: 0px; }
+.tf-main.tf-zen .tf-pv:has(.tf-filelist-view, .tf-bform-open) { --page-inset: 0px; }
 .tf-pv .tf-pl-list { overflow-y: scroll; background: var(--sheet); }
 @media (max-width: 1240px) { .tf-pv { grid-template-columns: var(--side-page-rail, 240px) minmax(0, 1fr); } }
 @media (max-width: 900px) { .tf-pv { grid-template-columns: 1fr; height: auto; } }
@@ -611,6 +611,19 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-bform-grid.tf-formgrid > span.tf-bform-desc { grid-column: 2; margin-top: -4px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 .tf-bform-grid.tf-formgrid > span.tf-bform-wide { grid-column: 1 / -1; }
 .tf-bform-grid.tf-formgrid > .tf-bform-f > input[aria-invalid="true"] { border-color: var(--err); }
+/* A loose-file field (#2883): its path, size, set and *Edit* where a field's control stands, what it says under them
+   (`.tf-bform-desc`), and once opened the shared editor (`.tf-editor`, in `branches.css`) across the form, as tall as
+   the message and at least a few lines, not the Code page's 420px; in Zen (#2884) the Code page's floor again. *View*
+   and *Show changes* (#2884) stand in the editor's place, the editor kept under them, hidden (`.tf-bform-edit`). */
+.tf-bform-grid.tf-formgrid > .tf-bform-lbl { font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); }
+.tf-bform-f > .tf-bform-path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
+.tf-bform-grid.tf-formgrid > .tf-bform-loose { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tf-bform-edit:not([hidden]) { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+:is(.tf-bform-loose, .tf-bform-edit) > p { margin: 0; }
+.tf-bform-edit > .tf-bform-bad { color: var(--err); font-weight: 600; font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-bform-edit > .tf-bform-offer { display: flex; align-items: center; gap: 8px; }
+.tf-bform-loose .tf-editor textarea { min-height: calc(6 * 1.6em + 16px); }
+.tf-main.tf-zen .tf-bform-loose .tf-editor textarea { min-height: 420px; }
 /* The foot: what the form says (`.tf-bform-say`), why *Save* is off just left of the buttons, a control gap from them as
    a dialog's footer has it, then the buttons. What the form says keeps 12 px from what follows it. A line that runs long
    wraps under itself; the buttons stay at the top. */

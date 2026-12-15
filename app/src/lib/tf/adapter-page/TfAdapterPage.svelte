@@ -92,6 +92,7 @@
   import { PageRails, pickedLine, railBehind, RailMemory, railTree } from "./rail.svelte";
   import TfPageRail from "./TfPageRail.svelte";
   import TfKeepDialog from "./TfKeepDialog.svelte";
+  import TfDialog from "../settings/TfDialog.svelte";
   import TfRailBar from "../TfRailBar.svelte";
   import TfScroller from "../TfScroller.svelte";
   import TfSideEdge from "../TfSideEdge.svelte";
@@ -521,12 +522,21 @@
     const action: DirectAction = call.item === null ? { id: call.id, entity: addressTarget(one.id, at), address: at, fields: call.fields } : { id: call.id, entity: call.item, fields: call.fields };
     const send = async (): Promise<DirectReply> => {
       const why = reads.failed ?? unanswered.get(one.id) ?? null;
-      if (why !== null) throw new NotSent(`${one.display_name || one.id} did not answer, so nothing was ${call.writes === true ? "saved" : "tested"}: ${why}`);
+      if (why !== null) throw new NotSent(`${one.display_name || one.id} did not answer, so ${call.unsent ?? `nothing was ${call.writes === true ? "saved" : "tested"}`}: ${why}`);
       return ports.directAction(action);
     };
     const reply = await heldInFlight(one.id, send, call.signal);
     if (call.writes === true) watch.press();
     return reply;
+  }
+
+  /** A form's ask while it is open (#2882): what it says and how the form hears the answer. */
+  let formAsk = $state<{ title: string; body: string; primary: string; answer: (yes: boolean) => void } | null>(null);
+
+  /** Close the ask with the reader's answer. */
+  function answerAsk(yes: boolean): void {
+    formAsk?.answer(yes);
+    formAsk = null;
   }
 
   const host: BlockHost = {
@@ -540,6 +550,7 @@
       href: (key, values) => pageHash(section, source?.id ?? sourceId ?? "", place.path, withState(place.state, key, values)),
       go: (key, values, replace = false) => go(withState(place.state, key, values), replace),
       hrefAt: (state) => pageHash(section, source?.id ?? sourceId ?? "", place.path, state),
+      openAt: (state) => go(state, false),
       enter: (key, values, replace = false) => {
         const state = withState(place.state, key, values);
         if (page !== undefined && source !== undefined) entered = JSON.stringify([source.id, { page: page.role, path: place.path, state }]);
@@ -555,6 +566,8 @@
     act: (action, on) => writes.act(action, on),
     echo: (actions, on) => writes.echoAt(actions, on),
     direct: sendDirect,
+    directOnly: (id) => page?.direct_only.includes(id) ?? false,
+    confirm: (ask) => new Promise((answer) => (formAsk = { ...ask, answer })),
     bulk: (action, items, picked, queued) => writes.actAll(action, items, picked, queued),
     openRow: (rows, at, table, state = {}) => {
       const row = rows[at];
@@ -857,6 +870,18 @@
     onqueued={(write) => writes.queued(open, write)}
     onclose={() => (writes.dialog = null)}
   />
+{/if}
+
+{#if formAsk !== null}
+  {@const ask = formAsk}
+  <!-- A form's ask (#2882), drawn by the page as a write's dialog is: confirmed, the form sends; *Cancel* keeps the edit. -->
+  <TfDialog title={ask.title} onclose={() => answerAsk(false)}>
+    {#snippet body()}<p>{ask.body}</p>{/snippet}
+    {#snippet footer()}
+      <button type="button" class="tf-btn tf-ghost" onclick={() => answerAsk(false)}>Cancel</button>
+      <button type="button" class="tf-btn tf-primary" onclick={() => answerAsk(true)}>{ask.primary}</button>
+    {/snippet}
+  </TfDialog>
 {/if}
 
 {#if writes.bulk !== null}

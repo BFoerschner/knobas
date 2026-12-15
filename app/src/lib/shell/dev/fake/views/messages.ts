@@ -15,7 +15,13 @@
  * mirror behind it); and `ackIn`, gone and never kept.
  *
  * At the frame budget's scale (`?fake-page-message=<n>`, #2853) the invoice holds n lines of goods after its
- * attachment, a message to scroll.
+ * attachment, a message to scroll. Past the yard's own limit, 1 MiB as the fixture's `LIMIT`, a message is answered
+ * *too large* with its size.
+ *
+ * **Written again by a recovery** (spec #2879, #2883), as the fixture's `messages::rewrite`: *Recover with changes…*
+ * hands a message back as bytes, and where they differ from the version read the fake keeps them as a new version,
+ * `<key>-r<n>`, which the variable holds from then on ({@link currentMessageFile}) and *Messages* lists after the flow's,
+ * following the version before it.
  */
 import { onFakeReset } from "../../fake-seed";
 import type { FileListEntry, LooseFile, PageLink, PipeRun, PipeStep, TimelineChip, ViewBlock, ViewWindow } from "../../../../ipc/entity";
@@ -52,6 +58,13 @@ const MESSAGES: readonly Message[] = [
 /** The keys of the late messages whose bytes were read, in this fake's life: what the fixture keeps in its memory. */
 const learned = new Set<string>();
 onFakeReset(() => learned.clear());
+
+/** The versions a recovery wrote of each message, by the key it was written under first (#2883). */
+const rewritten = new Map<string, Uint8Array[]>();
+onFakeReset(() => rewritten.clear());
+
+/** The most a message the yard hands over may hold: 1 MiB, as the fixture's `LIMIT`. */
+const LIMIT = 1024 * 1024;
 
 /** The goods a long invoice's lines name, in turn. */
 const GOODS = ["Lashing rod, galvanised", "Twistlock, semi-automatic", "Turnbuckle, 70 t", "Reefer plug cover", "Corner casting guard"];
@@ -106,6 +119,41 @@ export function messageFile(transfer: string, flow: string, place: number): Loos
   };
 }
 
+/** The key of the `n`th version of transfer `transfer`'s message at `place`, the 0th as the flow wrote it (#2883). */
+const versionKey = (transfer: string, place: number, n: number) => (n === 0 ? `${transfer}-m${place}` : `${transfer}-m${place}-r${n}`);
+
+/** The `n`th version (from 1) a recovery wrote of transfer `transfer`'s message at `place`, following the one before it. */
+function rewrittenFile(transfer: string, flow: string, place: number, n: number): LooseFile {
+  const message = MESSAGES[place - 1]!;
+  const bytes = rewritten.get(versionKey(transfer, place, 0))![n - 1]!;
+  return { key: versionKey(transfer, place, n), path: `${flow}/${message.name}`, content_type: message.contentType, size: bytes.length, unchanging: true, follows: versionKey(transfer, place, n - 1) };
+}
+
+/** The loose file the variable of transfer `transfer` holds now for its message at `place` (#2883): its last version. */
+export function currentMessageFile(transfer: string, flow: string, place: number): LooseFile {
+  const n = rewritten.get(versionKey(transfer, place, 0))?.length ?? 0;
+  return n === 0 ? messageFile(transfer, flow, place) : rewrittenFile(transfer, flow, place, n);
+}
+
+/**
+ * A recovery's message (#2883), as the fixture's `messages::rewrite`: variable `name` of transfer `transfer` handed back
+ * as `read`, the key the form was read with, and `edited`, its bytes. The fixture's reason where the variable holds
+ * another version now; else, where the bytes differ from the version read, they are kept as a new one. `null` once done.
+ * `write` false only checks.
+ */
+export function fakeRewrite(transfer: string, name: string, read: string, edited: Uint8Array | null, write: boolean): string | null {
+  const place = [...MESSAGES.keys()].reverse().map((at) => at + 1).find((at) => MESSAGES[at - 1]!.name === name && read.startsWith(versionKey(transfer, at, 0)));
+  if (place === undefined) return `${transfer} holds no message ${name} keyed ${read}.`;
+  const versions = rewritten.get(versionKey(transfer, place, 0)) ?? [];
+  const now = versionKey(transfer, place, versions.length);
+  if (read !== now) return `${name} of ${transfer} is ${now} now, not ${read}: it was written again since the form was read.`;
+  if (!write || edited === null) return null;
+  const last = versions.length === 0 ? decoded(MESSAGES[place - 1]!) : versions[versions.length - 1]!;
+  if (last.length === edited.length && last.every((byte, at) => byte === edited[at])) return null;
+  rewritten.set(versionKey(transfer, place, 0), [...versions, edited]);
+  return null;
+}
+
 /** A page address's view state. */
 export type ViewState = Record<string, string[]>;
 
@@ -126,6 +174,13 @@ export function messagesOf(transfer: string, flow: string, steps: readonly strin
     file: messageFile(transfer, flow, place),
     line: `Written by ${steps[writerOf(flow, place).step - 1] ?? "Start"}`,
   }));
+  // What a recovery wrote again (#2883), after the flow's, each following the version before it.
+  if (part === null) {
+    for (const place of MESSAGES.keys()) {
+      const versions = rewritten.get(versionKey(transfer, place + 1, 0))?.length ?? 0;
+      for (let n = 1; n <= versions; n += 1) files.push({ file: rewrittenFile(transfer, flow, place + 1, n), line: "Written by Recover with changes" });
+    }
+  }
   if (failed && (part === null || part.window.last + 1 === part.window.total)) {
     const line = `Written by ${steps.at(-1) ?? "Start"}`;
     files.push(
@@ -246,9 +301,19 @@ function otherAt(path: string, key: string): Uint8Array | null {
 export function fakeLooseBytes(path: string, file: LooseFile): Uint8Array {
   const other = otherAt(path, file.key);
   if (other !== null) return other;
+  // A version a recovery wrote again (#2883).
+  const again = /^(.*)-r(\d+)$/.exec(file.key);
+  const versions = again === null ? undefined : rewritten.get(again[1]!);
+  if (again !== null && versions !== undefined) {
+    const bytes = versions[Number(again[2]) - 1];
+    if (bytes !== undefined) return frameLoose({ outcome: "read" }, bytes);
+  }
   const message = messageAt(path, file.key);
   if (message.late === true) learned.add(file.key);
-  return frameLoose({ outcome: "read" }, bytesOf(message));
+  const bytes = bytesOf(message);
+  // Past the yard's own limit, as the fixture's: too large, with its size, and nothing read.
+  if (bytes.length > LIMIT) return frameLoose({ outcome: "too_large", size: bytes.length, cap: null });
+  return frameLoose({ outcome: "read" }, bytes);
 }
 
 /**

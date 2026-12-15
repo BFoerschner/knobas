@@ -283,13 +283,20 @@ export function suggestion(file: { binary: boolean; text: string }, bytes: Uint8
 const KNOWN_BY_HEAD = new Set<Sniffed["kind"]>(["pdf", "zip", "gzip", "zstd"]);
 
 /**
+ * Whether `bytes` are a format the viewer knows by its first bytes (#2841): an image but SVG, a PDF, a zip, gzip, zstd.
+ * Such bytes are no text: never offered a character set, and a loose-file field never edits them (#2883).
+ */
+export function knownByHead(bytes: Uint8Array): boolean {
+  const head = sniffBytes(bytes.subarray(0, 16));
+  return head !== null && (KNOWN_BY_HEAD.has(head.kind) || (head.kind === "image" && head.mime !== "image/svg+xml"));
+}
+
+/**
  * Whether bytes are text in a single-byte character set (#2841): not valid UTF-8, no NUL byte anywhere, and not a
  * format the viewer knows by its first bytes (an image, a PDF, a zip, gzip, zstd). An SVG is text and is offered.
  */
 function readsAsWindows1252(bytes: Uint8Array): boolean {
-  if (isBinary(bytes)) return false;
-  const head = sniffBytes(bytes.subarray(0, 16));
-  if (head !== null && (KNOWN_BY_HEAD.has(head.kind) || (head.kind === "image" && head.mime !== "image/svg+xml"))) return false;
+  if (isBinary(bytes) || knownByHead(bytes)) return false;
   try {
     new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     return false;

@@ -7,6 +7,7 @@
 
 import type { Step, Tone } from "../ipc/entity";
 import { counted, thousands } from "./counted";
+import { labelOrPass } from "./pass-name";
 
 /**
  * How a segment is drawn: `err` failed, `run` running, `ok` passed, `wait` not
@@ -67,7 +68,11 @@ export function blockSegments(steps: readonly Step[], part = false): BlockSegmen
     const last = step.passes?.at(-1);
     if (step.passes === undefined || last === undefined) return { name: step.name, state: TONE_SEGMENT[step.tone], tip: step.tip, x, width, step };
     const ran = `${counted(step.passes.length, "pass", "passes", thousands)}${part ? " shown" : ""}`;
-    const passes = step.passes.map(({ label, tone, tip }) => ({ state: TONE_SEGMENT[tone], tip: tip === undefined ? label : `${label}: ${tip}` }));
+    // A tick the adapter leaves unnamed is *pass 87*, by the number it hands (#2962).
+    const passes = step.passes.map((pass) => {
+      const told = labelOrPass(pass);
+      return { state: TONE_SEGMENT[pass.tone], tip: pass.tip === undefined ? told : `${told}: ${pass.tip}` };
+    });
     return { name: `${step.name} · ${ran}`, state: TONE_SEGMENT[last.tone], tip: step.tip, x, width, step, passes };
   });
 }

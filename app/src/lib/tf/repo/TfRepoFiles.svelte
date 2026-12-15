@@ -10,9 +10,9 @@
   (#844) opens the file in the checkout, with an application's file command.
 
   *Edit* (#845, R-8.6) is the file's address under `edit/`: the file turns
-  into an editor with line numbers under the banner that the commit goes to
-  the source and the checkout is never written, and *Commit change…* opens
-  `TfCommitFile`. Only a file the source gave a blob sha for (#883) can be
+  into the shared editor (`TfTextEditor`, #2881) under the banner that the
+  commit goes to the source and the checkout is never written, and *Commit
+  change…* opens `TfCommitFile`. Only a file the source gave a blob sha for (#883) can be
   edited, since that is what the commit is checked against; a binary or cut
   file cannot either, and *Edit* says why. A commit queued this session is a
   banner on the file, its echo (`tf/queued.svelte.ts`, #2105): *queued*, then
@@ -177,6 +177,7 @@
     type MadeIndex,
   } from "./file-tree";
   import TfFileMore from "./TfFileMore.svelte";
+  import TfTextEditor from "../TfTextEditor.svelte";
   import TfFolderRender, { ipcFolderRenderPorts, type FolderRenderPorts } from "../render/TfFolderRender.svelte";
   import TfMadeBar from "../render/TfMadeBar.svelte";
   import TfMadeOpenIn from "../openin/TfMadeOpenIn.svelte";
@@ -1696,8 +1697,6 @@
   /** The editor's text, `null` until the reader types: the file as read. */
   let draft = $state<string | null>(null);
   const text = $derived(draft ?? file?.text ?? "");
-  const lineCount = $derived(text.split("\n").length);
-  const numbers = $derived(Array.from({ length: lineCount }, (_, n) => n + 1).join("\n"));
   let committing = $state(false);
 
   // Leaving the edit drops what was typed, as *Cancel* does.
@@ -2774,16 +2773,7 @@
       <div class="tf-banner tf-info">
         <span>The edit is committed to <span class="tf-mono">{branch}</span> on {sourceName(source)}. Your local checkout is never written to.</span>
       </div>
-      <div class="tf-editor">
-        <div class="tf-nums" aria-hidden="true">{numbers}</div>
-        <textarea
-          spellcheck="false"
-          rows={lineCount}
-          aria-label="Edit {file.path}"
-          value={text}
-          oninput={(event) => (draft = (event.currentTarget as HTMLTextAreaElement).value)}
-        ></textarea>
-      </div>
+      <TfTextEditor {text} label="Edit {file.path}" onedit={(typed) => (draft = typed)} />
     {:else if shown === null && listings[""] !== undefined}
       <div class="tf-empty"><p>Pick a file in the tree.</p></div>
     {:else if fileSection === MISSING && renderedNow !== null}

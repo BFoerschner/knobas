@@ -51,6 +51,8 @@ use crate::IpcError;
 ///   difference between an interface that lies and one that does not.
 ///   A keychain that will not open says nothing about what the instance
 ///   offers, so an op the kind's roles allow is queued then (#1944);
+/// * a source action the adapter declares **direct only** (#2882), which a
+///   form sends directly and nothing queues;
 /// * a `CreateMonitor` whose name has a create on its way to the same source
 ///   (#1959, `assets::newest_create_on_its_way`), one held as unconfirmed
 ///   included (#1966): Uptime Kuma takes a second monitor of a name it has.
@@ -901,6 +903,18 @@ pub(crate) async fn submittable(
     // the source's adapter brings, the address goes to the adapter as a read
     // of it is handed (only the keys its page names), and the target is the
     // address's own under the source, so the queue orders it by the place.
+    // **A direct-only action is never queued** (spec #2879, #2882): a form
+    // sends it directly, and a queued one would rest in the queue with every
+    // value it carries.
+    if let WriteOp::SourceAction { id, .. } = &op
+        && template.direct_only(id)
+    {
+        return Err(IpcError::invalid(format!(
+            "source {:?} declares the source action {id:?} direct only: it is sent directly, never \
+             queued",
+            source.id
+        )));
+    }
     let pressed_on = op.address();
     if let WriteOp::SourceAction {
         entity: target,

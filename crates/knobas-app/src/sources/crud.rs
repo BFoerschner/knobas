@@ -1678,11 +1678,25 @@ pub async fn installed_pages(
     registry: &dyn AdapterRegistry,
 ) -> Result<Vec<super::InstalledPage>, sqlx::Error> {
     type ItemPaths = std::collections::BTreeMap<String, String>;
-    let declared: Vec<(String, knobas_source::role::RolePage, String, ItemPaths)> = registry
+    type Declared = (
+        String,
+        knobas_source::role::RolePage,
+        String,
+        ItemPaths,
+        Vec<String>,
+    );
+    let declared: Vec<Declared> = registry
         .descriptors()
         .into_iter()
         .flat_map(|template| {
             let kind = template.adapter_kind;
+            // The source actions it declares direct only (#2882).
+            let direct_only: Vec<String> = template
+                .direct_actions
+                .iter()
+                .filter(|decl| decl.only)
+                .map(|decl| decl.id.clone())
+                .collect();
             let opening: Vec<(String, knobas_source::page::OpensAt)> = template
                 .payload_paths
                 .into_iter()
@@ -1694,7 +1708,13 @@ pub async fn installed_pages(
                     .filter(|(_, opens)| opens.page == claim.role)
                     .map(|(kind, opens)| (kind.clone(), opens.path.clone()))
                     .collect();
-                Some((claim.role, claim.page?, kind.clone(), item_paths))
+                Some((
+                    claim.role,
+                    claim.page?,
+                    kind.clone(),
+                    item_paths,
+                    direct_only.clone(),
+                ))
             })
         })
         .collect();
@@ -1712,7 +1732,7 @@ pub async fn installed_pages(
         .iter()
         .zip(scopes)
         .map(
-            |((role, page, adapter_kind, item_paths), scope)| super::InstalledPage {
+            |((role, page, adapter_kind, item_paths, direct_only), scope)| super::InstalledPage {
                 role: role.clone(),
                 name: page.name.clone(),
                 adapter_kind: adapter_kind.clone(),
@@ -1725,6 +1745,7 @@ pub async fn installed_pages(
                         display_name: row.display_name.clone(),
                     })
                     .collect(),
+                direct_only: direct_only.clone(),
                 item_paths: item_paths.clone(),
                 hidden: hidden.contains(role),
             },
@@ -1839,7 +1860,9 @@ pub const NO_ANSWER: &str = "No answer from the source: it may have been stored"
 /// write** (a declaration that is no check, #2875) that answers done has its
 /// target item refreshed before the answer, waiting behind a run in flight,
 /// as `passwords_write` writes its answer into the mirror, with no run after
-/// it; the shell then reads its view again. A form that targets its page
+/// it, and where it has not come to rest, followed until it does, as after a
+/// queued write's read-back (#2882); the shell then reads its view again. A
+/// form that targets its page
 /// address names no item, so nothing is refreshed for it. A refresh that
 /// fails leaves the answer done: the write landed. It runs in the
 /// interactive lane, the default, as a person's.
@@ -1878,6 +1901,11 @@ pub async fn direct_action(
                 if let Err(error) = read {
                     tracing::warn!(entity = %entity, %error, "the direct write's target was not read back");
                 }
+                // An item that has not come to rest is followed until it
+                // does, as after a queued write's read-back (#2882): a
+                // recovered transfer walks on by the clock.
+                let source = super::effects::source_of(&entity);
+                super::follow_run::follow_if_unrested(scheduler, source, &entity).await;
             }
             Ok(DirectReply::Done { line })
         }

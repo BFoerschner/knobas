@@ -170,6 +170,8 @@ async fn a_lane_s_test_crosses_with_its_secret_and_answers_its_line_or_its_reaso
         [
             DirectDecl::new("test_lane_settings").checking(),
             DirectDecl::new("save_lane_settings"),
+            // A waiting transfer's *Recover with changes…* (#2882).
+            DirectDecl::new("recover_with_changes").only(),
         ]
     );
     assert_eq!(

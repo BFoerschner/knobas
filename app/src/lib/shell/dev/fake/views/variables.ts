@@ -464,6 +464,13 @@ export function valueOf(transfer: string, flow: string, held: HeldValue, stay: V
   return held.text.length > VALUE_TEXT ? { type: "text", text: held.text.slice(0, VALUE_TEXT), cut: true } : { type: "text", text: held.text };
 }
 
+/** A tally's box is only its number (#2962): its pass is left unnamed and hands it, as the fixture's 1.16.0 build. */
+export function unnamed<T extends { label?: string; number?: string }>(flow: string, pass: T): T {
+  if (flow !== TALLY) return pass;
+  const { label, ...rest } = pass;
+  return { ...rest, number: label } as T;
+}
+
 /**
  * Transfer `transfer`'s *Variables* tab (#2862), as the fixture's `variables::values_by_step`: the writes of `trace`, its
  * whole one, a column a step and a column a pass; of a long trace the entries the address shows (`first` to before `end`,
@@ -484,7 +491,7 @@ export function valuesByStepOf(transfer: string, about: About, trace: readonly E
     columns: stepsOf(about.flow, spans, trace).map(({ span, loop, passes }) => ({
       ...column(span),
       ...run.describe(span.first),
-      ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...column(pass), ...run.times(pass.first) })) }),
+      ...(loop === undefined ? {} : { loop, passes: passes.map((pass) => ({ ...unnamed(about.flow, column(pass)), ...run.times(pass.first) })) }),
       // Whatever passes the window holds: the loop of the whole run keeps them, and writes them in this window too.
       ...(loop === undefined || passes.length === 0 ? {} : run.keepsAt(span.first)),
     })),

@@ -227,6 +227,83 @@ fn the_view_mode_fails_a_view_that_breaks_a_clause_naming_the_clause_and_the_add
     }
 }
 
+/// The local check fails a view that breaks a clause 1.16.0 added (#2885),
+/// naming the clause, the address and the fault, and nothing else: clause
+/// 49's ask with no words, an address after on a key the page doesn't name,
+/// and a queued button offering an action declared direct only; clause 50's
+/// loose-file field with a blank path, and one on a form whose *Save* is
+/// queued.
+#[test]
+fn the_view_mode_fails_a_view_that_breaks_direct_only_or_a_loose_file_field() {
+    for (breaks, said) in [
+        (
+            "ask_blank",
+            "clause 49: the save of form \"Lane settings\" has an ask with no words",
+        ),
+        (
+            "after_key",
+            "clause 49: form \"Lane settings\" names an address after that sets key \"nowhere\"",
+        ),
+        (
+            "only_queued",
+            "clause 49: an actions block offers source action \"recover_with_changes\", which the \
+             descriptor declares direct only",
+        ),
+        (
+            "loose_path_blank",
+            "clause 50: loose-file field \"gateLog\" of form \"Lane settings\" names loose file \
+             \"gate-log\" with a blank path",
+        ),
+        (
+            "loose_save_queued",
+            "clause 50: form \"Lane settings\" holds the loose-file field \"gateLog\" and is saved by \
+             source action \"revert_lane_settings\", which the descriptor does not declare as a \
+             direct write",
+        ),
+    ] {
+        let dir = yard_release(
+            &format!("views-{breaks}"),
+            serde_json::json!({ "breaks_view": breaks }),
+        );
+        let out = run_views(&dir);
+        let stderr = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{breaks}: {stderr}");
+        // One fault for each lane's *Settings* tab, and no other.
+        let faults: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.starts_with("  "))
+            .collect();
+        assert!(
+            !faults.is_empty()
+                && faults.iter().all(|fault| fault.contains(said)
+                    && fault.contains(r#""tab": ["settings"]"#)
+                    && fault.contains("page_view of ")),
+            "{breaks}: {stderr}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// An action declared direct only is named as one that is never queued
+/// (#2885): the fixture's *Recover*, which only its recovery form's *Save*
+/// sends.
+#[test]
+fn a_passing_adapter_names_an_action_it_sends_only_directly() {
+    let dir = release_of(
+        "direct-only",
+        None,
+        &knobas_wasm_host::fixture_component(),
+        &knobas_wasm_host::INTERFACE_VERSION.to_string(),
+    );
+    let out = run(&dir.join("knobas-adapter.json"));
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let line =
+        "source action recover_with_changes is sent only directly, as a write, and never queued";
+    assert!(stdout.lines().any(|said| said == line), "{line}: {stdout}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// An instance the check can't read fails it, naming the address it
 /// couldn't read: a check that read no view passed none.
 #[test]

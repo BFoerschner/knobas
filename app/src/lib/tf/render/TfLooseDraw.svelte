@@ -57,9 +57,10 @@
     piped: (file: LooseFile, steps: PipeStep[]) => Promise<PipeRun>;
     /**
      * *Download* (#2849): what `steps` gave, saved to the Downloads folder by the backend under `name`, or the last
-     * part of the name the run gives where there is none (the value viewer's names its own); answers the path.
+     * part of the name the run gives where there is none (the value viewer's names its own); answers the path. Absent,
+     * no *Download* is drawn: a form's *View* of a message as edited (#2884) saves nothing of the edit.
      */
-    save: (file: LooseFile, steps: PipeStep[], name?: string, version?: number) => Promise<string>;
+    save?: (file: LooseFile, steps: PipeStep[], name?: string, version?: number) => Promise<string>;
     /**
      * Where *Run…* runs a command on a loose file (#2851): its source's id and name, and the address the view answered
      * for (`null` while there is none). Absent, no *Run…* is drawn.
@@ -326,8 +327,10 @@
     return pipeRefused === null ? null : "The pipeline could not read the file: nothing to save";
   });
   async function download() {
+    const save = reads.save;
+    if (save === undefined) return;
     try {
-      const saved = await reads.save(file, $state.snapshot(chain) ?? [], undefined, version);
+      const saved = await save(file, $state.snapshot(chain) ?? [], undefined, version);
       push({ text: `Saved ${saved.slice(Math.max(saved.lastIndexOf("/"), saved.lastIndexOf("\\")) + 1)} to Downloads` });
     } catch (cause) {
       push({ text: `Could not save it: ${ipcErrorMessage(cause)}`, tone: "err" });
@@ -351,7 +354,8 @@
       const of = untrack(() => file);
       return (inFile: string) => {
         const named = { ...of, path: inFile };
-        return { run: (chain: PipeStep[]) => reads.piped(named, chain), save: (chain: PipeStep[], name: string) => reads.save(named, chain, name) };
+        const save = reads.save;
+        return { run: (chain: PipeStep[]) => reads.piped(named, chain), save: save === undefined ? null : (chain: PipeStep[], name: string) => save(named, chain, name) };
       };
     },
   };
@@ -391,7 +395,9 @@
       {#if heading !== null && heading.pipeline}
         <button type="button" class="tf-btn tf-sm" disabled={head === null} bind:this={pipeFace} onclick={() => (edited = [])}>Pipeline</button>
       {/if}
-      <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? (compared ? "Save this version's output to Downloads" : "Save what it shows to Downloads")} onclick={() => void download()}>Download</button>
+      {#if reads.save !== undefined}
+        <button type="button" class="tf-btn tf-sm" disabled={notSaved !== null} title={notSaved ?? (compared ? "Save this version's output to Downloads" : "Save what it shows to Downloads")} onclick={() => void download()}>Download</button>
+      {/if}
       {#if runTarget !== null && reads.runs !== undefined}
         <TfRunMenu entityId={reads.runs.source} repo={reads.runs.name} target={runTarget} checkout={null} off={read.kind === "reading" ? "The file is still being read" : read.kind !== "read" ? "Nothing was read to run a command on" : null} />
       {/if}

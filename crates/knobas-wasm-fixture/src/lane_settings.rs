@@ -188,7 +188,7 @@ impl Settings {
                 let now = if gate { "set" } else { "not set" };
                 format!("{GATE_LABEL} {SINCE}: it is {now} now")
             }),
-            DirectField::Secret { .. } => None,
+            DirectField::Secret { .. } | DirectField::Bytes { .. } => None,
         })
     }
 
@@ -637,7 +637,14 @@ pub(crate) fn widen(tab: &mut Value, fields: usize, now: i64) {
 /// `form_ids`, its *Note* field's id `name` like the field before it, and
 /// `secret_save_queued`, its *Save* [`REVERT`], declared but not direct,
 /// both clause 46; `problem_heading`, a problem block after it with a blank
-/// heading, clause 37. Anything else, or no lane's form, leaves it as it is.
+/// heading, clause 37. From the 1.16.0 build (#2885), clause 49: `ask_blank`,
+/// its *Save* asking with no words; `after_key`, an address after that sets
+/// a key the page doesn't name; `only_queued`, an actions block after it
+/// offering *Recover*, which the descriptor declares direct only. And clause
+/// 50: `loose_path_blank`, a loose-file field with a blank path added to it;
+/// `loose_save_queued`, its gate code swapped for a loose-file field and its
+/// *Save* [`REVERT`], which is queued. Anything else, or no lane's form,
+/// leaves it as it is.
 pub(crate) fn broken(blocks: &mut Vec<Value>, breaks: Option<&str>) {
     let Some(tab) = blocks.last_mut().filter(|tab| tab["type"] == "side_panel") else {
         return;
@@ -648,8 +655,40 @@ pub(crate) fn broken(blocks: &mut Vec<Value>, breaks: Option<&str>) {
         Some("problem_heading") => blocks.push(json!({
             "type": "problem", "heading": " ", "detail": "The lane's gate is stuck.",
         })),
+        #[cfg(since_1_16)]
+        Some("ask_blank") => tab["main"]["save"]["ask"] = json!(" "),
+        #[cfg(since_1_16)]
+        Some("after_key") => tab["main"]["after"] = json!({ "nowhere": ["1"] }),
+        #[cfg(since_1_16)]
+        Some("only_queued") => blocks.push(json!({
+            "type": "actions",
+            "actions": [{
+                "write_op": "source_action", "label": "Recover", "fields": [], "confirm": null,
+                "values": { "id": crate::recovery::RECOVER_WITH_CHANGES },
+            }],
+        })),
+        #[cfg(since_1_16)]
+        Some("loose_path_blank") => {
+            if let Some(fields) = tab["main"]["fields"].as_array_mut() {
+                fields.push(loose_field(" "));
+            }
+        }
+        #[cfg(since_1_16)]
+        Some("loose_save_queued") => {
+            tab["main"]["fields"][6] = loose_field("Lanes/gateLog");
+            tab["main"]["save"]["id"] = json!(REVERT);
+        }
         _ => {}
     }
+}
+
+/// A loose-file field naming the lane's gate log at `path`, for [`broken`].
+#[cfg(since_1_16)]
+fn loose_field(path: &str) -> Value {
+    json!({
+        "id": "gateLog", "label": "Gate log",
+        "kind": { "type": "loose_file", "file": { "key": "gate-log", "path": path } },
+    })
 }
 
 /// A save's `fields` with the bays of a form widened to `form_fields`
@@ -822,6 +861,9 @@ pub(crate) fn save(
                 changed.insert(id.clone(), edited.clone());
             }
             DirectField::Plain { .. } => {}
+            DirectField::Bytes { id, .. } => {
+                return refused(format!("a lane's settings hold no loose file {id:?}"));
+            }
         }
     }
     if code.is_some_and(|code| code.expose().trim().is_empty()) {

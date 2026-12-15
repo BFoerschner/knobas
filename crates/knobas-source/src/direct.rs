@@ -41,15 +41,25 @@ pub struct DirectDecl {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub check: bool,
+    /// **Direct only** (spec #2879, #2882, `knobas:adapter@1.16.0` and
+    /// later): never queued. A form whose *Save* it is always sends it as a
+    /// direct write, whatever changed, and the write queue refuses it. A
+    /// write, never a check (battery clause 49). A component built against
+    /// an earlier minor has it dropped by the host. Left out when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub only: bool,
 }
 
 impl DirectDecl {
-    /// `id`, declared direct; [`Self::checking`] makes it a check.
+    /// `id`, declared direct; [`Self::checking`] makes it a check and
+    /// [`Self::only`] direct only.
     #[must_use]
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             check: false,
+            only: false,
         }
     }
 
@@ -57,6 +67,13 @@ impl DirectDecl {
     #[must_use]
     pub fn checking(mut self) -> Self {
         self.check = true;
+        self
+    }
+
+    /// This declaration as direct only (#2882): never queued.
+    #[must_use]
+    pub fn only(mut self) -> Self {
+        self.only = true;
         self
     }
 }
@@ -83,6 +100,65 @@ pub enum DirectField {
         #[serde(default)]
         edited: Option<SecretText>,
     },
+    /// A loose-file field (spec #2879, #2883, `knobas:adapter@1.16.0`): its
+    /// loose file's key as the value `read`, and its bytes as `edited`, in
+    /// the character set the reader picked, at most
+    /// [`BYTES_CAP`](crate::view::BYTES_CAP). Unchanged, they are the bytes
+    /// as read, so an adapter needs no second rule for an unchanged file;
+    /// `None` is a file never read whole (too large, no longer there), which
+    /// the reader could not change. A component built against an earlier
+    /// minor is never handed one.
+    Bytes {
+        id: String,
+        read: String,
+        #[serde(default)]
+        edited: Option<DirectBytes>,
+    },
+}
+
+/// The bytes a [`DirectField::Bytes`] carries (#2883): base64 on the wire
+/// (`string` in TypeScript), and a `Debug` that names only how many there
+/// are, so a log line of the action never holds a message.
+#[derive(Clone, PartialEq, Eq, ts_rs::TS)]
+#[ts(export_to = "entity.ts", type = "string")]
+pub struct DirectBytes(Vec<u8>);
+
+impl DirectBytes {
+    /// Wrap the bytes as edited.
+    #[must_use]
+    pub fn new(bytes: impl Into<Vec<u8>>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// The bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for DirectBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} bytes>", self.0.len())
+    }
+}
+
+impl Serialize for DirectBytes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use base64::Engine as _;
+        serializer.serialize_str(&base64::engine::general_purpose::STANDARD.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for DirectBytes {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use base64::Engine as _;
+        let text = String::deserialize(deserializer)?;
+        base64::engine::general_purpose::STANDARD
+            .decode(text.as_bytes())
+            .map(Self)
+            .map_err(|error| serde::de::Error::custom(format!("bytes that are no base64: {error}")))
+    }
 }
 
 impl DirectField {
@@ -90,7 +166,9 @@ impl DirectField {
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            DirectField::Plain { id, .. } | DirectField::Secret { id, .. } => id,
+            DirectField::Plain { id, .. }
+            | DirectField::Secret { id, .. }
+            | DirectField::Bytes { id, .. } => id,
         }
     }
 
@@ -105,7 +183,17 @@ impl DirectField {
     pub fn secret(&self) -> Option<&SecretText> {
         match self {
             DirectField::Secret { edited, .. } => edited.as_ref(),
-            DirectField::Plain { .. } => None,
+            DirectField::Plain { .. } | DirectField::Bytes { .. } => None,
+        }
+    }
+
+    /// The bytes as edited of a loose-file field (#2883), where they were
+    /// read whole.
+    #[must_use]
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self {
+            DirectField::Bytes { edited, .. } => edited.as_ref().map(DirectBytes::bytes),
+            DirectField::Plain { .. } | DirectField::Secret { .. } => None,
         }
     }
 
@@ -114,7 +202,7 @@ impl DirectField {
     pub fn edited(&self) -> Option<&str> {
         match self {
             DirectField::Plain { edited, .. } => Some(edited),
-            DirectField::Secret { .. } => None,
+            DirectField::Secret { .. } | DirectField::Bytes { .. } => None,
         }
     }
 }
@@ -147,13 +235,23 @@ impl DirectAction {
         self.fields.iter().filter_map(DirectField::secret)
     }
 
-    /// The value as edited of the field `id`, where it is no secret.
+    /// The value as edited of the field `id`, where it is text and no secret.
     #[must_use]
     pub fn edited(&self, id: &str) -> Option<&str> {
         self.fields
             .iter()
             .find(|field| field.id() == id)
             .and_then(DirectField::edited)
+    }
+
+    /// The bytes as edited of the loose-file field `id` (#2883), where they
+    /// were read whole.
+    #[must_use]
+    pub fn bytes(&self, id: &str) -> Option<&[u8]> {
+        self.fields
+            .iter()
+            .find(|field| field.id() == id)
+            .and_then(DirectField::bytes)
     }
 }
 
@@ -221,6 +319,25 @@ pub fn check(d: &crate::SourceDescriptor) -> Result<(), String> {
     Ok(())
 }
 
+/// The direct-only declaration's rule (battery clause 49, #2882): a
+/// direct-only action is declared as one sent directly, which its place in
+/// `direct_actions` makes it, and as a write: a check is never queued
+/// anyway, so one marked direct only says two things at once.
+///
+/// # Errors
+///
+/// The first declaration that breaks it, in words.
+pub fn check_only(d: &crate::SourceDescriptor) -> Result<(), String> {
+    match d.direct_actions.iter().find(|decl| decl.only && decl.check) {
+        Some(decl) => Err(format!(
+            "direct action {:?} is declared direct only and a check: direct only is a write that is \
+             never queued, and a check changes nothing, so drop `only` or `check`",
+            decl.id
+        )),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,6 +394,67 @@ mod tests {
             serde_json::from_value(json!({ "kind": "secret", "id": "gate", "set": false }))
                 .unwrap();
         assert_eq!(empty.secret(), None);
+    }
+
+    /// #2883 (1.16.0): a loose-file field crosses as bytes, its key as the
+    /// value read and its bytes as edited in base64; `None` is a file never
+    /// read whole, so unchanged. Its `Debug` names only how many bytes.
+    #[test]
+    fn a_loose_file_field_crosses_as_its_key_and_its_bytes() {
+        let edifact = b"NAD+BY+++M\xfcller GmbH'".to_vec();
+        let action = DirectAction {
+            id: "recover".into(),
+            entity: "yard:T-4711".into(),
+            address: None,
+            fields: vec![
+                DirectField::Bytes {
+                    id: "ordersOut".into(),
+                    read: "T-4711-m2".into(),
+                    edited: Some(DirectBytes::new(edifact.clone())),
+                },
+                DirectField::Bytes {
+                    id: "manifestOut".into(),
+                    read: "T-4711-big".into(),
+                    edited: None,
+                },
+            ],
+        };
+        let wire = serde_json::to_value(&action).unwrap();
+        assert_eq!(
+            wire["fields"],
+            json!([
+                { "kind": "bytes", "id": "ordersOut", "read": "T-4711-m2", "edited": "TkFEK0JZKysrTfxsbGVyIEdtYkgn" },
+                { "kind": "bytes", "id": "manifestOut", "read": "T-4711-big", "edited": null },
+            ])
+        );
+        let back: DirectAction = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, action);
+        assert_eq!(action.bytes("ordersOut"), Some(edifact.as_slice()));
+        assert_eq!(action.bytes("manifestOut"), None);
+        assert_eq!(action.edited("ordersOut"), None, "no text");
+        assert!(!action.fields[0].is_secret());
+        let printed = format!("{action:?}");
+        assert!(
+            !printed.contains("ller") && printed.contains("<21 bytes>"),
+            "{printed}"
+        );
+        // Left out, it is unchanged; base64 that doesn't decode is refused.
+        let unread: DirectField =
+            serde_json::from_value(json!({ "kind": "bytes", "id": "a", "read": "k" })).unwrap();
+        assert_eq!(
+            unread,
+            DirectField::Bytes {
+                id: "a".into(),
+                read: "k".into(),
+                edited: None
+            }
+        );
+        assert!(
+            serde_json::from_value::<DirectField>(
+                json!({ "kind": "bytes", "id": "a", "read": "k", "edited": "%%" })
+            )
+            .is_err()
+        );
     }
 
     /// #2874: the answer is *done*, with an optional line, or *refused*,
@@ -337,6 +515,36 @@ mod tests {
             check(&d)
                 .unwrap_err()
                 .starts_with("direct action \"test_lane\" is declared twice")
+        );
+    }
+
+    /// #2882 (1.16.0): a direct-only action is declared as one sent
+    /// directly, `only` on the wire, and is no check (clause 49); a plain
+    /// declaration leaves `only` off the wire and reads as not direct only.
+    #[test]
+    fn a_direct_only_action_is_a_direct_write_never_queued() {
+        let mut d = crate::SourceDescriptor {
+            source_actions: vec!["recover".into(), "save_lane".into()],
+            direct_actions: vec![
+                DirectDecl::new("recover").only(),
+                DirectDecl::new("save_lane"),
+            ],
+            ..crate::tests::a_descriptor()
+        };
+        assert_eq!(check(&d), Ok(()));
+        assert_eq!(check_only(&d), Ok(()));
+        assert_eq!(
+            serde_json::to_value(&d.direct_actions).unwrap(),
+            json!([{ "id": "recover", "only": true }, { "id": "save_lane" }])
+        );
+        assert!(d.direct_only("recover"));
+        assert!(!d.direct_only("save_lane"));
+        assert!(!d.direct_only("no_such_action"));
+        d.direct_actions[0] = DirectDecl::new("recover").only().checking();
+        assert!(
+            check_only(&d)
+                .unwrap_err()
+                .starts_with("direct action \"recover\" is declared direct only and a check"),
         );
     }
 

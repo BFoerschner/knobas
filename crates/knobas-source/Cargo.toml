@@ -8,6 +8,9 @@ version.workspace = true
 # adapter can later be moved out of process without touching this contract.
 [dependencies]
 async-trait.workspace = true
+# A direct action's bytes value (#2883) crosses JSON as base64. Already in the
+# lock through other crates; builds for wasm32-wasip2.
+base64 = "0.22"
 chrono.workspace = true
 knobas-spi-types = { path = "../knobas-spi-types" }
 serde.workspace = true

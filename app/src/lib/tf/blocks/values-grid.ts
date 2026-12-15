@@ -99,8 +99,14 @@ export interface GridTracks {
   wider?: ReadonlyMap<number, number>;
 }
 
-/** How wide column `at` of a grid is. */
-export const trackWidth = ({ columns, wider }: GridTracks, at: number): number => columnWidth(columns[at]!.label) + (wider?.get(columns[at]!.first) ?? 0);
+/**
+ * How wide column `at` of a grid is. A pass the adapter leaves unnamed (#2962) is narrow, as a named pass is: its head,
+ * *pass 87*, fits the narrow column, and a loop is as wide whether its adapter names its passes or not.
+ */
+export const trackWidth = ({ columns, wider }: GridTracks, at: number): number => {
+  const { label, first } = columns[at]!;
+  return (label === undefined ? NARROW : columnWidth(label)) + (wider?.get(first) ?? 0);
+};
 
 /** How far each column of a grid stands from the names' column, and how wide it is. */
 export function columnEdges(tracks: GridTracks): { left: number; width: number }[] {

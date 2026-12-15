@@ -496,6 +496,17 @@ impl SourceDescriptor {
             .find(|decl| decl.id == id)
             .ok_or_else(|| direct::undeclared(&self.id, id))
     }
+
+    /// Whether source action `id` is declared **direct only** (spec #2879,
+    /// #2882, [`direct::DirectDecl::only`]): never queued, so the write
+    /// queue refuses it and a form sends it directly. `false` for one not
+    /// declared direct at all.
+    #[must_use]
+    pub fn direct_only(&self, id: &str) -> bool {
+        self.direct_actions
+            .iter()
+            .any(|decl| decl.id == id && decl.only)
+    }
 }
 
 // The declaration types themselves live in `knobas-spi-types`, not here: the

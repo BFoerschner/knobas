@@ -1300,10 +1300,17 @@ address?: PageAddress,
 fields: Array<DirectField>, };
 
 /**
+ * The bytes a [`DirectField::Bytes`] carries (#2883): base64 on the wire
+ * (`string` in TypeScript), and a `Debug` that names only how many there
+ * are, so a log line of the action never holds a message.
+ */
+export type DirectBytes = string;
+
+/**
  * One field of the form a direct action is sent from: every field, changed
  * or not, by its id.
  */
-export type DirectField = { "kind": "plain", id: string, read: string, edited: string, } | { "kind": "secret", id: string, set: boolean, edited: SecretText | null, };
+export type DirectField = { "kind": "plain", id: string, read: string, edited: string, } | { "kind": "secret", id: string, set: boolean, edited: SecretText | null, } | { "kind": "bytes", id: string, read: string, edited: DirectBytes | null, };
 
 /**
  * A line a direct action answers with: drawn beside the form in its tone.
@@ -2466,7 +2473,17 @@ label?: string,
  * the source's answer, drawn as the button's tooltip. Left out when
  * `None`.
  */
-disabled?: string, };
+disabled?: string, 
+/**
+ * *Save*'s **ask** (spec #2879, #2882, `knobas:adapter@1.16.0` and
+ * later): the head of the sentence the shell asks once on the press,
+ * in the adapter's words, such as *Recover transfer T-4711*. The shell
+ * completes it with the changed fields by their labels: *Recover
+ * transfer T-4711 with changes to status?* Not blank (battery clause
+ * 49). `None`, the default, asks nothing. A component built against an
+ * earlier minor has it dropped by the host. Left out when `None`.
+ */
+ask?: string, };
 
 /**
  * One field of a [`Block::Form`] (spec #2870, #2872): an id, a label, what it
@@ -2521,7 +2538,7 @@ kind: FormKind, };
  *   one saves by a source action the descriptor declares direct and no
  *   check (clause 46), since a *Save* that changes it is sent directly.
  */
-export type FormKind = { "type": "text", value: string, } | { "type": "long_text", value: string, } | { "type": "number", value: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, } | { "type": "on_off", value: boolean, } | { "type": "secret", set: boolean, };
+export type FormKind = { "type": "text", value: string, } | { "type": "long_text", value: string, } | { "type": "number", value: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, } | { "type": "on_off", value: boolean, } | { "type": "secret", set: boolean, } | { "type": "loose_file", file: LooseFile, };
 
 /**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
@@ -5741,10 +5758,19 @@ passes?: Array<StepPass>, };
  */
 export type StepPass = { 
 /**
- * What the pass is told by, such as the batch it worked on (`B03`). Not
- * blank (battery clause 36).
+ * What the pass is told by, such as the batch it worked on (`B03`): a
+ * name, never the word *pass* nor *pass N of M*. Not blank (battery
+ * clause 36). Left out for a pass with no name of its own, which hands
+ * its `number` instead (#2962, 1.16.0). Left out when `None`.
  */
-label: string, 
+label?: string, 
+/**
+ * The pass's own number as a short text, such as `87`, where it has no
+ * `label` (#2962, 1.16.0): the tick says *pass 87*. knobas counts
+ * nothing, so a window can't break it. Never beside a `label`, and not
+ * blank (battery clause 36). Left out when `None`.
+ */
+number?: string, 
 /**
  * The pass the item stands or stopped in has the item's.
  */
@@ -6358,9 +6384,13 @@ export type UrlMatch = { entity_id: string, kind: string, };
  */
 export type ValueColumn = { 
 /**
- * Not blank (battery clause 44).
+ * What it is told by. Not blank (battery clause 44). A loop's pass may
+ * leave it out where it has no name of its own, and hands its `number`
+ * instead (#2962, 1.16.0): a step always has one. A name, never the
+ * word *pass* nor *pass N of M*, which knobas says before it. Left out
+ * when `None`.
  */
-label: string, 
+label?: string, 
 /**
  * How it ended, or stands: drawn on its header, and on the whole column
  * where the item stands in it (the block's `stands`).
@@ -6382,8 +6412,10 @@ state?: Record<string, string[]>,
  * A short text, the order the run reached the step in, such as `9`
  * (spec #2939, #2942, 1.16.0): *Step by step* draws it before the
  * name. The picture's mark for the step carries the same text as its
- * `label`. knobas counts nothing, so a window can't break it. Left out
- * when `None`.
+ * `label`. On a loop's pass with no `label`, the pass's own number
+ * (#2962), said *pass 87*; never beside a pass's `label`, and not blank
+ * (battery clause 44). knobas counts nothing, so a window can't break
+ * it. Left out when `None`.
  */
 number?: string, 
 /**
@@ -7248,7 +7280,17 @@ save: FormAction,
  * The source action *Test* sends (#2874). `None`, the default, draws
  * no *Test*. Left out when `None`.
  */
-test?: FormAction, };
+test?: FormAction, 
+/**
+ * The **address after** (spec #2879, #2882, `knobas:adapter@1.16.0`
+ * and later): a view state on the page and path the form is drawn
+ * on, which the shell opens once a *Save* sent as a direct write is
+ * done, such as `{}` for a page's first tab. Sets only keys the page
+ * names (battery clause 49). `None`, the default, keeps the form,
+ * read again. A component built against an earlier minor has it
+ * dropped by the host. Left out when `None`.
+ */
+after?: { [key in string]: Array<string> }, };
 
 /**
  * The payload of the shell's `view:fresh` event (#2242): a view the shell

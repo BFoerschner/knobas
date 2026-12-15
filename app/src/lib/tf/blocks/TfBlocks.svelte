@@ -43,6 +43,8 @@
     enter: (key: string, values: readonly string[], replace?: boolean) => void;
     /** The address with view state `state` in place of its own, as a link's `href`: a *Steps* block's step (#2792). */
     hrefAt: (state: ViewState) => string;
+    /** Go to the address with view state `state` in place of its own: a form's address after (#2882). */
+    openAt?: (state: ViewState) => void;
   }
 
   /**
@@ -68,6 +70,8 @@
     item: string | null;
     fields: DirectField[];
     writes?: boolean;
+    /** What the page says was not sent while the source is silent, after *so*; absent, *nothing was saved* (or *tested*). */
+    unsent?: string | undefined;
     signal?: AbortSignal;
   }
 
@@ -184,6 +188,18 @@
      * source is silent. Absent on a detail, which draws no *Test* and saves no secret.
      */
     direct?: ((call: DirectCall) => Promise<DirectReply>) | undefined;
+    /**
+     * Whether the page's adapter declares source action `id` **direct only** (spec #2879, #2882): never queued, so a
+     * form whose *Save* it is sends it directly whatever changed. Absent on a detail, which sends nothing directly.
+     */
+    directOnly?: ((id: string) => boolean) | undefined;
+    /**
+     * Ask the reader once, in a dialog of the page's (#2882): the question as its `title` over `body`, what follows,
+     * then *Cancel* and `primary`. Answers
+     * whether they confirmed. A form's *Save* sent directly asks so where it carries an ask; a dialog drawn inside a
+     * block would be held to the block's box. Absent on a detail, which sends nothing directly.
+     */
+    confirm?: ((ask: { title: string; body: string; primary: string }) => Promise<boolean>) | undefined;
   }
 
   /** What the page keeps of a *values by step* block: the view the reader picked (#2863), for every item of it, and where they stood, per address. */

@@ -467,15 +467,17 @@ impl SourceView {
     /// arrangement holds too, names only keys of `keys`, the view state its
     /// page names (#2792): a press goes to the view state a step names, and a
     /// key the page does not name is dropped from the address, so such a step
-    /// leads nowhere new. A loop's passes (#2865) are labelled, no tip of one
-    /// is blank, and each names only those keys. A `window` (#2861) is a part of a whole
-    /// ([`ViewWindow::check`]). Battery clause 36.
+    /// leads nowhere new. A loop's passes (#2865) are labelled, or (#2962)
+    /// left unnamed with their `number`, never both, never neither, never a
+    /// blank one; no tip of one is blank, and each names only those keys. A
+    /// `window` (#2861) is a part of a whole ([`ViewWindow::check`]). Battery
+    /// clause 36.
     ///
     /// # Errors
     ///
     /// The first fault, in words: a window that is no part of a whole, a
-    /// step or a pass that names a key `keys` lacks, or a pass without a
-    /// label or with a blank tip.
+    /// step or a pass that names a key `keys` lacks, or a pass with a blank
+    /// label, number or tip, with neither a label nor a number, or with both.
     pub fn check_steps(&self, keys: &[String]) -> Result<(), String> {
         for block in self.every_block() {
             let Block::Steps { steps, window } = block else {
@@ -493,24 +495,31 @@ impl SourceView {
                     ));
                 }
                 for (n, pass) in step.passes.iter().enumerate() {
-                    if pass.label.trim().is_empty() {
-                        return Err(format!(
-                            "pass {n} of step {:?} has a blank label: it is told by it",
-                            step.name
-                        ));
+                    let label = told(pass.label.as_deref(), pass.number.as_deref());
+                    let at = format!("pass {n} of step {:?}", step.name);
+                    let by = format!("pass {label:?} of step {:?}", step.name);
+                    let blank = "it is told by it";
+                    if let Some(fault) = pass_fault(
+                        pass.label.as_deref(),
+                        pass.number.as_deref(),
+                        &at,
+                        &by,
+                        blank,
+                    ) {
+                        return Err(fault);
                     }
                     if pass.tip.as_ref().is_some_and(|tip| tip.trim().is_empty()) {
                         return Err(format!(
-                            "pass {:?} of step {:?} has a blank tip: leave it out where the label says it all",
-                            pass.label, step.name
+                            "pass {label:?} of step {:?} has a blank tip: leave it out where the label says it all",
+                            step.name
                         ));
                     }
                     let named = pass.state.iter().flat_map(|state| state.keys());
                     if let Some(key) = named.into_iter().find(|key| !keys.contains(key)) {
                         return Err(format!(
-                            "pass {:?} of step {:?} sets key {key:?}, which its page does not name in \
+                            "pass {label:?} of step {:?} sets key {key:?}, which its page does not name in \
                              `state_keys` ({keys:?})",
-                            pass.label, step.name
+                            step.name
                         ));
                     }
                 }
@@ -566,6 +575,14 @@ impl SourceView {
                     .filter_map(HeldValue::file)
                     .collect(),
                 Block::Picture { file, .. } => vec![file],
+                // A form's loose-file field (#2883).
+                Block::Form { fields, .. } => fields
+                    .iter()
+                    .filter_map(|field| match &field.kind {
+                        FormKind::LooseFile { file } => Some(file),
+                        _ => None,
+                    })
+                    .collect(),
                 _ => continue,
             };
             for file in files {
@@ -780,7 +797,9 @@ impl SourceView {
     /// one of [`VALUES_VIEWS`], its `pick` one of `keys`, each write with a
     /// `side` holding an `after`, and each `expression` at most
     /// [`EXPRESSION`] bytes; and (#2946) a loop's `loop` line not blank, and
-    /// its `passes` inside it, apart and in order, labelled, on `keys` and
+    /// its `passes` inside it, apart and in order, labelled or (#2962) left
+    /// unnamed with their `number`, never both, never neither, never a blank
+    /// one, while every step is labelled, on `keys` and
     /// with no passes, `loop` or `keeps` of their own; (#2947) a column's
     /// `keeps` only on one with passes, each name once, none blank; (#2944)
     /// its `keys` and
@@ -1147,9 +1166,7 @@ impl SourceView {
                 continue;
             };
             n += 1;
-            let form = title
-                .as_ref()
-                .map_or_else(|| n.to_string(), |t| format!("{t:?}"));
+            let form = form_name(title.as_deref(), n);
             let mut seen: Vec<&str> = Vec::new();
             for (at, field) in fields.iter().enumerate() {
                 let id = field.id.as_str();
@@ -1198,7 +1215,8 @@ impl SourceView {
                     FormKind::Text { .. }
                     | FormKind::LongText { .. }
                     | FormKind::OnOff { .. }
-                    | FormKind::Secret { .. } => {}
+                    | FormKind::Secret { .. }
+                    | FormKind::LooseFile { .. } => {}
                 }
             }
             for (what, action) in [("save", Some(save)), ("test", test.as_ref())] {
@@ -1232,6 +1250,159 @@ impl SourceView {
                      as a direct check: add {{\"id\": {:?}, \"check\": true}} to `direct_actions`",
                     test.id, test.id
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every loose-file field of the view's forms (spec #2879,
+    /// #2883, `knobas:adapter@1.16.0`) names a loose file by a key and a
+    /// path that are not blank, which the shell hands back to the byte read
+    /// and shows; and whether a form that holds one is saved by an action
+    /// `direct`, the descriptor's
+    /// [`direct_actions`](crate::SourceDescriptor::direct_actions), declares
+    /// and no check, since a changed loose file always goes as a direct
+    /// write and never enters the queue. Battery clause 50.
+    ///
+    /// # Errors
+    ///
+    /// The first field or form that breaks it, in words.
+    pub fn check_loose_fields(&self, direct: &[crate::direct::DirectDecl]) -> Result<(), String> {
+        let mut n = 0;
+        for block in self.every_block() {
+            let Block::Form {
+                title,
+                fields,
+                save,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            n += 1;
+            let form = form_name(title.as_deref(), n);
+            let mut held = None;
+            for field in fields {
+                let FormKind::LooseFile { file } = &field.kind else {
+                    continue;
+                };
+                let id = &field.id;
+                if file.key.trim().is_empty() {
+                    return Err(format!(
+                        "loose-file field {id:?} of form {form} names a loose file with a blank key: give it \
+                         the key your byte read answers it by"
+                    ));
+                }
+                if file.path.trim().is_empty() {
+                    return Err(format!(
+                        "loose-file field {id:?} of form {form} names loose file {:?} with a blank path: it \
+                         is what the field shows the file as",
+                        file.key
+                    ));
+                }
+                held.get_or_insert(id);
+            }
+            if let Some(id) = held
+                && !direct.iter().any(|decl| decl.id == save.id && !decl.check)
+            {
+                return Err(format!(
+                    "form {form} holds the loose-file field {id:?} and is saved by source action {:?}, which \
+                     the descriptor does not declare as a direct write: a changed loose file is sent \
+                     directly, never queued, so add {{\"id\": {:?}}} to `direct_actions`, with no `check`",
+                    save.id, save.id
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the view holds to direct only, the ask and the address after
+    /// (spec #2879, #2882, `knobas:adapter@1.16.0`): a form's *Save* that
+    /// asks has words to ask with, and its address after sets only `keys`,
+    /// the keys its page names; and no button the shell queues (on the
+    /// toolbar, an actions block, a page head, a note, a problem block or a
+    /// table row) offers a source action `direct` declares direct only,
+    /// since such an action is never queued: only a form's *Save* sends it.
+    /// Battery clause 49.
+    ///
+    /// # Errors
+    ///
+    /// The first form or button that breaks it, in words.
+    pub fn check_direct_only(
+        &self,
+        direct: &[crate::direct::DirectDecl],
+        keys: &[String],
+    ) -> Result<(), String> {
+        fn only<'a>(
+            direct: &[crate::direct::DirectDecl],
+            action: &'a ViewAction,
+        ) -> Option<&'a String> {
+            (action.write_op == crate::SOURCE_ACTION)
+                .then(|| action.values.get(crate::SOURCE_ACTION_ID))
+                .flatten()
+                .filter(|id| direct.iter().any(|decl| decl.only && decl.id == **id))
+        }
+        let queued = |place: &str, actions: &[ViewAction]| {
+            actions.iter().find_map(|action| only(direct, action)).map_or(Ok(()), |id| {
+                Err(format!(
+                    "{place} offers source action {id:?}, which the descriptor declares direct only: such an \
+                     action is never queued, so only a form's save sends it"
+                ))
+            })
+        };
+        queued("the toolbar", &self.actions)?;
+        let mut n = 0;
+        for block in self.every_block() {
+            match block {
+                Block::Actions { actions } => queued("an actions block", actions)?,
+                Block::PageHead { actions, .. } => queued("the page head", actions)?,
+                Block::Note { actions, .. } => queued("a note", actions)?,
+                Block::Problem { actions, .. } => queued("a problem block", actions)?,
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        queued(&format!("row {:?}", row.key), &row.actions)?;
+                    }
+                }
+                Block::Form {
+                    title, save, after, ..
+                } => {
+                    n += 1;
+                    let form = form_name(title.as_deref(), n);
+                    if save.ask.as_ref().is_some_and(|ask| ask.trim().is_empty()) {
+                        return Err(format!(
+                            "the save of form {form} has an ask with no words: leave it out to ask nothing"
+                        ));
+                    }
+                    if let Some(key) = after
+                        .iter()
+                        .flat_map(|state| state.keys())
+                        .find(|key| !keys.contains(key))
+                    {
+                        return Err(format!(
+                            "form {form} names an address after that sets key {key:?}, which its page does \
+                             not name in `state_keys` ({keys:?})"
+                        ));
+                    }
+                }
+                // No wildcard arm, as in `check_bulk`: a block that comes to
+                // carry an action is a decision here.
+                Block::Settings { .. }
+                | Block::Diff { .. }
+                | Block::Facts { .. }
+                | Block::Text { .. }
+                | Block::Entities { .. }
+                | Block::Log { .. }
+                | Block::Tree { .. }
+                | Block::File { .. }
+                | Block::Filters { .. }
+                | Block::Columns { .. }
+                | Block::Stack { .. }
+                | Block::SidePanel { .. }
+                | Block::Steps { .. }
+                | Block::Timeline { .. }
+                | Block::FileList { .. }
+                | Block::ValuesByStep { .. }
+                | Block::Picture { .. } => {}
             }
         }
         Ok(())
@@ -1451,6 +1622,12 @@ impl SourceView {
             block.each_block_mut(&mut f);
         }
     }
+}
+
+/// How a check names a form: by its title, quoted, else by its place among the
+/// view's forms, counted from 1.
+fn form_name(title: Option<&str>, n: usize) -> String {
+    title.map_or_else(|| n.to_string(), |t| format!("{t:?}"))
 }
 
 /// One tab of a view.
@@ -2201,6 +2378,16 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         test: Option<FormAction>,
+        /// The **address after** (spec #2879, #2882, `knobas:adapter@1.16.0`
+        /// and later): a view state on the page and path the form is drawn
+        /// on, which the shell opens once a *Save* sent as a direct write is
+        /// done, such as `{}` for a page's first tab. Sets only keys the page
+        /// names (battery clause 49). `None`, the default, keeps the form,
+        /// read again. A component built against an earlier minor has it
+        /// dropped by the host. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        after: Option<crate::page::ViewState>,
     },
 }
 
@@ -2460,9 +2647,20 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct StepPass {
-    /// What the pass is told by, such as the batch it worked on (`B03`). Not
-    /// blank (battery clause 36).
-    pub label: String,
+    /// What the pass is told by, such as the batch it worked on (`B03`): a
+    /// name, never the word *pass* nor *pass N of M*. Not blank (battery
+    /// clause 36). Left out for a pass with no name of its own, which hands
+    /// its `number` instead (#2962, 1.16.0). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
+    /// The pass's own number as a short text, such as `87`, where it has no
+    /// `label` (#2962, 1.16.0): the tick says *pass 87*. knobas counts
+    /// nothing, so a window can't break it. Never beside a `label`, and not
+    /// blank (battery clause 36). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub number: Option<String>,
     /// The pass the item stands or stopped in has the item's.
     pub tone: Tone,
     /// Said after the label. Not blank (battery clause 36); `None` where the
@@ -2586,8 +2784,14 @@ impl HeldValue {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
 #[ts(export_to = "entity.ts")]
 pub struct ValueColumn {
-    /// Not blank (battery clause 44).
-    pub label: String,
+    /// What it is told by. Not blank (battery clause 44). A loop's pass may
+    /// leave it out where it has no name of its own, and hands its `number`
+    /// instead (#2962, 1.16.0): a step always has one. A name, never the
+    /// word *pass* nor *pass N of M*, which knobas says before it. Left out
+    /// when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub label: Option<String>,
     /// How it ended, or stands: drawn on its header, and on the whole column
     /// where the item stands in it (the block's `stands`).
     pub tone: Tone,
@@ -2605,8 +2809,10 @@ pub struct ValueColumn {
     /// A short text, the order the run reached the step in, such as `9`
     /// (spec #2939, #2942, 1.16.0): *Step by step* draws it before the
     /// name. The picture's mark for the step carries the same text as its
-    /// `label`. knobas counts nothing, so a window can't break it. Left out
-    /// when `None`.
+    /// `label`. On a loop's pass with no `label`, the pass's own number
+    /// (#2962), said *pass 87*; never beside a pass's `label`, and not blank
+    /// (battery clause 44). knobas counts nothing, so a window can't break
+    /// it. Left out when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub number: Option<String>,
@@ -2663,6 +2869,57 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ValueLine>>", optional)]
     pub lines: Vec<ValueLine>,
+}
+
+impl ValueColumn {
+    /// What it is told by where a fault names it: its label, or *pass 87*
+    /// for a pass left unnamed (#2962), as knobas says it.
+    fn told(&self) -> String {
+        told(self.label.as_deref(), self.number.as_deref())
+    }
+}
+
+/// What a pass, or a column, is told by: its label, or *pass 87* for a pass
+/// left unnamed, which hands its own number (#2962).
+fn told(label: Option<&str>, number: Option<&str>) -> String {
+    match (label, number) {
+        (Some(label), _) => label.to_owned(),
+        (None, Some(number)) => format!("pass {number}"),
+        (None, None) => String::new(),
+    }
+}
+
+/// What is wrong with how a pass with `label` and `number` is told (#2962),
+/// in words, the same for a tick of the steps bar (battery clause 36) and a
+/// pass of a values by step block (clause 44): it has one of the two, and
+/// neither is blank. `None` for a pass told as the contract says. A fault
+/// names the pass by its place, `at` (`pass 0 of step "Weigh"`), where it
+/// has no words of its own to be told by, and by its label, `by`, where it
+/// has a label and a number. A blank label's fault ends in `blank`, each
+/// clause's words for what a label is for.
+fn pass_fault(
+    label: Option<&str>,
+    number: Option<&str>,
+    at: &str,
+    by: &str,
+    blank: &str,
+) -> Option<String> {
+    match (label, number) {
+        (Some(label), _) if label.trim().is_empty() => {
+            Some(format!("{at} has a blank label: {blank}"))
+        }
+        (None, None) => Some(format!(
+            "{at} has neither a label nor a number: name it, or hand its own number where it has no name"
+        )),
+        (None, Some(number)) if number.trim().is_empty() => Some(format!(
+            "{at} has a blank number: hand the pass's own number, such as `87`"
+        )),
+        (Some(_), Some(_)) => Some(format!(
+            "{by} has a label and a number: a named pass is told by its label alone, after the *pass N of \
+             M* knobas says"
+        )),
+        _ => None,
+    }
 }
 
 /// An error or a warning of a [`ValueColumn`] (spec #2939, #2945, 1.16.0):
@@ -2797,9 +3054,13 @@ fn check_columns(
 ) -> Result<(), String> {
     let mut ended: Option<u64> = None;
     for (n, column) in columns.iter().enumerate() {
-        let ValueColumn {
-            label, first, last, ..
-        } = column;
+        let ValueColumn { first, last, .. } = column;
+        let Some(label) = &column.label else {
+            return Err(format!(
+                "column {n} (entries {first} to {last}) has no label: only a loop's pass may be left \
+                 unnamed (#2962), and a step is told by its label"
+            ));
+        };
         if label.trim().is_empty() {
             return Err(format!(
                 "column {n} (entries {first} to {last}) has a blank label: its header has no words"
@@ -2850,7 +3111,7 @@ fn check_columns(
 /// stands only on a loop with passes, each name once and none blank (spec
 /// #2939, #2947). Battery clause 44.
 fn check_keeps(column: &ValueColumn) -> Result<(), String> {
-    let ValueColumn { label, keeps, .. } = column;
+    let (label, keeps) = (column.told(), &column.keeps);
     if keeps.is_empty() {
         return Ok(());
     }
@@ -2880,17 +3141,22 @@ fn check_keeps(column: &ValueColumn) -> Result<(), String> {
 /// and without passes, a `loop` or `keeps` of its own (spec #2939, #2946,
 /// #2947). Battery clause 44.
 fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
-    let of = &loop_.label;
+    let of = loop_.told();
     let mut ended: Option<u64> = None;
     for (n, pass) in loop_.passes.iter().enumerate() {
-        let ValueColumn {
-            label, first, last, ..
-        } = pass;
-        if label.trim().is_empty() {
-            return Err(format!(
-                "pass {n} of column {of:?} (entries {first} to {last}) has a blank label: say what it \
-                 worked on, as a step's passes do"
-            ));
+        let ValueColumn { first, last, .. } = pass;
+        let label = pass.told();
+        let at = format!("pass {n} of column {of:?} (entries {first} to {last})");
+        let by = format!("pass {label:?} of column {of:?}");
+        let blank = "say what it worked on, as a step's passes do";
+        if let Some(fault) = pass_fault(
+            pass.label.as_deref(),
+            pass.number.as_deref(),
+            &at,
+            &by,
+            blank,
+        ) {
+            return Err(fault);
         }
         if first > last || *first < loop_.first || *last > loop_.last {
             return Err(format!(
@@ -2935,7 +3201,7 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
 /// `err` or `warn` with words, and every chip worded and on `keys`, a gone
 /// one leading nowhere ([`Chip::check`]). Battery clause 44.
 fn check_calls(column: &ValueColumn, keys: &[String]) -> Result<(), String> {
-    let of = &column.label;
+    let of = column.told();
     for chip in &column.called {
         chip.check(&format!("what column {of:?} called"), keys)?;
     }
@@ -3674,6 +3940,19 @@ pub enum FormKind {
     Secret {
         set: bool,
     },
+    /// A loose file (spec #2879, #2883, `knobas:adapter@1.16.0`): a
+    /// message, edited as text and handed back as bytes. The view names it
+    /// and carries none of its bytes; the shell reads them through
+    /// [`Source::loose_bytes`](crate::Source::loose_bytes) when the form is
+    /// drawn on a press, and keeps them for the session where it never
+    /// changes. Its key and path are not blank (battery clause 50), and a
+    /// *Save* that changes it is a direct write, so a form that holds one is
+    /// saved by an action the descriptor declares direct and no check
+    /// (clause 50). A component built against an earlier minor has the
+    /// field dropped by the host.
+    LooseFile {
+        file: LooseFile,
+    },
 }
 
 /// A source action a [`Block::Form`] sends (spec #2870): *Save*, which is
@@ -3696,6 +3975,16 @@ pub struct FormAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub disabled: Option<String>,
+    /// *Save*'s **ask** (spec #2879, #2882, `knobas:adapter@1.16.0` and
+    /// later): the head of the sentence the shell asks once on the press,
+    /// in the adapter's words, such as *Recover transfer T-4711*. The shell
+    /// completes it with the changed fields by their labels: *Recover
+    /// transfer T-4711 with changes to status?* Not blank (battery clause
+    /// 49). `None`, the default, asks nothing. A component built against an
+    /// earlier minor has it dropped by the host. Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ask: Option<String>,
 }
 
 /// One label and its value.
@@ -4446,13 +4735,15 @@ mod tests {
                         state: None,
                         passes: vec![
                             StepPass {
-                                label: "B01".into(),
+                                label: Some("B01".into()),
+                                number: None,
                                 tone: Tone::Ok,
                                 tip: None,
                                 state: Some([("entry".to_owned(), vec!["2".to_owned()])].into()),
                             },
                             StepPass {
-                                label: "B02".into(),
+                                label: Some("B02".into()),
+                                number: None,
                                 tone: Tone::Err,
                                 tip: Some("Weigh failed".into()),
                                 state: None,
@@ -4527,7 +4818,7 @@ mod tests {
                 view: None,
                 pick: None,
                 columns: vec![ValueColumn {
-                    label: "B03".into(),
+                    label: Some("B03".into()),
                     tone: Tone::Err,
                     first: 27,
                     last: 29,
@@ -4538,7 +4829,7 @@ mod tests {
                     ended: None,
                     looped: Some("once for each box".into()),
                     passes: vec![ValueColumn {
-                        label: "box 1".into(),
+                        label: Some("box 1".into()),
                         tone: Tone::Ok,
                         first: 27,
                         last: 28,
@@ -4668,12 +4959,15 @@ mod tests {
                     id: "save_lane".into(),
                     label: Some("Store".into()),
                     disabled: Some("Not now".into()),
+                    ask: Some("Store the reefer lane".into()),
                 },
                 test: Some(FormAction {
                     id: "test_lane".into(),
                     label: None,
                     disabled: None,
+                    ask: None,
                 }),
+                after: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
             },
         ];
         for block in &probes {
@@ -4899,10 +5193,147 @@ mod tests {
                 save: FormAction {
                     id: "save_lane".into(),
                     label: None,
-                    disabled: None
+                    disabled: None,
+                    ask: None,
                 },
-                test: None
+                test: None,
+                after: None,
             }
+        );
+    }
+
+    /// #2882 (1.16.0, clause 49): a form's *Save* may carry an ask and the
+    /// form an address after, each left out when unset; the ask has words,
+    /// the address after sets only keys its page names, and no button the
+    /// shell would queue offers a direct-only action.
+    #[test]
+    fn a_direct_only_action_is_offered_only_by_a_form() {
+        let direct = [crate::direct::DirectDecl::new("recover").only()];
+        let keys = ["tab".to_owned()];
+        let recovery = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut form = serde_json::json!({
+                "type": "form", "item": "yard:T-4711",
+                "fields": [{ "id": "status", "label": "status", "kind": { "type": "text", "value": "held" } }],
+                "save": { "id": "recover", "label": "Recover", "ask": "Recover transfer T-4711" },
+                "after": {},
+            });
+            change(&mut form);
+            SourceView::new(vec![section(vec![serde_json::from_value(form).unwrap()])])
+        };
+        let view = recovery(&|_| {});
+        assert_eq!(view.check_direct_only(&direct, &keys), Ok(()));
+        let Block::Form { save, after, .. } = &view.sections[0].blocks[0] else {
+            panic!("a form")
+        };
+        assert_eq!(save.ask.as_deref(), Some("Recover transfer T-4711"));
+        assert_eq!(after.as_ref(), Some(&crate::page::ViewState::new()));
+        let wire = serde_json::to_value(&view.sections[0].blocks[0]).unwrap();
+        assert_eq!(wire["after"], serde_json::json!({}));
+        assert_eq!(wire["save"]["ask"], "Recover transfer T-4711");
+        // Left out when unset, and read back as unset when absent.
+        let plain = serde_json::to_value(a_form()).unwrap();
+        assert!(
+            plain.get("after").is_none() && plain["save"].get("ask").is_none(),
+            "{plain}"
+        );
+        let refused = |change: &dyn Fn(&mut serde_json::Value), why: &str| {
+            let error = recovery(change)
+                .check_direct_only(&direct, &keys)
+                .unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        refused(
+            &|f| f["save"]["ask"] = " ".into(),
+            "has an ask with no words",
+        );
+        refused(
+            &|f| f["after"] = serde_json::json!({ "step": ["2"] }),
+            "names an address after that sets key \"step\", which its page does not name",
+        );
+        // A direct-only action on a button the shell would queue.
+        let mut queued = recovery(&|_| {});
+        queued.actions.push(ViewAction {
+            values: [("id".to_owned(), "recover".to_owned())].into(),
+            ..ViewAction::new(crate::SOURCE_ACTION, "Recover with changes")
+        });
+        let error = queued.check_direct_only(&direct, &keys).unwrap_err();
+        assert!(
+            error.contains("the toolbar offers source action \"recover\", which the descriptor declares direct only"),
+            "{error}"
+        );
+    }
+
+    /// #2883 (1.16.0, clause 50): a loose-file field carries a loose file,
+    /// `{"type": "loose_file", "file": …}`, which names a key and a path,
+    /// and a form that holds one is saved by a direct write; its item is of
+    /// a kind the source declares (clause 43), as any loose file's is.
+    #[test]
+    fn a_loose_file_field_names_a_loose_file_and_is_saved_direct() {
+        let direct = [crate::direct::DirectDecl::new("recover").only()];
+        let recovery = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut form = serde_json::json!({
+                "type": "form", "item": "yard:T-4711",
+                "fields": [
+                    { "id": "status", "label": "status", "kind": { "type": "text", "value": "held" } },
+                    { "id": "ordersOut", "label": "ordersOut", "kind": { "type": "loose_file",
+                      "file": { "key": "T-4711-m2", "path": "Load/ordersOut", "content_type": "application/edifact",
+                                "size": 185, "unchanging": true } } },
+                ],
+                "save": { "id": "recover", "label": "Recover" },
+            });
+            change(&mut form);
+            SourceView::new(vec![section(vec![serde_json::from_value(form).unwrap()])])
+        };
+        let view = recovery(&|_| {});
+        assert_eq!(view.check_loose_fields(&direct), Ok(()));
+        let Block::Form { fields, .. } = &view.sections[0].blocks[0] else {
+            panic!("a form")
+        };
+        let FormKind::LooseFile { file } = &fields[1].kind else {
+            panic!("a loose-file field: {:?}", fields[1].kind)
+        };
+        assert_eq!((file.key.as_str(), file.size), ("T-4711-m2", Some(185)));
+        assert_eq!(
+            serde_json::to_value(&fields[1].kind).unwrap(),
+            serde_json::json!({ "type": "loose_file", "file": { "key": "T-4711-m2", "path": "Load/ordersOut",
+                "content_type": "application/edifact", "size": 185, "unchanging": true } })
+        );
+        let refused = |change: &dyn Fn(&mut serde_json::Value),
+                       direct: &[crate::direct::DirectDecl],
+                       why: &str| {
+            let error = recovery(change).check_loose_fields(direct).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        refused(
+            &|f| f["fields"][1]["kind"]["file"]["key"] = " ".into(),
+            &direct,
+            "loose-file field \"ordersOut\" of form 1 names a loose file with a blank key",
+        );
+        refused(
+            &|f| f["fields"][1]["kind"]["file"]["path"] = "".into(),
+            &direct,
+            "loose-file field \"ordersOut\" of form 1 names loose file \"T-4711-m2\" with a blank path",
+        );
+        for queued in [
+            vec![],
+            vec![crate::direct::DirectDecl::new("recover").checking()],
+        ] {
+            refused(
+                &|_| {},
+                &queued,
+                "form 1 holds the loose-file field \"ordersOut\" and is saved by source action \"recover\", \
+                 which the descriptor does not declare as a direct write",
+            );
+        }
+        // Its item, where it names one, is of a kind the source declares.
+        let held = recovery(&|f| {
+            f["fields"][1]["kind"]["file"]["item"] =
+                serde_json::json!({ "kind": "parcel", "key": "p-1" });
+        });
+        let error = held.check_loose_items(&["transfer"]).unwrap_err();
+        assert!(
+            error.contains("loose file \"T-4711-m2\" names an item of kind \"parcel\""),
+            "{error}"
         );
     }
 
@@ -5746,6 +6177,82 @@ mod tests {
                 "/writes/2/after/opens/state",
                 json!({ "message": ["m-1"] }),
                 "opens key \"message\", which its page does not name",
+            ),
+        ];
+        for (at, wrong, says) in cases {
+            let mut block = sound.clone();
+            *block.pointer_mut(at).expect(at) = wrong;
+            let error = check(&block).expect_err(at);
+            assert!(error.contains(says), "{at}: {error}");
+        }
+    }
+
+    /// #2962, battery clause 44: a loop's pass may be left unnamed, and then
+    /// hands its own `number`, which knobas says as *pass 87*. A pass hands
+    /// a label or a number, never both and never a blank one, and only a
+    /// pass may be left unnamed: a step is told by its label.
+    #[test]
+    fn a_pass_may_be_left_unnamed_and_hands_its_number() {
+        use serde_json::json;
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [
+                { "label": "Pick", "tone": "ok", "first": 0, "last": 0 },
+                {
+                    "label": "Lift", "tone": "ok", "first": 1, "last": 3,
+                    "loop": "once for each lift",
+                    "passes": [
+                        { "tone": "ok", "first": 1, "last": 1, "number": "87" },
+                        { "label": "B03", "tone": "ok", "first": 2, "last": 3 },
+                    ],
+                },
+            ],
+            "writes": [],
+            "focus": 3,
+        });
+        let check = |block: &serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block.clone()).expect("a block")],
+            }])
+            .check_values_by_step(&[])
+        };
+        assert_eq!(check(&sound), Ok(()));
+        let block: Block = serde_json::from_value(sound.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&block).unwrap(),
+            sound,
+            "an unnamed pass crosses with no label"
+        );
+        let cases = [
+            (
+                "/columns/1/passes/0/number",
+                json!(null),
+                "pass 0 of column \"Lift\" (entries 1 to 1) has neither a label nor a number",
+            ),
+            (
+                "/columns/1/passes/0/number",
+                json!(" "),
+                "pass 0 of column \"Lift\" (entries 1 to 1) has a blank number",
+            ),
+            (
+                "/columns/1/passes/1",
+                json!({ "label": "B03", "number": "88", "tone": "ok", "first": 2, "last": 3 }),
+                "pass \"B03\" of column \"Lift\" has a label and a number",
+            ),
+            (
+                "/columns/0/label",
+                json!(null),
+                "column 0 (entries 0 to 0) has no label: only a loop's pass may be left unnamed",
+            ),
+            // An unnamed pass is told by its number where a fault names it.
+            (
+                "/columns/1/passes/0/first",
+                json!(0),
+                "pass \"pass 87\" of column \"Lift\" covers entries 0 to 1, outside its loop (1 to 3)",
             ),
         ];
         for (at, wrong, says) in cases {
@@ -7408,6 +7915,63 @@ mod tests {
             wire,
             serde_json::json!({ "name": "Weigh", "tone": "ok", "tip": "Weigh, step" })
         );
+    }
+
+    /// #2962, battery clause 36: a tick may be left unnamed and hand its
+    /// pass's `number` in place of a label, as a pass of a values by step
+    /// block may; never both, never neither, never a blank number.
+    #[test]
+    fn a_tick_may_be_left_unnamed_and_hands_its_number() {
+        let view = |passes: serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Steps {
+                    steps: vec![Step {
+                        name: "Weigh".into(),
+                        tone: Tone::Ok,
+                        tip: "Weigh, step".into(),
+                        state: None,
+                        passes: serde_json::from_value(passes).expect("passes"),
+                    }],
+                    window: None,
+                }],
+            }])
+        };
+        let unnamed = serde_json::json!([
+            { "number": "87", "tone": "ok" },
+            { "label": "B03", "tone": "err", "tip": "stopped" },
+        ]);
+        assert_eq!(view(unnamed.clone()).check_steps(&[]), Ok(()));
+        let passes: Vec<StepPass> = serde_json::from_value(unnamed.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&passes).unwrap(),
+            unnamed,
+            "an unnamed tick crosses with no label"
+        );
+        for (passes, says) in [
+            (
+                serde_json::json!([{ "tone": "ok" }]),
+                "pass 0 of step \"Weigh\" has neither a label nor a number",
+            ),
+            (
+                serde_json::json!([{ "number": "", "tone": "ok" }]),
+                "pass 0 of step \"Weigh\" has a blank number",
+            ),
+            (
+                serde_json::json!([{ "label": "B03", "number": "3", "tone": "ok" }]),
+                "pass \"B03\" of step \"Weigh\" has a label and a number",
+            ),
+            (
+                serde_json::json!([{ "number": "87", "tone": "ok", "tip": " " }]),
+                "pass \"pass 87\" of step \"Weigh\" has a blank tip",
+            ),
+        ] {
+            let error = view(passes).check_steps(&[]).unwrap_err();
+            assert!(error.starts_with(says), "{error}");
+        }
     }
 
     /// A problem block's links (spec #2838, #2847) are additive: one without

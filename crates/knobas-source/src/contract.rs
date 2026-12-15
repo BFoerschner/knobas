@@ -794,7 +794,7 @@ where
     check_reachable_transitions(&*s, &d).await;
     // 9. The source view (#661, ADR-0020): every entity this adapter emitted
     //    answers the read without failing -- with a view, or with `None`.
-    check_views(&*s, &sink.0).await;
+    check_views(&*s, &sink.0, &d.direct_actions).await;
     // 10. Role claims (#1193, ADR-0029): every role the descriptor claims is
     //     filled to its minimum -- its kinds declared, their paths declared
     //     (and, by clause 6, held to the records above), its reads claimed,
@@ -1122,6 +1122,8 @@ pub async fn walk_page_views(
     //     does not name is dropped, so the press would lead nowhere new --
     //     see `SourceView::check_steps`, which also holds a loop's passes
     //     (spec #2857, #2865, interface 1.14.0) labelled and on those keys,
+    //     from 1.16.0 (#2962) a pass left unnamed handing its `number`
+    //     instead, never both, never neither, never a blank one,
     //     and the window a bar is
     //     drawn from (spec #2857, #2861, interface 1.14.0) a part of its
     //     whole. Held on the same addresses as 33,
@@ -1172,7 +1174,9 @@ pub async fn walk_page_views(
     //     its page names, a parameter (a write with a `side`) with an
     //     `after`, an `expression` at most `EXPRESSION` bytes, and
     //     (#2946) a loop's `loop` line not blank and its nested `passes`
-    //     inside it, apart and in order, labelled, on its page's keys and
+    //     inside it, apart and in order, labelled or (#2962) left unnamed
+    //     with their `number`, never both, never neither, never a blank
+    //     one, while every step is labelled, on its page's keys and
     //     with no passes, `loop` or `keeps` of their own, (#2947) a
     //     column's `keeps` only on one with passes, each name once and
     //     none blank, (#2944) its `keys`
@@ -1213,6 +1217,22 @@ pub async fn walk_page_views(
     //     order -- see `SourceView::check_table_cells`. On the same
     //     addresses, the tabs among them, and on every item's detail, which
     //     names no keys.
+    // 49. Direct only, the ask and the address after (spec #2879, #2882,
+    //     interface 1.16.0): a direct-only action is declared as one sent
+    //     directly, and as a write, never a check -- see
+    //     `direct::check_only`, held where clause 47 is; no button the shell
+    //     queues offers it, a form's ask has words and its address after
+    //     sets only keys its page names -- see
+    //     `SourceView::check_direct_only`. Held in this loop, the tabs it
+    //     reads included, and on every item's detail, which names no keys
+    //     and where no form is saved by a direct-only action, since a detail
+    //     sends nothing directly.
+    // 50. A form's loose-file field (spec #2879, #2883, interface 1.16.0)
+    //     names a loose file by a key and a path that are not blank, and a
+    //     form that holds one is saved by a direct write, never queued --
+    //     see `SourceView::check_loose_fields`. Its item, where it names one,
+    //     is held by 43. Held in this loop, the tabs it reads included, and
+    //     on every item's detail.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1288,6 +1308,12 @@ pub async fn walk_page_views(
                 }
                 if let Err(error) = view.check_table_cells(keys) {
                     faults.push(format!("page_view of {address:?}: clause 48: {error}"));
+                }
+                if let Err(error) = view.check_direct_only(&d.direct_actions, keys) {
+                    faults.push(format!("page_view of {address:?}: clause 49: {error}"));
+                }
+                if let Err(error) = view.check_loose_fields(&d.direct_actions) {
+                    faults.push(format!("page_view of {address:?}: clause 50: {error}"));
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
@@ -2463,6 +2489,9 @@ async fn check_direct_actions(s: &dyn crate::Source, d: &crate::SourceDescriptor
     if let Err(error) = crate::direct::check(d) {
         panic!("descriptor.direct_actions: clause 47: {error}");
     }
+    if let Err(error) = crate::direct::check_only(d) {
+        panic!("descriptor.direct_actions: clause 49: {error}");
+    }
     let undeclared = d
         .source_actions
         .iter()
@@ -2556,9 +2585,15 @@ pub async fn fills_its_roles(source: &dyn crate::Source) {
 /// names no view state (`check_steps`, `check_timelines`,
 /// `check_values_by_step`); its problem blocks
 /// are headed (`check_problems`); and an action naming its items is no row
-/// action (`SourceView::check_named_items`). A deferred section's own read
-/// is held to them as well.
-async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
+/// action (`SourceView::check_named_items`). It is held to clause 49 as
+/// well: no button on it offers a direct-only action, and no form on it is
+/// saved by one, since a detail sends nothing directly (#2882). A deferred
+/// section's own read is held to them as well.
+async fn check_views(
+    s: &dyn crate::Source,
+    items: &[crate::SyncItem],
+    direct: &[crate::direct::DirectDecl],
+) {
     for item in items {
         let id = item.entity.to_string();
         let view = match s.view(&id, None).await {
@@ -2570,7 +2605,7 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             ),
         };
         let Some(view) = view else { continue };
-        hold_a_detail(&view, &id);
+        hold_a_detail(&view, &id, direct);
         let mut seen = std::collections::HashSet::new();
         for section in &view.sections {
             assert!(
@@ -2599,15 +2634,16 @@ async fn check_views(s: &dyn crate::Source, items: &[crate::SyncItem]) {
             // The shell draws a deferred section's blocks as it draws the
             // first answer's, so they are held to the same clauses (#2814).
             if let Ok(Some(one)) = &read {
-                hold_a_detail(one, &format!("{id} (section {:?})", section.id));
+                hold_a_detail(one, &format!("{id} (section {:?})", section.id), direct);
             }
         }
     }
 }
 
-/// Clauses 35 to 39 and 44 on one answer of an item's detail (`check_views`), the
-/// first or a deferred section's: `id` names it in the panic.
-fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
+/// Clauses 35 to 39, 44 and 48 to 50 on one answer of an item's detail
+/// (`check_views`), the first or a deferred section's: `id` names it in the
+/// panic, and `direct` is the descriptor's direct actions.
+fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::direct::DirectDecl]) {
     if let Err(error) = view.check_bulk() {
         panic!("the source view of {id}: clause 35: {error}");
     }
@@ -2633,6 +2669,27 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str) {
     }
     if let Err(error) = view.check_table_cells(&[]) {
         panic!("the source view of {id}, which names no view state: clause 48: {error}");
+    }
+    if let Err(error) = view.check_direct_only(direct, &[]) {
+        panic!("the source view of {id}, which names no view state: clause 49: {error}");
+    }
+    if let Err(error) = view.check_loose_fields(direct) {
+        panic!("the source view of {id}: clause 50: {error}");
+    }
+    // A detail sends nothing directly (`TfForm` on a detail has no `direct`),
+    // so a form there saved by a direct-only action could only be queued,
+    // which the write queue refuses (#2882).
+    for block in view.every_block() {
+        if let crate::view::Block::Form { title, save, .. } = block {
+            assert!(
+                !direct.iter().any(|decl| decl.only && decl.id == save.id),
+                "the source view of {id}: clause 49: form {:?} is saved by source action {:?}, which \
+                 the descriptor declares direct only: a detail sends nothing directly, so draw the form on \
+                 a page",
+                title.as_deref().unwrap_or_default(),
+                save.id
+            );
+        }
     }
 }
 
@@ -4169,6 +4226,32 @@ mod tests {
         /// The same as `DrawsAFormOnATab`, whose form holds a secret, its
         /// *Save* `save_thing` declared no direct action (clause 46, #2875).
         DrawsASecretSavedByAQueuedAction,
+        /// The same as `DrawsAFormOnATab`, its *Save* `save_thing` declared
+        /// direct only, asking *Save the thing* and opening `{}` after:
+        /// conforming (clause 49, #2882).
+        DrawsARecoveryForm,
+        /// The same, its address after setting `step`, a key the page does
+        /// not name (clause 49).
+        DrawsARecoveryFormAfterAKeyThePageLacks,
+        /// The same, its page head also offering `save_thing` as a button
+        /// the shell would queue (clause 49).
+        OffersADirectOnlyActionQueued,
+        /// The same as `DrawsARecoveryForm`, its item's detail also drawing a
+        /// form saved by `save_thing`, which a detail can't send directly
+        /// (clause 49).
+        DrawsADirectOnlyFormOnItsDetail,
+        /// The same as `DrawsARecoveryForm`, `check_thing` declared direct
+        /// only as well as a check (clause 49).
+        DeclaresADirectOnlyCheck,
+        /// The same as `DrawsARecoveryForm`, its form holding a loose-file
+        /// field, `ordersOut`, in place of its secret: conforming (clause 50,
+        /// #2883).
+        DrawsALooseFileField,
+        /// The same, its loose file's path blank (clause 50).
+        DrawsALooseFileFieldOfNoPath,
+        /// The same as `DrawsALooseFileField`, its *Save* `save_thing` declared
+        /// no direct action (clause 50).
+        DrawsALooseFileFieldSavedByAQueuedAction,
         /// Declares the source action `add_label` and `ship_label` as a
         /// direct action, which `source_actions` does not list (clause 47,
         /// #2874).
@@ -4309,6 +4392,14 @@ mod tests {
                     | Behavior::DrawsAFormNamedAlikeOnARailRowsTab
                     | Behavior::DrawsAFormTestedByAQueuedAction
                     | Behavior::DrawsASecretSavedByAQueuedAction
+                    | Behavior::DrawsARecoveryForm
+                    | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
+                    | Behavior::OffersADirectOnlyActionQueued
+                    | Behavior::DrawsADirectOnlyFormOnItsDetail
+                    | Behavior::DeclaresADirectOnlyCheck
+                    | Behavior::DrawsALooseFileField
+                    | Behavior::DrawsALooseFileFieldOfNoPath
+                    | Behavior::DrawsALooseFileFieldSavedByAQueuedAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
                     | Behavior::PerformsAnUndeclaredSourceAction
@@ -4436,7 +4527,15 @@ mod tests {
                         | Behavior::DrawsAFormSavingAnUndeclaredAction
                         | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
                         | Behavior::DrawsAFormTestedByAQueuedAction
-                        | Behavior::DrawsASecretSavedByAQueuedAction => {
+                        | Behavior::DrawsASecretSavedByAQueuedAction
+                        | Behavior::DrawsARecoveryForm
+                        | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
+                        | Behavior::OffersADirectOnlyActionQueued
+                        | Behavior::DrawsADirectOnlyFormOnItsDetail
+                        | Behavior::DeclaresADirectOnlyCheck
+                        | Behavior::DrawsALooseFileField
+                        | Behavior::DrawsALooseFileFieldOfNoPath
+                        | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -4508,6 +4607,14 @@ mod tests {
                     | Behavior::DrawsAFormNamedAlikeOnARailRowsTab
                     | Behavior::DrawsAFormTestedByAQueuedAction
                     | Behavior::DrawsASecretSavedByAQueuedAction
+                    | Behavior::DrawsARecoveryForm
+                    | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
+                    | Behavior::OffersADirectOnlyActionQueued
+                    | Behavior::DrawsADirectOnlyFormOnItsDetail
+                    | Behavior::DeclaresADirectOnlyCheck
+                    | Behavior::DrawsALooseFileField
+                    | Behavior::DrawsALooseFileFieldOfNoPath
+                    | Behavior::DrawsALooseFileFieldSavedByAQueuedAction
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction => {
                         vec!["source_action".into()]
@@ -4531,7 +4638,15 @@ mod tests {
                     | Behavior::DrawsAFormNamedAlikeWhereItsRailLeads
                     | Behavior::DrawsAFormNamedAlikeOnARailRowsTab
                     | Behavior::DrawsAFormTestedByAQueuedAction
-                    | Behavior::DrawsASecretSavedByAQueuedAction => {
+                    | Behavior::DrawsASecretSavedByAQueuedAction
+                    | Behavior::DrawsARecoveryForm
+                    | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
+                    | Behavior::OffersADirectOnlyActionQueued
+                    | Behavior::DrawsADirectOnlyFormOnItsDetail
+                    | Behavior::DeclaresADirectOnlyCheck
+                    | Behavior::DrawsALooseFileField
+                    | Behavior::DrawsALooseFileFieldOfNoPath
+                    | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                         vec!["save_thing".into(), "check_thing".into()]
                     }
                     _ => Vec::new(),
@@ -4551,12 +4666,30 @@ mod tests {
                             crate::direct::DirectDecl::new("check_thing").checking(),
                         ]
                     }
-                    Behavior::DrawsASecretSavedByAQueuedAction => {
+                    Behavior::DrawsASecretSavedByAQueuedAction
+                    | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
                         vec![crate::direct::DirectDecl::new("check_thing").checking()]
                     }
                     Behavior::DeclaresADirectActionItDoesNotPerform => {
                         vec![crate::direct::DirectDecl::new("ship_label")]
                     }
+                    // A *Save* declared direct only (#2882), and a check too
+                    // where that is the fault.
+                    Behavior::DrawsARecoveryForm
+                    | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
+                    | Behavior::OffersADirectOnlyActionQueued
+                    | Behavior::DrawsADirectOnlyFormOnItsDetail
+                    | Behavior::DrawsALooseFileField
+                    | Behavior::DrawsALooseFileFieldOfNoPath => vec![
+                        crate::direct::DirectDecl::new("save_thing").only(),
+                        crate::direct::DirectDecl::new("check_thing").checking(),
+                    ],
+                    Behavior::DeclaresADirectOnlyCheck => vec![
+                        crate::direct::DirectDecl::new("save_thing").only(),
+                        crate::direct::DirectDecl::new("check_thing")
+                            .checking()
+                            .only(),
+                    ],
                     _ => Vec::new(),
                 },
                 clone_from: match self.behavior {
@@ -5363,7 +5496,17 @@ mod tests {
                     Some(("name", "day", "save_thing"))
                 }
                 Behavior::DrawsAFormTestedByAQueuedAction
-                | Behavior::DrawsASecretSavedByAQueuedAction => Some(("mode", "day", "save_thing")),
+                | Behavior::DrawsASecretSavedByAQueuedAction
+                | Behavior::DrawsARecoveryForm
+                | Behavior::DrawsARecoveryFormAfterAKeyThePageLacks
+                | Behavior::OffersADirectOnlyActionQueued
+                | Behavior::DrawsADirectOnlyFormOnItsDetail
+                | Behavior::DeclaresADirectOnlyCheck
+                | Behavior::DrawsALooseFileField
+                | Behavior::DrawsALooseFileFieldOfNoPath
+                | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
+                    Some(("mode", "day", "save_thing"))
+                }
                 _ => None,
             };
             let test = if self.behavior == Behavior::DrawsAFormTestedByAQueuedAction {
@@ -5385,14 +5528,46 @@ mod tests {
                             .get("scope")
                             .is_some_and(|scope| scope == &["a"]));
                 let block = if on_settings {
-                    serde_json::json!({ "type": "form", "item": "test:1", "title": "A thing",
+                    let mut form = serde_json::json!({ "type": "form", "item": "test:1", "title": "A thing",
                         "fields": [
                             { "id": "name", "label": "Name", "kind": { "type": "text", "value": "One" } },
                             { "id": second, "label": "Mode", "kind": { "type": "choice", "value": value,
                               "options": [{ "value": "day", "label": "Day" }, { "value": "night", "label": "Night" }] } },
                             { "id": "code", "label": "Code", "kind": { "type": "secret", "set": true } },
                         ],
-                        "save": { "id": save }, "test": { "id": test } })
+                        "save": { "id": save }, "test": { "id": test } });
+                    // A loose-file field in place of the secret (#2883), its path
+                    // blank where that is the fault.
+                    let loose = match self.behavior {
+                        Behavior::DrawsALooseFileField
+                        | Behavior::DrawsALooseFileFieldSavedByAQueuedAction => {
+                            Some("Shipping/ordersOut")
+                        }
+                        Behavior::DrawsALooseFileFieldOfNoPath => Some(""),
+                        _ => None,
+                    };
+                    if let Some(path) = loose {
+                        form["fields"][2] = serde_json::json!({ "id": "ordersOut", "label": "ordersOut",
+                            "kind": { "type": "loose_file", "file": { "key": "1-m2", "path": path, "unchanging": true } } });
+                    }
+                    // A recovery's ask and address after (#2882).
+                    let after = match self.behavior {
+                        Behavior::DrawsARecoveryForm
+                        | Behavior::DrawsALooseFileField
+                        | Behavior::DrawsALooseFileFieldOfNoPath
+                        | Behavior::OffersADirectOnlyActionQueued
+                        | Behavior::DrawsADirectOnlyFormOnItsDetail
+                        | Behavior::DeclaresADirectOnlyCheck => Some(serde_json::json!({})),
+                        Behavior::DrawsARecoveryFormAfterAKeyThePageLacks => {
+                            Some(serde_json::json!({ "step": ["2"] }))
+                        }
+                        _ => None,
+                    };
+                    if let Some(after) = after {
+                        form["save"]["ask"] = "Save the thing".into();
+                        form["after"] = after;
+                    }
+                    form
                 } else {
                     // Where only the rail leads to the form, the head names
                     // no tab of it.
@@ -5404,9 +5579,16 @@ mod tests {
                             { "name": "Settings", "key": "tab", "value": "settings" },
                         ])
                     };
+                    // A direct-only action on a button the shell queues (#2882).
+                    let actions = if self.behavior == Behavior::OffersADirectOnlyActionQueued {
+                        serde_json::json!([{ "write_op": "source_action", "label": "Save now", "fields": [],
+                            "confirm": null, "values": { "id": "save_thing" } }])
+                    } else {
+                        serde_json::json!([])
+                    };
                     serde_json::json!({
                         "type": "page_head", "crumbs": [], "title": "A thing", "chip": null, "tone": null,
-                        "sub": null, "facts": [], "actions": [], "tabs": tabs,
+                        "sub": null, "facts": [], "actions": actions, "tabs": tabs,
                     })
                 };
                 let block = serde_json::from_value::<crate::view::Block>(block).expect("a block");
@@ -6101,6 +6283,17 @@ mod tests {
                     }],
                     sections: vec![overview("overview")],
                 })),
+                (Behavior::DrawsADirectOnlyFormOnItsDetail, None) => {
+                    let form = serde_json::json!({ "type": "form", "item": "test:1", "title": "Recover",
+                        "fields": [{ "id": "name", "label": "Name", "kind": { "type": "text", "value": "One" } }],
+                        "save": { "id": "save_thing", "label": "Recover" } });
+                    let mut section = overview("overview");
+                    section.blocks = vec![serde_json::from_value(form).expect("a form")];
+                    Ok(Some(SourceView {
+                        actions: vec![],
+                        sections: vec![section],
+                    }))
+                }
                 (Behavior::MarksItsDetailToolbarBulkAble, None) => Ok(Some(SourceView {
                     actions: vec![crate::view::ViewAction {
                         bulk: true,
@@ -7116,6 +7309,83 @@ mod tests {
         rejects(
             Behavior::PerformsAnUndeclaredDirectAction,
             "clause 47: direct_action of \"add_label\", which descriptor.direct_actions does not declare",
+        )
+        .await;
+    }
+
+    // -- clause 49: direct only, the ask and the address after (#2882) ------
+
+    #[tokio::test]
+    async fn accepts_a_form_saved_direct_only_that_asks_and_names_an_address_after() {
+        run(Behavior::DrawsARecoveryForm)
+            .await
+            .expect("a direct-only save with an ask and an address after on the page's keys");
+    }
+
+    #[tokio::test]
+    async fn rejects_an_address_after_on_a_key_the_page_lacks() {
+        rejects(
+            Behavior::DrawsARecoveryFormAfterAKeyThePageLacks,
+            "clause 49: form \"A thing\" names an address after that sets key \"step\"",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_direct_only_action_offered_on_a_button_the_shell_queues() {
+        rejects(
+            Behavior::OffersADirectOnlyActionQueued,
+            "clause 49: the page head offers source action \"save_thing\", which the descriptor declares \
+             direct only",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_form_on_an_item_detail_saved_by_a_direct_only_action() {
+        rejects(
+            Behavior::DrawsADirectOnlyFormOnItsDetail,
+            "clause 49: form \"Recover\" is saved by source action \"save_thing\", which the descriptor \
+             declares direct only: a detail sends nothing directly",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_direct_only_check() {
+        rejects(
+            Behavior::DeclaresADirectOnlyCheck,
+            "descriptor.direct_actions: clause 49: direct action \"check_thing\" is declared direct only \
+             and a check",
+        )
+        .await;
+    }
+
+    // -- clause 50: a form's loose-file field (#2883) ------------------------
+
+    #[tokio::test]
+    async fn accepts_a_loose_file_field_on_a_form_saved_directly() {
+        run(Behavior::DrawsALooseFileField)
+            .await
+            .expect("a loose-file field with a key and a path, on a form saved by a direct write");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_loose_file_field_whose_file_has_no_path() {
+        rejects(
+            Behavior::DrawsALooseFileFieldOfNoPath,
+            "clause 50: loose-file field \"ordersOut\" of form \"A thing\" names loose file \"1-m2\" with a \
+             blank path",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_loose_file_field_on_a_form_saved_by_a_queued_action() {
+        rejects(
+            Behavior::DrawsALooseFileFieldSavedByAQueuedAction,
+            "clause 50: form \"A thing\" holds the loose-file field \"ordersOut\" and is saved by source \
+             action \"save_thing\", which the descriptor does not declare as a direct write",
         )
         .await;
     }

@@ -373,6 +373,92 @@ test("the commit dialog shows the diff and a message with the job key, and queue
   );
 });
 
+const README_EDIT = "#/repo/gitea%3Atidewater%2Fpayout-service/edit/README.md";
+const menuItem = (label: string) =>
+  [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((item) => item.firstChild?.textContent?.trim() === label);
+
+test("Edit pressed on a file draws its editor with line numbers, and Commit change… opens on the text typed and its diff (#2881)", async () => {
+  // The shell keeps the page mounted and hands it the address *Edit* goes to.
+  const props = $state({ ready: true, rest: [REPO, "files", "README.md"], job: null as string | null, ports: ports(), now: NOW });
+  view = mount(TfRepo, { target, props });
+  await settle();
+  target.querySelector<HTMLButtonElement>(".tf-fmore button")!.click();
+  flushSync();
+  const edit = menuItem("Edit")!;
+  expect(edit.getAttribute("href")).toBe(README_EDIT);
+  edit.click();
+  props.rest = [REPO, "edit", "README.md"];
+  await settle();
+
+  expect(text(target.querySelector(".tf-chip.tf-warn"))).toBe("Editing on main");
+  expect(button("Cancel", target)!.getAttribute("href")).toBe("#/repo/gitea%3Atidewater%2Fpayout-service/files/README.md");
+  const numbers = () => target.querySelector(".tf-editor .tf-nums")!.textContent;
+  expect(numbers()).toBe("1\n2\n3");
+  expect(editor().value).toBe("# payout\nold line\n");
+  expect(editor().getAttribute("aria-label")).toBe("Edit README.md");
+  expect(editor().rows).toBe(3);
+
+  type(editor(), "# payout\nnew line\nmore\n");
+  expect(numbers()).toBe("1\n2\n3\n4");
+  expect(editor().rows).toBe(4);
+  button("Commit change…", target)!.click();
+  flushSync();
+  expect(text(dialog()!.querySelector("h2"))).toBe("Commit README.md");
+  expect([...dialog()!.querySelectorAll(".tf-diff .tf-ln")].map(text)).toEqual(["11 # payout", "2− old line", "2+ new line", "3+ more", "34"]);
+  button("Commit change", dialog()!)!.click();
+  await settle();
+  expect(writes).toEqual([
+    {
+      CommitFile: {
+        repo: REPO,
+        branch: "main",
+        new_branch: null,
+        path: "README.md",
+        content: "# payout\nnew line\nmore\n",
+        message: "update README.md",
+        base_sha: "blob-1",
+      },
+    },
+  ]);
+});
+
+test("Commit change… with nothing typed says so and opens no dialog (#2881)", async () => {
+  await draw([REPO, "edit", "README.md"]);
+  button("Commit change…", target)!.click();
+  flushSync();
+  expect(dialog()).toBeNull();
+  expect(toasts.items.at(-1)!.text).toBe("Nothing changed yet.");
+});
+
+test.each([
+  ["binary", { binary: true }, "A binary file is not edited here"],
+  ["cut", { truncated: true }, "The file is longer than knobas shows, so it is not edited here"],
+])("a %s file refuses Edit, saying why, and its edit address draws no editor (#2881)", async (_, over, why) => {
+  const base = ports();
+  const stand = ports({
+    entityView: async (id, section) => {
+      const read = await base.entityView(id, section);
+      if (section !== "file:README.md") return read;
+      const block = read!.sections[0]!.blocks[0] as Extract<ViewBlock, { type: "file" }>;
+      return one("file:README.md", [{ ...block, ...over }]);
+    },
+  });
+  await draw([REPO, "files", "README.md"], null, stand);
+  target.querySelector<HTMLButtonElement>(".tf-fmore button")!.click();
+  flushSync();
+  const edit = menuItem("Edit")!;
+  expect(edit.getAttribute("href")).toBeNull();
+  expect(edit.getAttribute("aria-disabled")).toBe("true");
+  expect(edit.getAttribute("title")).toBe(why);
+  expect(text(edit.querySelector("small"))).toBe(why);
+  unmount(view!);
+  view = null;
+
+  await draw([REPO, "edit", "README.md"], null, stand);
+  expect(target.querySelector(".tf-editor")).toBeNull();
+  expect(button("Commit change…", target)).toBeUndefined();
+});
+
 // ---------------------------------------------------------------- Writes queue: echoes and refusals (#2105)
 
 /** Ports whose branch listing and README read are `listing()` and `readme()` as each read is asked, and whose events the test raises. */

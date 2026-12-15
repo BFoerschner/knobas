@@ -117,6 +117,8 @@ test("pass N of M stands where the loop is whole, and the label alone under the 
   const labels = stepByStep.passes();
   expect(labels.length).toBeGreaterThan(100);
   expect(rowWords(labels.at(-1)!)[1], "the label alone").toBe(labels.at(-1));
+  // A tally's box is only its number: the pass is left unnamed, and said by the number the adapter hands (#2962).
+  expect(labels.at(-1)).toBe("pass 130");
 });
 
 test("a copied address of a pass opens that pass in another window of the record, as once the transfer has grown", async () => {

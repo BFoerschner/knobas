@@ -8,6 +8,7 @@
  */
 import type { HeldValue, ValueColumn, ValueWrite, ViewBlock, ViewWindow, WriteSide } from "../../ipc/entity";
 import { thousands } from "../counted";
+import { labelOrPass } from "../pass-name";
 
 /** The block, as the adapter sends it. */
 export type ValuesBlock = Extract<ViewBlock, { type: "values_by_step" }>;
@@ -138,7 +139,10 @@ export function heldAt(row: ValueRow, at: number): { value: HeldValue | undefine
 }
 
 /** What column `at` is called; what stood before the first one by the block's label for it, *Before* where it has none. */
-export const columnWords = ({ columns, before }: { columns: readonly ValueColumn[]; before: string | undefined }, at: number): string => columns[at]?.label ?? before ?? "Before";
+export function columnWords({ columns, before }: { columns: readonly ValueColumn[]; before: string | undefined }, at: number): string {
+  const column = columns[at];
+  return column === undefined ? (before ?? "Before") : labelOrPass(column);
+}
 
 /** Since when a name holds what stood before the first column, in the block's words for it: *since before entry 27*, *since start*. */
 export const sinceBefore = (before: string | undefined): string => {

@@ -37,15 +37,58 @@
   lives in this component alone and goes with it: *Discard*, or the form gone, drops a *Save* or *Test* still waiting
   behind the source's four reads in flight, never sent, and frees the form at once; the answer of one already out lands
   nowhere.
+
+  **Direct only, the ask and the address after** (spec #2879, #2882). A *Save* the page's adapter declares direct only
+  (`host.directOnly`) is always sent directly, whatever changed, as a direct write: *Recover, sending…*, its button's
+  words as the adapter wrote them, where *Saving…* stands, and its answer in them (*Recover refused: <reason>*), since
+  the shell never inflects a source's words. A *Save* that carries an ask asks once on
+  the press, its sentence head completed with the changed fields by their labels (*Recover transfer 4711 with changes
+  to status?*): in the page's dialog (`host.confirm`) where it goes directly, as the queued write's own sentence
+  otherwise.
+  Where the form names an address after, a direct write that is done drops the edit, which the source now holds, and
+  the page opens that view state (`viewState.openAt`), its *Overview*; without one the form stays and is read again.
+
+  A **loose-file** field (spec #2879, #2883; ADR-0069 *Edited and sent back*) holds a loose file: its path and size, and
+  *Edit*. Its bytes are read once when the form is drawn (`host.loose.bytes`, which the backend keeps for the session
+  where the file never changes); a watch read that lands the same key reads nothing again, and the bytes live in this
+  component alone. *Reading …* stands while they are read. *Edit* opens the shared editor (`TfTextEditor`) on them
+  decoded in UTF-8; where they aren't valid UTF-8 it offers *Read as Windows-1252*, never applied by itself, and the set
+  picked holds for the field. Under an edit made in UTF-8 the offer stands, as the way out of *Save*'s reason, and asks
+  before it drops that edit. A file that is binary, too large or no longer there says why in the Code page's words and
+  *Edit* stays off; one the source kept says so in the viewer's line and is edited as any other. An edit is kept while
+  it differs from the bytes as read in that set: marked *changed*, it makes *Save* a direct write, and a character the
+  set can't hold is named with its line under the editor and holds *Save* off with that reason. *Save* hands it as its
+  key and its bytes written in the set picked; an unedited one as its bytes as read (`loose-field.ts`). *Reset* puts it
+  back.
+
+  **Checking an edit** (spec #2879, #2884). Beside *Edit* stand *View* and, on a changed loose file alone, *Show changes*;
+  each opens its panel in the editor's place, and pressed again closes it. *Show changes* draws the app's line diff of
+  the text as read and as edited, in the set picked (`TfDiffView`, as *Commit change…* draws an edit). *View* runs the
+  Code page's viewer (`TfLooseDraw`) on the text as edited, read-only, with *Render as* and the pipeline: its bytes are
+  the text in UTF-8, the set the viewer reads, so a loose file read as Windows-1252 reads there as in the editor; its chain
+  runs in the backend on that text (`text_piped`), is for looking and never reaches what *Save* sends; and it draws no
+  *Download*, so nothing of the edit is saved from it. The editor stays mounted, hidden, while either stands, so *Edit*
+  returns to it with its caret and its scroll where they were. **Zen** works while a panel is open, as on the Code page:
+  it keeps the open field and its panel, and hides the page and the form around them (`zen.svelte.ts`).
 -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { flushSync, onMount, untrack } from "svelte";
   import type { FormField, ViewAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
+  import { ipcErrorMessage } from "../../ipc";
+  import { textPiped } from "../../ipc/api";
+  import TfDiffView from "../diff/TfDiffView.svelte";
+  import { lineDiff } from "../diff/line-diff";
+  import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
+  import { zen } from "../zen.svelte";
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
+  import TfTextEditor from "../TfTextEditor.svelte";
+  import { sized } from "../../render/pipeline";
+  import { stampLabel } from "../../time/format";
+  import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { changedLine, changedValues, directFields, directShape, fieldProblem, keptBegan, keptEdits, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, changedValues, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, markOf, markSides, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
@@ -70,11 +113,216 @@
     }
   });
 
+  // ---- loose-file fields (#2883): each loose file's bytes, read once, and the set it is edited in ----
+
+  /** What each loose file's byte read came to, by its key: read once while the form stands. */
+  let held = $state.raw(new Map<string, LooseHeld>());
+  /** The character set each loose-file field is edited in, by field id: UTF-8 until *Read as Windows-1252*. */
+  let charsets = $state.raw(new Map<string, Charset>());
+  /** What each loose-file field's open panel draws, by id (#2884): its editor, *View* or *Show changes*. */
+  type Panel = "edit" | "view" | "changes";
+  let panels = $state.raw(new Map<string, Panel>());
+  /** What *View* reads, by field id: the text it stands on and the reads made of it, held while it stands. */
+  let views = $state.raw(new Map<string, { text: string; reads: LooseReads }>());
+  /** Where the page stood in each field's editor when the reader left it for *View* or *Show changes*. */
+  const left = new Map<string, number>();
+  let formEl = $state<HTMLElement | null>(null);
+
+  type LooseField = FormField & { kind: Extract<FormField["kind"], { type: "loose_file" }> };
+  const isLoose = (field: FormField): field is LooseField => field.kind.type === "loose_file";
+  /** The keys of the form's loose files, as one string: a watch read that lands the same ones reads nothing. */
+  const looseKeys = $derived(block.fields.flatMap((field) => (isLoose(field) ? [field.kind.file.key] : [])).join("\n"));
+  $effect(() => {
+    void looseKeys;
+    untrack(() => {
+      for (const field of block.fields) {
+        if (!isLoose(field) || held.has(field.kind.file.key)) continue;
+        const file = field.kind.file;
+        const reads = host.loose;
+        const land = (one: LooseHeld) => (held = new Map(held).set(file.key, one));
+        if (reads === undefined) {
+          land({ kind: "refused", why: "a loose file is read on its page" });
+          continue;
+        }
+        land({ kind: "reading" });
+        reads.bytes(file).then(
+          (got) => land(heldOf(got)),
+          (error: unknown) => land({ kind: "refused", why: ipcErrorMessage(error) }),
+        );
+      }
+    });
+  });
+
+  /** Why *Edit* is off on a loose-file field the source draws read-only, a draw from the mirror among them. */
+  const READ_ONLY_FILE = "The source draws this field read-only, so it is not edited here";
+  const heldFor = (field: LooseField): LooseHeld => held.get(field.kind.file.key) ?? { kind: "reading" };
+  const charsetOf = (field: FormField): Charset => charsets.get(field.id) ?? "utf-8";
+  /** The bytes as read, decoded in the field's set: what its editor opens on; empty until read. */
+  function asRead(field: LooseField): string {
+    const one = heldFor(field);
+    return one.kind === "read" ? decoded(one, charsetOf(field)) : "";
+  }
+
+  /** The reader typed `text` into a loose file's editor: kept as an edit while it differs from the bytes as read. */
+  function editLoose(field: LooseField, text: string): void {
+    if (saving) return;
+    const next = new Map(edits);
+    if (text === asRead(field)) next.delete(field.id);
+    else next.set(field.id, text);
+    edits = keptEdits(block.fields, next);
+    began = keptBegan(block.fields, edits, began);
+    forgetSaid();
+  }
+
+  /**
+   * Read field `field`'s bytes in Windows-1252 (#2883), the set then held for it. Offered while the bytes aren't UTF-8 and
+   * the set is, an edit too: one made on the bytes read in UTF-8 can't be written back, so it goes, and that asks first
+   * (the removal rule) in the page's dialog.
+   */
+  async function readAsWindows1252(field: LooseField): Promise<void> {
+    if (saving) return;
+    if (edits.has(field.id)) {
+      const yes = await (host.confirm?.({
+        title: `Read ${field.label} as Windows-1252?`,
+        body: "The edit you made to it in UTF-8 goes, and the editor opens again on its bytes as read.",
+        primary: "Read as Windows-1252",
+      }) ?? Promise.resolve(true));
+      if (!yes || saving) return;
+      const next = new Map(edits);
+      next.delete(field.id);
+      edits = next;
+      began = keptBegan(block.fields, edits, began);
+      forgetSaid();
+    }
+    charsets = new Map(charsets).set(field.id, "windows-1252");
+  }
+
+  /** Field `field`'s open panel; *Show changes* gives way to the editor once the edit is gone. */
+  function panelOf(field: FormField): Panel | null {
+    const one = panels.get(field.id) ?? null;
+    return one === "changes" && !edits.has(field.id) ? "edit" : one;
+  }
+
+  /** The textarea of field `id`'s editor, while it is mounted. */
+  const editorOf = (id: string): HTMLTextAreaElement | null => formEl?.querySelector<HTMLTextAreaElement>(`.tf-bform-loose[data-loose="${CSS.escape(id)}"] .tf-editor textarea`) ?? null;
+  const scrollerOf = (el: Element): HTMLElement | null => el.closest<HTMLElement>(".tf-bmain, .tf-main");
+
+  /** What *View* reads for `field` (#2884): the text as edited in UTF-8, and its chain run on that text, saved nowhere. */
+  function viewReads(text: string): LooseReads | null {
+    const loose = host.loose;
+    if (loose === undefined) return null;
+    const bytes = new TextEncoder().encode(text);
+    return {
+      id: `${loose.id}/edit`,
+      page: loose.page,
+      bytes: () => Promise.resolve({ read: { outcome: "read" }, bytes }),
+      piped: (file, steps) => textPiped(text, file.path, steps),
+    };
+  }
+
+  /** *View* of `field` on `text`. */
+  function viewOn(field: LooseField, text: string): void {
+    const reads = viewReads(text);
+    if (reads !== null) views = new Map(untrack(() => views)).set(field.id, { text, reads });
+  }
+
+  // *Reset*, a done *Save* or a read that lands may change the text under a *View* that stands: it then draws the text
+  // as it now stands, as *Show changes* does, and not the edit it was opened on.
+  $effect.pre(() => {
+    for (const field of block.fields) {
+      if (!isLoose(field) || heldFor(field).kind !== "read" || panelOf(field) !== "view") continue;
+      const text = edits.get(field.id) ?? asRead(field);
+      const was = untrack(() => views.get(field.id));
+      if (was !== undefined && was.text !== text) viewOn(field, text);
+    }
+  });
+
+  /**
+   * Open field `field`'s panel `panel`, or close it where it stands. Leaving the editor keeps where the page stood in
+   * it; coming back puts the page and the caret there again.
+   */
+  function openPanel(field: LooseField, panel: Panel): void {
+    const now = panelOf(field);
+    const area = editorOf(field.id);
+    if (now === "edit" && panel !== "edit" && area !== null) left.set(field.id, scrollerOf(area)?.scrollTop ?? 0);
+    const next = new Map(panels);
+    if (now === panel) next.delete(field.id);
+    else next.set(field.id, panel);
+    if (now !== panel && panel === "view") viewOn(field, edits.get(field.id) ?? asRead(field));
+    panels = next;
+    if (panel !== "edit" || now === "edit" || now === null) return;
+    flushSync();
+    const back = editorOf(field.id);
+    const was = left.get(field.id);
+    if (back === null || was === undefined) return;
+    back.focus({ preventScroll: true });
+    const scroller = scrollerOf(back);
+    if (scroller !== null) scroller.scrollTop = was;
+  }
+
+  /** Zen works while a panel is open (#2884), as on a loose file's viewer: the page is Zen's while one stands. */
+  const anyOpen = $derived(panels.size > 0);
+  $effect(() => {
+    if (!anyOpen) return;
+    return untrack(() => zen.viewer());
+  });
+
+  /** Why loose file `field`'s edit can't be written back, under its editor; `null` for none. */
+  function looseProblem(field: LooseField): string | null {
+    const edit = edits.get(field.id);
+    const one = heldFor(field);
+    if (edit === undefined || one.kind !== "read") return null;
+    const charset = charsetOf(field);
+    if (charset === "utf-8" && !one.utf8) return "Its bytes are not UTF-8, so writing it back in UTF-8 would change bytes you didn't edit. Read it as Windows-1252.";
+    return unholdable(edit, charset);
+  }
+
+  /** Why *Save* can't send a loose file's edit: the first field's reason, by its label. */
+  const looseWhy = $derived.by(() => {
+    for (const field of block.fields) {
+      const why = isLoose(field) ? looseProblem(field) : null;
+      if (why !== null) return `${field.label}: ${why}`;
+    }
+    return null;
+  });
+
+  /** A loose file's bytes as a direct action hands them: the edit in its set, else the bytes as read, else none. */
+  function bytesOf(field: FormField): Uint8Array | null {
+    if (!isLoose(field)) return null;
+    const edit = edits.get(field.id);
+    const one = heldFor(field);
+    if (edit !== undefined) {
+      const written = encoded(edit, charsetOf(field));
+      return "bytes" in written ? written.bytes : null;
+    }
+    return one.kind === "read" || one.kind === "binary" ? one.bytes : null;
+  }
+
   const id = $props.id();
   const saveLabel = $derived(block.save.label ?? "Save");
-  /** A secret is typed: *Save* is a direct write (#2875). */
-  const writesDirect = $derived(secretChanged(block.fields, edits));
-  const blocked = $derived(saveBlocked(block, edits) ?? (writesDirect && host.direct === undefined ? "A secret is saved from its page." : null));
+  /** The page's adapter declares *Save* direct only (#2882): it is always sent directly, never queued. */
+  const directOnly = $derived(host.directOnly?.(block.save.id) ?? false);
+  /** A secret is typed (#2875), a loose file edited (#2883), or *Save* is direct only (#2882): *Save* is a direct write. */
+  const looseEdited = $derived(looseChanged(block.fields, edits));
+  const writesDirect = $derived(directOnly || secretChanged(block.fields, edits) || looseEdited);
+  const blocked = $derived(
+    saveBlocked(block, edits, looseWhy) ??
+      (writesDirect && host.direct === undefined
+        ? directOnly
+          ? `${saveLabel} is sent from its page.`
+          : looseEdited
+            ? "An edited file is saved from its page."
+            : "A secret is saved from its page."
+        : null),
+  );
+  /** What *Save* asks once on the press (#2882); `null` where it carries no ask. */
+  const ask = $derived(askOf(block, edits));
+  /** Whether the ask of a *Save* sent directly is open: a second press asks nothing more. */
+  let asking = false;
+  /** A direct write's words: the adapter's button's where it is direct only (#2882), else slice 5's *Save* (#2875). */
+  const saveWords = $derived(directOnly ? directWordsOf(block.save.label) : SAVE_WORDS);
+  /** What stands while a direct write is out: *Recover, sending…*, *Saving…*. */
+  const doing = $derived(directOnly ? doingOf(block.save.label) : SAVING);
   const changed = $derived(changedValues(block.fields, edits));
   /** How many values the reader changed, as the foot says it; a typed secret counts. */
   const countLine = $derived(changedLine(edits.size));
@@ -83,7 +331,8 @@
     write_op: "source_action",
     label: saveLabel,
     fields: [],
-    confirm: null,
+    // A queued *Save* that asks (#2882) asks in the write's own dialog.
+    confirm: ask,
     primary: true,
     danger: false,
     entity: block.item ?? null,
@@ -150,7 +399,7 @@
    */
   async function callDirect(direct: (call: DirectCall) => Promise<DirectReply>, id: string, words: DirectWords): Promise<{ answer: Said; done: boolean }> {
     try {
-      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits), writes: words.writes, signal: waiting.signal });
+      const reply = await direct({ id, item: block.item ?? null, fields: directFields(block.fields, edits, bytesOf), writes: words.writes, unsent: words.unsent, signal: waiting.signal });
       return { answer: saidOfReply(reply, words), done: reply.kind === "done" };
     } catch (error) {
       return { answer: saidOfFailure(error, words), done: false };
@@ -203,9 +452,23 @@
   onMount(() => () => waiting.abort());
 
   function save(): void {
-    if (blocked !== null || saving) return;
-    if (writesDirect) void saveDirect();
-    else host.act(action, on);
+    if (blocked !== null || saving || asking) return;
+    if (!writesDirect) host.act(action, on);
+    else if (ask !== null) void askThenSave(ask);
+    else void saveDirect();
+  }
+
+  /**
+   * A *Save* sent directly that asks (#2882): asked once in the page's dialog, sent only once confirmed. The question is
+   * its title, as a dialog's title says what it does to what, and the body says what follows without asking again
+   * (design system, *Dialogs*).
+   */
+  async function askThenSave(question: string): Promise<void> {
+    const confirm = host.confirm;
+    if (confirm === undefined) return;
+    asking = true;
+    const yes = await confirm({ title: question, body: DIRECT_FOLLOWS, primary: saveLabel }).finally(() => (asking = false));
+    if (yes) await saveDirect();
   }
 
   /**
@@ -218,15 +481,30 @@
     forgetSaid();
     const round = discards;
     saving = true;
-    said = SAVING;
+    said = doing;
     saidFor = "save";
-    const { answer, done } = await callDirect(direct, block.save.id, SAVE_WORDS);
+    const { answer, done } = await callDirect(direct, block.save.id, saveWords);
     // Discarded while it was out: nothing of the edit is left to keep or drop, the form was freed then, and nobody waits
     // for the answer.
     if (round !== discards) return;
+    // Done, with an address after (#2882): the source holds the edit now, so nothing of it is kept, and the page opens
+    // that view state.
+    const after = block.after;
+    const openAt = host.viewState?.openAt;
+    if (done && after !== undefined && openAt !== undefined) {
+      edits = new Map();
+      began = new Map();
+      shown = new Set();
+      saving = false;
+      said = answer;
+      saidFor = "save";
+      openAt(after);
+      return;
+    }
     if (done) {
-      const secret = new Set(block.fields.filter((field) => field.kind.type === "secret").map((field) => field.id));
-      edits = new Map([...edits].filter(([field]) => !secret.has(field)));
+      // The source holds a typed secret and an edited loose file now (#2883): neither is kept.
+      const sentApart = new Set(block.fields.filter((field) => holdsNoValue(field.kind)).map((field) => field.id));
+      edits = new Map([...edits].filter(([field]) => !sentApart.has(field)));
       began = keptBegan(block.fields, edits, began);
       shown = new Set();
     }
@@ -254,7 +532,7 @@
   >
 {/snippet}
 
-<section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"} data-own-words>
+<section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"} data-own-words bind:this={formEl}>
   {#if block.title !== undefined}<header><h3>{block.title}</h3></header>{/if}
   <div class="tf-formgrid tf-bform-grid">
     {#each block.fields as field (field.id)}
@@ -275,6 +553,83 @@
           >
           {@render fieldSaid(field, problem)}
         </div>
+      {:else if kind.type === "loose_file" && isLoose(field)}
+        {@const one = heldFor(field)}
+        {@const path = kind.file.path}
+        {@const why = notEditable(one, path)}
+        {@const panel = one.kind === "read" ? panelOf(field) : null}
+        {@const problem = looseProblem(field)}
+        {@const off = one.kind !== "read" || readOnly}
+        <!-- Why *Edit* (and *View*, before the bytes are read) is off. *View* is never off on a field the reader can't
+             change: it only reads. Read off a page, the read is refused, so `why` says that too. -->
+        {@const offWhy = why ?? (one.kind === "reading" ? `Reading ${path}…` : readOnly ? READ_ONLY_FILE : undefined)}
+        {@const reads = views.get(field.id)?.reads}
+        <!-- A loose file (#2883): its path, size, set, *Edit*, *View* and, changed, *Show changes* (#2884) where a field's
+             control stands, what it says under them, and the open panel across the form. Each part names its field
+             (`data-loose`); while a panel is open they are what Zen keeps (`tf-bform-open`). -->
+        <span class="tf-bform-lbl" class:tf-bform-open={panel !== null} id={fid}>{field.label}</span>
+        <div class="tf-bform-f" class:tf-bform-open={panel !== null} role="group" aria-labelledby={fid} data-loose={field.id}>
+          <span class="tf-mono tf-bform-path" title={path}>{path}</span>
+          {#if kind.file.size !== undefined}<span class="tf-bform-hint">{sized(kind.file.size)}</span>{/if}
+          {#if charsetOf(field) === "windows-1252"}<span class="tf-bform-hint">read as Windows-1252</span>{/if}
+          <button
+            type="button"
+            class="tf-btn tf-sm"
+            aria-pressed={panel === "edit"}
+            aria-disabled={off ? "true" : undefined}
+            title={offWhy}
+            onclick={() => {
+              if (!off && isLoose(field)) openPanel(field, "edit");
+            }}>Edit</button
+          >
+          <button
+            type="button"
+            class="tf-btn tf-sm"
+            aria-pressed={panel === "view"}
+            aria-disabled={one.kind !== "read" || host.loose === undefined ? "true" : undefined}
+            title={one.kind !== "read" ? offWhy : undefined}
+            onclick={() => {
+              if (one.kind === "read" && host.loose !== undefined && isLoose(field)) openPanel(field, "view");
+            }}>View</button
+          >
+          {#if one.kind === "read" && edits.has(field.id)}
+            <button type="button" class="tf-btn tf-sm" aria-pressed={panel === "changes"} onclick={() => isLoose(field) && openPanel(field, "changes")}>Show changes</button>
+          {/if}
+          {@render fieldSaid(field, null)}
+        </div>
+        {#if one.kind === "reading"}<span class="tf-bform-desc" role="status" data-loose={field.id}>Reading {path}…</span>
+        {:else if why !== null}<span class="tf-bform-desc" role="status" data-loose={field.id}>{why}</span>
+        {:else if one.kind === "read" && one.kept !== null}
+          <p class="tf-banner tf-info tf-loose-kept" class:tf-bform-open={panel !== null} role="status" data-loose={field.id}>The server no longer has {path}. This is the copy the source kept {stampLabel(one.kept)}.</p>
+        {/if}
+        {#if panel !== null && one.kind === "read"}
+          <div class="tf-bform-loose tf-fwide tf-bform-open" data-loose={field.id}>
+            <!-- The editor stays while *View* or *Show changes* stands, hidden, so *Edit* comes back to it where it was. -->
+            <div class="tf-bform-edit" hidden={panel !== "edit"}>
+              <!-- Offered while the set is UTF-8, an edit too, so the reason *Save* is off names a way out that stands; with
+                   an edit it asks first, so its label ends in an ellipsis. -->
+              {#if offersWindows1252(one) && charsetOf(field) === "utf-8"}
+                <div class="tf-banner tf-info tf-bform-offer" role="status">
+                  <span>These bytes are not UTF-8.</span>
+                  <button type="button" class="tf-btn tf-sm" onclick={() => isLoose(field) && void readAsWindows1252(field)}>Read as Windows-1252{edits.has(field.id) ? "…" : ""}</button>
+                </div>
+              {/if}
+              {#if problem !== null}<p class="tf-bform-bad" role="alert">{problem}</p>{/if}
+              {#if !readOnly}<TfTextEditor text={edits.get(field.id) ?? asRead(field)} label="Edit {path}" onedit={(typed) => editLoose(field, typed)} />{/if}
+            </div>
+            {#if panel === "view" && reads !== undefined}
+              <!-- A new text under it is a new file to the viewer, read again. -->
+              {#key reads}<TfLooseDraw file={kind.file} {reads} />{/key}
+            {:else if panel === "changes"}
+              {@const changes = lineDiff(path, asRead(field), edits.get(field.id) ?? "")}
+              {#if changes.hunks.length === 0}
+                <p class="tf-empty tf-dim" role="status">The edit changes no line.</p>
+              {:else}
+                <TfDiffView files={[changes]} list={false} />
+              {/if}
+            {/if}
+          </div>
+        {/if}
       {:else if kind.type === "long_text"}
         <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render fieldSaid(field, problem)}</div>
         <div class="tf-bform-f tf-fwide">
@@ -349,12 +704,13 @@
         type="button"
         class="tf-btn tf-sm tf-ghost"
         aria-disabled={edits.size === 0 || saving ? "true" : undefined}
-        title={edits.size === 0 ? "Nothing to reset." : saving ? "Saving…" : undefined}
+        title={edits.size === 0 ? "Nothing to reset." : saving ? doing.text : undefined}
         onclick={() => {
           if (edits.size > 0) reset();
         }}>Reset</button
       >
-      <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null || saving ? "true" : undefined} title={blocked ?? (saving ? "Saving…" : undefined)} onclick={save}>{saveLabel}</button>
+      <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null || saving ? "true" : undefined} title={blocked ?? (saving ? doing.text : undefined)} onclick={save}>{saveLabel}</button>
     </span>
   </div>
 </section>
+

@@ -30,6 +30,10 @@ export const ZEN_HIDES = [
   ".tf-pv:has(.tf-filelist-view) > :not(:has(> .tf-bmain))",
   ".tf-full:has(.tf-filelist-view) .tf-blk:not(:has(.tf-filelist))",
   ".tf-filelist > .tf-filelist-files",
+  ".tf-pv:has(.tf-bform-open) > :not(:has(> .tf-bmain))",
+  ".tf-full:has(.tf-bform-open) .tf-blk:not(:has(.tf-bform-open))",
+  ".tf-bform:has(.tf-bform-open) > :is(header, .tf-bform-foot)",
+  ".tf-bform-grid:has(.tf-bform-open) > :not(.tf-bform-open)",
   ".tf-full > .tf-crumbs",
   ".tf-full > .tf-fhead",
   ".tf-full > .tf-tabs",
@@ -54,7 +58,8 @@ class Zen {
   code = $state(false);
   /**
    * How many loose-file viewers are drawn (spec #2838, #2842): Zen works on a loose file as on a file, so a page that
-   * draws a file list's viewer is Zen's while it does.
+   * draws a file list's viewer is Zen's while it does; a form's message with its editor or *View* open counts as one
+   * (#2884).
    */
   viewers = $state(0);
   /** Whether Zen works on the page shown: a Code page, or one that draws a loose file's viewer. */

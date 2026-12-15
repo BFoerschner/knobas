@@ -14,6 +14,7 @@
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { columnOf, keptBy, listed, listsOf, loopKeeps } from "./loop-own";
 import { isLoop, type OpenRows } from "./step-by-step";
+import { labelOrPass, passId } from "../pass-name";
 import { sinceBefore, type ValuesBlock } from "./values-by-step";
 
 /** One value of the panel. */
@@ -43,14 +44,15 @@ export interface Panel {
 }
 
 /** A step as the panel names it: `6 prepare_cache_message`, its label alone where the adapter hands no number. */
-const stepWords = ({ number, label }: ValueColumn): string => (number === undefined ? label : `${number} ${label}`);
+const stepWords = (column: ValueColumn): string => (column.number === undefined ? labelOrPass(column) : `${column.number} ${labelOrPass(column)}`);
 
 /** The panel's heading for what is open. */
 function headingOf(open: OpenRows | null): string {
   if (open === null) return "at the end";
   const { column } = open.step;
-  const step = column.number === undefined ? column.label : `step ${column.number}, ${column.label},`;
-  const pass = open.pass === null ? "" : ` pass ${open.pass.column.label},`;
+  const step = column.number === undefined ? labelOrPass(column) : `step ${column.number}, ${labelOrPass(column)},`;
+  // A named pass is *pass B03*, an unnamed one *pass 87*, by the number its adapter hands (#2962).
+  const pass = open.pass === null ? "" : ` pass ${passId(open.pass.column)},`;
   return `as ${step}${pass} left them`;
 }
 

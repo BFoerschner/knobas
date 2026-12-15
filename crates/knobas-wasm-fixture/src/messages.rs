@@ -50,6 +50,19 @@
 //!
 //! The byte read does not look up whether the transfer it is asked about
 //! failed: a key of these shapes is answered for any transfer.
+//!
+//! **Written again by a recovery** (spec #2879, #2883): *Recover with
+//! changes…* hands a message back as bytes ([`rewrite`]). Where they differ
+//! from the version read, the kept memory keeps them as a new version,
+//! `<key>-r<n>`, which the variable holds from then on ([`current_file`]),
+//! and *Messages* lists after the flow's, following the version before it,
+//! so it reads as written again with *Compare with before*.
+//!
+//! **The keys budget's long invoice** (#2886): where the config says
+//! `"form_message_lines"`, a waiting transfer's recovery form names a long
+//! invoice of that many lines of goods ([`form_file`]), at the invoice's key
+//! with the count after it, which the byte read makes again from the key
+//! alone. *Messages* lists the invoice as written.
 
 use crate::family::pages::Shown;
 use crate::lanes::{Course, Spot};
@@ -139,6 +152,200 @@ fn key(transfer: &str, place: usize) -> String {
     format!("{transfer}-m{place}")
 }
 
+/// What the kept memory holds a message written again by a recovery under
+/// (spec #2879, #2883): `rewritten:<key>` the count, and
+/// `rewritten:<key>-r<n>` the bytes of the `n`th, from 1.
+const REWRITTEN: &str = "rewritten:";
+
+/// How many times a recovery wrote transfer `transfer`'s message at `place`
+/// again (#2883).
+fn rewrites(transfer: &str, place: usize) -> usize {
+    memory::get_text(&format!("{REWRITTEN}{}", key(transfer, place)))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
+}
+
+/// The key of the `n`th version a recovery wrote of transfer `transfer`'s
+/// message at `place` (#2883); the 0th is the message as the flow wrote it.
+fn version_key(transfer: &str, place: usize, n: usize) -> String {
+    match n {
+        0 => key(transfer, place),
+        n => format!("{}-r{n}", key(transfer, place)),
+    }
+}
+
+/// The bytes of the `n`th version of transfer `transfer`'s message at
+/// `place` (#2883).
+fn version_bytes(transfer: &str, place: usize, n: usize) -> Option<Vec<u8>> {
+    match n {
+        0 => Some(MESSAGES[place - 1].bytes.to_vec()),
+        n => memory::get(&format!("{REWRITTEN}{}", version_key(transfer, place, n))),
+    }
+}
+
+/// The loose file the variable of transfer `transfer` of flow `flow` holds
+/// now for its message at `place` (#2883): the last version a recovery
+/// wrote, which follows the one before it, else the message as written.
+pub(crate) fn current_file(transfer: &str, flow: &str, place: usize) -> Value {
+    let n = rewrites(transfer, place);
+    if n == 0 {
+        return file(transfer, flow, place);
+    }
+    rewritten_file(transfer, flow, place, n)
+}
+
+/// The loose file of the `n`th version (from 1) a recovery wrote of
+/// transfer `transfer`'s message at `place` (#2883): at the same path,
+/// following the version before it, so *Messages* lists it as written again
+/// and offers *Compare with before*.
+fn rewritten_file(transfer: &str, flow: &str, place: usize, n: usize) -> Value {
+    let message = &MESSAGES[place - 1];
+    let size = version_bytes(transfer, place, n).map_or(0, |bytes| bytes.len());
+    json!({
+        "key": version_key(transfer, place, n),
+        "path": format!("{flow}/{}", message.name),
+        "content_type": message.content_type,
+        "size": size,
+        "unchanging": true,
+        "follows": version_key(transfer, place, n - 1),
+    })
+}
+
+/// The place of the invoice, the XML message with a PDF inside.
+const INVOICE: usize = 3;
+
+/// What a long invoice's key holds after the invoice's own (#2886): its
+/// count of lines, so the byte read makes it again from the key alone.
+const LONG: &str = "-lines";
+
+/// The goods a long invoice's lines name, in turn, as the dev fake's.
+const GOODS: [&str; 5] = [
+    "Lashing rod, galvanised",
+    "Twistlock, semi-automatic",
+    "Turnbuckle, 70 t",
+    "Reefer plug cover",
+    "Corner casting guard",
+];
+
+/// The long invoice of `lines` lines of goods (#2886), which a waiting
+/// transfer's recovery form names where the config's
+/// `"form_message_lines"` asks: the keys budget types into it. Its key is
+/// the invoice's with the count after [`LONG`], its path the invoice's, and
+/// it never changes. *Messages* lists the invoice as written, so its own
+/// keys meet no long one.
+#[cfg_attr(not(since_1_16), allow(dead_code))]
+fn long_file(transfer: &str, flow: &str, lines: usize) -> Value {
+    let message = &MESSAGES[INVOICE - 1];
+    json!({
+        "key": format!("{}{LONG}{lines}", key(transfer, INVOICE)),
+        "path": format!("{flow}/{}", message.name),
+        "content_type": message.content_type,
+        "size": long_invoice(lines).len(),
+        "unchanging": true,
+    })
+}
+
+/// The loose file a waiting transfer's recovery form names for its message
+/// at `place` (#2883, #2886): the long invoice of `lines` lines where the
+/// config asks for one and no recovery wrote the invoice again, else the
+/// version the variable holds now ([`current_file`]).
+#[cfg_attr(not(since_1_16), allow(dead_code))]
+pub(crate) fn form_file(transfer: &str, flow: &str, place: usize, lines: usize) -> Value {
+    if lines > 0 && place == INVOICE && rewrites(transfer, place) == 0 {
+        return long_file(transfer, flow, lines);
+    }
+    current_file(transfer, flow, place)
+}
+
+/// The lines of the long invoice keyed `key` of transfer `transfer`, `None`
+/// for any other key.
+fn long_lines(transfer: &str, key: &str) -> Option<usize> {
+    key.strip_prefix(&self::key(transfer, INVOICE))?
+        .strip_prefix(LONG)?
+        .parse()
+        .ok()
+}
+
+/// The invoice with `lines` lines of goods after its attachment, before its
+/// end tag: the dev fake's long invoice (`?fake-page-message=<n>`), byte for
+/// byte.
+pub(crate) fn long_invoice(lines: usize) -> Vec<u8> {
+    let xml = String::from_utf8_lossy(MESSAGES[INVOICE - 1].bytes);
+    let end = xml.rfind("</invoice>").unwrap_or(xml.len());
+    let mut out = String::with_capacity(xml.len() + lines * 100);
+    out.push_str(&xml[..end]);
+    out.push_str("  <lines>\n");
+    for no in 1..=lines {
+        out.push_str(&format!(
+            "    <line no=\"{no}\" sku=\"SKU-{no:05}\" qty=\"{}\" unit=\"EA\" price=\"{}.00\">{}</line>\n",
+            no % 9 + 1,
+            (no * 37) % 900 + 10,
+            GOODS[(no - 1) % GOODS.len()],
+        ));
+    }
+    out.push_str("  </lines>\n");
+    out.push_str(&xml[end..]);
+    out.into_bytes()
+}
+
+/// A recovery's message (#2883): the variable `name` of transfer `transfer`
+/// handed back as `read`, the key the form was read with, and `edited`, its
+/// bytes. Refused, with the fixture's reason, where the variable holds
+/// another message now; written again, as a new version the variable then
+/// holds, where the bytes differ from the version read; left as it is
+/// where they don't, or where `edited` is `None`.
+///
+/// # Errors
+///
+/// The reason it is refused, in the fixture's words; or the kept memory's
+/// refusal.
+pub(crate) fn rewrite(
+    transfer: &str,
+    name: &str,
+    read: &str,
+    edited: Option<&[u8]>,
+) -> Result<(), String> {
+    let Some(place) = (1..=MESSAGES.len())
+        .rev()
+        .find(|place| MESSAGES[place - 1].name == name && read.starts_with(&key(transfer, *place)))
+    else {
+        return Err(format!("{transfer} holds no message {name} keyed {read}."));
+    };
+    let n = rewrites(transfer, place);
+    let now = version_key(transfer, place, n);
+    // A form that named the long invoice (#2886) was read from the invoice as
+    // written: what it sends back is a version of that one.
+    let read = match long_lines(transfer, read) {
+        Some(_) if n == 0 => now.as_str(),
+        _ => read,
+    };
+    if read != now {
+        return Err(format!(
+            "{name} of {transfer} is {now} now, not {read}: it was written again since the form was read."
+        ));
+    }
+    let Some(edited) = edited else {
+        return Ok(());
+    };
+    if version_bytes(transfer, place, n).as_deref() == Some(edited) {
+        return Ok(());
+    }
+    let next = version_key(transfer, place, n + 1);
+    memory::set(&format!("{REWRITTEN}{next}"), edited)?;
+    memory::set_text(
+        &format!("{REWRITTEN}{}", key(transfer, place)),
+        &(n + 1).to_string(),
+    )
+}
+
+/// Whether the message variable `name` holds is an EDIFACT interchange,
+/// which a recovery checks opens as one (#2883).
+pub(crate) fn is_edifact(name: &str) -> bool {
+    MESSAGES
+        .iter()
+        .any(|message| message.name == name && message.content_type == "application/edifact")
+}
+
 /// What the kept memory holds the message keyed `key` under once its bytes
 /// were read: from then on the list names its content type and size (#2891).
 fn learned(key: &str) -> String {
@@ -188,6 +395,18 @@ pub(crate) fn file_list(
             json!({ "file": file(transfer, flow, place), "line": format!("Written by {step}") })
         })
         .collect();
+    // What a recovery wrote again (#2883), after the messages the flow
+    // wrote, each following the version before it.
+    if part.is_none() {
+        for place in 1..=MESSAGES.len() {
+            for n in 1..=rewrites(transfer, place) {
+                files.push(json!({
+                    "file": rewritten_file(transfer, flow, place, n),
+                    "line": "Written by Recover with changes",
+                }));
+            }
+        }
+    }
     if failed && shown.to_the_end() {
         let last = steps.last().copied().unwrap_or("Start");
         let kept = kept_bytes(transfer);
@@ -496,6 +715,26 @@ pub(crate) fn loose_bytes(
         };
         sink.write(&bytes)?;
         return Ok(Some(LooseAnswer::Kept { at }));
+    }
+    // The long invoice of a recovery form (#2886).
+    if let Some(lines) = long_lines(transfer, key) {
+        let bytes = long_invoice(lines);
+        if bytes.len() as u64 > sink.cap().min(LIMIT) {
+            return Ok(Some(LooseAnswer::TooLarge {
+                size: Some(bytes.len() as u64),
+            }));
+        }
+        sink.write(&bytes)?;
+        return Ok(Some(LooseAnswer::Read));
+    }
+    // A version a recovery wrote again (#2883).
+    if let Some(bytes) = key
+        .rsplit_once("-r")
+        .filter(|(of, n)| of.starts_with(transfer) && n.parse::<usize>().is_ok())
+        .and_then(|_| memory::get(&format!("{REWRITTEN}{key}")))
+    {
+        sink.write(&bytes)?;
+        return Ok(Some(LooseAnswer::Read));
     }
     let message = (1..=MESSAGES.len())
         .find(|place| key == self::key(transfer, *place))

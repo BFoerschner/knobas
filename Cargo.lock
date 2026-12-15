@@ -4490,6 +4490,7 @@ name = "knobas-source"
 version = "3.4.0-rc8"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "knobas-spi-types",
  "serde",

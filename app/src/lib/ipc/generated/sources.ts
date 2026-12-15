@@ -522,7 +522,14 @@ hidden: boolean,
  * rather than on its detail; the shell puts the item's key in `{key}`'s
  * place.
  */
-item_paths: { [key in string]: string }, };
+item_paths: { [key in string]: string }, 
+/**
+ * The source actions its adapter declares **direct only** (spec #2879,
+ * #2882, [`knobas_source::direct::DirectDecl::only`]): never queued. A
+ * form whose *Save* is one of these sends it as a direct write,
+ * whatever changed.
+ */
+direct_only: Array<string>, };
 
 /**
  * The failure classes the frontend branches on.
