@@ -932,8 +932,8 @@ export function seed(params: URLSearchParams): void {
   // the tab read at that pace: the form of 40 fields the frame budget types into while reads land.
   const formFields = Number(params.get("fake-form"));
   if (Number.isFinite(formFields) && formFields > 0) widenLaneForms(formFields);
-  // `?fake-page-picture=large|gone|refused|shapes` (#2866, #2902): how the read of every transfer's picture ends, for a
-  // shot of its line, or a picture with a mark of each shape in its place.
+  // `?fake-page-picture=large|gone|refused|shapes|big|small` (#2866, #2902, #2981): how the read of every transfer's
+  // picture ends, for a shot of its line, or a picture with a mark of each shape, or a model large or small, in its place.
   drawPicturesAs(params.get("fake-page-picture"));
   if (params.has("fake-page") && !FIXTURE_ADAPTERS.some((adapter) => adapter.adapter_kind === "wasm-fixture")) {
     const manifest = "/releases/harbour/knobas-adapter.json";
