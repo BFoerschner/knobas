@@ -795,6 +795,7 @@ pub(crate) fn loose_bytes(
         sink.write(&bytes)?;
         return Ok(Some(LooseAnswer::Kept { at }));
     }
+    // …
     let message = (1..=MESSAGES.len())
         .find(|place| key == self::key(transfer, *place))
         .map(|place| &MESSAGES[place - 1])
