@@ -59,12 +59,27 @@
   set can't hold is named with its line under the editor and holds *Save* off with that reason. *Save* hands it as its
   key and its bytes written in the set picked; an unedited one as its bytes as read (`loose-field.ts`). *Reset* puts it
   back.
+
+  **Checking an edit** (spec #2879, #2884). Beside *Edit* stand *View* and, on a changed message alone, *Show changes*;
+  each opens its panel in the editor's place, and pressed again closes it. *Show changes* draws the app's line diff of
+  the text as read and as edited, in the set picked (`TfDiffView`, as *Commit change…* draws an edit). *View* runs the
+  Code page's viewer (`TfLooseDraw`) on the text as edited, read-only, with *Render as* and the pipeline: its bytes are
+  the text in UTF-8, the set the viewer reads, so a message read as Windows-1252 reads there as in the editor; its chain
+  runs in the backend on that text (`text_piped`), is for looking and never reaches what *Save* sends; and it draws no
+  *Download*, so nothing of the edit is saved from it. The editor stays mounted, hidden, while either stands, so *Edit*
+  returns to it with its caret and its scroll where they were. **Zen** works while a panel is open, as on the Code page:
+  it keeps the open field and its panel, and hides the page and the form around them (`zen.svelte.ts`).
 -->
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { flushSync, onMount, untrack } from "svelte";
   import type { FormField, ViewAction } from "../../ipc/entity";
   import type { DirectReply } from "../../ipc/sources";
   import { ipcErrorMessage } from "../../ipc";
+  import { textPiped } from "../../ipc/api";
+  import TfDiffView from "../diff/TfDiffView.svelte";
+  import { lineDiff } from "../diff/line-diff";
+  import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
+  import { zen } from "../zen.svelte";
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
   import TfTextEditor from "../TfTextEditor.svelte";
@@ -103,8 +118,14 @@
   let held = $state.raw(new Map<string, LooseHeld>());
   /** The character set each loose-file field is edited in, by field id: UTF-8 until *Read as Windows-1252*. */
   let charsets = $state.raw(new Map<string, Charset>());
-  /** The loose-file fields whose editor is open, by id. */
-  let opened = $state.raw(new Set<string>());
+  /** What each loose-file field's open panel draws, by id (#2884): its editor, *View* or *Show changes*. */
+  type Panel = "edit" | "view" | "changes";
+  let panels = $state.raw(new Map<string, Panel>());
+  /** What *View* reads, by field id: the text as edited when it was pressed, held while it stands. */
+  let views = $state.raw(new Map<string, LooseReads>());
+  /** Where the page stood in each field's editor when the reader left it for *View* or *Show changes*. */
+  const left = new Map<string, number>();
+  let formEl = $state<HTMLElement | null>(null);
 
   type LooseField = FormField & { kind: Extract<FormField["kind"], { type: "loose_file" }> };
   const isLoose = (field: FormField): field is LooseField => field.kind.type === "loose_file";
@@ -150,11 +171,62 @@
     forgetSaid();
   }
 
-  function toggleEditor(field: LooseField): void {
-    const next = new Set(opened);
-    if (!next.delete(field.id)) next.add(field.id);
-    opened = next;
+  /** Field `field`'s open panel; *Show changes* gives way to the editor once the edit is gone. */
+  function panelOf(field: FormField): Panel | null {
+    const one = panels.get(field.id) ?? null;
+    return one === "changes" && !edits.has(field.id) ? "edit" : one;
   }
+
+  /** The textarea of field `id`'s editor, while it is mounted. */
+  const editorOf = (id: string): HTMLTextAreaElement | null => formEl?.querySelector<HTMLTextAreaElement>(`.tf-bform-loose[data-loose="${CSS.escape(id)}"] .tf-editor textarea`) ?? null;
+  const scrollerOf = (el: Element): HTMLElement | null => el.closest<HTMLElement>(".tf-bmain, .tf-main");
+
+  /** What *View* reads for `field` (#2884): the text as edited in UTF-8, and its chain run on that text, saved nowhere. */
+  function viewReads(field: LooseField): LooseReads | null {
+    const loose = host.loose;
+    if (loose === undefined) return null;
+    const text = edits.get(field.id) ?? asRead(field);
+    const bytes = new TextEncoder().encode(text);
+    return {
+      id: `${loose.id}/edit`,
+      page: loose.page,
+      bytes: () => Promise.resolve({ read: { outcome: "read" }, bytes }),
+      piped: (file, steps) => textPiped(text, file.path, steps),
+    };
+  }
+
+  /**
+   * Open field `field`'s panel `panel`, or close it where it stands. Leaving the editor keeps where the page stood in
+   * it; coming back puts the page and the caret there again.
+   */
+  function openPanel(field: LooseField, panel: Panel): void {
+    const now = panelOf(field);
+    const area = editorOf(field.id);
+    if (now === "edit" && panel !== "edit" && area !== null) left.set(field.id, scrollerOf(area)?.scrollTop ?? 0);
+    const next = new Map(panels);
+    if (now === panel) next.delete(field.id);
+    else next.set(field.id, panel);
+    if (now !== panel && panel === "view") {
+      const reads = viewReads(field);
+      views = reads === null ? views : new Map(views).set(field.id, reads);
+    }
+    panels = next;
+    if (panel !== "edit" || now === "edit" || now === null) return;
+    flushSync();
+    const back = editorOf(field.id);
+    const was = left.get(field.id);
+    if (back === null || was === undefined) return;
+    back.focus({ preventScroll: true });
+    const scroller = scrollerOf(back);
+    if (scroller !== null) scroller.scrollTop = was;
+  }
+
+  /** Zen works while a panel is open (#2884), as on a loose file's viewer: the page is Zen's while one stands. */
+  const anyOpen = $derived(panels.size > 0);
+  $effect(() => {
+    if (!anyOpen) return;
+    return untrack(() => zen.viewer());
+  });
 
   /** Why loose file `field`'s edit can't be written back, under its editor; `null` for none. */
   function looseProblem(field: LooseField): string | null {
@@ -416,7 +488,7 @@
   >
 {/snippet}
 
-<section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"} data-own-words>
+<section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"} data-own-words bind:this={formEl}>
   {#if block.title !== undefined}<header><h3>{block.title}</h3></header>{/if}
   <div class="tf-formgrid tf-bform-grid">
     {#each block.fields as field (field.id)}
@@ -441,42 +513,72 @@
         {@const one = heldFor(field)}
         {@const path = kind.file.path}
         {@const why = notEditable(one, path)}
-        {@const open = opened.has(field.id) && one.kind === "read"}
+        {@const panel = one.kind === "read" ? panelOf(field) : null}
         {@const problem = looseProblem(field)}
-        <!-- A message (#2883): its path, size, set and *Edit* where a field's control stands, what it says under them,
-             and the editor across the form once opened. Each part names its field (`data-loose`). -->
-        <span class="tf-bform-lbl" id={fid}>{field.label}</span>
-        <div class="tf-bform-f" role="group" aria-labelledby={fid} data-loose={field.id}>
+        {@const off = one.kind !== "read" || readOnly}
+        {@const offWhy = why ?? (one.kind === "reading" ? `Reading ${path}…` : undefined)}
+        {@const reads = views.get(field.id)}
+        <!-- A message (#2883): its path, size, set, *Edit*, *View* and, changed, *Show changes* (#2884) where a field's
+             control stands, what it says under them, and the open panel across the form. Each part names its field
+             (`data-loose`); while a panel is open they are what Zen keeps (`tf-bform-open`). -->
+        <span class="tf-bform-lbl" class:tf-bform-open={panel !== null} id={fid}>{field.label}</span>
+        <div class="tf-bform-f" class:tf-bform-open={panel !== null} role="group" aria-labelledby={fid} data-loose={field.id}>
           <span class="tf-mono tf-bform-path" title={path}>{path}</span>
           {#if kind.file.size !== undefined}<span class="tf-bform-hint">{sized(kind.file.size)}</span>{/if}
           {#if charsetOf(field) === "windows-1252"}<span class="tf-bform-hint">read as Windows-1252</span>{/if}
           <button
             type="button"
             class="tf-btn tf-sm"
-            aria-expanded={open}
-            aria-disabled={one.kind !== "read" || readOnly ? "true" : undefined}
-            title={why ?? (one.kind === "reading" ? `Reading ${path}…` : undefined)}
+            aria-pressed={panel === "edit"}
+            aria-disabled={off ? "true" : undefined}
+            title={offWhy}
             onclick={() => {
-              if (one.kind === "read" && !readOnly) toggleEditor(field);
+              if (!off && isLoose(field)) openPanel(field, "edit");
             }}>Edit</button
           >
+          <button
+            type="button"
+            class="tf-btn tf-sm"
+            aria-pressed={panel === "view"}
+            aria-disabled={one.kind !== "read" || host.loose === undefined ? "true" : undefined}
+            title={offWhy}
+            onclick={() => {
+              if (one.kind === "read" && host.loose !== undefined && isLoose(field)) openPanel(field, "view");
+            }}>View</button
+          >
+          {#if one.kind === "read" && edits.has(field.id)}
+            <button type="button" class="tf-btn tf-sm" aria-pressed={panel === "changes"} onclick={() => isLoose(field) && openPanel(field, "changes")}>Show changes</button>
+          {/if}
           {@render fieldSaid(field, null)}
         </div>
         {#if one.kind === "reading"}<span class="tf-bform-desc" role="status" data-loose={field.id}>Reading {path}…</span>
         {:else if why !== null}<span class="tf-bform-desc" role="status" data-loose={field.id}>{why}</span>
         {:else if one.kind === "read" && one.kept !== null}
-          <p class="tf-banner tf-info tf-loose-kept" role="status" data-loose={field.id}>The server no longer has {path}. This is the copy the source kept {stampLabel(one.kept)}.</p>
+          <p class="tf-banner tf-info tf-loose-kept" class:tf-bform-open={panel !== null} role="status" data-loose={field.id}>The server no longer has {path}. This is the copy the source kept {stampLabel(one.kept)}.</p>
         {/if}
-        {#if open}
-          <div class="tf-bform-loose tf-fwide" data-loose={field.id}>
-            {#if offersWindows1252(one) && charsetOf(field) === "utf-8" && !edits.has(field.id)}
-              <div class="tf-banner tf-info tf-bform-offer" role="status">
-                <span>These bytes are not UTF-8.</span>
-                <button type="button" class="tf-btn tf-sm" onclick={() => (charsets = new Map(charsets).set(field.id, "windows-1252"))}>Read as Windows-1252</button>
-              </div>
+        {#if panel !== null && one.kind === "read"}
+          <div class="tf-bform-loose tf-fwide tf-bform-open" data-loose={field.id}>
+            <!-- The editor stays while *View* or *Show changes* stands, hidden, so *Edit* comes back to it where it was. -->
+            <div class="tf-bform-edit" hidden={panel !== "edit"}>
+              {#if offersWindows1252(one) && charsetOf(field) === "utf-8" && !edits.has(field.id)}
+                <div class="tf-banner tf-info tf-bform-offer" role="status">
+                  <span>These bytes are not UTF-8.</span>
+                  <button type="button" class="tf-btn tf-sm" onclick={() => (charsets = new Map(charsets).set(field.id, "windows-1252"))}>Read as Windows-1252</button>
+                </div>
+              {/if}
+              {#if problem !== null}<p class="tf-bform-bad" role="alert">{problem}</p>{/if}
+              {#if !readOnly}<TfTextEditor text={edits.get(field.id) ?? asRead(field)} label="Edit {path}" onedit={(typed) => editLoose(field, typed)} />{/if}
+            </div>
+            {#if panel === "view" && reads !== undefined}
+              <TfLooseDraw file={kind.file} {reads} />
+            {:else if panel === "changes"}
+              {@const changes = lineDiff(path, asRead(field), edits.get(field.id) ?? "")}
+              {#if changes.hunks.length === 0}
+                <p class="tf-empty tf-dim" role="status">The edit changes no line.</p>
+              {:else}
+                <TfDiffView files={[changes]} list={false} />
+              {/if}
             {/if}
-            {#if problem !== null}<p class="tf-bform-bad" role="alert">{problem}</p>{/if}
-            <TfTextEditor text={edits.get(field.id) ?? asRead(field)} label="Edit {path}" onedit={(typed) => editLoose(field, typed)} />
           </div>
         {/if}
       {:else if kind.type === "long_text"}
