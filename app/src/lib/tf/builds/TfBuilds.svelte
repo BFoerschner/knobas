@@ -498,9 +498,12 @@
   function isScope(f: Fold): boolean {
     return folderPath !== null && f.path.length === folderPath.length && f.path.every((part, at) => part === folderPath[at]);
   }
-  /** Select a folder: its table, and the fold opened as the reader's own toggle (the mockup's *Interactions*). */
-  function selectFold(f: Fold): void {
-    remembered.set(f.key, true);
+  /**
+   * Select a folder: its table, and its fold toggled from `open`, as drawn, as the reader's own toggle (#2971: every
+   * press on its name or `Enter` toggles, picked or not; the mockup's *Interactions* only opened it).
+   */
+  function selectFold(f: Fold, open: boolean): void {
+    remembered.set(f.key, !open);
     foldPicked = runScopeHash({ kind: "folder", path: f.path });
     location.hash = runScopeHash({ kind: "folder", path: f.path });
   }
@@ -646,10 +649,11 @@
         else if (open && drawn[at + 1] !== undefined && depthOf(drawn[at + 1]!) > depthOf(row)) next = drawn[at + 1];
         break;
       case "Enter": {
-        // A fold's Enter selects it (the mockup's *Interactions*); Right and Left open and shut it. A pipeline's link goes.
+        // A fold's Enter selects it and toggles it, as a press on its name (#2971); Right and Left open and shut it. A
+        // pipeline's link goes.
         const f = fold === undefined ? undefined : foldsByKey().get(fold);
         if (f === undefined) return;
-        selectFold(f);
+        selectFold(f, open);
         break;
       }
       case "ArrowLeft":
@@ -823,12 +827,12 @@
   <!-- The summary alone: a fold's rows follow it while it is open, and a closed one has none (#2200's class, #2211). -->
   <details class="tf-pl-fold" {open} ontoggle={(event) => rememberFold(f, event)} {@attach win.row(key)}>
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-    <!-- Its name selects it and opens it; a press beside the name folds it (#2570, the mockup's *Interactions*). -->
+    <!-- Its name selects it and toggles its fold (#2971); a press beside the name folds it alone (#2570). -->
     <summary class={`tf-tr tf-tfold ${indent(depth)}`} data-fold={f.key} aria-current={isScope(f)} title={`${f.path[0] === REPO_FOLDER ? f.name : f.path.slice(1).join(" › ")}\n${f.count === 1 ? "1 pipeline" : `${f.count} pipelines`}`}
       onclick={(event) => {
         if (!isAltClick(event) && (event.target as Element).closest(".tf-fold-nm")) {
           event.preventDefault();
-          selectFold(f);
+          selectFold(f, open);
           return;
         }
         altFold(f, open, event);

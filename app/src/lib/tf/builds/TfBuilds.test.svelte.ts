@@ -255,3 +255,39 @@ test("a run queued here says queued on the rail at once; its row is read again w
   forgetEchoes();
 });
 
+
+test("a press on a folder's name selects it and toggles its fold, picked or not; beside the name it folds alone (#2971)", async () => {
+  draw(["recent"]);
+  await settle();
+  const fold = () => target.querySelector<HTMLDetailsElement>(".tf-pl-fold")!;
+  const name = () => fold().querySelector<HTMLElement>(".tf-fold-nm")!;
+  const press = (on: Element, init: MouseEventInit = {}) => {
+    on.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, detail: 1, ...init }));
+    flushSync();
+  };
+  const was = fold().open;
+
+  press(name());
+  await settle();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Payout");
+  expect(fold().open, "the first press toggles the fold, whether it stood open or shut").toBe(!was);
+
+  press(name());
+  await settle();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Payout");
+  expect(fold().open, "a second press on the picked folder toggles it back").toBe(was);
+
+  // Beside the name, on its count, a press folds alone and selects nothing new.
+  location.hash = "#/builds/recent";
+  await settle();
+  press(fold().querySelector(".tf-fold-n")!);
+  await settle();
+  expect(location.hash).toBe("#/builds/recent");
+  expect(fold().open).toBe(!was);
+
+  // `Enter` on the folder's row does as a press on its name.
+  fold().querySelector("summary")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await settle();
+  expect(location.hash).toBe("#/builds/folder/teamcity/Payout");
+  expect(fold().open).toBe(was);
+});
