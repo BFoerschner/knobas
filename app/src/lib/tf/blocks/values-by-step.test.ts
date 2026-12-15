@@ -46,7 +46,7 @@ test("a row is a name with its line: own names first, each group sorted, and two
 
 test("what a name holds once a column is over, and the write that left it so", () => {
   const at = (row: ValueRow, n: number) => {
-    const { value, by } = heldAt(row, n);
+    const { value, by } = heldAt(row, n, COLUMNS);
     return [words(value), by?.write.entry ?? null, by?.column ?? null];
   };
   // Written once before the first column, then in the first.

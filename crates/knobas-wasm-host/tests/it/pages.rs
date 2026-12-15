@@ -613,6 +613,69 @@ fn variables_tab(key: &str) -> PageAddress {
     address
 }
 
+/// A column whose entries are not one run crosses typed (#2964): the
+/// fixture's transfer that walks two paths at once hands its `Unlash` and its
+/// `Lift` each as one column of two runs, the second's between the first's,
+/// a write of each in the column whose runs hold it, and the block keeps
+/// clause 44.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_column_of_two_paths_at_once_crosses_as_its_runs() {
+    use knobas_source::view::ValueRun;
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let keys = {
+        let claims = source.descriptor().roles;
+        let page = claims.into_iter().find_map(|claim| claim.page);
+        page.expect("the fixture has the page").state_keys
+    };
+    let read = async |state: &[(&str, &str)]| {
+        let mut address = PageAddress::new(PAGE, format!("transfer/{PAIRED_AT_NOON}"));
+        for (key, value) in state {
+            address
+                .state
+                .insert((*key).to_owned(), vec![(*value).to_owned()]);
+        }
+        let view = source.page_view(&address).await;
+        let view = view.expect("the read crosses").expect("a view");
+        assert_eq!(view.check_values_by_step(&keys), Ok(()), "{address:?}");
+        let Some(Block::ValuesByStep {
+            columns, writes, ..
+        }) = view.sections[0].blocks.last().cloned()
+        else {
+            panic!("the tab ends in its values: {view:?}");
+        };
+        (columns, writes)
+    };
+    let run = |first, last| ValueRun { first, last };
+    let (columns, writes) = read(&[("tab", "variables")]).await;
+    let said: Vec<(Option<&str>, u64, u64, &[ValueRun])> = columns
+        .iter()
+        .map(|c| (c.label.as_deref(), c.first, c.last, c.runs.as_slice()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (Some("Berth"), 0, 0, &[][..]),
+            (Some("Unlash"), 1, 5, &[run(1, 2), run(5, 5)][..]),
+            (Some("Lift"), 3, 6, &[run(3, 4), run(6, 6)][..]),
+            (Some("Stack"), 7, 8, &[][..]),
+        ]
+    );
+    let gang = writes
+        .iter()
+        .find(|w| w.name == "gang")
+        .expect("Unlash takes a gang");
+    assert!(columns[1].holds(gang.entry) && !columns[2].holds(gang.entry));
+    let crane = writes
+        .iter()
+        .find(|w| w.name == "crane")
+        .expect("Lift takes a crane");
+    assert!(columns[2].holds(crane.entry) && !columns[1].holds(crane.entry));
+    // What a step called is read from its own runs: Lift's heading lies
+    // between Unlash's, and Lift alone calls the lane's Restow.
+    let called: Vec<usize> = columns.iter().map(|c| c.called.len()).collect();
+    assert_eq!(called, [0, 0, 1, 0]);
+}
+
 /// The *values by step* block crosses typed from a 1.14.0 component (#2862)
 /// on a transfer's *Variables* tab, and a 1.13.0 component has no such tab
 /// and draws none on its address. Every transfer's keeps the block's shape
@@ -1558,6 +1621,11 @@ async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceVie
     all
 }
 
+/// The rail transfer of the yard at noon whose `Unlash` and `Lift` run at
+/// once from the fixture's 1.16.0 build on (#2964): the one numbered 17 of
+/// twenty.
+const PAIRED_AT_NOON: &str = "rail-19956957";
+
 /// The fixture built against the frozen 1.14.0 world draws its page as the
 /// current build does (#2871): the same rail, and the same view on every
 /// address of the yard and every tab of every transfer, but for what 1.15.0
@@ -1575,6 +1643,11 @@ async fn the_yard_s_own_tabs(source: &dyn Source) -> Vec<(PageAddress, SourceVie
 /// current build alone ([`without_recovery_links`]);
 /// `recover_with_changes::a_1_15_component_declares_no_direct_only_action`
 /// holds that an older build draws none.
+/// Nor is the transfer that walks two paths at once (#2964,
+/// [`PAIRED_AT_NOON`]), in the current build alone: its trace says what each
+/// of the two did in turn, so every tab of it differs, and the comparison
+/// leaves its addresses out of both lists;
+/// `every_tab_of_every_transfer_keeps_its_blocks_clauses` reads them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     let current = yard(&knobas_wasm_host::load_fixture(), at_noon());
@@ -1604,6 +1677,13 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
     }
     now.extend(every_transfer_s_tabs(current.as_ref()).await);
     then.extend(every_transfer_s_tabs(older.as_ref()).await);
+    let paired = |address: &PageAddress| address.path == format!("transfer/{PAIRED_AT_NOON}");
+    assert!(
+        now.iter().any(|(a, _)| paired(a)),
+        "the yard holds {PAIRED_AT_NOON} at noon"
+    );
+    now.retain(|(address, _)| !paired(address));
+    then.retain(|(address, _)| !paired(address));
     let changes = |address: &PageAddress| {
         address.state.get("tab").map(Vec::as_slice) == Some(&["changes".to_owned()])
     };

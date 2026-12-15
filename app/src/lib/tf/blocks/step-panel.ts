@@ -13,6 +13,7 @@
  */
 import type { HeldValue, ValueColumn, ValueWrite } from "../../ipc/entity";
 import { columnOf, keptBy, listed, listsOf, loopKeeps } from "./loop-own";
+import { holds } from "./runs";
 import { isLoop, type OpenRows } from "./step-by-step";
 import { labelOrPass, passId } from "../pass-name";
 import { sinceBefore, type ValuesBlock } from "./values-by-step";
@@ -106,8 +107,9 @@ export function panelOf(block: Pick<ValuesBlock, "columns" | "writes" | "before"
         continue;
       }
       if (value === undefined) continue;
-      if (at !== null && by !== undefined && by.entry >= at.first) {
-        const firstHere = all.find((write) => write.entry >= at.first)!;
+      // Set by the open row: in its entries, its runs where another path ran beside it (#2964).
+      if (at !== null && by !== undefined && holds(at, by.entry)) {
+        const firstHere = all.find((write) => holds(at, write.entry))!;
         values.push({ value: { ...base, value, here: true, was: firstHere.before }, by: by.entry });
         continue;
       }

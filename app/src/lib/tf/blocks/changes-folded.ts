@@ -8,7 +8,8 @@
 import type { ValueColumn, ValueWrite, ViewWindow, WriteSide } from "../../ipc/entity";
 import { counted, thousands } from "../counted";
 import { loopKeeps, loopParts } from "./loop-own";
-import { holds, passKey, passRows, type StepRow } from "./step-by-step";
+import { holds } from "./runs";
+import { passKey, passRows, type StepRow } from "./step-by-step";
 import type { Change } from "./values-views";
 
 /** The three groups a write falls in, as *Step by step* opens them: passed in, came back, and set in the item. */

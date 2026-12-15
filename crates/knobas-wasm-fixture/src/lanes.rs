@@ -82,6 +82,12 @@
 //!   as in the older builds. A step of a looped flow is named by its place
 //!   in the flow and its pass ([`Spot`]), so a row's *step 3 of 5* stays the
 //!   flow's. What each entry of a trace changed is `crate::variables`'.
+//! * **Two paths at once** (#2964, from the 1.16.0 build on): of any twenty
+//!   rail transfers in a row, one ([`PAIRED`]) walks a `Discharge` whose
+//!   `Lift` begins while its `Unlash` runs ([`AT_ONCE`]). Each says what it
+//!   did in turn, so the two steps' entries interleave, as an engine that
+//!   runs two paths of a process at once writes them. It comes to rest as
+//!   its number says, as every other transfer does.
 //! * **The clock moves** by the seconds the kept memory holds under
 //!   [`AHEAD`], added to the pinned or wall-clock instant: a test sets it
 //!   through `"kept_script"` (`kept:set yard-ahead 600`), since a changed
@@ -146,6 +152,23 @@ const LOOPED: [(i64, &str, Fate, Spot); 4] = [
     (11, COUNT, Fate::Done, Spot::step(5)),
     (14, TALLY, Fate::Failed, Spot::pass(4, 130)),
 ];
+
+/// Which rail transfers walk two paths at once (#2964), by the remainder of
+/// their number by 20: a `Discharge` whose [`AT_ONCE`] steps run side by
+/// side. Twenty rail transfers start in the half hour the yard holds one,
+/// so it always holds one, and it starts 270 s before the full hour and the
+/// half hour the tests pin, so its 40 s are over by then. Its flow is forced
+/// to `Discharge`; the seed gives it that flow at noon and at 12:30, the
+/// instants the host's tests compare builds at, but not at every instant, so
+/// the yard's rows of the 1.16.0 build and an older one agree only there.
+#[cfg(since_1_16)]
+const PAIRED: i64 = 17;
+
+/// The two steps of a [`PAIRED`] transfer's `Discharge` that run at once:
+/// the second begins while the first runs, and each then says once more
+/// what it did, the first before the second (#2964).
+#[cfg(since_1_16)]
+pub const AT_ONCE: (&str, &str) = ("Unlash", "Lift");
 
 /// A place in a transfer's walk: a step of its flow, from 1, and the pass of
 /// the loop the step is walked in, from 1, `None` outside a loop.
@@ -729,11 +752,21 @@ impl Transfer {
             .flatten()
     }
 
+    /// Whether it walks two paths at once (#2964): a [`PAIRED`] rail one.
+    #[cfg(since_1_16)]
+    fn paired(&self) -> bool {
+        LANES[self.lane].0 == "rail" && self.number.rem_euclid(20) == PAIRED
+    }
+
     /// The name of its flow.
     fn flow(&self) -> &'static str {
         #[cfg(since_1_14)]
         if let Some((_, flow, ..)) = self.looped() {
             return flow;
+        }
+        #[cfg(since_1_16)]
+        if self.paired() {
+            return "Discharge";
         }
         FLOWS[usize::try_from(self.seed() % 3).unwrap_or(0)].0
     }
@@ -805,6 +838,8 @@ impl Transfer {
             container: self.container(),
             bay: self.bay(),
             fails: self.fate() == Fate::Failed,
+            #[cfg(since_1_16)]
+            paired: self.paired(),
         }
     }
 
@@ -1254,6 +1289,10 @@ impl Trace {
         self.push(secs, 1, ("info", Told::Began, place, text));
         #[cfg(not(since_1_14))]
         let _ = fails;
+        #[cfg(since_1_16)]
+        if self.about.paired {
+            self.at_once(secs, place);
+        }
         #[cfg(since_1_14)]
         if self.about.flow == TALLY {
             let name = self.course.name(place);
@@ -1266,6 +1305,29 @@ impl Trace {
                 let text = format!("{name} worked");
                 self.push(secs, 2, ("info", Told::Worked, place, text));
             }
+        }
+    }
+
+    /// What the [`AT_ONCE`] steps of a paired transfer say as the one at
+    /// `place` is reached at `secs` (#2964): the first, that it began
+    /// unlashing; the second, that it lifted, then the first that it
+    /// unlashed the rest, then the second that it lifted the rest. So each
+    /// step's entries are two runs, the second's between the first's.
+    #[cfg(since_1_16)]
+    fn at_once(&mut self, secs: i64, place: usize) {
+        let (first, second) = AT_ONCE;
+        let worked = |text: &str| ("info", Told::Worked, text.to_owned());
+        let said: Vec<(usize, (&'static str, Told, String))> = match self.course.name(place) {
+            name if name == first => vec![(place, worked("Unlashed bays 1 to 6"))],
+            name if name == second && place > 1 => vec![
+                (place, worked("Lifted from bays 1 to 6")),
+                (place - 1, worked("Unlashed bays 7 to 12")),
+                (place, worked("Lifted from bays 7 to 12")),
+            ],
+            _ => return,
+        };
+        for (at, (tone, told, text)) in said {
+            self.push(secs, 2, (tone, told, at, text));
         }
     }
 

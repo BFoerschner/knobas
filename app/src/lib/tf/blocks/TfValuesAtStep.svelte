@@ -58,7 +58,7 @@
   } = $props();
 
   const first = $derived(before === undefined ? 0 : -1);
-  const left = $derived(atColumn(rows, at));
+  const left = $derived(atColumn(rows, at, columns));
   const column = $derived(columns[at]);
   const words = $derived(columnWords({ columns, before }, at));
   /** How many names each column wrote, as many as it lists first. */
@@ -172,12 +172,12 @@
       <tbody>
         {#if left.wrote.length > 0}
           <tr class="tf-vbs-g"><th colspan="3" scope="rowgroup">Changed here</th></tr>
-          {#each left.wrote as { row, left: cell, writes, last } (row.key)}
+          {#each left.wrote as { row, left: cell, writes, last, stands: stood } (row.key)}
             <!-- svelte-ignore a11y_click_events_have_key_events: the name in it is a button, which the keys press -->
             <tr class={{ "tf-vbs-local": row.local !== undefined, "tf-vbs-open": row.key === open }} onclick={(event) => pressed(event, row, last)}>
               <td class="tf-vbs-chg">{@render nameButton(row.name, lineOf(row), row.key === open)}</td>
               <td
-                >{#if cell.kind === "set"}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.gone}{" "}<span class="tf-dim">then gone</span>{/if}{:else}<span class="tf-dim">gone</span>{/if}{#if writes > 1}{" "}<button
+                >{#if cell.kind === "set"}{@render held(cell.value, hrefOf, DRAWN)}{#if cell.gone}{" "}<span class="tf-dim">then gone</span>{/if}{:else}<span class="tf-dim">gone</span>{/if}{#if stood !== undefined}{" "}<span class="tf-dim">then</span>{" "}{#if stood.value !== undefined}{@render held(stood.value, hrefOf, DRAWN)}{:else}<span class="tf-dim">gone</span>{/if}<span class="tf-dim">, since {labelOrPass(columns[stood.by.column]!)}</span>{/if}{#if writes > 1}{" "}<button
                     type="button"
                     class="tf-linkish tf-vbs-writes"
                     title="Open its history here">{counted(writes, "write", "writes", thousands)}</button

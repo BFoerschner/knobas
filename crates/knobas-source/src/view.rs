@@ -805,7 +805,12 @@ impl SourceView {
     /// its `keys` and
     /// `unset` each naming a name once, none blank; and (#2945) on every step
     /// and pass each of its `lines` `err` or `warn` with words, and every chip
-    /// it `called` or a line names held by [`Chip::check`]. Battery clause 44.
+    /// it `called` or a line names held by [`Chip::check`]; and (#2964) a
+    /// column's or a pass's `runs` in order and apart, from its `first` to its
+    /// `last`, the runs of all columns apart and the columns in the order of
+    /// their `first`, the runs of a loop's passes apart and inside the loop's
+    /// runs, and each write, `focus` and `stands` held by a column's runs.
+    /// Battery clause 44.
     ///
     /// # Errors
     ///
@@ -870,7 +875,7 @@ impl SourceView {
                     ));
                 }
             }
-            let held_in = |entry: u64| columns.iter().any(|c| (c.first..=c.last).contains(&entry));
+            let held_in = |entry: u64| columns.iter().any(|c| c.holds(entry));
             let mut last = 0;
             let mut came: Option<(chrono::DateTime<chrono::FixedOffset>, &str)> = None;
             for (n, write) in writes.iter().enumerate() {
@@ -2268,11 +2273,12 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         pick: Option<String>,
-        /// In order and apart: each begins after the one before it ends
-        /// (battery clause 44).
+        /// In the order of their `first`, and apart: no entry in the runs of
+        /// two (battery clause 44). A column's runs (#2964) may lie between
+        /// another's, where two paths of the item ran at once.
         columns: Vec<ValueColumn>,
-        /// In the order they happened, each in a column's range or before
-        /// the first one (battery clause 44).
+        /// In the order they happened, each in a column's range, one of its
+        /// runs (#2964), or before the first one (battery clause 44).
         writes: Vec<ValueWrite>,
         /// The values that stood before the first column, such as those the
         /// item started with. `None`, the default, draws no such column. Left
@@ -2869,6 +2875,27 @@ pub struct ValueColumn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<ValueLine>>", optional)]
     pub lines: Vec<ValueLine>,
+    /// Its entries where they are not one run (#2964, 1.16.0), as an engine
+    /// that runs two paths of an item at once hands them: one path's step
+    /// holds entries 4, 8, 12 and 13, the other's 6, 7, 9 and 10. In order
+    /// and apart, the first beginning at `first` and the last ending at
+    /// `last`; the runs of all a block's columns stand apart, and so do those
+    /// of a loop's passes, each inside its loop's runs (battery clause 44).
+    /// A write belongs to the column one of whose runs holds its entry. A
+    /// window cuts a column to the runs it holds. Left out when empty: a
+    /// column without runs is one run, `first` to `last`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<ValueRun>>", optional)]
+    pub runs: Vec<ValueRun>,
+}
+
+/// One run of a [`ValueColumn`]'s entries (#2964, 1.16.0): from `first` to
+/// `last`, both inclusive, from 0 in the item's whole record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct ValueRun {
+    pub first: u64,
+    pub last: u64,
 }
 
 impl ValueColumn {
@@ -2877,6 +2904,101 @@ impl ValueColumn {
     fn told(&self) -> String {
         told(self.label.as_deref(), self.number.as_deref())
     }
+
+    /// Its runs of entries (#2964): its `runs`, or one from `first` to
+    /// `last` where it hands none.
+    pub fn each_run(&self) -> Vec<ValueRun> {
+        if self.runs.is_empty() {
+            vec![ValueRun {
+                first: self.first,
+                last: self.last,
+            }]
+        } else {
+            self.runs.clone()
+        }
+    }
+
+    /// Whether one of its runs holds `entry` (#2964).
+    pub fn holds(&self, entry: u64) -> bool {
+        if self.runs.is_empty() {
+            return (self.first..=self.last).contains(&entry);
+        }
+        self.runs
+            .iter()
+            .any(|run| (run.first..=run.last).contains(&entry))
+    }
+
+    /// Whether its `runs`, where it hands them, stand in order and apart,
+    /// the first beginning at its `first` and the last ending at its `last`
+    /// (#2964). `what` names it in a fault: `column "Lift"`.
+    fn check_runs(&self, what: &str) -> Result<(), String> {
+        let (Some(head), Some(tail)) = (self.runs.first(), self.runs.last()) else {
+            return Ok(());
+        };
+        let mut ended: Option<u64> = None;
+        for (n, &ValueRun { first, last }) in self.runs.iter().enumerate() {
+            if first > last {
+                return Err(format!(
+                    "run {n} of {what} covers entries {first} to {last}: its first is not after its last"
+                ));
+            }
+            if let Some(ended) = ended.filter(|ended| first <= *ended) {
+                return Err(format!(
+                    "run {n} of {what} begins at entry {first}, and the run before it ends at {ended}: its \
+                     runs stand in order and apart"
+                ));
+            }
+            ended = Some(last);
+        }
+        if head.first != self.first {
+            return Err(format!(
+                "{what} has `first` {} and its first run begins at {}: `first` and `last` are its first and \
+                 last entry",
+                self.first, head.first
+            ));
+        }
+        if tail.last != self.last {
+            return Err(format!(
+                "{what} has `last` {} and its last run ends at {}: `first` and `last` are its first and last \
+                 entry",
+                self.last, tail.last
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether the runs of `columns` stand apart (#2964): sorted by where they
+/// begin, each begins after every one before it ends. `what` names a column
+/// in a fault (`column "Lift"`), and `apart` says what stands apart.
+fn runs_apart(
+    columns: &[ValueColumn],
+    what: impl Fn(&ValueColumn) -> String,
+    apart: &str,
+) -> Result<(), String> {
+    let mut all: Vec<(ValueRun, &ValueColumn)> = columns
+        .iter()
+        .flat_map(|column| column.each_run().into_iter().map(move |run| (run, column)))
+        .collect();
+    all.sort_by_key(|(run, _)| (run.first, run.last));
+    let mut reach: Option<(ValueRun, &ValueColumn)> = None;
+    for (run, column) in all {
+        if let Some((held, by)) = reach.filter(|(held, _)| run.first <= held.last) {
+            return Err(format!(
+                "{} covers entries {} to {}, and {} covers entries {} to {}: {apart}",
+                what(column),
+                run.first,
+                run.last,
+                what(by),
+                held.first,
+                held.last
+            ));
+        }
+        if reach.is_none_or(|(held, _)| run.last > held.last) {
+            reach = Some((run, column));
+        }
+    }
+    Ok(())
 }
 
 /// What a pass, or a column, is told by: its label, or *pass 87* for a pass
@@ -3045,14 +3167,15 @@ pub struct NamedValue {
     pub value: HeldValue,
 }
 
-/// Whether `columns`, a [`Block::ValuesByStep`]'s, stand in order, apart and
-/// inside `window`, each labelled and opening only keys of `keys`.
+/// Whether `columns`, a [`Block::ValuesByStep`]'s, stand in the order of their
+/// `first`, their runs apart (#2964), inside `window`, each labelled and
+/// opening only keys of `keys`.
 fn check_columns(
     columns: &[ValueColumn],
     window: Option<&ViewWindow>,
     keys: &[String],
 ) -> Result<(), String> {
-    let mut ended: Option<u64> = None;
+    let mut began: Option<u64> = None;
     for (n, column) in columns.iter().enumerate() {
         let ValueColumn { first, last, .. } = column;
         let Some(label) = &column.label else {
@@ -3071,13 +3194,14 @@ fn check_columns(
                 "column {label:?} covers entries {first} to {last}: its first is not after its last"
             ));
         }
-        if let Some(ended) = ended.filter(|ended| first <= ended) {
+        column.check_runs(&format!("column {label:?}"))?;
+        if let Some(began) = began.filter(|began| first <= began) {
             return Err(format!(
-                "column {label:?} begins at entry {first}, and the one before it ends at {ended}: columns \
-                 stand in order and apart"
+                "column {label:?} begins at entry {first}, and the one before it at {began}: columns stand in \
+                 the order of their `first`"
             ));
         }
-        ended = Some(*last);
+        began = Some(*first);
         if let Some(window) = window.filter(|w| *first < w.first || *last > w.last) {
             return Err(format!(
                 "column {label:?} covers entries {first} to {last}, outside its block's window ({} to {}): \
@@ -3104,7 +3228,11 @@ fn check_columns(
         check_passes(column, keys)?;
         check_calls(column, keys)?;
     }
-    Ok(())
+    runs_apart(
+        columns,
+        |column| format!("column {:?}", column.told()),
+        "the runs of all columns stand apart",
+    )
 }
 
 /// Whether what `column`, a column of a [`Block::ValuesByStep`], keeps
@@ -3137,12 +3265,13 @@ fn check_keeps(column: &ValueColumn) -> Result<(), String> {
 }
 
 /// Whether the passes of `loop_`, a column of a [`Block::ValuesByStep`], lie
-/// inside its entries, apart and in order, each labelled, on the page's keys
+/// inside its runs (#2964), apart and in order, each labelled, on the page's keys
 /// and without passes, a `loop` or `keeps` of its own (spec #2939, #2946,
 /// #2947). Battery clause 44.
 fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
     let of = loop_.told();
-    let mut ended: Option<u64> = None;
+    let mut began: Option<u64> = None;
+    let runs = loop_.each_run();
     for (n, pass) in loop_.passes.iter().enumerate() {
         let ValueColumn { first, last, .. } = pass;
         let label = pass.told();
@@ -3158,20 +3287,42 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
         ) {
             return Err(fault);
         }
-        if first > last || *first < loop_.first || *last > loop_.last {
+        if first > last {
             return Err(format!(
-                "pass {label:?} of column {of:?} covers entries {first} to {last}, outside its loop ({} to \
-                 {}): a loop's column covers every entry of its passes",
-                loop_.first, loop_.last
+                "pass {label:?} of column {of:?} covers entries {first} to {last}: its first is not after its \
+                 last"
             ));
         }
-        if let Some(ended) = ended.filter(|ended| first <= ended) {
+        pass.check_runs(&by)?;
+        let inside = |run: &ValueRun| {
+            runs.iter()
+                .any(|held| held.first <= run.first && run.last <= held.last)
+        };
+        if !pass.each_run().iter().all(inside) {
+            return Err(if loop_.runs.is_empty() {
+                format!(
+                    "pass {label:?} of column {of:?} covers entries {first} to {last}, outside its loop ({} to \
+                     {}): a loop's column covers every entry of its passes",
+                    loop_.first, loop_.last
+                )
+            } else {
+                format!(
+                    "pass {label:?} of column {of:?} covers entries {first} to {last}, outside its loop's runs \
+                     ({}): a loop's column covers every entry of its passes",
+                    runs.iter()
+                        .map(|run| format!("{} to {}", run.first, run.last))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            });
+        }
+        if let Some(began) = began.filter(|began| first <= began) {
             return Err(format!(
-                "pass {label:?} of column {of:?} begins at entry {first}, and the pass before it ends at \
-                 {ended}: passes stand in order and apart"
+                "pass {label:?} of column {of:?} begins at entry {first}, and the pass before it at {began}: \
+                 passes stand in the order of their `first`"
             ));
         }
-        ended = Some(*last);
+        began = Some(*first);
         if !pass.keeps.is_empty() {
             return Err(format!(
                 "pass {label:?} of column {of:?} keeps {:?}: a loop's names stand on the loop",
@@ -3193,7 +3344,11 @@ fn check_passes(loop_: &ValueColumn, keys: &[String]) -> Result<(), String> {
         }
         check_calls(pass, keys)?;
     }
-    Ok(())
+    runs_apart(
+        &loop_.passes,
+        |pass| format!("pass {:?} of column {of:?}", pass.told()),
+        "the runs of a loop's passes stand apart",
+    )
 }
 
 /// Whether what `column`, a step or a pass of a [`Block::ValuesByStep`],
@@ -4847,7 +5002,18 @@ mod tests {
                             text: "Weighed twice".into(),
                             chips: Vec::new(),
                         }],
+                        runs: Vec::new(),
                     }],
+                    runs: vec![
+                        ValueRun {
+                            first: 27,
+                            last: 27,
+                        },
+                        ValueRun {
+                            first: 29,
+                            last: 29,
+                        },
+                    ],
                     keeps: vec!["boxes".into(), "box".into()],
                     called: vec![Chip {
                         context: "Lane rail".into(),
@@ -5991,7 +6157,7 @@ mod tests {
             (
                 "/columns/1/first",
                 json!(30),
-                "column \"7\" begins at entry 30, and the one before it ends at 30",
+                "column \"7\" covers entries 30 to 33, and column \"6\" covers entries 28 to 30: the runs of all columns stand apart",
             ),
             (
                 "/columns/0/last",
@@ -6071,7 +6237,7 @@ mod tests {
             (
                 "/columns/1/passes/1/first",
                 json!(32),
-                "pass \"box 2\" of column \"7\" begins at entry 32, and the pass before it ends at 32",
+                "pass \"box 2\" of column \"7\" covers entries 32 to 33, and pass \"box 1\" of column \"7\" covers entries 31 to 32: the runs of a loop's passes stand apart",
             ),
             (
                 "/columns/1/passes/0/first",
@@ -6261,6 +6427,157 @@ mod tests {
             let error = check(&block).expect_err(at);
             assert!(error.contains(says), "{at}: {error}");
         }
+    }
+
+    /// #2964, battery clause 44: a column whose entries are not one run, as an
+    /// engine that runs two paths of an item at once hands them. `Lift`'s
+    /// entries are 1, 2 and 5, `Scan`'s 3, 4 and 6: each is one column with
+    /// its `runs`, the runs of all columns apart and the columns in the
+    /// order of their `first`. A write, `focus` and `stands` fall in the
+    /// column one of whose runs holds their entry, and a loop's passes in its
+    /// runs.
+    #[test]
+    fn a_column_s_entries_may_be_several_runs() {
+        use serde_json::json;
+        let write = |entry: u64, text: &str| {
+            json!({
+                "name": "status", "entry": entry, "at": format!("2026-12-01T11:59:{:02}Z", 40 + entry),
+                "after": { "type": "text", "text": text },
+            })
+        };
+        let sound = json!({
+            "type": "values_by_step",
+            "columns": [
+                { "label": "Berth", "tone": "ok", "first": 0, "last": 0 },
+                {
+                    "label": "Lift", "tone": "ok", "first": 1, "last": 5,
+                    "runs": [{ "first": 1, "last": 2 }, { "first": 5, "last": 5 }],
+                },
+                {
+                    "label": "Scan", "tone": "ok", "first": 3, "last": 9,
+                    "runs": [{ "first": 3, "last": 4 }, { "first": 6, "last": 6 }, { "first": 8, "last": 9 }],
+                    "loop": "once for each reader",
+                    "passes": [
+                        {
+                            "label": "RDR-1", "tone": "ok", "first": 3, "last": 6,
+                            "runs": [{ "first": 3, "last": 3 }, { "first": 6, "last": 6 }],
+                        },
+                        { "label": "RDR-2", "tone": "ok", "first": 4, "last": 4 },
+                        { "label": "RDR-3", "tone": "ok", "first": 8, "last": 9 },
+                    ],
+                },
+                { "label": "Stack", "tone": "ok", "first": 10, "last": 10 },
+            ],
+            "writes": [write(0, "berthing"), write(2, "lifting"), write(3, "scanning"), write(5, "lifted"), write(9, "scanned")],
+            "focus": 5,
+            "stands": 8,
+        });
+        let check = |block: &serde_json::Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Transfer".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block.clone()).expect("a block")],
+            }])
+            .check_values_by_step(&[])
+        };
+        assert_eq!(check(&sound), Ok(()));
+        let block: Block = serde_json::from_value(sound.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&block).unwrap(),
+            sound,
+            "the runs cross, and a column of one run hands none"
+        );
+        let Block::ValuesByStep { columns, .. } = &block else {
+            unreachable!("a values by step block");
+        };
+        let held =
+            |column: &ValueColumn| (0..12).filter(|&at| column.holds(at)).collect::<Vec<_>>();
+        assert_eq!(held(&columns[1]), [1, 2, 5], "Lift holds its runs alone");
+        assert_eq!(
+            held(&columns[3]),
+            [10],
+            "a column of one run is first to last"
+        );
+        let cases = [
+            (
+                "/columns/1/runs/1",
+                json!({ "first": 3, "last": 5 }),
+                "column \"Lift\" covers entries 3 to 5, and column \"Scan\" covers entries 3 to 4: the runs of all columns stand apart",
+            ),
+            (
+                "/columns/1/runs/0/first",
+                json!(2),
+                "column \"Lift\" has `first` 1 and its first run begins at 2",
+            ),
+            (
+                "/columns/1/runs/1/last",
+                json!(6),
+                "column \"Lift\" has `last` 5 and its last run ends at 6",
+            ),
+            (
+                "/columns/1/runs",
+                json!([{ "first": 5, "last": 5 }, { "first": 1, "last": 2 }]),
+                "run 1 of column \"Lift\" begins at entry 1, and the run before it ends at 5: its runs stand in order and apart",
+            ),
+            (
+                "/columns/1/runs",
+                json!([{ "first": 2, "last": 1 }, { "first": 5, "last": 5 }]),
+                "run 0 of column \"Lift\" covers entries 2 to 1: its first is not after its last",
+            ),
+            (
+                "/columns",
+                {
+                    let mut swapped = sound["columns"].clone();
+                    swapped.as_array_mut().unwrap().swap(1, 2);
+                    swapped
+                },
+                "column \"Lift\" begins at entry 1, and the one before it at 3: columns stand in the order of their `first`",
+            ),
+            // Entry 7 is in no run, and so in no column, nor in any pass.
+            (
+                "/writes/4/entry",
+                json!(7),
+                "write 4 (of \"status\") is at entry 7, which is in no column's range",
+            ),
+            (
+                "/focus",
+                json!(7),
+                "`focus` is entry 7, which is in no column's range",
+            ),
+            (
+                "/columns/2/passes/2/first",
+                json!(5),
+                "pass \"RDR-3\" of column \"Scan\" covers entries 5 to 9, outside its loop's runs",
+            ),
+            (
+                "/columns/2/passes/1",
+                json!({
+                    "label": "RDR-2", "tone": "ok", "first": 4, "last": 6,
+                    "runs": [{ "first": 4, "last": 4 }, { "first": 6, "last": 6 }],
+                }),
+                "pass \"RDR-2\" of column \"Scan\" covers entries 6 to 6, and pass \"RDR-1\" of column \"Scan\" covers entries 6 to 6: the runs of a loop's passes stand apart",
+            ),
+            (
+                "/columns/2/passes/0/runs/1",
+                json!({ "first": 8, "last": 8 }),
+                "pass \"RDR-1\" of column \"Scan\" has `last` 6 and its last run ends at 8",
+            ),
+        ];
+        for (at, wrong, says) in cases {
+            let mut block = sound.clone();
+            *block.pointer_mut(at).expect(at) = wrong;
+            let error = check(&block).expect_err(at);
+            assert!(error.contains(says), "{at}: {error}");
+        }
+        let mut block = sound.clone();
+        block["stands"] = json!(7);
+        let error = check(&block).expect_err("stands in no run");
+        assert!(
+            error.contains("`stands` is entry 7, which is in no column's range"),
+            "{error}"
+        );
     }
 
     /// *Step by step*'s panel (spec #2939, #2944): the block's `keys` and

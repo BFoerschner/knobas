@@ -61,6 +61,11 @@ export interface WrittenValue {
   /** How many writes of the column that took, and the last of them. */
   writes: number;
   last: ValueWrite;
+  /**
+   * What stood after the column's last entry where another path wrote it later, before that entry (#2964), and the write
+   * that left it so: *then scanning, since Scan*. Left out where what the column left is what stood.
+   */
+  stands?: { value: HeldValue | undefined; by: PlacedWrite };
 }
 
 /** Everything as column `at` left it. */
@@ -75,17 +80,21 @@ export interface AtColumn {
 }
 
 /**
- * What *At a step* lists for column `at`. Before the first one (`-1`) nothing was written: what stood there is all of it,
- * a write before the first column included, as the grid's column before it has it.
+ * What *At a step* lists for column `at` of `columns`: what stood after its last entry (#2964). Before the first one
+ * (`-1`) nothing was written: what stood there is all of it, a write before the first column included, as the grid's
+ * column before it has it.
  */
-export function atColumn(rows: readonly ValueRow[], at: number): AtColumn {
+export function atColumn(rows: readonly ValueRow[], at: number, columns: readonly ValueColumn[]): AtColumn {
   const wrote: WrittenValue[] = [];
   const [own, local]: [KeptValue[], KeptValue[]] = [[], []];
   let held = 0;
   for (const row of rows) {
     const writes = at < 0 ? [] : writesIn(row, at);
-    if (writes.length > 0) wrote.push({ row, left: writtenCell(at, writes), writes: writes.length, last: writes.at(-1)! });
-    const { value, by } = heldAt(row, at);
+    const { value, by } = heldAt(row, at, columns);
+    if (writes.length > 0) {
+      const said: WrittenValue = { row, left: writtenCell(at, writes), writes: writes.length, last: writes.at(-1)! };
+      wrote.push(by !== undefined && by.column !== at ? { ...said, stands: { value, by } } : said);
+    }
     if (value === undefined) continue;
     held += 1;
     if (writes.length === 0) (row.local === undefined ? own : local).push({ row, value, by });
@@ -116,7 +125,8 @@ export function pickedColumn({ columns, before }: Pick<ValuesBlock, "columns" | 
 
 /**
  * How many columns `now` has lost at its start since `was`: a window that slid on. Negative where it begins earlier, and 0
- * where none of `was` is left in it.
+ * where none of `was` is left in it. It takes the columns to stand in the order of their `last` as of their `first`, which
+ * two paths that ran at once break (#2964): there the kept place may be off by a column, a known limit.
  */
 export function slidBy(was: readonly ValueColumn[], now: readonly ValueColumn[]): number {
   const begins = now[0]?.first ?? Infinity;
@@ -146,9 +156,9 @@ export interface ValuesPlace {
  */
 export type OpenHistory = (of: Pick<ValueRow, "key" | "name" | "local"> & { side?: ValueRow["side"] }, write: ValueWrite | typeof BEFORE | undefined, on: Pressed) => void;
 
-/** Where a history of `row` opens from column `at`: the write whose value stands there. */
-export function writeAt(row: ValueRow, at: number): ValueWrite | typeof BEFORE | undefined {
-  const { by, value } = heldAt(row, at);
+/** Where a history of `row` opens from column `at` of `columns`: the write whose value stands there. */
+export function writeAt(row: ValueRow, at: number, columns: readonly ValueColumn[]): ValueWrite | typeof BEFORE | undefined {
+  const { by, value } = heldAt(row, at, columns);
   return by?.write ?? (value === undefined ? undefined : BEFORE);
 }
 
