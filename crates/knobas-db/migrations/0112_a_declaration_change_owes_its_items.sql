@@ -42,7 +42,10 @@
 --   exclusive key. `sync.resolve_owed(n)` takes the first `n` by id, under
 --   the same key, resolves each part over its own ids with the resolvers
 --   the item triggers use, and deletes their rows, in the caller's
---   transaction; `null` takes them all.
+--   transaction; `null` takes them all. A ticket whose parents it resolves
+--   and that has a card gets its card written again (`0089` reads the card's
+--   parents from `sync.item_parent`): a fill between the commit and the
+--   batch wrote it from the parents of the old declarations.
 -- * **The trigger resolves them at once**, as before, unless the writer set
 --   `knobas.owe_declared` to `on` for its transaction:
 --   `Searcher::declaring` does, commits, and calls `sync.resolve_owed` a
@@ -214,7 +217,16 @@ begin
          coalesce(array_agg(g.entity_id) filter (where 'mentions'  = any(g.parts)), '{}')
     into taken, parents, revisions, projects, pipelines, fields, key_cells, reviewers, mentions
     from gone g;
-  if cardinality(parents)   > 0 then perform sync.resolve_item_parents(parents);     end if;
+  if cardinality(parents)   > 0 then
+    perform sync.resolve_item_parents(parents);
+    -- A ticket's card reads its parents (`0089`'s `parent_text`), and a fill
+    -- that ran between the declarations' commit and this batch wrote the
+    -- card from the parents of the old: the fill writes only where no card
+    -- is, so it is written again here, through the item triggers' resolver.
+    -- A card the declarations' change dropped is the fill's, as before.
+    perform sync.resolve_item_cards(array(select distinct c.entity_id from sync.item_card c
+                                            where c.entity_id = any(parents)));
+  end if;
   if cardinality(revisions) > 0 then perform sync.resolve_item_revisions(revisions); end if;
   if cardinality(projects)  > 0 then perform sync.resolve_item_projects(projects);   end if;
   if cardinality(pipelines) > 0 then perform sync.resolve_item_pipelines(pipelines); end if;

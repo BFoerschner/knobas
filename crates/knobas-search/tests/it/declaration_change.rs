@@ -221,3 +221,80 @@ async fn a_recompute_a_quit_cut_off_is_finished_by_the_next_start() {
     );
     assert_eq!(under_their_repository(&pool).await, PULL_REQUESTS);
 }
+
+/// A card a fill writes while the parents are still owed is written again
+/// with them: the card's parents (`0089`'s `parent_text`) are read from
+/// `sync.item_parent`, and the fill writes a card only for a ticket that has
+/// none, so a card read from the old parents would otherwise stay until the
+/// ticket is next written.
+#[tokio::test]
+async fn a_card_filled_while_its_parents_were_owed_is_written_again() {
+    let pool = pool("declared_carded").await;
+    Searcher::declaring(pool.clone(), [gitea_without_parents()])
+        .await
+        .unwrap();
+    let id = "gitea:o/r#2";
+    sqlx::query("insert into knobas.entity (id, kind, title) values ($1, 'ticket', 'Crash')")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "insert into sync.item (entity_id, source_id, kind, title, payload, item_updated_at)
+         values ($1, 'gitea', 'ticket', 'Crash', $2, '2026-12-01T09:00:00Z')",
+    )
+    .bind(id)
+    .bind(serde_json::json!({
+        "state": "open",
+        "repository": { "full_name": "o/r", "name": "r" },
+        "knobas": { "key": "o/r#2", "parent": { "knobas": { "key": "o/r#1" } } }
+    }))
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The new declarations stored and owed, as `declaring_with` stores them.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("set local knobas.owe_declared = 'on'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "update sync.parent_declaration set payload_paths = $1 where adapter_kind = 'gitea'",
+    )
+    .bind(sqlx::types::Json(&gitea().payload_paths))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    // A fill's batch before the first owed batch: the card under the new
+    // declarations, read from the parents of the old.
+    sqlx::query("select sync.resolve_item_cards(array[$1])")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    Searcher::declaring(pool.clone(), [gitea()]).await.unwrap();
+
+    let (now,): (Option<String>,) =
+        sqlx::query_as("select r.parent_text from sync.item_card_rows(array[$1]) r")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        now.as_deref().is_some_and(|text| text.contains("o/r#1")),
+        "the new declarations give the ticket its parent: {now:?}"
+    );
+    let stored: Option<(Option<String>,)> =
+        sqlx::query_as("select c.parent_text from sync.item_card c where c.entity_id = $1")
+            .bind(id)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored,
+        Some((now,)),
+        "the card kept, read from the parents of the new declarations"
+    );
+}
