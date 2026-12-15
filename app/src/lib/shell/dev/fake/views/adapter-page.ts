@@ -1126,28 +1126,28 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
   const factsBlock: ViewBlock = { type: "facts", facts: [...facts, ...timesOf(found.row)].map(([label, value]) => ({ label, value, tone: null })) };
   const fact = (label: string) => facts.find(([named]) => named === label)?.[1] ?? "";
   // Once its trace is read, the way in (#2972), as the fixture's 1.17.0 build draws it; a draw from the mirror keeps the facts.
-  const valuesOf = (view: "lives" | undefined) =>
-    trace === null
-      ? null
-      : withCalls(valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown), view), trace, found.lane, view === "lives" ? windowLinksOf(shown, VARIABLES_TAB, trace.length) : {});
+  const stepByStep = () =>
+    trace === null ? null : withCalls(valuesByStepOf(key, found.about, trace, entry, shown, (at) => openingAt(at, trace, shown)), trace, found.lane, {});
   // Built for *Overview* alone: another tab, a trace of 500 entries among them, pays nothing for it.
   const overview = (): ViewBlock[] => {
     const messages = shortMessagesOf(key, flowOf(found), found.steps, shown.stay, chip === "failed", shown.part);
-    const steps = valuesOf(undefined);
-    const lives = valuesOf("lives");
-    return trace === null || trace.length === 0 || steps?.type !== "values_by_step" || lives?.type !== "values_by_step"
-      ? [...(problem === null ? [] : [problem]), factsBlock, messages]
+    // What started it and what it started (#2982), as the fixture's 1.17.0 build draws it; not from the mirror.
+    const calls = traced ? callTreeOf(found, held) : null;
+    const steps = stepByStep();
+    return trace === null || trace.length === 0 || steps?.type !== "values_by_step"
+      ? [...(problem === null ? [] : [problem]), factsBlock, messages, ...(calls === null ? [] : [calls])]
       : wayIn({
           key,
           flow: found.about.flow,
           lane: fact("Lane"),
           finished: chip !== "running" && chip !== "waiting" && chip !== "paused",
           steps,
-          lives,
           model: modelOf(key, found.about.flow, trace),
           problem,
-          facts: factsBlock,
-          messages,
+          // The lead says how many messages it wrote: the short list's count.
+          written: messages.type === "file_list" ? (messages.total ?? messages.files.length) : 0,
+          // The way in holds the call tree in its main column.
+          calls,
           log: serverLog(trace, `transfer/${key}`),
           others: yard
             .filter((one) => one.lane === found.lane && one.row.key !== key)
@@ -1204,11 +1204,7 @@ function transferPage(key: string, lanes: boolean, sourceId: string, tab: string
               ? trace === null
                 ? []
                 : [recoveryOf(sourceId, found, trace, takes)]
-            : [
-                ...overview(),
-                // What started it and what it started (#2982), as the fixture's 1.17.0 build draws it; not from the mirror.
-                ...(traced ? [callTreeOf(found, held)] : []),
-              ]),
+            : overview()),
   ]);
 }
 

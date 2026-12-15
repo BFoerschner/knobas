@@ -1724,7 +1724,8 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         address.state.get("tab").map(Vec::as_slice) == Some(&["changes".to_owned()])
     };
     now.retain(|(address, _)| !changes(address));
-    for (_, view) in &mut now {
+    let mut ways_in: Vec<PageAddress> = Vec::new();
+    for (address, view) in &mut now {
         if let Block::PageHead { tabs, .. } = &mut view.sections[0].blocks[0] {
             tabs.retain(|tab| tab.name != "Changes");
         }
@@ -1735,15 +1736,20 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         without_window_links(view);
         without_narrowing(view);
         without_call_trees(view);
-        as_before_1_17(view);
+        // An *Overview* the 1.17.0 build draws as its way in (#2972).
+        if as_before_1_17(view) {
+            ways_in.push(address.clone());
+        }
         without_a_failed_problem(view);
-        without_said_instants(view);
     }
+    assert!(!ways_in.is_empty(), "a way in among the transfers' tabs");
     assert!(now.len() > 20, "the yard's tabs: {}", now.len());
-    for (_, view) in &mut then {
+    for (address, view) in &mut then {
         without_manifest(view);
         without_a_failed_problem(view);
-        without_said_instants(view);
+        if ways_in.contains(address) {
+            without_facts_and_messages(view);
+        }
     }
     let addresses = |all: &[(PageAddress, SourceView)]| -> Vec<PageAddress> {
         all.iter().map(|(address, _)| address.clone()).collect()
@@ -1827,42 +1833,39 @@ fn without_call_trees(view: &mut SourceView) {
 
 /// `view` as an *Overview* was before the way in (#2972), which only the
 /// 1.17.0 build hands: no keys in its head, and in place of its lead or
-/// problem, links and panels, the problem, the facts and the messages they
-/// hold, in that order, the panels found at any depth. The model's dialog
-/// is the upright picture from 1.17.0 on, which [`without_dialogs`] leaves
-/// out of the comparison, and a failed transfer's problem and a fact that is
-/// an instant are said otherwise ([`without_a_failed_problem`],
-/// [`without_said_instants`]). `a_transfer_s_overview_is_its_way_in` reads
-/// the way in itself.
-fn as_before_1_17(view: &mut SourceView) {
+/// problem, links and panels, the problem alone. The way in holds no facts
+/// and no messages, which an older build's *Overview* draws after the
+/// problem ([`without_facts_and_messages`] leaves them out there). The
+/// model's dialog is the upright picture from 1.17.0 on, which
+/// [`without_dialogs`] leaves out of the comparison, and a failed
+/// transfer's problem is headed otherwise ([`without_a_failed_problem`]).
+/// `a_transfer_s_overview_is_its_way_in` reads the way in itself. Returns
+/// whether `view` held a way in.
+fn as_before_1_17(view: &mut SourceView) -> bool {
     let blocks = &mut view.sections[0].blocks;
     if let Some(Block::PageHead { keys, .. }) = blocks.first_mut() {
         keys.clear();
     }
     let Some(links) = blocks.iter().position(|b| matches!(b, Block::Links { .. })) else {
-        return;
+        return false;
     };
     let way_in = blocks.split_off(links - 1);
-    let problem = way_in
-        .first()
-        .filter(|b| matches!(b, Block::Problem { .. }))
-        .cloned();
-    let panel = |named: &str| {
+    blocks.extend(
         way_in
-            .iter()
-            .flat_map(Block::every_block)
-            .find_map(|b| match b {
-                Block::Panel { heading, block, .. } if heading == named => Some((**block).clone()),
-                _ => None,
-            })
-    };
-    let (facts, messages) = (panel("Facts"), panel("Messages"));
-    // The call tree (#2982) follows the way in, as it follows the messages.
-    let tree = way_in
-        .iter()
-        .find(|b| matches!(b, Block::CallTree { .. }))
-        .cloned();
-    blocks.extend(problem.into_iter().chain(facts).chain(messages).chain(tree));
+            .into_iter()
+            .next()
+            .filter(|b| matches!(b, Block::Problem { .. })),
+    );
+    true
+}
+
+/// `view`, an older build's *Overview*, without the facts and the short list
+/// of messages its problem is followed by, which the way in (#2972) draws
+/// none of.
+fn without_facts_and_messages(view: &mut SourceView) {
+    view.sections[0]
+        .blocks
+        .retain(|b| !matches!(b, Block::Facts { .. } | Block::FileList { .. }));
 }
 
 /// `view` without a failed transfer's problem, which from 1.17.0 on its
@@ -1878,21 +1881,6 @@ fn without_a_failed_problem(view: &mut SourceView) {
             .blocks
             .retain(|block| !matches!(block, Block::Problem { .. }));
     }
-}
-
-/// `view` with a fact that is an instant left blank, in RFC 3339 or as the
-/// 1.17.0 build's *Overview* says it, `11:58:35 on 1 December (UTC)` (#2972).
-fn without_said_instants(view: &mut SourceView) {
-    let said = |value: &str| {
-        chrono::DateTime::parse_from_rfc3339(value).is_ok() || value.ends_with(" (UTC)")
-    };
-    view.each_block_mut(|block| {
-        if let Block::Facts { facts } = block {
-            for fact in facts.iter_mut().filter(|fact| said(&fact.value)) {
-                fact.value.clear();
-            }
-        }
-    });
 }
 
 /// `view` without a values by step block's `earlier` and `later` (#2959),
@@ -3334,7 +3322,8 @@ async fn the_model_dialog_crosses_on_every_tab_and_a_1_15_component_sends_none()
 /// failed transfer's *Problem* block links the message its step read and the
 /// answer it got, its *Overview* lists its messages short, each row opening
 /// the *Messages* tab, cut at the first four with how many there are in
-/// `total` (#2869), its row of the yard links its *Messages* tab (#2869),
+/// `total` (#2869) (up to 1.16.0: the way in, from 1.17.0, lists none,
+/// #2972), its row of the yard links its *Messages* tab (#2869),
 /// and the trace entry that heads each step carries a
 /// chip for each message the step wrote, opening it. A component built
 /// against 1.12.0 draws its *Problem* block as before, with no links, and
@@ -3423,7 +3412,18 @@ async fn the_ways_into_a_message_cross_typed_and_a_1_12_component_draws_none() {
         .collect();
     assert!(step >= 2, "a failed transfer read a message: step {step}");
     assert_eq!(drawn, expected, "{}'s links at step {step}", links.0);
-    let short = blocks
+    // The way in lists no messages (#2972): the 1.16.0 build's *Overview* does.
+    assert!(
+        !blocks.iter().any(|b| matches!(b, Block::FileList { .. })),
+        "the way in lists no messages: {view:?}"
+    );
+    let listed = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_16()),
+        config.clone(),
+    );
+    let view = listed.page_view(&overview).await.unwrap().unwrap();
+    let short = view
+        .every_block()
         .iter()
         .find_map(|b| match b {
             Block::FileList {
@@ -4272,10 +4272,12 @@ async fn a_step_s_view_state_leads_its_timeline_to_the_step_s_heading() {
 /// *Overview* opens with one after its head, its steps and the *Model* copy
 /// of its picture (#2949, drawn as a dialog, not inline), headed by the step it
 /// failed at, the fixture's words as the detail, how many others of its
-/// lane stopped there as the context, and *Retry…* naming the transfer; then
-/// its facts, which end with when it started and how long it took, as its
-/// row says (story 10, #2817). A running one has no problem and has taken
-/// its time so far; nor has its *Trace* tab a problem.
+/// lane stopped there as the context, and *Retry…* naming the transfer in
+/// the head. The way in (#2972, 1.17.0) holds no facts and no messages; an
+/// older build, which draws no way in, follows the problem with its facts,
+/// which end with when it started and how long it took, as its row says
+/// (story 10, #2817). A running one has no problem and has taken its time
+/// so far; nor has its *Trace* tab a problem.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
     let source = movable_yard("2026-12-01T12:00:00Z");
@@ -4290,8 +4292,15 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
         }
     };
     let failed = first_in(source.as_ref(), "failed").await;
-    let mut view = read(PageAddress::new(PAGE, format!("transfer/{}", failed.key))).await;
-    // Its problem, facts and messages, out of the way in's panels (#2972).
+    let overview = PageAddress::new(PAGE, format!("transfer/{}", failed.key));
+    let mut view = read(overview.clone()).await;
+    let held = |view: &SourceView| {
+        view.every_block()
+            .iter()
+            .any(|b| matches!(b, Block::Facts { .. } | Block::FileList { .. }))
+    };
+    assert!(!held(&view), "the way in holds no facts or messages: {view:?}");
+    // Its problem, out of the way in (#2972).
     as_before_1_17(&mut view);
     let blocks = &view.sections[0].blocks;
     let [
@@ -4311,17 +4320,11 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
             actions,
             ..
         },
-        Block::Facts { facts },
-        Block::FileList { opens: Some(_), .. },
-        Block::CallTree { .. },
     ] = &blocks[..]
     else {
-        panic!(
-            "a head, its steps, a problem, its facts, its messages short, then its call tree: \
-             {view:?}"
-        );
+        panic!("a head, its steps, its model, then a problem: {view:?}");
     };
-    assert!(head_facts.is_empty(), "the facts are the Overview's");
+    assert!(head_facts.is_empty(), "the head holds keys, not facts");
     // Headed by the step it failed at, by its number, and how long it ran (#2972).
     let step = word(&failed, 5);
     assert!(
@@ -4350,18 +4353,6 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
             .any(|a| a.label == "Retry…" && a.entity.as_deref() == Some(entity.as_str())),
         "{head_actions:?}"
     );
-    let labels: Vec<&str> = facts.iter().map(|f| f.label.as_str()).collect();
-    assert_eq!(
-        labels,
-        ["Lane", "Flow", "Container", "Bay", "Started", "Took"]
-    );
-    let (started, took) = times_of(&failed);
-    assert_eq!(
-        facts[4].value,
-        said(&started),
-        "Started as its row says, in words"
-    );
-    assert_eq!(facts[5].value, took, "Took as its row says");
 
     let traced = read(trace_tab(&failed.key)).await;
     assert!(
@@ -4372,27 +4363,65 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
         "the Trace tab has no problem: {traced:?}"
     );
     let running = first_in(source.as_ref(), "running").await;
-    let mut view = read(PageAddress::new(PAGE, format!("transfer/{}", running.key))).await;
-    as_before_1_17(&mut view);
-    let [
-        Block::PageHead { .. },
-        Block::Steps { .. },
-        Block::Picture {
-            dialog: Some(_), ..
-        },
-        Block::Facts { facts },
-        Block::FileList { .. },
-        Block::CallTree { .. },
-    ] = &view.sections[0].blocks[..]
-    else {
-        panic!("a running one has no problem: {view:?}");
+    let running_at = PageAddress::new(PAGE, format!("transfer/{}", running.key));
+    let view = read(running_at.clone()).await;
+    assert!(!held(&view), "the way in holds no facts or messages: {view:?}");
+    assert!(
+        !view
+            .every_block()
+            .iter()
+            .any(|b| matches!(b, Block::Problem { .. })),
+        "a running one has no problem: {view:?}"
+    );
+
+    // An older build draws no way in: its problem, then its facts and its messages.
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_14()),
+        at_noon(),
+    );
+    let read_older = async |address: &PageAddress| {
+        older
+            .page_view(address)
+            .await
+            .expect("the read crosses")
+            .expect("the fixture has the page")
     };
+    let view = read_older(&overview).await;
+    let after_problem: Vec<&Block> = view.sections[0]
+        .blocks
+        .iter()
+        .skip_while(|b| !matches!(b, Block::Problem { .. }))
+        .collect();
+    let [
+        Block::Problem { .. },
+        Block::Facts { facts },
+        Block::FileList { opens: Some(_), .. },
+    ] = &after_problem[..]
+    else {
+        panic!("a problem, its facts, its messages short: {view:?}");
+    };
+    let labels: Vec<&str> = facts.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        ["Lane", "Flow", "Container", "Bay", "Started", "Took"]
+    );
+    let (started, took) = times_of(&failed);
+    assert_eq!(facts[4].value, started, "Started as its row says");
+    assert_eq!(facts[5].value, took, "Took as its row says");
+    let view = read_older(&running_at).await;
+    let facts = view.sections[0]
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            Block::Facts { facts } => Some(facts),
+            _ => None,
+        })
+        .expect("its facts");
     let (started, took) = times_of(&running);
     let times: Vec<(&str, &str)> = facts[4..]
         .iter()
         .map(|f| (f.label.as_str(), f.value.as_str()))
         .collect();
-    let started = said(&started);
     assert_eq!(
         times,
         [("Started", started.as_str()), ("Took", took.as_str())],
@@ -4406,9 +4435,9 @@ async fn a_stopped_transfer_s_overview_opens_with_its_problem_then_its_facts() {
 /// its problem, headed by the step that failed and handing no action or
 /// link, and a done one with a lead of plain words; then the ways in, the
 /// step that failed first with the problem's links after it. Then a main
-/// column of the run and what the server logged, beside a side column of the
-/// model (the dialog's upright copy) and the lane; then the variables beside
-/// the messages; then the facts. The run's table has a row a step that opens
+/// column of the run, its call tree (#2982) and what the server logged,
+/// beside a side column of the model (the dialog's upright copy) and the
+/// lane; nothing under them. The run's table has a row a step that opens
 /// *Trace* at that step, its number in the monospaced face, *Began* said
 /// from the run's start, *Took* to the millisecond, the failed step in the
 /// error's tone, a lift's two calls in one cell, and what each step set.
@@ -4492,23 +4521,33 @@ async fn a_transfer_s_overview_is_its_way_in() {
         headings,
         [
             "The run, step by step",
+            "What started it and what it started",
             "What the server logged for it",
-            headings[2],
             headings[3],
-            "Variables, from start to end",
-            "Messages",
-            "Facts",
+            headings[4],
         ],
         "every block in a panel, each headed"
     );
     assert!(
-        headings[2].starts_with("The ") && headings[2].ends_with(" flow"),
+        headings[3].starts_with("The ") && headings[3].ends_with(" flow"),
         "{headings:?}"
     );
     assert!(
-        headings[3].starts_with("With the same lane, "),
+        headings[4].starts_with("With the same lane, "),
         "{headings:?}"
     );
+    // The two columns end the page: nothing stands under them, and the call
+    // tree stands in its panel alone.
+    assert!(
+        matches!(view.sections[0].blocks.last(), Some(Block::Columns { .. })),
+        "the columns last: {view:?}"
+    );
+    let trees: Vec<&Block> = view
+        .every_block()
+        .into_iter()
+        .filter(|b| matches!(b, Block::CallTree { .. }))
+        .collect();
+    assert_eq!(trees.len(), 1, "one call tree");
     let named = |heading: &str| {
         panels.iter().find_map(|b| match b {
             Block::Panel {
@@ -4608,25 +4647,12 @@ async fn a_transfer_s_overview_is_its_way_in() {
         dialog.is_some_and(|key| key.ends_with("-upright")),
         "the upright picture"
     );
-    let (_, link, foot, lives) =
-        named("Variables, from start to end").expect("the variables' panel");
-    assert_eq!(link.as_ref().map(|l| l.label.as_str()), Some("every write"));
-    assert!(foot.is_none());
+    let (sub, link, foot, calls) =
+        named("What started it and what it started").expect("the call tree's panel");
+    assert!(sub.is_none() && link.is_none() && foot.is_none());
     assert!(
-        matches!(&**lives, Block::ValuesByStep { view: Some(v), .. } if v == "lives"),
-        "{lives:?}"
-    );
-    let (_, link, foot, messages) = named("Messages").expect("the messages' panel");
-    let link = link.as_ref().expect("a link to its tab");
-    assert_eq!(
-        link.state.get("tab").map(Vec::as_slice),
-        Some(&["messages".to_owned()][..])
-    );
-    assert!(link.label.starts_with("all "), "{}", link.label);
-    assert!(foot.is_none(), "knobas says the list's count line");
-    assert!(
-        matches!(&**messages, Block::FileList { .. }),
-        "{messages:?}"
+        matches!(&**calls, Block::CallTree { rows } if !rows.is_empty()),
+        "{calls:?}"
     );
     let lane = view.every_block().into_iter().find_map(|b| match b {
         Block::Table { id, rows, .. } if id == "lane" => Some(rows.clone()),
@@ -4655,16 +4681,6 @@ async fn a_transfer_s_overview_is_its_way_in() {
     });
     let lead = lead.expect("a lead");
     assert!(lead.ends_with("No step reported a problem."), "{lead}");
-}
-
-/// An instant of RFC 3339 as the 1.17.0 build's *Overview* says it in a
-/// fact (#2972): `11:58:35 on 1 December (UTC)`.
-fn said(at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(at)
-        .expect("an instant")
-        .with_timezone(&chrono::Utc)
-        .format("%H:%M:%S on %-d %B (UTC)")
-        .to_string()
 }
 
 /// What a transfer's row says of its times (#2817): its *Started* instant,

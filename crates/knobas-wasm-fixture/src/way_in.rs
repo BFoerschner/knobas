@@ -3,10 +3,10 @@
 //! the ways in, then a main column and a side column. The main column holds
 //! the run, a table a row a step built from the same values by step block
 //! the *Variables* tab draws (so every number in it is one the trace holds),
-//! and what the server logged for it, the trace's first entries. The side
-//! column holds the model, inline as the dialog's copy by one file key, and
-//! the other transfers of the lane. Under them the variables, each name's
-//! life, beside the messages, one line each; the facts last.
+//! then what started it and what it started (#2982's call tree), then what
+//! the server logged for it, the trace's first entries. The side column
+//! holds the model, inline as the dialog's copy by one file key, and the
+//! other transfers of the lane. Nothing stands under them.
 
 use serde_json::{Value, json};
 
@@ -49,19 +49,6 @@ fn length_words(ms: i64) -> String {
         };
     }
     format!("{} h {} min", m / 60, m % 60)
-}
-
-/// An instant of RFC 3339 as a fact says it: `11:58:35 on 1 December (UTC)`.
-/// Anything else as it was handed.
-fn said(at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(at).map_or_else(
-        |_| at.to_owned(),
-        |at| {
-            at.with_timezone(&chrono::Utc)
-                .format("%H:%M:%S on %-d %B (UTC)")
-                .to_string()
-        },
-    )
 }
 
 /// A step's `began` and `ended` as a length in ms; `None` while it runs.
@@ -409,33 +396,28 @@ fn headed(mut problem: Value, columns: &[Value]) -> (Value, Vec<Value>) {
 pub(crate) struct Parts {
     /// The values by step block of *Step by step*, with what each step called.
     pub steps: Value,
-    /// The same block, fixed to each name's life.
-    pub lives: Option<Value>,
     /// The picture as a dialog, whose inline copy stands in the side column.
     pub model: Option<Value>,
     pub problem: Option<Value>,
-    pub facts: Value,
-    pub messages: Option<Value>,
+    /// How many messages it wrote, which the lead says.
+    pub written: usize,
+    /// What started it and what it started, a call tree (#2982).
+    pub calls: Option<Value>,
     /// What the server logged for it, a panel ([`server_log`]).
     pub log: Option<Value>,
 }
 
-/// `t`'s *Overview* (#2972): the lead or its problem, the ways in, the run
-/// and its log beside the model and its lane, the variables beside the
-/// messages, and the facts.
+/// The call tree's panel heading on the way in.
+pub(crate) const CALLS: &str = "What started it and what it started";
+
+/// `t`'s *Overview* (#2972): the lead or its problem, the ways in, then the
+/// run, its call tree and its log beside the model and its lane.
 pub(crate) fn overview(t: &Held, yard: &[Held], parts: Parts) -> Vec<Value> {
     let path = format!("transfer/{}", t.key);
     let columns = parts.steps["columns"]
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let tab = |tab: &str| json!({ "tab": [tab] });
-    let written = parts.messages.as_ref().map_or(0, |list| {
-        list["total"].as_u64().map_or_else(
-            || list["files"].as_array().map_or(0, Vec::len),
-            |n| usize::try_from(n).unwrap_or(0),
-        )
-    });
     // A stopped transfer opens with its problem, which says what the lead
     // would; any other with the lead.
     let (mut blocks, moved) = match parts.problem {
@@ -443,13 +425,18 @@ pub(crate) fn overview(t: &Held, yard: &[Held], parts: Parts) -> Vec<Value> {
             let (problem, links) = headed(problem, &columns);
             (vec![problem], links)
         }
-        None => (vec![lead(&parts.steps, written)], Vec::new()),
+        None => (vec![lead(&parts.steps, parts.written)], Vec::new()),
     };
     blocks.push(ways(t, &columns, &path, moved));
     let mut main = vec![json!({
         "type": "panel", "heading": "The run, step by step", "sub": "a row opens the step in the trace",
         "block": run_table(&parts.steps, &path),
     })];
+    main.extend(
+        parts
+            .calls
+            .map(|tree| json!({ "type": "panel", "heading": CALLS, "block": tree })),
+    );
     main.extend(parts.log);
     // The model inline, the dialog's copy by its one file key: its panel
     // names no link, so knobas offers *Larger*.
@@ -469,39 +456,6 @@ pub(crate) fn overview(t: &Held, yard: &[Held], parts: Parts) -> Vec<Value> {
         { "width": { "type": "fraction", "fr": 1 }, "block": { "type": "stack", "blocks": main } },
         { "width": { "type": "pixels", "px": SIDE }, "block": { "type": "stack", "blocks": side } },
     ] }));
-    let mut under = Vec::new();
-    if let Some(lives) = parts.lives {
-        under.push(json!({ "width": { "type": "fraction", "fr": 4 }, "block": {
-            "type": "panel", "heading": "Variables, from start to end",
-            "link": { "label": "every write", "path": path, "state": tab(crate::variables::CHANGES_TAB) },
-            "block": lives,
-        } }));
-    }
-    if let Some(messages) = parts.messages {
-        // knobas says the list's count line as the panel's foot.
-        let panel = json!({
-            "type": "panel", "heading": "Messages",
-            "link": { "label": format!("all {written}, side by side"), "path": path,
-                      "state": tab(crate::messages::TAB) },
-            "block": messages,
-        });
-        under.push(json!({ "width": { "type": "fraction", "fr": 3 }, "block": panel }));
-    }
-    match under.len() {
-        0 => {}
-        1 => blocks.extend(under.pop().map(|column| column["block"].clone())),
-        _ => blocks.push(json!({ "type": "columns", "columns": under })),
-    }
-    // A fact that is an instant is said in words, not as RFC 3339.
-    let mut facts = parts.facts;
-    if let Some(facts) = facts["facts"].as_array_mut() {
-        for fact in facts {
-            if let Some(value) = fact["value"].as_str().map(said) {
-                fact["value"] = json!(value);
-            }
-        }
-    }
-    blocks.push(json!({ "type": "panel", "heading": "Facts", "block": facts }));
     blocks
 }
 
@@ -528,9 +482,4 @@ mod tests {
         assert_eq!(length_words(3_720_000), "1 h 2 min");
     }
 
-    #[test]
-    fn an_instant_fact_is_said_in_words() {
-        assert_eq!(said("2026-12-01T11:58:35Z"), "11:58:35 on 1 December (UTC)");
-        assert_eq!(said("Rail lane"), "Rail lane");
-    }
 }

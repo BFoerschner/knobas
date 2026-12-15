@@ -267,9 +267,10 @@ test("[ and ] do nothing where no file list is drawn, nor in a text field", asyn
   await until(() => crumbs().includes(`›${TRANSFER}`) && shown()?.querySelector(".tf-tl-chip") != null, "the transfer's Trace never drew");
   expect(unmoved("]") && unmoved("["), "the keys are left to others").toBe(true);
   expect(location.hash).toBe(`${AT}?tab=trace`);
-  // *Overview*'s short list has no viewer, so the keys pass it by too.
+  // *Overview*, the way in (#2972), lists no messages, so the keys pass it by too.
   location.hash = AT;
-  await until(() => shown()?.querySelector(".tf-facts-flow") != null && files().length === 4, "the transfer's Overview never drew");
+  await until(() => shown()?.querySelector(".tf-bpanel") != null, "the transfer's Overview never drew");
+  expect(files()).toEqual([]);
   expect(unmoved("]"), "the key is left to others").toBe(true);
   expect(location.hash).toBe(AT);
 

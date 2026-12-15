@@ -2,9 +2,9 @@
  * A transfer's *Overview* as the way in (#2972), as the fixture's 1.17.0 build draws it (`crates/knobas-wasm-fixture/src/
  * way_in.rs`), laid out as the mockup's: the lead, or where it failed the problem, then the ways in, then a main column and
  * a side column. The main column holds the run, a table a row a step built from the *Variables* tab's own values by step
- * block, and what the server logged for it, the trace's first entries. The side column holds the model, inline as the
- * dialog's copy, and the other transfers of the lane. Under them the variables, each name's life, beside the messages,
- * one line each; the facts last.
+ * block, then what started it and what it started (#2982's call tree), then what the server logged for it, the trace's
+ * first entries. The side column holds the model, inline as the dialog's copy, and the other transfers of the lane.
+ * Nothing stands under them.
  */
 import type { Chip, PageLink, TableRow, Tone, ValueColumn, ViewBlock } from "../../../../ipc/entity";
 import { lengthWords } from "../../../../tf/blocks/step-by-step";
@@ -15,23 +15,12 @@ type Cell = TableRow["cells"][number];
 
 const TRACE_TAB = "trace";
 const CHANGES_TAB = "changes";
-const MESSAGES_TAB = "messages";
 
 /** How many of the trace's entries the server's log shows, as the fixture's `LOGGED`. */
 const LOGGED = 12;
 /** The side column's width, in pixels, as the mockup's. */
 const SIDE = 380;
 
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-/** An instant of RFC 3339 as a fact says it, `11:58:35 on 1 December (UTC)`, as the fixture's `said`; anything else as handed. */
-export function said(at: string): string {
-  if (!/^\d{4}-\d\d-\d\dT/.test(at)) return at;
-  const when = new Date(at);
-  if (Number.isNaN(when.getTime())) return at;
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${two(when.getUTCHours())}:${two(when.getUTCMinutes())}:${two(when.getUTCSeconds())} on ${when.getUTCDate()} ${MONTHS[when.getUTCMonth()]} (UTC)`;
-}
 
 /** A step's or a pass' length in ms; `null` while it runs. */
 const took = (column: ValueColumn): number | null =>
@@ -225,32 +214,34 @@ export interface Parts {
   lane: string;
   finished: boolean;
   steps: Values;
-  lives: Values;
   model: ViewBlock | null;
   problem: ViewBlock | null;
-  facts: ViewBlock;
-  messages: ViewBlock;
+  /** How many messages it wrote, which the lead says. */
+  written: number;
+  /** What started it and what it started, a call tree (#2982). */
+  calls: ViewBlock | null;
   /** What the server logged for it, a panel (`serverLog`). */
   log: ViewBlock | null;
   others: readonly LaneTransfer[];
 }
 
+/** The call tree's panel heading on the way in, as the fixture's `CALLS`. */
+export const CALLS = "What started it and what it started";
+
 /** A transfer's *Overview* (#2972), as the fixture's `way_in::overview`. */
 export function overview(parts: Parts): ViewBlock[] {
   const path = `transfer/${parts.key}`;
   const { columns } = parts.steps;
-  const messages = parts.messages.type === "file_list" ? parts.messages : null;
-  const written = messages?.total ?? messages?.files.length ?? 0;
   // The model inline, the dialog's copy by its one file key: its panel names no link, so knobas offers *Larger*.
   const model = parts.model?.type === "picture" ? (({ dialog: _dialog, heading: _heading, ...inline }) => inline)(parts.model) : null;
   const main: ViewBlock[] = [
     { type: "panel", heading: "The run, step by step", sub: "a row opens the step in the trace", block: runTable(parts.steps, path) },
+    ...(parts.calls === null ? [] : [{ type: "panel", heading: CALLS, block: parts.calls } satisfies ViewBlock]),
     ...(parts.log === null ? [] : [parts.log]),
   ];
   const side: ViewBlock[] = [...(model === null ? [] : [{ type: "panel", heading: `The ${parts.flow} flow`, block: model } satisfies ViewBlock]), sameLane(parts.lane, parts.others)];
-  const facts = parts.facts.type === "facts" ? { ...parts.facts, facts: parts.facts.facts.map((fact) => ({ ...fact, value: said(fact.value) })) } : parts.facts;
   // A stopped transfer opens with its problem, which says what the lead would; any other with the lead.
-  const [opening, moved] = parts.problem === null ? [lead(parts.steps, written), []] : headed(parts.problem, columns);
+  const [opening, moved] = parts.problem === null ? [lead(parts.steps, parts.written), []] : headed(parts.problem, columns);
   return [
     opening,
     ways(columns, path, parts.finished, moved),
@@ -261,25 +252,5 @@ export function overview(parts: Parts): ViewBlock[] {
         { width: { type: "pixels", px: SIDE }, block: { type: "stack", blocks: side } },
       ],
     },
-    {
-      type: "columns",
-      columns: [
-        {
-          width: { type: "fraction", fr: 4 },
-          block: {
-            type: "panel",
-            heading: "Variables, from start to end",
-            link: { label: "every write", path, state: { tab: [CHANGES_TAB] } },
-            block: parts.lives,
-          },
-        },
-        {
-          width: { type: "fraction", fr: 3 },
-          // knobas says the list's count line as the panel's foot.
-          block: { type: "panel", heading: "Messages", link: { label: `all ${written}, side by side`, path, state: { tab: [MESSAGES_TAB] } }, block: parts.messages },
-        },
-      ],
-    },
-    { type: "panel", heading: "Facts", block: facts },
   ];
 }

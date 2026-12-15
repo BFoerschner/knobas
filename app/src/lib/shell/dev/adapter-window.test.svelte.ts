@@ -19,8 +19,7 @@ const TRACE = `${AT}?tab=trace`;
 const BEFORE = `${AT}?from=0&tab=trace`;
 
 const files = () => [...(shown()?.querySelectorAll(".tf-filelist-name b") ?? [])].map(text);
-/** What a file list says of its window: under its files, or in a panel (#2972) as the panel's foot. */
-const listNote = () => text(shown()?.querySelector(".tf-filelist-cut") ?? shown()?.querySelector(".tf-filelist")?.closest(".tf-bpanel")?.querySelector(".tf-bpanel-foot"));
+const listNote = () => text(shown()?.querySelector(".tf-filelist-cut"));
 const barNote = () => text(shown()?.querySelector(".tf-sbpart"));
 const link = (words: string) => [...(shown()?.querySelectorAll<HTMLAnchorElement>("a") ?? [])].find((a) => text(a) === words);
 
@@ -108,9 +107,6 @@ test("the steps bar and the Messages list say which entries they are drawn from,
   await until(() => text(shown()?.querySelector(".tf-filelist [aria-current]")).includes("invoiceOut"), "the other message was never picked");
   expect(files()).toEqual(["statusIn", "ordersOut", "invoiceOut", "desadvOut"]);
   expect(listNote()).toBe("From entries 0 to 499 of 527.");
-  // *Overview*'s short list too.
-  location.hash = AT;
-  await until(() => listNote() === "From entries 27 to 526 of 527.", "the short list never said its window");
 });
 
 test("a step's press marks its entry and brings it into view inside the window", async () => {

@@ -8,6 +8,7 @@ import { expect, test } from "vitest";
 
 import type { CallRow, PageAddress, ViewBlock } from "../../../../ipc/entity";
 import type { SourceSummary } from "../../../../ipc/sources";
+import { everyBlock } from "../../../../tf/blocks/arrange";
 import { BOXES, CALLS_GONE, FIXTURE_PAGE_ROLE, fakePageBranch, fakePageView } from "./adapter-page";
 
 const at = (path: string): PageAddress => ({ page: FIXTURE_PAGE_ROLE, path, state: {} });
@@ -16,7 +17,8 @@ const YARD = { id: "a-yard", adapter_kind: "wasm-fixture", config: { lanes: true
 
 function treeOf(path: string): CallRow[] {
   const view = fakePageView(YARD, YARD.id, at(path))!;
-  const trees = view.sections.flatMap((section) => section.blocks).filter((block): block is Extract<ViewBlock, { type: "call_tree" }> => block.type === "call_tree");
+  // On the way in (#2972) the tree stands in a panel of the main column.
+  const trees = view.sections.flatMap((section) => section.blocks.flatMap(everyBlock)).filter((block): block is Extract<ViewBlock, { type: "call_tree" }> => block.type === "call_tree");
   expect(trees).toHaveLength(1);
   return trees[0]!.rows;
 }

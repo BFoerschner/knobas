@@ -1,13 +1,14 @@
 /**
  * Ways into a message over the fake (spec #2838, #2847): a trace entry that heads a step names each message the step
  * wrote among its changes (#2860), as a chip, a stopped transfer's *Problem* block links the message its step read and the answer it got,
- * and *Overview* lists the messages short, without the viewer. Each opens the *Messages* tab with that message picked,
+ * and *Overview* drawn from the mirror lists the messages short, without the viewer: the way in (#2972), which a read
+ * of the trace draws, lists none, its lead saying how many were written. Each opens the *Messages* tab with that message picked,
  * in one press. A row of the yard opens the transfer's *Messages* tab in one press too (story 57, #2869). A link writes nothing, so over a draw from the mirror it stays a link while the block's actions are
  * disabled.
  */
 import { expect, test } from "vitest";
 
-import { cells, drawnRows, key, lines, openPage, press, rowOf, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
+import { cells, drawnRows, type Handlers, key, lines, openPage, press, rowOf, shown, text, until, usePageHarness, writes, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -16,6 +17,18 @@ const TRANSFER = "rail-89806311";
 const AT = `${YARD}/transfer/${TRANSFER}`;
 /** Its address with message `n` (from 1) picked on *Messages*. */
 const picking = (n: number) => `${AT}?message=${TRANSFER}-m${n}&tab=messages`;
+
+/** The source never answers the transfer's *Overview*, so the mirror's draw stands; every other address it answers. */
+const overviewFromMirror = (handlers: Handlers): Handlers => {
+  const pageView = handlers["page_view"]!;
+  return {
+    ...handlers,
+    page_view: (args) => {
+      const address = args["address"] as { path: string; state: Record<string, string[]> };
+      return address.path === `transfer/${TRANSFER}` && address.state["tab"] === undefined ? new Promise(() => {}) : pageView(args);
+    },
+  };
+};
 
 const viewer = () => shown()?.querySelector<HTMLElement>(".tf-loose") ?? null;
 /** The viewer's header: the picked file's path. */
@@ -56,14 +69,12 @@ test("the ways in link the message the failed step read and the answer it got, a
   expect(writes, "a link writes nothing").toEqual([]);
 });
 
-test("Overview lists the first messages short, says how many there are, with no viewer, and a row opens Messages with it picked", async () => {
-  await openPage(AT);
+test("Overview from the mirror lists the first messages short, says how many there are, with no viewer, and a row opens Messages with it picked", async () => {
+  await openPage(AT, overviewFromMirror);
   await until(() => files().length === 4, "the short list never drew");
   expect(files(), "nothing is picked on the short list").toEqual(["statusIn", "ordersOut", "invoiceOut", "desadvOut"]);
-  // Cut at a limit (#2869), the list says so as its panel's foot (#2972): a failed transfer wrote eight (#2843).
-  const panel = shown()!.querySelector(".tf-filelist")!.closest(".tf-bpanel")!;
-  expect(text(panel.querySelector(".tf-bpanel-foot"))).toBe("The first 4 of 8 files.");
-  expect(shown()!.querySelector(".tf-filelist-cut")).toBeNull();
+  // Cut at a limit (#2869), the list says so, as a timeline does: a failed transfer wrote eight (#2843).
+  expect(text(shown()!.querySelector(".tf-filelist-cut"))).toBe("Showing the first 4 of 8 files. All files");
   expect(viewer()).toBeNull();
   // It draws no viewer, so `[` and `]` do nothing here and it says no keys (#2892).
   expect(shown()!.querySelector(".tf-filelist-keys")).toBeNull();
@@ -73,10 +84,10 @@ test("Overview lists the first messages short, says how many there are, with no 
   await opened(3, "invoiceOut");
 });
 
-test("the short list's panel link opens Messages, which holds the whole list, with no message picked in the address (#2892)", async () => {
-  await openPage(AT);
+test("the short list's cut line opens Messages, which holds the whole list, with no message picked in the address (#2892)", async () => {
+  await openPage(AT, overviewFromMirror);
   await until(() => files().length === 4, "the short list never drew");
-  press(shown()!.querySelector(".tf-filelist")!.closest(".tf-bpanel")!.querySelector<HTMLAnchorElement>("header a")!);
+  press(shown()!.querySelector(".tf-filelist-cut a")!);
   await until(() => files().length === 8 && viewer() !== null, "Messages never drew the whole list");
   expect(location.hash).toBe(`${AT}?tab=messages`);
 });

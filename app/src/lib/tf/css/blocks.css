@@ -769,7 +769,7 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 /* A panel is one box, the one panel whose heading stands in it (design system, *Heading steps*, ruled 2026-12-15): a
    35 px header band on the table head's tint, the heading small and strong, a quiet line beside it, a link at its right
    end; then the block on the sheet; then a quiet foot on the same tint. The box is the block's frame, so a table, a list
-   of lives, a timeline, a file list or facts in it draws no border, radius or fill of its own. Drawn as `.tf-bpanel`
+   of lives, a timeline, a file list, a call tree or facts in it draws no border, radius or fill of its own. Drawn as `.tf-bpanel`
    alone, never `.tf-panel.tf-headed`, whose heading stands above its box. */
 .tf-bpanel { display: flex; flex-direction: column; min-width: 0; background: var(--sheet); --under: var(--sheet); border: 1px solid var(--rule); border-radius: 6px; overflow: clip; }
 .tf-bpanel > header { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 35px; box-sizing: border-box; padding: 4px 14px; background: var(--sheet-2); border-bottom: 1px solid var(--rule-2); }
@@ -779,8 +779,8 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-bpanel-link:hover { color: var(--ink); }
 .tf-bpanel > header .tf-open { flex: none; margin: -3px -7px -3px auto; border: 0; background: none; font: inherit; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink); cursor: pointer; }
 .tf-bpanel-box { min-width: 0; }
-.tf-bpanel-box > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt, .tf-bcols, .tf-bside, .tf-lives, .tf-facts-flow, .tf-filelist, .tf-vbs) { margin-block: 0; }
-.tf-bpanel-box > :is(.tf-vt, .tf-lives, .tf-facts-flow) { border: 0; border-radius: 0; background: none; }
+.tf-bpanel-box > :is(.tf-item-facts, .tf-panel, .tf-problem, .tf-bnote, .tf-tl, .tf-vt, .tf-bcols, .tf-bside, .tf-lives, .tf-facts-flow, .tf-filelist, .tf-vbs, .tf-ctree) { margin-block: 0; }
+.tf-bpanel-box > :is(.tf-vt, .tf-lives, .tf-facts-flow, .tf-ctree) { border: 0; border-radius: 0; background: none; }
 /* A table's own head row stands on the sheet, a rule under it, so two tinted bands never stack. */
 .tf-bpanel-box > .tf-vt .tf-vt-head { background: none; border-bottom-color: var(--rule-2); }
 /* A values by step block draws its lives on the panel's sheet, a row a name on one line: each value with the step that

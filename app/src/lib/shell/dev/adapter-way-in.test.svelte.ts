@@ -1,11 +1,10 @@
 /**
  * A transfer's *Overview* as the way in (#2972) over the fake backend, as the fixture's 1.17.0 build draws it, laid out
  * as the mockup's: its keys as chips under the title on every tab; where it failed its problem, else a lead; the ways in
- * under it, the first the primary; and its blocks in boxed panels, the run and what the server logged beside the model
- * and the lane. The run's table: a press anywhere on a row opens *Trace* at its step, *Began* is said from the run's
+ * under it, the first the primary; and its blocks in boxed panels, the run, what started it and what it started, and
+ * what the server logged, beside the model and the lane. No facts, messages or variables stand on it. The run's table: a press anywhere on a row opens *Trace* at its step, *Began* is said from the run's
  * start and *Took* to the millisecond, the failed step is drawn in the error's tone, a lift's two calls stand in one
  * cell, and what each step set. The lane's table opens each transfer's *Trace*, and `J` and `K` walk its rows there.
- * The variables are each name's life; the messages one line each, with no header.
  */
 import { expect, test } from "vitest";
 
@@ -34,7 +33,7 @@ function key(name: string): void {
 
 test("a failed transfer's Overview: its keys under the title, its problem, the ways in, and its blocks in panels", async () => {
   await openPage(AT);
-  await until(() => panel("Facts") !== undefined, "the panels never drew");
+  await until(() => panel(/^With the same lane, /) !== undefined, "the panels never drew");
 
   expect(keys()).toEqual([expect.stringMatching(/^Container=\S/), expect.stringMatching(/^Bay=\d+$/)]);
   // Its problem says what a lead would: no lead, and the problem headed by the step that failed and how long it ran.
@@ -54,30 +53,24 @@ test("a failed transfer's Overview: its keys under the title, its problem, the w
   expect(problem.compareDocumentPosition(ways[0]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
   const headings = panels().map((one) => text(one.querySelector("h3")));
+  // The main column, then the side column; nothing under them.
   expect(headings).toEqual([
     "The run, step by step",
+    "What started it and what it started",
     "What the server logged for it",
     expect.stringMatching(/ flow$/),
     expect.stringMatching(/^With the same lane, /),
-    "Variables, from start to end",
-    "Messages",
-    "Facts",
   ]);
   expect(text(panel("The run, step by step")!.querySelector(".tf-bpanel-sub"))).toBe("a row opens the step in the trace");
+  const columns = shown()!.querySelector(".tf-blk > .tf-bcols")!.parentElement!;
+  expect(columns.nextElementSibling, "a block under the columns").toBeNull();
+  expect(shown()!.querySelector(".tf-facts-flow, .tf-filelist, .tf-lives")).toBeNull();
 
-  // The messages' panel: its link at its right end, a line a message, its name as a held file's chip, and the list's
-  // count line as the panel's foot.
-  const all = panel("Messages")!.querySelector<HTMLAnchorElement>("header a.tf-bpanel-link")!;
-  expect(text(all)).toMatch(/^all \d+, side by side$/);
-  expect(all.getAttribute("href")).toMatch(/tab=messages/);
-  const messages = [...panel("Messages")!.querySelectorAll<HTMLAnchorElement>(".tf-filelist-panelled .tf-filelist-file")];
-  expect(messages.length).toBeGreaterThan(1);
-  expect(messages[0]!.querySelector(".tf-filelist-chip")).not.toBeNull();
-  expect(messages[0]!.getAttribute("href")).toMatch(/tab=messages/);
-  expect(text(panel("Messages")!.querySelector(".tf-bpanel-foot"))).toMatch(/^The first \d+ of \d+ files\.$/);
-  // The variables' panel: a link at its right end.
-  const variables = panel("Variables, from start to end")!;
-  expect(text(variables.querySelector("header a.tf-bpanel-link"))).toBe("every write");
+  // The call tree in its panel, the one tree on the page, this transfer's row marked.
+  const calls = panel("What started it and what it started")!;
+  expect(shown()!.querySelectorAll(".tf-ctree")).toHaveLength(1);
+  expect(calls.querySelector(".tf-bpanel-box > .tf-ctree")).not.toBeNull();
+  expect(calls.querySelector("[aria-current=page]")).not.toBeNull();
 
   // What the server logged: a timeline with no bar, each entry's step at the row's end, the count line as the foot.
   const log = panel("What the server logged for it")!;
@@ -95,18 +88,11 @@ test("a failed transfer's Overview: its keys under the title, its problem, the w
   const model = panel(/ flow$/)!;
   expect(text(model.querySelector("header button.tf-open"))).toBe("Larger");
   expect(text(model.querySelector(".tf-model-legend"))).toContain("a step it reached, by its number");
-
-  // The facts side by side in their panel, an instant said in words; the variables are each name's life.
-  const facts = panel("Facts")!;
-  expect(facts.querySelectorAll(".tf-facts-flow dt").length).toBeGreaterThan(3);
-  const started = [...facts.querySelectorAll(".tf-facts-flow dt")].find((dt) => text(dt) === "Started")!;
-  expect(text(started.nextElementSibling as HTMLElement)).toMatch(/^\d\d:\d\d:\d\d on \d+ \w+ \(UTC\)$/);
-  expect(panel("Variables, from start to end")!.querySelectorAll(".tf-lives > .tf-life").length).toBeGreaterThan(0);
 });
 
 test("a done transfer's Overview opens with its lead, and its ways in name its slowest step", async () => {
   await openPage(`${YARD}/transfer/${DONE}`);
-  await until(() => panel("Facts") !== undefined, "the panels never drew");
+  await until(() => panel(/^With the same lane, /) !== undefined, "the panels never drew");
   expect(text(shown()!.querySelector(".tf-blead"))).toMatch(/^\d+ steps, \d+ messages? written\. No step reported a problem\.$/);
   expect(shown()!.querySelector(".tf-problem")).toBeNull();
   const ways = [...shown()!.querySelectorAll<HTMLAnchorElement>(".tf-blinks a")].map(text);

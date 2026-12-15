@@ -1607,17 +1607,21 @@ fn transfer(
             }
             let facts = json!({ "type": "facts", "facts": facts });
             let messages = short_messages(t, shown);
-            match way_in(t, trace, entry, shown, yard, (&problem, &facts, &messages)) {
+            // What started it and what it started (#2982), from the 1.17.0 build on.
+            #[cfg(since_1_17)]
+            let calls = now.map(|now| crate::calls::tree(t, now));
+            #[cfg(not(since_1_17))]
+            let calls: Option<Value> = None;
+            match way_in(t, trace, entry, shown, yard, (&problem, &messages, &calls)) {
+                // The way in holds the call tree in its main column.
                 Some(way_in) => blocks.extend(way_in),
                 None => {
                     blocks.extend(problem);
                     blocks.push(facts);
                     blocks.extend(messages);
+                    blocks.extend(calls);
                 }
             }
-            // What started it and what it started (#2982), from the 1.17.0 build on.
-            #[cfg(since_1_17)]
-            blocks.extend(now.map(|now| crate::calls::tree(t, now)));
         }
     }
     page(blocks)
@@ -1625,7 +1629,8 @@ fn transfer(
 
 /// `t`'s *Overview* as the way in (#2972), from the 1.17.0 build on, once
 /// its trace is read: `None` on a draw from the mirror, which reads none, and
-/// in an older build, which draws its problem, facts and messages as before.
+/// in an older build, which draws its problem, facts and messages as before,
+/// and the call tree under them.
 #[cfg(since_1_17)]
 fn way_in(
     t: &lanes::Held,
@@ -1633,17 +1638,23 @@ fn way_in(
     entry: Option<usize>,
     shown: &Shown,
     yard: &[lanes::Held],
-    (problem, facts, messages): (&Option<Value>, &Value, &Option<Value>),
+    (problem, messages, calls): (&Option<Value>, &Option<Value>, &Option<Value>),
 ) -> Option<Vec<Value>> {
     let trace = trace.filter(|trace| !trace.is_empty())?;
     let steps = variables_tab("step_by_step", t, trace, entry, shown)?;
+    // The lead says how many messages it wrote: the short list's count.
+    let written = messages.as_ref().map_or(0, |list| {
+        list["total"].as_u64().map_or_else(
+            || list["files"].as_array().map_or(0, Vec::len),
+            |n| usize::try_from(n).unwrap_or(0),
+        )
+    });
     let parts = crate::way_in::Parts {
         steps,
-        lives: variables_tab("lives", t, trace, entry, shown),
         model: model_dialog(t, trace),
         problem: problem.clone(),
-        facts: facts.clone(),
-        messages: messages.clone(),
+        written,
+        calls: calls.clone(),
         log: crate::way_in::server_log(trace, &format!("{TRANSFER}{}", t.key)),
     };
     Some(crate::way_in::overview(t, yard, parts))
@@ -1655,7 +1666,7 @@ fn way_in(
     _: Option<usize>,
     _: &Shown,
     _: &[lanes::Held],
-    _: (&Option<Value>, &Value, &Option<Value>),
+    _: (&Option<Value>, &Option<Value>, &Option<Value>),
 ) -> Option<Vec<Value>> {
     None
 }
