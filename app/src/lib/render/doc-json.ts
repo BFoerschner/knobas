@@ -154,7 +154,7 @@ export function jsonValuesOn(o: JsonOutline, byLine: Int32Array, line: number, a
     const head = value.slice(0, HEAD);
     // With its escapes read: a writer may put `\/` for each slash of base64, and `\r\n` at each line's end.
     const { bare, pad } = counted(value);
-    out.push({ line: o.line[id]!, node: id, name: jsonStepOf(o, id), field: fieldOf(o, id), from: byteAt(from), to: byteAt(to), read: "json_string", head, length: raw.length, bare, pad, said, fileName });
+    out.push({ line: o.line[id]!, node: id, name: jsonStepOf(o, id), field: fieldOf(o, id), from: byteAt(from), to: byteAt(to), read: "json_string", head, length: raw.length, bare, pad, said, fileName, ...wayPath(o, id) });
   }
   return out;
 }
@@ -173,7 +173,13 @@ export function jsonPartsOn(o: JsonOutline, byLine: Int32Array, line: number, by
   const up = o.parent[id]!;
   const name = jsonStepOf(o, id);
   const what = up > 0 || o.delimited ? name : o.type[id] === J_OBJ ? "the object" : o.type[id] === J_ARR ? "the list" : "the value";
-  return [{ what, line, from: byteAt(from), to: byteAt(to), read: str ? "json_string" : "bytes", name, field: fieldOf(o, id), length: to - from, fileName: null }];
+  return [{ what, line, from: byteAt(from), to: byteAt(to), read: str ? "json_string" : "bytes", name, field: fieldOf(o, id), length: to - from, fileName: null, ...wayPath(o, id) }];
+}
+
+/** A value's path from its document's root as the way down says it (#2983): `data[0].value`; none for the root. */
+function wayPath(o: JsonOutline, id: number): { jsonPath?: string } {
+  const path = jsonPathOf(o, id);
+  return path === "." ? {} : { jsonPath: path.startsWith(".") ? path.slice(1) : path };
 }
 
 /** A field kept for a chain is named by how its names end (section 18): the last two members, an array's items `[]`. */

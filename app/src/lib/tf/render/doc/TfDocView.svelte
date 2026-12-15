@@ -567,7 +567,17 @@
     named: NamedPipeline | null;
   } | null>(null);
 
-  const lookedAt = (v: ValueAt | PartAt): LookedAt => ({ from: v.from, to: v.to, read: v.read, name: v.name, field: v.field, length: v.length, fileName: v.fileName, line: v.line });
+  const lookedAt = (v: ValueAt | PartAt): LookedAt => ({
+    from: v.from,
+    to: v.to,
+    read: v.read,
+    name: v.name,
+    field: v.field,
+    length: v.length,
+    fileName: v.fileName,
+    line: v.line,
+    ...(v.jsonPath === undefined ? {} : { jsonPath: v.jsonPath }),
+  });
 
   /**
    * Opens the value viewer on line `n`'s value: knobas's guess or the kept chain (*Look at this value*, Space). With

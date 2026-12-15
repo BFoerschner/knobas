@@ -156,10 +156,10 @@ test("the second's head says the way down through both levels, and the first lev
   await until(() => dialogs().length === 2, "a second dialog");
   const second = dialogs()[1]!;
   const way = second.querySelector<HTMLElement>("header nav.tf-dway")!;
-  expect(way.textContent?.replace(/\s+/g, " ").trim()).toBe("value › Decode payload › details");
+  expect(way.textContent?.replace(/\s+/g, " ").trim(), "a JSON part by its path, as the ticket's `data[0].value › base64 › details`").toBe("data[0].value › Decode payload › details");
   expect(own(first, "header nav.tf-dway"), "the first level has no way down: it says its file").toBeNull();
   const back = [...way.querySelectorAll("button")];
-  expect(back.map((b) => b.textContent)).toEqual(["value"]);
+  expect(back.map((b) => b.textContent)).toEqual(["data[0].value"]);
   back[0]!.click();
   await settle();
   expect(dialogs()).toEqual([first]);

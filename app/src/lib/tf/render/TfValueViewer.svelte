@@ -43,6 +43,8 @@
     fileName: string | null;
     /** Its line, for the title's line. */
     line: number | null;
+    /** A JSON value's path in what it was cut from (`data[0].value`): the way down names it so (#2983). */
+    jsonPath?: string;
   }
 </script>
 
@@ -262,7 +264,7 @@
   /** How a level opened from what came out runs: after this one's `Take` and chain. */
   const inner = $derived(nestedPorts({ run, save }, [take, ...steps]));
   /** The way down to a level opened from here, given what closes it. */
-  const wayOn = (back: () => void): WayLevel[] => [...way, { part: value.name, chain: chainWords, back }];
+  const wayOn = (back: () => void): WayLevel[] => [...way, { part: value.jsonPath ?? value.name, chain: chainWords, back }];
   /** The document view's ports: the next level's run, and its way down. */
   const docPorts = $derived({ ...inner, way: wayOn });
   /** A part of the text drawn, opened over this level; `null` while none is. */
@@ -392,7 +394,7 @@
       {/each}
       <span class="tf-dway-sep" aria-hidden="true">›</span>
     {/each}
-    <span class="tf-dway-here" aria-current="location">{value.name}</span>
+    <span class="tf-dway-here" aria-current="location">{value.jsonPath ?? value.name}</span>
   </nav>
 {/snippet}
 

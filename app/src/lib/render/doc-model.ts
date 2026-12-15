@@ -130,6 +130,8 @@ export interface ValueAt {
   said: { mime?: string; base64?: boolean };
   /** A name the document gives beside it: openTRANS's `FILE_NAME`, a `filename` attribute. */
   fileName: string | null;
+  /** A JSON value's path from its document's root (`data[0].value`), as the way down says it (#2983); none in XML. */
+  jsonPath?: string;
 }
 
 /**
@@ -148,6 +150,8 @@ export interface PartAt {
   /** How long it is, in characters. */
   length: number;
   fileName: string | null;
+  /** A JSON part's path from its document's root (`data[0].value`), as the way down says it; none for the root or in XML. */
+  jsonPath?: string;
 }
 
 /** What *Copy ▾* copies of a query's results. */
@@ -723,7 +727,8 @@ export function valuesOn(k: Kept, line: number, all: boolean): ValueAt[] {
 /**
  * The parts *Open with ›* opens on a line of an XML document (#2983): the element that starts on it, whole with its
  * markup where it holds elements (so XPath runs on it alone), else its text where it has some; then each of its
- * attributes of {@link ATTR_AT_LEAST} characters or more. In a layout, the places are the file's as written.
+ * attributes but a namespace declaration, short ones too: knobas can't know which a pipeline fits. In a layout, the
+ * places are the file's as written.
  */
 export function partsOn(k: Kept, line: number): PartAt[] {
   const o = k.outline as XmlOutline;
@@ -740,7 +745,7 @@ export function partsOn(k: Kept, line: number): PartAt[] {
   else if (so.close[el]! > so.open[el]!) part(name, so.open[el]!, so.close[el]!, "xml_text", field);
   for (let a = o.a0[el]!, e = a + o.an[el]!; a < e; a += 1) {
     const n = o.names[o.aName[a]!]!;
-    if (n === "xmlns" || n.startsWith("xmlns:") || so.aEnd[a]! - so.aStart[a]! < ATTR_AT_LEAST) continue;
+    if (n === "xmlns" || n.startsWith("xmlns:")) continue;
     part(`@${n}`, so.aStart[a]!, so.aEnd[a]!, "xml_attribute", `${field}/@${n}`);
   }
   return out;
