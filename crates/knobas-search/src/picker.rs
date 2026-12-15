@@ -345,7 +345,8 @@ fn starts_a_word(text: &str, needle: &str) -> bool {
 /// sit in `text` as an abbreviation does (D5 rules 3 and 4): the first at a
 /// word's start, and every stretch skipped either inside one word, or the
 /// rest of a word and then only spaces and signs up to the next, and then
-/// only where the word left behind gave two letters at least.
+/// only where the word left behind gave two letters at least; never over a
+/// line break, which parts the texts of one row (#2974).
 fn shaped(text: &str, starts: &[usize]) -> bool {
     let Some(&first) = starts.first() else {
         return false;
@@ -363,6 +364,11 @@ fn shaped(text: &str, starts: &[usize]) -> bool {
             continue;
         }
         let skipped = &text[end..pair[1]];
+        // A line break parts two texts a row is matched by, its cells
+        // (#2974): no loose match steps over one.
+        if skipped.contains('\n') {
+            return false;
+        }
         match skipped.find(char::is_whitespace) {
             None => piece += 1,
             Some(space) => {
@@ -1280,6 +1286,19 @@ async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2974: a row of an adapter's table is matched by its cells' texts
+    /// joined by line breaks, and no loose match steps from one to the
+    /// next, though it does from one word to the next of one text.
+    #[test]
+    fn a_loose_match_never_steps_over_a_line_break() {
+        assert!(!rank("albr", &list(&["alpha bravo"])).is_empty());
+        assert!(rank("albr", &list(&["alpha\nbravo"])).is_empty());
+        assert!(
+            !rank("bravo alpha", &list(&["alpha\nbravo"])).is_empty(),
+            "each word in its own text"
+        );
+    }
 
     fn list(titles: &[&str]) -> Vec<String> {
         titles.iter().map(|title| (*title).to_owned()).collect()

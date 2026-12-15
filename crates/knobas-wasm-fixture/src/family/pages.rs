@@ -976,9 +976,18 @@ const STATES: [(&str, &str); 5] = [
     ("done", "Done"),
 ];
 
+/// The key whose words the yard's table is searched by (#2734): `q`, the
+/// search's own, until the 1.17.0 build, which narrows its list as the
+/// reader types and reads `ask`, the words the reader asks the server for
+/// (#2974), instead.
+#[cfg(not(since_1_17))]
+const SEARCHED_BY: &str = "q";
+#[cfg(since_1_17)]
+const SEARCHED_BY: &str = "ask";
+
 /// What the view state narrows the yard's table to (#2734): the states
-/// pressed (none: every state), the words searched for in a transfer's key,
-/// and the range.
+/// pressed (none: every state), the words searched for in a transfer's key
+/// ([`SEARCHED_BY`]), and the range.
 struct Narrow<'a> {
     /// The lane the rail picked (#2735), by its key; `None` for the yard.
     scope: Option<&'a str>,
@@ -1004,7 +1013,7 @@ impl<'a> Narrow<'a> {
         Self {
             scope: one("scope").map(String::as_str),
             states: state.get("state").map_or(&[], Vec::as_slice),
-            search: one("q")
+            search: one(SEARCHED_BY)
                 .map(|words| words.trim().to_lowercase())
                 .filter(|words| !words.is_empty()),
             in_container: one("in").is_some_and(|field| field == "container"),
@@ -1069,6 +1078,18 @@ fn filters(counted: &[&lanes::Held]) -> Value {
         json!({ "key": "q", "label": "Find a transfer by its key" }),
         "The search matches a part of a transfer's key.",
     );
+    // From the 1.17.0 build on (#2974), the search narrows the transfers held
+    // as the reader types, and the server's search is the way on, under the
+    // table, its field beside it.
+    #[cfg(since_1_17)]
+    let (search, note) = {
+        let (mut search, _before) = (search, note);
+        search["ask"] = json!({ "key": "ask", "label": "Ask the server for a transfer" });
+        (
+            search,
+            "The server's search matches a part of the field chosen.",
+        )
+    };
     json!({
         "type": "filters",
         "pills": pills,
@@ -1200,13 +1221,25 @@ fn yard(
         blocks.extend(banners(source, all, narrow.scope, channels));
         let counted: Vec<&lanes::Held> = all.iter().filter(|t| narrow.counts(t, now)).collect();
         blocks.push(filters(&counted));
-        let mut table = table(
-            all.iter()
-                .filter(|t| narrow.keeps(t, now))
-                .map(|t| row(source, t, now))
-                .collect(),
-            "No transfer started in the last 30 minutes.",
-        );
+        let kept: Vec<Value> = all
+            .iter()
+            .filter(|t| narrow.keeps(t, now))
+            .map(|t| row(source, t, now))
+            .collect();
+        #[cfg(since_1_17)]
+        let held = kept.len();
+        let mut table = table(kept, "No transfer started in the last 30 minutes.");
+        // From the 1.17.0 build on (#2974), the reader's words are matched
+        // against *Transfer*, *Container*, *Lane and flow*, *At* and the seal
+        // and gang, and the table says how many rows the yard and its log
+        // hold for the view state.
+        #[cfg(since_1_17)]
+        {
+            for column in [1, 2, 3, 5, 7] {
+                table["columns"][column]["searched"] = json!(true);
+            }
+            table["total"] = json!(held + older_count(source, now, &narrow));
+        }
         // Rows past what the mirror keeps are read from the yard's log as the reader reaches the end (#2747).
         table["older"] =
             json!({ "more": "Older transfers", "start": "The start of the yard's log." });
@@ -1339,7 +1372,53 @@ fn table(rows: Vec<Value>, empty: &str) -> Value {
         table["columns"][8] = json!({ "label": "Run", "kind": "span", "width": px(68) });
         table["columns"][9]["width"] = px(68);
     }
+    // From the 1.17.0 build on (#2974), a transfer's seal and gang as named
+    // pairs in the manifest's place, as the 1.16.0 chip took the flow's: every
+    // other column keeps its place, and the pairs' room comes from *Step*,
+    // *Lane and flow* and *Run*, drawn narrower, so the table is as wide as
+    // before at 1440 px. Five steps' marks still fit in *Step*.
+    #[cfg(since_1_17)]
+    {
+        table["columns"][3]["width"]["least"] = json!(150);
+        table["columns"][4]["width"] = px(64);
+        table["columns"][7] = json!({ "label": "Seal and gang", "kind": "pairs",
+            "width": { "type": "between", "least": 100, "most": 160 } });
+        table["columns"][8]["width"] = px(56);
+    }
     table
+}
+
+/// How many of the yard's log's transfers past what it holds the view state
+/// `narrow` keeps at `now` (#2974): the rows the table reads past the
+/// mirror, which its `total` counts.
+#[cfg(since_1_17)]
+fn older_count(source: &str, now: i64, narrow: &Narrow) -> usize {
+    lanes::logged_before(source, now, "", now - narrow.range.2).map_or(0, |logged| {
+        logged.iter().filter(|(t, _)| narrow.keeps(t, now)).count()
+    })
+}
+
+/// Transfer `t`'s seal and gang as named pairs (#2974): its seal's number,
+/// the last four digits of its container's backwards, and the gang at its
+/// bay, none while it waits.
+#[cfg(since_1_17)]
+fn seal_and_gang(t: &lanes::Held) -> Value {
+    let digits: String = t
+        .container
+        .chars()
+        .filter(char::is_ascii_digit)
+        .rev()
+        .take(4)
+        .collect();
+    let gang = if t.state == "waiting" {
+        String::new()
+    } else {
+        format!("Gang {}", t.bay % 6 + 1)
+    };
+    json!({ "type": "pairs", "pairs": [
+        { "name": "seal", "value": format!("SL-{digits}") },
+        { "name": "gang", "value": gang },
+    ] })
 }
 
 /// Transfer `t`'s chip and span cells at `now` (spec #2939, #2941): its lane
@@ -1403,6 +1482,10 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
         let [chip, span] = chip_and_span(t, now);
         row["cells"][3] = chip;
         row["cells"][8] = span;
+    }
+    #[cfg(since_1_17)]
+    {
+        row["cells"][7] = seal_and_gang(t);
     }
     row
 }

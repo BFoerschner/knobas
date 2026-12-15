@@ -19,7 +19,7 @@
     needles,
     pairs,
     from = 0,
-  }: { text: string; typed?: string; needles?: readonly string[]; pairs?: readonly number[]; from?: number } = $props();
+  }: { text: string; typed?: string; needles?: readonly string[]; pairs?: readonly number[] | undefined; from?: number } = $props();
 
   const runs = $derived(
     pairs && pairs.length > 0 ? markPairs(text, pairs, from) : needles ? markNeedles(text, needles) : marks(text, typed),

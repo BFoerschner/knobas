@@ -58,6 +58,16 @@
 .tf-vt-mono { --fs: var(--size-code); font-family: var(--mono); font-variant-ligatures: var(--mono-ligatures); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-vt-key { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .tf-vt-second { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+/* A pairs cell (#2974): each pair its name quiet and its value strong, side by side, a pair never broken between the two;
+   the cell wraps to its second line and is cut at that line's end, whole in its title. An empty value is said *empty*. */
+.tf-vt-plist { display: flex; flex-wrap: wrap; align-content: center; column-gap: 10px; row-gap: 0; max-height: 2.6em; overflow: hidden; white-space: normal; line-height: 1.3; }
+.tf-vt-pair { white-space: nowrap; }
+.tf-vt-pair-n { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-vt-pair-v { font-weight: 600; }
+.tf-vt-pair-none { color: var(--muted); font-style: italic; }
+/* A narrowed table's foot (#2974): what the words narrowed, then the ways on, the field before the server's search. */
+.tf-vt-foot { padding-inline: 10px; flex-wrap: wrap; gap: var(--control-gap); }
+.tf-vt-foot > p { margin: 0 6px 0 0; }
 /* Steps, one mark each (the mockup's run strip): passed, the one it is at in its tone, to come. */
 .tf-vt-pips { display: inline-flex; gap: 2px; vertical-align: middle; }
 .tf-vt-pips i { width: 7px; height: 7px; border-radius: 1.5px; background: var(--rule); }

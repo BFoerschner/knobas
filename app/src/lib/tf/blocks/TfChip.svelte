@@ -11,22 +11,27 @@
   **Gone**: the source no longer has what it names. It keeps its name, says *no longer on the server* in place of its
   context, slanted, with a dashed edge and a dashed rule on no tint, and leads nowhere, whatever `href` says.
 
-  A table's chip cell draws it (`TfBlockTable.svelte`), and so may any block that names a call by a chip.
+  A table's chip cell draws it (`TfBlockTable.svelte`), and so may any block that names a call by a chip. In a list
+  narrowed as the reader types (#2974), `marks` are the letters matched in its context and its name.
 -->
 <script lang="ts">
   import type { Chip } from "../../ipc/entity";
   import { thousands } from "../counted";
+  import Marked from "../filter/Marked.svelte";
 
   let {
     chip,
     href = null,
     onopen,
+    marks,
   }: {
     chip: Chip;
     /** The address it opens, as a link's `href`; `null` draws it unlinked. */
     href?: string | null;
     /** A press on its link, before the link's own way. */
     onopen?: (event: MouseEvent) => void;
+    /** The letters matched in its context and its name, as pairs of start and end in each. */
+    marks?: { context?: readonly number[] | undefined; name?: readonly number[] | undefined } | undefined;
   } = $props();
 
   /** What it says in place of its context when its target is gone. */
@@ -39,8 +44,8 @@
 </script>
 
 {#snippet parts()}
-  {#if gone || chip.context !== ""}<span class="tf-cchip-ctx tf-cut">{gone ? GONE : chip.context}</span><span class="tf-sr"> › </span>{/if}<span class="tf-cchip-name tf-cut"
-    >{chip.name}</span
+  {#if gone || chip.context !== ""}<span class="tf-cchip-ctx tf-cut">{#if gone}{GONE}{:else}<Marked text={chip.context} pairs={marks?.context} />{/if}</span><span class="tf-sr"> › </span>{/if}<span class="tf-cchip-name tf-cut"
+    ><Marked text={chip.name} pairs={marks?.name} /></span
   >{#if count !== null}<span class="tf-cchip-n">{count}</span>{/if}
 {/snippet}
 

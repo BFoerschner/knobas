@@ -11,6 +11,12 @@
   A search may offer the field it reads (#2824, interface 1.12.0): a choice drawn inside the search's box, before the
   glass, bound to its own key. A choice changes the address and the page reads it again; the words typed stay. Being a
   native select, it keeps its longest option's width, so a choice moves nothing beside it.
+
+  Beside a list narrowed as the reader types (#2974, a table column marked `searched`), the box narrows the rows the
+  table holds on each letter, with no read (`ListWords`): the address still takes the words after the pause or on
+  `Enter`, and the page reads nothing for them. `Enter` opens the one match or picks the first once the ranking has
+  answered. The field's choice is not in the box then: the table's foot draws it beside the way to the server's own
+  search (`search.ask`).
 -->
 <script module lang="ts">
   /** How long the search waits after the last key before it changes the address. */
@@ -28,8 +34,9 @@
   import { pageVisible } from "../kept-pages.svelte";
   import { layers } from "../layers.svelte";
   import type { ViewStateHost } from "./TfBlocks.svelte";
+  import type { ListWords } from "./list-words.svelte";
 
-  let { block, place }: { block: Extract<ViewBlock, { type: "filters" }>; place: ViewStateHost } = $props();
+  let { block, place, words }: { block: Extract<ViewBlock, { type: "filters" }>; place: ViewStateHost; words?: ListWords | undefined } = $props();
 
   /** The pills by key, in the order the adapter gave them: one group a key. */
   const groups = $derived.by(() => {
@@ -63,6 +70,13 @@
       sent = null;
     });
   });
+  /** Whether the box narrows the list the view holds as the reader types (#2974): its search is the one the list is ranked by. */
+  const local = $derived(search !== null && words !== undefined && words.narrows() && words.search()?.key === search.key);
+  // Each letter narrows the list at once.
+  $effect(() => {
+    const now = text;
+    if (local) untrack(() => (words!.typed = now));
+  });
   let pause: ReturnType<typeof setTimeout> | null = null;
   /** Words typed in one go are one step back: the first change of a burst is a new entry, the rest replace it. */
   let burst = false;
@@ -75,12 +89,16 @@
   function send(enter: boolean) {
     hold();
     if (search === null) return;
-    const words = text.trim();
-    const values = words === "" ? [] : [words];
-    if (words !== asked) sent = words;
-    if (enter) place.enter(search.key, values, burst);
-    else if (words !== asked) place.go(search.key, values, burst);
-    if (words !== asked) burst = true;
+    const said = text.trim();
+    const values = said === "" ? [] : [said];
+    if (said !== asked) sent = said;
+    if (enter && local) {
+      // Nothing is read for the words: the table acts once its ranking has answered.
+      if (said !== asked) place.go(search.key, values, burst);
+      words?.enter();
+    } else if (enter) place.enter(search.key, values, burst);
+    else if (said !== asked) place.go(search.key, values, burst);
+    if (said !== asked) burst = true;
   }
 
   function typed(event: Event) {
@@ -141,7 +159,7 @@
       spellcheck="false"
     />
   {/snippet}
-  {#if search !== null && choice !== null}
+  {#if search !== null && choice !== null && !local}
     <div class="tf-fsearch tf-fsearch-in" class:tf-has={text !== ""}>
       <select
         class="tf-ffield"

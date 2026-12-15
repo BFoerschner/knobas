@@ -16,9 +16,10 @@
  * drops a key the page does not name and a value past its bound before the adapter sees them.
  */
 
-import type { PageAddress, SourceView } from "../../ipc/entity";
+import type { FilterSearch, PageAddress, SourceView } from "../../ipc/entity";
 import type { WriteOpPayload } from "../../ipc/sources";
 import { everyBlock } from "../blocks/arrange";
+import { narrowsAsTyped } from "../blocks/narrow";
 
 /** An address's view state: by key, its values (`PageAddress.state`, `knobas_source::page::ViewState`). */
 export type ViewState = PageAddress["state"];
@@ -174,6 +175,34 @@ export function onlyPicked(was: string, next: string, drawn: SourceView | null):
     if (now.length > 1 || (now.length === 1 && !steps.has(now[0]!.split("/")[0]!))) return false;
   }
   return true;
+}
+
+/**
+ * The search of `drawn` whose words narrow its list as the reader types (#2974): its filters' search, where its table
+ * that names no `id` has a column marked `searched`; `null` for none.
+ */
+export function narrowingSearch(drawn: SourceView | null): FilterSearch | null {
+  const blocks = drawn?.sections.flatMap((section) => section.blocks).flatMap(everyBlock) ?? [];
+  if (!blocks.some((block) => block.type === "table" && narrowsAsTyped(block))) return null;
+  for (const block of blocks) {
+    if (block.type === "filters" && block.search !== null) return block.search;
+  }
+  return null;
+}
+
+/**
+ * Whether `next`, an address to read as the page spells it, is `was` with only the words of the search of `drawn`,
+ * `was`'s answer, changed, where that search narrows its list as the reader types (#2974): the page writes the key and
+ * asks the source nothing for it, since the source never sees it (the page does not name it).
+ */
+export function onlySearched(was: string, next: string, drawn: SourceView | null): boolean {
+  const search = narrowingSearch(drawn);
+  if (search === null) return false;
+  const [source, a] = JSON.parse(was) as [string, PageAddress];
+  const [to, b] = JSON.parse(next) as [string, PageAddress];
+  if (source !== to || a.page !== b.page || a.path !== b.path) return false;
+  const keys = new Set([...Object.keys(a.state), ...Object.keys(b.state)]);
+  return [...keys].every((key) => key === search.key || (a.state[key] ?? []).join("\n") === (b.state[key] ?? []).join("\n"));
 }
 
 /**

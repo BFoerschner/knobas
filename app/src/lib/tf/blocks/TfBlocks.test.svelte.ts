@@ -84,3 +84,34 @@ test("every string of a block is text, never markup", () => {
   expect(target.querySelector("b, img")).toBeNull();
   expect(target.textContent).toContain(evil);
 });
+
+test("a table draws a size as an artifact's, and a pairs cell as its names and values, an empty one said empty", () => {
+  draw([
+    {
+      type: "table",
+      columns: [
+        { label: "Manifest", kind: "size", width: null },
+        { label: "Keys", kind: "pairs", width: null },
+      ],
+      rows: [
+        {
+          key: "one",
+          path: null,
+          cells: [
+            { type: "size", bytes: 3871 },
+            { type: "pairs", pairs: [{ name: "orderNo", value: "RW-2026-004185" }, { name: "customer", value: "" }] },
+          ],
+        },
+      ],
+      empty: "None.",
+      no_match: null,
+    },
+  ]);
+  const cells = [...target.querySelectorAll("[role=gridcell]")];
+  expect(cells[0]?.textContent?.trim()).toBe("3.8 KB");
+  const pairs = cells[1]!.querySelector<HTMLElement>(".tf-vt-plist")!;
+  expect([...pairs.querySelectorAll(".tf-vt-pair")].map((pair) => pair.textContent?.replace(/\s+/g, " ").trim())).toEqual(["orderNo RW-2026-004185", "customer empty"]);
+  expect(pairs.querySelector(".tf-vt-pair-none")?.textContent).toBe("empty");
+  expect(pairs.title).toBe("orderNo: RW-2026-004185, customer: empty");
+  expect(target.querySelector(".tf-vt")?.classList.contains("tf-vt-two"), "two lines high, as a key column's").toBe(true);
+});

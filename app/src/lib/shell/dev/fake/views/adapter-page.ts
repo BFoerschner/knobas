@@ -70,8 +70,15 @@ function head(fields: Partial<Extract<ViewBlock, { type: "page_head" }>> & { tit
   return { type: "page_head", crumbs: [], chip: null, tone: null, sub: null, facts: [], actions: [], ...fields };
 }
 
-/** The keys of the page's view state, as the fixture's descriptor names them. */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", "q", "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK];
+/** The key the words asked of the server stand under (#2974), as the fixture's 1.17.0 build names it. */
+export const ASK = "ask";
+
+/**
+ * The keys of the page's view state, as the fixture's descriptor names them. As its 1.17.0 build (#2974), `q`, the
+ * search's own key, is not among them: the yard's list narrows as the reader types, and the words are knobas' own. `ask`
+ * is what the reader asks the server for instead.
+ */
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", ASK, "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -105,7 +112,8 @@ function yardFilters(counted: Transfer[]): ViewBlock {
       count: counted.filter((one) => one.state === state).length,
       tone: TONE[state],
     })),
-    // The search's choice of field (#2824), as the fixture's 1.12.0 build offers it.
+    // The search's choice of field (#2824), as the fixture's 1.12.0 build offers it. As its 1.17.0 build (#2974), the
+    // search narrows the transfers held as the reader types, and the server's search is the way on, its field beside it.
     search: {
       key: "q",
       label: "Find a transfer",
@@ -117,9 +125,10 @@ function yardFilters(counted: Transfer[]): ViewBlock {
           { label: "Container", value: "container" },
         ],
       },
+      ask: { key: ASK, label: "Ask the server for a transfer" },
     },
     range: { key: "range", label: "Started", options: RANGES.map(([value, label]) => ({ label, value })) },
-    note: "The search matches a part of the field chosen before it.",
+    note: "The server's search matches a part of the field chosen.",
   };
 }
 
@@ -268,18 +277,32 @@ export function yardTable(rows: TableRow[], empty: string): ViewBlock {
       // #2939, #2941), as the 1.16.0 fixture: every other column keeps its place, and the table is as wide as before.
       // The chip's least holds a flow's whole name and count, and a part of its lane, at 1440 px: its room comes from
       // *Transfer*, *Container*, *Step*, *Bay*, *Manifest*, *Run* and *Took*, each drawn as narrow as what it holds.
-      column("Lane and flow", "chip", { type: "between", least: 162, most: 240 }),
-      column("Step", "steps", px(72)),
+      // As the 1.17.0 fixture (#2974), a transfer's seal and gang as named pairs in the manifest's place, their room from
+      // *Lane and flow*, *Step* and *Run*, drawn narrower, so the table is as wide as before at 1440 px.
+      column("Lane and flow", "chip", { type: "between", least: 150, most: 240 }),
+      column("Step", "steps", px(64)),
       column("At", "text", { type: "wrap", px: 64 }),
       column("Bay", "number", px(44)),
-      column("Manifest", "size", px(68)),
-      column("Run", "span", px(68)),
+      column("Seal and gang", "pairs", { type: "between", least: 100, most: 160 }),
+      column("Run", "span", px(56)),
       column("Took", "duration", px(68)),
     ],
     rows,
     empty,
     no_match: null,
   };
+}
+
+/** The columns of the yard's table the reader's words are matched against (#2974), as the fixture's 1.17.0 build marks them. */
+export const SEARCHED_COLUMNS = [1, 2, 3, 5, 7];
+
+/** Transfer's seal and gang as named pairs (#2974), as the fixture's `seal_and_gang`: its seal the last four digits of its container's backwards, no gang while it waits. */
+function sealAndGang(container: string, bay: number, state: State): TableRow["cells"][number] {
+  const digits = [...container.replace(/\D/g, "")].reverse().slice(0, 4).join("");
+  return { type: "pairs", pairs: [
+    { name: "seal", value: `SL-${digits}` },
+    { name: "gang", value: state === "waiting" ? "" : `Gang ${(bay % 6) + 1}` },
+  ] };
 }
 
 /** The lane and the flow the yard no longer runs together, as the fixture's `lanes::GONE`: its chip is gone (#2941). */
@@ -575,7 +598,7 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
         { type: "steps", step, of: steps.length, tone: TONE[state] },
         { type: "text", text: steps[step - 1]! },
         { type: "number", number: bay },
-        { type: "size", bytes: 800 + i * 3071 },
+        sealAndGang(container, bay, state),
         span,
         { type: "duration", seconds: took, since: ended ? null : at },
       ],
@@ -1160,7 +1183,7 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
   // beside it the lane's history (#2876).
   const settings = tab === SETTINGS_TAB && scope !== undefined ? laneSettings(sourceId, scope) : null;
   const [rangeValue, rangeWords] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
-  const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
+  const words = (state[ASK]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];
   const now = yardClock(Date.now());
   const { counts: inRange, keeps } = narrowing(state, now);
@@ -1172,6 +1195,11 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
   );
   // Rows past what the mirror keeps are read from the yard's log as the reader reaches the end (#2747).
   (table as Extract<ViewBlock, { type: "table" }>).older = { more: "Older transfers", start: "The start of the yard's log." };
+  // As the fixture's 1.17.0 build (#2974): the columns the reader's words are matched against, and how many rows the yard
+  // and its log hold for the view state.
+  const listed = table as Extract<ViewBlock, { type: "table" }>;
+  listed.columns = listed.columns.map((column, c) => (SEARCHED_COLUMNS.includes(c) ? { ...column, searched: true } : column));
+  listed.total = kept.length + logged(Date.now(), sourceId).slice(yardHeld).filter(keeps).length;
   if (rangeValue !== null || words !== "" || states.length > 0) {
     (table as Extract<ViewBlock, { type: "table" }>).no_match = `Searched every transfer of the ${rangeWords.toLowerCase()}: none matches.`;
   }
@@ -1307,7 +1335,7 @@ function lanesTab(all: Transfer[]): ViewBlock {
  */
 function narrowing(state: PageAddress["state"], now: number): { counts: (one: Transfer) => boolean; keeps: (one: Transfer) => boolean } {
   const [, , rangeSecs] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
-  const words = (state["q"]?.[0] ?? "").trim().toLowerCase();
+  const words = (state[ASK]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];
   const scope = state["scope"]?.[0];
   const searched = (one: Transfer) => (state["in"]?.[0] === "container" ? one.container.toLowerCase() : one.row.key);

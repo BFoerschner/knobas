@@ -22,10 +22,10 @@ pub use crate::diff::{
     DiffChange, DiffFile, DiffLine, DiffLineKind, FileThread, Hunk, LineComment, LineThread,
 };
 pub use crate::filters::{
-    FilterPill, FilterRange, FilterSearch, RangeOption, SearchField, SearchFieldOption,
+    FilterPill, FilterRange, FilterSearch, RangeOption, SearchAsk, SearchField, SearchFieldOption,
 };
 pub use crate::table::{
-    Chip, ColumnKind, Size, SpanPiece, TableColumn, TableOlder, TableRow, ViewValue,
+    Chip, ColumnKind, Pair, Size, SpanPiece, TableColumn, TableOlder, TableRow, ViewValue,
 };
 
 /// How long ago, as the shell's `ago()` (`app/src/lib/shell/time.ts`) says
@@ -631,7 +631,11 @@ impl SourceView {
     /// page names, a gone one leading nowhere ([`Chip::check`]); a span whose
     /// `to` is not before its `from`, its pieces inside it and in order
     /// ([`crate::table::check_span`]). A column's `grain` (#2976) is
-    /// `second`, on an `instant` column. Battery clause 48.
+    /// `second`, on an `instant` column. A pairs cell (#2974) holds at most 16
+    /// pairs, their names not blank and apart ([`crate::table::check_pairs`]);
+    /// a table's `total` is not below its rows; a `searched` column is of a
+    /// kind that holds words, in the table that names no `id`, in a view with
+    /// a search. Battery clause 48.
     ///
     /// [`Chip::check`]: crate::table::Chip::check
     ///
@@ -639,12 +643,36 @@ impl SourceView {
     ///
     /// The first cell that breaks it, in words.
     pub fn check_table_cells(&self, keys: &[String]) -> Result<(), String> {
+        let searchable = self.every_block().iter().any(|block| {
+            matches!(
+                block,
+                Block::Filters {
+                    search: Some(_),
+                    ..
+                }
+            )
+        });
         for block in self.every_block() {
-            let Block::Table { rows, columns, .. } = block else {
+            let Block::Table {
+                id,
+                rows,
+                columns,
+                total,
+                ..
+            } = block
+            else {
                 continue;
             };
             for column in columns {
                 crate::table::check_grain(column)?;
+                check_searched(column, id, searchable)?;
+            }
+            if let Some(total) = total.filter(|total| *total < rows.len() as u64) {
+                return Err(format!(
+                    "a table's `total` is {total}, below the {} rows it sent: it counts every row the \
+                     source holds for the view state",
+                    rows.len()
+                ));
             }
             for row in rows {
                 for (n, cell) in row.cells.iter().enumerate() {
@@ -654,12 +682,25 @@ impl SourceView {
                         Some(ViewValue::Span { from, to, pieces }) => {
                             crate::table::check_span(&on(), from, to.as_deref(), pieces)?;
                         }
+                        Some(ViewValue::Pairs { pairs }) => {
+                            crate::table::check_pairs(&on(), pairs)?;
+                        }
                         _ => {}
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Whether the view's list is narrowed by the reader's words (#2974):
+    /// its table that names no `id` has a column marked `searched`.
+    #[must_use]
+    pub fn narrowed_locally(&self) -> bool {
+        self.every_block().iter().any(|block| {
+            matches!(block, Block::Table { id, columns, .. }
+                if id.is_empty() && columns.iter().any(|column| column.searched))
+        })
     }
 
     /// Whether every [`Block::FileList`] of the view, those an arrangement
@@ -1572,20 +1613,36 @@ impl SourceView {
     /// option, each worded, and no two setting the same value (`null`, the
     /// key unset, included), since the shell shows the option whose value
     /// the address holds. A blank value is refused too: it reads as the key
-    /// unset. Battery clause 41.
+    /// unset. Beside a list narrowed as the reader types (#2974): one search,
+    /// whose own key the page does not name (the words are knobas', read by
+    /// no one), and its way on, `ask`, worded and on a key the page names
+    /// apart from the search's and its field's, which a field stands beside;
+    /// and an `ask` nowhere else. Battery clause 41.
     ///
     /// # Errors
     ///
     /// The first choice that breaks one of these, in words.
     pub fn check_search_fields(&self, keys: &[String]) -> Result<(), String> {
-        for block in self.every_block() {
-            let Block::Filters {
-                search: Some(search),
-                ..
-            } = block
-            else {
-                continue;
-            };
+        let narrowed = self.narrowed_locally();
+        let searches = self
+            .every_block()
+            .into_iter()
+            .filter_map(|block| match block {
+                Block::Filters {
+                    search: Some(search),
+                    ..
+                } => Some(search),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if narrowed && searches.len() > 1 {
+            return Err(format!(
+                "the view has {} searches beside a list narrowed as the reader types: give it one",
+                searches.len()
+            ));
+        }
+        for search in searches {
+            check_ask(search, keys, narrowed)?;
             let Some(field) = &search.field else {
                 continue;
             };
@@ -2112,6 +2169,14 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         older: Option<TableOlder>,
+        /// How many rows the source holds for the view state handed, where it
+        /// holds more than it sent (#2974, `knobas:adapter@1.17.0` and
+        /// later): a narrowed table's foot says *The server holds about
+        /// 3,000.* Not below the rows sent (battery clause 48). Left out when
+        /// `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        total: Option<u64>,
     },
     Filters {
         /// In the order drawn; pills of one key draw as one group.
@@ -3147,6 +3212,84 @@ fn check_values_word(word: &str) -> Result<(), String> {
         return Err(format!(
             "a values by step block's `values` is {length} characters, past the {VALUES_WORD_MOST} a \
              heading holds: {word:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `search`'s way to the source, `ask`, keeps its shape (#2974,
+/// battery clause 41), beside a list `narrowed` as the reader types or not.
+fn check_ask(search: &FilterSearch, keys: &[String], narrowed: bool) -> Result<(), String> {
+    let said = format!("the search {:?}", search.label);
+    if narrowed && keys.contains(&search.key) {
+        return Err(format!(
+            "{said} narrows the list held, and its key {:?} is one the page names: leave it out of \
+             `state_keys`, so the words typed are knobas' and no read is made for them",
+            search.key
+        ));
+    }
+    let Some(ask) = &search.ask else {
+        if narrowed && search.field.is_some() {
+            return Err(format!(
+                "{said} offers a choice of field beside a list narrowed as the reader types, and no \
+                 `ask`: the field is drawn with the way to the source, so give it one"
+            ));
+        }
+        return Ok(());
+    };
+    if !narrowed {
+        return Err(format!(
+            "{said} has an `ask`, and no table column is marked `searched`: the way to the source \
+             stands beside a list narrowed as the reader types"
+        ));
+    }
+    if ask.label.trim().is_empty() {
+        return Err(format!("{said}'s `ask` has no words"));
+    }
+    if ask.key == search.key
+        || search
+            .field
+            .as_ref()
+            .is_some_and(|field| field.key == ask.key)
+    {
+        return Err(format!(
+            "{said}'s `ask` sets key {:?}, which the search or its field already holds",
+            ask.key
+        ));
+    }
+    if !keys.contains(&ask.key) {
+        return Err(format!(
+            "{said}'s `ask` sets key {:?}, which its page does not name in `state_keys` ({keys:?})",
+            ask.key
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `column` of the table `id` may be marked `searched` (#2974,
+/// battery clause 48): a kind that holds words, in the table that names no
+/// `id`, in a view whose filters block has a search the reader types in.
+fn check_searched(column: &TableColumn, id: &str, searchable: bool) -> Result<(), String> {
+    if !column.searched {
+        return Ok(());
+    }
+    let label = &column.label;
+    if !crate::table::SEARCHED_KINDS.contains(&column.kind) {
+        return Err(format!(
+            "column {label:?} is marked `searched` and holds no words: only a text, mono, key, \
+             chip or pairs column is matched against what the reader types"
+        ));
+    }
+    if !id.is_empty() {
+        return Err(format!(
+            "column {label:?} of table {id:?} is marked `searched`: only the table that names no \
+             `id`, the list the filters narrow, is narrowed as the reader types"
+        ));
+    }
+    if !searchable {
+        return Err(format!(
+            "column {label:?} is marked `searched` in a view whose filters have no search: the \
+             reader has nowhere to type"
         ));
     }
     Ok(())
@@ -4745,6 +4888,7 @@ mod tests {
                         kind: ColumnKind::State,
                         width: Some(Size::Pixels { px: 26 }),
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Transfer".into(),
@@ -4754,18 +4898,21 @@ mod tests {
                             most: Some(220),
                         }),
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Lane".into(),
                         kind: ColumnKind::Text,
                         width: Some(Size::Fraction { fr: 2 }),
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Container".into(),
                         kind: ColumnKind::Mono,
                         width: Some(Size::Wrap { px: 120 }),
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Step".into(),
@@ -4775,42 +4922,49 @@ mod tests {
                             most: None,
                         }),
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Moves".into(),
                         kind: ColumnKind::Number,
                         width: None,
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Started".into(),
                         kind: ColumnKind::Instant,
                         width: None,
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Took".into(),
                         kind: ColumnKind::Duration,
                         width: None,
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Manifest".into(),
                         kind: ColumnKind::Size,
                         width: None,
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Called".into(),
                         kind: ColumnKind::Chip,
                         width: None,
                         grain: None,
+                        searched: false,
                     },
                     TableColumn {
                         label: "Ran".into(),
                         kind: ColumnKind::Span,
                         width: None,
                         grain: None,
+                        searched: false,
                     },
                 ],
                 rows: vec![TableRow {
@@ -4902,6 +5056,7 @@ mod tests {
                     more: "Older transfers".into(),
                     start: "The start of the yard's history.".into(),
                 }),
+                total: None,
             },
             Block::Filters {
                 pills: vec![FilterPill {
@@ -4928,6 +5083,7 @@ mod tests {
                             },
                         ],
                     }),
+                    ask: None,
                 }),
                 range: Some(FilterRange {
                     key: "range".into(),
@@ -6257,6 +6413,154 @@ mod tests {
         assert!(wire.get("total").is_none(), "{wire}");
         let wire = serde_json::to_value(&list(Some(3)).sections[0].blocks[0]).unwrap();
         assert_eq!(wire["total"], 3, "{wire}");
+    }
+
+    /// #2974, battery clauses 48 and 41: a pairs cell keeps its shape, a
+    /// table's total its rows, a searched column its kind, table and search,
+    /// and the search beside a list narrowed locally its key and its ask.
+    #[test]
+    fn a_list_narrowed_as_the_reader_types_keeps_its_shape() {
+        use serde_json::{Value, json};
+        let sound = || {
+            json!({
+                "table": { "type": "table", "empty": "None.", "no_match": null, "total": 3000,
+                    "columns": [
+                        { "label": "Model", "kind": "text", "width": null, "searched": true },
+                        { "label": "Keys", "kind": "pairs", "width": null, "searched": true },
+                    ],
+                    "rows": [{ "key": "p-1", "cells": [{ "type": "text", "text": "Order to cash" },
+                        { "type": "pairs", "pairs": [{ "name": "orderNo", "value": "RW-1" },
+                                                     { "name": "customer", "value": "" }] }] }] },
+                "filters": { "type": "filters",
+                    "search": { "key": "q", "label": "Find by model or key",
+                        "field": { "key": "in", "label": "Business key",
+                                   "options": [{ "label": "Order number", "value": null }] },
+                        "ask": { "key": "ask", "label": "Ask the server for a business key" } } },
+            })
+        };
+        let view = |parts: &Value| {
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Scenario".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![
+                    serde_json::from_value(parts["filters"].clone()).unwrap(),
+                    serde_json::from_value(parts["table"].clone()).unwrap(),
+                ],
+            }])
+        };
+        let keys = ["in".to_owned(), "ask".to_owned()];
+        let both = |parts: &Value| {
+            let view = view(parts);
+            view.check_table_cells(&keys)
+                .and_then(|()| view.check_search_fields(&keys))
+        };
+        let refused = |change: &dyn Fn(&mut Value), why: &str| {
+            let mut parts = sound();
+            change(&mut parts);
+            let error = both(&parts).unwrap_err();
+            assert!(error.contains(why), "{error}");
+        };
+        assert_eq!(both(&sound()), Ok(()));
+        assert!(view(&sound()).narrowed_locally());
+        // A list nobody narrows locally, with neither `searched` nor `ask`.
+        let mut plain = sound();
+        plain["table"]["columns"][0]["searched"] = json!(false);
+        plain["table"]["columns"][1]["searched"] = json!(false);
+        plain["filters"]["search"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ask");
+        assert_eq!(
+            view(&plain).check_search_fields(&["q".to_owned(), "in".to_owned()]),
+            Ok(())
+        );
+        refused(
+            &|parts| parts["table"]["rows"][0]["cells"][1]["pairs"][1]["name"] = json!("orderNo"),
+            r#"is named "orderNo", as a pair before it is"#,
+        );
+        refused(
+            &|parts| parts["table"]["rows"][0]["cells"][1]["pairs"][0]["name"] = json!(" "),
+            "pair 0 of row \"p-1\" (cell 1) has a blank name",
+        );
+        refused(
+            &|parts| {
+                parts["table"]["rows"][0]["cells"][1]["pairs"] = json!(
+                    (0..17)
+                        .map(|n| json!({ "name": format!("k{n}"), "value": "" }))
+                        .collect::<Vec<_>>()
+                );
+            },
+            "are 17, past the 16 a cell holds",
+        );
+        refused(
+            &|parts| parts["table"]["total"] = json!(0),
+            "a table's `total` is 0, below the 1 rows",
+        );
+        refused(
+            &|parts| parts["table"]["columns"][0]["kind"] = json!("number"),
+            r#"column "Model" is marked `searched` and holds no words"#,
+        );
+        refused(
+            &|parts| parts["table"]["id"] = json!("steps"),
+            r#"of table "steps" is marked `searched`"#,
+        );
+        refused(
+            &|parts| parts["filters"]["search"] = Value::Null,
+            "in a view whose filters have no search",
+        );
+        refused(
+            &|parts| parts["filters"]["search"]["ask"]["label"] = json!(""),
+            "`ask` has no words",
+        );
+        refused(
+            &|parts| parts["filters"]["search"]["ask"]["key"] = json!("in"),
+            r#"`ask` sets key "in", which the search or its field already holds"#,
+        );
+        refused(
+            &|parts| parts["filters"]["search"]["ask"]["key"] = json!("asked"),
+            r#"`ask` sets key "asked", which its page does not name"#,
+        );
+        refused(
+            &|parts| {
+                drop(
+                    parts["filters"]["search"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("ask"),
+                )
+            },
+            "offers a choice of field beside a list narrowed as the reader types, and no `ask`",
+        );
+        let mut named = sound();
+        named["filters"]["search"]["key"] = json!("in2");
+        let error = view(&named)
+            .check_search_fields(&["in".to_owned(), "ask".to_owned(), "in2".to_owned()])
+            .unwrap_err();
+        assert!(
+            error.contains(r#"its key "in2" is one the page names"#),
+            "{error}"
+        );
+        let mut stray = plain.clone();
+        stray["filters"]["search"]["ask"] = json!({ "key": "ask", "label": "Ask" });
+        let error = view(&stray).check_search_fields(&keys).unwrap_err();
+        assert!(
+            error.contains("no table column is marked `searched`"),
+            "{error}"
+        );
+        // One search a view beside a list narrowed as the reader types.
+        let mut two = view(&sound());
+        two.sections[0].blocks.push(
+            serde_json::from_value(json!({ "type": "filters",
+                "search": { "key": "q2", "label": "Find again" } }))
+            .unwrap(),
+        );
+        let error = two.check_search_fields(&keys).unwrap_err();
+        assert!(
+            error.contains("the view has 2 searches beside a list narrowed as the reader types"),
+            "{error}"
+        );
     }
 
     /// #2862, battery clause 44: a values by step block's columns stand in
@@ -7839,6 +8143,7 @@ mod tests {
             empty,
             no_match,
             older,
+            total: _,
         } = serde_json::from_value(wire).unwrap()
         else {
             panic!("not a table");

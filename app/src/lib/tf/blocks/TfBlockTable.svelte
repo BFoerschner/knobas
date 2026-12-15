@@ -56,6 +56,21 @@
   carry, each acting on the picked rows whose own action is enabled, in the table's order, and saying how many it leaves
   out. A press asks first (`host.bulk`); once the writes are queued the picks clear, on an adapter page and on an item's
   detail alike (#2811). A table whose host offers no bulk draws no boxes.
+
+  A pairs cell (#2974) draws each pair as its name, quiet, and its value, strong, side by side, an empty value said
+  *empty*; a pair never breaks between the two, and the cell is cut at its second line's end, whole in its title. A
+  table with a pairs column is two lines high, as one with a key column.
+
+  **Narrowed as the reader types** (#2974, `narrow.ts`): the table that names no `id`, with a column marked `searched`,
+  ranks the rows it holds by the words in the filters' box (`host.words`) on each letter, with no read, through the
+  app's ranking (`fuzzy_rank`, D12) over one text a row, its searched cells' parts joined by a line break. The best
+  match comes first, the matched letters marked in the cells and a pairs cell's matched pairs first; between letters a
+  read keeps the rows drawn in their order, and a row that joins is matched as the others are. Cleared, the rows return
+  to their places. `J` and `K`, the picks and `Enter` go by the rows drawn: `Enter` opens the one match or picks the
+  first once the ranking has answered. Its foot says how many of the rows held match, and what the server holds past
+  them (`total`), then offers the older rows, which are read on a press only while words are typed, and the way to
+  the server's own search (`search.ask`) with its field. Once asked, it says what was asked and how many of the
+  answer match, and *Show the list again* unsets it.
 -->
 <script module lang="ts">
   import type { ColumnKind, Tone } from "../../ipc/entity";
@@ -115,6 +130,9 @@
   import { chipHref } from "./chip-href";
   import TfChip from "./TfChip.svelte";
   import { spanBar, spanScale, type SpanScale } from "./span";
+  import Marked from "../filter/Marked.svelte";
+  import { enterWhenRanked, heldOrder } from "../filter/ranked.svelte";
+  import { askedLine, heldRank, marksByPart, matchLine, narrowsAsTyped, pairsFirst, searchedParts, searchedText, serverLine } from "./narrow";
 
   let { block, host }: { block: Extract<ViewBlock, { type: "table" }>; host: BlockHost } = $props();
 
@@ -165,22 +183,115 @@
    * The rows in their places, a row the answer left out as the source answered it by its key, then those read past the
    * mirror (#2747), a key given twice drawn once: the answer's own row wins.
    */
-  const rows = $derived(once([...(placed?.rows ?? answered).map((row) => leftRows.get(row.key) ?? row), ...(older?.rows(table) ?? [])]));
+  const held = $derived(once([...(placed?.rows ?? answered).map((row) => leftRows.get(row.key) ?? row), ...(older?.rows(table) ?? [])]));
   const olderState = $derived(older?.state(table) ?? "end");
-  /** Read the rows before the last drawn, unless a read is out, the history started, or the last read failed. */
+  /** Read the rows before the last held, unless a read is out, the history started, or the last read failed. */
   function reach() {
     if (older === null || olderState !== "more") return;
-    older.more(table, rows.at(-1)?.key ?? "");
+    older.more(table, held.at(-1)?.key ?? "");
   }
-  /** Whether the table draws its rows' actions: a column of its own at the end, when any row has one. */
-  const acting = $derived(rows.some((row) => (row.actions ?? []).length > 0));
-  /** Whether the table draws its rows' links (#2869): a column of its own before the actions, when a row has one on a page. */
-  const linking = $derived(host.openRow !== null && rows.some((row) => (row.links ?? []).length > 0));
+
+  // ---- narrowed as the reader types (#2974) ----
+  /** Whether the table is the list the filters' box narrows as the reader types. */
+  const narrowing = $derived(host.words !== undefined && narrowsAsTyped(block) && host.words.narrows());
+  /** The words it is narrowed by: none where it is not. */
+  const typed = $derived(narrowing ? (host.words?.typed.trim() ?? "") : "");
+  const ranking = heldOrder<TableRow>("page-table");
+  const searchedOf = (row: TableRow) => searchedText(columns, row);
+  const NONE: TableRow[] = [];
+  $effect(() => {
+    // No words: the ask only drops an answer still coming, so it needs no rows.
+    ranking.ask(typed, typed === "" ? NONE : held, searchedOf);
+  });
+  /**
+   * The derived's memory of its last answer (`rows` below), plain so they trigger nothing, as `FuzzyOrder.rows` keeps
+   * what it drew: run again on the same inputs, it answers the same rows. The words whose answer ordered the rows
+   * drawn, `null` until the ranking answered the words typed.
+   */
+  let orderFor: string | null = null;
+  /** The keys of the rows last drawn, in their order. */
+  let drawnKeys: string[] = [];
+  /**
+   * The rows drawn: those held, or those the words keep, best first. Between letters the order holds: a read whose
+   * ranking is out keeps the rows drawn by key, and once it answers a row drawn keeps its place among them and a row
+   * that joined stands where it ranks. While the reader is on the table a read moves no row: a row that newly matches
+   * waits, one that no longer does stays, unmarked, until the reader leaves the table or types.
+   */
+  const rows = $derived.by(() => {
+    const byKey = (keys: readonly string[]) => {
+      const now = new Map(held.map((row) => [row.key, row]));
+      return keys.flatMap((key) => now.get(key) ?? []);
+    };
+    let out: readonly TableRow[];
+    if (typed === "") {
+      orderFor = null;
+      out = held;
+    } else {
+      const settled = ranking.settled(typed, held);
+      const ranked = ranking.rows(typed, held, searchedOf);
+      if (orderFor === typed) out = onList || !settled ? byKey(drawnKeys) : heldRank(ranked, (row) => row.key, drawnKeys);
+      else if (settled) {
+        orderFor = typed;
+        out = ranked;
+      } else out = byKey(drawnKeys);
+    }
+    drawnKeys = out.map((row) => row.key);
+    return out;
+  });
+  /** The letters matched in row `row`'s cells, by column and part. */
+  const marksOf = (row: TableRow) => {
+    if (typed === "") return null;
+    const pairs = ranking.marks(row);
+    return pairs.length === 0 ? null : marksByPart(searchedParts(columns, row), pairs);
+  };
+  /** The search whose words narrow the table, and the way to the server's own (`ask`), where it offers one. */
+  const search = $derived(narrowing ? (host.words?.search() ?? null) : null);
+  const ask = $derived(search?.ask ?? null);
+  /** The words the server was asked for, where they are set. */
+  const asked = $derived(ask === null ? null : (host.viewState?.values(ask.key)[0] ?? null));
+  /** The field the server's search reads, and the option chosen. */
+  const field = $derived(search?.field ?? null);
+  const fieldChosen = $derived(field === null ? "" : (host.viewState?.values(field.key)[0] ?? ""));
+  /** Whether older rows than those held can be read, or are being read: the foot then counts *the newest*. */
+  const newest = $derived(older !== null && olderState !== "end");
+  /** Whether the foot says what the words narrowed: words typed, or the server asked. */
+  const footed = $derived(narrowing && (typed !== "" || asked !== null));
+  /** The words the foot says the server was asked for, *in* the field chosen where it offers one. */
+  const askedWords = $derived.by(() => {
+    if (asked === null) return "";
+    const option = field?.options.find((one) => (one.value ?? "") === fieldChosen);
+    return `The server was asked for "${asked}"${option === undefined ? "" : ` in ${option.label}`}.`;
+  });
+  /** `Enter` in the box: the one match opens, or of several the first is picked, once the ranking has answered. */
+  const enterOnRank = enterWhenRanked(
+    () => (typed === "" ? null : { typed, settled: ranking.settled(typed, held) }),
+    () => void tick().then(enterOn),
+  );
+  function enterOn() {
+    const [first, second] = rows;
+    if (first === undefined) return;
+    if (second === undefined && opens(first) !== null) open(first);
+    else pick(0);
+  }
+  let enteredSeen = untrack(() => host.words?.entered ?? 0);
+  $effect(() => {
+    const now = host.words?.entered ?? 0;
+    untrack(() => {
+      if (now === enteredSeen) return;
+      enteredSeen = now;
+      if (narrowing) enterOnRank.press();
+    });
+  });
+
+  /** Whether the table draws its rows' actions: a column of its own at the end, when any row held has one. */
+  const acting = $derived(held.some((row) => (row.actions ?? []).length > 0));
+  /** Whether the table draws its rows' links (#2869): a column of its own before the actions, when a row held has one on a page. */
+  const linking = $derived(host.openRow !== null && held.some((row) => (row.links ?? []).length > 0));
   /**
    * Whether the table draws its pick boxes (#2799): a column of its own at the start, when a row's action is bulk-able
    * and the table stands where a bulk can be taken (#2800).
    */
-  const bulking = $derived(host.bulk !== undefined && picking(rows));
+  const bulking = $derived(host.bulk !== undefined && picking(held));
   const tracksOf = $derived<(Size | null)[]>([
     ...(bulking ? [{ type: "pixels" as const, px: PICK_PX }] : []),
     ...columns.map((column) => column.width ?? null),
@@ -198,7 +309,7 @@
     const scales = new Map<number, SpanScale | null>();
     columns.forEach((column, c) => {
       if (column.kind !== "span") return;
-      const spans = rows.flatMap((row) => {
+      const spans = held.flatMap((row) => {
         const cell = row.cells[c];
         return cell?.type === "span" ? [cell] : [];
       });
@@ -215,8 +326,8 @@
     return `${clockLabel(span.from, new Date(), true)} to ${end}${passes > 0 ? `, ${thousands(passes)} ${passes === 1 ? "pass" : "passes"}` : ""}`;
   }
 
-  /** One height for every row: two lines where a column holds a key and its second line. */
-  const twoLines = $derived(columns.some((column) => column.kind === "key"));
+  /** One height for every row: two lines where a column holds a key and its second line, or pairs (#2974). */
+  const twoLines = $derived(columns.some((column) => column.kind === "key" || column.kind === "pairs"));
 
   // svelte-ignore state_referenced_locally
   const win = new Windowed({ count: () => rows.length, key: (i) => rows[i]!.key, ...tableWindow(twoLines) });
@@ -450,18 +561,30 @@
   });
 </script>
 
-{#snippet cell(value: ViewValue | null | undefined, row: TableRow, c: number)}
+{#snippet cell(value: ViewValue | null | undefined, row: TableRow, c: number, marked: ReadonlyMap<string, number[]> | null)}
+  {@const at = (part: number) => marked?.get(`${c}:${part}`)}
   {#if value === null || value === undefined}
     <!-- An empty cell. -->
   {:else if value.type === "state"}
     <TfRunGlyph tone={glyphOf(value.tone)} word={stateWord(value.word)} />
   {:else if value.type === "text"}
-    <span class="tf-cut">{value.text}</span>
+    <span class="tf-cut"><Marked text={value.text} pairs={at(0)} /></span>
   {:else if value.type === "mono"}
-    <span class="tf-cut tf-vt-mono">{value.text}</span>
+    <span class="tf-cut tf-vt-mono"><Marked text={value.text} pairs={at(0)} /></span>
   {:else if value.type === "key"}
     <span class="tf-vt-key"
-      ><span class="tf-cut tf-vt-mono">{value.key}</span>{#if value.second !== null}<span class="tf-cut tf-vt-second">{value.second}</span>{/if}</span
+      ><span class="tf-cut tf-vt-mono"><Marked text={value.key} pairs={at(0)} /></span>{#if value.second !== null}<span class="tf-cut tf-vt-second"
+          ><Marked text={value.second} pairs={at(1)} /></span
+        >{/if}</span
+    >
+  {:else if value.type === "pairs"}
+    <!-- Each pair its name quiet and its value strong, never broken between the two; the matched first while words are typed. -->
+    <span class="tf-vt-plist" title={value.pairs.map((one) => `${one.name}: ${one.value === "" ? "empty" : one.value}`).join(", ")}
+      >{#each pairsFirst(value.pairs, (part) => at(part) !== undefined) as { pair, at: part } (part)}<span class="tf-vt-pair"
+          ><span class="tf-vt-pair-n">{pair.name}</span>{" "}{#if pair.value === ""}<span class="tf-vt-pair-none">empty</span>{:else}<span class="tf-vt-pair-v"
+              ><Marked text={pair.value} pairs={at(part)} /></span
+            >{/if}</span
+        >{/each}</span
     >
   {:else if value.type === "number"}
     {thousands(value.number)}
@@ -481,6 +604,7 @@
     <TfChip
       chip={value}
       {href}
+      marks={{ context: at(0), name: at(1) }}
       onopen={(event) => {
         // A modified press keeps the link's own way; one on the row's own path opens it as the row does.
         if (value.path !== opens(row) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -532,6 +656,7 @@
   {@const path = opens(row)}
   <!-- A row that has an address opens it on a press and on `Enter`; one that has none is plain. -->
   {@const tint = lit.get(row.key)}
+  {@const marked = marksOf(row)}
   <div
     class={["tf-vt-row", tint !== undefined && `tf-vt-lit-${tint % 2}`]}
     class:tf-row={path !== null}
@@ -558,7 +683,7 @@
       </div>
     {/if}
     {#each columns as column, c (c)}
-      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c], row, c)}</div>
+      <div class="tf-vt-cell tf-vt-{column.kind}" class:tf-vt-right={alignsRight(column.kind)} role="gridcell">{@render cell(row.cells[c], row, c, marked)}</div>
     {/each}
     {#if linking}
       <!-- A press on a link is the link's: one on the row's own path opens it as the row does, so `J` and `K` walk on. -->
@@ -655,23 +780,61 @@
       </div>
     {/if}
   </div>
-  {#if rows.length === 0}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
-  {#if older !== null && block.older !== undefined}
+  <!-- With words typed the foot's line is the answer; an asked answer that holds no row says the adapter's own line. -->
+  {#if rows.length === 0 && (!footed || held.length === 0)}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
+  {#snippet olderWay(more: string, start: string)}
+    {#if typeof olderState === "object"}
+      <p class="tf-dim">Older rows could not be read: {olderState.failed}</p>
+      <button type="button" class="tf-btn tf-sm" onclick={() => older?.more(table, held.at(-1)?.key ?? "")}>Try again</button>
+    {:else if olderState === "reading"}
+      <p class="tf-dim">Reading older rows…</p>
+    {:else if olderState === "end"}
+      <p class="tf-dim">{start}</p>
+    {:else if olderState === "waiting"}
+      <!-- Drawn from the mirror: nothing is read past it until the source's answer lands (#2738). -->
+    {:else}
+      <button type="button" class="tf-btn tf-sm tf-ghost" onclick={reach}>{more}</button>
+    {/if}
+  {/snippet}
+  {#if footed}
+    <!-- What the words narrowed (#2974): how many of the rows held match, what the server holds past them, and the ways on. -->
+    {@const server = serverLine(block.total, held.length)}
+    <!-- Older rows are read on a press only while words are typed; with the box cleared, as the reader nears the end. -->
+    <div class="tf-older tf-vt-foot" {@attach nearEnd(() => typed === "" && reach(), () => (typed === "" && olderState === "more" ? held.length : -1))}>
+      {#if asked !== null && ask !== null}
+        <p>{askedWords}{#if typed !== "" && held.length > 0}{" "}{askedLine(rows.length, held.length, newest)}{/if}</p>
+        {#if older !== null && block.older !== undefined}{@render olderWay(block.older.more, block.older.start)}{/if}
+        <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => host.viewState?.go(ask.key, [])}>Show the list again</button>
+      {:else}
+        <!-- With nothing held the adapter's line is the answer, not a count of none. -->
+        {#if held.length > 0}<p>{matchLine(rows.length, held.length, newest)}{#if server !== null}{" "}{server}{/if}</p>{/if}
+        <!-- Older rows are read on a press only while words are typed. -->
+        {#if older !== null && block.older !== undefined}{@render olderWay(block.older.more, block.older.start)}{/if}
+        {#if ask !== null}
+          {#if field !== null}
+            <label class="tf-fsel">
+              {field.label}
+              <select
+                aria-label={field.label}
+                class:tf-set={fieldChosen !== ""}
+                value={fieldChosen}
+                onchange={(event) => host.viewState?.go(field.key, event.currentTarget.value === "" ? [] : [event.currentTarget.value])}
+              >
+                {#each field.options as option (option.value ?? "")}
+                  <option value={option.value ?? ""}>{option.label}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          <button type="button" class="tf-btn tf-sm" onclick={() => host.viewState?.go(ask.key, [typed])}>{ask.label}</button>
+        {/if}
+      {/if}
+    </div>
+  {:else if older !== null && block.older !== undefined}
     <!-- Watched from under the last row: nearing it reads the next rows past the mirror (#2747). -->
     <!-- Attached again as rows land and as the reading comes back to *more* (the source's answer over a draw), so a mark left in reach reads on. -->
-    <div class="tf-older" {@attach nearEnd(reach, () => (olderState === "more" ? rows.length : -1))}>
-      {#if typeof olderState === "object"}
-        <p class="tf-dim">Older rows could not be read: {olderState.failed}</p>
-        <button type="button" class="tf-btn tf-sm" onclick={() => older?.more(table, rows.at(-1)?.key ?? "")}>Try again</button>
-      {:else if olderState === "reading"}
-        <p class="tf-dim">Reading older rows…</p>
-      {:else if olderState === "end"}
-        <p class="tf-dim">{block.older.start}</p>
-      {:else if olderState === "waiting"}
-        <!-- Drawn from the mirror: nothing is read past it until the source's answer lands (#2738). -->
-      {:else}
-        <button type="button" class="tf-btn tf-sm tf-ghost" onclick={reach}>{block.older.more}</button>
-      {/if}
+    <div class="tf-older" {@attach nearEnd(reach, () => (olderState === "more" ? held.length : -1))}>
+      {@render olderWay(block.older.more, block.older.start)}
     </div>
   {/if}
 </div>

@@ -297,7 +297,9 @@ pub const PAGE: &str = "Survey desk";
 /// search reads (#2824). From 1.13.0, `message`: the message a transfer's
 /// *Messages* tab picks (#2842). From 1.14.0, `from`: the entry of a long
 /// trace its window begins at (#2861). From 1.16.0, `step`: the step a
-/// transfer's *Variables* opens (spec #2939, #2942).
+/// transfer's *Variables* opens (spec #2939, #2942). From 1.17.0, `ask` in
+/// `q`'s place: the yard narrows its list as the reader types, and `ask` is
+/// what the reader asks the server for (#2974).
 #[cfg(not(since_1_11))]
 pub const PAGE_STATE_KEYS: [&str; 5] = ["tab", "state", "q", "range", "scope"];
 /// [`PAGE_STATE_KEYS`] of the 1.11.0 build, with `entry` (#2792).
@@ -318,11 +320,18 @@ pub const PAGE_STATE_KEYS: [&str; 8] = [
 pub const PAGE_STATE_KEYS: [&str; 9] = [
     "tab", "state", "q", "range", "scope", "entry", "in", "message", "from",
 ];
-/// [`PAGE_STATE_KEYS`] from the 1.16.0 build on, with `step`: the step a
+/// [`PAGE_STATE_KEYS`] of the 1.16.0 build, with `step`: the step a
 /// transfer's *Variables* opens in *Step by step* (spec #2939, #2942).
-#[cfg(since_1_16)]
+#[cfg(all(since_1_16, not(since_1_17)))]
 pub const PAGE_STATE_KEYS: [&str; 10] = [
     "tab", "state", "q", "range", "scope", "entry", "in", "message", "from", "step",
+];
+/// [`PAGE_STATE_KEYS`] from the 1.17.0 build on (#2974): `q` left out, since
+/// the yard's list narrows as the reader types and the words are knobas'
+/// own, and `ask`, the words the reader asks the server for instead.
+#[cfg(since_1_17)]
+pub const PAGE_STATE_KEYS: [&str; 10] = [
+    "tab", "state", "ask", "range", "scope", "entry", "in", "message", "from", "step",
 ];
 
 /// How often the page is read again while it is shown, by default (#2742):
