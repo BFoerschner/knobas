@@ -5,7 +5,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import { LONG, STOPPED_COUNT, walkOn } from "./fake/views/adapter-page";
-import { advanceWatch, atStep, button, changes, fakeClock, key, openSliding, openVariables, press, reads, said, shown, slidingValues, text, until, usePageHarness, valueHistory, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
+import { advanceWatch, atStep, button, changes, fakeClock, key, openSliding, openVariables, press, reads, said, shown, slidingValues, text, unfixedViews, until, usePageHarness, valueHistory, valuesGrid, valuesViews, viewPicked, withValues, wrote, YARD } from "./page-harness";
 
 usePageHarness();
 afterEach(() => {
@@ -370,4 +370,16 @@ test("a history opened from a name leaves the column the transfer stands in wher
   press(name);
   await until(() => valueHistory() !== null, "the history never opened");
   expect(scroller.scrollLeft).toBe(1_000);
+});
+
+test("a pass the adapter leaves unnamed reads pass N at the grid's head, in its title and in a name's history", async () => {
+  // The long Tally: from 1.16.0 each pass hands its box's number and no label (#2962).
+  await openVariables(LONG, viewPicked("grid"), unfixedViews);
+  const heads = [...(valuesGrid.element()?.querySelectorAll<HTMLTableCellElement>("thead th") ?? [])].slice(1, 5);
+  expect(heads.map(text)).toEqual(["Before entry 27", "pass 6", "pass 7", "pass 8"]);
+  expect(heads.map((head) => head.title)).toEqual(["Before entry 27", "pass 6", "pass 7", "pass 8"]);
+  press(valuesGrid.cell("box", "pass 7"));
+  const time = expect.stringMatching(/^\d\d:\d\d:\d\d\.\d{3}$/);
+  expect(valueHistory()?.name).toBe("box");
+  expect(valueHistory()?.writes.slice(0, 3)).toEqual([["Before entry 27", "6"], ["pass 7*", time, "6 → 7"], ["pass 8", time, "7 → 8"]]);
 });
