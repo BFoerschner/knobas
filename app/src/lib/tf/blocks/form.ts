@@ -9,7 +9,7 @@
  * left empty holds no edit and is unchanged. A typed one is marked *changed*, never with a value; it is no value of a
  * queued *Save*, and while one is typed *Save* goes directly ({@link secretChanged}), as a direct write.
  *
- * A **loose-file** field (spec #2879, #2883) holds a message: its value as read is its loose file's key, and its edit is
+ * A **loose-file** field (spec #2879, #2883) holds a loose file: its value as read is its loose file's key, and its edit is
  * the reader's text, which the form keeps only while it differs from the bytes as read in the set picked
  * (`loose-field.ts`), so an edit to nothing is one too. Edited, it is marked *changed*, never a value of a queued *Save*,
  * and *Save* goes directly ({@link looseChanged}) with it as bytes; left alone it is handed back as read.
@@ -178,7 +178,7 @@ export function sourceChange(field: FormField, edits: Edits, began: Edits): stri
   const read = readState(field.kind);
   if (!edits.has(field.id) || from === undefined || from === read) return null;
   if (field.kind.type === "secret") return "Changed on the source";
-  // A loose file's key moved under the edit (#2883): the source wrote the message again.
+  // A loose file's key moved under the edit (#2883): the source wrote the file again.
   if (field.kind.type === "loose_file") return "Written again on the source";
   return `Now ${sayValue(field.kind, read)} on the source`;
 }

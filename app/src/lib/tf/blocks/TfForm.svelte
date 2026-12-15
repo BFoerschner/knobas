@@ -48,7 +48,7 @@
   Where the form names an address after, a direct write that is done drops the edit, which the source now holds, and
   the page opens that view state (`viewState.openAt`), its *Overview*; without one the form stays and is read again.
 
-  A **loose-file** field (spec #2879, #2883; ADR-0069 *Edited and sent back*) is a message: its path and size, and
+  A **loose-file** field (spec #2879, #2883; ADR-0069 *Edited and sent back*) holds a loose file: its path and size, and
   *Edit*. Its bytes are read once when the form is drawn (`host.loose.bytes`, which the backend keeps for the session
   where the file never changes); a watch read that lands the same key reads nothing again, and the bytes live in this
   component alone. *Reading …* stands while they are read. *Edit* opens the shared editor (`TfTextEditor`) on them
@@ -61,11 +61,11 @@
   key and its bytes written in the set picked; an unedited one as its bytes as read (`loose-field.ts`). *Reset* puts it
   back.
 
-  **Checking an edit** (spec #2879, #2884). Beside *Edit* stand *View* and, on a changed message alone, *Show changes*;
+  **Checking an edit** (spec #2879, #2884). Beside *Edit* stand *View* and, on a changed loose file alone, *Show changes*;
   each opens its panel in the editor's place, and pressed again closes it. *Show changes* draws the app's line diff of
   the text as read and as edited, in the set picked (`TfDiffView`, as *Commit change…* draws an edit). *View* runs the
   Code page's viewer (`TfLooseDraw`) on the text as edited, read-only, with *Render as* and the pipeline: its bytes are
-  the text in UTF-8, the set the viewer reads, so a message read as Windows-1252 reads there as in the editor; its chain
+  the text in UTF-8, the set the viewer reads, so a loose file read as Windows-1252 reads there as in the editor; its chain
   runs in the backend on that text (`text_piped`), is for looking and never reaches what *Save* sends; and it draws no
   *Download*, so nothing of the edit is saved from it. The editor stays mounted, hidden, while either stands, so *Edit*
   returns to it with its caret and its scroll where they were. **Zen** works while a panel is open, as on the Code page:
@@ -113,7 +113,7 @@
     }
   });
 
-  // ---- loose-file fields (#2883): each message's bytes, read once, and the set it is edited in ----
+  // ---- loose-file fields (#2883): each loose file's bytes, read once, and the set it is edited in ----
 
   /** What each loose file's byte read came to, by its key: read once while the form stands. */
   let held = $state.raw(new Map<string, LooseHeld>());
@@ -564,7 +564,7 @@
              change: it only reads. Read off a page, the read is refused, so `why` says that too. -->
         {@const offWhy = why ?? (one.kind === "reading" ? `Reading ${path}…` : readOnly ? READ_ONLY_FILE : undefined)}
         {@const reads = views.get(field.id)?.reads}
-        <!-- A message (#2883): its path, size, set, *Edit*, *View* and, changed, *Show changes* (#2884) where a field's
+        <!-- A loose file (#2883): its path, size, set, *Edit*, *View* and, changed, *Show changes* (#2884) where a field's
              control stands, what it says under them, and the open panel across the form. Each part names its field
              (`data-loose`); while a panel is open they are what Zen keeps (`tf-bform-open`). -->
         <span class="tf-bform-lbl" class:tf-bform-open={panel !== null} id={fid}>{field.label}</span>
