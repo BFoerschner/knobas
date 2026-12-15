@@ -1,6 +1,7 @@
 /**
  * `?fake-ipc`: The write queue (#42): one held write, one refused, one waiting, a refused worklog (#828),
- * and a monitor pause refused with a second pause waiting behind it (#1473).
+ * and a monitor pause refused with a second pause waiting behind it (#1473); under `?fake-held-save` a lane's form
+ * *Save* the yard held as moved (#2935).
  */
 import { openMoves } from "./moves";
 import type { QueuedWrite } from "../../../ipc/sources";
@@ -166,6 +167,32 @@ export const FIXTURE_QUEUE = [
 ] satisfies QueuedWrite[];
 // A handler may push to it (a refused ticket edit, `ticket-fields.ts`); a reset puts it back.
 keepSeed(FIXTURE_QUEUE);
+
+/**
+ * `?fake-held-save` (#2935): the reefer lane's *Save* the yard held because the speed limit moved after the form read
+ * it: the reader read 25 and set 30, and the yard holds 35 now. The queue draws it as *Yours* beside the yard's words.
+ */
+const HELD_SAVE = {
+  id: 35,
+  source_id: "a-yard",
+  entity_id: "a-yard:lane-reefer",
+  op: "source_action",
+  payload: { SourceAction: { entity: "a-yard:lane-reefer", id: "save_lane_settings", fields: { speed: "30", mode: "rush", "knobas:read": '{"speed":"25","mode":"steady"}' } } },
+  target_snapshot: { op: "source_action", live: true, text: "Reefer lane" },
+  state: "held",
+  wait_reason: null,
+  detail: null,
+  queued_at: "2026-12-01T11:58:00Z",
+  attempted_at: "2026-12-01T11:58:01Z",
+  attempts: 1,
+  held_snapshot: { op: "source_action", live: true, text: "Speed limit: 35", base: '{"mode":"steady","speed":"35"}' },
+  settled_at: null,
+  source_enabled: true,
+} satisfies QueuedWrite;
+
+export function seed(params: URLSearchParams): void {
+  if (params.has("fake-held-save") && !(FIXTURE_QUEUE as QueuedWrite[]).some((row) => row.id === HELD_SAVE.id)) (FIXTURE_QUEUE as QueuedWrite[]).unshift(HELD_SAVE);
+}
 
 /** This feature's commands. */
 export function handlers(): Handlers {
