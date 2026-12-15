@@ -41,7 +41,8 @@
   **Direct only, the ask and the address after** (spec #2879, #2882). A *Save* the page's adapter declares direct only
   (`host.directOnly`) is always sent directly, whatever changed, as a direct write: *Recover, sending…*, its button's
   words as the adapter wrote them, where *Saving…* stands, and its answer in them (*Recover refused: <reason>*), since
-  the shell never inflects a source's words. A *Save* that carries an ask asks once on
+  the shell never inflects a source's words; it only drops a last *…*, which marks the button that asks first (#2961),
+  so *Recover…* says *Recover, sending…* and its dialog's primary reads *Recover*. A *Save* that carries an ask asks once on
   the press, its sentence head completed with the changed fields by their labels (*Recover transfer 4711 with changes
   to status?*): in the page's dialog (`host.confirm`) where it goes directly, as the queued write's own sentence
   otherwise.
@@ -77,6 +78,7 @@
   import type { DirectReply } from "../../ipc/sources";
   import { ipcErrorMessage } from "../../ipc";
   import { textPiped } from "../../ipc/api";
+  import { actionName } from "../../detail/view/actions";
   import TfDiffView from "../diff/TfDiffView.svelte";
   import { lineDiff } from "../diff/line-diff";
   import TfLooseDraw, { type LooseReads } from "../render/TfLooseDraw.svelte";
@@ -300,6 +302,8 @@
 
   const id = $props.id();
   const saveLabel = $derived(block.save.label ?? "Save");
+  /** *Save*'s label as the shell quotes it, a last *…* off (#2961): the dialog's primary, a reason that names it. */
+  const saveName = $derived(actionName(saveLabel));
   /** The page's adapter declares *Save* direct only (#2882): it is always sent directly, never queued. */
   const directOnly = $derived(host.directOnly?.(block.save.id) ?? false);
   /** A secret is typed (#2875), a loose file edited (#2883), or *Save* is direct only (#2882): *Save* is a direct write. */
@@ -309,7 +313,7 @@
     saveBlocked(block, edits, looseWhy) ??
       (writesDirect && host.direct === undefined
         ? directOnly
-          ? `${saveLabel} is sent from its page.`
+          ? `${saveName} is sent from its page.`
           : looseEdited
             ? "An edited file is saved from its page."
             : "A secret is saved from its page."
@@ -467,7 +471,7 @@
     const confirm = host.confirm;
     if (confirm === undefined) return;
     asking = true;
-    const yes = await confirm({ title: question, body: DIRECT_FOLLOWS, primary: saveLabel }).finally(() => (asking = false));
+    const yes = await confirm({ title: question, body: DIRECT_FOLLOWS, primary: saveName }).finally(() => (asking = false));
     if (yes) await saveDirect();
   }
 

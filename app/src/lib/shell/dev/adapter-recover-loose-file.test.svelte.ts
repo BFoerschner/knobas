@@ -58,7 +58,7 @@ function type(input: HTMLTextAreaElement, value: string): void {
 
 /** Why *Recover* is off, `null` while it can be pressed. */
 const recoverOff = (): string | null => {
-  const recover = button(form(), "Recover");
+  const recover = button(form(), "Recover…");
   return recover.getAttribute("aria-disabled") === "true" ? recover.title : null;
 };
 
@@ -311,7 +311,7 @@ async function recoverWithAnEditedFile(): Promise<void> {
   type(editor("ordersOut")!, editor("ordersOut")!.value.replace("Müller GmbH", "Müller-Bäcker GmbH"));
   // Nothing of the edit is kept as a draft: no browser storage key holds it.
   expect(held()).toEqual([]);
-  press(button(form(), "Recover"));
+  press(button(form(), "Recover…"));
   await until(() => dialog() !== null, "Recover asked nothing");
   expect(text(dialog())).toContain(`Recover transfer ${WAITING} with changes to ordersOut?`);
   press(dialogButton("Recover"));
