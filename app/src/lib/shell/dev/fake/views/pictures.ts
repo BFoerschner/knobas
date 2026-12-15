@@ -7,7 +7,9 @@
  * `Restow`'s picture is smaller than its steps' boxes, so it stands alone under a note.
  *
  * The fixture's steps are all boxes. `?fake-page-picture=shapes` (#2902) draws every transfer a picture with an item of
- * each shape a mark can take instead, and one its mark names no shape for.
+ * each shape a mark can take instead, and one its mark names no shape for. `?fake-page-picture=big` and `=small` (#2981)
+ * make the model a drawing of 4,000 × 3,000 px and one of 400 × 500 px, an SVG of steps in a grid, for a shot of the
+ * dialog's room; in the big one the step the address is on stands far from the middle, and a mark says forty facts.
  */
 import { onFakeReset } from "../../fake-seed";
 import type { PictureMark, Tone, ViewBlock } from "../../../../ipc/entity";
@@ -68,6 +70,7 @@ export function modelOf(transfer: string, flow: string, trace: readonly Entry[])
   if (picture === undefined || trace.length === 0) return null;
   // `?fake-page-picture=shapes`: the model is the SVG of every shape too, which the dialog draws as large as it has room for (#2976).
   if (drawnAs === "shapes") return { ...(shapes() as Extract<ViewBlock, { type: "picture" }>), dialog: DIALOG, heading: "Every shape, as an SVG" };
+  if (drawnAs === "big" || drawnAs === "small") return { ...gridModel(drawnAs, transfer), dialog: DIALOG, heading: `The ${drawnAs === "big" ? "yard's whole" : "short"} flow, as an SVG` };
   const { width, height, top } = picture;
   const block: Extract<ViewBlock, { type: "picture" }> = {
     type: "picture",
@@ -169,10 +172,75 @@ function shapes(): ViewBlock {
   };
 }
 
+/** The grids of `?fake-page-picture=big` and `=small`: columns, rows, the drawing's size, and a box's room and size. */
+const GRIDS = {
+  big: { cols: 8, rows: 6, width: 4000, height: 3000, stride: [480, 460], box: [300, 120], font: 28 },
+  small: { cols: 1, rows: 3, width: 400, height: 500, stride: [0, 160], box: [240, 90], font: 22 },
+} as const;
+/** Step `n`'s box in grid `grid`, in its drawing's pixels: rows of columns, centred. */
+function gridBox(grid: (typeof GRIDS)[keyof typeof GRIDS], n: number): { x: number; y: number; width: number; height: number } {
+  const [sx, sy] = grid.stride;
+  const [w, h] = grid.box;
+  const [left, top] = [(grid.width - (grid.cols - 1) * sx - w) / 2, (grid.height - (grid.rows - 1) * sy - h) / 2];
+  return { x: left + (n % grid.cols) * sx, y: top + Math.floor(n / grid.cols) * sy, width: w, height: h };
+}
+/** Grid `name`'s SVG: a box for each step, its name in it, and a line from each to the next. */
+function gridSvg(name: keyof typeof GRIDS): string {
+  const grid = GRIDS[name];
+  const boxes = Array.from({ length: grid.cols * grid.rows }, (_, n) => gridBox(grid, n));
+  const middle = (b: (typeof boxes)[number]) => [b.x + b.width / 2, b.y + b.height / 2];
+  const lines = boxes.slice(1).map((b, n) => `M${middle(boxes[n]!).join(" ")}L${middle(b).join(" ")}`).join("");
+  const drawn = boxes.map((b) => `<rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" rx="10" fill="#fff"/>`).join("");
+  const words = boxes.map((b, n) => `<text x="${b.x + b.width / 2}" y="${b.y + b.height / 2 + grid.font / 3}">Step ${n + 1}</text>`).join("");
+  return `<svg viewBox="0 0 ${grid.width} ${grid.height}" width="${grid.width}" height="${grid.height}" font-family="Helvetica, Arial, sans-serif" font-size="${grid.font}" text-anchor="middle"><path d="${lines}" fill="none" stroke="#000" stroke-width="2"/><g stroke="#000" stroke-width="2">${drawn}</g>${words}</svg>`;
+}
+/**
+ * Grid `name` as transfer `transfer`'s model: a mark on each box, opening step `n` in *Step by step*. In the big one the
+ * step `1` stands at box 38, low and to the right, and its mark says forty facts and calls two flows; box 1 says four.
+ */
+function gridModel(name: keyof typeof GRIDS, transfer: string): Extract<ViewBlock, { type: "picture" }> {
+  const grid = GRIDS[name];
+  const svg = gridSvg(name);
+  const count = grid.cols * grid.rows;
+  const stepOf = (n: number) => (name === "big" && n === 38 ? 1 : name === "big" && n === 1 ? 38 : n);
+  const fact = (label: string, value: string) => ({ label, value, tone: null });
+  const marks = Array.from({ length: count }, (_, n): PictureMark => {
+    const step = stepOf(n);
+    const many = name === "big" && step === 1;
+    const facts = many
+      ? Array.from({ length: 40 }, (_, f) => fact(`var_${String(f + 1).padStart(2, "0")}`, f === 2 ? "a value long enough to be cut at the card's edge, as a path or a message is" : String(1000 + f * 37)))
+      : [fact("Kind", "Check"), fact("Began", `${step * 3}.0 s into the run`), fact("Took", "1.2 s"), fact("Passes", "1")];
+    const called = many
+      ? [
+          { context: "Rail lane", name: "Count bays across the whole of the northern yard", count: 12, path: `transfer/${transfer}`, state: { tab: [VARIABLES_TAB], [STEP_PICK]: ["1"] } },
+          { context: "Rail lane", name: "Tally", count: null, path: `transfer/${transfer}`, state: { tab: ["trace"] } },
+        ]
+      : [];
+    return {
+      ...gridBox(grid, n),
+      shape: "box",
+      radius: 10,
+      label: String(step + 1),
+      tone: n === count - 1 ? "info" : "ok",
+      tip: `Step ${n + 1}, step ${step + 1} of ${count}`,
+      state: { [STEP_PICK]: [String(step)] },
+      detail: { facts, ...(called.length === 0 ? {} : { called }) },
+    };
+  });
+  return {
+    type: "picture",
+    file: { key: `${KEY}${name}`, path: `${name}/model`, content_type: "image/svg+xml", size: svg.length, unchanging: true },
+    width: grid.width,
+    height: grid.height,
+    marks,
+  };
+}
+
 /** `loose_bytes` of a picture: the bytes of the one keyed `key`, framed as the backend answers; `null` for a message's key. */
 export function fakePictureBytes(key: string): Uint8Array | null {
   if (!key.startsWith(KEY)) return null;
   if (key === `${KEY}shapes`) return frameLoose({ outcome: "read" }, new TextEncoder().encode(SHAPES));
+  if (key === `${KEY}big` || key === `${KEY}small`) return frameLoose({ outcome: "read" }, new TextEncoder().encode(gridSvg(key.slice(KEY.length) as keyof typeof GRIDS)));
   const flow = Object.keys(PICTURES).find((one) => one.toLowerCase() === key.slice(KEY.length));
   if (flow === undefined) throw { code: "internal", message: `wasm-fixture adapter: no flow has the picture "${key}"`, source_id: null };
   if (drawnAs === "large") return frameLoose({ outcome: "too_large", size: 3 * 1024 * 1024, cap: null });

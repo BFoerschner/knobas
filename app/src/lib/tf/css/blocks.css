@@ -611,30 +611,38 @@ a.tf-vbs-v { text-decoration: none; }
 a.tf-picture-frame:hover { background: color-mix(in srgb, var(--tone) 12%, transparent); }
 a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
 
-/* The picture as a dialog (spec #2939, #2949, `TfModelDialog.svelte`): a viewer as wide as the window allows, the picture
-   on its plate left and the picked mark's pane right, stacked under 900 px as every side panel is; the legend under both.
-   A mark is a button there: a press picks it. The ring stands on the step the address is on, a white gap and the ink
-   round the mark, so it reads on any tone; the picked mark is filled deeper. */
-.tf-dialog.tf-viewer.tf-model { width: min(1240px, calc(100vw - 32px)); }
-.tf-model-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
-.tf-model-picture { min-width: 0; padding: 16px; overflow: auto; }
-.tf-model-picture > .tf-picture { margin: 0 auto; }
-/* An SVG in the dialog grows to its room (#2976): as wide as the picture's area, and no taller than the dialog leaves it
-   under its head and the legend, whichever it meets first. Its plate's padding and edge are the 34 px. */
-.tf-model-picture > .tf-picture.tf-picture-grow { max-width: calc(var(--tf-picture-aspect, 1) * (var(--tf-dialog-max) - 230px) + 34px); }
-.tf-model-pane { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-left: 1px solid var(--rule); background: var(--sheet); }
-.tf-model-pane > h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: calc(var(--t-md) * var(--fs)); font-weight: 600; }
-.tf-model-pane .tf-item-facts { margin: 0; }
+/* The picture as a dialog (spec #2939, #2949, #2981, `TfModelDialog.svelte`): a viewer as large as the window allows, the
+   drawing's room filling it on the light plate and the legend under it. The drawing stands in the room on a stage the
+   dialog sizes and moves (`model-view.ts`); a mark is a button there, and a press goes to its step. The ring stands on the
+   step the address is on, a white gap and the ink round the mark, so it reads on any tone; the picked mark is filled
+   deeper. The card stands over the room beside its mark, at most 320 px wide, and the zoom's three buttons in its corner. */
+.tf-dialog.tf-viewer.tf-model { width: min(1920px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
+.tf-dialog.tf-viewer.tf-model .tf-body { flex: 1; min-height: 0; overflow: hidden; }
+/* It takes the height the legend leaves, over the dialogs' rule that keeps a body's parts at their own (`dialogs.css`). */
+.tf-model-view { position: relative; min-height: 0; overflow: hidden; background: #FFFFFF; touch-action: none; cursor: grab; }
+.tf-dialog.tf-model .tf-body > .tf-model-view { flex: 1 1 0; }
+.tf-model-view:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.tf-model-view.tf-model-dragging { cursor: grabbing; }
+.tf-model-stage { position: absolute; top: 0; left: 0; }
+.tf-model-stage > .tf-picture { max-width: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.tf-model-card {
+  position: absolute; top: 8px; left: 8px; z-index: 1; box-sizing: border-box; width: max-content; max-width: 320px;
+  display: flex; flex-direction: column; gap: 8px; padding: 12px; cursor: auto;
+  background: var(--sheet); border: 1px solid var(--rule); border-radius: 8px; box-shadow: var(--shadow);
+}
+.tf-model-card > h3 { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: calc(var(--t-sm) * var(--fs)); font-weight: 600; }
+.tf-model-card .tf-item-facts { grid-template-columns: max-content minmax(0, 1fr); margin: 0; }
+.tf-model-more { margin: -4px 0 0; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
+.tf-model-zoom { position: absolute; right: 12px; bottom: 12px; z-index: 1; display: flex; gap: var(--control-gap); padding: 4px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 8px; box-shadow: var(--shadow); }
 .tf-model-called { margin: 0; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
-.tf-model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -6px 0 0; padding: 0; list-style: none; }
-/* In the pane a chip is never cut (#2976): its name wraps, its context and its count stay whole. */
+.tf-model-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 0; padding: 0; list-style: none; }
+/* In the card a chip is never cut (#2976): its name wraps, its context and its count stay whole. */
 .tf-model-chips > li { min-width: 0; max-width: 100%; }
 .tf-model-chips .tf-cchip { white-space: normal; }
 .tf-model-chips .tf-cchip-ctx { flex: none; white-space: nowrap; }
 .tf-model-chips .tf-cchip-name.tf-cut { overflow: visible; overflow-wrap: anywhere; text-overflow: clip; white-space: normal; }
 .tf-model-go { align-self: flex-start; }
-.tf-model-picture > .tf-model-go { display: flex; margin: 12px auto 0; }
-.tf-model-pane .tf-picture-badge, .tf-model-legend .tf-picture-badge { --tone: var(--ink); position: static; flex: none; transform: none; background: var(--tone); color: var(--sheet); }
+.tf-model-card .tf-picture-badge, .tf-model-legend .tf-picture-badge { --tone: var(--ink); position: static; flex: none; transform: none; background: var(--tone); color: var(--sheet); }
 .tf-model-keys { display: inline-flex; gap: 4px; align-items: baseline; color: var(--ink-2); font-size: calc(var(--t-sm) * var(--fs)); }
 .tf-model-legend { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0; padding: 10px 16px; list-style: none; border-top: 1px solid var(--rule); color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 .tf-model-legend > li { display: inline-flex; align-items: center; gap: 6px; }
@@ -644,10 +652,6 @@ button.tf-picture-mark:not(.tf-picture-frame) { border: 0; }
 button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 24%, transparent); }
 .tf-picture-mark.tf-picture-ring { box-shadow: 0 0 0 3px var(--tf-plate), 0 0 0 5px var(--ink-light, #17212B); }
 .tf-picture-mark.tf-picture-picked > .tf-picture-shape { fill: color-mix(in srgb, var(--tone) 32%, transparent); stroke-width: 3px; }
-@media (max-width: 900px) {
-  .tf-model-body { grid-template-columns: minmax(0, 1fr); }
-  .tf-model-pane { border-left: 0; border-top: 1px solid var(--rule); }
-}
 
 /* A form block (#2872), drawn as the mockup's landscape entry (#2907): a panel, its title above it (Heading steps), its
    fields on the one form grid (Controls, *Forms*) and a foot band under them, what the form says at its start and the

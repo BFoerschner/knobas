@@ -11,7 +11,8 @@
 
   It registers itself with the shell's layer stack while it is open, so the
   window's `Esc` closes it as rung 1 of the ladder (`escape.ts`) even when focus
-  is outside it, and history stays put under it (#1086, #1527). An `Esc` pressed
+  is outside it, and history stays put under it (#1086, #1527), unless it
+  `travels`: the model's dialog, which history steps under (#2981). An `Esc` pressed
   inside it closes it here and stops there, so the shell never unwinds a second
   ladder on the same press. `Tab` stays inside it.
 
@@ -78,6 +79,7 @@
     actions,
     why = null,
     scrimCloses = undefined,
+    travels = false,
   }: {
     /** Text, or a snippet when the title holds markup (#2346); either way it names the dialog. */
     title: string | Snippet;
@@ -100,6 +102,8 @@
     why?: string | null;
     /** Whether a click on the scrim closes it: a dialog with no footer does. The launcher's footer only names keys, so it says so. */
     scrimCloses?: boolean | undefined;
+    /** History may step while it is open (#2981, `Layer`'s `travels`): the model's dialog. */
+    travels?: boolean;
   } = $props();
 
   const leavesOnScrim = $derived(scrimCloses ?? footer === undefined);
@@ -137,6 +141,9 @@
     close: () => {
       steppedOut = true;
       onclose();
+    },
+    get travels() {
+      return travels;
     },
   };
   /** Closed by `Esc`, which holds nothing. */
