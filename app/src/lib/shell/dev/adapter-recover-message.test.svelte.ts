@@ -20,21 +20,25 @@ const WAITING = "rail-89806314";
 
 const form = (): HTMLElement | null => shown()?.querySelector<HTMLElement>(".tf-bform") ?? null;
 
-/** The loose-file field labelled `label`: its group. */
-function message(label: string): HTMLElement {
-  const found = [...(form()?.querySelectorAll<HTMLElement>(".tf-bform-loose") ?? [])].find((one) => text(form()?.querySelector(`#${CSS.escape(one.getAttribute("aria-labelledby") ?? "")}`)) === label);
-  if (!found) throw new Error(`no message "${label}" in the form: ${text(form())}`);
-  return found;
+/** The parts of the loose-file field `id` (the fixture names a message's field by its variable): its row, what it says, its editor. */
+const parts = (id: string): HTMLElement[] => [...(form()?.querySelectorAll<HTMLElement>(`[data-loose="${CSS.escape(id)}"]`) ?? [])];
+
+/** The row of the loose-file field `id`: its path, size and *Edit*, labelled by its label. */
+function message(id: string): HTMLElement {
+  const row = parts(id).find((one) => one.getAttribute("role") === "group");
+  if (!row) throw new Error(`no message "${id}" in the form: ${text(form())}`);
+  expect(text(form()?.querySelector(`#${CSS.escape(row.getAttribute("aria-labelledby") ?? "")}`))).toBe(id);
+  return row;
 }
 
-/** What field `label` says under its row: why it can't be edited, that it is read. */
-const says = (label: string): string => text(message(label).querySelector(":scope > p"));
+/** What field `id` says under its row: why it can't be edited, that it is read. */
+const says = (id: string): string => text(parts(id).find((one) => one.classList.contains("tf-bform-desc")));
 
-/** The mark on field `label`'s row, `""` for none. */
-const markOf = (label: string): string => {
-  const head = message(label).previousElementSibling;
-  return text(head?.querySelector(".tf-bform-mark"));
-};
+/** The mark on field `id`'s row, `""` for none. */
+const markOf = (id: string): string => text(message(id).querySelector(".tf-bform-mark"));
+
+/** Field `id`'s open editor, with the offer and the problem above it. */
+const opened = (id: string): HTMLElement | null => parts(id).find((one) => one.classList.contains("tf-bform-loose")) ?? null;
 
 function button(scope: Element | null, words: string): HTMLButtonElement {
   const found = [...(scope?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((one) => text(one) === words);
@@ -42,7 +46,7 @@ function button(scope: Element | null, words: string): HTMLButtonElement {
   return found;
 }
 
-const editor = (label: string): HTMLTextAreaElement | null => message(label).querySelector<HTMLTextAreaElement>(".tf-editor textarea");
+const editor = (id: string): HTMLTextAreaElement | null => opened(id)?.querySelector<HTMLTextAreaElement>(".tf-editor textarea") ?? null;
 
 function type(input: HTMLTextAreaElement, value: string): void {
   input.focus();
@@ -118,10 +122,11 @@ test("Edit on the EDIFACT message reads Müller as Windows-1252, a change marks 
   press(button(message("ordersOut"), "Edit"));
   await until(() => editor("ordersOut") !== null, "the editor never opened");
   expect(editor("ordersOut")!.value, "UTF-8 first: the byte reads as a replacement").toContain("M�ller");
-  press(button(message("ordersOut"), "Read as Windows-1252"));
+  press(button(opened("ordersOut"), "Read as Windows-1252"));
   flushSync();
   expect(editor("ordersOut")!.value).toContain("NAD+BY+++Müller GmbH");
   expect(markOf("ordersOut"), "reading in another set changes no byte").toBe("");
+  expect(text(message("ordersOut"))).toContain("read as Windows-1252");
   expect(recoverOff()).toBe("Change a field to save.");
 
   type(editor("ordersOut")!, editor("ordersOut")!.value.replace("Müller GmbH", "Müller-Bäcker GmbH"));
@@ -129,7 +134,7 @@ test("Edit on the EDIFACT message reads Müller as Windows-1252, a change marks 
   expect(recoverOff()).toBeNull();
 
   type(editor("ordersOut")!, editor("ordersOut")!.value.replace("Müller-Bäcker", "Kőszeg"));
-  expect(text(message("ordersOut").querySelector(".tf-bform-bad"))).toBe("Line 1 holds “ő”, which Windows-1252 can't hold.");
+  expect(text(opened("ordersOut")?.querySelector(".tf-bform-bad"))).toBe("Line 1 holds “ő”, which Windows-1252 can't hold.");
   expect(recoverOff()).toBe("ordersOut: Line 1 holds “ő”, which Windows-1252 can't hold.");
 
   press(button(form(), "Reset"));
@@ -175,7 +180,7 @@ async function recoverWithAMessage(): Promise<void> {
   await openForm();
   press(button(message("ordersOut"), "Edit"));
   await until(() => editor("ordersOut") !== null, "the editor never opened");
-  press(button(message("ordersOut"), "Read as Windows-1252"));
+  press(button(opened("ordersOut"), "Read as Windows-1252"));
   flushSync();
   type(editor("ordersOut")!, editor("ordersOut")!.value.replace("Müller GmbH", "Müller-Bäcker GmbH"));
   // Nothing of the edit is kept as a draft: no browser storage key holds it.

@@ -425,7 +425,7 @@
       {@const problem = fieldProblem(field, edits)}
       {@const fid = `${id}-${field.id}`}
       {@const readOnly = field.read_only === true}
-      {@const wide = kind.type === "long_text" || kind.type === "on_off" || kind.type === "loose_file"}
+      {@const wide = kind.type === "long_text" || kind.type === "on_off"}
       <!-- A wide field and a tick take the whole row (Controls, *Forms*): a long text under its label, and an on/off a
            tick with its label beside it, as a source action's dialog draws one. Each says what changed at the end of
            its label's row; what stands under either takes the whole row too. -->
@@ -443,29 +443,32 @@
         {@const why = notEditable(one, path)}
         {@const open = opened.has(field.id) && one.kind === "read"}
         {@const problem = looseProblem(field)}
-        <!-- A message (#2883): its path, size and *Edit* on its row, the editor under it across the form. -->
-        <div class="tf-bform-row tf-bform-above"><span class="tf-bform-lbl" id={fid}>{field.label}</span>{@render fieldSaid(field, null)}</div>
-        <div class="tf-bform-f tf-fwide tf-bform-loose" role="group" aria-labelledby={fid}>
-          <div class="tf-bform-loosehead">
-            <span class="tf-mono">{path}</span>
-            {#if kind.file.size !== undefined}<span class="tf-bform-hint">{sized(kind.file.size)}</span>{/if}
-            <button
-              type="button"
-              class="tf-btn tf-sm"
-              aria-expanded={open}
-              aria-disabled={one.kind !== "read" || readOnly ? "true" : undefined}
-              title={why ?? (one.kind === "reading" ? `Reading ${path}…` : undefined)}
-              onclick={() => {
-                if (one.kind === "read" && !readOnly) toggleEditor(field);
-              }}>Edit</button
-            >
-          </div>
-          {#if one.kind === "reading"}<p class="tf-bform-desc tf-dim" role="status">Reading {path}…</p>
-          {:else if why !== null}<p class="tf-bform-desc" role="status">{why}</p>
-          {:else if one.kind === "read" && one.kept !== null}
-            <p class="tf-banner tf-info tf-loose-kept" role="status">The server no longer has {path}. This is the copy the source kept {stampLabel(one.kept)}.</p>
-          {/if}
-          {#if open}
+        <!-- A message (#2883): its path, size, set and *Edit* where a field's control stands, what it says under them,
+             and the editor across the form once opened. Each part names its field (`data-loose`). -->
+        <span class="tf-bform-lbl" id={fid}>{field.label}</span>
+        <div class="tf-bform-f" role="group" aria-labelledby={fid} data-loose={field.id}>
+          <span class="tf-mono tf-bform-path" title={path}>{path}</span>
+          {#if kind.file.size !== undefined}<span class="tf-bform-hint">{sized(kind.file.size)}</span>{/if}
+          {#if charsetOf(field) === "windows-1252"}<span class="tf-bform-hint">read as Windows-1252</span>{/if}
+          <button
+            type="button"
+            class="tf-btn tf-sm"
+            aria-expanded={open}
+            aria-disabled={one.kind !== "read" || readOnly ? "true" : undefined}
+            title={why ?? (one.kind === "reading" ? `Reading ${path}…` : undefined)}
+            onclick={() => {
+              if (one.kind === "read" && !readOnly) toggleEditor(field);
+            }}>Edit</button
+          >
+          {@render fieldSaid(field, null)}
+        </div>
+        {#if one.kind === "reading"}<span class="tf-bform-desc" role="status" data-loose={field.id}>Reading {path}…</span>
+        {:else if why !== null}<span class="tf-bform-desc" role="status" data-loose={field.id}>{why}</span>
+        {:else if one.kind === "read" && one.kept !== null}
+          <p class="tf-banner tf-info tf-loose-kept" role="status" data-loose={field.id}>The server no longer has {path}. This is the copy the source kept {stampLabel(one.kept)}.</p>
+        {/if}
+        {#if open}
+          <div class="tf-bform-loose tf-fwide" data-loose={field.id}>
             {#if offersWindows1252(one) && charsetOf(field) === "utf-8" && !edits.has(field.id)}
               <div class="tf-banner tf-info tf-bform-offer" role="status">
                 <span>These bytes are not UTF-8.</span>
@@ -474,8 +477,8 @@
             {/if}
             {#if problem !== null}<p class="tf-bform-bad" role="alert">{problem}</p>{/if}
             <TfTextEditor text={edits.get(field.id) ?? asRead(field)} label="Edit {path}" onedit={(typed) => editLoose(field, typed)} />
-          {/if}
-        </div>
+          </div>
+        {/if}
       {:else if kind.type === "long_text"}
         <div class="tf-bform-row tf-bform-above"><label for={fid}>{field.label}</label>{@render fieldSaid(field, problem)}</div>
         <div class="tf-bform-f tf-fwide">
