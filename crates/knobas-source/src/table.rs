@@ -277,7 +277,7 @@ pub struct TableColumn {
     #[serde(default)]
     pub width: Option<Size>,
     /// How finely an `instant` column says its times (#2976,
-    /// `knobas:adapter@1.16.0` and later): [`GRAIN_SECOND`] says each to the
+    /// `knobas:adapter@1.17.0` and later): [`GRAIN_SECOND`] says each to the
     /// second, `11:30:12`, as a server's log needs where five events share
     /// a minute. Only on an `instant` column, and only that word (battery
     /// clause 48). `None`, the default, says the minute, as Builds does. A

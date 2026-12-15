@@ -5754,7 +5754,7 @@ export type Step = { name: string, tone: Tone, tip: string, state?: Record<strin
 passes?: Array<StepPass>, 
 /**
  * What the step loops over, as a line, where it is a loop (#2976,
- * `knobas:adapter@1.16.0` and later): the line a values by step
+ * `knobas:adapter@1.17.0` and later): the line a values by step
  * column's `loop` holds, such as `once for each box`. It makes the step
  * a loop whatever its `passes`, so one that ran none says `×0` on the
  * bar. Said after its tip on hover and to a screen reader, so leave it
@@ -5863,7 +5863,7 @@ label: string, kind: ColumnKind,
 width: Size | null, 
 /**
  * How finely an `instant` column says its times (#2976,
- * `knobas:adapter@1.16.0` and later): [`GRAIN_SECOND`] says each to the
+ * `knobas:adapter@1.17.0` and later): [`GRAIN_SECOND`] says each to the
  * second, `11:30:12`, as a server's log needs where five events share
  * a minute. Only on an `instant` column, and only that word (battery
  * clause 48). `None`, the default, says the minute, as Builds does. A
@@ -7285,7 +7285,7 @@ keys?: Array<string>,
 unset?: Array<string>, 
 /**
  * The source's own word for the item's values, as a heading reads,
- * such as `Process variables` (#2976, 1.16.0): *Step by step*'s
+ * such as `Process variables` (#2976, 1.17.0): *Step by step*'s
  * panel, its switch and *Changes*' choice of writes say it in place
  * of *Values of the transfer*. The groups of a step keep the kind's
  * word (*Set in the transfer*). Not blank, at most
@@ -7328,7 +7328,7 @@ marks?: Array<PictureMark>,
 dialog?: string, 
 /**
  * The dialog's heading, where it says more than its button, such as
- * *The model, version 12* (#2976, 1.16.0): the shell composes none.
+ * *The model, version 12* (#2976, 1.17.0): the shell composes none.
  * Only beside `dialog`, and not blank (battery clause 45). `None`
  * heads the dialog with `dialog`'s words. Dropped with `dialog` from
  * a component built against an earlier minor. Left out when `None`.

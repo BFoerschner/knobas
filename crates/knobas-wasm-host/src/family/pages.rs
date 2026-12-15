@@ -92,6 +92,17 @@ pub(crate) const WINDOW_LINKS_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a page's blocks say the words of #2976: a step of
+/// a steps bar its `loop`, a values by step block its `values`, a picture
+/// drawn as a dialog its `heading`, and a table's instant column its
+/// `grain`. A component built [`Version::before`] it has each dropped
+/// ([`trim_words`]), so it draws as before.
+pub(crate) const WORDS_FROM: Version = Version {
+    major: 1,
+    minor: 17,
+    patch: 0,
+};
+
 /// The version from which a picture block says its `dialog` and a mark its
 /// `detail` (spec #2939, #2949): a component built [`Version::before`] it
 /// has both dropped ([`trim_pictures`]), so its picture is drawn inline.
@@ -426,26 +437,23 @@ pub(crate) fn trimmed(source: &WasmSource, mut view: Option<SourceView>) -> Opti
 
 /// Drop from `view` what a component built against `version` could not
 /// have drawn: before 1.16.0, every chip and span cell of its tables, each
-/// an empty cell in its place ([`CELLS_FROM`], #2941), and a column's grain
-/// (#2976), every field
+/// an empty cell in its place ([`CELLS_FROM`], #2941), every field
 /// [`STEPS_FROM`] names of its values by step blocks ([`trim_steps`]),
 /// a picture's dialog ([`trim_pictures`]), and a form's ask and address
 /// after ([`trim_forms`]); before 1.17.0, a values by step block's window
-/// links ([`trim_window_links`]).
+/// links ([`trim_window_links`]) and the words of #2976 ([`trim_words`]).
 pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     trim_pictures(version, view);
     trim_steps(version, view);
     trim_runs(version, view);
     trim_window_links(version, view);
+    trim_words(version, view);
     trim_forms(version, view);
     if version.before(CELLS_FROM) {
         view.each_block_mut(|block| {
-            if let Block::Table { rows, columns, .. } = block {
+            if let Block::Table { rows, .. } = block {
                 trim_rows(version, rows);
-                for column in columns {
-                    column.grain = None;
-                }
             }
         });
     }
@@ -462,9 +470,6 @@ fn trim_steps(version: Version, view: &mut SourceView) {
     }
     view.each_block_mut(|block| {
         if let Block::Steps { steps, .. } = block {
-            for step in steps.iter_mut() {
-                step.looped = None;
-            }
             for pass in steps.iter_mut().flat_map(|step| step.passes.iter_mut()) {
                 pass.number = None;
             }
@@ -476,11 +481,10 @@ fn trim_steps(version: Version, view: &mut SourceView) {
             unset,
             columns,
             writes,
-            values,
             ..
         } = block
         {
-            (*view, *pick, *values) = (None, None, None);
+            (*view, *pick) = (None, None);
             keys.clear();
             unset.clear();
             for column in columns {
@@ -532,23 +536,36 @@ fn trim_window_links(version: Version, view: &mut SourceView) {
     });
 }
 
+/// [`trim_view`] for the words of #2976: before [`WORDS_FROM`] a step's
+/// `loop`, a values by step block's `values`, a picture's `heading` and a
+/// table column's `grain` are dropped, so each draws as before.
+fn trim_words(version: Version, view: &mut SourceView) {
+    use knobas_source::view::Block;
+    if !version.before(WORDS_FROM) {
+        return;
+    }
+    view.each_block_mut(|block| match block {
+        Block::Steps { steps, .. } => steps.iter_mut().for_each(|step| step.looped = None),
+        Block::ValuesByStep { values, .. } => *values = None,
+        Block::Picture { heading, .. } => *heading = None,
+        Block::Table { columns, .. } => {
+            columns.iter_mut().for_each(|column| column.grain = None);
+        }
+        _ => {}
+    });
+}
+
 /// [`trim_view`] for pictures: before 1.16.0 ([`DIALOG_FROM`], #2949) a
-/// picture's `dialog`, its `heading` (#2976) and each mark's `detail` are
-/// dropped, so the picture is drawn inline as before.
+/// picture's `dialog` and each mark's `detail` are dropped, so the picture
+/// is drawn inline as before.
 fn trim_pictures(version: Version, view: &mut SourceView) {
     use knobas_source::view::Block;
     if !version.before(DIALOG_FROM) {
         return;
     }
     view.each_block_mut(|block| {
-        if let Block::Picture {
-            dialog,
-            heading,
-            marks,
-            ..
-        } = block
-        {
-            (*dialog, *heading) = (None, None);
+        if let Block::Picture { dialog, marks, .. } = block {
+            *dialog = None;
             for mark in marks {
                 mark.detail = None;
             }
@@ -792,7 +809,6 @@ mod tests {
                 { "label": "Called", "kind": "chip" },
                 { "label": "Bay", "kind": "number" },
                 { "label": "Ran", "kind": "span" },
-                { "label": "At", "kind": "instant", "grain": "second" },
             ],
             "rows": [{ "key": "1", "cells": [
                 { "type": "chip", "context": "Inbound", "name": "Weigh" },
@@ -833,12 +849,7 @@ mod tests {
         let mut view = table_of_chips();
         trim_view(older, &mut view);
         let (columns, mut rows) = rows_of(&view);
-        let mut fine = rows_of(&table_of_chips()).0;
-        assert_eq!(fine[4].grain.take().as_deref(), Some("second"));
-        assert_eq!(
-            columns, fine,
-            "every column kept, its grain dropped (#2976)"
-        );
+        assert_eq!(columns, rows_of(&table_of_chips()).0);
         let bare = [None, None, Some(ViewValue::Number { number: 4 }), None];
         assert_eq!(rows[0].cells, bare);
 
@@ -862,7 +873,6 @@ mod tests {
     fn steps_block() -> SourceView {
         let block = serde_json::json!({
             "type": "values_by_step", "view": "step_by_step", "pick": "step",
-            "values": "Process variables",
             "columns": [{
                 "label": "Lift", "tone": "ok", "first": 0, "last": 1,
                 "number": "1", "kind": "Crane move",
@@ -1017,11 +1027,6 @@ mod tests {
         let block = serde_json::json!({ "type": "steps", "steps": [
             { "name": "Weigh", "tone": "ok", "tip": "Weigh, step", "passes": passes },
         ] });
-        bar(block)
-    }
-
-    /// A steps bar of `block`.
-    fn bar(block: serde_json::Value) -> SourceView {
         SourceView::new(vec![knobas_source::view::ViewSection {
             id: "page".into(),
             title: "Run".into(),
@@ -1064,37 +1069,59 @@ mod tests {
         assert_eq!(view, ticks(unnamed));
     }
 
-    /// A step's `loop` (#2976) is 1.16.0: a 1.15.0 component's bar draws
-    /// its loops as before, by their passes alone; a 1.16.0 one keeps it.
+    /// The words of #2976 are 1.17.0: a 1.16.0 component's step says no
+    /// `loop`, its values by step block no `values`, its dialog no
+    /// `heading` and its instant column no `grain`, each dropped and the
+    /// rest kept; a 1.17.0 component keeps all four.
     #[test]
-    fn a_component_before_1_16_says_no_step_s_loop() {
-        let looped = || {
-            bar(serde_json::json!({ "type": "steps", "steps": [
-                { "name": "Seal", "tone": "ok", "tip": "Seal, step", "loop": "once for each hold" },
-            ] }))
+    fn a_component_before_1_17_says_none_of_the_words_of_2976() {
+        use knobas_source::view::Block;
+        let worded = || {
+            let blocks = serde_json::json!([
+                { "type": "steps", "steps": [
+                    { "name": "Seal", "tone": "ok", "tip": "Seal, step", "loop": "once for each hold" },
+                ] },
+                { "type": "values_by_step", "columns": [], "writes": [], "values": "Process variables" },
+                { "type": "picture", "dialog": "Model", "heading": "The model, version 12",
+                  "file": { "key": "model-load", "path": "Load/model", "content_type": "image/svg+xml",
+                            "unchanging": true } },
+                { "type": "table", "empty": "None.", "no_match": null, "rows": [],
+                  "columns": [{ "label": "Logged", "kind": "instant", "grain": "second" }] },
+            ]);
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Run".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![Block::Stack {
+                    blocks: serde_json::from_value(blocks).expect("the blocks"),
+                }],
+            }])
         };
-        let mut view = looped();
+        let mut view = worded();
         trim_view(
             Version {
                 major: 1,
-                minor: 15,
+                minor: 16,
                 patch: 0,
             },
             &mut view,
         );
-        let Some(knobas_source::view::Block::Steps { steps, .. }) = view.every_block().pop() else {
-            panic!("the bar");
-        };
-        assert_eq!(steps[0].looped, None, "dropped before 1.16.0");
-        let mut view = looped();
-        trim_view(STEPS_FROM, &mut view);
-        assert_eq!(view, looped());
+        let json = serde_json::to_value(&view).expect("json");
+        let blocks = &json["sections"][0]["blocks"][0]["blocks"];
+        assert_eq!(blocks[0]["steps"][0].get("loop"), None, "{json}");
+        assert_eq!(blocks[1].get("values"), None, "{json}");
+        assert_eq!(blocks[2].get("heading"), None, "{json}");
+        assert_eq!(blocks[2]["dialog"], "Model", "the rest kept: {json}");
+        assert_eq!(blocks[3]["columns"][0].get("grain"), None, "{json}");
+        let mut view = worded();
+        trim_view(WORDS_FROM, &mut view);
+        assert_eq!(view, worded());
     }
 
     /// A picture drawn as a dialog, a mark with a detail (spec #2939, #2949).
     fn dialog_picture() -> SourceView {
         let block = serde_json::json!({ "type": "picture", "dialog": "Model",
-            "heading": "The model, version 12",
             "file": { "key": "model-load", "path": "Load/model", "content_type": "image/png",
                       "unchanging": true },
             "marks": [{ "x": 0, "y": 0, "width": 96, "height": 48, "label": "1", "tone": "ok",
@@ -1126,11 +1153,6 @@ mod tests {
         let blocks = view.every_block();
         let json = serde_json::to_value(blocks.last().expect("the picture")).expect("json");
         assert_eq!(json.get("dialog"), None, "{json}");
-        assert_eq!(
-            json.get("heading"),
-            None,
-            "its heading with it (#2976): {json}"
-        );
         assert_eq!(json["marks"][0].get("detail"), None, "{json}");
         assert_eq!(
             json["marks"][0]["state"]["step"][0], "0",
