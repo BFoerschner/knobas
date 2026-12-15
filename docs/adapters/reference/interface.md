@@ -4,7 +4,7 @@ An external adapter is one WebAssembly component that knobas runs under wasmtime
 
 What an adapter says about itself is on its own page, [descriptor.md](descriptor.md). How to start is in [quickstart.md](../quickstart.md).
 
-Source: `crates/knobas-wasm-host/wit/`, the one copy of the current WIT: `adapter.wit`, and from 1.8.0 one file per family of functions. The frozen older worlds are `crates/knobas-adapter-sdk/wit-1.0.0/`, `wit-1.3.0/`, `wit-1.5.0/`, `wit-1.6.0/`, `wit-1.7.0/`, `wit-1.8.0/`, `wit-1.9.0/`, `wit-1.10.0/`, `wit-1.11.0/`, `wit-1.12.0/`, `wit-1.13.0/`, `wit-1.14.0/` and `wit-1.15.0/`, each holding its `adapter.wit` (and from 1.8.0 its family files). Decision: [ADR-0028](../../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md).
+Source: `crates/knobas-wasm-host/wit/`, the one copy of the current WIT: `adapter.wit`, and from 1.8.0 one file per family of functions. The frozen older worlds are `crates/knobas-adapter-sdk/wit-1.0.0/`, `wit-1.3.0/`, `wit-1.5.0/`, `wit-1.6.0/`, `wit-1.7.0/`, `wit-1.8.0/`, `wit-1.9.0/`, `wit-1.10.0/`, `wit-1.11.0/`, `wit-1.12.0/`, `wit-1.13.0/`, `wit-1.14.0/`, `wit-1.15.0/` and `wit-1.16.0/`, each holding its `adapter.wit` (and from 1.8.0 its family files). Decision: [ADR-0028](../../adr/0028-an-external-adapter-is-a-sandboxed-wasm-component-installed-from-a-release.md).
 
 ## Package and worlds
 
