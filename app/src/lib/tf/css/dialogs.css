@@ -33,8 +33,10 @@
 .tf-vstage[data-shows="image"] { align-items: center; justify-content: center; padding: 24px; }
 .tf-vstage > img { display: block; max-width: 100%; max-height: 66vh; object-fit: contain; border-radius: 3px; box-shadow: var(--shadow); }
 .tf-vstage > pre { background: var(--sheet); padding: 10px 0; flex: 1; }
-/* XML or JSON text in the viewer (D1): the XML view's inline form, in a box of the stage's height. */
-.tf-vstage > .tf-vdoc { height: 66vh; display: flex; flex-direction: column; background: var(--sheet); }
+/* XML or JSON text in the viewer (D1): the XML view's inline form, as tall as the document up to the dialog's room, then
+   it scrolls (#3005): a short file is a short box, a long one fills the dialog with no empty room under it. */
+.tf-dialog.tf-viewer .tf-body > .tf-vstage:has(> .tf-vdoc) { flex: 0 1 auto; min-height: 0; }
+.tf-vstage > .tf-vdoc { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--sheet); }
 .tf-vnote { padding: 8px 18px; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); border-top: 1px solid var(--rule); }
 .tf-vempty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 32px 18px; text-align: center; }
 .tf-vempty p { max-width: 52ch; }
