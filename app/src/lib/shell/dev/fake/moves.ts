@@ -17,7 +17,7 @@
  * reads the open moves here; `discard_write` is answered here.
  */
 import type { QueuedWrite } from "../../../ipc/sources";
-import type { Moved } from "./views/lane-settings";
+import type { YardAnswer } from "./views/lane-settings";
 import type { FakeBridge, Handlers } from "../fake-tauri";
 import { keepSeed, onFakeReset } from "../fake-seed";
 import { EVENTS } from "../../../ipc";
@@ -133,7 +133,7 @@ export function fakeMove(row: QueuedWrite): QueuedWrite {
  * outcomes as for a move: `waiting` (the source does not answer, so it waits and the status bar says so), `refused`,
  * `slow`. One the fixture would refuse (taken in another state) is refused in its words.
  */
-export function fakeSourceAction(row: QueuedWrite, yard: { apply: () => void } | { refused: string } | Moved): QueuedWrite {
+export function fakeSourceAction(row: QueuedWrite, yard: YardAnswer): QueuedWrite {
   const pending: QueuedWrite = { ...row, op: "source_action", state: "pending", attempted_at: null, attempts: 0, settled_at: null, target_snapshot: { op: "source_action", live: true } };
   open.push(pending);
   const emit = (event: string, payload: unknown) => bridge?.emit(event, payload);

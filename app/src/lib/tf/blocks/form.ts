@@ -99,6 +99,24 @@ export function changedValues(fields: readonly FormField[], edits: Edits): [stri
 export const READ_FIELD = "knobas:read";
 
 /**
+ * A write's values as read (#2935), its {@link READ_FIELD} read back by field id, as `WriteOp::values_as_read` reads
+ * it: `null` where `fields` has no such key, or one that holds no JSON object of text (an array, a number among it).
+ */
+export function valuesAsRead(fields: Record<string, unknown> | undefined): Record<string, string> | null {
+  const text = fields?.[READ_FIELD];
+  if (typeof text !== "string") return null;
+  let read: unknown;
+  try {
+    read = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (read === null || typeof read !== "object" || Array.isArray(read)) return null;
+  const entries = Object.entries(read as Record<string, unknown>);
+  return entries.every(([, value]) => typeof value === "string") ? (Object.fromEntries(entries) as Record<string, string>) : null;
+}
+
+/**
  * What a queued *Save* carries (#2935): each changed field's new value by its id, and under {@link READ_FIELD} each one's
  * value as read, as one JSON object in the form's order, so the adapter can refuse where a changed field moved on the
  * source since. The value as read is the last read's, the one the reader saw beside their edit. Nothing where nothing

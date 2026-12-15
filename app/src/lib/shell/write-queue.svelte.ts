@@ -39,7 +39,7 @@ import {
 } from "../ipc/sources";
 import { minutesOf } from "../time/week";
 import { addressOfWrite } from "../tf/adapter-page/address";
-import { READ_FIELD } from "../tf/blocks/form";
+import { valuesAsRead } from "../tf/blocks/form";
 
 /**
  * Whether the queue panel is open. Module-level for one reason: a toast about
@@ -249,16 +249,10 @@ export function movedFile(row: Pick<QueuedWrite, "payload" | "held_snapshot">): 
 export function movedValues(row: Pick<QueuedWrite, "payload" | "held_snapshot">): { mine: string; theirs: string } | null {
   const fields = (row.payload as { SourceAction?: { fields?: Record<string, unknown> } } | null)?.SourceAction?.fields;
   const held = row.held_snapshot as { text?: unknown; base?: unknown } | null;
-  if (!fields || typeof fields[READ_FIELD] !== "string") return null;
+  const read = valuesAsRead(fields);
+  if (read === null || fields === undefined) return null;
   if (held === null || typeof held !== "object" || typeof held.text !== "string" || typeof held.base !== "string") return null;
-  let read: unknown;
-  try {
-    read = JSON.parse(fields[READ_FIELD]);
-  } catch {
-    return null;
-  }
-  if (read === null || typeof read !== "object" || Array.isArray(read)) return null;
-  const mine = Object.entries(read as Record<string, unknown>).map(([id, was]) => `${id}: ${String(was)} → ${String(fields[id] ?? "")}`);
+  const mine = Object.entries(read).map(([id, was]) => `${id}: ${was} → ${String(fields[id] ?? "")}`);
   return { mine: mine.join("\n"), theirs: held.text };
 }
 
