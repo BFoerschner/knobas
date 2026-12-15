@@ -23,7 +23,11 @@ export interface SearchedPart {
   text: string;
 }
 
-/** A cell's parts the reader's words are matched against, in the order they join: none for a cell of no words. */
+/**
+ * A cell's parts the reader's words are matched against, in the order they join: none for a cell of no words. The
+ * kinds that hold words are `knobas_source::table::SEARCHED_KINDS`, which battery clause 48 allows `searched`: a kind
+ * added there answers its parts here, or it matches nothing.
+ */
 export function cellParts(value: ViewValue | null | undefined): string[] {
   switch (value?.type) {
     case "text":
@@ -102,16 +106,18 @@ export function aboutCount(n: number): string {
  * newest 50 match.*; *the newest* only while older rows can be read (`newest`), else *7 of 50 match.*
  */
 export function matchLine(matched: number, held: number, newest: boolean): string {
-  const of = `${newest ? "the newest " : ""}${thousands(held)}`;
+  return counted(matched, `${newest ? "the newest " : ""}${thousands(held)}`);
+}
+
+/** *7 of `of` match.*, *1 of `of` matches.*, *None of `of` match.* */
+function counted(matched: number, of: string): string {
   if (matched === 0) return `None of ${of} match.`;
   return `${thousands(matched)} of ${of} ${matched === 1 ? "matches" : "match"}.`;
 }
 
 /** The foot's line once the server was asked (#2974): *7 of its 12 match.*, *7 of its newest 12 match.* while older rows can be read. */
 export function askedLine(matched: number, answered: number, newest: boolean): string {
-  const of = `its ${newest ? "newest " : ""}${thousands(answered)}`;
-  if (matched === 0) return `None of ${of} match.`;
-  return `${thousands(matched)} of ${of} ${matched === 1 ? "matches" : "match"}.`;
+  return counted(matched, `its ${newest ? "newest " : ""}${thousands(answered)}`);
 }
 
 /** What the server holds past the rows held (#2974): *The server holds about 3,000.*; `null` where it holds no more. */

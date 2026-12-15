@@ -100,7 +100,9 @@ pub struct Pair {
 pub const PAIRS_MOST: usize = 16;
 
 /// The column kinds the reader's words may be matched against (#2974): those
-/// whose cells hold words. A state is narrowed by the pills.
+/// whose cells hold words. A state is narrowed by the pills. The shell reads
+/// each kind's parts in `cellParts` (`app/src/lib/tf/blocks/narrow.ts`): a
+/// kind added here answers its parts there too, or it matches nothing.
 pub const SEARCHED_KINDS: [ColumnKind; 5] = [
     ColumnKind::Text,
     ColumnKind::Mono,

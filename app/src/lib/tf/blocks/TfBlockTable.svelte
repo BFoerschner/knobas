@@ -203,7 +203,11 @@
     // No words: the ask only drops an answer still coming, so it needs no rows.
     ranking.ask(typed, typed === "" ? NONE : held, searchedOf);
   });
-  /** The words whose answer ordered the rows drawn: `null` until the ranking answered the words typed. */
+  /**
+   * The derived's memory of its last answer (`rows` below), plain so they trigger nothing, as `FuzzyOrder.rows` keeps
+   * what it drew: run again on the same inputs, it answers the same rows. The words whose answer ordered the rows
+   * drawn, `null` until the ranking answered the words typed.
+   */
   let orderFor: string | null = null;
   /** The keys of the rows last drawn, in their order. */
   let drawnKeys: string[] = [];
@@ -248,6 +252,8 @@
   /** The field the server's search reads, and the option chosen. */
   const field = $derived(search?.field ?? null);
   const fieldChosen = $derived(field === null ? "" : (host.viewState?.values(field.key)[0] ?? ""));
+  /** Whether older rows than those held can be read, or are being read: the foot then counts *the newest*. */
+  const newest = $derived(older !== null && olderState !== "end");
   /** Whether the foot says what the words narrowed: words typed, or the server asked. */
   const footed = $derived(narrowing && (typed !== "" || asked !== null));
   /** The words the foot says the server was asked for, *in* the field chosen where it offers one. */
@@ -775,7 +781,7 @@
     {/if}
   </div>
   <!-- With words typed the foot's line is the answer; an asked answer that holds no row says the adapter's own line. -->
-  {#if rows.length === 0 && (!footed || (asked !== null && held.length === 0))}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
+  {#if rows.length === 0 && (!footed || held.length === 0)}<div class="tf-empty tf-vt-none"><p>{block.no_match ?? block.empty}</p></div>{/if}
   {#snippet olderWay(more: string, start: string)}
     {#if typeof olderState === "object"}
       <p class="tf-dim">Older rows could not be read: {olderState.failed}</p>
@@ -796,11 +802,12 @@
     <!-- Older rows are read on a press only while words are typed; with the box cleared, as the reader nears the end. -->
     <div class="tf-older tf-vt-foot" {@attach nearEnd(() => typed === "" && reach(), () => (typed === "" && olderState === "more" ? held.length : -1))}>
       {#if asked !== null && ask !== null}
-        <p>{askedWords}{#if typed !== "" && held.length > 0}{" "}{askedLine(rows.length, held.length, older !== null && olderState === "more")}{/if}</p>
+        <p>{askedWords}{#if typed !== "" && held.length > 0}{" "}{askedLine(rows.length, held.length, newest)}{/if}</p>
         {#if older !== null && block.older !== undefined}{@render olderWay(block.older.more, block.older.start)}{/if}
         <button type="button" class="tf-btn tf-sm tf-ghost" onclick={() => host.viewState?.go(ask.key, [])}>Show the list again</button>
       {:else}
-        <p>{matchLine(rows.length, held.length, older !== null && olderState === "more")}{#if server !== null}{" "}{server}{/if}</p>
+        <!-- With nothing held the adapter's line is the answer, not a count of none. -->
+        {#if held.length > 0}<p>{matchLine(rows.length, held.length, newest)}{#if server !== null}{" "}{server}{/if}</p>{/if}
         <!-- Older rows are read on a press only while words are typed. -->
         {#if older !== null && block.older !== undefined}{@render olderWay(block.older.more, block.older.start)}{/if}
         {#if ask !== null}

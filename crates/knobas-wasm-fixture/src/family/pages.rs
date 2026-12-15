@@ -1083,9 +1083,8 @@ fn filters(counted: &[&lanes::Held]) -> Value {
     // table, its field beside it.
     #[cfg(since_1_17)]
     let (search, note) = {
-        let mut search = search;
+        let (mut search, _before) = (search, note);
         search["ask"] = json!({ "key": "ask", "label": "Ask the server for a transfer" });
-        let _ = note;
         (search, "The server's search matches a part of the field chosen.")
     };
     json!({

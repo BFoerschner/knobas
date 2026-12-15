@@ -66,8 +66,8 @@
 .tf-vt-pair-v { font-weight: 600; }
 .tf-vt-pair-none { color: var(--muted); font-style: italic; }
 /* A narrowed table's foot (#2974): what the words narrowed, then the ways on, the field before the server's search. */
-.tf-vt-foot { padding-inline: 10px; flex-wrap: wrap; }
-.tf-vt-foot > p { margin: 0; }
+.tf-vt-foot { padding-inline: 10px; flex-wrap: wrap; gap: var(--control-gap); }
+.tf-vt-foot > p { margin: 0 6px 0 0; }
 /* Steps, one mark each (the mockup's run strip): passed, the one it is at in its tone, to come. */
 .tf-vt-pips { display: inline-flex; gap: 2px; vertical-align: middle; }
 .tf-vt-pips i { width: 7px; height: 7px; border-radius: 1.5px; background: var(--rule); }

@@ -3221,18 +3221,18 @@ fn check_values_word(word: &str) -> Result<(), String> {
 /// battery clause 41), beside a list `narrowed` as the reader types or not.
 fn check_ask(search: &FilterSearch, keys: &[String], narrowed: bool) -> Result<(), String> {
     let said = format!("the search {:?}", search.label);
+    if narrowed && keys.contains(&search.key) {
+        return Err(format!(
+            "{said} narrows the list held, and its key {:?} is one the page names: leave it out of \
+             `state_keys`, so the words typed are knobas' and no read is made for them",
+            search.key
+        ));
+    }
     let Some(ask) = &search.ask else {
         if narrowed && search.field.is_some() {
             return Err(format!(
                 "{said} offers a choice of field beside a list narrowed as the reader types, and no \
                  `ask`: the field is drawn with the way to the source, so give it one"
-            ));
-        }
-        if narrowed && keys.contains(&search.key) {
-            return Err(format!(
-                "{said} narrows the list held, and its key {:?} is one the page names: leave it out \
-                 of `state_keys`, so the words typed are knobas' and no read is made for them",
-                search.key
             ));
         }
         return Ok(());
@@ -3241,13 +3241,6 @@ fn check_ask(search: &FilterSearch, keys: &[String], narrowed: bool) -> Result<(
         return Err(format!(
             "{said} has an `ask`, and no table column is marked `searched`: the way to the source \
              stands beside a list narrowed as the reader types"
-        ));
-    }
-    if keys.contains(&search.key) {
-        return Err(format!(
-            "{said} narrows the list held, and its key {:?} is one the page names: leave it out of \
-             `state_keys`, so the words typed are knobas' and no read is made for them",
-            search.key
         ));
     }
     if ask.label.trim().is_empty() {
@@ -6554,6 +6547,18 @@ mod tests {
         let error = view(&stray).check_search_fields(&keys).unwrap_err();
         assert!(
             error.contains("no table column is marked `searched`"),
+            "{error}"
+        );
+        // One search a view beside a list narrowed as the reader types.
+        let mut two = view(&sound());
+        two.sections[0].blocks.push(
+            serde_json::from_value(json!({ "type": "filters",
+                "search": { "key": "q2", "label": "Find again" } }))
+            .unwrap(),
+        );
+        let error = two.check_search_fields(&keys).unwrap_err();
+        assert!(
+            error.contains("the view has 2 searches beside a list narrowed as the reader types"),
             "{error}"
         );
     }

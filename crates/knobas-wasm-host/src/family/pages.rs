@@ -642,10 +642,14 @@ fn trim_forms(version: Version, view: &mut SourceView) {
 }
 
 /// [`trim_view`] for rows read by key: each chip and span cell an empty
-/// cell in its place, before 1.16.0, so a row lines up with its view's
-/// columns.
+/// cell in its place before 1.16.0 ([`CELLS_FROM`]), and each pairs cell
+/// before 1.17.0 ([`NARROW_FROM`], #2974), so a row lines up with its
+/// view's columns.
 pub(crate) fn trim_rows(version: Version, rows: &mut [TableRow]) {
     use knobas_source::view::ViewValue;
+    if !version.before(NARROW_FROM) {
+        return;
+    }
     for cell in rows.iter_mut().flat_map(|row| &mut row.cells) {
         let gone = match cell {
             Some(ViewValue::Chip(_) | ViewValue::Span { .. }) => version.before(CELLS_FROM),

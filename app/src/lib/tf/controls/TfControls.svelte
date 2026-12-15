@@ -131,6 +131,20 @@
     </div>
   </div>
 
+  <!-- A narrowed table's foot (#2974): what the words narrowed, then the older rows, the field the ask reads, and the ask. -->
+  <div class="tf-older tf-vt-foot">
+    <p>7 of the newest 50 match. The server holds about 3,000.</p>
+    <button type="button" class="tf-btn tf-sm tf-ghost">Older transfers</button>
+    <label class="tf-fsel">
+      Search in
+      <select aria-label="Search in (the foot)">
+        <option>Order number</option>
+        <option>Customer</option>
+      </select>
+    </label>
+    <button type="button" class="tf-btn tf-sm">Ask the server for a business key</button>
+  </div>
+
   <div class="tf-wbody">
     <section aria-labelledby="tf-ctl-section">
       <div class="tf-ext-h">

@@ -309,7 +309,8 @@
       // A step opened in *Step by step* (#2942) is the page's to write: the source is asked nothing, and the watch reads on
       // what it read. Its answer draws the step the address names.
       // Nor is a change of only the words of a search that narrows the drawn list as the reader types (#2974): the list
-      // narrows the rows it holds, and the source never sees the key.
+      // narrows the rows it holds, and the source never sees the key. Both ask that the view drawn is the answer of the
+      // address last read: it is the only proof the key is unread, so while a read is out the page reads when in doubt.
       const unread = started !== null && reads.drawn === started && (onlyPicked(started, asking!, reads.view) || onlySearched(started, asking!, reads.view));
       if (shownNow && asking !== started && !unread) {
         started = asking;
@@ -480,10 +481,7 @@
 
   /** The search that narrows the drawn list as the reader types (#2974), and the words typed in it, which its table ranks by. */
   const narrowing = $derived(narrowingSearch(view));
-  const words = new ListWords(
-    () => narrowing !== null,
-    () => narrowing,
-  );
+  const words = new ListWords(() => narrowing);
 
   /** The address `Enter` was pressed in a filter's search for (#2734), as `asking` spells it, until its answer is drawn. */
   let entered = $state<string | null>(null);

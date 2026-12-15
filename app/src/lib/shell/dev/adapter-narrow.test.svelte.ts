@@ -117,6 +117,11 @@ test("the foot says how many of the rows held match and what the server holds, a
   press(button("Ask the server for a transfer"));
   await until(() => reads.slice(before).some((read) => read.includes("ask=rail")), `a read that asks: ${JSON.stringify(reads.slice(before))}`);
   await until(() => text(foot()?.querySelector("p")) === 'The server was asked for "rail" in Key. 13 of its newest 13 match.', `the asked foot: ${text(foot())}`);
+  // Once asked, no way to ask again: and with the box cleared, the foot says only what was asked.
+  expect(() => button("Ask the server for a transfer")).toThrow();
+  typeSearch("");
+  await until(() => text(foot()?.querySelector("p")) === 'The server was asked for "rail" in Key.', `the box cleared: ${text(foot())}`);
+  typeSearch("rail");
   press(button("Show the list again"));
   await until(() => !location.hash.includes("ask="), "the ask unset");
   await until(() => text(foot()?.querySelector("p")) === "13 of the newest 39 match. The server holds 40.", `the list again: ${text(foot())}`);

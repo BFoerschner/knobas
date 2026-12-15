@@ -14,13 +14,15 @@ export class ListWords {
   entered = $state(0);
 
   /**
-   * `narrows`: whether the view drawn holds a list narrowed as the reader types. `search`: the view's search, whose
-   * `ask` and `field` the table's foot draws.
+   * `search`: the view's search whose words narrow its list as the reader types, whose `ask` and `field` the table's
+   * foot draws; `null` where the view drawn holds no such list.
    */
-  constructor(
-    readonly narrows: () => boolean,
-    readonly search: () => FilterSearch | null,
-  ) {}
+  constructor(readonly search: () => FilterSearch | null) {}
+
+  /** Whether the view drawn holds a list narrowed as the reader types. */
+  narrows(): boolean {
+    return this.search() !== null;
+  }
 
   /** `Enter` in the box. */
   enter(): void {
