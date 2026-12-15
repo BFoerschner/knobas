@@ -6,7 +6,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 
 import { PAIRED } from "./fake/views/adapter-page";
-import { openStepByStep, stepByStep, usePageHarness } from "./page-harness";
+import { openStepByStep, stepByStep, stepCalled, usePageHarness } from "./page-harness";
 
 usePageHarness();
 afterEach(() => vi.restoreAllMocks());
@@ -17,6 +17,8 @@ test("a step whose entries interleave with another's is one row, and a pick of i
   // The open row's number is marked `*`.
   expect(stepByStep().map(([number, name]) => `${number} ${name?.split(" ")[0]}`)).toEqual(["1 Berth", "2* Unlash", "3 Lift", "4 Stack"]);
   expect(stepByStep.open(), "entry 5 is Unlash's, though Lift began at 3").toBe("2");
+  // What a step called is read from its own runs: Lift's heading lies between Unlash's, and calls Restow alone.
+  expect(["1", "2", "3", "4"].map((number) => stepCalled(number).length)).toEqual([0, 0, 1, 0]);
 });
 
 test("a pick of the other step's later run opens that one", async () => {

@@ -299,7 +299,8 @@ function laneChip(lane: string, named: string): Chip {
 function withCalls(block: ViewBlock, trace: readonly Entry[], lane: string): ViewBlock {
   if (block.type !== "values_by_step") return block;
   const calls = (column: ValueColumn): ValueColumn => {
-    const entries = trace.slice(column.first, column.last + 1);
+    // Its entries, its runs where it has them (#2964).
+    const entries = (column.runs ?? [{ first: column.first, last: column.last }]).flatMap(({ first, last }) => trace.slice(first, last + 1));
     const lines = entries.filter((e) => !e.heading && (e.tone === "err" || e.tone === "warn")).map((e) => ({ tone: e.tone, text: e.text, ...(e.tone === "err" ? { chips: [laneChip(lane, e.stepName)] } : {}) }));
     return {
       ...column,

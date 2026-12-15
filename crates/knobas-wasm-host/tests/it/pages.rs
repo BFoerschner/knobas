@@ -670,6 +670,10 @@ async fn a_column_of_two_paths_at_once_crosses_as_its_runs() {
         .find(|w| w.name == "crane")
         .expect("Lift takes a crane");
     assert!(columns[2].holds(crane.entry) && !columns[1].holds(crane.entry));
+    // What a step called is read from its own runs: Lift's heading lies
+    // between Unlash's, and Lift alone calls the lane's Restow.
+    let called: Vec<usize> = columns.iter().map(|c| c.called.len()).collect();
+    assert_eq!(called, [0, 0, 1, 0]);
 }
 
 /// The *values by step* block crosses typed from a 1.14.0 component (#2862)
