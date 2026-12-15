@@ -734,7 +734,7 @@ Three blocks arrange others and draw nothing of their own. Each holds whole bloc
      {"width": {"type": "wrap", "px": 160}, "block": {"type": "text", "text": "Rail lane: a transfer starts every 90 seconds.", "markdown": false}}]}]}}
 ```
 
-The side panel's block stays in view while the main one scrolls beside it; a panel with no `width` takes knobas' own. On a window 900 px wide or less knobas stacks every arrangement in reading order: columns left to right, the panel before the main block. You cannot choose that width.
+The side panel's block stays in view while the main one scrolls beside it; a panel with no `width` takes knobas' own. On a window 900 px wide or less knobas stacks every arrangement in reading order: columns left to right, the panel before the main block. A side panel stacks so on a wide window too, inside a column say, wherever its own box cannot hold the panel, an 18 px gap and 500 px for the main block (#2914). The panel counts as its `pixels`, or a `between`'s `most`; as its `least` or 500 px, whichever is more, for a `between` with no `most`, and its `px` or 500 px for a `wrap`; and as 500 px a part for a `fraction`. So a panel of knobas' own width or of 280 px stacks in a box narrower than 798 px. You cannot choose either width.
 
 ### Sizes
 
