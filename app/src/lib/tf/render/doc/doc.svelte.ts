@@ -11,7 +11,7 @@ import { untrack } from "svelte";
 
 import { foldedTo, foldsUnder, holderOf, levelsOpen, noFolds, opening, stepLevels, visibleLines, rowOfLine, foldDepth, type FoldTable, type Folded } from "../../../render/doc-folds";
 import type { JsonQueryAnswer } from "../../../ipc/api";
-import type { Crumb, DocOpened, Picked, PartAt, QueryAnswer, ResultRow, ValueAt } from "../../../render/doc-model";
+import type { Crumb, DocOpened, Picked, PartAt, PartSpan, QueryAnswer, ResultRow, ValueAt } from "../../../render/doc-model";
 import type { DocSession } from "../../../render/doc-port";
 
 /** How many files' folds the window keeps (section 8). */
@@ -80,6 +80,8 @@ export class DocState {
   readonly visible = $derived(visibleLines(this.folds, this.folded));
   /** The picked line (from 1), 0 for none. */
   cursor = $state(0);
+  /** The 0-based character column clicked on the picked line, or `undefined` when picked by key or line alone. */
+  cursorColumn = $state<number | undefined>(undefined);
   crumbs = $state.raw<Crumb[]>([]);
   picked = $state.raw<Picked | null>(null);
   /** Folds left on another version of this file, found again here: what *Fold as before* applies. */
@@ -99,6 +101,8 @@ export class DocState {
   values = $state.raw<ReadonlyMap<number, ValueAt[]>>(new Map());
   /** The parts *Open with ›* opens, by line, read with the values (#2983): a right-click lists them at once. */
   parts = $state.raw<ReadonlyMap<number, PartAt[]>>(new Map());
+  /** Clickable column spans of parts, by line (#3021): a pointer right-click picks the innermost element synchronously. */
+  partSpans = $state.raw<ReadonlyMap<number, PartSpan[]>>(new Map());
   #valuesAsked = new Set<number>();
   /** The lines drawn last: read once the outline lands. */
   #drawn: readonly number[] = [];
@@ -139,7 +143,7 @@ export class DocState {
         if (lines.length > 0 && this.folded.size === 0) this.before = lines;
       });
     }
-    if (this.cursor > 0) this.ask(this.cursor);
+    if (this.cursor > 0) this.ask(this.cursor, this.cursorColumn);
     this.readValues(this.#drawn);
   }
 
@@ -243,12 +247,13 @@ export class DocState {
     if (next !== this.folded) this.setFolded(next);
   }
 
-  /** Picks a line, opening what hides it, and asks for the way down to it. */
-  pick(line: number): void {
+  /** Picks a line (and optional column from a pointer press), opening what hides it, and asks for the way down to it. */
+  pick(line: number, column?: number): void {
     if (line < 1) return;
     this.reach(line);
     this.cursor = line;
-    this.ask(line);
+    this.cursorColumn = column;
+    this.ask(line, column);
   }
 
   /** `↑` and `↓`: the next line on screen. */
@@ -263,10 +268,10 @@ export class DocState {
     this.pick(vis[Math.max(0, Math.min(vis.length - 1, row))]!);
   }
 
-  ask(line: number): void {
+  ask(line: number, column?: number): void {
     const asked = ++this.#atAsked;
     if (untrack(() => this.opened) === null) return;
-    void this.session.at(line).then((answer) => {
+    void this.session.at(line, column).then((answer) => {
       if (asked !== this.#atAsked) return;
       this.crumbs = answer.crumbs;
       this.picked = answer.picked;
@@ -354,6 +359,11 @@ export class DocState {
       const next = new Map(this.parts);
       for (const l of want) next.set(l, got[l] ?? []);
       this.parts = next;
+    });
+    void this.session.partSpans(want).then((got) => {
+      const next = new Map(this.partSpans);
+      for (const l of want) next.set(l, got[l] ?? []);
+      this.partSpans = next;
     });
   }
 

@@ -3,7 +3,7 @@
  * the app (`doc.worker.ts`), this thread in tests and wherever a worker cannot start. The view holds a
  * {@link DocSession} and asks it for what it draws; the first frame never waits for it.
  */
-import type { DocKind, CopyWhat, Crumb, DocCall, DocOpened, PartAt, Picked, QueryAnswer, ResultRow, ValueAt } from "./doc-model";
+import type { DocKind, CopyWhat, Crumb, DocCall, DocOpened, PartAt, PartSpan, Picked, QueryAnswer, RangeBytes, ResultRow, ValueAt } from "./doc-model";
 
 /** Runs one call of one session where the outline is kept. */
 import type { DocChanges } from "./doc-compare";
@@ -112,9 +112,9 @@ export class DocSession {
     return this.#engine(this.#id, { kind: "open", text, ...(as !== "xml" ? { as } : {}) }) as Promise<DocOpened>;
   }
 
-  /** The way down to a line, and what it holds. */
-  at(line: number): Promise<AtAnswer> {
-    return this.#engine(this.#id, { kind: "at", line }).then((r) => (r as AtAnswer | null) ?? { crumbs: [], picked: null });
+  /** The way down to a line (or column on it), and what it holds. */
+  at(line: number, column?: number): Promise<AtAnswer> {
+    return this.#engine(this.#id, { kind: "at", line, ...(column === undefined ? {} : { column }) }).then((r) => (r as AtAnswer | null) ?? { crumbs: [], picked: null });
   }
 
   /** The folds that start on these lines, named by their elements (`null` where none folds). */
@@ -147,9 +147,9 @@ export class DocSession {
     return this.#engine(this.#id, { kind: "examples" }).then((r) => (r as string[] | null) ?? []);
   }
 
-  /** *Query for elements like this*: the line's element and the one that holds it, `//PRODUCT_ID/bmecat:SUPPLIER_PID`. */
-  like(line: number): Promise<string | null> {
-    return this.#engine(this.#id, { kind: "like", line }) as Promise<string | null>;
+  /** *Query for elements like this*: the line's (or column's) element and the one that holds it, `//PRODUCT_ID/bmecat:SUPPLIER_PID`. */
+  like(line: number, column?: number): Promise<string | null> {
+    return this.#engine(this.#id, { kind: "like", line, ...(column === undefined ? {} : { column }) }) as Promise<string | null>;
   }
 
   /** The document laid out by knobas (section 6): the session goes on over it, a value still found in the file. */
@@ -158,13 +158,23 @@ export class DocSession {
   }
 
   /** The values on these lines (section 17); with `all`, any value a line holds, short ones too. */
-  values(lines: number[], all = false): Promise<Record<number, ValueAt[]>> {
-    return this.#engine(this.#id, { kind: "values", lines, all }).then((r) => (r as Record<number, ValueAt[]> | null) ?? {});
+  values(lines: number[], all = false, column?: number): Promise<Record<number, ValueAt[]>> {
+    return this.#engine(this.#id, { kind: "values", lines, all, ...(column === undefined ? {} : { column }) }).then((r) => (r as Record<number, ValueAt[]> | null) ?? {});
   }
 
-  /** The parts *Open with ›* opens on these lines (#2983). */
-  parts(lines: number[]): Promise<Record<number, PartAt[]>> {
-    return this.#engine(this.#id, { kind: "parts", lines }).then((r) => (r as Record<number, PartAt[]> | null) ?? {});
+  /** The parts *Open with ›* opens on these lines (#2983); with `column`, at that place. */
+  parts(lines: number[], column?: number): Promise<Record<number, PartAt[]>> {
+    return this.#engine(this.#id, { kind: "parts", lines, ...(column === undefined ? {} : { column }) }).then((r) => (r as Record<number, PartAt[]> | null) ?? {});
+  }
+
+  /** Clickable spans of parts on these lines (#3021), so right-click picks the innermost element synchronously. */
+  partSpans(lines: number[]): Promise<Record<number, PartSpan[]>> {
+    return this.#engine(this.#id, { kind: "partSpans", lines }).then((r) => (r as Record<number, PartSpan[]> | null) ?? {});
+  }
+
+  /** Maps a selection range in the shown text (as written or laid out) back to the file's UTF-8 bytes (#3021). */
+  range(from: number, to: number): Promise<RangeBytes | null> {
+    return this.#engine(this.#id, { kind: "range", from, to }).then((r) => (r as RangeBytes | null) ?? null);
   }
 
   /** The lines of the nodes these paths name (libxml2's findings): -1 where none. */
@@ -172,9 +182,9 @@ export class DocSession {
     return this.#engine(this.#id, { kind: "places", paths }).then((r) => (Array.isArray(r) ? (r as number[]) : paths.map(() => -1)));
   }
 
-  /** The element on a line, as names with their namespaces from the root down. */
-  names(line: number): Promise<{ ns: string; local: string; line: number }[]> {
-    return this.#engine(this.#id, { kind: "names", line }).then((r) => (Array.isArray(r) ? (r as { ns: string; local: string; line: number }[]) : []));
+  /** The element on a line (or at `column`), as names with their namespaces from the root down. */
+  names(line: number, column?: number): Promise<{ ns: string; local: string; line: number }[]> {
+    return this.#engine(this.#id, { kind: "names", line, ...(column === undefined ? {} : { column }) }).then((r) => (Array.isArray(r) ? (r as { ns: string; local: string; line: number }[]) : []));
   }
 
   close(): void {

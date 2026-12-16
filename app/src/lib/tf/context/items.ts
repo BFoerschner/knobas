@@ -268,11 +268,12 @@ export function searchable(text: string): boolean {
 /**
  * The menu for `thing` (or none) and the words selected where the press was (or none), in the order it is drawn. `opens`
  * are an area's parts (`opensArea`): their *Open with ›* follows the thing's first group, and a `value` thing's own
- * parts win over them.
+ * parts win over them unless text is selected at the press (a selection wins, #3021).
  */
 export function menuFor(thing: Thing | null, selection: string | null, ctx: MenuContext, facts: MenuFacts = {}, opens: readonly Opens[] = []): Entry[] {
-  const mine = thing === null ? [] : thingEntries(thing, ctx, facts);
-  const area = opens.length === 0 || (thing?.kind === "value" && thing.opens.length > 0) ? [] : openWithItems(opens, ctx);
+  const pickArea = selection !== null && opens.length > 0 && thing?.kind === "value";
+  const mine = thing === null ? [] : thingEntries(pickArea ? { ...thing, opens } : thing, ctx, facts);
+  const area = opens.length === 0 || thing?.kind === "value" ? [] : openWithItems(opens, ctx);
   const cut = mine.findIndex((entry) => "rule" in entry);
   const own = area.length === 0 ? mine : mine.length === 0 ? area : cut === -1 ? [...mine, RULE, ...area] : [...mine.slice(0, cut), RULE, ...area, ...mine.slice(cut)];
   if (selection === null) return own;

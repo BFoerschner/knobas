@@ -41,7 +41,7 @@
   import { placeOf as placeInCode } from "./selected-lines";
   import { piecesOf, type Link } from "../../render/doc-links";
   import type { Opens } from "../../render/open-with";
-  import { opensArea } from "../context/thing";
+  import { opensArea, selectionAt } from "../context/thing";
 
 
   let {
@@ -301,6 +301,11 @@
     jump(event.shiftKey ? -1 : 1);
   }
 
+  /** The file's lines as already split here, so callers place a column without splitting the text again. */
+  export function lineList(): readonly string[] {
+    return lines;
+  }
+
   /** Line `n` (from 1) into view, drawn if the window left it out; `centre` puts it in the middle. */
   export function reveal(n: number, centre = true) {
     win.reveal(rowOf(n));
@@ -349,7 +354,7 @@
   const area = opensArea((node, selection) => {
     const take = opens;
     if (take === null || code === null) return [];
-    if (selection !== null && !selection.isCollapsed && selection.rangeCount > 0) {
+    if (selection !== null && !selection.isCollapsed && selection.rangeCount > 0 && selectionAt(node, selection) !== null) {
       const first = selection.getRangeAt(0);
       const last = selection.getRangeAt(selection.rangeCount - 1);
       const a = placeOf(first.startContainer, first.startOffset);

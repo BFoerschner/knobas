@@ -423,11 +423,11 @@ export class DocCheck {
     stopped.delete(this.key);
   }
 
-  /** The declaration of the element on a line, from the schema's set (section 26). */
-  async declarationOf(line: number, doc: DocSession): Promise<(PageAnswer & { found: number }) | null> {
+  /** The declaration of the element on a line (or at `column`), from the schema's set (section 26). */
+  async declarationOf(line: number, doc: DocSession, column?: number): Promise<(PageAnswer & { found: number }) | null> {
     const port = this.port;
     if (port === null || this.head.k !== "checked") return null;
-    const names = await doc.names(line);
+    const names = await doc.names(line, column);
     if (names.length === 0) return null;
     return port.declOf(names.map(({ ns, local }) => ({ ns, local })));
   }
