@@ -1,0 +1,82 @@
+# Per-leg manifest update and (for pre-releases) publish, called from
+# `release.yml` as soon as each `bundle-*` leg finishes.
+#
+# All three legs share one `concurrency` group keyed on the tag with
+# `cancel-in-progress: false` (distinct from `release.yml`'s top-level
+# `release-<tag>` group), so two legs never rewrite `latest.json` at once.
+# If a third leg enters while one is running and one is pending, GitHub
+# replaces the older pending job with the newer one; that is safe because
+# every leg's `bundle-*` already uploaded its artifacts and `.sig` files
+# before its `publish-*` queued, and `publish` regenerates `latest.json` from
+# everything the release then holds and runs idempotent `gh release edit`.
+name: release-publish
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release tag whose latest.json (and pre-release state) to update
+        required: true
+        type: string
+      signing:
+        description: Whether update signing is enabled for this release
+        required: true
+        type: boolean
+      prerelease:
+        description: Whether this tag is a pre-release (published per leg)
+        required: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: release-publish-${{ inputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - if: inputs.signing
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+
+      # One manifest for the release, in the official updater's static format,
+      # regenerated from every signed artifact the release currently holds.
+      # For a full release this writes into the draft (a draft's files answer
+      # 404 without a token, so the update is offered only once published by
+      # hand). For a pre-release this runs before the publish step below, so
+      # `latest.json` is already attached the moment the release goes public;
+      # later legs and single-platform re-runs rewrite it and keep earlier
+      # platforms' entries.
+      - name: Write latest.json
+        if: inputs.signing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sigs"
+          gh release download "$TAG" --pattern '*.sig' --dir "$RUNNER_TEMP/sigs" || true
+          gh release view "$TAG" --json assets > "$RUNNER_TEMP/assets.json"
+          if scripts/update-manifest.sh "$TAG" "$RUNNER_TEMP/sigs" "$RUNNER_TEMP/assets.json" > "$RUNNER_TEMP/latest.json"; then
+            gh release upload "$TAG" "$RUNNER_TEMP/latest.json" --clobber
+          else
+            echo "::warning::no signed artifact in $TAG: it carries no latest.json and is never offered as an update."
+            gh release delete-asset "$TAG" latest.json --yes || true
+          fi
+
+      # Pre-releases (tags with `-`) go public as soon as the first leg
+      # succeeds so one stalled or failing platform never holds back the
+      # others. Full releases stay a draft for a person to publish by hand.
+      # Idempotent when a later leg or single-platform re-run runs on an
+      # already-published pre-release; leaves notes and assets untouched.
+      - name: Publish pre-release
+        if: inputs.prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: gh release edit "$TAG" --draft=false --prerelease --latest=false

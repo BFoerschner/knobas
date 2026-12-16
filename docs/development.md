@@ -151,33 +151,54 @@ fetch script first; without it the bundle still works and downloads on a
 machine's first start. Moving to another PostgreSQL version is
 `PG_VERSION_REQ` in `knobas-db` plus the three lines of `archives.sha256`.
 
-The workflow creates the release as a draft. Its body is only the note on
-unsigned bundles; the patch notes are written by hand. Before publishing, put
-a `## What's new in vX.Y.Z` section above that note, with a `---` between
-them: one bold heading per spec or theme that shipped since the last tag, with
-bullets saying what changed for the user and the PR or spec numbers, then
-**Fixes**. `git log <last tag>..<tag> --oneline` lists what shipped, and the
-last release's body (`gh release view <last tag>`) shows the form. Write them
-with `gh release edit <tag> --notes-file <file>`. Then publish
-(`--draft=false --latest`) once the legs you wanted have finished. Nothing is
-signed. macOS reports the app as damaged until
-you run `xattr -dr com.apple.quarantine /Applications/knobas.app`, and Windows
-shows a SmartScreen warning. The Linux artifacts carry the runner's glibc
-floor.
+Each platform runs as an independent leg (`bundle-macos` → `publish-macos`,
+`bundle-windows` → `publish-windows`, `bundle-linux` → `publish-linux`), each
+needing only `draft`, so a stalled or failing runner on one platform never holds
+back the others. When a leg succeeds, its `publish-*` job (serialized per tag in
+`release-publish.yml`) regenerates `latest.json` from everything the release
+then holds.
+
+`draft` creates the release as a draft (or reuses an existing release untouched)
+whose body is only the note on unsigned bundles; the patch notes are written by
+hand. Put a `## What's new in vX.Y.Z` section above that note, with a `---`
+between them: one bold heading per spec or theme that shipped since the last
+tag, with bullets saying what changed for the user and the PR or spec numbers,
+then **Fixes**. `git log <last tag>..<tag> --oneline` lists what shipped, and
+the last release's body (`gh release view <last tag>`) shows the form. Write
+them with `gh release edit <tag> --notes-file <file>`.
+
+- **Pre-releases** (tags containing `-`, such as `v3.4.0-rc11`): each
+  `publish-*` leg publishes the release immediately
+  (`gh release edit <tag> --draft=false --prerelease --latest=false`), so users
+  on *Pre-release builds* receive whichever platforms succeeded without waiting
+  on a stalled or failed leg. Patch notes are still written by hand and may come
+  after the pre-release is already public. Re-running a missing platform
+  (`-f platforms=macos`) uploads its files into the published pre-release and
+  rewrites `latest.json` while keeping the other platforms' entries.
+- **Full releases** (no `-` in the tag): the release stays a draft with
+  `latest.json` updated per leg inside it. Write the patch notes, then publish
+  by hand (`--draft=false --latest`) once the legs you wanted have finished.
+
+Nothing is signed. macOS reports the app as damaged until you run
+`xattr -dr com.apple.quarantine /Applications/knobas.app`, and Windows shows a
+SmartScreen warning. The Linux artifacts carry the runner's glibc floor.
 
 ### Update signing
 
 knobas updates itself from its releases (ADR-0052, `docs/decisions/2026-11-21-knobas-updates-itself.md`). A release
 it offers carries one minisign `.sig` beside each artifact, the Mac bundle as `knobas_<version>_aarch64.app.tar.gz`,
-and a `latest.json`, all written into the draft by `release.yml`: `scripts/pack-mac-update.sh`,
-`scripts/sign-update-artifacts.sh` (the Tauri CLI's signer, then `knobas-update-verify` against the two committed
-public keys) and the `manifest` job (`scripts/update-manifest.sh`). Those steps run only when the repository has the
-secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; without them a release builds and
-publishes as before and is never offered as an update.
+and a `latest.json`, all written by `release.yml` (`release-bundle.yml` and `release-publish.yml`):
+`scripts/pack-mac-update.sh`, `scripts/sign-update-artifacts.sh` (the Tauri CLI's signer, then `knobas-update-verify`
+against the two committed public keys) and each leg's `publish-*` job (`scripts/update-manifest.sh`). Those steps run
+only when the repository has the secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; without
+them a release builds and publishes as before and is never offered as an update.
 
-Publishing is what offers an update: a draft's files answer 404 without a token. `--draft=false --latest` reaches
-everyone on *Releases*, `--draft=false --prerelease --latest=false` everyone on *Pre-release builds*. A pre-release not
-meant for that channel stays a draft. A release published without `latest.json` is never offered.
+Publishing is what offers an update: a draft's files answer 404 without a token. For a pre-release, `publish-*` writes
+`latest.json` and publishes (`--draft=false --prerelease --latest=false`) as soon as the first leg finishes, offering
+that platform to everyone on *Pre-release builds* right away; later legs and single-platform re-runs rewrite
+`latest.json` from all uploaded assets, keeping earlier platforms' entries. A full release stays a draft until
+published by hand (`--draft=false --latest`) to reach everyone on *Releases*. A release published without `latest.json`
+is never offered.
 
 The two key pairs are Björn's, made by hand (`node app/node_modules/@tauri-apps/cli/tauri.js signer generate -w
 <file>`); the primary's private half and password are the two secrets, the spare's stays in his password manager, and
