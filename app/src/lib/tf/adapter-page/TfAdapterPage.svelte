@@ -191,9 +191,14 @@
   }
   /**
    * What the page draws, from the held answer and the source (`reads.svelte.ts`). An address a row of the drawn call tree
-   * leads to keeps the drawn view until its own answer lands, as a tab does (#2982): the tree stands, and the block with it.
+   * leads to moves the mark at once and keeps the drawn tree across the mirror draw until the source answers (#2982, #3035).
    */
-  const reads = new PageReads(untrack(() => ports), unsaved, (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true);
+  const reads = new PageReads(
+    untrack(() => ports),
+    unsaved,
+    (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
+    (to) => trees.get(to[0])?.mark(to[1].path),
+  );
 
   /**
    * The address to read, as its source and its address in one string: a new route that names the same address (the
@@ -932,7 +937,7 @@
         <p class="tf-cfail">{source?.display_name || sourceId} has no page {page?.name}.</p>
       {:else if view !== null}
         <!-- The held line under the head (ADR-0042): from when what is drawn is, and that the source is read behind it, or why it did not answer. -->
-        {@const note = { heldAt: reads.heldAt, source: source?.display_name || sourceId || "", failed: reads.failed, synced: reads.synced }}
+        {@const note = { heldAt: reads.heldAt, source: source?.display_name || sourceId || "", failed: reads.failed, synced: reads.synced, reading: reads.reading }}
         {#if !headed}<div class="tf-acts tf-live-bar">{@render live()}</div><TfHeldNote {...note} />{/if}
         {#each view.sections.filter((one) => !one.deferred) as shown, n (shown.id)}
           <section aria-label={shown.title} data-section={shown.id}>

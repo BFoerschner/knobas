@@ -77,10 +77,12 @@
 
   // Drawn for a tree first, `here` comes into view inside the block; drawn again, the block stands at the scroll kept.
   // Moved to another `here`, the block keeps its scroll and brings the new mark in only where it is out of view, and a
-  // press that left keeps the block where it stood in the page.
+  // press that left keeps the block where it stood in the page across both the mirror draw and the source answer (#3035).
   let placedHere: string | null | undefined = undefined;
   $effect(() => {
     const here = keep.state.here;
+    const drawn = host.drawn?.() ?? null;
+    const synced = host.synced?.() ?? false;
     void lines;
     if (box === null) return;
     untrack(() => {
@@ -92,15 +94,16 @@
         box!.scrollTop = keep.scroll;
       } else if (here !== placedHere) {
         bringIn(here, true);
+        keep.scroll = box!.scrollTop;
       }
       placedHere = here;
       const anchor = keep.anchor;
       const page = scroller();
       if (anchor !== null && page !== null && here !== null) {
-        keep.anchor = null;
+        if (host.drawn === undefined || (drawn !== anchor.from && !synced)) keep.anchor = null;
         void tick().then(() => {
           if (box === null) return;
-          const moved = box.getBoundingClientRect().top - page.getBoundingClientRect().top - anchor;
+          const moved = box.getBoundingClientRect().top - page.getBoundingClientRect().top - anchor.top;
           if (moved !== 0) page.scrollTop += moved;
         });
       }
@@ -121,7 +124,9 @@
   /** A press that leaves by a row's link: the block's place in the page is noted, to stand there on the next address. */
   function leaving() {
     const page = scroller();
-    if (box !== null && page !== null) keep.anchor = box.getBoundingClientRect().top - page.getBoundingClientRect().top;
+    if (box !== null && page !== null) {
+      keep.anchor = { top: box.getBoundingClientRect().top - page.getBoundingClientRect().top, from: host.drawn?.() ?? null };
+    }
   }
 
   /**

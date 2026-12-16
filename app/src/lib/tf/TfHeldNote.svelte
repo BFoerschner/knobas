@@ -20,15 +20,26 @@
     source,
     failed = null,
     synced = false,
+    reading = false,
   }: {
     heldAt: string | null | undefined;
     source: string;
     failed?: string | null;
     /** What is drawn is an adapter page's draw from the mirror, as of the sync at `heldAt` (#2738). */
     synced?: boolean;
+    /** Another address is being read from the source while the previous view stays drawn (#3035). */
+    reading?: boolean;
   } = $props();
 
-  const line = $derived(synced ? syncedLine(heldAt, source, failed) : heldLine(heldAt, source, failed));
+  const line = $derived(
+    reading && failed === null
+      ? source === ""
+        ? "Reading…"
+        : `Reading ${source}…`
+      : synced
+        ? syncedLine(heldAt, source, failed)
+        : heldLine(heldAt, source, failed),
+  );
   /** Whether the line has been drawn here: its room is kept from then on. */
   let drawn = $state(false);
   $effect.pre(() => {
