@@ -1,6 +1,17 @@
-# The release build: for one tag, a macOS `.dmg`, a Windows `.exe`/`.msi`, and
-# a Linux `.deb`/`.rpm`/`.AppImage`; then the README's screenshots, shot from the
+# The release build: for one tag, three independent platform legs -- macOS
+# (`.dmg`), Windows (`.exe`/`.msi`), and Linux (`.deb`/`.rpm`/`.AppImage`) --
+# each needing only `draft` so a stalled or failing runner on one platform
+# never holds back the others; then the README's screenshots, shot from the
 # same tag and committed to `main`.
+#
+# As each leg succeeds, its `publish-*` job (serialized per tag in
+# `release-publish.yml`) rewrites `latest.json` from everything the release
+# then holds. For a pre-release (a tag with `-`), each `publish-*` job also
+# publishes the release immediately so users on *Pre-release builds* get the
+# platforms that built; patch notes can be edited in afterwards, and a later
+# single-platform re-run (`-f platforms=macos`) adds the missing platform and
+# updates `latest.json` without losing the others. A full release stays a draft
+# until published by hand.
 #
 # It does not gate anything and it is not a backstop: the gate is still a local
 # `just check` (`working-model.md` review-economics rule 4). Its whole job is to
@@ -41,8 +52,9 @@ on:
         type: choice
         options: [all, macos, windows, linux]
 
-# The bundle jobs upload assets to the release the `draft` job creates, which
-# `contents: read` cannot do. Nothing else here writes.
+# The bundle jobs upload assets to the release `draft` creates, and the publish
+# jobs write `latest.json` and (for pre-releases) publish it; `contents: read`
+# cannot do either. Nothing else here writes.
 permissions:
   contents: write
 
@@ -60,7 +72,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
-      matrix: ${{ steps.plan.outputs.matrix }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      macos: ${{ steps.plan.outputs.macos }}
+      windows: ${{ steps.plan.outputs.windows }}
+      linux: ${{ steps.plan.outputs.linux }}
       signing: ${{ steps.signing.outputs.on }}
     steps:
       # `github.ref_name` is the *branch* this was dispatched from, never the
@@ -79,20 +94,31 @@ jobs:
           esac
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-          case "$INPUT_PLATFORMS" in
-            macos)   os='["macos-latest"]' ;;
-            windows) os='["windows-latest"]' ;;
-            linux)   os='["ubuntu-latest"]' ;;
-            *)       os='["macos-latest", "windows-latest", "ubuntu-latest"]' ;;
+          case "$tag" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *)   echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
           esac
-          echo "matrix={\"os\": $os}" >> "$GITHUB_OUTPUT"
+
+          macos=false
+          windows=false
+          linux=false
+          case "$INPUT_PLATFORMS" in
+            macos)   macos=true ;;
+            windows) windows=true ;;
+            linux)   linux=true ;;
+            all)     macos=true; windows=true; linux=true ;;
+            *)       echo "::error::unknown platforms '$INPUT_PLATFORMS'"; exit 1 ;;
+          esac
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          echo "linux=$linux" >> "$GITHUB_OUTPUT"
 
       # Whether this release carries update artifacts (ADR-0052,
       # docs/decisions/2026-11-21-knobas-updates-itself.md): only when the
       # repository has the signing secret. A `secrets` value cannot stand in an
-      # `if:`, so it is read here once and every update step and the manifest
-      # job ask this output. Without the secret the run builds and publishes
-      # exactly as before, and the release is never offered as an update.
+      # `if:`, so it is read here once and every bundle and publish leg asks
+      # this output. Without the secret the run builds and publishes exactly as
+      # before, and the release is never offered as an update.
       - id: signing
         name: Is the update signing key set?
         env:
@@ -132,10 +158,12 @@ jobs:
             exit 1
           fi
 
-      # Draft, not published: the assets arrive over the next several minutes
-      # from two jobs that can fail independently, and a published release that
-      # is missing its Windows half is worse than one nobody can see yet.
-      # Publishing is a click once both halves are attached.
+      # Always created as a draft first so no empty release is ever visible.
+      # For a pre-release, the first `publish-*` leg to finish publishes it;
+      # for a full release, it stays a draft until a person publishes it by
+      # hand. If the release already exists (a draft or an already-published
+      # pre-release receiving a re-run leg), leave it alone so its notes,
+      # state and other platforms' files stay intact.
       #
       # `--verify-tag` is why a typo'd tag cannot conjure a release out of a ref
       # that does not exist.
@@ -177,266 +205,86 @@ jobs:
           NOTES
           )"
 
-  bundle:
+  # Three independent platform legs, each needing only `draft`, so a runner
+  # queue stall or compile failure on one platform never holds back the others.
+  # All three share `.github/workflows/release-bundle.yml`; `platforms` picks
+  # which legs run.
+  bundle-macos:
     needs: draft
-    strategy:
-      # A Windows compile failure must not take the macOS dmg down with it.
-      # This is the first time knobas has been built for Windows at all -- the
-      # keyring store, the notifier and the embedded-Postgres downloader each
-      # have a Windows path no machine has yet compiled -- so the asymmetric
-      # outcome is the expected one for a while.
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.draft.outputs.matrix) }}
-    runs-on: ${{ matrix.os }}
-    # A cold macOS run compiles the workspace and downloads two bundler
-    # toolchains. What this bounds is the run that is stuck rather than slow,
-    # which would otherwise sit on GitHub's 6-hour default -- at 10x billing.
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.draft.outputs.tag }}
+    if: ${{ needs.draft.outputs.macos == 'true' }}
+    uses: ./.github/workflows/release-bundle.yml
+    with:
+      tag: ${{ needs.draft.outputs.tag }}
+      os: macos-latest
+      signing: ${{ needs.draft.outputs.signing == 'true' }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-      # Same reasoning as `check.yml`: `rust-toolchain.toml` is the single
-      # toolchain knob, read rather than restated, so a release can never be
-      # built by a compiler nobody develops against. cargo would honor the file
-      # on its own; installing up front keeps the fetch out of the build's
-      # timing and its logs.
-      - id: toolchain
-        name: Read the pinned toolchain
-        shell: bash
-        run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-          test -n "$channel"
-          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+  bundle-windows:
+    needs: draft
+    if: ${{ needs.draft.outputs.windows == 'true' }}
+    uses: ./.github/workflows/release-bundle.yml
+    with:
+      tag: ${{ needs.draft.outputs.tag }}
+      os: windows-latest
+      signing: ${{ needs.draft.outputs.signing == 'true' }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (same commit as master)
-        with:
-          toolchain: ${{ steps.toolchain.outputs.channel }}
+  bundle-linux:
+    needs: draft
+    if: ${{ needs.draft.outputs.linux == 'true' }}
+    uses: ./.github/workflows/release-bundle.yml
+    with:
+      tag: ${{ needs.draft.outputs.tag }}
+      os: ubuntu-latest
+      signing: ${{ needs.draft.outputs.signing == 'true' }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Both matrix legs are the same job id, so name the runner in the key
-          # explicitly rather than trusting the default key's composition to
-          # separate them: a macOS leg restoring a Windows `target/` is a
-          # confusing failure to read, and this costs one string.
-          key: ${{ matrix.os }}
+  # Per-platform manifest update and (for pre-releases) publish: each runs as
+  # soon as its own `bundle-*` succeeds, without waiting on the other two legs.
+  # All three share `.github/workflows/release-publish.yml`, whose concurrency
+  # group `release-publish-<tag>` (`cancel-in-progress: false`) ensures two
+  # legs never rewrite `latest.json` at once.
+  publish-macos:
+    needs: [draft, bundle-macos]
+    if: ${{ needs.draft.result == 'success' && needs.bundle-macos.result == 'success' && (needs.draft.outputs.signing == 'true' || needs.draft.outputs.prerelease == 'true') }}
+    uses: ./.github/workflows/release-publish.yml
+    with:
+      tag: ${{ needs.draft.outputs.tag }}
+      signing: ${{ needs.draft.outputs.signing == 'true' }}
+      prerelease: ${{ needs.draft.outputs.prerelease == 'true' }}
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+  publish-windows:
+    needs: [draft, bundle-windows]
+    if: ${{ needs.draft.result == 'success' && needs.bundle-windows.result == 'success' && (needs.draft.outputs.signing == 'true' || needs.draft.outputs.prerelease == 'true') }}
+    uses: ./.github/workflows/release-publish.yml
+    with:
+      tag: ${{ needs.draft.outputs.tag }}
+      signing: ${{ needs.draft.outputs.signing == 'true' }}
+      prerelease: ${{ needs.draft.outputs.prerelease == 'true' }}
 
-      # Tauri's Linux prerequisites, and this is the *bundling* set, which is
-      # strictly larger than the one `check.yml` installs -- that file says so
-      # in as many words ("The bundling-only ones (librsvg2-dev and friends) are
-      # left out: `tauri build` never runs here"). It does now, so they are here:
-      # `librsvg2-dev` renders the icon, and `patchelf` is what the AppImage
-      # bundler rewrites the interpreter path with. The `-dev` webkit and
-      # appindicator packages are what wry and the tray link against. `rpm`
-      # and `cpio` build nothing: `scripts/check-bundled-postgres.sh` opens the
-      # `.rpm` with them, below.
-      - name: Install Tauri's Linux bundling dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            libxdo-dev \
-            librsvg2-dev \
-            patchelf \
-            rpm \
-            cpio
-
-      # `tauri build` runs `npm run build` itself (tauri.conf.json's
-      # `beforeBuildCommand`), but nothing installs the modules that command and
-      # the Tauri CLI both live in. `just deps` is what does this locally.
-      - name: Install the frontend's dependencies
-        shell: bash
-        run: cd app && npm ci
-
-      # The PostgreSQL this platform's installers carry
-      # (docs/decisions/2026-11-14-knobas-ships-its-postgresql.md): the upstream
-      # archive, checked against the SHA-256 pinned in
-      # `crates/knobas-app/postgresql/archives.sha256`, repacked without the
-      # GPL and GNU files `crates/knobas-db/left-out.txt` names (#2642; Python's
-      # standard library, on every runner), checked against `bundled.sha256`,
-      # and put beside them, where `bundle.resources` picks the folder up.
-      # Before `tauri build`, which would bundle the folder without it and say
-      # nothing.
-      - name: Stage the PostgreSQL archive
-        shell: bash
-        run: scripts/fetch-postgres.sh
-
-      # The decompiler the JAR view's *Decompile* runs with a Java the machine
-      # has (docs/decisions/2026-11-18-a-jar-is-drawn-as-its-contents.md):
-      # Vineflower's jar, checked against `crates/knobas-app/decompiler/vineflower.sha256`.
-      - name: Stage the decompiler
-        shell: bash
-        run: scripts/fetch-vineflower.sh
-
-      # The Tauri CLI is a devDependency of `app/` and has to run from the crate
-      # that owns `tauri.conf.json`. `just dev` bridges that by putting
-      # `app/node_modules/.bin` on PATH; **do not copy that here.** This
-      # workflow's first run died on it:
-      #
-      #   Error: Cannot find module
-      #   'A:\knobas\knobas\app\node_modules\@tauri-apps\cli\tauri.js'
-      #
-      # `$GITHUB_WORKSPACE` on a Windows runner is `D:\a\knobas\knobas`, and a
-      # Windows path put through a bash string loses its backslashes -- `D:\a`
-      # arrived as `A:`. `:` is not the PATH separator there either. Calling the
-      # CLI's entry point on a *relative* path has neither a drive letter nor a
-      # separator in it, so the one line serves both runners.
-      - name: tauri build
-        shell: bash
-        env:
-          # The AppImage bundler downloads `linuxdeploy` as an AppImage and runs
-          # it, which normally means mounting it through FUSE -- and a GitHub
-          # runner has no FUSE. This tells every AppImage in the chain to unpack
-          # itself into a temp directory and exec from there instead. It is read
-          # only by AppImage runtimes, so it is inert on the other two runners.
-          APPIMAGE_EXTRACT_AND_RUN: 1
-        run: |
-          cd crates/knobas-app
-          node ../../app/node_modules/@tauri-apps/cli/tauri.js build
-
-      # An installer without the archive installs and runs: it downloads
-      # PostgreSQL on a machine's first start, 15 s of it on Windows and no
-      # start at all without a network, and nothing else here would notice.
-      # So each bundle is opened with its own format's tool and the archive in
-      # it hashed against the pin and listed for GPL files, before anything is
-      # uploaded.
-      - name: Every bundle carries PostgreSQL
-        if: runner.os != 'Windows'
-        shell: bash
-        run: scripts/check-bundled-postgres.sh
-
-      # The AppImage carries GTK, WebKitGTK and their libraries, mostly LGPL, which Björn kept on the
-      # condition that each one's exact source is listed next to the release (#2642,
-      # docs/decisions/2026-11-14-knobas-ships-its-postgresql.md, *LGPL libraries knobas keeps*). Only this
-      # machine's dpkg knows which package and version linuxdeploy copied each file from, so the list is
-      # written here and uploaded with the bundles. The script fails on an AppImage it cannot open.
-      - name: List the AppImage's libraries and their source
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          shopt -s nullglob
-          images=(target/release/bundle/appimage/*.AppImage)
-          if [ ${#images[@]} -ne 1 ]; then echo "::error::expected one AppImage, found ${#images[@]}"; exit 1; fi
-          scripts/lgpl-sources.sh "${images[0]}" > "${images[0]}.LGPL-SOURCES.md"
-          grep -c 'launchpad.net/ubuntu/+source/' "${images[0]}.LGPL-SOURCES.md"
-
-      # `msiexec /a` and 7-Zip, from PowerShell: a `/a` put through Git Bash
-      # arrives as a path.
-      - name: Both Windows installers carry PostgreSQL
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/check-bundled-postgres.ps1
-
-      # The Mac's update artifact (docs/decisions/2026-11-21-knobas-updates-itself.md): the bundle as a tar.gz,
-      # which a running knobas unpacks and swaps in. The script fails unless the archive holds the PostgreSQL
-      # archive too, as every other bundle is checked to. Only with the signing secret.
-      - name: Pack the app for updates
-        if: runner.os == 'macOS' && needs.draft.outputs.signing == 'true'
-        shell: bash
-        env:
-          TAG: ${{ needs.draft.outputs.tag }}
-        run: scripts/pack-mac-update.sh "${TAG#v}"
-
-      # One .sig beside every artifact, by the Tauri CLI's signer, then each checked by the verifier knobas
-      # itself uses against the two public keys in the tree; a build that trusts any other key fails here.
-      # Only with the signing secret.
-      - name: Sign the update artifacts
-        if: needs.draft.outputs.signing == 'true'
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: scripts/sign-update-artifacts.sh
-
-      # A `gh release upload` given a glob that matched nothing succeeds,
-      # silently, and the release is short an installer nobody notices until
-      # they go looking for it. Resolve the globs first and refuse an empty
-      # match -- the same guard `check.yml` puts on its cache key, for the same
-      # reason: the failure mode is a green run that did not do the work.
-      #
-      # `"targets": "all"` in tauri.conf.json is what decides this list: dmg on
-      # macOS; both installers on Windows -- NSIS (`-setup.exe`) and WiX
-      # (`.msi`), whose toolchains the Tauri CLI downloads itself; and all three
-      # Linux formats, the AppImage being the one that needs no package manager.
-      # With the signing secret, the Mac's `.app.tar.gz` and every listed file's
-      # `.sig` go too, and a list in which an artifact has no `.sig` is refused.
-      - name: Upload the bundles
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.draft.outputs.tag }}
-          SIGNING: ${{ needs.draft.outputs.signing }}
-        run: |
-          shopt -s nullglob
-          case "$RUNNER_OS" in
-            macOS)   files=(target/release/bundle/dmg/*.dmg)
-                     if [ "$SIGNING" = true ]; then files+=(target/release/bundle/macos/*.app.tar.gz); fi ;;
-            Windows) files=(target/release/bundle/nsis/*.exe target/release/bundle/msi/*.msi) ;;
-            Linux)   files=(target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm target/release/bundle/appimage/*.AppImage) ;;
-            *)       echo "::error::no artifact patterns for $RUNNER_OS"; exit 1 ;;
-          esac
-          if [ ${#files[@]} -eq 0 ]; then
-            echo "::error::tauri build produced no bundle matching the patterns for $RUNNER_OS. What it did produce:"
-            find target/release/bundle -maxdepth 2 -type f 2>/dev/null || echo "  (no target/release/bundle at all)"
-            exit 1
-          fi
-          if [ "$SIGNING" = true ]; then
-            for f in "${files[@]}"; do
-              if [ ! -s "$f.sig" ]; then echo "::error::$f has no $f.sig"; exit 1; fi
-              files+=("$f.sig")
-            done
-          fi
-          printf 'uploading %s\n' "${files[@]}"
-          gh release upload "$TAG" "${files[@]}" --clobber
-          # The AppImage's source list goes up after the check above, which wants a `.sig` beside every
-          # file it uploads; the list is a notice, not an update artifact, and carries none.
-          if [ "$RUNNER_OS" = Linux ]; then
-            gh release upload "$TAG" target/release/bundle/appimage/*.AppImage.LGPL-SOURCES.md --clobber
-          fi
-
-  # One manifest for the release, in the official updater's static format, from the signatures the legs
-  # uploaded. Written into the draft: a draft's files answer 404 without a token, so the update is offered
-  # the moment the release is published and never before. A leg that failed has no entry, and its platform
-  # is not offered. A re-run of one leg writes it again from everything the release then holds. Only with
-  # the signing secret (the `draft` job's `signing` output).
-  manifest:
-    needs: [draft, bundle]
-    if: ${{ !cancelled() && needs.draft.result == 'success' && needs.draft.outputs.signing == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.draft.outputs.tag }}
-      - name: Write latest.json
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.draft.outputs.tag }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/sigs"
-          gh release download "$TAG" --pattern '*.sig' --dir "$RUNNER_TEMP/sigs" || true
-          gh release view "$TAG" --json assets > "$RUNNER_TEMP/assets.json"
-          if scripts/update-manifest.sh "$TAG" "$RUNNER_TEMP/sigs" "$RUNNER_TEMP/assets.json" > "$RUNNER_TEMP/latest.json"; then
-            gh release upload "$TAG" "$RUNNER_TEMP/latest.json" --clobber
-          else
-            echo "::warning::no signed artifact in $TAG: it carries no latest.json and is never offered as an update."
-            gh release delete-asset "$TAG" latest.json --yes || true
-          fi
+  publish-linux:
+    needs: [draft, bundle-linux]
+    if: ${{ needs.draft.result == 'success' && needs.bundle-linux.result == 'success' && (needs.draft.outputs.signing == 'true' || needs.draft.outputs.prerelease == 'true') }}
+    uses: ./.github/workflows/release-publish.yml
+    with:
+      tag: ${{ needs.draft.outputs.tag }}
+      signing: ${{ needs.draft.outputs.signing == 'true' }}
+      prerelease: ${{ needs.draft.outputs.prerelease == 'true' }}
 
   # The README's pictures, redrawn from the tag and committed to `main`
-  # (docs/development.md, *README screenshots*). After the bundles, so a release
-  # that did not build changes no README; before the publish click, so the README
-  # is already right when the release goes out. A dispatch is still the only
-  # trigger: this is a job in the release run, under the manual-only rule above.
+  # (docs/development.md, *README screenshots*). Runs once the requested bundle
+  # legs have each finished or failed (not cancelled) and at least one built, so
+  # a release that did not build at all changes no README, and a skipped or
+  # failed leg never blocks it. For a full release this finishes before the
+  # publish click, so the README is already right when the release goes out.
+  # A dispatch is still the only trigger: this is a job in the release run,
+  # under the manual-only rule above.
   #
   # Linux because it is the cheap runner, and the app's fonts are its own (npm
   # packages), so the pictures do not depend on what the runner has installed. No
@@ -444,7 +292,8 @@ jobs:
   # A step that no longer finds its button fails this job and leaves the README's
   # pictures as they were; the installers are already uploaded by then.
   readme:
-    needs: [draft, bundle]
+    needs: [draft, bundle-macos, bundle-windows, bundle-linux]
+    if: ${{ !cancelled() && needs.draft.result == 'success' && (needs.bundle-macos.result == 'success' || needs.bundle-windows.result == 'success' || needs.bundle-linux.result == 'success') }}
     runs-on: ubuntu-latest
     # The shots take about 3 minutes. What this bounds is a stuck dev server or Chrome.
     timeout-minutes: 20
