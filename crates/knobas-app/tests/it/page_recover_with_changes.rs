@@ -61,7 +61,8 @@ fn recovered(item: &str, id: &str, fields: &[FormField], changed: &[(&str, &str)
             .iter()
             .filter(|field| !matches!(field.kind, FormKind::LooseFile { .. }))
             .map(|field| {
-                let (FormKind::Text { value } | FormKind::LongText { value }) = &field.kind else {
+                let (FormKind::Text { value, .. } | FormKind::LongText { value, .. }) = &field.kind
+                else {
                     panic!("a text field: {field:?}");
                 };
                 let edited = changed

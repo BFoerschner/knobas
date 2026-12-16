@@ -57,7 +57,7 @@ import { CHANNEL_ORDER, CHANNELS_TAB, channelOf, channelStopped, channelsTable, 
 import { currentMessageFile, fakeRewrite, MESSAGE_PICK, MESSAGES_TAB, messageChips, messageEntry, messageLinks, messagesOf, messagesWrittenAt, shortMessagesOf, type TracePart, type ViewState } from "./messages";
 import { DIAGRAM_TAB, diagramOf, modelOf } from "./pictures";
 import { overview as wayIn, serverLog } from "./way-in";
-import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF, type YardAnswer } from "./lane-settings";
+import { fakeLaneSave, laneSettings, laneSettingsPace, SETTINGS_TAB, SETTINGS_TAB_OF, VERSION_KEY, type YardAnswer } from "./lane-settings";
 import { AT_ONCE, COUNT, TALLY, courseOf, loopLine, openedOf, endsOf, filled, heldBefore, named, OPEN_VALUE, placesOf, spansOf, STEP_PICK, VARIABLES_TAB, CHANGES_TAB, unnamed, valueOf, valuesByStepOf, type About, type Entry, type HeldValue, type Span } from "./variables";
 
 /** The fixture's custom role, whose page this is. */
@@ -79,7 +79,7 @@ export const ASK = "ask";
  * search's own key, is not among them: the yard's list narrows as the reader types, and the words are knobas' own. `ask`
  * is what the reader asks the server for instead. `value` is the name a link opens in the value dialog (#2973).
  */
-export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", ASK, "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK, OPEN_VALUE];
+export const FIXTURE_PAGE_STATE_KEYS: readonly string[] = ["tab", "state", ASK, "range", "scope", "entry", "in", MESSAGE_PICK, "from", STEP_PICK, OPEN_VALUE, VERSION_KEY];
 
 /** Where the fixture's kinds open on its page (#2740), as its descriptor declares them: a transfer at `transfer/<key>`. */
 export const FIXTURE_ITEM_PATHS: Readonly<Record<string, string>> = { transfer: "transfer/{key}" };
@@ -1366,7 +1366,7 @@ function yard(state: PageAddress["state"], sourceId: string, all: Transfer[] = t
   const scope = state["scope"]?.[0];
   // A lane's settings (#2872): its own address has a *Settings* tab, read at a minute's pace, drawing its form, and
   // beside it the lane's history (#2876).
-  const settings = tab === SETTINGS_TAB && scope !== undefined ? laneSettings(sourceId, scope) : null;
+  const settings = tab === SETTINGS_TAB && scope !== undefined ? laneSettings(sourceId, scope, state[VERSION_KEY]?.[0]) : null;
   const [rangeValue, rangeWords] = RANGES.find(([value]) => value !== null && value === state["range"]?.[0]) ?? RANGES[0]!;
   const words = (state[ASK]?.[0] ?? "").trim().toLowerCase();
   const states = state["state"] ?? [];

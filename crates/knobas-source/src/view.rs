@@ -1408,7 +1408,7 @@ impl SourceView {
                     return Err(format!("field {id:?} of form {form} has a blank label"));
                 }
                 match &field.kind {
-                    FormKind::Choice { value, options } => {
+                    FormKind::Choice { value, options, .. } => {
                         if !options.iter().any(|option| option.value == *value) {
                             return Err(format!(
                                 "choice {id:?} of form {form} holds {value:?}, which is none of its options' \
@@ -1416,7 +1416,7 @@ impl SourceView {
                             ));
                         }
                     }
-                    FormKind::Number { value } => {
+                    FormKind::Number { value, .. } => {
                         let number = value.trim();
                         if !number.is_empty() && !number.parse::<f64>().is_ok_and(f64::is_finite) {
                             return Err(format!(
@@ -1524,6 +1524,126 @@ impl SourceView {
                      directly, never queued, so add {{\"id\": {:?}}} to `direct_actions`, with no `check`",
                     save.id, save.id
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every form proposal in the view (#3019, `knobas:adapter@1.18.0`)
+    /// keeps its shape: any field carrying `proposed` is editable (not
+    /// `read_only`), belongs to a form that carries a `proposal`, and its
+    /// proposed value keeps the same rule as its value as read (a number
+    /// parses as finite or is empty; a choice is among its options); the
+    /// proposal's `from` is not blank; its `dismiss` view state sets only
+    /// `keys`, the keys its page names; and each id in `unchanged_secrets`
+    /// names a `secret` field of the form, once. Battery clause 53.
+    ///
+    /// # Errors
+    ///
+    /// The first form or field that breaks it, in words.
+    pub fn check_form_proposals(&self, keys: &[String]) -> Result<(), String> {
+        let mut n = 0;
+        for block in self.every_block() {
+            let Block::Form {
+                title,
+                fields,
+                proposal,
+                ..
+            } = block
+            else {
+                continue;
+            };
+            n += 1;
+            let form = form_name(title.as_deref(), n);
+            for field in fields {
+                let id = &field.id;
+                if field.kind.has_proposed() {
+                    if field.read_only {
+                        return Err(format!(
+                            "read-only field {id:?} of form {form} carries a proposed value: a read-only \
+                             field is never edited"
+                        ));
+                    }
+                    if proposal.is_none() {
+                        return Err(format!(
+                            "field {id:?} of form {form} carries a proposed value, and form {form} has no \
+                             `proposal`: say where the proposed values come from"
+                        ));
+                    }
+                }
+                match &field.kind {
+                    FormKind::Choice {
+                        options,
+                        proposed: Some(proposed),
+                        ..
+                    } if !options.iter().any(|option| option.value == *proposed) => {
+                        return Err(format!(
+                            "choice {id:?} of form {form} proposes {proposed:?}, which is none of its \
+                             options' values"
+                        ));
+                    }
+                    FormKind::Number {
+                        proposed: Some(proposed),
+                        ..
+                    } => {
+                        let number = proposed.trim();
+                        if !number.is_empty() && !number.parse::<f64>().is_ok_and(f64::is_finite) {
+                            return Err(format!(
+                                "number {id:?} of form {form} proposes {proposed:?}, which is no number: \
+                                 hand an empty value for none"
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(proposal) = proposal else {
+                continue;
+            };
+            if proposal.from.trim().is_empty() {
+                return Err(format!(
+                    "proposal of form {form} has a blank `from`: say where the proposed values come from"
+                ));
+            }
+            if let Some(key) = proposal
+                .dismiss
+                .iter()
+                .flat_map(|state| state.keys())
+                .find(|key| !keys.contains(key))
+            {
+                return Err(format!(
+                    "proposal of form {form} has a `dismiss` state that sets key {key:?}, which its page \
+                     does not name in `state_keys` ({keys:?})"
+                ));
+            }
+            let mut seen_secrets: Vec<&str> = Vec::new();
+            for secret_id in &proposal.unchanged_secrets {
+                if secret_id.trim().is_empty() {
+                    return Err(format!(
+                        "proposal of form {form} lists a blank field id in `unchanged_secrets`"
+                    ));
+                }
+                if seen_secrets.contains(&secret_id.as_str()) {
+                    return Err(format!(
+                        "proposal of form {form} lists secret {secret_id:?} twice in `unchanged_secrets`"
+                    ));
+                }
+                seen_secrets.push(secret_id.as_str());
+                match fields.iter().find(|field| field.id == *secret_id) {
+                    Some(field) if matches!(field.kind, FormKind::Secret { .. }) => {}
+                    Some(_) => {
+                        return Err(format!(
+                            "proposal of form {form} lists {secret_id:?} in `unchanged_secrets`, which is \
+                             not a `secret` field"
+                        ));
+                    }
+                    None => {
+                        return Err(format!(
+                            "proposal of form {form} lists {secret_id:?} in `unchanged_secrets`, which is \
+                             no field of the form"
+                        ));
+                    }
+                }
             }
         }
         Ok(())
@@ -2721,6 +2841,15 @@ pub enum Block {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         after: Option<crate::page::ViewState>,
+        /// Where the form's proposed values come from (#3019,
+        /// `knobas:adapter@1.18.0` and later): drawn over the form with
+        /// *Nothing is saved yet.* and *Dismiss*. Required whenever any field
+        /// carries `proposed` (battery clause 53). A component built against an
+        /// earlier minor has `proposal` and every field's `proposed` dropped by
+        /// the host. Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        proposal: Option<FormProposal>,
     },
     CallTree {
         /// The tops, in the source's order, each with the rows it started
@@ -4741,26 +4870,41 @@ pub struct FormField {
 pub enum FormKind {
     Text {
         value: String,
+        /// A value the adapter proposes to stand as an edit (#3019,
+        /// `knobas:adapter@1.18.0` and later). Left out when `None`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        proposed: Option<String>,
     },
     LongText {
         value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        proposed: Option<String>,
     },
     Number {
         value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        proposed: Option<String>,
     },
     Choice {
         value: String,
         options: Vec<ChoiceOption>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        proposed: Option<String>,
     },
     OnOff {
         value: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        proposed: Option<bool>,
     },
     /// A secret (#2875): no value, only whether one is `set`. The shell
     /// shows it empty, says *set* or *not set*, and a *Save* that changes it
-    /// is a direct write.
-    Secret {
-        set: bool,
-    },
+    /// is a direct write. A secret can never be proposed: no view holds one.
+    Secret { set: bool },
     /// A loose file (spec #2879, #2883, `knobas:adapter@1.16.0`): a
     /// message, edited as text and handed back as bytes. The view names it
     /// and carries none of its bytes; the shell reads them through
@@ -4771,9 +4915,73 @@ pub enum FormKind {
     /// saved by an action the descriptor declares direct and no check
     /// (clause 50). A component built against an earlier minor has the
     /// field dropped by the host.
-    LooseFile {
-        file: LooseFile,
-    },
+    LooseFile { file: LooseFile },
+}
+
+impl FormKind {
+    /// Whether this field carries a proposed value (#3019).
+    #[must_use]
+    pub const fn has_proposed(&self) -> bool {
+        matches!(
+            self,
+            Self::Text {
+                proposed: Some(_),
+                ..
+            } | Self::LongText {
+                proposed: Some(_),
+                ..
+            } | Self::Number {
+                proposed: Some(_),
+                ..
+            } | Self::Choice {
+                proposed: Some(_),
+                ..
+            } | Self::OnOff {
+                proposed: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// Drops any proposed value this field carries (#3019): what the host does
+    /// for a component built before 1.18.0.
+    pub fn clear_proposed(&mut self) {
+        match self {
+            Self::Text { proposed, .. }
+            | Self::LongText { proposed, .. }
+            | Self::Number { proposed, .. }
+            | Self::Choice { proposed, .. } => *proposed = None,
+            Self::OnOff { proposed, .. } => *proposed = None,
+            Self::Secret { .. } | Self::LooseFile { .. } => {}
+        }
+    }
+}
+
+/// Where a [`Block::Form`]'s proposed values come from (#3019,
+/// `knobas:adapter@1.18.0` and later): drawn over the form with *Nothing is
+/// saved yet.* and *Dismiss*, the view state *Dismiss* and *Reset* return to,
+/// and any secret fields the proposed version had differently that stay as they
+/// are.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export_to = "entity.ts")]
+pub struct FormProposal {
+    /// Where the proposed values come from, in the adapter's words, such as
+    /// `"The values of 24.06.2025, 08:28."` or `"The values of version 1."`.
+    /// Not blank (battery clause 53).
+    pub from: String,
+    /// View state on the form's page and path that drops the proposal, opened
+    /// by *Dismiss*, *Reset*, and once a *Save* lands. Sets only keys the page
+    /// names (battery clause 53). Left out when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dismiss: Option<crate::page::ViewState>,
+    /// Field ids of `secret` fields on this form that differed in the proposed
+    /// version and stay as they are, since no view holds a secret. Each names
+    /// a `secret` field of the form, once (battery clause 53). Left out when
+    /// empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub unchanged_secrets: Vec<String>,
 }
 
 /// A source action a [`Block::Form`] sends (spec #2870): *Save*, which is
@@ -5838,7 +6046,10 @@ mod tests {
                     description: Some("The fastest a transfer moves".into()),
                     hint: Some("km/h".into()),
                     read_only: true,
-                    kind: FormKind::Number { value: "25".into() },
+                    kind: FormKind::Number {
+                        value: "25".into(),
+                        proposed: None,
+                    },
                 }],
                 save: FormAction {
                     id: "save_lane".into(),
@@ -5853,6 +6064,7 @@ mod tests {
                     ask: None,
                 }),
                 after: Some([("tab".to_owned(), vec!["trace".to_owned()])].into()),
+                proposal: None,
             },
             Block::CallTree {
                 rows: vec![crate::call_tree::CallRow {
@@ -6127,6 +6339,7 @@ mod tests {
                 },
                 test: None,
                 after: None,
+                proposal: None,
             }
         );
     }
@@ -9888,5 +10101,175 @@ mod tests {
         assert_eq!(tl_of("412").check_timelines(&keys), Ok(()));
         let err = tl_of("123456789").check_timelines(&keys).unwrap_err();
         assert!(err.contains("9 characters, past the 8"), "{err}");
+    }
+
+    /// #3019 (1.18.0, clause 53): a form's proposed values keep their shape,
+    /// its proposal names where they come from and any secrets that differed,
+    /// and its dismiss state sets only keys the page names.
+    #[test]
+    fn a_form_proposal_and_proposed_values_keep_their_shape() {
+        let keys = ["scope".to_owned(), "tab".to_owned(), "version".to_owned()];
+        let form_view = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut form = serde_json::json!({
+                "type": "form",
+                "title": "Lane settings",
+                "proposal": {
+                    "from": "The values of version 1.",
+                    "dismiss": { "scope": ["reefer"], "tab": ["settings"] },
+                    "unchanged_secrets": ["gate"],
+                },
+                "fields": [
+                    { "id": "key", "label": "Key", "read_only": true, "kind": { "type": "text", "value": "lane-reefer" } },
+                    { "id": "name", "label": "Name", "kind": { "type": "text", "value": "Reefer", "proposed": "Reefer old" } },
+                    { "id": "note", "label": "Note", "kind": { "type": "long_text", "value": "", "proposed": "Early note" } },
+                    { "id": "speed", "label": "Speed limit", "kind": { "type": "number", "value": "30", "proposed": "25" } },
+                    {
+                        "id": "mode", "label": "Mode",
+                        "kind": {
+                            "type": "choice", "value": "rush", "proposed": "steady",
+                            "options": [{ "value": "steady", "label": "Steady" }, { "value": "rush", "label": "Rush" }],
+                        },
+                    },
+                    { "id": "night", "label": "Night shifts", "kind": { "type": "on_off", "value": true, "proposed": false } },
+                    { "id": "gate", "label": "Gate code", "kind": { "type": "secret", "set": true } },
+                ],
+                "save": { "id": "save_lane" },
+            });
+            change(&mut form);
+            let block: Block = serde_json::from_value(form).expect("form");
+            SourceView::new(vec![ViewSection {
+                id: "page".into(),
+                title: "Settings".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![block],
+            }])
+        };
+
+        let valid = form_view(&|_| {});
+        assert_eq!(valid.check_form_proposals(&keys), Ok(()));
+        // Round-trip keeps proposal and every proposed value; absent fields are omitted on the wire.
+        let wire = serde_json::to_value(&valid).unwrap();
+        let back: SourceView = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(back, valid);
+        assert_eq!(
+            wire["sections"][0]["blocks"][0]["fields"][0]["kind"].get("proposed"),
+            None
+        );
+        assert_eq!(
+            wire["sections"][0]["blocks"][0]["fields"][3]["kind"]["proposed"],
+            "25"
+        );
+        assert_eq!(
+            wire["sections"][0]["blocks"][0]["fields"][5]["kind"]["proposed"],
+            false
+        );
+
+        // An empty number proposal is valid (no number).
+        assert_eq!(
+            form_view(&|f| f["fields"][3]["kind"]["proposed"] = "".into())
+                .check_form_proposals(&keys),
+            Ok(())
+        );
+        // A proposal with no proposed values (e.g. only a secret differed) is valid.
+        assert_eq!(
+            form_view(&|f| {
+                for field in f["fields"].as_array_mut().unwrap() {
+                    field["kind"].as_object_mut().unwrap().remove("proposed");
+                }
+            })
+            .check_form_proposals(&keys),
+            Ok(())
+        );
+        // Omitted proposal and empty unchanged_secrets leave those keys off the wire.
+        let bare = form_view(&|f| {
+            f["proposal"] = serde_json::json!({ "from": "The values of version 1." });
+        });
+        let bare_wire = serde_json::to_value(&bare).unwrap();
+        assert_eq!(
+            bare_wire["sections"][0]["blocks"][0]["proposal"].get("dismiss"),
+            None
+        );
+        assert_eq!(
+            bare_wire["sections"][0]["blocks"][0]["proposal"].get("unchanged_secrets"),
+            None
+        );
+
+        // Every fault clause 53 catches:
+        let err = form_view(&|f| {
+            f.as_object_mut().unwrap().remove("proposal");
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(err.contains("has no `proposal`"), "{err}");
+
+        let err = form_view(&|f| {
+            f["fields"][0]["kind"]["proposed"] = "other".into();
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(err.contains("read-only field \"key\""), "{err}");
+
+        let err = form_view(&|f| {
+            f["fields"][3]["kind"]["proposed"] = "fast".into();
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(
+            err.contains("proposes \"fast\", which is no number"),
+            "{err}"
+        );
+
+        let err = form_view(&|f| {
+            f["fields"][4]["kind"]["proposed"] = "turbo".into();
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(
+            err.contains("proposes \"turbo\", which is none of its options"),
+            "{err}"
+        );
+
+        let err = form_view(&|f| {
+            f["proposal"]["from"] = "   ".into();
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(err.contains("blank `from`"), "{err}");
+
+        let err = form_view(&|f| {
+            f["proposal"]["dismiss"] = serde_json::json!({ "unknown": ["1"] });
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(err.contains("sets key \"unknown\""), "{err}");
+
+        let err = form_view(&|f| {
+            f["proposal"]["unchanged_secrets"] = serde_json::json!(["speed"]);
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(err.contains("not a `secret` field"), "{err}");
+
+        let err = form_view(&|f| {
+            f["proposal"]["unchanged_secrets"] = serde_json::json!(["missing"]);
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(err.contains("no field of the form"), "{err}");
+
+        let err = form_view(&|f| {
+            f["proposal"]["unchanged_secrets"] = serde_json::json!(["gate", "gate"]);
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(err.contains("twice in `unchanged_secrets`"), "{err}");
+
+        let err = form_view(&|f| {
+            f["proposal"]["unchanged_secrets"] = serde_json::json!([" "]);
+        })
+        .check_form_proposals(&keys)
+        .unwrap_err();
+        assert!(err.contains("blank field id"), "{err}");
     }
 }

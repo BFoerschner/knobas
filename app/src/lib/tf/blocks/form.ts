@@ -14,7 +14,7 @@
  * (`loose-field.ts`), so an edit to nothing is one too. Edited, it is marked *changed*, never a value of a queued *Save*,
  * and *Save* goes directly ({@link looseChanged}) with it as bytes; left alone it is handed back as read.
  */
-import type { DirectField, FormField, FormKind, Tone, ViewBlock } from "../../ipc/entity";
+import type { DirectField, FormField, FormKind, FormProposal, Tone, ViewBlock } from "../../ipc/entity";
 import type { DirectReply } from "../../ipc/sources";
 import { ipcErrorMessage } from "../../ipc";
 import { actionName } from "../../detail/view/actions";
@@ -37,6 +37,50 @@ export function holdsNoValue(kind: FormKind): kind is Extract<FormKind, { type: 
 export function readValue(kind: FormKind): string {
   if (holdsNoValue(kind)) return "";
   return kind.type === "on_off" ? String(kind.value) : kind.value;
+}
+
+/** Field `kind`'s proposed value as text (#3019); `null` where the adapter proposed none or for one that {@link holdsNoValue}. */
+export function proposedValue(kind: FormKind): string | null {
+  if (holdsNoValue(kind) || kind.proposed === undefined) return null;
+  return kind.type === "on_off" ? String(kind.proposed) : kind.proposed;
+}
+
+/**
+ * The initial edits a form's proposed values make (#3019): each editable field whose `proposed` differs from its value
+ * as read, standing as if the reader had typed it. Read-only fields and fields with no value (`secret`, `loose_file`)
+ * are never proposed.
+ */
+export function proposedEdits(fields: readonly FormField[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const field of fields) {
+    if (field.read_only === true) continue;
+    const proposed = proposedValue(field.kind);
+    if (proposed !== null && proposed !== readValue(field.kind)) map.set(field.id, proposed);
+  }
+  return map;
+}
+
+/**
+ * The line drawn over a form that carries a proposal (#3019): the adapter's words naming where the values come from,
+ * followed by *Nothing is saved yet.*, adding a period only when the adapter's words don't already end a sentence.
+ */
+export function proposalLine(proposal: FormProposal): string {
+  const from = proposal.from.trim();
+  const ended = /[.!?]$/.test(from) ? from : `${from}.`;
+  return `${ended} Nothing is saved yet.`;
+}
+
+/**
+ * The sentence naming secret fields the proposed version had differently that cannot be proposed (#3019), resolved to
+ * their labels in `fields`; `null` where `unchanged_secrets` is empty or absent.
+ */
+export function unchangedSecretsLine(fields: readonly FormField[], proposal: FormProposal): string | null {
+  const ids = proposal.unchanged_secrets ?? [];
+  if (ids.length === 0) return null;
+  const byId = new Map(fields.map((field) => [field.id, field.label]));
+  const labels = ids.map((id) => byId.get(id) ?? id);
+  const verb = labels.length === 1 ? "stays as it is" : "stay as they are";
+  return `${spokenList(labels)} differed in this version and ${verb}.`;
 }
 
 /** What field `kind` reads as on the source, which a change under an edit is told by: a secret's is whether it is set. */

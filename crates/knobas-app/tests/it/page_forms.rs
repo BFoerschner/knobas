@@ -55,11 +55,11 @@ async fn form_on(state: &SourcesState, id: &str, lane: &str) -> (String, Vec<For
 /// The value field `id` holds, as text.
 fn value(fields: &[FormField], id: &str) -> String {
     match &fields.iter().find(|f| f.id == id).expect("the field").kind {
-        FormKind::Text { value }
-        | FormKind::LongText { value }
-        | FormKind::Number { value }
+        FormKind::Text { value, .. }
+        | FormKind::LongText { value, .. }
+        | FormKind::Number { value, .. }
         | FormKind::Choice { value, .. } => value.clone(),
-        FormKind::OnOff { value } => value.to_string(),
+        FormKind::OnOff { value, .. } => value.to_string(),
         // A secret holds no value, only whether one is set (#2875).
         FormKind::Secret { set } => set.to_string(),
         // A loose file's value as read is its key (#2883).

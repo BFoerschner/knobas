@@ -68,6 +68,11 @@ use std::collections::BTreeMap;
 /// The value of `tab` that opens a lane's *Settings* tab.
 pub(crate) const TAB: &str = "settings";
 
+/// The view-state key that previews an earlier version in a lane's *Settings*
+/// form (#3019, 1.18.0).
+#[cfg(since_1_18)]
+pub(crate) const VERSION_KEY: &str = "version";
+
 /// The source action a lane's *Save* queues, declared in the descriptor.
 pub(crate) const SAVE: &str = "save_lane_settings";
 
@@ -431,6 +436,22 @@ impl History {
         &self.0[self.0.len() - 1]
     }
 
+    /// Whether the gate code changed in any version strictly after `number`
+    /// (#3019): a secret can't be proposed, so previewing `number` says so.
+    #[cfg(since_1_18)]
+    fn gate_changed_after(&self, number: u32) -> bool {
+        self.0.iter().any(|v| v.number > number && v.gate)
+    }
+
+    /// Look up an earlier (non-current) version by its string number (#3019).
+    #[cfg(since_1_18)]
+    fn earlier(&self, version: &str) -> Option<&Version> {
+        let number: u32 = version.parse().ok()?;
+        (number != self.newest().number)
+            .then(|| self.0.iter().find(|v| v.number == number))
+            .flatten()
+    }
+
     /// The table of these versions of lane `key` on `source`, newest first.
     fn table(&self, source: &str, key: &str) -> Value {
         let newest = self.newest();
@@ -465,7 +486,8 @@ impl History {
                     }
                     json!([revert])
                 };
-                json!({
+                #[cfg_attr(not(since_1_18), allow(unused_mut))]
+                let mut row = json!({
                     "key": format!("Version {}", version.number),
                     "entity": format!("{source}:lane-{key}"),
                     "actions": actions,
@@ -474,7 +496,26 @@ impl History {
                         version.at.map(|at| json!({ "type": "instant", "at": lanes::spelled(at) })),
                         { "type": "text", "text": changes(n.checked_sub(1).map(|before| &self.0[before].settings), &version.settings, version.gate) },
                     ],
-                })
+                });
+                // From 1.18.0 (#3019), an earlier version whose settings or
+                // gate code differ from current offers *Preview*, opening the
+                // form with that version's values proposed.
+                #[cfg(since_1_18)]
+                if !current
+                    && (version.settings != newest.settings
+                        || self.gate_changed_after(version.number))
+                {
+                    row["links"] = json!([{
+                        "label": "Preview",
+                        "path": "",
+                        "state": {
+                            "scope": [key],
+                            "tab": [TAB],
+                            VERSION_KEY: [version.number.to_string()],
+                        },
+                    }]);
+                }
+                row
             })
             .collect();
         json!({
@@ -584,22 +625,81 @@ pub(crate) fn form(source: &str, key: &str, settings: &Settings, gate: bool) -> 
 }
 
 /// What lane `key`'s *Settings* tab draws after its head (#2876): its
-/// `history` in a side panel beside the form of its `settings`. The panel
-/// holds every column's least and the row actions' 156 px, and shares
-/// the rest of the room with the form, so a narrower window narrows both.
+/// `history` in a side panel beside the form of its `settings`. From 1.18.0
+/// (#3019), when `preview` names an earlier version in `history`, that
+/// version's values are set as `proposed` beside the current values, with a
+/// `proposal` banner and `dismiss` returning to the plain *Settings* tab.
 pub(crate) fn tab(
     source: &str,
     key: &str,
     settings: &Settings,
     history: &History,
     gate: bool,
+    preview: Option<&str>,
 ) -> Value {
+    #[cfg(not(since_1_18))]
+    let _ = preview;
+    #[cfg_attr(not(since_1_18), allow(unused_mut))]
+    let mut main = form(source, key, settings, gate);
+    #[cfg(since_1_18)]
+    if let Some(version) = preview.and_then(|v| history.earlier(v)) {
+        apply_proposal(
+            &mut main,
+            key,
+            settings,
+            version,
+            history.gate_changed_after(version.number),
+        );
+    }
     json!({
         "type": "side_panel",
         "width": { "type": "wrap", "px": 440 },
         "panel": history.table(source, key),
-        "main": form(source, key, settings, gate),
+        "main": main,
     })
+}
+
+/// Overlay `version`'s settings as `proposed` values and attach a `proposal`
+/// on `main`, a lane's settings form (#3019, 1.18.0).
+#[cfg(since_1_18)]
+fn apply_proposal(
+    main: &mut Value,
+    key: &str,
+    current: &Settings,
+    version: &Version,
+    gate_changed: bool,
+) {
+    let target = &version.settings;
+    if let Some(fields) = main["fields"].as_array_mut() {
+        for field in fields {
+            match field["id"].as_str() {
+                Some("name") if target.name != current.name => {
+                    field["kind"]["proposed"] = json!(target.name);
+                }
+                Some("note") if target.note != current.note => {
+                    field["kind"]["proposed"] = json!(target.note);
+                }
+                Some("speed") if target.speed != current.speed => {
+                    field["kind"]["proposed"] = json!(target.speed);
+                }
+                Some("mode") if target.mode != current.mode => {
+                    field["kind"]["proposed"] = json!(target.mode);
+                }
+                Some("night") if target.night != current.night => {
+                    field["kind"]["proposed"] = json!(target.night);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut proposal = json!({
+        "from": format!("The values of version {}.", version.number),
+        "dismiss": { "scope": [key], "tab": [TAB] },
+    });
+    if gate_changed {
+        proposal["unchanged_secrets"] = json!([GATE_FIELD]);
+    }
+    main["proposal"] = proposal;
 }
 
 /// How many fields of its own a lane's form holds: what [`widen`] adds its

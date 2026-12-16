@@ -1,7 +1,7 @@
 //! The fixture external adapter (issue #1198, ADR-0028).
 //!
 //! A test adapter built to a WASM component against
-//! `knobas:adapter@1.17.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
+//! `knobas:adapter@1.18.0` (and, with a feature, each frozen world before it). It serves three surveys, a pipeline with one
 //! run ([`builds`], #1205), and two docs pages ([`docs`], #2442), so that the host can be tested with the contract
 //! battery, every live read, and through the sync engine into the mirror,
 //! without a real product behind it. No external
@@ -330,13 +330,20 @@ pub const PAGE_STATE_KEYS: [&str; 9] = [
 pub const PAGE_STATE_KEYS: [&str; 10] = [
     "tab", "state", "q", "range", "scope", "entry", "in", "message", "from", "step",
 ];
-/// [`PAGE_STATE_KEYS`] from the 1.17.0 build on (#2974, #2973): `q` left out,
+/// [`PAGE_STATE_KEYS`] of the 1.17.0 build (#2974, #2973): `q` left out,
 /// since the yard's list narrows as the reader types and the words are knobas'
 /// own, `ask`, the words the reader asks the server for instead, and `value`,
 /// the value a link opens in the dialog.
-#[cfg(since_1_17)]
+#[cfg(all(since_1_17, not(since_1_18)))]
 pub const PAGE_STATE_KEYS: [&str; 11] = [
     "tab", "state", "ask", "range", "scope", "entry", "in", "message", "from", "step", "value",
+];
+/// [`PAGE_STATE_KEYS`] from the 1.18.0 build on (#3019), with `version`: the
+/// earlier settings version a lane's *Settings* form previews.
+#[cfg(since_1_18)]
+pub const PAGE_STATE_KEYS: [&str; 12] = [
+    "tab", "state", "ask", "range", "scope", "entry", "in", "message", "from", "step", "value",
+    "version",
 ];
 
 /// How often the page is read again while it is shown, by default (#2742):
