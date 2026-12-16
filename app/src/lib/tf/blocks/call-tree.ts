@@ -6,8 +6,9 @@
  *
  * - **Opens on `here`.** The first answer opens the way from the top down to `here`, and `here` itself; every other row
  *   starts folded, sent or not.
- * - **The watch** (the same `here`) folds nothing. **Another `here`** (a press on a row, *Back*) keeps every fold and
- *   opens the way to the new one. An answer that shares **no key** with what is kept starts fresh.
+ * - **The watch** (the same `here`) folds nothing and opens any row new on the way to `here`. **Another `here`** (a
+ *   press on a row, *Back*) keeps every fold and opens the way to the new one. An answer that shares **no key** with
+ *   what is kept starts fresh.
  * - **A branch** is read when a row whose children were not sent (`unsent`) is opened: {@link toRead} names those open
  *   with nothing read yet. Rows the answer sends for a key stand over a branch read for it; a key it sends unsent keeps
  *   its read branch drawn. Read again, the last read stays drawn while the new one is out.
@@ -108,7 +109,11 @@ export function placed(state: TreeState, rows: readonly CallRow[]): TreeState {
     return { open: new Set(way), branches: new Map(), here, sent, fresh: true };
   }
   const branches = carried(state, sent);
-  if (here === state.here) return { ...state, branches, sent, fresh: false };
+  if (here === state.here) {
+    const added = way.filter((key) => !kept.has(key));
+    const open = added.length === 0 ? state.open : new Set([...state.open, ...added]);
+    return { ...state, open, branches, sent, fresh: false };
+  }
   return { ...state, open: new Set([...state.open, ...way]), branches, here, sent, fresh: false };
 }
 
