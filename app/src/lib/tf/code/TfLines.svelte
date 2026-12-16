@@ -41,7 +41,7 @@
   import { placeOf as placeInCode } from "./selected-lines";
   import { piecesOf, type Link } from "../../render/doc-links";
   import type { Opens } from "../../render/open-with";
-  import { opensArea } from "../context/thing";
+  import { opensArea, selectionAt } from "../context/thing";
 
 
   let {
@@ -349,7 +349,7 @@
   const area = opensArea((node, selection) => {
     const take = opens;
     if (take === null || code === null) return [];
-    if (selection !== null && !selection.isCollapsed && selection.rangeCount > 0) {
+    if (selection !== null && !selection.isCollapsed && selection.rangeCount > 0 && selectionAt(node, selection) !== null) {
       const first = selection.getRangeAt(0);
       const last = selection.getRangeAt(selection.rangeCount - 1);
       const a = placeOf(first.startContainer, first.startOffset);

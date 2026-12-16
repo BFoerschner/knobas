@@ -20,7 +20,9 @@
 
   import { tick, untrack } from "svelte";
 
-  import TfLines from "../../code/TfLines.svelte";
+  import TfLines, { type TextCut } from "../../code/TfLines.svelte";
+  import { columnAt } from "../../code/selected-lines";
+  import { fileLines } from "../../repo/repo";
   import TfSideEdge from "../../TfSideEdge.svelte";
   import { sideWidth } from "../../side-width.svelte";
   import { zen } from "../../zen.svelte";
@@ -34,7 +36,7 @@
   import { documentOpened } from "./doc-module";
   import { UNITS, countInside } from "../../../render/doc-folds";
   import type { CopyWhat, PartAt, ValueAt } from "../../../render/doc-model";
-  import { viewerStart, type OpenHow, type WayLevel } from "../../../render/open-with";
+  import { textBytes, viewerStart, type OpenHow, type Opens, type WayLevel } from "../../../render/open-with";
   import TfValueViewer, { type LookedAt } from "../TfValueViewer.svelte";
   import { guess as guessOf, type End, type Guess } from "../../../render/value-guess";
   import { keptFor } from "../../../render/value-kept";
@@ -190,6 +192,7 @@
   let laid = $state<string | null>(null);
   /** The text the lines draw: the file's, or its layout. */
   const shownText = $derived(layout ? laid : text);
+  const shownLines = $derived(shownText === null ? [] : fileLines(shownText));
   $effect(() => {
     const source = text;
     const at = path;
@@ -404,12 +407,13 @@
     const c = check;
     const state = st;
     const n = state?.cursor ?? 0;
+    const col = state?.cursorColumn;
     if (c === null || state === null || n <= 0 || c.head.k !== "checked") {
       declared = null;
       return;
     }
     let live = true;
-    void c.declarationOf(n, state.session).then((page) => {
+    void c.declarationOf(n, state.session, col).then((page) => {
       if (!live) return;
       if (page === null) {
         declared = null;
@@ -581,20 +585,27 @@
 
   /**
    * Opens the value viewer on line `n`'s value: knobas's guess or the kept chain (*Look at this value*, Space). With
-   * `how`, on a part of the line *Open with ›* names (#2983): through a saved pipeline, a fixed step, or none.
+   * `how`, on a part of the line *Open with ›* names (#2983): through a saved pipeline, a fixed step, or none. With
+   * `column`, on the innermost element at that place on the line (#3021).
    */
-  async function lookAt(n: number, how?: { part: PartAt; how: OpenHow }) {
+  async function lookAt(n: number, how?: { part: PartAt; how: OpenHow }, column?: number) {
     const state = st;
     if (state === null || values === null || n < 1) return;
     if (how !== undefined) {
       looking = { value: lookedAt(how.part), guess: null, kept: null, ...viewerStart(how.how) };
       return;
     }
-    const shown = chipOf(n);
-    let v: ValueAt | undefined = shown?.value;
-    if (v === undefined) {
-      const got = await state.session.values([n], true);
+    let v: ValueAt | undefined;
+    if (column !== undefined) {
+      const got = await state.session.values([n], true, column);
       v = got[n]?.[0];
+    } else {
+      const shown = chipOf(n);
+      v = shown?.value;
+      if (v === undefined) {
+        const got = await state.session.values([n], true);
+        v = got[n]?.[0];
+      }
     }
     if (v === undefined) {
       push({ text: "This line holds no value to look at." });
@@ -605,37 +616,96 @@
     looking = { value: lookedAt(v), guess: g, kept: k === null ? null : { pipeline: k.pipeline, end: k.kept.end }, first: null, named: null };
   }
 
+  /** Opens a text selection in the value viewer (#3021), mapping a laid-out range back to the file's bytes. */
+  async function lookSelection(cut: TextCut, how: OpenHow) {
+    const state = st;
+    if (state === null || values === null) return;
+    const mapped = layout
+      ? await state.session.range(cut.from, cut.to)
+      : { ...textBytes(text, cut.from, cut.to), length: cut.to - cut.from, line: cut.line };
+    if (mapped === null || mapped.to <= mapped.from) return;
+    const value: LookedAt = {
+      from: mapped.from,
+      to: mapped.to,
+      read: "bytes",
+      name: cut.what,
+      field: null,
+      length: mapped.length,
+      fileName: null,
+      line: mapped.line,
+    };
+    looking = { value, guess: null, kept: null, ...viewerStart(how) };
+  }
+
+  /** Selection-only `opens` for `TfLines`: with nothing selected, a row's own parts answer instead (#3021). */
+  function selectionParts(cut: TextCut): Opens[] {
+    if (values === null || cut.what !== "the selection") return [];
+    return [{ what: cut.what, open: (how) => void lookSelection(cut, how) }];
+  }
+
+  /** The parts at `(n, col)` from the pre-fetched spans, falling back to the line's default parts. */
+  function partsAt(state: DocState, n: number, col: number | undefined): PartAt[] {
+    if (col === undefined) return state.parts.get(n) ?? [];
+    const spans = state.partSpans.get(n);
+    if (spans === undefined) return state.parts.get(n) ?? [];
+    const textLine = shownLines[n - 1] ?? "";
+    const len = textLine.replace(/\r$/, "").length;
+    let first = 0;
+    while (first < len && textLine.charCodeAt(first) <= 32) first += 1;
+    const at = Math.max(first, Math.min(len, Math.max(0, col)));
+    for (let i = spans.length - 1; i >= 0; i -= 1) {
+      const s = spans[i]!;
+      if (s.from <= at && at < s.to) return s.parts;
+    }
+    return state.parts.get(n) ?? [];
+  }
+
+  /** The pointer place captured on right-click, read synchronously by `rowThing` when `TfContextMenu` opens. */
+  let menuAt: { line: number; column: number | undefined } | null = null;
+  function onmenu(event: MouseEvent) {
+    const target = event.target instanceof Element ? event.target : null;
+    const row = target?.closest<HTMLElement>(".tf-l[data-n]") ?? null;
+    if (row === null) {
+      menuAt = null;
+      return;
+    }
+    menuAt = { line: Number(row.dataset["n"]), column: columnAt(code, shownLines, event, row) };
+    queueMicrotask(() => {
+      menuAt = null;
+    });
+  }
+
   /** A row's right-click: the line's own rows and its value's. */
   function rowThing(n: number) {
-    return menuThing(() =>
-      st === null
-        ? null
-        : {
-            kind: "value",
-            repoId: repo,
-            path,
-            line: n,
-            // A document held in memory (an example) is at no address: no line of it is linked.
-            link: !layout && files !== null,
-            opens: (st.parts.get(n) ?? []).map((part) => ({ what: part.what, open: (how) => void lookAt(n, { part, how }) })),
-            does: {
-              look: () => void lookAt(n),
-              copyXPath: () => {
-                const state = st;
-                if (state === null) return;
-                state.ask(n);
-                void state.session.at(n).then((a) => (a.picked === null ? undefined : copied(a.picked.path, "the XPath")));
-              },
-              like: () => {
-                const state = st;
-                if (state === null) return;
-                void state.session.like(n).then((q) => {
-                  if (q !== null) ask(q);
-                });
-              },
-            },
+    return menuThing(() => {
+      if (st === null) return null;
+      const col = menuAt !== null && menuAt.line === n ? menuAt.column : undefined;
+      return {
+        kind: "value",
+        repoId: repo,
+        path,
+        line: n,
+        // A document held in memory (an example) is at no address: no line of it is linked.
+        link: !layout && files !== null,
+        opens: values === null ? [] : partsAt(st, n, col).map((part) => ({ what: part.what, open: (how) => void lookAt(n, { part, how }) })),
+        does: {
+          look: () => void lookAt(n, undefined, col),
+          copyXPath: () => {
+            const state = st;
+            if (state === null) return;
+            state.ask(n, col);
+            void state.session.at(n, col).then((a) => (a.picked === null ? undefined : copied(a.picked.path, "the XPath")));
           },
-    );
+          like: () => {
+            const state = st;
+            if (state === null) return;
+            void state.session.like(n, col).then((q) => {
+              if (q !== null) ask(q);
+            });
+          },
+        },
+      };
+    });
   }
 
   // The context menu key and Shift+F10 in the lines open on the picked line's row, as a right-click on it does (#2983).
@@ -913,7 +983,7 @@
     if (target.closest("button, a") !== null) return;
     if (!(getSelection()?.isCollapsed ?? true)) return;
     const row = target.closest<HTMLElement>(".tf-l[data-n]");
-    if (row !== null) st.pick(Number(row.dataset["n"]));
+    if (row !== null) st.pick(Number(row.dataset["n"]), columnAt(code, shownLines, event, row));
   }
 
   /** The keys (section 7, 9): on the picked line, from anywhere in the view outside a field. */
@@ -1133,7 +1203,7 @@
       {#if shownText === null}
         <div class="tf-xv-lines"><p class="tf-xv-laying" role="status">Laying out…</p></div>
       {:else}
-      <div class="tf-xv-lines" onclick={onpress} onauxclick={(event) => event.button === 1 && event.target instanceof Element && linkPressed(event.target, event)} {@attach wide}>
+      <div class="tf-xv-lines" onclick={onpress} oncontextmenucapture={onmenu} onauxclick={(event) => event.button === 1 && event.target instanceof Element && linkPressed(event.target, event)} {@attach wide}>
         <TfLines
           bind:this={lines}
           bind:code
@@ -1156,6 +1226,7 @@
           onwindow={drawnLines}
           {linksOf}
           rowAttach={rowThing}
+          opens={values === null ? null : selectionParts}
         />
       </div>
       {/if}

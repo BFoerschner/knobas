@@ -89,3 +89,44 @@ export function selectedLinesAt(code: HTMLElement | null, node: Element | null, 
   if (range === null || n < range[0] || n > range[1]) return null;
   return range;
 }
+
+/**
+ * The 0-based character column in `row`'s text where pointer `event` landed, or `undefined` when the press was not
+ * inside the line's text (gutter, chip, or a synthetic click on the row itself with no caret hit-test).
+ */
+export function columnAt(code: HTMLElement | null, lines: readonly string[] | null, event: MouseEvent, row: HTMLElement): number | undefined {
+  if (code === null || !code.contains(row)) return undefined;
+  const n = Number(row.dataset["n"]) - 1;
+  if (!Number.isInteger(n) || n < 0) return undefined;
+  const body = row.querySelector(":scope > .tf-lt");
+  if (body === null) return undefined;
+  const doc = row.ownerDocument as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node | null; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  let node: Node | null = null;
+  let offset = 0;
+  if (typeof doc.caretPositionFromPoint === "function") {
+    const pos = doc.caretPositionFromPoint(event.clientX, event.clientY);
+    if (pos !== null) {
+      node = pos.offsetNode;
+      offset = pos.offset;
+    }
+  } else if (typeof doc.caretRangeFromPoint === "function") {
+    const range = doc.caretRangeFromPoint(event.clientX, event.clientY);
+    if (range !== null) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  }
+  if (node !== null && body.contains(node)) {
+    const place = placeOf(code, lines, node, offset);
+    if (place !== null && place.line === n) return place.offset;
+  }
+  const target = event.target instanceof Node ? event.target : null;
+  if (target !== null && target !== body && body.contains(target)) {
+    const place = placeOf(code, lines, target, 0);
+    if (place !== null && place.line === n) return place.offset;
+  }
+  return undefined;
+}
