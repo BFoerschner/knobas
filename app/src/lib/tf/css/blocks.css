@@ -731,7 +731,7 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-bform-choice:has(> input[readonly]) > .tf-caret { color: var(--muted); }
 .tf-bform-choice-opts {
   position: fixed; left: 0; top: 0; z-index: 35; box-sizing: border-box;
-  background: var(--sheet); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px;
+  background: var(--sheet); color: var(--ink); border: 1px solid var(--rule); border-radius: 8px;
   box-shadow: var(--shadow); padding: 4px 0; overflow: auto;
 }
 .tf-bform-choice-opt {

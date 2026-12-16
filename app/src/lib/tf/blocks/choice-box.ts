@@ -9,6 +9,12 @@ import { matcherOf } from "../filter/filter";
 /** The fewest options a form's `choice` field draws as a narrowed box rather than a `<select>` (#3018; same threshold as `ValuePicker`). */
 export const CHOICE_SEARCH_FROM = 9;
 
+/** Which option is highlighted: its `value` so a watch read keeps the reader's place, and a `fallback` index if it vanishes. */
+export interface ActiveChoice {
+  readonly value: string | null;
+  readonly fallback: number;
+}
+
 /** Whether a `choice` field's options are many enough to draw as a narrowed box instead of a `<select>` (#3018). */
 export function isSearchableChoice(options: readonly ChoiceOption[]): boolean {
   return options.length >= CHOICE_SEARCH_FROM;
@@ -30,17 +36,17 @@ export function filterChoiceOptions(options: readonly ChoiceOption[], text: stri
 }
 
 /**
- * Which index in `shown` is active (#3018): `activeValue` if it is still in `shown` (so a read that lands while the
- * list is open keeps the reader's place even when options shift), else `fallbackIndex` clamped into `shown`, or `-1`
+ * Which index in `shown` is active (#3018): `active.value` if it is still in `shown` (so a read that lands while the
+ * list is open keeps the reader's place even when options shift), else `active.fallback` clamped into `shown`, or `-1`
  * when `shown` is empty.
  */
-export function resolveActiveIndex(shown: readonly ChoiceOption[], activeValue: string | null, fallbackIndex: number): number {
+export function resolveActiveIndex(shown: readonly ChoiceOption[], active: ActiveChoice): number {
   if (shown.length === 0) return -1;
-  if (activeValue !== null) {
-    const at = shown.findIndex((option) => option.value === activeValue);
+  if (active.value !== null) {
+    const at = shown.findIndex((option) => option.value === active.value);
     if (at !== -1) return at;
   }
-  return Math.min(Math.max(fallbackIndex, 0), shown.length - 1);
+  return Math.min(Math.max(active.fallback, 0), shown.length - 1);
 }
 
 /**

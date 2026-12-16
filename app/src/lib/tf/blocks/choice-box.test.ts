@@ -55,11 +55,11 @@ describe("choice-box", () => {
       { value: "new-b", label: "Beta" },
       ...first.map((o) => ({ ...o })),
     ];
-    expect(resolveActiveIndex(shifted, "cred-05", 4)).toBe(6);
+    expect(resolveActiveIndex(shifted, { value: "cred-05", fallback: 4 })).toBe(6);
     // Active option removed: falls back to clamped previous index.
-    expect(resolveActiveIndex(first.slice(0, 3), "cred-05", 4)).toBe(2);
+    expect(resolveActiveIndex(first.slice(0, 3), { value: "cred-05", fallback: 4 })).toBe(2);
     // Empty list: -1.
-    expect(resolveActiveIndex([], "cred-01", 0)).toBe(-1);
+    expect(resolveActiveIndex([], { value: "cred-01", fallback: 0 })).toBe(-1);
   });
 
   test("stepActiveIndex moves one step within bounds and handles empty or unset index", () => {

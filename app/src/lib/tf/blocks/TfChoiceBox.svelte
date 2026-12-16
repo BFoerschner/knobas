@@ -1,28 +1,24 @@
 <!--
   A form block's searchable `choice` field (#3018): drawn in place of a plain `<select>` once a field has
-  `CHOICE_SEARCH_FROM` or more options. Focusing opens the list in the float host (`inFloatHost`, `placeFloat`); typing
-  narrows options anywhere in their label, keeping the adapter's order and marking matched words (`Marked`). Arrow keys
-  move, `Enter` or a click takes an option, `Esc` puts back what was picked, and leaving with non-option text leaves the
-  value unchanged. While open, a watch read that lands new option arrays changes neither what was typed nor the list's
-  place.
+  `CHOICE_SEARCH_FROM` or more options. Focusing opens `TfChoiceList` in the float host (`inFloatHost`, `placeFloat`);
+  typing narrows options anywhere in their label, keeping the adapter's order and marking matched words (`Marked`).
+  Arrow keys move, `Enter` or a click takes an option, `Esc` puts back what was picked, and leaving with non-option text
+  leaves the value unchanged. While open, a watch read that lands new option arrays changes neither what was typed nor
+  the list's place.
 -->
 <script lang="ts">
-  import { flushSync, untrack } from "svelte";
+  import { flushSync } from "svelte";
 
   import type { ChoiceOption } from "../../ipc/entity";
-  import { Windowed } from "../../shell/windowed.svelte";
-  import Marked from "../filter/Marked.svelte";
-  import { inFloatHost, placeFloat } from "../floats";
+  import TfChoiceList from "./TfChoiceList.svelte";
   import {
     choiceLabel,
     exactChoiceOnBlur,
     filterChoiceOptions,
     resolveActiveIndex,
     stepActiveIndex,
+    type ActiveChoice,
   } from "./choice-box";
-
-  /** Tallest the dropdown grows before scrolling, in CSS pixels. */
-  const MAX_LIST_HEIGHT = 240;
 
   let {
     id,
@@ -45,30 +41,22 @@
   const optionId = (index: number) => `${listId}-${index}`;
 
   let inputEl = $state<HTMLInputElement | null>(null);
+  let listRef = $state<ReturnType<typeof TfChoiceList> | null>(null);
   let open = $state(false);
   /** Text currently in the box while open; ignored while closed so resets and reads reflect `value` directly. */
   let text = $state("");
   /** Whether the reader has typed since the list opened: until then every option is listed. */
   let typed = $state(false);
-  /** The highlighted option's value, preserved across watch reads that hand fresh option arrays. */
-  let activeValue = $state<string | null>(null);
-  /** Fallback index when `activeValue` is no longer in `shown`. */
-  let activeFallback = $state(0);
+  /** Highlighted option by value + fallback index, preserved across watch reads that hand fresh option arrays. */
+  let active = $state<ActiveChoice>({ value: null, fallback: 0 });
 
   let pointerDown = false;
   let selectOnMouseUp = false;
 
   const pickedLabel = $derived(choiceLabel(options, value));
   const shown = $derived(filterChoiceOptions(options, text, typed));
-  const activeIndex = $derived(resolveActiveIndex(shown, activeValue, activeFallback));
+  const activeIndex = $derived(resolveActiveIndex(shown, active));
   const marking = $derived(typed ? text : "");
-
-  const win = new Windowed({
-    count: () => shown.length,
-    key: (i) => shown[i]!.value,
-    estimate: 28,
-    scrolls: true,
-  });
 
   // Close if the field turns read-only or saving starts while the list is open.
   $effect(() => {
@@ -76,16 +64,7 @@
   });
 
   function setActive(index: number): void {
-    activeFallback = Math.max(index, 0);
-    activeValue = index >= 0 ? (shown[index]?.value ?? null) : null;
-  }
-
-  function revealActive(): void {
-    const at = activeIndex;
-    if (at < 0) return;
-    win.reveal(at);
-    flushSync();
-    document.getElementById(optionId(at))?.scrollIntoView?.({ block: "nearest" });
+    active = { value: index >= 0 ? (shown[index]?.value ?? null) : null, fallback: Math.max(index, 0) };
   }
 
   function openList(): void {
@@ -94,11 +73,10 @@
     typed = false;
     const current = options.findIndex((option) => option.value === value);
     const start = current >= 0 ? current : 0;
-    activeFallback = start;
-    activeValue = options[start]?.value ?? null;
+    active = { value: options[start]?.value ?? null, fallback: start };
     open = true;
     flushSync();
-    revealActive();
+    listRef?.reveal(activeIndex);
   }
 
   function close(): void {
@@ -138,13 +116,12 @@
 
   function onInput(event: Event & { currentTarget: HTMLInputElement }): void {
     if (disabled) return;
-    const next = event.currentTarget.value;
-    text = next;
+    text = event.currentTarget.value;
     typed = true;
     open = true;
-    const matches = filterChoiceOptions(options, next, true);
-    activeFallback = 0;
-    activeValue = matches[0]?.value ?? null;
+    active = { value: shown[0]?.value ?? null, fallback: 0 };
+    flushSync();
+    listRef?.reveal(activeIndex, true);
   }
 
   function onBlur(): void {
@@ -164,7 +141,7 @@
     const next = stepActiveIndex(shown, activeIndex, delta);
     if (next < 0) return;
     setActive(next);
-    revealActive();
+    listRef?.reveal(next);
   }
 
   function onKeyDown(event: KeyboardEvent): void {
@@ -184,40 +161,6 @@
       event.stopPropagation();
       close();
     }
-  }
-
-  function place(node: HTMLElement) {
-    return untrack(() => {
-      const unhost = inFloatHost(node);
-      const spot = () => {
-        if (inputEl === null) return;
-        const rect = inputEl.getBoundingClientRect();
-        const width = rect.width > 0 ? rect.width : node.offsetWidth;
-        if (rect.width > 0) node.style.width = `${rect.width}px`;
-        const edges = node.offsetHeight - node.clientHeight;
-        const height = Math.min((node.scrollHeight || node.offsetHeight) + edges, MAX_LIST_HEIGHT);
-        const view = { width: window.innerWidth, height: window.innerHeight };
-        const spotted = placeFloat(rect, { width, height }, view, "start");
-        node.style.left = `${spotted.left}px`;
-        node.style.top = `${spotted.top}px`;
-        node.style.maxHeight = `${Math.min(MAX_LIST_HEIGHT, spotted.maxHeight)}px`;
-      };
-      spot();
-      const scrolled = (event: Event) => {
-        if (event.target instanceof Node && node.contains(event.target)) return;
-        spot();
-      };
-      const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(spot);
-      sized?.observe(node);
-      window.addEventListener("resize", spot);
-      window.addEventListener("scroll", scrolled, true);
-      return () => {
-        unhost();
-        sized?.disconnect();
-        window.removeEventListener("resize", spot);
-        window.removeEventListener("scroll", scrolled, true);
-      };
-    });
   }
 </script>
 
@@ -247,31 +190,19 @@
     ><path d="M4 6l4 4 4-4" /></svg
   >
   {#if open}
-    <div class="tf-bform-choice-opts" id={listId} role="listbox" aria-label={label} {@attach place} {@attach win.list}>
-      {#if win.before > 0}<div class="tf-wgap" aria-hidden="true" {@attach win.room("before")}></div>{/if}
-      {#each win.slice(shown) as option, i (option.value)}
-        {@const at = win.start + i}
-        <div
-          id={optionId(at)}
-          role="option"
-          tabindex="-1"
-          class="tf-bform-choice-opt"
-          class:tf-act={at === activeIndex}
-          aria-selected={option.value === value}
-          {@attach win.row(option.value)}
-          onpointermove={() => setActive(at)}
-          onmousedown={(event) => {
-            event.preventDefault();
-            pick(option);
-          }}
-        >
-          <span class="tf-bform-choice-lbl"><Marked text={option.label} typed={marking} /></span>
-        </div>
-      {/each}
-      {#if win.after > 0}<div class="tf-wgap" aria-hidden="true" {@attach win.room("after")}></div>{/if}
-      {#if shown.length === 0}
-        <p class="tf-bform-choice-none">No match for {text.trim()}.</p>
-      {/if}
-    </div>
+    <TfChoiceList
+      bind:this={listRef}
+      {listId}
+      {label}
+      anchor={inputEl}
+      {shown}
+      selectedValue={value}
+      {activeIndex}
+      {marking}
+      query={text.trim()}
+      onhover={setActive}
+      onpick={pick}
+      onclose={close}
+    />
   {/if}
 </span>

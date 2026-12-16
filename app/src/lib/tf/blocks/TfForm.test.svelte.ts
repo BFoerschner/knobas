@@ -282,6 +282,29 @@ test("read-only choice box does not open and unmounting while open removes the f
   const live = fieldControl<HTMLInputElement>("Credential");
   live.focus();
   flushSync();
+  const list = floats.querySelector<HTMLElement>('[role="listbox"]')!;
+  expect(list).not.toBeNull();
+
+  // Mousedown on the listbox itself (padding / scrollbar) prevents default so focus and list stay open.
+  const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  list.dispatchEvent(down);
+  expect(down.defaultPrevented).toBe(true);
+  expect(live.getAttribute("aria-expanded")).toBe("true");
+
+  // Typing after scrolling down resets scrollTop to 0 so the active first match is visible.
+  list.scrollTop = 200;
+  typeInto(live, "sap");
+  expect(list.scrollTop).toBe(0);
+
+  // Moving to another address (hashchange on a kept page) closes the floated listbox.
+  window.dispatchEvent(new HashChangeEvent("hashchange"));
+  flushSync();
+  expect(live.getAttribute("aria-expanded")).toBe("false");
+  expect(floats.querySelector('[role="listbox"]')).toBeNull();
+
+  // Reopen and unmount: floating listbox is cleaned up from .tf-floats.
+  live.click();
+  flushSync();
   expect(floats.querySelector('[role="listbox"]')).not.toBeNull();
   unmount(drawn!);
   drawn = null;
