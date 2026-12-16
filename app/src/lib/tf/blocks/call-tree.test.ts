@@ -85,6 +85,40 @@ describe("a new answer", () => {
     expect(again.fresh).toBe(false);
   });
 
+  test("with the same row here, a row new on the way to it is open", () => {
+    const child = row("child", { here: true, rows: [row("below")] });
+    let state = placed(EMPTY_TREE, [child]);
+    state = placed(state, [row("parent", { rows: [child] })]);
+    expect([...state.open].sort()).toEqual(["child", "parent"]);
+  });
+
+  test("with the same row here, a new caller or group on the way opens while a folded row stays folded and siblings stay folded", () => {
+    const child = row("child", { here: true, rows: [row("below")] });
+    let state = placed(EMPTY_TREE, [{ key: "looking", line: "Looking for what started it" }, child]);
+    // A caller and a group row arrive on the way to here (mirror draw -> source answer), with a sibling beside the group.
+    const grouped = [row("parent", { rows: [{ key: "group", chip: chip("reefer", "group", 10), rows: [child] }, row("sibling", { unsent: { count: 1 } })] })];
+    state = placed(state, grouped);
+    expect([...state.open].sort()).toEqual(["child", "group", "parent"]);
+    expect(keysOf(visible(grouped, state))).toEqual(["parent", "group", "child", "below", "sibling"]);
+    // The reader folds parent; another caller above it opens, leaving parent folded as chosen.
+    state = toggled(state, "parent", false);
+    const higher = [row("grandparent", { rows: [grouped[0]!, row("uncle", { unsent: { count: 2 } })] })];
+    state = placed(state, higher);
+    expect([...state.open].sort()).toEqual(["child", "grandparent", "group"]);
+    expect(keysOf(visible(higher, state))).toEqual(["grandparent", "parent", "uncle"]);
+  });
+
+  test("with the same row here, a row already held in a branch read is not reopened when it joins the way", () => {
+    let state = placed(EMPTY_TREE, reeferTree());
+    state = toggled(state, "feeder-2", true);
+    state = landed(reading(state, "feeder-2"), "feeder-2", { rows: [row("held-in-branch")] });
+    // Now a later answer puts that already-known row on the way to the same here; since it was held in a branch read, it stays folded.
+    const next = [row("rail-1", { rows: [row("feeder-1", { rows: [row("held-in-branch", { rows: [row("reefer-2", { here: true })] })] })] })];
+    const again = placed(state, next);
+    expect(again.open.has("held-in-branch")).toBe(false);
+    expect(again.open).toEqual(state.open);
+  });
+
   test("with another row here keeps every fold and opens the way to the new one", () => {
     let state = placed(EMPTY_TREE, reeferTree());
     // The reader folded the reefer and opened the sibling feeder, then pressed the feeder above the reefer.
