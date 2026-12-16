@@ -130,11 +130,32 @@ describe("a new answer", () => {
     expect(moved.fresh).toBe(false);
   });
 
-  test("with another row here reopens the way to it where the reader had folded it", () => {
+  test("with another row here reopens the rows above it where folded, and leaves a held row's own fold as chosen (#3026)", () => {
     let state = placed(EMPTY_TREE, feederTree());
     state = toggled(state, "rail-1", false);
+    // reefer-2 was already held folded in feederTree(); jumping to it reopens rail-1 above it and keeps reefer-2 folded.
     const back = placed(state, reeferTree());
-    expect([...back.open].sort()).toEqual(["feeder-1", "rail-1", "reefer-2"]);
+    expect([...back.open].sort()).toEqual(["feeder-1", "rail-1"]);
+    // Folding feeder-1 and pressing its chip keeps feeder-1 folded too.
+    state = toggled(placed(EMPTY_TREE, reeferTree()), "feeder-1", false);
+    const onFolded = placed(state, feederTree());
+    expect(onFolded.open.has("feeder-1")).toBe(false);
+    expect(onFolded.open.has("rail-1")).toBe(true);
+  });
+
+  test("with another row here that was not held before, opens the way to it and the row itself (#3026)", () => {
+    const state = placed(EMPTY_TREE, feederTree());
+    // reefer-9 was not in sent or any branch read; jumping to it opens its ancestors and reefer-9 itself.
+    const deeper = [
+      row("rail-1", {
+        rows: [
+          row("feeder-1", { unsent: { count: 2 } }),
+          row("feeder-2", { rows: [row("reefer-9", { here: true, rows: [row("box-1")] })] }),
+        ],
+      }),
+    ];
+    const moved = placed(state, deeper);
+    expect([...moved.open].sort()).toEqual(["feeder-1", "feeder-2", "rail-1", "reefer-9"]);
   });
 
   test("with another row here, the children the last one sent of a row it sends unsent stand as they stood", () => {
@@ -142,6 +163,18 @@ describe("a new answer", () => {
     const moved = placed(placed(EMPTY_TREE, reeferTree()), feederTree());
     expect(keysOf(visible(feederTree(), moved))).toEqual(["rail-1", "feeder-1", "reefer-2", "reefer-2/boxes", "reefer-3", "feeder-2"]);
     expect(toRead(feederTree(), moved)).toEqual([]);
+  });
+
+  test("with another row here above, a carried branch keeps no row marked here (#3028)", () => {
+    const deep = [row("top", { rows: [row("child", { rows: [row("mid", { rows: [row("grandchild", { here: true })] })] })] })];
+    const above = [row("top", { here: true, rows: [row("child", { unsent: { count: 1 } })] })];
+    const moved = placed(placed(EMPTY_TREE, deep), above);
+    const lines = visible(above, moved);
+    const marked = lines.filter((line) => line.kind === "row" && line.here).map((line) => (line.kind === "row" ? line.key : ""));
+    expect(marked).toEqual(["top"]);
+    const grandchild = lines.find((line) => line.kind === "row" && line.key === "grandchild");
+    expect(grandchild).toMatchObject({ kind: "row", key: "grandchild", here: false });
+    expect(grandchild?.kind === "row" ? grandchild.row.here : undefined).toBeUndefined();
   });
 
   test("that shares no key with what is kept starts fresh", () => {

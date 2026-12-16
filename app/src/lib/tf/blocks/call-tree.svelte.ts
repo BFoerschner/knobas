@@ -1,7 +1,7 @@
 /**
  * **What a call tree keeps while the reader jumps in it** (#2982): the block's {@link TreeState}, its own scroll, the row
  * that holds the keys, and its branch reads. An adapter page keeps one per source (`TfAdapterPage.svelte`), so a press on
- * a row, which opens another address, and *Back* find the tree as the reader left it, whether the block was drawn anew
+ * a row's chip, which opens another address, and *Back* find the tree as the reader left it, whether the block was drawn anew
  * or not; an item's detail, which stands on no page, gives each block one of its own.
  */
 import { ipcErrorMessage } from "../../ipc";
@@ -20,7 +20,7 @@ export class TreeKeep {
   scroll = 0;
   /** The tree was started afresh and `here` not yet brought into view in the block. */
   bring = false;
-  /** Where the block stood in the page's scroller as a press on a row left the address: its top over the scroller's. */
+  /** Where the block stood in the page's scroller as a press on a chip left the address: its top over the scroller's. */
   anchor: number | null = null;
   /** The answer last placed. */
   #rows: readonly CallRow[] | null = null;

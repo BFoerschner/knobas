@@ -187,8 +187,9 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-pv section > .tf-blk > .tf-ctree { margin-block: 12px; }
 .tf-ctree { max-height: min(60vh, 560px); overflow: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); padding: 4px; overscroll-behavior: contain; }
 .tf-ctree:focus-visible { outline: none; }
-.tf-ctree .tf-tr { cursor: pointer; }
-.tf-ctree-go { display: inline-flex; min-width: 0; flex: 0 1 auto; color: inherit; text-decoration: none; }
+.tf-ctree .tf-tr { cursor: default; }
+.tf-ctree .tf-ctree-row[aria-expanded] { cursor: pointer; }
+.tf-ctree-go { display: inline-flex; min-width: 0; flex: 0 1 auto; color: inherit; text-decoration: none; cursor: pointer; }
 .tf-ctree-go:hover .tf-cchip { border-color: var(--ink-2); }
 .tf-ctree .tf-cchip { flex: 0 1 auto; min-width: 0; }
 .tf-ctree-row[aria-expanded="true"] > .tf-prl-fold::before { transform: rotate(45deg); }
@@ -201,7 +202,6 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 /* What isn't known, on a row of its own: muted and slanted, no chevron. */
 .tf-ctree-line { color: var(--muted); font-style: italic; min-width: 0; }
 /* What stands in place of a row's children: quiet while read, the failure in err with its *Try again*. */
-.tf-ctree .tf-ctree-note { cursor: default; }
 .tf-ctree-quietline { color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); }
 .tf-ctree-err { color: var(--err); font-size: calc(var(--t-xs) * var(--fs)); min-width: 0; }
 /* The count columns (#2736): three of Builds' bubbles, each wide enough for *999+*, a zero holding its room unseen. */

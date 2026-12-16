@@ -7,8 +7,8 @@
  * - **Opens on `here`.** The first answer opens the way from the top down to `here`, and `here` itself; every other row
  *   starts folded, sent or not.
  * - **The watch** (the same `here`) folds nothing and opens any row new on the way to `here`. **Another `here`** (a
- *   press on a row, *Back*) keeps every fold and opens the way to the new one. An answer that shares **no key** with
- *   what is kept starts fresh.
+ *   press on a chip, *Back*) keeps every fold and opens the rows above the new `here`, keeping `here`'s own fold where
+ *   the tree held it before. An answer that shares **no key** with what is kept starts fresh.
  * - **A branch** is read when a row whose children were not sent (`unsent`) is opened: {@link toRead} names those open
  *   with nothing read yet. Rows the answer sends for a key stand over a branch read for it; a key it sends unsent keeps
  *   its read branch drawn. Read again, the last read stays drawn while the new one is out.
@@ -85,6 +85,11 @@ function keptKeys(state: TreeState): Set<string> {
   return kept;
 }
 
+/** `rows` with `here` dropped at every depth: a branch carried from an earlier address holds no row `here`. */
+function withoutHere(rows: readonly CallRow[]): CallRow[] {
+  return rows.map(({ here: _here, rows: below, ...rest }) => (below === undefined ? rest : { ...rest, rows: withoutHere(below) }));
+}
+
 /**
  * `state`'s branches, with the children the last answer sent of a row the next answer sends unsent, `next`, as that
  * row's branch read: the reader jumped from a row that sent them to one that does not, and they stand as they stood,
@@ -94,7 +99,7 @@ function carried(state: TreeState, next: ReadonlyMap<string, CallRow>): Readonly
   let branches: Map<string, Branch> | null = null;
   for (const [key, was] of state.sent) {
     if (was.rows === undefined || was.rows.length === 0 || next.get(key)?.unsent === undefined || state.branches.has(key)) continue;
-    (branches ??= new Map(state.branches)).set(key, { rows: was.rows, reading: false });
+    (branches ??= new Map(state.branches)).set(key, { rows: withoutHere(was.rows), reading: false });
   }
   return branches ?? state.branches;
 }
@@ -114,7 +119,8 @@ export function placed(state: TreeState, rows: readonly CallRow[]): TreeState {
     const open = added.length === 0 ? state.open : new Set([...state.open, ...added]);
     return { ...state, open, branches, sent, fresh: false };
   }
-  return { ...state, open: new Set([...state.open, ...way]), branches, here, sent, fresh: false };
+  const openWay = here !== null && kept.has(here) ? way.slice(0, -1) : way;
+  return { ...state, open: new Set([...state.open, ...openWay]), branches, here, sent, fresh: false };
 }
 
 /** `state` with the row keyed `key` open (`open`) or folded. */
@@ -196,7 +202,7 @@ export function visible(rows: readonly CallRow[], state: TreeState): Line[] {
     level.forEach((row, n) => {
       const expandable = row.line === undefined && (sentChildren(row) || row.unsent !== undefined);
       const open = expandable && state.open.has(row.key);
-      lines.push({ kind: "row", key: row.key, row, depth, parent, size: level.length, pos: n + 1, open, expandable, here: row.here === true });
+      lines.push({ kind: "row", key: row.key, row, depth, parent, size: level.length, pos: n + 1, open, expandable, here: state.here !== null && row.key === state.here });
       if (!open) return;
       const below = under(row, state);
       if (below === null) return;

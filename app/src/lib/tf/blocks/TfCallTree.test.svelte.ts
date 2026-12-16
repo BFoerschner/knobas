@@ -3,6 +3,9 @@
  * and no link, a press that opens a row's address or folds, the keys, a branch read when a row is opened and what it
  * says when that fails, and a group of 130 one row until it is opened.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
@@ -92,8 +95,9 @@ afterEach(() => {
   target.remove();
 });
 
-function draw(host: BlockHost = hostWith(new TreeKeep())) {
-  drawn = mount(TfBlocks, { target, props: { blocks: [BLOCK], host } });
+function draw(host: BlockHost = hostWith(new TreeKeep()), block: ViewBlock = BLOCK) {
+  if (drawn !== null) unmount(drawn);
+  drawn = mount(TfBlocks, { target, props: { blocks: [block], host } });
   flushSync();
 }
 
@@ -104,7 +108,8 @@ const words = (el: Element) => el.textContent?.replace(/\s+/g, " ").trim() ?? ""
 /** The rows as a reader hears them: level, open or folded, and the mark. */
 const heard = () =>
   items().map((one) => `${one.getAttribute("aria-level")}${{ true: "-", false: "+" }[one.getAttribute("aria-expanded") ?? ""] ?? " "}${one.dataset["key"]}${one.getAttribute("aria-current") === "page" ? " *" : ""}`);
-const press = (el: Element) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+const tabbableKeys = () => items().filter((one) => one.tabIndex === 0).map((one) => one.dataset["key"]);
+const press = (el: Element, init: MouseEventInit = {}) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init }));
 const key = (el: Element, name: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
 const settle = async () => {
   for (let n = 0; n < 4; n += 1) {
@@ -121,7 +126,7 @@ test("a screen reader hears a tree with levels, the way down to the row here ope
   expect(item("reefer-2").getAttribute("aria-setsize")).toBe("2");
   expect(item("reefer-2").getAttribute("aria-posinset")).toBe("1");
   // The row here holds the keys at first, and is no link.
-  expect(items().filter((one) => one.tabIndex === 0).map((one) => one.dataset["key"])).toEqual(["reefer-2"]);
+  expect(tabbableKeys()).toEqual(["reefer-2"]);
   expect(item("reefer-2").querySelector("a")).toBeNull();
   expect(item("feeder-1").querySelector("a")?.getAttribute("href")).toBe("#/page/yard/transfer/feeder-1");
   // Its state as a table's state cell says it, then its quiet values in the shell's words.
@@ -136,21 +141,82 @@ test("a group of 130 is one row until it is opened", () => {
   expect(items()).toHaveLength(6);
 });
 
-test("a press on a row goes to its address; a press on the chevron or on the row here folds", () => {
+test("a press on a row's chip opens its address; a press anywhere else on the row folds it (#3026)", () => {
   draw();
+  // Chip opens the address and changes no fold.
   press(item("feeder-1").querySelector(".tf-cchip")!);
+  flushSync();
   expect(opened).toEqual(["#/page/yard/transfer/feeder-1"]);
-  // Anywhere else on the row it goes through the link, as the shell sees a plain press of it.
-  press(item("reefer-3"));
-  expect(opened).toEqual(["#/page/yard/transfer/feeder-1", "#/page/yard/transfer/reefer-3"]);
+  expect(heard()).toEqual(["1-rail-1", "2-feeder-1", "3-reefer-2 *", "4+reefer-2/boxes", "3+reefer-3", "2+feeder-2"]);
+  // Empty room, state, chevron and quiet values fold or unfold and open no address.
+  press(item("feeder-1"));
+  flushSync();
+  expect(heard()).toEqual(["1-rail-1", "2+feeder-1", "2+feeder-2"]);
+  press(item("feeder-1").querySelector(".tf-rg")!);
+  flushSync();
+  expect(heard()).toEqual(["1-rail-1", "2-feeder-1", "3-reefer-2 *", "4+reefer-2/boxes", "3+reefer-3", "2+feeder-2"]);
   press(item("feeder-1").querySelector(".tf-prl-fold")!);
   flushSync();
   expect(heard()).toEqual(["1-rail-1", "2+feeder-1", "2+feeder-2"]);
   press(item("feeder-1").querySelector(".tf-prl-fold")!);
   flushSync();
-  press(item("reefer-2"));
+  press(item("reefer-2").querySelector(".tf-ctree-quiet")!);
   flushSync();
   expect(heard()).toEqual(["1-rail-1", "2-feeder-1", "3+reefer-2 *", "3+reefer-3", "2+feeder-2"]);
+  // Pressing the rest of a folded unsent row unfolds it and reads its branch without opening its address.
+  press(item("reefer-3"));
+  flushSync();
+  expect(asked).toEqual(["reefer-3"]);
+  expect(opened).toEqual(["#/page/yard/transfer/feeder-1"]);
+});
+
+test("modified and middle presses fold nothing (#3026)", () => {
+  draw();
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+    press(item("feeder-1"), mod);
+    flushSync();
+    expect(item("feeder-1").getAttribute("aria-expanded"), JSON.stringify(mod)).toBe("true");
+  }
+  // A modified press on a chip still lets the link through without folding.
+  press(item("feeder-1").querySelector(".tf-cchip")!, { metaKey: true });
+  flushSync();
+  expect(opened).toEqual(["#/page/yard/transfer/feeder-1"]);
+  expect(item("feeder-1").getAttribute("aria-expanded")).toBe("true");
+});
+
+test("on a row with nothing under it, pressing outside the chip only takes the keys; pressing the chip opens it (#3026)", () => {
+  const leafBlock: ViewBlock = {
+    type: "call_tree",
+    rows: [
+      { key: "lost", line: "What started it is no longer in the yard" },
+      {
+        key: "top",
+        here: true,
+        chip: chip("Rail lane", "Discharge", "transfer/top"),
+        rows: [{ key: "leaf", chip: chip("Feeder lane", "Load", "transfer/leaf"), state: { word: "done", tone: "ok" } }],
+      },
+    ],
+  };
+  draw(hostWith(new TreeKeep()), leafBlock);
+  expect(tabbableKeys()).toEqual(["top"]);
+  press(item("leaf"));
+  flushSync();
+  expect(opened).toEqual([]);
+  expect(tabbableKeys()).toEqual(["leaf"]);
+  press(item("lost"));
+  flushSync();
+  expect(opened).toEqual([]);
+  expect(tabbableKeys()).toEqual(["lost"]);
+  press(item("leaf").querySelector(".tf-cchip")!);
+  flushSync();
+  expect(opened).toEqual(["#/page/yard/transfer/leaf"]);
+});
+
+test("cursor says link over a chip link, fold over the rest of an expandable row, and default on a leaf (#3026)", () => {
+  const css = readFileSync(resolve("src/lib/tf/css/blocks.css"), "utf8");
+  expect(css).toMatch(/\.tf-ctree\s+\.tf-tr\s*\{[^}]*cursor:\s*default;/);
+  expect(css).toMatch(/\.tf-ctree\s+\.tf-ctree-row\[aria-expanded\]\s*\{[^}]*cursor:\s*pointer;/);
+  expect(css).toMatch(/\.tf-ctree-go\s*\{[^}]*cursor:\s*pointer;/);
 });
 
 test("the keys walk the rows, fold and open them, and Enter goes to the row", async () => {
@@ -169,7 +235,7 @@ test("the keys walk the rows, fold and open them, and Enter goes to the row", as
   key(item("feeder-1"), "End");
   await settle();
   expect(document.activeElement).toBe(item("feeder-2"));
-  expect(items().filter((one) => one.tabIndex === 0).map((one) => one.dataset["key"])).toEqual(["feeder-2"]);
+  expect(tabbableKeys()).toEqual(["feeder-2"]);
   key(item("feeder-2"), "Enter");
   expect(opened).toEqual(["#/page/yard/transfer/feeder-2"]);
 });
@@ -228,4 +294,77 @@ test("on an item's detail, which stands on no page, a row opens nothing and an u
   press(item("feeder-2"));
   flushSync();
   expect(words(tree())).toContain("Its 2 children can't be read here.");
+});
+
+test("after moving to a row above, only the new row is marked here and the old one is a link again (#3028)", () => {
+  const keep = new TreeKeep();
+  const host = hostWith(keep);
+  const deep: ViewBlock = {
+    type: "call_tree",
+    rows: [
+      {
+        key: "top",
+        chip: chip("Rail lane", "Discharge", "transfer/top"),
+        rows: [
+          {
+            key: "child",
+            chip: chip("Feeder lane", "Load", "transfer/child"),
+            rows: [{ key: "grandchild", here: true, chip: chip("Reefer lane", "Restow", "transfer/grandchild") }],
+          },
+        ],
+      },
+    ],
+  };
+  const above: ViewBlock = {
+    type: "call_tree",
+    rows: [
+      {
+        key: "top",
+        here: true,
+        chip: chip("Rail lane", "Discharge", "transfer/top"),
+        rows: [{ key: "child", chip: chip("Feeder lane", "Load", "transfer/child"), unsent: { count: 1 } }],
+      },
+    ],
+  };
+  draw(host, deep);
+  expect(heard()).toEqual(["1-top", "2-child", "3 grandchild *"]);
+  draw(host, above);
+  expect(heard()).toEqual(["1-top *", "2-child", "3 grandchild"]);
+  expect(item("top").querySelector("a")).toBeNull();
+  expect(item("grandchild").querySelector("a")?.getAttribute("href")).toBe("#/page/yard/transfer/grandchild");
+});
+
+test("pressing the chip of a row held folded leaves it folded when its page draws (#3026)", () => {
+  const keep = new TreeKeep();
+  const host = hostWith(keep);
+  draw(host);
+  // Fold feeder-1, then press its chip and draw its page's tree over the same TreeKeep.
+  press(item("feeder-1"));
+  flushSync();
+  expect(heard()).toEqual(["1-rail-1", "2+feeder-1", "2+feeder-2"]);
+  press(item("feeder-1").querySelector(".tf-cchip")!);
+  expect(opened).toEqual(["#/page/yard/transfer/feeder-1"]);
+  const onFeeder: ViewBlock = {
+    type: "call_tree",
+    rows: [
+      {
+        key: "rail-1",
+        chip: chip("Rail lane", "Discharge", "transfer/rail-1"),
+        rows: [
+          {
+            key: "feeder-1",
+            here: true,
+            chip: chip("Feeder lane", "Load", "transfer/feeder-1"),
+            rows: [
+              { key: "reefer-2", chip: chip("Reefer lane", "Restow", "transfer/reefer-2"), unsent: { count: 1 } },
+              { key: "reefer-3", chip: chip("Reefer lane", "Restow", "transfer/reefer-3"), unsent: { count: 1 } },
+            ],
+          },
+          { key: "feeder-2", chip: chip("Feeder lane", "Load", "transfer/feeder-2"), unsent: { count: 2 } },
+        ],
+      },
+    ],
+  };
+  draw(host, onFeeder);
+  expect(heard()).toEqual(["1-rail-1", "2+feeder-1 *", "2+feeder-2"]);
 });

@@ -5,8 +5,9 @@
   (`TfChip`), its state as a table's state cell does and its quiet values after it, said as a table says them
   (`TfPlainValue`). A `line` row says what isn't known, slanted and muted.
 
-  A press on a row opens its chip's address, a real link, so *Back* goes back row by row; the chevron folds alone, and
-  a press on the row `here`, or on one that leads nowhere (a group of boxes, a gone chip, a detail's tree), folds it.
+  A press on a row's chip opens its address, a real link, so *Back* goes back row by row; a press anywhere else on the
+  row (the chevron, the state, the quiet values, the empty room, or a chip that leads nowhere or is `here`) folds or
+  unfolds it, and on a row with nothing under it only takes the keys.
   It opens on `here`, the way down to it open, and brings it into view inside the block once. Opening a row whose
   children were not sent reads them (`host.callTree.branch`): a quiet line while it reads, then the rows, or that they
   can't be read here, or the read's failure with *Try again*. The page keeps the folds, the branches and the scroll
@@ -106,10 +107,13 @@
     });
   });
 
-  /** Where a row leads, as its link's `href`: nowhere for the row `here`, a chip with no path or a gone one, a host with no page. */
-  const hrefOf = (row: CallRow): string | null => (row.here === true || row.chip === undefined ? null : chipHref(row.chip, host.hrefOfPath));
+  type RowLine = Extract<Line, { kind: "row" }>;
 
-  function toggle(line: Extract<Line, { kind: "row" }>, open = !line.open) {
+  /** Where a row leads, as its link's `href`: nowhere for the row `here`, a chip with no path or a gone one, a host with no page. */
+  const hrefOf = (line: RowLine): string | null =>
+    line.here || line.row.chip === undefined ? null : chipHref(line.row.chip, host.hrefOfPath);
+
+  function toggle(line: RowLine, open = !line.open) {
     if (!line.expandable) return;
     keep.toggle(line.key, open, readsBranch(line.row), read);
   }
@@ -121,18 +125,14 @@
   }
 
   /**
-   * A press on a row: on its chevron it folds; on its link it goes the link's own way; anywhere else it goes through the
-   * link, so the shell sees a plain press of it, or, on a row that leads nowhere, folds. A modified press (a new window)
-   * keeps the link's own way and folds nothing.
+   * A press on a row (#3026): on its chip's link it goes the link's own way; anywhere else on the row (the chevron,
+   * the state, the quiet values, the empty room, or a chip that leads nowhere or is `here`) it folds or unfolds. A
+   * modified press (a new window) keeps the link's own way and folds nothing.
    */
-  function press(line: Extract<Line, { kind: "row" }>, event: MouseEvent & { currentTarget: HTMLElement }) {
+  function press(line: RowLine, event: MouseEvent) {
     keep.active = line.key;
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const at = event.target as Element;
-    if (at.closest(".tf-prl-fold") !== null) return toggle(line);
-    const link = event.currentTarget.querySelector<HTMLAnchorElement>("a.tf-ctree-go");
-    if (link !== null && link.contains(at)) return leaving();
-    if (link !== null) return link.click();
+    if ((event.target as Element).closest("a.tf-ctree-go") !== null) return leaving();
     toggle(line);
   }
 
@@ -186,8 +186,8 @@
     {@const key = lineKey(line)}
     {#if line.kind === "row"}
       {@const row = line.row}
-      {@const href = hrefOf(row)}
-      <!-- The row's keys are the tree's (`onTreeKey`); a press goes through its link as `Enter` does. -->
+      {@const href = hrefOf(line)}
+      <!-- The row's keys are the tree's (`onTreeKey`); a press on the chip opens its link, and anywhere else folds it. -->
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <div
         class="tf-tr tf-pi tf-ctree-row tf-d{Math.min(line.depth, 8)}"
