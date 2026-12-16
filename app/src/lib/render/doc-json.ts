@@ -106,7 +106,7 @@ export function jsonAtPlace(o: JsonOutline, byLine: Int32Array, line: number, co
   const [ls, le] = bounds;
   let first = ls;
   while (first < le && o.text.charCodeAt(first) <= 32) first += 1;
-  const offset = Math.max(first, Math.min(le, ls + Math.max(0, column)));
+  const offset = first < le ? Math.max(first, Math.min(le - 1, ls + Math.max(0, column))) : le;
   const hit = lastStartingAt(o, offset);
   let at = -1;
   for (let cur = hit; cur > 0; cur = o.parent[cur]!) {
@@ -130,7 +130,7 @@ export function mapJsonPos(o: JsonOutline, so: JsonOutline, pos: number, side: "
   const probe = side === "end" ? Math.max(0, pos - 1) : pos;
   const hit = lastStartingAt(o, probe);
   for (let at = hit; at > 0; at = o.parent[at]!) {
-    if (probe >= o.end[at]!) continue;
+    if (at >= so.n || probe >= o.end[at]!) continue;
     if (!holds(o, at) || o.kids[at] === 0) return so.start[at]! + (pos - o.start[at]!);
     if (probe === o.start[at]!) return so.start[at]! + (pos - o.start[at]!);
     if (probe === o.end[at]! - 1) return so.end[at]! - (o.end[at]! - pos);
@@ -285,7 +285,7 @@ export function jsonPartSpansOn(o: JsonOutline, byLine: Int32Array, line: number
   for (let i = first; i < o.n && o.line[i] === line; i += 1) {
     out.push({
       from: Math.max(0, jsonKeyStart(o, i) - ls),
-      to: Math.min(len, o.end[i]! - ls),
+      to: o.end[i]! > le ? len + 1 : Math.min(len, o.end[i]! - ls),
       parts: [jsonPartOf(o, i, byteAt, src)],
     });
   }

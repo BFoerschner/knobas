@@ -22,7 +22,6 @@
 
   import TfLines, { type TextCut } from "../../code/TfLines.svelte";
   import { columnAt } from "../../code/selected-lines";
-  import { fileLines } from "../../repo/repo";
   import TfSideEdge from "../../TfSideEdge.svelte";
   import { sideWidth } from "../../side-width.svelte";
   import { zen } from "../../zen.svelte";
@@ -192,7 +191,6 @@
   let laid = $state<string | null>(null);
   /** The text the lines draw: the file's, or its layout. */
   const shownText = $derived(layout ? laid : text);
-  const shownLines = $derived(shownText === null ? [] : fileLines(shownText));
   $effect(() => {
     const source = text;
     const at = path;
@@ -648,11 +646,11 @@
     if (col === undefined) return state.parts.get(n) ?? [];
     const spans = state.partSpans.get(n);
     if (spans === undefined) return state.parts.get(n) ?? [];
-    const textLine = shownLines[n - 1] ?? "";
+    const textLine = lines?.lineList()[n - 1] ?? "";
     const len = textLine.replace(/\r$/, "").length;
     let first = 0;
     while (first < len && textLine.charCodeAt(first) <= 32) first += 1;
-    const at = Math.max(first, Math.min(len, Math.max(0, col)));
+    const at = first < len ? Math.max(first, Math.min(len - 1, Math.max(0, col))) : len;
     for (let i = spans.length - 1; i >= 0; i -= 1) {
       const s = spans[i]!;
       if (s.from <= at && at < s.to) return s.parts;
@@ -669,7 +667,7 @@
       menuAt = null;
       return;
     }
-    menuAt = { line: Number(row.dataset["n"]), column: columnAt(code, shownLines, event, row) };
+    menuAt = { line: Number(row.dataset["n"]), column: columnAt(code, lines?.lineList() ?? null, event, row) };
     queueMicrotask(() => {
       menuAt = null;
     });
@@ -679,7 +677,7 @@
   function rowThing(n: number) {
     return menuThing(() => {
       if (st === null) return null;
-      const col = menuAt !== null && menuAt.line === n ? menuAt.column : undefined;
+      const col = menuAt !== null && menuAt.line === n ? menuAt.column : menuAt === null && st.cursor === n ? st.cursorColumn : undefined;
       return {
         kind: "value",
         repoId: repo,
@@ -983,7 +981,7 @@
     if (target.closest("button, a") !== null) return;
     if (!(getSelection()?.isCollapsed ?? true)) return;
     const row = target.closest<HTMLElement>(".tf-l[data-n]");
-    if (row !== null) st.pick(Number(row.dataset["n"]), columnAt(code, shownLines, event, row));
+    if (row !== null) st.pick(Number(row.dataset["n"]), columnAt(code, lines?.lineList() ?? null, event, row));
   }
 
   /** The keys (section 7, 9): on the picked line, from anywhere in the view outside a field. */
@@ -1020,7 +1018,7 @@
     }
     if (isKey(DOC_KEYS.look, key) && state.cursor > 0 && target?.closest("button, a") == null) {
       done();
-      void lookAt(state.cursor);
+      void lookAt(state.cursor, undefined, state.cursorColumn);
       return;
     }
     // The miniature form has no query and no list to step through: those keys are its host's.

@@ -301,6 +301,11 @@
     jump(event.shiftKey ? -1 : 1);
   }
 
+  /** The file's lines as already split here, so callers place a column without splitting the text again. */
+  export function lineList(): readonly string[] {
+    return lines;
+  }
+
   /** Line `n` (from 1) into view, drawn if the window left it out; `centre` puts it in the middle. */
   export function reveal(n: number, centre = true) {
     win.reveal(rowOf(n));

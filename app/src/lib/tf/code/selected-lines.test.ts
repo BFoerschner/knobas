@@ -3,7 +3,7 @@
  */
 import { afterEach, describe, expect, test } from "vitest";
 
-import { placeOf, selectedLines, selectedLinesAt } from "./selected-lines";
+import { columnAt, placeOf, selectedLines, selectedLinesAt } from "./selected-lines";
 
 const host = document.createElement("div");
 document.body.appendChild(host);
@@ -137,5 +137,80 @@ describe("placeOf", () => {
     expect(placeOf(pre, null, bodyOf(pre, 2).firstChild!, 1)).toEqual({ line: 1, offset: 1 });
     expect(placeOf(pre, lines, rowOf(pre, 1).firstElementChild!, 0)).toEqual({ line: 0, offset: 0 });
     expect(placeOf(pre, lines, rowOf(pre, 1), 2)).toEqual({ line: 0, offset: 3 });
+  });
+});
+
+describe("columnAt", () => {
+  function makeDocCode(texts: string[]): HTMLElement {
+    const pre = document.createElement("pre");
+    pre.className = "tf-code tf-lines";
+    for (let i = 0; i < texts.length; i += 1) {
+      const n = i + 1;
+      const row = document.createElement("div");
+      row.className = "tf-l";
+      row.dataset["n"] = String(n);
+      const num = document.createElement("span");
+      num.textContent = String(n);
+      const body = document.createElement("span");
+      body.className = "tf-lt";
+      const s1 = document.createElement("span");
+      s1.textContent = texts[i]!.slice(0, 4);
+      const s2 = document.createElement("span");
+      s2.textContent = texts[i]!.slice(4);
+      body.append(s1, s2);
+      const chip = document.createElement("button");
+      chip.className = "tf-xv-chip";
+      chip.textContent = "base64";
+      row.append(num, body, chip);
+      pre.appendChild(row);
+    }
+    host.appendChild(pre);
+    return pre;
+  }
+
+  test("reads column via caretPositionFromPoint, caretRangeFromPoint, and child span fallback; returns undefined outside text", () => {
+    const lines = ["<a>hello</a>"];
+    const pre = makeDocCode(lines);
+    const row = rowOf(pre, 1);
+    const body = row.querySelector<HTMLElement>(".tf-lt")!;
+    const second = body.children[1]!;
+    const doc = document as Document & {
+      caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node | null; offset: number } | null;
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    };
+
+    // Fallback to event.target child span when no caret API is available.
+    const evSpan = new MouseEvent("click", { bubbles: true });
+    Object.defineProperty(evSpan, "target", { value: second });
+    expect(columnAt(pre, lines, evSpan, row)).toBe(4);
+
+    // Click on gutter or chip returns undefined.
+    const evGutter = new MouseEvent("click", { bubbles: true });
+    Object.defineProperty(evGutter, "target", { value: row.firstElementChild });
+    expect(columnAt(pre, lines, evGutter, row)).toBeUndefined();
+    const evChip = new MouseEvent("click", { bubbles: true });
+    Object.defineProperty(evChip, "target", { value: row.lastElementChild });
+    expect(columnAt(pre, lines, evChip, row)).toBeUndefined();
+
+    // caretRangeFromPoint takes precedence over event.target.
+    doc.caretRangeFromPoint = () => {
+      const r = document.createRange();
+      r.setStart(second.firstChild!, 3);
+      r.setEnd(second.firstChild!, 3);
+      return r;
+    };
+    try {
+      expect(columnAt(pre, lines, evSpan, row)).toBe(7);
+    } finally {
+      Reflect.deleteProperty(doc, "caretRangeFromPoint");
+    }
+
+    // caretPositionFromPoint takes precedence when present.
+    doc.caretPositionFromPoint = () => ({ offsetNode: second.firstChild!, offset: 5, getClientRect: () => null });
+    try {
+      expect(columnAt(pre, lines, evSpan, row)).toBe(9);
+    } finally {
+      Reflect.deleteProperty(doc, "caretPositionFromPoint");
+    }
   });
 });

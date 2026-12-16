@@ -511,3 +511,23 @@ test("laid-out XML document (#3021): selecting the base64 opens the same bytes o
   await until(() => ran.length === 1, "laid-out selection open-with ran");
   expect(ran[0]).toEqual([{ step: "take", ...bytesOf(big, SOAP_B64), read: "bytes" }, { step: "base64_decode" }]);
 });
+
+test("multi-element XML line (#3021): clicking the second element makes Space open that element's value", async () => {
+  const xml = `<root><a>first-value</a><b>second-value</b></root>`;
+  await menuOver([]);
+  const ran = drawFile(xml, "messages/two.xml", "xml");
+  await until(() => line(1) !== null, "line drawn", { timeout: 10_000 });
+  const colB = xml.indexOf("second-value") + 2;
+  const posB = textAtColumn(line(1)!, colB);
+  withCaretAt(posB.node, posB.offset, () => {
+    line(1)!.querySelector(".tf-lt")!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: 80, clientY: 10 }));
+    flushSync();
+  });
+  await until(() => target.querySelector(".tf-xv-crumbs")?.textContent?.includes("b") === true, "crumbs show b", { timeout: 5_000 });
+
+  const box = target.querySelector<HTMLElement>(".tf-xv-lines pre")!;
+  box.focus();
+  key(box, " ");
+  await until(() => ran.length === 1, "Space opened second element's value");
+  expect(ran[0]).toEqual([{ step: "take", ...bytesOf(xml, "second-value"), read: "xml_text" }]);
+});

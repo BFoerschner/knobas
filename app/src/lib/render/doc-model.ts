@@ -367,7 +367,7 @@ export function nodeAt(o: XmlOutline, byLine: Int32Array, line: number, column?:
   const [ls, le] = bounds;
   let first = ls;
   while (first < le && o.text.charCodeAt(first) <= 32) first += 1;
-  const offset = Math.max(first, Math.min(le, ls + Math.max(0, column)));
+  const offset = first < le ? Math.max(first, Math.min(le - 1, ls + Math.max(0, column))) : le;
   for (let at = lastStartingAt(o, offset); at > 0; at = o.parent[at]!) {
     if (o.type[at] === EL && offset < o.end[at]!) return at;
   }
@@ -747,9 +747,10 @@ export function byteAt(k: Kept, at: number): number {
     for (let c = 1; c < marks.length; c += 1) marks[c] = marks[c - 1]! + utf8(text, (c - 1) * CHUNK, c * CHUNK);
     k.bytesAt = marks;
   }
+  const bom = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  if (at <= bom) return 0;
   const chunk = Math.floor(at / CHUNK);
-  const bom = text.charCodeAt(0) === 0xfeff ? 3 : 0;
-  return k.bytesAt[chunk]! + utf8(text, chunk * CHUNK, at) - bom;
+  return k.bytesAt[chunk]! + utf8(text, chunk * CHUNK, at) - bom * 3;
 }
 
 const MIME_ATTR = /^(?:[\w.-]+:)?(?:contentType|content-type|mimeType|mime-type|mediaType|mime)$/i;
@@ -886,7 +887,7 @@ export function partSpansOn(k: Kept, line: number): PartSpan[] {
   }
   return els.map((el) => ({
     from: Math.max(0, o.start[el]! - ls),
-    to: Math.min(len, o.end[el]! - ls),
+    to: o.end[el]! > le ? len + 1 : Math.min(len, o.end[el]! - ls),
     parts: partsOfElement(k, el),
   }));
 }
@@ -895,7 +896,7 @@ export function partSpansOn(k: Kept, line: number): PartSpan[] {
 function mapXmlPos(o: XmlOutline, so: XmlOutline, pos: number, side: "start" | "end"): number {
   const probe = side === "end" ? Math.max(0, pos - 1) : pos;
   for (let at = lastStartingAt(o, probe); at > 0; at = o.parent[at]!) {
-    if (probe >= o.end[at]!) continue;
+    if (at >= so.n || probe >= o.end[at]!) continue;
     if (o.type[at] === TEXT) {
       if (o.end[at]! - o.start[at]! === so.end[at]! - so.start[at]!) return so.start[at]! + (pos - o.start[at]!);
       const lead = so.text.slice(so.start[at], so.end[at]).search(/\S/);

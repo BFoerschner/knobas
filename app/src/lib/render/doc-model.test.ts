@@ -225,3 +225,47 @@ test("range in a laid-out JSON document maps back to the file's UTF-8 bytes as w
   const subAt = laid.indexOf(sub);
   expect(ask({ kind: "range", from: subAt, to: subAt + sub.length })).toMatchObject(bytesOf(json, sub));
 });
+
+test("right edge of a line, empty lines inside a value, CRLF, BOM at offset 0, surrogate pairs, empty and cross-element ranges", () => {
+  // Right edge (`col === line.length`) on SOAP lines 1 and 4 agrees between `at` and `partSpans`.
+  const soap = open(SOAP);
+  const len1 = SOAP_LINES[0]!.length;
+  const len4 = SOAP_LINES[3]!.length;
+  const spans1 = (soap.ask({ kind: "partSpans", lines: [1, 4] }) as Record<number, PartSpan[]>);
+  const pickAt = (list: PartSpan[], lineText: string, col: number) => {
+    const len = lineText.replace(/\r$/, "").length;
+    let first = 0;
+    while (first < len && lineText.charCodeAt(first) <= 32) first += 1;
+    const at = first < len ? Math.max(first, Math.min(len - 1, Math.max(0, col))) : len;
+    for (let i = list.length - 1; i >= 0; i -= 1) if (list[i]!.from <= at && at < list[i]!.to) return list[i]!.parts;
+    return null;
+  };
+  expect((soap.ask({ kind: "at", line: 1, column: len1 }) as { picked: Picked }).picked.path).toBe("/ns1:Get/ns1:pErr");
+  expect(pickAt(spans1[1]!, SOAP_LINES[0]!, len1)?.[0]?.what).toBe("ns1:pErr");
+  expect((soap.ask({ kind: "at", line: 4, column: len4 }) as { picked: Picked }).picked.path).toBe("/ns1:Get");
+  expect(pickAt(spans1[4]!, SOAP_LINES[3]!, len4)?.[0]?.what).toBe("ns1:Get");
+
+  // Empty line inside a multi-line value still hits its enclosing span at column 0.
+  const blank = open("<ns1:Get><ns1:pErr>ewog\n\nCn0=</ns1:pErr></ns1:Get>");
+  const blankSpans = (blank.ask({ kind: "partSpans", lines: [2] }) as Record<number, PartSpan[]>)[2]!;
+  expect(pickAt(blankSpans, "", 0)?.[0]?.what).toBe("ns1:pErr");
+
+  // CRLF file: `at`, `parts`, and `range` with BOM at offset 0 and 4-byte emoji.
+  const crlf = `\ufeff<root note="🚢"><pErr>ewog\r\nICJj\r\nCn0=</pErr></root>`;
+  const crlfDoc = open(crlf);
+  expect((crlfDoc.ask({ kind: "at", line: 2, column: 2 }) as { picked: Picked }).picked.path).toBe("/root/pErr");
+  expect(crlfDoc.ask({ kind: "range", from: 0, to: 10 })).toMatchObject({ from: 0 });
+  expect(crlfDoc.ask({ kind: "range", from: 5, to: 5 })).toBeNull();
+  const crlfPiece = "ewog\r\nICJj\r\nCn0=";
+  const crlfAt = crlf.indexOf(crlfPiece);
+  expect(crlfDoc.ask({ kind: "range", from: crlfAt, to: crlfAt + crlfPiece.length })).toMatchObject(bytesOf(crlf, crlfPiece));
+
+  // Selection spanning two elements in a laid-out XML document maps to the exact original file span.
+  const pad = "x".repeat(2100);
+  const big = `<root><a note="🚢">${pad}</a><b>${B64}</b></root>`;
+  const laidDoc = open(big, "xml", true);
+  const spanFrom = laidDoc.text.indexOf("xxx");
+  const spanTo = laidDoc.text.indexOf("</b>") + 4;
+  const origSpan = big.slice(big.indexOf("xxx"), big.indexOf("</b>") + 4);
+  expect(laidDoc.ask({ kind: "range", from: spanFrom, to: spanTo })).toMatchObject(bytesOf(big, origSpan));
+});

@@ -273,7 +273,7 @@ export function searchable(text: string): boolean {
 export function menuFor(thing: Thing | null, selection: string | null, ctx: MenuContext, facts: MenuFacts = {}, opens: readonly Opens[] = []): Entry[] {
   const pickArea = selection !== null && opens.length > 0 && thing?.kind === "value";
   const mine = thing === null ? [] : thingEntries(pickArea ? { ...thing, opens } : thing, ctx, facts);
-  const area = opens.length === 0 || pickArea || (thing?.kind === "value" && (thing.opens.length > 0 || selection === null)) ? [] : openWithItems(opens, ctx);
+  const area = opens.length === 0 || thing?.kind === "value" ? [] : openWithItems(opens, ctx);
   const cut = mine.findIndex((entry) => "rule" in entry);
   const own = area.length === 0 ? mine : mine.length === 0 ? area : cut === -1 ? [...mine, RULE, ...area] : [...mine.slice(0, cut), RULE, ...area, ...mine.slice(cut)];
   if (selection === null) return own;
