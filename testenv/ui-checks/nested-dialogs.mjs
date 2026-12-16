@@ -29,13 +29,17 @@ const viewer = (id, text, inner = "") =>
 const valueDialog = (view, opened) =>
   dialog("tf-viewer tf-vd", `<div class="tf-vd-main"><div class="tf-vd-viewer"><div class="tf-loose">${view}${opened}</div></div></div>`, "outer");
 const xmlView = `<div class="tf-oas tf-xv tf-oas-2"><div class="tf-oas-col tf-xv-doc"><pre>${lines(40)}</pre></div></div>`;
+const decodedXml = `<div class="tf-vdoc"><div class="tf-oas tf-xv tf-oas-1"><div class="tf-oas-col tf-xv-doc"><pre>${lines(6)}</pre></div></div></div>`;
+const viewerXml = (id) =>
+  dialog("tf-viewer tf-xv-dialog", `<div class="tf-pipe" style="height:32px">base64 decode</div><div class="tf-xv-flow"><span>4 KB in, 3 KB out</span></div><div class="tf-vstage" data-shows="xml">${decodedXml}</div>`, id);
 
 const frames = [
   { name: "the value viewer over the view alone, as on Messages", html: viewer("inner", lines(3)), body: "inner" },
-  { name: "the value viewer inside the value dialog's XML view", html: valueDialog(xmlView, viewer("inner", lines(3))), body: "inner" },
-  { name: "the value viewer inside the value dialog's plain value", html: valueDialog(`<pre>${lines(3)}</pre>`, viewer("inner", lines(3))), body: "inner" },
-  { name: "one more level from there (#2983)", html: valueDialog(xmlView, viewer("inner", lines(3), viewer("deeper", lines(3)))), body: "deeper" },
-  { name: "a long decoded value inside the value dialog", html: valueDialog(xmlView, viewer("inner", lines(400))), body: "inner", scrolls: true },
+  { name: "the value viewer inside the value dialog's XML view", html: valueDialog(xmlView, viewer("inner", lines(3))), body: "inner", outerMax: true },
+  { name: "the value viewer inside the value dialog's plain value", html: valueDialog(`<pre>${lines(3)}</pre>`, viewer("inner", lines(3))), body: "inner", outerMax: false },
+  { name: "an XML value viewer inside a plain value dialog", html: valueDialog(`<pre>${lines(3)}</pre>`, viewerXml("inner")), body: "inner", outerMax: false },
+  { name: "one more level from there (#2983)", html: valueDialog(xmlView, viewer("inner", lines(3), viewer("deeper", lines(3)))), body: "deeper", outerMax: true },
+  { name: "a long decoded value inside the value dialog", html: valueDialog(xmlView, viewer("inner", lines(400))), body: "inner", scrolls: true, outerMax: true },
 ];
 
 const out = mkdtempSync(join(tmpdir(), "knobas-nested-dialogs-"));
@@ -72,7 +76,8 @@ try {
     if (!frame.scrolls && seen.body + 1 < seen.content) why.push(`its body cuts what it holds (${seen.body} of ${seen.content} px)`);
     if (frame.scrolls && !seen.scrolls) why.push("nothing in it scrolls");
     if (seen.dialogBottom > seen.window) why.push(`it ends at ${seen.dialogBottom} px, below the window's ${seen.window}`);
-    if (seen.outer !== null && frame.html.includes("tf-oas ") && Math.abs(seen.outer.dialog - seen.outer.max) > 1) why.push(`the value dialog is ${seen.outer.dialog} px tall, not the room's ${seen.outer.max}`);
+    if (seen.outer !== null && frame.outerMax === true && Math.abs(seen.outer.dialog - seen.outer.max) > 1) why.push(`the value dialog is ${seen.outer.dialog} px tall, not the room's ${seen.outer.max}`);
+    if (seen.outer !== null && frame.outerMax === false && seen.outer.dialog >= seen.outer.max - 50) why.push(`the plain value dialog stretched to ${seen.outer.dialog} px (room ${seen.outer.max})`);
     console.log(`${why.length === 0 ? "ok  " : "FAIL"} ${frame.name}: body ${Math.round(seen.body)} px${why.length === 0 ? "" : `: ${why.join("; ")}`}`);
     if (why.length > 0) failed.push(frame.name);
   }

@@ -668,12 +668,12 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
 .tf-dialog.tf-viewer.tf-vd { width: fit-content; min-width: min(640px, calc(100vw - 32px)); max-width: min(1400px, calc(100vw - 32px)); }
 /* The floor keeps the viewer's buttons on the file's name line beside the list (a fitted width counts no room for the
    name, which gives way first). */
-.tf-dialog.tf-viewer.tf-vd:has(.tf-vd-split) { min-width: min(900px, calc(100vw - 32px)); }
-.tf-dialog.tf-viewer.tf-vd:has(.tf-oas) { width: min(1400px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main.tf-vd-split) { min-width: min(900px, calc(100vw - 32px)); }
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-oas) { width: min(1400px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
 .tf-dialog.tf-viewer.tf-vd > .tf-body { flex: 0 1 auto; min-height: 0; overflow: hidden; }
 .tf-dialog.tf-vd > .tf-body > .tf-vd-main { flex: 0 1 auto; min-height: 0; display: flex; }
-.tf-dialog.tf-viewer.tf-vd:has(.tf-oas) > .tf-body,
-.tf-dialog.tf-viewer.tf-vd:has(.tf-oas) > .tf-body > .tf-vd-main { flex: 1 1 0; }
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-oas) > .tf-body,
+.tf-dialog.tf-viewer.tf-vd:has(> .tf-body > .tf-vd-main > .tf-vd-viewer > .tf-loose > .tf-oas) > .tf-body > .tf-vd-main { flex: 1 1 0; }
 .tf-vd-list { flex: 0 0 clamp(220px, 24%, 320px); min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--sheet); border-right: 1px solid var(--rule); --focus-o: var(--focus-in); }
 .tf-vd-list > h3 { margin: 0; padding: 12px 14px 6px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; }
 .tf-vd-list > ol { margin: 0; padding: 0 6px 8px; list-style: none; }
