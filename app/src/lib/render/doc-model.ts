@@ -6,7 +6,7 @@
  * What crosses to the page is small and asked for: once, the fold table (a few columns); on a pick, the way down and
  * what the picked element holds; on leaving a file, its folds' names. The outline itself never crosses.
  */
-import { jsonByLine, jsonCrumbs, jsonExamples, jsonFoldRows, jsonFoldTable, jsonOnLine, jsonPartsOn, jsonPicked, jsonRow, jsonValuesOn, layOutJson } from "./doc-json";
+import { jsonAtPlace, jsonByLine, jsonCrumbs, jsonExamples, jsonFoldRows, jsonFoldTable, jsonPartSpansOn, jsonPartsOn, jsonPicked, jsonRow, jsonValuesOn, layOutJson, mapJsonPos } from "./doc-json";
 import { jsonAt, jsonPathOf, jsonValue, readJson, stepsOf, type JsonOutline } from "./json-outline";
 import { XSI_NS } from "./xml-names";
 import { layOutXml } from "./doc-line";
@@ -61,22 +61,26 @@ export type DocKind = "xml" | "json" | "jsonl";
 export type DocCall =
   /** `as`: the reader, the XML view's by default; `jsonl` reads a value a line. */
   | { kind: "open"; text: string; as?: DocKind }
-  | { kind: "at"; line: number }
+  | { kind: "at"; line: number; column?: number }
   | { kind: "keys"; lines: number[] }
   | { kind: "find"; keys: string[] }
   | { kind: "query"; source: string }
   | { kind: "results"; from: number; count: number }
   | { kind: "copy"; what: CopyWhat }
   | { kind: "examples" }
-  | { kind: "like"; line: number }
-  | { kind: "values"; lines: number[]; all: boolean }
-  /** The parts *Open with ›* opens on these lines (#2983). */
-  | { kind: "parts"; lines: number[] }
+  | { kind: "like"; line: number; column?: number }
+  | { kind: "values"; lines: number[]; all: boolean; column?: number }
+  /** The parts *Open with ›* opens on these lines (#2983); with `column`, at that place on the line. */
+  | { kind: "parts"; lines: number[]; column?: number }
+  /** The clickable spans of parts on each line (#3021), so right-click picks the innermost element synchronously. */
+  | { kind: "partSpans"; lines: number[] }
+  /** Maps a selection range in the shown text (as written or laid out) to the file's UTF-8 bytes (#3021). */
+  | { kind: "range"; from: number; to: number }
   | { kind: "layout" }
   /** The lines of the nodes libxml2's findings name by their paths (the XML view's section 12): -1 where none. */
   | { kind: "places"; paths: (string | null)[] }
-  /** The element on a line as names with their namespaces, from the root down: what its declaration is found by. */
-  | { kind: "names"; line: number }
+  /** The element on a line (or at `column`) as names with their namespaces, from the root down: what its declaration is found by. */
+  | { kind: "names"; line: number; column?: number }
   /** A jq answer's paths made rows by the outline (the JSON view, section 26): its results, the lines it marks. */
   | { kind: "jsonRows"; paths: (string | number)[][] }
   /** Two texts compared by element (C1): no session of its own. */
@@ -152,6 +156,21 @@ export interface PartAt {
   fileName: string | null;
   /** A JSON part's path from its document's root (`data[0].value`), as the way down says it; none for the root or in XML. */
   jsonPath?: string;
+}
+
+/** One clickable span of parts on a line (#3021): 0-based character columns `[from, to)` covered by an element or value. */
+export interface PartSpan {
+  from: number;
+  to: number;
+  parts: PartAt[];
+}
+
+/** A text selection mapped to the file's UTF-8 bytes after any BOM (#3021). */
+export interface RangeBytes {
+  from: number;
+  to: number;
+  length: number;
+  line: number;
 }
 
 /** What *Copy ▾* copies of a query's results. */
@@ -285,17 +304,74 @@ export function foldTable(o: XmlOutline, rows: Int32Array = foldingRows(o)): Fol
   return { lines: o.lines, byLine, line, end, depth, count, unit, closer, closers };
 }
 
-/** The node a line stands for: the element that starts on it, else the innermost one it lies inside; -1 for none. */
+/** Character offsets `[start, end)` of line `line` (from 1), excluding its trailing `\n` / `\r\n`, or `null`. */
+export function lineBounds(o: { text: string; starts: Uint32Array; lines: number }, line: number): [number, number] | null {
+  if (line < 1 || line > o.lines) return null;
+  const ls = o.starts[line - 1]!;
+  let le = line < o.starts.length ? o.starts[line]! - 1 : o.text.length;
+  if (le > ls && o.text.charCodeAt(le - 1) === 13) le -= 1;
+  return [ls, le];
+}
+
+/** Binary search for the last node row in `1..o.n-1` whose `start` is at or before `offset`; 0 for none. */
+export function lastStartingAt(o: { n: number; start: Uint32Array }, offset: number): number {
+  let lo = 1;
+  let hi = o.n - 1;
+  let hit = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (o.start[mid]! <= offset) {
+      hit = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return hit;
+}
+
+/** The 1-based line number of character offset `pos` in a document with line starts `starts`. */
+function lineAtOffset(starts: Uint32Array, pos: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  let hit = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (starts[mid]! <= pos) {
+      hit = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  return hit + 1;
+}
+
+/** The node a line stands for: the first element that starts on it, else the innermost one it lies inside; -1 for none. */
 export function nodeOnLine(o: XmlOutline, byLine: Int32Array, line: number): number {
+  if (line < 1 || line > o.lines) return -1;
   const el = byLine[line] ?? -1;
   if (el !== -1) return el;
   for (let l = line - 1; l >= 1; l -= 1) {
     const e = byLine[l]!;
     if (e === -1) continue;
-    for (let at = e; at > 0; at = o.parent[at]!) if (o.type[at] === EL && o.endLine[at]! >= line) return at;
+    let last = e;
+    for (let i = e + 1; i < o.n && o.line[i]! === l; i += 1) if (o.type[i] === EL) last = i;
+    for (let at = last; at > 0; at = o.parent[at]!) if (o.type[at] === EL && o.endLine[at]! >= line) return at;
     return -1;
   }
   return -1;
+}
+
+/** The innermost element at `(line, column)`, or `nodeOnLine` when no column is given or no element sits there. */
+export function nodeAt(o: XmlOutline, byLine: Int32Array, line: number, column?: number): number {
+  if (column === undefined) return nodeOnLine(o, byLine, line);
+  const bounds = lineBounds(o, line);
+  if (bounds === null) return -1;
+  const [ls, le] = bounds;
+  let first = ls;
+  while (first < le && o.text.charCodeAt(first) <= 32) first += 1;
+  const offset = Math.max(first, Math.min(le, ls + Math.max(0, column)));
+  for (let at = lastStartingAt(o, offset); at > 0; at = o.parent[at]!) {
+    if (o.type[at] === EL && offset < o.end[at]!) return at;
+  }
+  return nodeOnLine(o, byLine, line);
 }
 
 /** The way down to a node: each element above it and itself, its position written where it has siblings of its name. */
@@ -412,7 +488,7 @@ export function answerDoc(sessions: DocSessions, session: number, call: DocCall)
   const k = held.k as Kept & { outline: XmlOutline };
   const o = k.outline;
   if (call.kind === "at") {
-    const node = nodeOnLine(o, k.byLine, call.line);
+    const node = nodeAt(o, k.byLine, call.line, call.column);
     if (node <= 0) return { crumbs: [], picked: null };
     return { crumbs: crumbsOf(o, node), picked: pickedOf(o, node) };
   }
@@ -432,7 +508,7 @@ export function answerDoc(sessions: DocSessions, session: number, call: DocCall)
   if (call.kind === "copy") return copyOf(o, held.last, call.what);
   if (call.kind === "examples") return examplesOf(o);
   if (call.kind === "like") {
-    const node = nodeOnLine(o, k.byLine, call.line);
+    const node = nodeAt(o, k.byLine, call.line, call.column);
     if (node <= 0) return null;
     const up = o.parent[node]!;
     return up > 0 && o.type[up] === EL ? `//${nameOf(o, up)}/${nameOf(o, node)}` : `//${nameOf(o, node)}`;
@@ -448,14 +524,20 @@ export function answerDoc(sessions: DocSessions, session: number, call: DocCall)
   }
   if (call.kind === "values") {
     const out: Record<number, ValueAt[]> = {};
-    for (const line of call.lines) out[line] = valuesOn(k, line, call.all);
+    for (const line of call.lines) out[line] = valuesOn(k, line, call.all, call.column);
     return out;
   }
   if (call.kind === "parts") {
     const out: Record<number, PartAt[]> = {};
-    for (const line of call.lines) out[line] = partsOn(k, line);
+    for (const line of call.lines) out[line] = partsOn(k, line, call.column);
     return out;
   }
+  if (call.kind === "partSpans") {
+    const out: Record<number, PartSpan[]> = {};
+    for (const line of call.lines) out[line] = partSpansOn(k, line);
+    return out;
+  }
+  if (call.kind === "range") return rangeBytes(k, call.from, call.to);
   if (call.kind === "places") {
     // A finding is put on its line by its path, never by libxml2's line, which is 16 bits (past 65,535 every one says
     // 65,535) and is the file's own where knobas laid it out.
@@ -466,7 +548,7 @@ export function answerDoc(sessions: DocSessions, session: number, call: DocCall)
     });
   }
   if (call.kind === "names") {
-    const node = nodeOnLine(o, k.byLine, call.line);
+    const node = nodeAt(o, k.byLine, call.line, call.column);
     const out: { ns: string; local: string; line: number }[] = [];
     for (let at = node; at > 0; at = o.parent[at]!) if (o.type[at] === EL) out.push({ ns: o.uris[o.ns[at]!] ?? "", local: o.names[o.local[at]!]!, line: o.line[at]! });
     return out.reverse();
@@ -491,7 +573,7 @@ function answerJson(held: DocSessionState, call: DocCall): unknown {
   const k = held.k;
   const o = k.outline as JsonOutline;
   if (call.kind === "at") {
-    const id = jsonOnLine(o, k.byLine, call.line);
+    const id = jsonAtPlace(o, k.byLine, call.line, call.column);
     if (id <= 0) return { crumbs: [], picked: null };
     return { crumbs: jsonCrumbs(o, id), picked: jsonPicked(o, id) };
   }
@@ -517,15 +599,22 @@ function answerJson(held: DocSessionState, call: DocCall): unknown {
   if (call.kind === "values") {
     const src = k.origin ?? k;
     const out: Record<number, ValueAt[]> = {};
-    for (const line of call.lines) out[line] = jsonValuesOn(o, k.byLine, line, call.all, (at) => byteAt(src, at), src.outline as JsonOutline);
+    for (const line of call.lines) out[line] = jsonValuesOn(o, k.byLine, line, call.all, (at) => byteAt(src, at), src.outline as JsonOutline, call.column);
     return out;
   }
   if (call.kind === "parts") {
     const src = k.origin ?? k;
     const out: Record<number, PartAt[]> = {};
-    for (const line of call.lines) out[line] = jsonPartsOn(o, k.byLine, line, (at) => byteAt(src, at), src.outline as JsonOutline);
+    for (const line of call.lines) out[line] = jsonPartsOn(o, k.byLine, line, (at) => byteAt(src, at), src.outline as JsonOutline, call.column);
     return out;
   }
+  if (call.kind === "partSpans") {
+    const src = k.origin ?? k;
+    const out: Record<number, PartSpan[]> = {};
+    for (const line of call.lines) out[line] = jsonPartSpansOn(o, k.byLine, line, (at) => byteAt(src, at), src.outline as JsonOutline);
+    return out;
+  }
+  if (call.kind === "range") return rangeBytes(k, call.from, call.to);
   if (call.kind === "jsonRows") {
     // The paths a picking filter answered, as rows in the document's order of answering; past one not found, none.
     const ids: number[] = [];
@@ -545,7 +634,7 @@ function answerJson(held: DocSessionState, call: DocCall): unknown {
   }
   if (call.kind === "examples") return jsonExamples(o);
   if (call.kind === "like") {
-    const id = jsonOnLine(o, k.byLine, call.line);
+    const id = jsonAtPlace(o, k.byLine, call.line, call.column);
     return id <= 0 ? null : jsonPathOf(o, id);
   }
   if (call.kind === "layout") {
@@ -670,11 +759,9 @@ const ATTR_AT_LEAST = 20;
 const TEXT_AT_LEAST = 8;
 const HEAD = 4096;
 
-/** The values on a line: its element's long attributes and its text where it holds no element. With `all`, any. */
-export function valuesOn(k: Kept, line: number, all: boolean): ValueAt[] {
+/** The values of one element `el`: its long attributes and its text where it holds no element. With `all`, any. */
+function valuesOfElement(k: Kept, el: number, all: boolean): ValueAt[] {
   const o = k.outline as XmlOutline;
-  const el = nodeOnLine(o, k.byLine, line);
-  if (el <= 0 || (!all && o.line[el] !== line)) return [];
   const out: ValueAt[] = [];
   const said: { mime?: string; base64?: boolean } = {};
   let fileName: string | null = null;
@@ -724,23 +811,37 @@ export function valuesOn(k: Kept, line: number, all: boolean): ValueAt[] {
   return out;
 }
 
-/**
- * The parts *Open with ›* opens on a line of an XML document (#2983): the element that starts on it, whole with its
- * markup where it holds elements (so XPath runs on it alone), else its text where it has some; then each of its
- * attributes but a namespace declaration, short ones too: knobas can't know which a pipeline fits. In a layout, the
- * places are the file's as written.
- */
-export function partsOn(k: Kept, line: number): PartAt[] {
+/** The values on a line: every element that starts on it (or the one at `column`), else the enclosing one with `all`. */
+export function valuesOn(k: Kept, line: number, all: boolean, column?: number): ValueAt[] {
   const o = k.outline as XmlOutline;
+  if (column !== undefined) {
+    const el = nodeAt(o, k.byLine, line, column);
+    return el <= 0 ? [] : valuesOfElement(k, el, all);
+  }
+  const first = k.byLine[line] ?? -1;
+  if (first > 0) {
+    const out: ValueAt[] = [];
+    for (let i = first; i < o.n && o.line[i]! === line; i += 1) {
+      if (o.type[i] === EL) out.push(...valuesOfElement(k, i, all));
+    }
+    return out;
+  }
+  if (!all) return [];
   const el = nodeOnLine(o, k.byLine, line);
-  if (el <= 0 || o.line[el] !== line) return [];
+  return el <= 0 ? [] : valuesOfElement(k, el, all);
+}
+
+/** The parts *Open with ›* opens for one XML element (#2983). */
+function partsOfElement(k: Kept, el: number): PartAt[] {
+  const o = k.outline as XmlOutline;
   const src = k.origin ?? k;
   const so = src.outline as XmlOutline;
   const name = nameOf(o, el);
   const field = namePathOf(o, el);
+  const elLine = o.line[el]!;
   const out: PartAt[] = [];
   const part = (what: string, from: number, to: number, read: PartAt["read"], f: string) =>
-    out.push({ what, line, from: byteAt(src, from), to: byteAt(src, to), read, name: what, field: f, length: to - from, fileName: null });
+    out.push({ what, line: elLine, from: byteAt(src, from), to: byteAt(src, to), read, name: what, field: f, length: to - from, fileName: null });
   if (o.kids[el]! > 0) part(name, so.start[el]!, so.end[el]!, "bytes", field);
   else if (so.close[el]! > so.open[el]!) part(name, so.open[el]!, so.close[el]!, "xml_text", field);
   for (let a = o.a0[el]!, e = a + o.an[el]!; a < e; a += 1) {
@@ -749,4 +850,98 @@ export function partsOn(k: Kept, line: number): PartAt[] {
     part(`@${n}`, so.aStart[a]!, so.aEnd[a]!, "xml_attribute", `${field}/@${n}`);
   }
   return out;
+}
+
+/**
+ * The parts *Open with ›* opens on a line of an XML document (#2983, #3021): the element at `column` (or `nodeOnLine`),
+ * whole with its markup where it holds elements (so XPath runs on it alone), else its text where it has some; then each
+ * of its attributes but a namespace declaration, short ones too: knobas can't know which a pipeline fits. In a layout,
+ * the places are the file's as written.
+ */
+export function partsOn(k: Kept, line: number, column?: number): PartAt[] {
+  const o = k.outline as XmlOutline;
+  const el = nodeAt(o, k.byLine, line, column);
+  if (el <= 0) return [];
+  return partsOfElement(k, el);
+}
+
+/** Clickable spans of parts on an XML line, outermost-to-innermost so right-click picks synchronously (#3021). */
+export function partSpansOn(k: Kept, line: number): PartSpan[] {
+  const o = k.outline as XmlOutline;
+  const bounds = lineBounds(o, line);
+  if (bounds === null) return [];
+  const [ls, le] = bounds;
+  const len = le - ls;
+  const els: number[] = [];
+  const anc: number[] = [];
+  for (let at = lastStartingAt(o, ls); at > 0; at = o.parent[at]!) {
+    if (o.type[at] !== EL || o.start[at]! >= ls || o.end[at]! <= ls) continue;
+    anc.push(at);
+    if (o.end[at]! >= le) break;
+  }
+  for (let i = anc.length - 1; i >= 0; i -= 1) els.push(anc[i]!);
+  const first = k.byLine[line] ?? -1;
+  if (first > 0) {
+    for (let i = first; i < o.n && o.line[i]! === line; i += 1) if (o.type[i] === EL) els.push(i);
+  }
+  return els.map((el) => ({
+    from: Math.max(0, o.start[el]! - ls),
+    to: Math.min(len, o.end[el]! - ls),
+    parts: partsOfElement(k, el),
+  }));
+}
+
+/** Maps a character offset in a laid-out XML outline back to its offset in the file as written (`so`). */
+function mapXmlPos(o: XmlOutline, so: XmlOutline, pos: number, side: "start" | "end"): number {
+  const probe = side === "end" ? Math.max(0, pos - 1) : pos;
+  for (let at = lastStartingAt(o, probe); at > 0; at = o.parent[at]!) {
+    if (probe >= o.end[at]!) continue;
+    if (o.type[at] === TEXT) {
+      if (o.end[at]! - o.start[at]! === so.end[at]! - so.start[at]!) return so.start[at]! + (pos - o.start[at]!);
+      const lead = so.text.slice(so.start[at], so.end[at]).search(/\S/);
+      return so.start[at]! + Math.max(0, lead) + (pos - o.start[at]!);
+    }
+    if (o.type[at] !== EL) return so.start[at]! + (pos - o.start[at]!);
+    if (probe < o.open[at]!) return so.start[at]! + (pos - o.start[at]!);
+    if (probe >= o.close[at]!) return so.close[at]! + (pos - o.close[at]!);
+    if (o.kids[at] === 0) return so.open[at]! + (pos - o.open[at]!);
+    if (side === "start") {
+      for (let c = o.first[at]!; c !== -1; c = o.next[c]!) if (o.start[c]! > probe) return so.start[c]!;
+      return so.close[at]!;
+    }
+    let prev = -1;
+    for (let c = o.first[at]!; c !== -1; c = o.next[c]!) {
+      if (o.end[c]! <= probe) prev = c;
+      else break;
+    }
+    return prev !== -1 ? so.end[prev]! : so.open[at]!;
+  }
+  if (o.root <= 0) return Math.min(so.text.length, pos);
+  return probe < o.start[o.root]! ? (side === "start" ? so.start[o.root]! : 0) : so.end[o.root]!;
+}
+
+/** Maps a character selection `[from, to)` in `k` (as written or laid out) to the file's UTF-8 bytes after a BOM. */
+export function rangeBytes(k: Kept, from: number, to: number): RangeBytes | null {
+  const shown = k.outline.text;
+  const a = Math.max(0, Math.min(shown.length, from));
+  const b = Math.max(a, Math.min(shown.length, to));
+  if (b <= a) return null;
+  const src = k.origin ?? k;
+  let origFrom = a;
+  let origTo = b;
+  if (k.origin !== undefined) {
+    if (k.outline.kind === "xml") {
+      const o = k.outline;
+      const so = src.outline as XmlOutline;
+      origFrom = mapXmlPos(o, so, a, "start");
+      origTo = mapXmlPos(o, so, b, "end");
+    } else {
+      const o = k.outline;
+      const so = src.outline as JsonOutline;
+      origFrom = mapJsonPos(o, so, a, "start");
+      origTo = mapJsonPos(o, so, b, "end");
+    }
+  }
+  if (origTo <= origFrom) return null;
+  return { from: byteAt(src, origFrom), to: byteAt(src, origTo), length: origTo - origFrom, line: lineAtOffset(src.outline.starts, origFrom) };
 }

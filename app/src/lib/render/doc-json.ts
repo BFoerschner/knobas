@@ -5,7 +5,7 @@
  */
 import { ITEMS, MEMBERS, type FoldTable } from "./doc-folds";
 import { J_ARR, J_LIT, J_NUM, J_OBJ, J_STR, jsonPathOf, jsonStepOf, jsonValue, type JsonOutline } from "./json-outline";
-import type { Crumb, PartAt, Picked, ResultRow, ValueAt } from "./doc-model";
+import { lastStartingAt, lineBounds, type Crumb, type PartAt, type PartSpan, type Picked, type ResultRow, type ValueAt } from "./doc-model";
 import { counted } from "./value-guess";
 
 /** The first value that starts on each line (from 1), or -1. */
@@ -61,15 +61,103 @@ export function jsonFoldTable(o: JsonOutline, rows: Int32Array): FoldTable {
 
 /** The value a line stands for: the one that starts on it, else the innermost object or array it lies inside; -1 for none. */
 export function jsonOnLine(o: JsonOutline, byLine: Int32Array, line: number): number {
+  if (line < 1 || line > o.lines) return -1;
   const at = byLine[line] ?? -1;
   if (at !== -1) return at;
   for (let l = line - 1; l >= 1; l -= 1) {
     const e = byLine[l]!;
     if (e === -1) continue;
-    for (let up = e; up > 0; up = o.parent[up]!) if (holds(o, up) && o.endLine[up]! >= line) return up;
+    let last = e;
+    for (let i = e + 1; i < o.n && o.line[i]! === l; i += 1) last = i;
+    for (let up = last; up > 0; up = o.parent[up]!) if (holds(o, up) && o.endLine[up]! >= line) return up;
     return -1;
   }
   return -1;
+}
+
+/** Where a member's `"key"` starts in `o.text`, or `o.start[id]` for an array item or root. */
+function jsonKeyStart(o: JsonOutline, id: number): number {
+  const up = o.parent[id]!;
+  if (up <= 0 || o.type[up] !== J_OBJ) return o.start[id]!;
+  const t = o.text;
+  let i = o.start[id]! - 1;
+  while (i > o.start[up]! && t.charCodeAt(i) <= 32) i -= 1;
+  if (t.charCodeAt(i) !== 58) return o.start[id]!;
+  i -= 1;
+  while (i > o.start[up]! && t.charCodeAt(i) <= 32) i -= 1;
+  if (t.charCodeAt(i) !== 34) return o.start[id]!;
+  i -= 1;
+  while (i > o.start[up]!) {
+    if (t.charCodeAt(i) === 34) {
+      let b = i - 1;
+      while (b >= 0 && t.charCodeAt(b) === 92) b -= 1;
+      if ((i - b) % 2 === 1) return i;
+    }
+    i -= 1;
+  }
+  return o.start[id]!;
+}
+
+/** The innermost JSON value at `(line, column)`, or `jsonOnLine` when no column is given or nothing sits there. */
+export function jsonAtPlace(o: JsonOutline, byLine: Int32Array, line: number, column?: number): number {
+  if (column === undefined) return jsonOnLine(o, byLine, line);
+  const bounds = lineBounds(o, line);
+  if (bounds === null) return -1;
+  const [ls, le] = bounds;
+  let first = ls;
+  while (first < le && o.text.charCodeAt(first) <= 32) first += 1;
+  const offset = Math.max(first, Math.min(le, ls + Math.max(0, column)));
+  const hit = lastStartingAt(o, offset);
+  let at = -1;
+  for (let cur = hit; cur > 0; cur = o.parent[cur]!) {
+    if (offset < o.end[cur]!) {
+      at = cur;
+      break;
+    }
+  }
+  if (at > 0) {
+    if (o.type[at] === J_OBJ) {
+      const next = hit + 1;
+      if (next < o.n && o.parent[next] === at && offset >= jsonKeyStart(o, next)) return next;
+    }
+    return at;
+  }
+  return jsonOnLine(o, byLine, line);
+}
+
+/** Maps a character offset in a laid-out JSON outline back to its offset in the file as written (`so`). */
+export function mapJsonPos(o: JsonOutline, so: JsonOutline, pos: number, side: "start" | "end"): number {
+  const probe = side === "end" ? Math.max(0, pos - 1) : pos;
+  const hit = lastStartingAt(o, probe);
+  for (let at = hit; at > 0; at = o.parent[at]!) {
+    if (probe >= o.end[at]!) continue;
+    if (!holds(o, at) || o.kids[at] === 0) return so.start[at]! + (pos - o.start[at]!);
+    if (probe === o.start[at]!) return so.start[at]! + (pos - o.start[at]!);
+    if (probe === o.end[at]! - 1) return so.end[at]! - (o.end[at]! - pos);
+    const next = hit + 1;
+    if (o.type[at] === J_OBJ && next < o.n && o.parent[next] === at) {
+      const ks = jsonKeyStart(o, next);
+      if (probe >= ks) {
+        const sks = jsonKeyStart(so, next);
+        return Math.min(so.start[next]!, sks + (pos - ks));
+      }
+    }
+    if (side === "start") {
+      for (let c = o.first[at]!; c !== -1; c = o.next[c]!) {
+        const start = o.type[at] === J_OBJ ? jsonKeyStart(o, c) : o.start[c]!;
+        if (start > probe) return o.type[at] === J_OBJ ? jsonKeyStart(so, c) : so.start[c]!;
+      }
+      return so.end[at]! - 1;
+    }
+    let prev = -1;
+    for (let c = o.first[at]!; c !== -1; c = o.next[c]!) {
+      if (o.end[c]! <= probe) prev = c;
+      else break;
+    }
+    return prev !== -1 ? so.end[prev]! : so.start[at]! + 1;
+  }
+  if (o.root <= 0) return Math.min(so.text.length, pos);
+  return probe < o.start[o.root]! ? so.start[o.root]! : so.end[o.root]!;
 }
 
 /** The way down to a value: each value above it and itself, by its member's name or its item's place. */
@@ -124,14 +212,19 @@ const SAYS_NAME = /^(?:fileName|filename|file_name|file-name|FILE_NAME)$/;
  * a JSON string. Its sibling members say what it is (`type`, `contentType`, `mime`) and what it is called. With `all`,
  * any string the line stands for, however short.
  */
-export function jsonValuesOn(o: JsonOutline, byLine: Int32Array, line: number, all: boolean, byteAt: (at: number) => number, src: JsonOutline = o): ValueAt[] {
+export function jsonValuesOn(o: JsonOutline, byLine: Int32Array, line: number, all: boolean, byteAt: (at: number) => number, src: JsonOutline = o, column?: number): ValueAt[] {
   const out: ValueAt[] = [];
-  const first = all ? jsonOnLine(o, byLine, line) : (byLine[line] ?? -1);
-  if (first <= 0) return out;
-  // The values that start on this line: the first and the ones after it on the same line (a compact array's).
   const on: number[] = [];
-  if (o.line[first] === line) for (let i = first; i < o.n && o.line[i] === line; i += 1) on.push(i);
-  else on.push(first);
+  if (column !== undefined) {
+    const id = jsonAtPlace(o, byLine, line, column);
+    if (id > 0) on.push(id);
+  } else {
+    const first = all ? jsonOnLine(o, byLine, line) : (byLine[line] ?? -1);
+    if (first <= 0) return out;
+    // The values that start on this line: the first and the ones after it on the same line (a compact array's).
+    if (o.line[first] === line) for (let i = first; i < o.n && o.line[i] === line; i += 1) on.push(i);
+    else on.push(first);
+  }
   for (const id of on) {
     if (o.type[id] !== J_STR) continue;
     // In a layout, a value's place is the file's: the same row of the file as written.
@@ -159,21 +252,44 @@ export function jsonValuesOn(o: JsonOutline, byLine: Int32Array, line: number, a
   return out;
 }
 
-/**
- * The part *Open with ›* opens on a line (#2983): the value that starts on it, as `Take` cuts it. A string is its text,
- * read as a JSON string; an object, a list, a number, `true` or `null` is its own bytes, so `jq` runs on it alone. A
- * line that only closes holds none. In a layout, the place is the file's as written: the same row of the file.
- */
-export function jsonPartsOn(o: JsonOutline, byLine: Int32Array, line: number, byteAt: (at: number) => number, src: JsonOutline = o): PartAt[] {
-  const id = byLine[line] ?? -1;
-  if (id <= 0) return [];
+function jsonPartOf(o: JsonOutline, id: number, byteAt: (at: number) => number, src: JsonOutline): PartAt {
   const str = o.type[id] === J_STR;
   const from = src.start[id]! + (str ? 1 : 0);
   const to = src.end[id]! - (str ? 1 : 0);
   const up = o.parent[id]!;
   const name = jsonStepOf(o, id);
   const what = up > 0 || o.delimited ? name : o.type[id] === J_OBJ ? "the object" : o.type[id] === J_ARR ? "the list" : "the value";
-  return [{ what, line, from: byteAt(from), to: byteAt(to), read: str ? "json_string" : "bytes", name, field: fieldOf(o, id), length: to - from, fileName: null, ...wayPath(o, id) }];
+  return { what, line: o.line[id]!, from: byteAt(from), to: byteAt(to), read: str ? "json_string" : "bytes", name, field: fieldOf(o, id), length: to - from, fileName: null, ...wayPath(o, id) };
+}
+
+/**
+ * The part *Open with ›* opens on a line (#2983): the value that starts on it (or the one at `column`), as `Take` cuts
+ * it. A string is its text, read as a JSON string; an object, a list, a number, `true` or `null` is its own bytes, so
+ * `jq` runs on it alone. A line that only closes holds none. In a layout, the place is the file's as written: the same
+ * row of the file.
+ */
+export function jsonPartsOn(o: JsonOutline, byLine: Int32Array, line: number, byteAt: (at: number) => number, src: JsonOutline = o, column?: number): PartAt[] {
+  const id = column === undefined ? (byLine[line] ?? -1) : jsonAtPlace(o, byLine, line, column);
+  if (id <= 0 || o.line[id] !== line) return [];
+  return [jsonPartOf(o, id, byteAt, src)];
+}
+
+/** The clickable spans of parts on a JSON line, ordered outermost-to-innermost so a pointer press picks synchronously. */
+export function jsonPartSpansOn(o: JsonOutline, byLine: Int32Array, line: number, byteAt: (at: number) => number, src: JsonOutline = o): PartSpan[] {
+  const bounds = lineBounds(o, line);
+  const first = byLine[line] ?? -1;
+  if (bounds === null || first <= 0) return [];
+  const [ls, le] = bounds;
+  const len = le - ls;
+  const out: PartSpan[] = [];
+  for (let i = first; i < o.n && o.line[i] === line; i += 1) {
+    out.push({
+      from: Math.max(0, jsonKeyStart(o, i) - ls),
+      to: Math.min(len, o.end[i]! - ls),
+      parts: [jsonPartOf(o, i, byteAt, src)],
+    });
+  }
+  return out;
 }
 
 /** A value's path from its document's root as the way down says it (#2983): `data[0].value`; none for the root. */
