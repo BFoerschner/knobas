@@ -6,7 +6,7 @@ import { expect, test, vi } from "vitest";
 
 import type { DirectField, FormField } from "../../../../ipc/entity";
 import { directFields } from "../../../../tf/blocks/form";
-import { fakeLaneDirect, fakeLaneSave, laneForm, laneSettings, laneSettingsPace, SAVE_LANE, widenLaneForms } from "./lane-settings";
+import { fakeLaneDirect, fakeLaneSave, laneForm, laneSettings, laneSettingsPace, SAVE_LANE, widenLaneChoices, widenLaneForms } from "./lane-settings";
 
 const save = (speed: string) => fakeLaneSave({ entity: "yard:lane-reefer", id: SAVE_LANE, fields: { speed } });
 
@@ -50,6 +50,19 @@ test("a widened form holds forty fields whose bays move on every two seconds, re
     vi.useRealTimers();
   }
   expect(fakeLaneSave({ entity: "yard:lane-reefer", id: SAVE_LANE, fields: { "bay-3": "crane 9" } })).toEqual({ refused: 'a lane\'s settings have no field "bay-3"' });
+});
+
+test("widenLaneChoices expands mode options for QA and restores the three defaults when reset (#3018)", () => {
+  try {
+    widenLaneChoices(60);
+    const mode = fieldsOf().find((field) => field.id === "mode")!;
+    expect(mode.kind.type === "choice" ? mode.kind.options.length : 0).toBe(60);
+    expect(fakeLaneSave({ entity: "yard:lane-reefer", id: SAVE_LANE, fields: { mode: "mode-42" } })).toHaveProperty("apply");
+  } finally {
+    widenLaneChoices(0);
+  }
+  const restored = fieldsOf().find((field) => field.id === "mode")!;
+  expect(restored.kind.type === "choice" ? restored.kind.options.length : 0).toBe(3);
 });
 
 /**

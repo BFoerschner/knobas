@@ -72,6 +72,11 @@
   *Download*, so nothing of the edit is saved from it. The editor stays mounted, hidden, while either stands, so *Edit*
   returns to it with its caret and its scroll where they were. **Zen** works while a panel is open, as on the Code page:
   it keeps the open field and its panel, and hides the page and the form around them (`zen.svelte.ts`).
+
+  A **long `choice`** (#3018): a `choice` with `CHOICE_SEARCH_FROM` (9) or more options is drawn as `TfChoiceBox`
+  instead of a plain `<select>`: focusing opens its list, typing narrows anywhere in the option's label, arrow keys move,
+  `Enter` or a click takes an option, `Esc` puts back what was picked, non-option text leaves the value unchanged, and a
+  read landing while the list is open keeps both what was typed and the list's place. Short lists stay a `<select>`.
 -->
 <script lang="ts">
   import { flushSync, onMount, untrack } from "svelte";
@@ -87,6 +92,8 @@
   import { holdLeaving } from "../leave-guard.svelte";
   import TfStateChip from "../TfStateChip.svelte";
   import TfTextEditor from "../TfTextEditor.svelte";
+  import TfChoiceBox from "./TfChoiceBox.svelte";
+  import { isSearchableChoice } from "./choice-box";
   import { sized } from "../../render/pipeline";
   import { stampLabel } from "../../time/format";
   import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
@@ -772,9 +779,13 @@
               {@render fieldSaid(field, problem)}
             </span>
           {:else if kind.type === "choice"}
-            <select id={fid} disabled={readOnly || saving} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
-              {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
-            </select>
+            {#if isSearchableChoice(kind.options)}
+              <TfChoiceBox id={fid} label={field.label} options={kind.options} {value} disabled={readOnly || saving} onpick={(picked) => edit(field, picked)} />
+            {:else}
+              <select id={fid} disabled={readOnly || saving} {value} onchange={(e) => edit(field, e.currentTarget.value)}>
+                {#each kind.options as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+              </select>
+            {/if}
             {#if field.hint !== undefined}<span class="tf-bform-hint">{field.hint}</span>{/if}
             {@render fieldSaid(field, problem)}
           {:else}

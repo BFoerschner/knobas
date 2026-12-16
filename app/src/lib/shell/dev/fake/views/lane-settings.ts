@@ -157,7 +157,7 @@ const SETTINGS: [keyof Settings, string, (settings: Settings) => string, (settin
   ["name", "Name", (one) => one.name, (one) => one.name],
   ["note", "Note", (one) => one.note, (one) => one.note],
   ["speed", "Speed limit", (one) => one.speed, (one) => one.speed],
-  ["mode", "Mode", (one) => one.mode, (one) => MODES.find(([mode]) => mode === one.mode)?.[1] ?? one.mode],
+  ["mode", "Mode", (one) => one.mode, (one) => modeOptions().find(([mode]) => mode === one.mode)?.[1] ?? one.mode],
   ["night", "Night shifts", (one) => String(one.night), (one) => (one.night ? "on" : "off")],
 ];
 
@@ -252,6 +252,28 @@ export function laneSettings(sourceId: string, lane: string, preview?: string): 
   return { type: "side_panel", width: { type: "wrap", px: 440 }, panel: historyTable(sourceId, lane, versions), main: form } as ViewBlock;
 }
 
+/** How many options the lane's `mode` choice holds (`?fake-choices=<n>`, #3018); 0 for its own three. */
+let formChoices = 0;
+
+/**
+ * `?fake-choices=<n>` (#3018): widens the lane form's `mode` choice to `count` options so screenshots and QA can
+ * exercise a long choice list on the yard's Settings tab. 0 puts it back to its own three.
+ */
+export function widenLaneChoices(count: number): void {
+  formChoices = count;
+}
+
+/** The `mode` choice's options: its own three, plus synthetic entries up to `formChoices` when widened. */
+function modeOptions(): [string, string][] {
+  if (formChoices <= MODES.length) return MODES;
+  const kinds = ["SAP", "SFTP", "HTTPS", "Vault"];
+  const extra: [string, string][] = Array.from({ length: formChoices - MODES.length }, (_, i) => {
+    const n = String(i + MODES.length + 1).padStart(2, "0");
+    return [`mode-${n}`, `Credential ${n} (${kinds[i % kinds.length]} prod)`];
+  });
+  return [...MODES, ...extra];
+}
+
 /** How many fields each lane's form is widened to (`?fake-form=<n>`, #2878); 0 for its own. */
 let formFields = 0;
 
@@ -316,7 +338,7 @@ function laneFormOwn(sourceId: string, lane: string, preview?: { version: Versio
       { id: "name", label: label("name"), kind: { type: "text", value: settings.name, ...(target !== undefined && target.name !== settings.name ? { proposed: target.name } : {}) } },
       { id: "note", label: label("note"), description: "Shown to whoever works the lane.", kind: { type: "long_text", value: settings.note, ...(target !== undefined && target.note !== settings.note ? { proposed: target.note } : {}) } },
       { id: "speed", label: label("speed"), hint: "km/h", kind: { type: "number", value: settings.speed, ...(target !== undefined && target.speed !== settings.speed ? { proposed: target.speed } : {}) } },
-      { id: "mode", label: label("mode"), kind: { type: "choice", value: settings.mode, options: MODES.map(([value, label]) => ({ value, label })), ...(target !== undefined && target.mode !== settings.mode ? { proposed: target.mode } : {}) } },
+      { id: "mode", label: label("mode"), kind: { type: "choice", value: settings.mode, options: modeOptions().map(([value, label]) => ({ value, label })), ...(target !== undefined && target.mode !== settings.mode ? { proposed: target.mode } : {}) } },
       { id: "night", label: label("night"), description: "The lane runs between 22:00 and 06:00 too.", kind: { type: "on_off", value: settings.night, ...(target !== undefined && target.night !== settings.night ? { proposed: target.night } : {}) } },
       { id: "gate", label: GATE_LABEL, description: "What opens the lane's gate. The yard never sends it back.", kind: { type: "secret", set: gateSet(lane) } },
     ],
@@ -341,7 +363,7 @@ function saved(settings: Settings, fields: Record<string, string>): Settings | s
       if (value.trim() !== "" && !Number.isFinite(Number(value.trim()))) return `the speed limit "${value}" is no number`;
       next.speed = value.trim();
     } else if (id === "mode") {
-      if (!MODES.some(([mode]) => mode === value)) return `a lane has no mode "${value}"`;
+      if (!modeOptions().some(([mode]) => mode === value)) return `a lane has no mode "${value}"`;
       next.mode = value;
     } else if (id === "night") {
       if (value !== "true" && value !== "false") return `night shifts are "true" or "false", not "${value}"`;

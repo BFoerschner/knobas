@@ -12,7 +12,7 @@ import { CORPUS, fakeEmpty, ROLE_CLAIMERS, SYNCED_AT, TICKET_STATES } from "./co
 import { signInFails } from "../../health.svelte";
 import { PLEASANT_OFFERS, VAULT_OFFERS, VAULT_SOURCE } from "./passwords";
 import type { DirectAction, LooseAt, LooseFile, Pace, PageAddress, PipeStep, ShownView } from "../../../ipc/entity";
-import { fakeLaneDirect, widenLaneForms } from "./views/lane-settings";
+import { fakeLaneDirect, widenLaneChoices, widenLaneForms } from "./views/lane-settings";
 import { fakeLooseBytes, fakeLoosePiped, lengthenInvoices } from "./views/messages";
 import { drawPicturesAs, fakePictureBytes } from "./views/pictures";
 import { FIXTURE_ITEM_PATHS, FIXTURE_PAGE_ROLE, FIXTURE_PAGE_STATE_KEYS, RECOVER_WITH_CHANGES, fakeYardCounts, fakeYardDirect, fakeKeeps, fakePageBranch, fakePageDraw, fakePageOlder, fakePageRows, fakePageRail, fakePageView, fakeParentKeeps, fakeRailDraw, holdYard, joinYard, lengthenTraces, passOnFailures } from "./views/adapter-page";
@@ -934,6 +934,9 @@ export function seed(params: URLSearchParams): void {
   // the tab read at that pace: the form of 40 fields the frame budget types into while reads land.
   const formFields = Number(params.get("fake-form"));
   if (Number.isFinite(formFields) && formFields > 0) widenLaneForms(formFields);
+  // `?fake-choices=<n>` (#3018): widens the lane form's choice field to n options for screenshots and QA.
+  const formChoices = Number(params.get("fake-choices"));
+  if (Number.isFinite(formChoices) && formChoices > 0) widenLaneChoices(formChoices);
   // `?fake-page-picture=large|gone|refused|shapes|big|small` (#2866, #2902, #2981): how the read of every transfer's
   // picture ends, for a shot of its line, or a picture with a mark of each shape, or a model large or small, in its place.
   drawPicturesAs(params.get("fake-page-picture"));
