@@ -720,10 +720,29 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 .tf-bform > .tf-bform-proposal > .tf-trail { flex: none; }
 .tf-bform-grid { --tf-label: calc(140px * var(--size-ui)); padding: 14px 16px; }
 .tf-bform-f { display: flex; gap: 8px; align-items: center; min-width: 0; }
-.tf-bform-f > :is(input, select) { flex: 1 1 420px; min-width: 0; max-width: 420px; }
+.tf-bform-f > :is(input, select, .tf-bform-choice) { flex: 1 1 420px; min-width: 0; max-width: 420px; }
 .tf-bform-f > textarea { flex: 1; min-width: 0; }
 .tf-bform-grid .tf-bform-f > input.tf-bform-num { flex: none; width: 110px; font-variant-numeric: tabular-nums; }
-.tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > select:disabled { background: var(--sheet-2); color: var(--ink-2); }
+.tf-bform-f > :is(input, textarea)[readonly], .tf-bform-f > select:disabled, .tf-bform-choice > input[readonly] { background: var(--sheet-2); color: var(--ink-2); }
+/* A searchable choice field (#3018): same box as a form's text field with a quiet caret, and its narrowed list in the float host. */
+.tf-bform-choice { position: relative; display: flex; align-items: center; }
+.tf-bform-choice > input { width: 100%; padding-right: 26px; }
+.tf-bform-choice > .tf-caret { position: absolute; right: 8px; pointer-events: none; }
+.tf-bform-choice:has(> input[readonly]) > .tf-caret { color: var(--muted); }
+.tf-bform-choice-opts {
+  position: fixed; left: 0; top: 0; z-index: 35; box-sizing: border-box;
+  background: var(--sheet); color: var(--ink); border: 1px solid var(--rule); border-radius: 6px;
+  box-shadow: var(--shadow); padding: 4px 0; overflow: auto;
+}
+.tf-bform-choice-opt {
+  display: flex; align-items: center; gap: 6px; padding: 5px 10px; cursor: pointer;
+  font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink);
+}
+.tf-bform-choice-opt:hover, .tf-bform-choice-opt.tf-act { background: var(--sheet-2); }
+.tf-bform-choice-opt[aria-selected="true"] { font-weight: 600; }
+.tf-bform-choice-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-bform-choice-opts mark { background: var(--mark); color: inherit; }
+.tf-bform-choice-none { margin: 0; padding: 6px 10px; font-size: calc(var(--t-sm) * var(--fs)); color: var(--ink-2); }
 .tf-bform-hint { flex: none; font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
 /* A secret's *Show* keeps its room while nothing is typed, so the box doesn't narrow under the first key (#2875). */
 .tf-bform-f .tf-bform-unshown { visibility: hidden; }
@@ -790,7 +809,7 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
 }
 @container bform (max-width: 440px) {
   .tf-bform-f { flex-wrap: wrap; row-gap: 2px; }
-  .tf-bform-f > :is(input, select) { max-width: none; }
+  .tf-bform-f > :is(input, select, .tf-bform-choice) { max-width: none; }
   .tf-bform-f > .tf-bform-slot { flex: 1 0 100%; -webkit-line-clamp: 1; min-height: 1.2em; }
   .tf-bform-f > .tf-bform-slot.tf-bform-fixed { display: none; }
   /* A label lines up with its box, not with the box and the line held under it. */

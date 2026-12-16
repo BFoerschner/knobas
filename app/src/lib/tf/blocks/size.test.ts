@@ -143,7 +143,7 @@ test("blocks.css unsticks a stacked side panel, gives a long-text label its own 
 test("blocks.css bounds a folded form-and-table side panel to 816 px, gives form fields 420 px, and flows head facts (#3003)", () => {
   const css = readFileSync(resolve("src/lib/tf/css/blocks.css"), "utf8");
   expect(css).toMatch(/\.tf-bside-folded\s*\{[^}]*max-width:\s*816px;/);
-  expect(css).toMatch(/\.tf-bform-f\s*>\s*:is\(input,\s*select\)\s*\{[^}]*flex:\s*1 1 420px;[^}]*max-width:\s*420px;/);
+  expect(css).toMatch(/\.tf-bform-f\s*>\s*:is\(input,\s*select,\s*\.tf-bform-choice\)\s*\{[^}]*flex:\s*1 1 420px;[^}]*max-width:\s*420px;/);
   expect(css).toMatch(/\.tf-fhead\s*\+\s*\.tf-facts-flow\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/);
   expect(css).toMatch(/\.tf-pv\s+\.tf-fhead\.tf-bhead::after\s*\{[^}]*flex-basis:\s*100%;/);
 });
