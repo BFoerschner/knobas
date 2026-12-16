@@ -170,6 +170,15 @@ pub(crate) const LOOSE_FIELDS_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a form carries proposed values and a proposal
+/// (#3019): a component built [`Version::before`] it has `proposal` and every
+/// field's `proposed` dropped ([`trim_forms`]), so its form draws as before.
+pub(crate) const FORM_PROPOSAL_FROM: Version = Version {
+    major: 1,
+    minor: 18,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -752,11 +761,16 @@ fn trim_pictures(version: Version, view: &mut SourceView) {
 
 /// [`trim_view`] for forms: before [`DIRECT_ONLY_FROM`] (#2882) a form's
 /// address after and each of its actions' ask are dropped, so *Save* asks
-/// nothing and the form stays once a direct write is done; and before
-/// [`LOOSE_FIELDS_FROM`] (#2883) each loose-file field.
+/// nothing and the form stays once a direct write is done; before
+/// [`LOOSE_FIELDS_FROM`] (#2883) each loose-file field; and before
+/// [`FORM_PROPOSAL_FROM`] (#3019) a form's `proposal` and every field's
+/// `proposed` value.
 fn trim_forms(version: Version, view: &mut SourceView) {
     use knobas_source::view::{Block, FormKind};
-    if !version.before(DIRECT_ONLY_FROM) && !version.before(LOOSE_FIELDS_FROM) {
+    if !version.before(FORM_PROPOSAL_FROM)
+        && !version.before(DIRECT_ONLY_FROM)
+        && !version.before(LOOSE_FIELDS_FROM)
+    {
         return;
     }
     view.each_block_mut(|block| {
@@ -764,10 +778,17 @@ fn trim_forms(version: Version, view: &mut SourceView) {
             save,
             test,
             after,
+            proposal,
             fields,
             ..
         } = block
         {
+            if version.before(FORM_PROPOSAL_FROM) {
+                *proposal = None;
+                for field in fields.iter_mut() {
+                    field.kind.clear_proposed();
+                }
+            }
             if version.before(LOOSE_FIELDS_FROM) {
                 fields.retain(|field| !matches!(field.kind, FormKind::LooseFile { .. }));
             }
@@ -1783,5 +1804,55 @@ mod tests {
         let mut view = paired();
         trim_view(RUNS_FROM, &mut view);
         assert_eq!(view, paired());
+    }
+
+    /// A component built before 1.18.0 (`FORM_PROPOSAL_FROM`, #3019) has a
+    /// form's `proposal` and every field's `proposed` dropped; a 1.18.0
+    /// component keeps both.
+    #[test]
+    fn a_component_before_1_18_drops_form_proposals_and_proposed_values() {
+        let proposed = || {
+            let block = serde_json::json!({
+                "type": "form",
+                "title": "Lane settings",
+                "proposal": {
+                    "from": "The values of version 1.",
+                    "dismiss": { "tab": ["settings"] },
+                    "unchanged_secrets": ["gate"],
+                },
+                "fields": [
+                    { "id": "speed", "label": "Speed limit", "kind": { "type": "number", "value": "30", "proposed": "25" } },
+                    { "id": "night", "label": "Night shifts", "kind": { "type": "on_off", "value": true, "proposed": false } },
+                    { "id": "gate", "label": "Gate code", "kind": { "type": "secret", "set": true } },
+                ],
+                "save": { "id": "save_lane" },
+            });
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Settings".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![serde_json::from_value(block).expect("a form block")],
+            }])
+        };
+        let older = Version {
+            major: 1,
+            minor: 17,
+            patch: 0,
+        };
+        let mut trimmed = proposed();
+        trim_view(older, &mut trimmed);
+        let knobas_source::view::Block::Form {
+            fields, proposal, ..
+        } = trimmed.every_block()[0]
+        else {
+            panic!("a form block");
+        };
+        assert_eq!(*proposal, None);
+        assert!(fields.iter().all(|field| !field.kind.has_proposed()));
+
+        let mut kept = proposed();
+        trim_view(FORM_PROPOSAL_FROM, &mut kept);
+        assert_eq!(kept, proposed());
     }
 }

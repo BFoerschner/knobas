@@ -1259,6 +1259,15 @@ pub async fn walk_page_views(
     //     and on the page's keys; a head's keys named and apart -- see
     //     `SourceView::check_page_parts`. Held in this loop, the tabs it
     //     reads included, and on every item's detail, which names no keys.
+    // 53. A form's proposed values and its proposal keep their shape (#3019,
+    //     interface 1.18.0): a field with `proposed` is editable, belongs to
+    //     a form carrying `proposal`, and its proposed value obeys the kind's
+    //     rule (choice among options, number finite or empty); `proposal.from`
+    //     is not blank; `proposal.dismiss` sets only keys the page names; and
+    //     every id in `proposal.unchanged_secrets` names a `secret` field of
+    //     the form, once -- see `SourceView::check_form_proposals`. Held in
+    //     this loop, the tabs it reads included, and on every item's detail,
+    //     which names no keys.
     let mut seen: Vec<crate::page::PageAddress> = Vec::new();
     while let Some(address) = addresses.pop() {
         if seen.contains(&address) {
@@ -1355,6 +1364,9 @@ pub async fn walk_page_views(
                 }
                 if let Err(error) = view.check_page_parts(keys) {
                     faults.push(format!("page_view of {address:?}: clause 52: {error}"));
+                }
+                if let Err(error) = view.check_form_proposals(keys) {
+                    faults.push(format!("page_view of {address:?}: clause 53: {error}"));
                 }
                 let kinds: Vec<&str> = d.entity_kinds.iter().map(|k| k.id.as_str()).collect();
                 if let Err(error) = view.check_loose_items(&kinds) {
@@ -2777,6 +2789,9 @@ fn hold_a_detail(view: &crate::view::SourceView, id: &str, direct: &[crate::dire
     }
     if let Err(error) = view.check_page_parts(&[]) {
         panic!("the source view of {id}, which names no view state: clause 52: {error}");
+    }
+    if let Err(error) = view.check_form_proposals(&[]) {
+        panic!("the source view of {id}, which names no view state: clause 53: {error}");
     }
     // A detail sends nothing directly (`TfForm` on a detail has no `direct`),
     // so a form there saved by a direct-only action could only be queued,
@@ -4365,6 +4380,16 @@ mod tests {
         /// The same as `DrawsALooseFileField`, its *Save* `save_thing` declared
         /// no direct action (clause 50).
         DrawsALooseFileFieldSavedByAQueuedAction,
+        /// The same as `DrawsAFormOnATab`, with proposed values, a proposal
+        /// naming `dismiss` and `unchanged_secrets` (`"code"`): conforming
+        /// (clause 53, #3019).
+        DrawsAFormWithProposal,
+        /// The same, carrying `proposed` on a field without a `proposal` on
+        /// the form (clause 53, #3019).
+        DrawsAFormWithProposedWithoutProposal,
+        /// The same, its `proposal.dismiss` naming a key the page does not
+        /// name (clause 53, #3019).
+        DrawsAFormWithProposalDismissingUnknownKey,
         /// Claims `test:thing` with a page that names the key `tab`, whose
         /// first address draws a call tree: a top, the row `here` under it
         /// and a sibling whose children were not sent, which a branch read
@@ -4531,6 +4556,9 @@ mod tests {
                     | Behavior::DrawsALooseFileField
                     | Behavior::DrawsALooseFileFieldOfNoPath
                     | Behavior::DrawsALooseFileFieldSavedByAQueuedAction
+                    | Behavior::DrawsAFormWithProposal
+                    | Behavior::DrawsAFormWithProposedWithoutProposal
+                    | Behavior::DrawsAFormWithProposalDismissingUnknownKey
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction
                     | Behavior::PerformsAnUndeclaredSourceAction
@@ -4670,6 +4698,9 @@ mod tests {
                         | Behavior::DrawsALooseFileField
                         | Behavior::DrawsALooseFileFieldOfNoPath
                         | Behavior::DrawsALooseFileFieldSavedByAQueuedAction
+                        | Behavior::DrawsAFormWithProposal
+                        | Behavior::DrawsAFormWithProposedWithoutProposal
+                        | Behavior::DrawsAFormWithProposalDismissingUnknownKey
                         | Behavior::DrawsACallTree
                         | Behavior::DrawsACallTreeMarkingNoRow
                         | Behavior::DrawsACallTreeWhoseBranchMarksARow
@@ -4755,6 +4786,9 @@ mod tests {
                     | Behavior::DrawsALooseFileField
                     | Behavior::DrawsALooseFileFieldOfNoPath
                     | Behavior::DrawsALooseFileFieldSavedByAQueuedAction
+                    | Behavior::DrawsAFormWithProposal
+                    | Behavior::DrawsAFormWithProposedWithoutProposal
+                    | Behavior::DrawsAFormWithProposalDismissingUnknownKey
                     | Behavior::DeclaresADirectActionItDoesNotPerform
                     | Behavior::PerformsAnUndeclaredDirectAction => {
                         vec!["source_action".into()]
@@ -4772,6 +4806,9 @@ mod tests {
                     | Behavior::SourceActionsWithoutTheOp => vec!["add_label".into()],
                     Behavior::RepeatsASourceAction => vec!["add_label".into(), "add_label".into()],
                     Behavior::DrawsAFormOnATab
+                    | Behavior::DrawsAFormWithProposal
+                    | Behavior::DrawsAFormWithProposedWithoutProposal
+                    | Behavior::DrawsAFormWithProposalDismissingUnknownKey
                     | Behavior::DrawsAFormWithFieldsNamedAlike
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
@@ -4793,6 +4830,9 @@ mod tests {
                 },
                 direct_actions: match self.behavior {
                     Behavior::DrawsAFormOnATab
+                    | Behavior::DrawsAFormWithProposal
+                    | Behavior::DrawsAFormWithProposedWithoutProposal
+                    | Behavior::DrawsAFormWithProposalDismissingUnknownKey
                     | Behavior::DrawsAFormWithFieldsNamedAlike
                     | Behavior::DrawsAFormWithAChoiceOffItsOptions
                     | Behavior::DrawsAFormSavingAnUndeclaredAction
@@ -5685,6 +5725,11 @@ mod tests {
             // choice's value and the action it saves by.
             let form = match self.behavior {
                 Behavior::DrawsAFormOnATab => Some(("mode", "day", "save_thing")),
+                Behavior::DrawsAFormWithProposal
+                | Behavior::DrawsAFormWithProposedWithoutProposal
+                | Behavior::DrawsAFormWithProposalDismissingUnknownKey => {
+                    Some(("mode", "day", "save_thing"))
+                }
                 Behavior::DrawsAFormWithFieldsNamedAlike => Some(("name", "day", "save_thing")),
                 Behavior::DrawsAFormWithAChoiceOffItsOptions => {
                     Some(("mode", "dusk", "save_thing"))
@@ -5767,6 +5812,29 @@ mod tests {
                     if let Some(after) = after {
                         form["save"]["ask"] = "Save the thing".into();
                         form["after"] = after;
+                    }
+                    // A form's proposed values and proposal (#3019).
+                    match self.behavior {
+                        Behavior::DrawsAFormWithProposal => {
+                            form["fields"][0]["kind"]["proposed"] = "Two".into();
+                            form["fields"][1]["kind"]["proposed"] = "night".into();
+                            form["proposal"] = serde_json::json!({
+                                "from": "The values of version 1.",
+                                "dismiss": { "tab": ["settings"] },
+                                "unchanged_secrets": ["code"],
+                            });
+                        }
+                        Behavior::DrawsAFormWithProposedWithoutProposal => {
+                            form["fields"][0]["kind"]["proposed"] = "Two".into();
+                        }
+                        Behavior::DrawsAFormWithProposalDismissingUnknownKey => {
+                            form["fields"][0]["kind"]["proposed"] = "Two".into();
+                            form["proposal"] = serde_json::json!({
+                                "from": "The values of version 1.",
+                                "dismiss": { "version": ["1"] },
+                            });
+                        }
+                        _ => {}
                     }
                     form
                 } else {
@@ -7714,6 +7782,31 @@ mod tests {
     }
 
     // -- clause 50: a form's loose-file field (#2883) ------------------------
+
+    #[tokio::test]
+    async fn accepts_a_form_with_a_proposal_and_proposed_values() {
+        run(Behavior::DrawsAFormWithProposal)
+            .await
+            .expect("proposed values with a proposal, dismiss on tab, and unchanged secret code");
+    }
+
+    #[tokio::test]
+    async fn rejects_a_form_proposing_a_value_without_a_proposal() {
+        rejects(
+            Behavior::DrawsAFormWithProposedWithoutProposal,
+            "clause 53: field \"name\" of form \"A thing\" carries a proposed value, and form \"A thing\" has no `proposal`",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_form_proposal_dismissing_a_key_the_page_lacks() {
+        rejects(
+            Behavior::DrawsAFormWithProposalDismissingUnknownKey,
+            "clause 53: proposal of form \"A thing\" has a `dismiss` state that sets key \"version\"",
+        )
+        .await;
+    }
 
     #[tokio::test]
     async fn accepts_a_loose_file_field_on_a_form_saved_directly() {

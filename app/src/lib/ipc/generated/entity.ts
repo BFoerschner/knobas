@@ -2610,7 +2610,40 @@ kind: FormKind, };
  *   one saves by a source action the descriptor declares direct and no
  *   check (clause 46), since a *Save* that changes it is sent directly.
  */
-export type FormKind = { "type": "text", value: string, } | { "type": "long_text", value: string, } | { "type": "number", value: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, } | { "type": "on_off", value: boolean, } | { "type": "secret", set: boolean, } | { "type": "loose_file", file: LooseFile, };
+export type FormKind = { "type": "text", value: string, 
+/**
+ * A value the adapter proposes to stand as an edit (#3019,
+ * `knobas:adapter@1.18.0` and later). Left out when `None`.
+ */
+proposed?: string, } | { "type": "long_text", value: string, proposed?: string, } | { "type": "number", value: string, proposed?: string, } | { "type": "choice", value: string, options: Array<ChoiceOption>, proposed?: string, } | { "type": "on_off", value: boolean, proposed?: boolean, } | { "type": "secret", set: boolean, } | { "type": "loose_file", file: LooseFile, };
+
+/**
+ * Where a [`Block::Form`]'s proposed values come from (#3019,
+ * `knobas:adapter@1.18.0` and later): drawn over the form with *Nothing is
+ * saved yet.* and *Dismiss*, the view state *Dismiss* and *Reset* return to,
+ * and any secret fields the proposed version had differently that stay as they
+ * are.
+ */
+export type FormProposal = { 
+/**
+ * Where the proposed values come from, in the adapter's words, such as
+ * `"The values of 24.06.2025, 08:28."` or `"The values of version 1."`.
+ * Not blank (battery clause 53).
+ */
+from: string, 
+/**
+ * View state on the form's page and path that drops the proposal, opened
+ * by *Dismiss*, *Reset*, and once a *Save* lands. Sets only keys the page
+ * names (battery clause 53). Left out when `None`.
+ */
+dismiss?: { [key in string]: Array<string> }, 
+/**
+ * Field ids of `secret` fields on this form that differed in the proposed
+ * version and stay as they are, since no view holds a secret. Each names
+ * a `secret` field of the form, once (battery clause 53). Left out when
+ * empty.
+ */
+unchanged_secrets?: Array<string>, };
 
 /**
  * The `git` knobas runs at a checkout, as Settings › Checkouts says it.
@@ -7566,7 +7599,16 @@ test?: FormAction,
  * read again. A component built against an earlier minor has it
  * dropped by the host. Left out when `None`.
  */
-after?: { [key in string]: Array<string> }, } | { "type": "call_tree", 
+after?: { [key in string]: Array<string> }, 
+/**
+ * Where the form's proposed values come from (#3019,
+ * `knobas:adapter@1.18.0` and later): drawn over the form with
+ * *Nothing is saved yet.* and *Dismiss*. Required whenever any field
+ * carries `proposed` (battery clause 53). A component built against an
+ * earlier minor has `proposal` and every field's `proposed` dropped by
+ * the host. Left out when `None`.
+ */
+proposal?: FormProposal, } | { "type": "call_tree", 
 /**
  * The tops, in the source's order, each with the rows it started
  * (battery clause 51).

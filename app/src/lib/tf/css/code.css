@@ -859,7 +859,7 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 .tf-main.tf-zen :is(.tf-pv:has(.tf-filelist-view), .tf-filelist) { grid-template-columns: minmax(0, 1fr); }
 /* A form's message with its editor, *View* or *Show changes* open (#2884): the page's rail, every block but the form's,
    and the form's title, foot and other fields; the open field's row and panel take the page. */
-.tf-main.tf-zen :is(.tf-pv:has(.tf-bform-open) > :not(:has(> .tf-bmain)), .tf-full:has(.tf-bform-open) .tf-blk:not(:has(.tf-bform-open)), .tf-bform:has(.tf-bform-open) > :is(header, .tf-bform-foot), .tf-bform-grid:has(.tf-bform-open) > :not(.tf-bform-open)) { display: none; }
+.tf-main.tf-zen :is(.tf-pv:has(.tf-bform-open) > :not(:has(> .tf-bmain)), .tf-full:has(.tf-bform-open) .tf-blk:not(:has(.tf-bform-open)), .tf-bform:has(.tf-bform-open) > :is(header, .tf-bform-proposal, .tf-bform-foot), .tf-bform-grid:has(.tf-bform-open) > :not(.tf-bform-open)) { display: none; }
 .tf-main.tf-zen .tf-pv:has(.tf-bform-open) { grid-template-columns: minmax(0, 1fr); }
 /* An API spec in a comparison (ux31, `TfOasDiff`): each side's inline form scrolls on its own inside the stage's
    height, so the stage itself does not scroll; *Show all of it* gives it a tall fixed box, not its content's height. */

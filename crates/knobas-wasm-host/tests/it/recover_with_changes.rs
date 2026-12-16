@@ -88,7 +88,9 @@ fn recovered(entity: &str, fields: &[FormField], changed: &[(&str, &str)]) -> Di
             .filter(|field| !matches!(field.kind, FormKind::LooseFile { .. }))
             .map(|field| {
                 let read = match &field.kind {
-                    FormKind::Text { value } | FormKind::LongText { value } => value.clone(),
+                    FormKind::Text { value, .. } | FormKind::LongText { value, .. } => {
+                        value.clone()
+                    }
                     other => panic!("a text field: {other:?}"),
                 };
                 let edited = changed
@@ -245,6 +247,7 @@ async fn a_recovery_read_at_another_step_is_refused() {
     .expect("the form");
     fields[0].kind = FormKind::Text {
         value: "Some other step".into(),
+        proposed: None,
     };
     let answer = source
         .direct_action(recovered(&entity, &fields, &[]))

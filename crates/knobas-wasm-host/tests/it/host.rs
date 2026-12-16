@@ -242,13 +242,13 @@ fn a_component_built_against_another_major_version_is_refused_at_load() {
     assert_eq!(
         error.to_string(),
         "the component is built against knobas:adapter@2.0.0, and this knobas hosts \
-         knobas:adapter@1.x up to 1.17.0"
+         knobas:adapter@1.x up to 1.18.0"
     );
 }
 
 #[test]
 fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
-    let error = load_error(&exporting("1.18.0"));
+    let error = load_error(&exporting("1.19.0"));
     assert!(matches!(error, LoadError::Unsupported { .. }), "{error:?}");
 }
 
@@ -262,7 +262,7 @@ fn a_component_built_against_a_newer_minor_version_is_refused_at_load() {
 /// one built against an older world names none. The 1.14.0 build is
 /// frozen by #2871, and the 1.15.0 build by #2937, whose 1.16.0 build on
 /// exports the page view handed the shown item's children (`payload-items`),
-/// and the 1.16.0 build by #2935.
+/// the 1.16.0 build by #2935, and the 1.17.0 build by #3019.
 #[test]
 fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
     for (path, version) in [
@@ -280,7 +280,8 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
         (knobas_wasm_host::fixture_component_v1_14(), "1.14.0"),
         (knobas_wasm_host::fixture_component_v1_15(), "1.15.0"),
         (knobas_wasm_host::fixture_component_v1_16(), "1.16.0"),
-        (knobas_wasm_host::fixture_component(), "1.17.0"),
+        (knobas_wasm_host::fixture_component_v1_17(), "1.17.0"),
+        (knobas_wasm_host::fixture_component(), "1.18.0"),
     ] {
         let adapter = knobas_wasm_host::load_fixture_at(&path);
         assert_eq!(adapter.version().to_string(), version);
@@ -288,29 +289,35 @@ fn the_fixture_built_against_each_frozen_world_loads_as_that_version() {
         assert_eq!(
             adapter.views_with_payload(),
             [
-                "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0"
+                "1.11.0", "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0"
             ]
             .contains(&version),
             "{version} exports payload-views"
         );
         assert_eq!(
             adapter.syncs_anew(),
-            ["1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0"].contains(&version),
+            [
+                "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0"
+            ]
+            .contains(&version),
             "{version} exports backfill"
         );
         assert_eq!(
             adapter.draws_rail_with_counts(),
-            ["1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0"].contains(&version),
+            [
+                "1.12.0", "1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0"
+            ]
+            .contains(&version),
             "{version} exports rail-counts"
         );
         assert_eq!(
             adapter.reads_loose_files(),
-            ["1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0"].contains(&version),
+            ["1.13.0", "1.14.0", "1.15.0", "1.16.0", "1.17.0", "1.18.0"].contains(&version),
             "{version} exports loose-files"
         );
         assert_eq!(
             adapter.views_with_items(),
-            ["1.16.0", "1.17.0"].contains(&version),
+            ["1.16.0", "1.17.0", "1.18.0"].contains(&version),
             "{version} exports payload-items"
         );
     }

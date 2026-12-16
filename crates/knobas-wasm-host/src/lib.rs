@@ -2,9 +2,9 @@
 //! wasmtime, is one more [`Source`].
 //!
 //! An external adapter is one WASM component built against the WIT world in
-//! `wit/`, `knobas:adapter@1.17.0`. [`WasmAdapter::load`] compiles
+//! `wit/`, `knobas:adapter@1.18.0`. [`WasmAdapter::load`] compiles
 //! it, refuses one built against a version this knobas cannot host, and
-//! reads its descriptor. A 1.0.0 to 1.16.0 component is hosted too: what
+//! reads its descriptor. A 1.0.0 to 1.17.0 component is hosted too: what
 //! the later minors added is an import it does not use (`download-sink` in
 //! 1.1.0, `sink.walked` in 1.3.0) and exports (`downloads` in 1.1.0, `query`
 //! in 1.2.0, `refresh` in 1.4.0, `docs` in 1.5.0, `tickets` in 1.6.0) the
@@ -88,7 +88,7 @@ pub const PACKAGE: &str = "knobas:adapter";
 /// newer than this one is hosted; every other is refused at load.
 pub const INTERFACE_VERSION: Version = Version {
     major: 1,
-    minor: 17,
+    minor: 18,
     patch: 0,
 };
 
@@ -1104,7 +1104,7 @@ fn fixture_stale(path: &Path) -> Option<String> {
 /// The variants `just wasm-fixture` builds, in its order, each kept beside
 /// the current one under its feature's name; the current one last.
 #[cfg(feature = "test-util")]
-const FIXTURE_VARIANTS: [Option<&str>; 15] = [
+const FIXTURE_VARIANTS: [Option<&str>; 16] = [
     Some("v1_0"),
     Some("v1_3"),
     Some("v1_5"),
@@ -1119,6 +1119,7 @@ const FIXTURE_VARIANTS: [Option<&str>; 15] = [
     Some("v1_14"),
     Some("v1_15"),
     Some("v1_16"),
+    Some("v1_17"),
     None,
 ];
 
@@ -1306,6 +1307,16 @@ pub fn fixture_component_v1_15() -> std::path::PathBuf {
 pub fn fixture_component_v1_16() -> std::path::PathBuf {
     let current = fixture_component();
     current.with_file_name("knobas_wasm_fixture_v1_16.wasm")
+}
+
+/// The fixture built against the frozen 1.17.0 world, released in
+/// v3.4.0-rc10 and rc11, which `just wasm-fixture` keeps beside
+/// [`fixture_component`] (#3019).
+#[cfg(feature = "test-util")]
+#[must_use]
+pub fn fixture_component_v1_17() -> std::path::PathBuf {
+    let current = fixture_component();
+    current.with_file_name("knobas_wasm_fixture_v1_17.wasm")
 }
 
 /// The fixture built against the frozen 1.0.0 world, which `just

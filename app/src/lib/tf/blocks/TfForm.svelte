@@ -91,26 +91,50 @@
   import { stampLabel } from "../../time/format";
   import { decoded, encoded, heldOf, notEditable, offersWindows1252, unholdable, type Charset, type LooseHeld } from "./loose-field";
   import type { ActOn, BlockHost, DirectCall } from "./TfBlocks.svelte";
-  import { askOf, changedLine, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, markOf, markSides, queuedValues, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, type DirectWords, type FormBlock, type Said } from "./form";
+  import { askOf, changedLine, DIRECT_FOLLOWS, directFields, directShape, directWordsOf, doingOf, fieldProblem, holdsNoValue, keptBegan, keptEdits, looseChanged, markOf, markSides, proposalLine, proposedEdits, queuedValues, readValue, SAVE_WORDS, saidOfFailure, saidOfReply, saveBlocked, SAVING, secretChanged, shownValue, sourceChange, TEST_WORDS, testBlocked, TESTING, unchangedSecretsLine, type DirectWords, type FormBlock, type Said } from "./form";
 
   let { block, host }: { block: FormBlock; host: BlockHost } = $props();
 
-  /** The reader's edits by field id: only those that differ from the value read. */
+  /** The reader's edits by field id: only those that differ from the value read (seeded from `proposed`, #3019). */
   let edits = $state(new Map<string, string>());
-  /** The value each edit began from, as read when the reader first changed its field: what *Now … on the source* reads. */
+  /** The initial proposed values seeded when the form opened (#3019): what `own` compares the reader's typing against. */
+  let baseline = $state.raw(new Map<string, string>());
+  /** Field ids the reader explicitly changed away from their initial value (proposed if any, else as read) (#3019). */
+  let own = $state(new Set<string>());
+  /** The value each edit began from, as read when the edit or proposal began: what *Now … on the source* reads. */
   let began = $state.raw(new Map<string, string>());
+  /** Whether the proposal was dismissed locally (when `proposal.dismiss` is absent or no `viewState.openAt` stands). */
+  let dismissed = $state(false);
+  /** Whether a queued *Save* was submitted on this proposal, waiting for a read to confirm it before dismissing (#3019). */
+  let queuedProposalSave = $state(false);
 
   /** Whether a *Save* that changes a secret is out (#2875): every field holds as typed until it answers. */
   let saving = $state(false);
   /** The secret fields whose typed value is shown, by id (#2875). */
   let shown = $state(new Set<string>());
+  /** Whether this form instance has seeded its initial `proposed` values once on live fields (#3019). */
+  let seeded = false;
 
-  // A read that lands keeps only the edits that still differ from what it read; none is dropped while a save is out.
+  // Seed `proposed` values once on live fields, then keep only edits that still differ from each read that lands; none
+  // is dropped while a direct save is out. A read that lands treats proposed values identically to reader-typed edits.
   $effect.pre(() => {
     const fields = block.fields;
     if (saving) return;
+    if (!seeded && host.synced?.() !== true) {
+      seeded = true;
+      const initial = proposedEdits(fields);
+      if (initial.size > 0) {
+        edits = initial;
+        baseline = new Map(initial);
+        began = keptBegan(fields, initial, new Map());
+      }
+      return;
+    }
     const kept = keptEdits(fields, edits);
     if (kept.size !== edits.size) {
+      const nextOwn = new Set(own);
+      for (const id of edits.keys()) if (!kept.has(id)) nextOwn.delete(id);
+      own = nextOwn;
       edits = kept;
       began = keptBegan(fields, kept, began);
     }
@@ -170,10 +194,18 @@
   function editLoose(field: LooseField, text: string): void {
     if (saving) return;
     const next = new Map(edits);
-    if (text === asRead(field)) next.delete(field.id);
-    else next.set(field.id, text);
+    const nextOwn = new Set(own);
+    if (text === asRead(field)) {
+      next.delete(field.id);
+      nextOwn.delete(field.id);
+    } else {
+      next.set(field.id, text);
+      nextOwn.add(field.id);
+    }
+    own = nextOwn;
     edits = keptEdits(block.fields, next);
     began = keptBegan(block.fields, edits, began);
+    queuedProposalSave = false;
     forgetSaid();
   }
 
@@ -194,6 +226,9 @@
       const next = new Map(edits);
       next.delete(field.id);
       edits = next;
+      const nextOwn = new Set(own);
+      nextOwn.delete(field.id);
+      own = nextOwn;
       began = keptBegan(block.fields, edits, began);
       forgetSaid();
     }
@@ -381,12 +416,45 @@
     testedValues = now;
   });
 
+  /** The proposal drawn over the form (#3019), while active and not locally dismissed. */
+  const proposal = $derived(dismissed ? undefined : block.proposal);
+  /** The sentence naming secrets that differed in the proposed version (#3019); `null` for none. */
+  const secretNote = $derived(proposal === undefined ? null : unchangedSecretsLine(block.fields, proposal));
+
+  // When a proposal arrives (e.g. *Preview* in the folded history under the form, #3019), bring the form into view once.
+  let brought = false;
+  $effect(() => {
+    if (brought || proposal === undefined || formEl === null) return;
+    brought = true;
+    formEl.scrollIntoView?.({ block: "nearest" });
+  });
+
+  // Once a queued *Save* on a proposal has landed and every edit matched the read-back values, drop the proposal state
+  // so the page returns to the plain form instead of staying on `?version=<tag>` (#3019).
+  let sawEcho = false;
+  $effect(() => {
+    if (echo !== null) sawEcho = true;
+    if (!queuedProposalSave || edits.size > 0 || saving) return;
+    if (ask !== null && !sawEcho) return;
+    const to = proposal?.dismiss;
+    const openAt = host.viewState?.openAt;
+    queuedProposalSave = false;
+    if (to !== undefined && openAt !== undefined) openAt(to, true);
+    else dismissed = true;
+  });
+
   function edit(field: FormField, value: string): void {
     if (field.read_only === true || saving) return;
     const next = new Map(edits);
     next.set(field.id, value);
     edits = keptEdits(block.fields, next);
     began = keptBegan(block.fields, edits, began);
+    const base = baseline.get(field.id) ?? readValue(field.kind);
+    const nextOwn = new Set(own);
+    if (value === base) nextOwn.delete(field.id);
+    else nextOwn.add(field.id);
+    own = nextOwn;
+    queuedProposalSave = false;
     if (!edits.has(field.id) && shown.has(field.id)) shown = new Set([...shown].filter((one) => one !== field.id));
     forgetSaid();
   }
@@ -426,7 +494,16 @@
 
   function reset(): void {
     if (saving) return;
+    const to = proposal?.dismiss;
+    const openAt = host.viewState?.openAt;
     discard();
+    if (to !== undefined && openAt !== undefined) openAt(to, true);
+    else dismissed = true;
+  }
+
+  /** *Dismiss* on the proposal banner (#3019): drops proposed and typed edits and returns to the plain form address. */
+  function dismissProposal(): void {
+    reset();
   }
 
   /** Each *Discard* counts: a direct *Save*'s answer that comes after one lands nowhere. */
@@ -446,19 +523,29 @@
     waiting = new AbortController();
     saving = false;
     edits = new Map();
+    baseline = new Map();
+    own = new Set();
     began = new Map();
     shown = new Set();
+    queuedProposalSave = false;
+    sawEcho = false;
     forgetSaid();
   }
 
-  // While a field holds unsaved input, a change of address asks *Discard your changes?* first; *Discard* drops it here.
-  onMount(() => holdLeaving({ unsaved: () => edits.size > 0, discard }));
+  // While a field holds unsaved input the reader typed themselves, a change of address asks *Discard your changes?*
+  // first; proposed values alone ask nothing (#3019). *Discard* drops everything held here.
+  onMount(() => holdLeaving({ unsaved: () => edits.size > 0 && own.size > 0, discard }));
   onMount(() => () => waiting.abort());
 
   function save(): void {
     if (blocked !== null || saving || asking) return;
-    if (!writesDirect) host.act(action, on);
-    else if (ask !== null) void askThenSave(ask);
+    if (!writesDirect) {
+      if (proposal !== undefined) {
+        sawEcho = false;
+        queuedProposalSave = true;
+      }
+      host.act(action, on);
+    } else if (ask !== null) void askThenSave(ask);
     else void saveDirect();
   }
 
@@ -491,24 +578,31 @@
     // Discarded while it was out: nothing of the edit is left to keep or drop, the form was freed then, and nobody waits
     // for the answer.
     if (round !== discards) return;
-    // Done, with an address after (#2882): the source holds the edit now, so nothing of it is kept, and the page opens
-    // that view state.
-    const after = block.after;
+    // Done, with an address after (#2882) or a proposal's dismiss (#3019): the source holds the edit now, so nothing of
+    // it is kept, and the page opens that view state.
+    const after = block.after ?? proposal?.dismiss;
+    const replaceAfter = block.after === undefined;
     const openAt = host.viewState?.openAt;
     if (done && after !== undefined && openAt !== undefined) {
       edits = new Map();
+      baseline = new Map();
+      own = new Set();
       began = new Map();
       shown = new Set();
+      dismissed = true;
       saving = false;
       said = answer;
       saidFor = "save";
-      openAt(after);
+      openAt(after, replaceAfter);
       return;
     }
     if (done) {
       // The source holds a typed secret and an edited loose file now (#2883): neither is kept.
       const sentApart = new Set(block.fields.filter((field) => holdsNoValue(field.kind)).map((field) => field.id));
       edits = new Map([...edits].filter(([field]) => !sentApart.has(field)));
+      const nextOwn = new Set(own);
+      for (const field of sentApart) nextOwn.delete(field);
+      own = nextOwn;
       began = keptBegan(block.fields, edits, began);
       shown = new Set();
     }
@@ -538,6 +632,17 @@
 
 <section class="tf-bform tf-panel" class:tf-headed={block.title !== undefined} aria-label={block.title ?? "Form"} data-own-words bind:this={formEl}>
   {#if block.title !== undefined}<header><h3>{block.title}</h3></header>{/if}
+  {#if proposal !== undefined}
+    <div class="tf-banner tf-info tf-bform-proposal" role="status">
+      <div class="tf-bform-proposal-text">
+        <span>{proposalLine(proposal)}</span>
+        {#if secretNote !== null}<span class="tf-bform-proposal-secrets">{secretNote}</span>{/if}
+      </div>
+      <span class="tf-trail">
+        <button type="button" class="tf-btn tf-sm tf-ghost" aria-disabled={saving ? "true" : undefined} onclick={dismissProposal}>Dismiss</button>
+      </span>
+    </div>
+  {/if}
   <div class="tf-formgrid tf-bform-grid">
     {#each block.fields as field (field.id)}
       {@const kind = field.kind}
@@ -714,10 +819,10 @@
       <button
         type="button"
         class="tf-btn tf-sm tf-ghost"
-        aria-disabled={edits.size === 0 || saving ? "true" : undefined}
-        title={edits.size === 0 ? "Nothing to reset." : saving ? doing.text : undefined}
+        aria-disabled={(edits.size === 0 && proposal === undefined) || saving ? "true" : undefined}
+        title={edits.size === 0 && proposal === undefined ? "Nothing to reset." : saving ? doing.text : undefined}
         onclick={() => {
-          if (edits.size > 0) reset();
+          if (edits.size > 0 || proposal !== undefined) reset();
         }}>Reset</button
       >
       <button type="button" class="tf-btn tf-sm tf-primary" aria-disabled={blocked !== null || saving ? "true" : undefined} title={blocked ?? (saving ? doing.text : undefined)} onclick={save}>{saveLabel}</button>

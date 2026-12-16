@@ -30,6 +30,9 @@ import { keepSeed } from "../../fake-seed";
 /** The value of `tab` that opens a lane's *Settings* tab. */
 export const SETTINGS_TAB = "settings";
 
+/** The view-state key that previews an earlier version in a lane's *Settings* form (#3019). */
+export const VERSION_KEY = "version";
+
 /** The source action a lane's *Save* queues. */
 export const SAVE_LANE = "save_lane_settings";
 
@@ -181,6 +184,9 @@ function secondOf(current: boolean, from: number | null): string | null {
   return current ? (back === null ? "current" : `current, ${back}`) : back;
 }
 
+/** Whether the gate code changed in any version strictly after `number` (#3019). */
+const gateChangedAfter = (versions: readonly Version[], number: number): boolean => versions.some((v) => v.number > number && v.gate === true);
+
 /** The table of lane `lane`'s versions on `sourceId`, newest first, as the fixture's `history`. */
 function historyTable(sourceId: string, lane: string, versions: Version[]): ViewBlock {
   const px = (px: number) => ({ type: "pixels" as const, px });
@@ -202,12 +208,14 @@ function historyTable(sourceId: string, lane: string, versions: Version[]): View
         with_settings: false,
         line_comments: "none",
       };
+      const canPreview = !current && (!same(version.settings, newest.settings) || gateChangedAfter(versions, version.number));
       return {
         key: `Version ${version.number}`,
         // A version opens nothing: it is read beside the form.
         path: null,
         entity: `${sourceId}:lane-${lane}`,
         actions: current ? [] : [revert],
+        ...(canPreview ? { links: [{ label: "Preview", path: "", state: { scope: [lane], tab: [SETTINGS_TAB], [VERSION_KEY]: [String(version.number)] } }] } : {}),
         cells: [
           { type: "key", key: `Version ${version.number}`, second: secondOf(current, version.from) },
           version.at === null ? null : { type: "instant", at: version.at },
@@ -231,12 +239,16 @@ function historyTable(sourceId: string, lane: string, versions: Version[]): View
 
 /**
  * What lane `lane`'s *Settings* tab draws on `sourceId` after its head (#2876): its history in a side panel beside its
- * form, as the fixture's `lane_settings::tab`; `null` for no lane of the yard.
+ * form, as the fixture's `lane_settings::tab`; `null` for no lane of the yard. When `preview` names an earlier version,
+ * that version's values are proposed in the form (#3019).
  */
-export function laneSettings(sourceId: string, lane: string): ViewBlock | null {
-  const form = laneForm(sourceId, lane);
+export function laneSettings(sourceId: string, lane: string, preview?: string): ViewBlock | null {
   const versions = historyOf(lane);
-  if (form === null || versions === undefined) return null;
+  if (versions === undefined) return null;
+  const newest = versions.at(-1)!;
+  const proposed = preview === undefined ? undefined : versions.find((v) => v.number !== newest.number && String(v.number) === preview);
+  const form = laneForm(sourceId, lane, proposed === undefined ? undefined : { version: proposed, gateChanged: gateChangedAfter(versions, proposed.number) });
+  if (form === null) return null;
   return { type: "side_panel", width: { type: "wrap", px: 440 }, panel: historyTable(sourceId, lane, versions), main: form } as ViewBlock;
 }
 
@@ -276,26 +288,36 @@ function bayIds(): Set<string> {
 }
 
 /** The *form* of lane `lane`'s settings on source `sourceId`; `null` for no lane of the yard. */
-export function laneForm(sourceId: string, lane: string): ViewBlock | null {
-  const form = laneFormOwn(sourceId, lane);
+export function laneForm(sourceId: string, lane: string, preview?: { version: Version; gateChanged: boolean }): ViewBlock | null {
+  const form = laneFormOwn(sourceId, lane, preview);
   return form === null ? null : { ...form, fields: [...form.fields, ...bays(form.fields.length, Date.now())] };
 }
 
 /** The *form* of lane `lane`'s settings with its own fields alone. */
-function laneFormOwn(sourceId: string, lane: string): Extract<ViewBlock, { type: "form" }> | null {
+function laneFormOwn(sourceId: string, lane: string, preview?: { version: Version; gateChanged: boolean }): Extract<ViewBlock, { type: "form" }> | null {
   const settings = settingsOf(lane);
   if (settings === undefined) return null;
+  const target = preview?.version.settings;
   return {
     type: "form",
     item: `${sourceId}:lane-${lane}`,
     title: "Lane settings",
+    ...(preview === undefined
+      ? {}
+      : {
+          proposal: {
+            from: `The values of version ${preview.version.number}.`,
+            dismiss: { scope: [lane], tab: [SETTINGS_TAB] },
+            ...(preview.gateChanged ? { unchanged_secrets: ["gate"] } : {}),
+          },
+        }),
     fields: [
       { id: "key", label: "Key", read_only: true, description: "What the yard calls the lane; it never changes.", kind: { type: "text", value: `lane-${lane}` } },
-      { id: "name", label: label("name"), kind: { type: "text", value: settings.name } },
-      { id: "note", label: label("note"), description: "Shown to whoever works the lane.", kind: { type: "long_text", value: settings.note } },
-      { id: "speed", label: label("speed"), hint: "km/h", kind: { type: "number", value: settings.speed } },
-      { id: "mode", label: label("mode"), kind: { type: "choice", value: settings.mode, options: MODES.map(([value, label]) => ({ value, label })) } },
-      { id: "night", label: label("night"), description: "The lane runs between 22:00 and 06:00 too.", kind: { type: "on_off", value: settings.night } },
+      { id: "name", label: label("name"), kind: { type: "text", value: settings.name, ...(target !== undefined && target.name !== settings.name ? { proposed: target.name } : {}) } },
+      { id: "note", label: label("note"), description: "Shown to whoever works the lane.", kind: { type: "long_text", value: settings.note, ...(target !== undefined && target.note !== settings.note ? { proposed: target.note } : {}) } },
+      { id: "speed", label: label("speed"), hint: "km/h", kind: { type: "number", value: settings.speed, ...(target !== undefined && target.speed !== settings.speed ? { proposed: target.speed } : {}) } },
+      { id: "mode", label: label("mode"), kind: { type: "choice", value: settings.mode, options: MODES.map(([value, label]) => ({ value, label })), ...(target !== undefined && target.mode !== settings.mode ? { proposed: target.mode } : {}) } },
+      { id: "night", label: label("night"), description: "The lane runs between 22:00 and 06:00 too.", kind: { type: "on_off", value: settings.night, ...(target !== undefined && target.night !== settings.night ? { proposed: target.night } : {}) } },
       { id: "gate", label: GATE_LABEL, description: "What opens the lane's gate. The yard never sends it back.", kind: { type: "secret", set: gateSet(lane) } },
     ],
     save: { id: SAVE_LANE },

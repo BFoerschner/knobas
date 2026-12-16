@@ -712,6 +712,12 @@ button.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(
    greyed box where the others stand. On a narrow form the room is a line held under each field it can change, and the
    foot puts its buttons first, then why *Save* is off under them, then what the form says. */
 .tf-bform { margin: 12px 0; container: bform / inline-size; }
+/* Proposal banner over a form's fields (#3019): where the proposed values come from, any secrets that stayed as they
+   are, and *Dismiss* at its end. Aligned with the panel header, grid and foot padding. */
+.tf-bform > .tf-bform-proposal { padding: 8px 16px; }
+.tf-bform-proposal-text { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tf-bform-proposal-secrets { font-size: calc(var(--t-xs) * var(--fs)); color: var(--ink-2); }
+.tf-bform > .tf-bform-proposal > .tf-trail { flex: none; }
 .tf-bform-grid { --tf-label: calc(140px * var(--size-ui)); padding: 14px 16px; }
 .tf-bform-f { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .tf-bform-f > :is(input, select) { flex: 1 1 420px; min-width: 0; max-width: 420px; }

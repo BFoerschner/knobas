@@ -624,7 +624,33 @@ There is no history block (#2876). To show the versions an entry went through, a
 - The newest says `current` in its key cell's `second`, or `current, back to version N` after a revert; an older revert says `back to version N`. Say it in words: a table's state cell draws only a glyph.
 - *Changed* names each field that changed as its label and the value it took, such as `Speed limit 30`; the row below holds what it was. Say `nothing` for an empty value, a choice by its option's label, an on/off as `on` or `off`, `First settings` for the first version and `Nothing changed` where a save changed nothing. A secret that changed is `Gate code changed`, never the code. A table cell is cut at its end, never wrapped, so keep it short.
 - *Revert…* is a row action on every version but the newest: a source action you declare, the version in its `values`, and a `confirm` sentence, which knobas asks before it queues the write. It is queued like every row action, echoed on its row, and the page is read again once it lands, so the form and the history change together. Keep a revert as a new version, so the version in use stays in the history. Where the entry holds a version's values again, draw its *Revert…* disabled with your reason (the fixture's: *The lane holds these settings now.*) and refuse it in `write` too.
+- From 1.18.0 (#3019), an earlier version's row can also offer a *Preview* button as a row link (`"links": [{"label": "Preview", "path": "…", "state": {"version": ["1"]}}]`) beside *Revert…*, opening the form's own address with a view state that returns that version's values as [proposed values](#proposed-values).
 - Give the panel a `wrap` width of at least what the table needs: every column's least and the row actions' 156 px. A table wider than its panel is cut at its right edge. A `between` width takes its most before the form gets any of the rest, which squeezed the form to 260 px on a 1,100 px window.
+
+#### Proposed values
+
+From 1.18.0 (#3019) a form can hold values the adapter proposes, such as an earlier version from its history, which knobas sets into the fields as if the reader had typed them:
+
+```json
+{"type": "form", "item": "yard:lane-reefer", "title": "Lane settings",
+ "proposal": {
+   "from": "The values of version 1.",
+   "dismiss": {"scope": ["reefer"], "tab": ["settings"]},
+   "unchanged_secrets": ["gate"]
+ },
+ "fields": [
+   {"id": "speed", "label": "Speed limit", "hint": "km/h",
+    "kind": {"type": "number", "value": "30", "proposed": "25"}},
+   {"id": "gate", "label": "Gate code", "kind": {"type": "secret", "set": true}}
+ ],
+ "save": {"id": "save_lane_settings"}}
+```
+
+- Each editable value field (`text`, `long_text`, `number`, `choice`, `on_off`) takes an optional `proposed` of the same type as its `value` (`bool` for `on_off`). knobas sets each differing proposed value as an edit marked *was → is*, enables *Save* and *Reset*, and treats it as an edit when a watch read lands meanwhile.
+- `proposal` is required whenever any field carries `proposed`. `from` says where the values come from in your words; knobas draws it over the form followed by *Nothing is saved yet.* and *Dismiss*, and brings the form into view. `dismiss`, optional, names the view state on the same page and path that *Dismiss*, *Reset*, and a landed *Save* return to.
+- Leaving the preview (or pressing *Preview* on another row) asks nothing while the reader has not typed anything themselves; once they change a field, leaving asks once (*Discard your changes?*).
+- A `secret` field can never carry `proposed`, since no view holds a secret. Name the ids of any `secret` fields that differed in the proposed version in `proposal.unchanged_secrets`; knobas names them by their labels in the banner and says they stay as they are.
+- Clause 53 holds `proposed` and `proposal`: `proposed` only on editable fields and only with a `proposal` on the form, a proposed number finite or empty, a proposed choice among its options, `proposal.from` not blank, `proposal.dismiss` setting only keys your page names in `state_keys`, and each id in `unchanged_secrets` naming a `secret` field of the form once. `SourceView::check_form_proposals(&keys)` is the same check for a unit test. A component built against 1.17.0 or earlier has `proposal` and every field's `proposed` dropped by the host.
 
 #### Direct only, the ask and the address after
 
@@ -638,7 +664,7 @@ Check inside the action that the target hasn't moved since the form was read: th
 
 #### What holds a form
 
-The battery's clause 46 holds every field's `id` not blank, apart from the form's others, and neither `id` nor one that starts with `knobas:`, which knobas uses itself; each label not blank; a choice's value among its options; a number's value a number or empty; `save` (and `test`) a source action you declare; `test` one you declare in `direct_actions` as a check; and, on a form with a `secret` field, `save` one you declare in `direct_actions` with no `check`. `SourceView::check_forms(&source_actions, &direct_actions)` is the same check for a unit test. Clause 47 holds `direct_actions` themselves: each one of your source actions, named once, and every source action you don't declare there refused by `direct_action` by name. Install holds the first half too (the **direct actions** rule), and the local check names each action you send directly; handed an instance (`--views`), it holds every form your pages draw to clause 46 as well ([What knobas checks](#what-knobas-checks)). The battery never sends an action you declare direct, so send *Test* and a direct *Save* yourself, against a test instance ([testing.md](testing.md#writes)), and read the item back after the save. Clause 49 holds a direct-only action, the ask and the address after ([above](#direct-only-the-ask-and-the-address-after)), and clause 50 a loose-file field ([below](#a-loose-file-in-a-form)); the local check's `--views` holds both.
+The battery's clause 46 holds every field's `id` not blank, apart from the form's others, and neither `id` nor one that starts with `knobas:`, which knobas uses itself; each label not blank; a choice's value among its options; a number's value a number or empty; `save` (and `test`) a source action you declare; `test` one you declare in `direct_actions` as a check; and, on a form with a `secret` field, `save` one you declare in `direct_actions` with no `check`. `SourceView::check_forms(&source_actions, &direct_actions)` is the same check for a unit test. Clause 47 holds `direct_actions` themselves: each one of your source actions, named once, and every source action you don't declare there refused by `direct_action` by name. Install holds the first half too (the **direct actions** rule), and the local check names each action you send directly; handed an instance (`--views`), it holds every form your pages draw to clause 46 as well ([What knobas checks](#what-knobas-checks)). The battery never sends an action you declare direct, so send *Test* and a direct *Save* yourself, against a test instance ([testing.md](testing.md#writes)), and read the item back after the save. Clause 49 holds a direct-only action, the ask and the address after ([above](#direct-only-the-ask-and-the-address-after)), clause 50 a loose-file field ([below](#a-loose-file-in-a-form)), and clause 53 proposed values and `proposal` ([above](#proposed-values)); the local check's `--views` holds all three.
 
 ### A loose file in a form
 

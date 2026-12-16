@@ -46,8 +46,8 @@
     enter: (key: string, values: readonly string[], replace?: boolean) => void;
     /** The address with view state `state` in place of its own, as a link's `href`: a *Steps* block's step (#2792). */
     hrefAt: (state: ViewState) => string;
-    /** Go to the address with view state `state` in place of its own: a form's address after (#2882). */
-    openAt?: (state: ViewState) => void;
+    /** Go to the address with view state `state` in place of its own: a form's address after (#2882) or proposal dismiss (#3019). */
+    openAt?: (state: ViewState, replace?: boolean) => void;
   }
 
   /**

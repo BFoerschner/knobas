@@ -2387,6 +2387,7 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
             save,
             test,
             after: None,
+            proposal: None,
         }) = view.every_block().last().copied().cloned()
         else {
             panic!("{lane}'s tab ends in its form: {view:?}");
@@ -2428,22 +2429,32 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
                     "key",
                     true,
                     &FormKind::Text {
-                        value: format!("lane-{lane}")
+                        value: format!("lane-{lane}"),
+                        proposed: None,
                     }
                 ),
-                ("name", false, &FormKind::Text { value: name.into() }),
+                (
+                    "name",
+                    false,
+                    &FormKind::Text {
+                        value: name.into(),
+                        proposed: None,
+                    }
+                ),
                 (
                     "note",
                     false,
                     &FormKind::LongText {
-                        value: String::new()
+                        value: String::new(),
+                        proposed: None,
                     }
                 ),
                 (
                     "speed",
                     false,
                     &FormKind::Number {
-                        value: speed.into()
+                        value: speed.into(),
+                        proposed: None,
                     }
                 ),
                 (
@@ -2451,10 +2462,18 @@ async fn a_lane_s_form_crosses_typed_and_a_1_14_component_draws_none() {
                     false,
                     &FormKind::Choice {
                         value: mode.into(),
-                        options: modes
+                        options: modes,
+                        proposed: None,
                     }
                 ),
-                ("night", false, &FormKind::OnOff { value: night }),
+                (
+                    "night",
+                    false,
+                    &FormKind::OnOff {
+                        value: night,
+                        proposed: None,
+                    }
+                ),
                 // Whether a gate code is set, never the code (#2875).
                 ("gate", false, &FormKind::Secret { set: gate }),
             ]
@@ -2526,7 +2545,8 @@ async fn a_lane_s_save_keeps_an_empty_speed_limit_as_none() {
     assert_eq!(
         speed,
         Some(&FormKind::Number {
-            value: String::new()
+            value: String::new(),
+            proposed: None,
         })
     );
 }
@@ -2559,7 +2579,7 @@ async fn a_lane_s_form_holds_forty_fields_where_the_config_asks() {
         fields.clone()
     };
     let text = |kind: &FormKind| match kind {
-        FormKind::Text { value } => value.clone(),
+        FormKind::Text { value, .. } => value.clone(),
         other => panic!("a bay is a text field: {other:?}"),
     };
 
@@ -2615,7 +2635,8 @@ async fn a_lane_s_form_holds_forty_fields_where_the_config_asks() {
     assert_eq!(
         by_id(&saved, "name").kind,
         FormKind::Text {
-            value: "Cold lane".into()
+            value: "Cold lane".into(),
+            proposed: None,
         }
     );
     assert_eq!(
@@ -2664,11 +2685,18 @@ async fn a_lane_s_settings_change_by_the_clock_under_inspection() {
     let at = |time: &str| json!({ "lanes": true, "now": format!("2026-12-01T{time}Z") });
     let kind = |note: &str, speed: &str, night: bool| {
         vec![
-            FormKind::LongText { value: note.into() },
+            FormKind::LongText {
+                value: note.into(),
+                proposed: None,
+            },
             FormKind::Number {
                 value: speed.into(),
+                proposed: None,
             },
-            FormKind::OnOff { value: night },
+            FormKind::OnOff {
+                value: night,
+                proposed: None,
+            },
         ]
     };
 
@@ -2719,7 +2747,7 @@ async fn an_inspection_is_no_version_and_a_revert_during_it_is_not_drawn_over() 
         let Some(Block::Form { fields, .. }) = blocks.last().copied() else {
             panic!("the tab ends in its form: {view:?}");
         };
-        let FormKind::LongText { value: note } =
+        let FormKind::LongText { value: note, .. } =
             &fields.iter().find(|f| f.id == "note").unwrap().kind
         else {
             panic!("the note is a long text");
@@ -2888,7 +2916,6 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
         let view = source.page_view(&address).await.unwrap().unwrap();
         answers.push(serde_json::to_value(view).expect("a view"));
     }
-    let parts: Vec<&serde_json::Value> = answers.iter().flat_map(each_within).collect();
     let section = GUIDE
         .split("\n### ")
         .find(|part| part.starts_with("Form\n"))
@@ -2909,8 +2936,11 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
             );
             answered += 1;
         } else if json.get("fields").is_some() && json.get("entity").is_some() {
+            let parts: Vec<&serde_json::Value> = answers.iter().flat_map(each_within).collect();
             let action: DirectAction = serde_json::from_value(json.clone())
                 .unwrap_or_else(|error| panic!("{error}: {json:#}"));
+            let is_reefer_save =
+                action.id == "save_lane_settings" && action.entity == "yard:lane-reefer";
             assert_eq!(
                 json["fields"]
                     .as_array()
@@ -2927,7 +2957,19 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
             let answer = source.direct_action(action).await.expect("an answer");
             last = Some(serde_json::to_value(answer).unwrap());
             actions += 1;
+            // After the guide's direct save on the reefer lane (speed limit +
+            // gate code), previewing version 1 produces the Proposed values
+            // example that follows (#3019).
+            if is_reefer_save {
+                let mut address = PageAddress::new(PAGE, "");
+                address.state.insert("scope".into(), vec!["reefer".into()]);
+                address.state.insert("tab".into(), vec!["settings".into()]);
+                address.state.insert("version".into(), vec!["1".into()]);
+                let view = source.page_view(&address).await.unwrap().unwrap();
+                answers.push(serde_json::to_value(view).expect("a preview view"));
+            }
         } else {
+            let parts: Vec<&serde_json::Value> = answers.iter().flat_map(each_within).collect();
             assert!(
                 parts.iter().any(|part| shortens(&json, part)),
                 "no lane's Settings tab answers this example: {json:#}"
@@ -2935,8 +2977,8 @@ async fn the_guide_s_examples_of_a_form_are_the_fixture_s_answers() {
             blocks += 1;
         }
     }
-    // The form, the history beside it; Test and a Save sent directly.
-    assert!(blocks >= 2, "{blocks} examples of a block");
+    // The form, the history beside it, the preview proposal; Test and a Save sent directly.
+    assert!(blocks >= 3, "{blocks} examples of a block");
     assert!(
         actions >= 2 && answered >= 2,
         "{actions} actions, {answered} answers"
@@ -5653,4 +5695,161 @@ async fn an_older_component_answers_no_page() {
             "{version}"
         );
     }
+}
+
+/// From 1.18.0 (#3019), an earlier settings version's row in the history
+/// offers a *Preview* link (`version=<n>`), and opening it answers the form
+/// with that version's differing values as `proposed`, a `proposal` naming
+/// where they come from and its `dismiss` state, and any secret that changed
+/// since in `unchanged_secrets`. A 1.17.0 component offers none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_earlier_version_s_preview_fills_proposed_values_and_names_changed_secrets() {
+    use knobas_source::direct::{DirectAction, DirectField};
+    use knobas_source::passwords::SecretText;
+    use knobas_source::view::{FormKind, FormProposal};
+
+    let settings_at = |version: Option<&str>| {
+        let mut address = PageAddress::new(PAGE, "");
+        address.state.insert("scope".into(), vec!["reefer".into()]);
+        address.state.insert("tab".into(), vec!["settings".into()]);
+        if let Some(version) = version {
+            address
+                .state
+                .insert("version".into(), vec![version.to_owned()]);
+        }
+        address
+    };
+
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    // Save a speed limit AND a new gate code via direct save so Version 1
+    // differs in both a plain field and the secret.
+    let answer = source
+        .direct_action(DirectAction {
+            id: "save_lane_settings".into(),
+            entity: "yard:lane-reefer".into(),
+            address: None,
+            fields: vec![
+                DirectField::Plain {
+                    id: "speed".into(),
+                    read: "25".into(),
+                    edited: "30".into(),
+                },
+                DirectField::Secret {
+                    id: "gate".into(),
+                    set: true,
+                    edited: Some(SecretText::new("new-code-99")),
+                },
+            ],
+        })
+        .await
+        .expect("direct save lands");
+    assert!(
+        matches!(answer, knobas_source::direct::DirectAnswer::Done { .. }),
+        "{answer:?}"
+    );
+
+    let plain = source.page_view(&settings_at(None)).await.unwrap().unwrap();
+    let Some(Block::Table { rows, .. }) = plain
+        .every_block()
+        .into_iter()
+        .find(|b| matches!(b, Block::Table { .. }))
+    else {
+        panic!("the history table: {plain:?}");
+    };
+    let v1 = rows.iter().find(|r| r.key == "Version 1").expect("v1 row");
+    assert_eq!(v1.links.len(), 1, "Version 1 offers Preview: {v1:?}");
+    assert_eq!(v1.links[0].label, "Preview");
+    assert_eq!(
+        v1.links[0].state.get("version"),
+        Some(&vec!["1".to_owned()])
+    );
+    let v2 = rows.iter().find(|r| r.key == "Version 2").expect("v2 row");
+    assert!(v2.links.is_empty(), "current version offers no Preview");
+
+    // Opening Preview on Version 1 answers proposed speed 25 and unchanged secret gate.
+    let preview = source
+        .page_view(&settings_at(Some("1")))
+        .await
+        .unwrap()
+        .unwrap();
+    let keys: Vec<String> = source
+        .descriptor()
+        .roles
+        .iter()
+        .find_map(|r| r.page.as_ref().map(|p| p.state_keys.clone()))
+        .unwrap_or_default();
+    assert_eq!(preview.check_form_proposals(&keys), Ok(()));
+    let Some(Block::Form {
+        fields, proposal, ..
+    }) = preview.every_block().last().copied()
+    else {
+        panic!("the tab ends in its form: {preview:?}");
+    };
+    assert_eq!(
+        proposal.as_ref(),
+        Some(&FormProposal {
+            from: "The values of version 1.".into(),
+            dismiss: Some(
+                [
+                    ("scope".to_owned(), vec!["reefer".to_owned()]),
+                    ("tab".to_owned(), vec!["settings".to_owned()]),
+                ]
+                .into()
+            ),
+            unchanged_secrets: vec!["gate".into()],
+        })
+    );
+    let speed = fields.iter().find(|f| f.id == "speed").unwrap();
+    assert_eq!(
+        speed.kind,
+        FormKind::Number {
+            value: "30".into(),
+            proposed: Some("25".into()),
+        }
+    );
+    let name = fields.iter().find(|f| f.id == "name").unwrap();
+    assert!(
+        !name.kind.has_proposed(),
+        "unchanged field carries no proposed"
+    );
+
+    // The frozen 1.17.0 fixture offers no Preview link and no proposal.
+    let older = yard(
+        &knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_17()),
+        at_noon(),
+    );
+    older
+        .write(knobas_source::WriteOp::SourceAction {
+            entity: "yard:lane-reefer".into(),
+            id: "save_lane_settings".into(),
+            fields: [("speed".into(), "30".into())].into(),
+        })
+        .await
+        .expect("1.17 save");
+    let older_view = older
+        .page_view(&settings_at(Some("1")))
+        .await
+        .unwrap()
+        .unwrap();
+    let Some(Block::Table { rows: old_rows, .. }) = older_view
+        .every_block()
+        .into_iter()
+        .find(|b| matches!(b, Block::Table { .. }))
+    else {
+        panic!("1.17 history table");
+    };
+    assert!(
+        old_rows.iter().all(|r| r.links.is_empty()),
+        "1.17 offers no Preview links"
+    );
+    let Some(Block::Form {
+        fields: old_fields,
+        proposal: old_proposal,
+        ..
+    }) = older_view.every_block().last().copied()
+    else {
+        panic!("1.17 form");
+    };
+    assert_eq!(*old_proposal, None);
+    assert!(old_fields.iter().all(|f| !f.kind.has_proposed()));
 }

@@ -1211,10 +1211,18 @@ fn yard(
     if tab == Some(crate::lane_settings::TAB)
         && let Some(lane) = Narrow::of(state).scope
     {
+        #[cfg(since_1_18)]
+        let preview = state
+            .get(crate::lane_settings::VERSION_KEY)
+            .and_then(|v| v.first())
+            .map(String::as_str);
+        #[cfg(not(since_1_18))]
+        let preview: Option<&str> = None;
         blocks[0]["pace"] = json!("1m");
         blocks.push(match lane_settings(lane, records, now) {
             Some((settings, history, gate)) => {
-                let mut tab = crate::lane_settings::tab(source, lane, &settings, &history, gate);
+                let mut tab =
+                    crate::lane_settings::tab(source, lane, &settings, &history, gate, preview);
                 crate::lane_settings::widen(&mut tab, form_fields, now);
                 tab
             }
