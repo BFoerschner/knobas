@@ -193,12 +193,10 @@
    * What the page draws, from the held answer and the source (`reads.svelte.ts`). An address a row of the drawn call tree
    * leads to moves the mark at once and keeps the drawn tree across the mirror draw until the source answers (#2982, #3035).
    */
-  const reads = new PageReads(
-    untrack(() => ports),
-    unsaved,
-    (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
-    (to) => trees.get(to[0])?.mark(to[1].path),
-  );
+  const reads = new PageReads(untrack(() => ports), unsaved, {
+    keeps: (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
+    onJump: (to) => trees.get(to[0])?.mark(to[1].path),
+  });
 
   /**
    * The address to read, as its source and its address in one string: a new route that names the same address (the

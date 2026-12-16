@@ -76,13 +76,10 @@
   }
 
   // Drawn for a tree first, `here` comes into view inside the block; drawn again, the block stands at the scroll kept.
-  // Moved to another `here`, the block keeps its scroll and brings the new mark in only where it is out of view, and a
-  // press that left keeps the block where it stood in the page across both the mirror draw and the source answer (#3035).
+  // Moved to another `here`, the block keeps its scroll and brings the new mark in only where it is out of view.
   let placedHere: string | null | undefined = undefined;
   $effect(() => {
     const here = keep.state.here;
-    const drawn = host.drawn?.() ?? null;
-    const synced = host.synced?.() ?? false;
     void lines;
     if (box === null) return;
     untrack(() => {
@@ -97,16 +94,35 @@
         keep.scroll = box!.scrollTop;
       }
       placedHere = here;
+    });
+  });
+
+  // A press that left keeps the block where it stood in the page across both the mirror draw and the source answer
+  // (#3035): runs only when the drawn view changes (never on fold/unfold), and clears any anchor left for another address.
+  $effect(() => {
+    const drawn = host.drawn?.() ?? null;
+    const synced = host.synced?.() ?? false;
+    const here = host.drawn === undefined ? keep.state.here : null;
+    void here;
+    if (box === null) return;
+    untrack(() => {
       const anchor = keep.anchor;
       const page = scroller();
-      if (anchor !== null && page !== null && here !== null) {
-        if (host.drawn === undefined || (drawn !== anchor.from && !synced)) keep.anchor = null;
-        void tick().then(() => {
-          if (box === null) return;
-          const moved = box.getBoundingClientRect().top - page.getBoundingClientRect().top - anchor.top;
-          if (moved !== 0) page.scrollTop += moved;
-        });
+      if (anchor === null || page === null || keep.state.here === null) return;
+      if (host.drawn !== undefined && drawn === anchor.from) return;
+      if (host.drawn !== undefined && drawn !== null && anchor.to !== null) {
+        const [, address] = JSON.parse(drawn) as [string, { path?: string }];
+        if (address.path !== anchor.to) {
+          keep.anchor = null;
+          return;
+        }
       }
+      if (host.drawn === undefined || !synced) keep.anchor = null;
+      void tick().then(() => {
+        if (box === null) return;
+        const moved = box.getBoundingClientRect().top - page.getBoundingClientRect().top - anchor.top;
+        if (moved !== 0) page.scrollTop += moved;
+      });
     });
   });
 
@@ -122,10 +138,10 @@
   }
 
   /** A press that leaves by a row's link: the block's place in the page is noted, to stand there on the next address. */
-  function leaving() {
+  function leaving(line: RowLine) {
     const page = scroller();
     if (box !== null && page !== null) {
-      keep.anchor = { top: box.getBoundingClientRect().top - page.getBoundingClientRect().top, from: host.drawn?.() ?? null };
+      keep.anchor = { top: box.getBoundingClientRect().top - page.getBoundingClientRect().top, from: host.drawn?.() ?? null, to: line.row.chip?.path ?? null };
     }
   }
 
@@ -137,7 +153,7 @@
   function press(line: RowLine, event: MouseEvent) {
     keep.active = line.key;
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    if ((event.target as Element).closest("a.tf-ctree-go") !== null) return leaving();
+    if ((event.target as Element).closest("a.tf-ctree-go") !== null) return leaving(line);
     toggle(line);
   }
 

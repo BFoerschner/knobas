@@ -55,9 +55,30 @@ const FULL_ROWS: CallRow[] = [
   },
 ];
 
+const REEFER: PageAddress = { page: "yard", path: "transfer/reefer-2", state: {} };
+const FEEDER: PageAddress = { page: "yard", path: "transfer/feeder-1", state: {} };
+
+async function startJump(reeferView: SourceView, feederHeld: ShownView | null) {
+  let releaseFeeder!: (v: SourceView | null) => void;
+  const jumped: [string, PageAddress][] = [];
+  const reads = new PageReads(
+    {
+      pageView: (_source, address) =>
+        address.path === REEFER.path ? Promise.resolve(reeferView) : new Promise((resolve) => (releaseFeeder = resolve)),
+      pageHeld: (_source, address) => Promise.resolve(address.path === FEEDER.path ? feederHeld : null),
+    },
+    () => new Set(),
+    {
+      keeps: (from, to) => from[0] === to[0] && to[1].path === FEEDER.path,
+      onJump: (to) => jumped.push(to),
+    },
+  );
+  await expect(reads.read("yard", REEFER)).resolves.toBe("answered");
+  const pending = reads.read("yard", FEEDER);
+  return { reads, jumped, pending, releaseFeeder };
+}
+
 test("a jump in a call tree lands a mirror draw that has no tree while keeping the drawn tree panel (#3035)", async () => {
-  const reefer: PageAddress = { page: "yard", path: "transfer/reefer-2", state: {} };
-  const feeder: PageAddress = { page: "yard", path: "transfer/feeder-1", state: {} };
   const treePanel = panel("What started it", callTree(FULL_ROWS));
   const reeferView = view(["page", [head("Reefer"), text("reefer body"), treePanel]]);
   const feederDraw: ShownView = {
@@ -67,23 +88,9 @@ test("a jump in a call tree lands a mirror draw that has no tree while keeping t
   };
   const feederSource = view(["page", [head("Feeder"), text("feeder from source"), panel("What started it", callTree([{ key: "rail-1", rows: [{ key: "feeder-1", here: true }] }]))]]);
 
-  let releaseFeeder!: (v: SourceView | null) => void;
-  const jumped: [string, PageAddress][] = [];
-  const reads = new PageReads(
-    {
-      pageView: (_source, address) =>
-        address.path === reefer.path ? Promise.resolve(reeferView) : new Promise((resolve) => (releaseFeeder = resolve)),
-      pageHeld: (_source, address) => Promise.resolve(address.path === feeder.path ? feederDraw : null),
-    },
-    () => new Set(),
-    (from, to) => from[0] === to[0] && to[1].path === feeder.path,
-    (to) => jumped.push(to),
-  );
-
-  await expect(reads.read("yard", reefer)).resolves.toBe("answered");
-  const pending = reads.read("yard", feeder);
-  expect(jumped).toEqual([["yard", feeder]]);
-  expect(reads.reading).toBe(true);
+  const { reads, jumped, pending, releaseFeeder } = await startJump(reeferView, feederDraw);
+  expect(jumped).toEqual([["yard", FEEDER]]);
+  expect(reads.reading, "does not flash reading before pageHeld settles").toBe(false);
 
   await settleHeld();
   expect(reads.synced).toBe(true);
@@ -101,8 +108,6 @@ test("a jump in a call tree lands a mirror draw that has no tree while keeping t
 });
 
 test("a jump in a call tree lands a mirror draw with a smaller tree while keeping every row of the drawn tree (#3035)", async () => {
-  const reefer: PageAddress = { page: "yard", path: "transfer/reefer-2", state: {} };
-  const feeder: PageAddress = { page: "yard", path: "transfer/feeder-1", state: {} };
   const fullTree = callTree(FULL_ROWS);
   const fewerRows: CallRow[] = [{ key: "rail-1", rows: [{ key: "feeder-1", here: true }] }];
   const layout = (title: string, body: string, tree: ViewBlock) =>
@@ -120,19 +125,7 @@ test("a jump in a call tree lands a mirror draw with a smaller tree while keepin
   const feederDraw: ShownView = { ...layout("Feeder", "feeder from mirror", callTree(fewerRows)), held_at: "2026-12-01T10:00:00Z", drawn: true };
   const feederSource = layout("Feeder", "feeder from source", callTree(fewerRows));
 
-  let releaseFeeder!: (v: SourceView | null) => void;
-  const reads = new PageReads(
-    {
-      pageView: (_source, address) =>
-        address.path === reefer.path ? Promise.resolve(reeferView) : new Promise((resolve) => (releaseFeeder = resolve)),
-      pageHeld: (_source, address) => Promise.resolve(address.path === feeder.path ? feederDraw : null),
-    },
-    () => new Set(),
-    (from, to) => from[0] === to[0] && to[1].path === feeder.path,
-  );
-
-  await expect(reads.read("yard", reefer)).resolves.toBe("answered");
-  const pending = reads.read("yard", feeder);
+  const { reads, pending, releaseFeeder } = await startJump(reeferView, feederDraw);
   await settleHeld();
 
   expect(reads.synced).toBe(true);
@@ -158,28 +151,12 @@ test("a jump in a call tree lands a mirror draw with a smaller tree while keepin
 });
 
 test("a jump in a call tree with no mirror draw keeps the drawn view and reports reading until the source answers (#3035)", async () => {
-  const reefer: PageAddress = { page: "yard", path: "transfer/reefer-2", state: {} };
-  const feeder: PageAddress = { page: "yard", path: "transfer/feeder-1", state: {} };
   const reeferView = view(["page", [head("Reefer"), callTree(FULL_ROWS)]]);
   const feederSource = view(["page", [head("Feeder"), callTree([{ key: "rail-1", rows: [{ key: "feeder-1", here: true }] }])]]);
 
-  let releaseFeeder!: (v: SourceView | null) => void;
-  const jumped: [string, PageAddress][] = [];
-  const reads = new PageReads(
-    {
-      pageView: (_source, address) =>
-        address.path === reefer.path ? Promise.resolve(reeferView) : new Promise((resolve) => (releaseFeeder = resolve)),
-      pageHeld: () => Promise.resolve(null),
-    },
-    () => new Set(),
-    (from, to) => from[0] === to[0] && to[1].path === feeder.path,
-    (to) => jumped.push(to),
-  );
-
-  await expect(reads.read("yard", reefer)).resolves.toBe("answered");
-  const pending = reads.read("yard", feeder);
-  expect(jumped).toEqual([["yard", feeder]]);
-  expect(reads.reading).toBe(true);
+  const { reads, jumped, pending, releaseFeeder } = await startJump(reeferView, null);
+  expect(jumped).toEqual([["yard", FEEDER]]);
+  expect(reads.reading).toBe(false);
 
   await settleHeld();
   expect(reads.reading).toBe(true);

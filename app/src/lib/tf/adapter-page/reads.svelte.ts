@@ -33,6 +33,12 @@ export interface PageReadPorts {
   pageHeld: (sourceId: string, address: PageAddress) => Promise<ShownView | null>;
 }
 
+/** A jump in a call tree (#2982, #3035): whether `to` keeps the tree drawn from `from`, and what runs at once on a jump. */
+export interface PageJump {
+  keeps: (from: [string, PageAddress], to: [string, PageAddress]) => boolean;
+  onJump?: (to: [string, PageAddress]) => void;
+}
+
 export class PageReads {
   /** What is drawn: the source's answer, the held one until it lands, or `null` before either. */
   view = $state.raw<SourceView | null>(null);
@@ -49,16 +55,14 @@ export class PageReads {
   drawn = $state<string | null>(null);
   /** What is drawn is the mirror's draw, as of the last sync at `heldAt`, until the source's answer lands (#2738). */
   synced = $state(false);
-  /** A jump in a call tree is waiting for the new address's draw or answer while the previous view stays drawn (#3035). */
+  /** A jump in a call tree has no mirror draw and is reading the new address from the source (#3035). */
   reading = $state(false);
 
   readonly #ports: PageReadPorts;
   /** The ids of the drawn sections that hold a field with unsaved input: a landing keeps them as drawn. */
   readonly #unsaved: () => ReadonlySet<string>;
-  /** Whether a read of `to` keeps what is drawn of `from` until its answer lands: a jump in a call tree (#2982). */
-  readonly #keeps: (from: [string, PageAddress], to: [string, PageAddress]) => boolean;
-  /** Called at once when a read starts as a jump in a call tree (#3035), so the mark moves before any answer lands. */
-  readonly #onJump: (to: [string, PageAddress]) => void;
+  /** How a jump in a call tree keeps the drawn tree and moves the mark before any answer lands (#2982, #3035). */
+  readonly #jump: PageJump | null;
   /** The address read last, as one string, and when the answer drawn for it was read. */
   #at: string | null = null;
   #drawnAt: string | null = null;
@@ -67,16 +71,10 @@ export class PageReads {
   /** The address read last was reached by a jump in a call tree, which kept what was drawn (#2982). */
   #jumped = false;
 
-  constructor(
-    ports: PageReadPorts,
-    unsaved: () => ReadonlySet<string> = () => new Set(),
-    keeps: (from: [string, PageAddress], to: [string, PageAddress]) => boolean = () => false,
-    onJump: (to: [string, PageAddress]) => void = () => {},
-  ) {
+  constructor(ports: PageReadPorts, unsaved: () => ReadonlySet<string> = () => new Set(), jump: PageJump | null = null) {
     this.#ports = ports;
     this.#unsaved = unsaved;
-    this.#keeps = keeps;
-    this.#onJump = onJump;
+    this.#jump = jump;
   }
 
   /**
@@ -150,7 +148,7 @@ export class PageReads {
         drawnOne &&
         !samePlace(this.#at!, at) &&
         findCallTree(drawnView) !== null &&
-        this.#keeps(JSON.parse(this.#at!) as [string, PageAddress], [sourceId, address]);
+        this.#jump?.keeps(JSON.parse(this.#at!) as [string, PageAddress], [sourceId, address]) === true;
       const kept = jump || (drawnOne && samePlace(this.#at!, at));
       this.#jumped = jump;
       this.#at = at;
@@ -161,8 +159,8 @@ export class PageReads {
         this.heldAt = null;
         this.synced = false;
       }
-      this.reading = jump && untrack(() => this.drawn !== at);
-      if (jump) this.#onJump([sourceId, address]);
+      this.reading = false;
+      if (jump) this.#jump?.onJump?.([sourceId, address]);
       this.none = false;
       this.failed = null;
     }
@@ -175,9 +173,18 @@ export class PageReads {
       // against 238 to 248 with the source's answer drawn alone. A page drawn ahead of its press reads no source: at once.
       const later =
         source === null ? asked : asked.then((held) => new Promise<ShownView | null>((resolve) => setTimeout(() => resolve(held), 0)));
+      const showReading = () => {
+        if (turn === this.#turn && source !== null && !source.landed && this.#jumped && this.view !== null && this.drawn !== at) {
+          this.reading = true;
+        }
+      };
       later.then(
         (held) => {
-          if (turn !== this.#turn || source?.landed === true || held === null || (this.view !== null && this.drawn === at)) return;
+          if (turn !== this.#turn || source?.landed === true || (this.view !== null && this.drawn === at)) return;
+          if (held === null) {
+            showReading();
+            return;
+          }
           const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
           const next = drawn === true ? fromSync(view) : view;
           this.#drawnAt = heldAt ?? null;
@@ -188,7 +195,7 @@ export class PageReads {
           this.reading = false;
           this.drawn = at;
         },
-        () => {},
+        showReading,
       );
     }
   }

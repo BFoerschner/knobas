@@ -20,8 +20,8 @@ export class TreeKeep {
   scroll = 0;
   /** The tree was started afresh and `here` not yet brought into view in the block. */
   bring = false;
-  /** Where the block stood in the page's scroller as a press on a chip left `from`: kept until the source answers (#3035). */
-  anchor: { top: number; from: string | null } | null = null;
+  /** Where the block stood in the page's scroller as a press on a chip left `from` for `to`: kept until the source answers (#3035). */
+  anchor: { top: number; from: string | null; to: string | null } | null = null;
   /** The answer last placed. */
   #rows: readonly CallRow[] | null = null;
   /** Each key's last read, by its turn: the answer of an earlier one lands nowhere. */
@@ -47,6 +47,7 @@ export class TreeKeep {
 
   /** Move the mark at once to the row whose chip leads to `path` on a jump (#3035), before any answer lands. */
   mark(path: string): void {
+    if (this.anchor !== null && this.anchor.to !== path) this.anchor = null;
     const next = marked(this.#rows ?? [], this.state, path);
     if (next === this.state) return;
     if (next.here !== this.state.here && next.here !== null) this.active = next.here;
