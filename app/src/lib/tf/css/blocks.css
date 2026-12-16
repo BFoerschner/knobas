@@ -631,10 +631,10 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
    step the address is on, a white gap and the ink round the mark, so it reads on any tone; the picked mark is filled
    deeper. The card stands over the room beside its mark, at most 320 px wide, and the zoom's three buttons in its corner. */
 .tf-dialog.tf-viewer.tf-model { width: min(1920px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
-.tf-dialog.tf-viewer.tf-model .tf-body { flex: 1; min-height: 0; overflow: hidden; }
+.tf-dialog.tf-viewer.tf-model > .tf-body { flex: 1; min-height: 0; overflow: hidden; }
 /* It takes the height the legend leaves, over the dialogs' rule that keeps a body's parts at their own (`dialogs.css`). */
 .tf-model-view { position: relative; min-height: 0; overflow: hidden; background: #FFFFFF; touch-action: none; cursor: grab; }
-.tf-dialog.tf-model .tf-body > .tf-model-view { flex: 1 1 0; }
+.tf-dialog.tf-model > .tf-body > .tf-model-view { flex: 1 1 0; }
 .tf-model-view:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .tf-model-view.tf-model-dragging { cursor: grabbing; }
 .tf-model-stage { position: absolute; top: 0; left: 0; }
@@ -670,9 +670,10 @@ a.tf-picture-mark:hover > .tf-picture-shape { fill: color-mix(in srgb, var(--ton
    name, which gives way first). */
 .tf-dialog.tf-viewer.tf-vd:has(.tf-vd-split) { min-width: min(900px, calc(100vw - 32px)); }
 .tf-dialog.tf-viewer.tf-vd:has(.tf-oas) { width: min(1400px, calc(100vw - 32px)); height: var(--tf-dialog-max); }
-.tf-dialog.tf-viewer.tf-vd .tf-body { flex: 0 1 auto; min-height: 0; overflow: hidden; }
-.tf-dialog.tf-vd .tf-body > .tf-vd-main { flex: 0 1 auto; min-height: 0; display: flex; }
-.tf-dialog.tf-viewer.tf-vd:has(.tf-oas) :is(.tf-body, .tf-body > .tf-vd-main) { flex: 1 1 0; }
+.tf-dialog.tf-viewer.tf-vd > .tf-body { flex: 0 1 auto; min-height: 0; overflow: hidden; }
+.tf-dialog.tf-vd > .tf-body > .tf-vd-main { flex: 0 1 auto; min-height: 0; display: flex; }
+.tf-dialog.tf-viewer.tf-vd:has(.tf-oas) > .tf-body,
+.tf-dialog.tf-viewer.tf-vd:has(.tf-oas) > .tf-body > .tf-vd-main { flex: 1 1 0; }
 .tf-vd-list { flex: 0 0 clamp(220px, 24%, 320px); min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--sheet); border-right: 1px solid var(--rule); --focus-o: var(--focus-in); }
 .tf-vd-list > h3 { margin: 0; padding: 12px 14px 6px; color: var(--ink-2); font-size: calc(var(--t-xs) * var(--fs)); font-weight: 600; }
 .tf-vd-list > ol { margin: 0; padding: 0 6px 8px; list-style: none; }

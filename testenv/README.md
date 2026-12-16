@@ -3217,6 +3217,15 @@ Each check and its numbers are in the file's header.
 testenv/ui-checks/with-built.sh "$TMPDIR/knobas-built" 5342 node testenv/ui-checks/api-explorer.mjs "$TMPDIR/api-explorer" --port 5342
 ```
 
+**Nested dialogs** (`nested-dialogs.mjs`, #3022): headless Chrome against knobas' own stylesheets, with the value
+dialog's and value viewer's markup cut down to their frames. It fails when a value viewer opened inside the value
+dialog (over its XML view, its plain value, or one level deeper) loses its body height, cuts its content, fails to
+scroll a long decoded value, runs past the window, or changes the outer value dialog's height. Needs no build or server:
+
+```sh
+node testenv/ui-checks/nested-dialogs.mjs
+```
+
 **The screenshot comparison** (`pixel-same.py`): given two folders of screenshots taken of the same screens on two
 heads, and the manifest that named them, it lists the screens whose pixels changed that nobody meant to change, most
 changed first. "Meant to" is a screen with `arrows` in the manifest, or one named as a whole word in a text passed with
