@@ -6,7 +6,7 @@
  */
 import { ipcErrorMessage } from "../../ipc";
 import type { CallRow } from "../../ipc/entity";
-import { EMPTY_TREE, landed, placed, reading, toggled, type TreeState } from "./call-tree";
+import { EMPTY_TREE, landed, marked, placed, reading, toggled, wayToPath, type TreeState } from "./call-tree";
 
 /** Reads the children of the row keyed `key` of the address drawn: `null` where the source reads none. */
 export type BranchRead = (key: string) => Promise<CallRow[] | null>;
@@ -20,8 +20,8 @@ export class TreeKeep {
   scroll = 0;
   /** The tree was started afresh and `here` not yet brought into view in the block. */
   bring = false;
-  /** Where the block stood in the page's scroller as a press on a chip left the address: its top over the scroller's. */
-  anchor: number | null = null;
+  /** Where the block stood in the page's scroller as a press on a chip left `from` for `to`: kept until the source answers (#3035). */
+  anchor: { top: number; from: string | null; to: string | null } | null = null;
   /** The answer last placed. */
   #rows: readonly CallRow[] | null = null;
   /** Each key's last read, by its turn: the answer of an earlier one lands nowhere. */
@@ -37,10 +37,20 @@ export class TreeKeep {
       this.#turns.clear();
       this.bring = true;
       this.scroll = 0;
+      this.anchor = null;
       this.active = next.here;
     } else if (next.here !== this.state.here && next.here !== null) {
       this.active = next.here;
     }
+    this.state = next;
+  }
+
+  /** Move the mark at once to the row whose chip leads to `path` on a jump (#3035), before any answer lands. */
+  mark(path: string): void {
+    if (this.anchor !== null && this.anchor.to !== path) this.anchor = null;
+    const next = marked(this.#rows ?? [], this.state, path);
+    if (next === this.state) return;
+    if (next.here !== this.state.here && next.here !== null) this.active = next.here;
     this.state = next;
   }
 
@@ -69,9 +79,8 @@ export class TreeKeep {
     );
   }
 
-  /** Whether a row of the tree, sent or read, leads to `path`: a press on it, or *Back* to it, keeps the page drawn. */
+  /** Whether a row of the tree, sent or read, leads to `path`: a press on it, or *Back* to it, keeps the tree drawn. */
   leadsTo(path: string): boolean {
-    const leads = (rows: readonly CallRow[]): boolean => rows.some((row) => row.chip?.path === path || leads(row.rows ?? []));
-    return leads(this.#rows ?? []) || [...this.state.branches.values()].some((branch) => leads(branch.rows ?? []));
+    return wayToPath(this.#rows ?? [], this.state, path) !== null;
   }
 }

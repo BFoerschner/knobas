@@ -368,3 +368,54 @@ test("pressing the chip of a row held folded leaves it folded when its page draw
   draw(host, onFeeder);
   expect(heard()).toEqual(["1-rail-1", "2+feeder-1 *", "2+feeder-2"]);
 });
+
+test("a press that leaves keeps the tree anchored in its scroller across both the mirror draw and the source answer (#3035)", async () => {
+  target.className = "tf-scroller";
+  target.scrollTop = 100;
+  let treeTop = 300;
+  target.getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 0, right: 800, width: 800, height: 800, x: 0, y: 0, toJSON: () => ({}) });
+
+  const fromA = JSON.stringify(["yard", { page: "yard", path: "transfer/reefer-2", state: {} }]);
+  const toB = JSON.stringify(["yard", { page: "yard", path: "transfer/feeder-1", state: {} }]);
+  const keep = new TreeKeep();
+  const state = $state({ drawn: fromA as string | null, synced: false });
+  const host: BlockHost = { ...hostWith(keep), drawn: () => state.drawn, synced: () => state.synced };
+  draw(host);
+  tree().getBoundingClientRect = () => ({ top: treeTop, bottom: treeTop + 200, left: 0, right: 400, width: 400, height: 200, x: 0, y: treeTop, toJSON: () => ({}) });
+
+  // Clicking the chip records anchor at 300 from A to feeder-1.
+  press(item("feeder-1").querySelector(".tf-cchip")!);
+  expect(keep.anchor).toEqual({ top: 300, from: fromA, to: "transfer/feeder-1" });
+
+  // Stage 1: mark moves immediately while A is still drawn -> anchor is kept and scroll is untouched.
+  keep.mark("transfer/feeder-1");
+  flushSync();
+  await settle();
+  expect(target.scrollTop).toBe(100);
+  expect(keep.anchor).toEqual({ top: 300, from: fromA, to: "transfer/feeder-1" });
+
+  // Stage 2: mirror draw for B lands and shifts the tree down by 120 px -> scroller adjusts by +120 and keeps anchor for the source answer.
+  treeTop = 420;
+  state.drawn = toB;
+  state.synced = true;
+  flushSync();
+  await settle();
+  expect(target.scrollTop).toBe(220);
+  expect(keep.anchor).toEqual({ top: 300, from: fromA, to: "transfer/feeder-1" });
+
+  // Folding a row while waiting on the mirror draw does not yank the scroller back to anchor.
+  target.scrollTop = 150;
+  treeTop = 370;
+  press(item("feeder-1"));
+  flushSync();
+  await settle();
+  expect(target.scrollTop).toBe(150);
+
+  // Stage 3: source answer for B lands and shifts the tree to 260 (-40 from 300) -> scroller adjusts by -40 and clears anchor.
+  treeTop = 260;
+  state.synced = false;
+  flushSync();
+  await settle();
+  expect(target.scrollTop).toBe(110);
+  expect(keep.anchor).toBeNull();
+});

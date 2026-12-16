@@ -5,7 +5,7 @@
 import { describe, expect, test } from "vitest";
 
 import type { CallRow, Chip } from "../../ipc/entity";
-import { EMPTY_TREE, landed, lineKey, onKey, placed, reading, toggled, toRead, visible, wayTo, type Line, type TreeState } from "./call-tree";
+import { EMPTY_TREE, landed, lineKey, marked, onKey, placed, reading, toggled, toRead, visible, wayTo, wayToPath, type Line, type TreeState } from "./call-tree";
 
 const chip = (lane: string, key: string, count: number | null = null): Chip => ({ context: lane, name: "Move", count, path: count === null ? `transfer/${key}` : null });
 const row = (key: string, more: Partial<CallRow> = {}): CallRow => ({ key, chip: chip(key.split("-")[0]!, key), ...more });
@@ -305,5 +305,36 @@ describe("the keys", () => {
     const note = lineKey(drawn.at(-1)!);
     expect(onKey(drawn, "feeder-2", "ArrowDown")).toEqual({ focus: note });
     expect(onKey(drawn, note, "ArrowLeft")).toEqual({ focus: "feeder-2" });
+  });
+});
+
+describe("moving the mark on a jump (#3035)", () => {
+  test("moves here to the pressed row in sent rows or a read branch, opening folded ancestors and keeping its own fold", () => {
+    let state = placed(EMPTY_TREE, reeferTree());
+    state = toggled(state, "feeder-2", true);
+    state = landed(reading(state, "feeder-2"), "feeder-2", { rows: [row("reefer-9")] });
+
+    const onFeeder = marked(reeferTree(), state, "transfer/feeder-1");
+    expect(onFeeder.here).toBe("feeder-1");
+    expect(onFeeder.fresh).toBe(false);
+    expect(visible(reeferTree(), onFeeder).find((line): line is Extract<Line, { kind: "row" }> => line.kind === "row" && line.here)?.key).toBe("feeder-1");
+
+    // A row inside a read branch whose parent was folded opens the parent so the mark is visible, and keeps the row's own fold.
+    const folded = toggled(state, "feeder-2", false);
+    expect(wayToPath(reeferTree(), folded, "transfer/reefer-9")).toEqual(["rail-1", "feeder-2", "reefer-9"]);
+    const onBranch = marked(reeferTree(), folded, "transfer/reefer-9");
+    expect(onBranch.here).toBe("reefer-9");
+    expect(onBranch.open.has("feeder-2")).toBe(true);
+    expect(onBranch.open.has("reefer-9")).toBe(false);
+
+    // An unknown path changes nothing.
+    expect(marked(reeferTree(), state, "transfer/missing")).toBe(state);
+
+    // When the source's answer lands after the jump, sent children of the row left are still carried and folds stay.
+    const afterSource = placed(onFeeder, feederTree());
+    expect(afterSource.here).toBe("feeder-1");
+    expect(afterSource.open).toEqual(onFeeder.open);
+    expect(keysOf(visible(feederTree(), afterSource))).toContain("reefer-2/boxes");
+    expect(keysOf(visible(feederTree(), afterSource))).toContain("reefer-9");
   });
 });

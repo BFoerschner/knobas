@@ -65,6 +65,32 @@ export function wayTo(rows: readonly CallRow[], key: string): string[] | null {
   return null;
 }
 
+/** The keys from the top of `rows` down to the row whose chip leads to `path`, walking read branches too; `null` for none. */
+export function wayToPath(rows: readonly CallRow[], state: TreeState, path: string): string[] | null {
+  for (const one of rows) {
+    if (one.chip?.path === path) return [one.key];
+    const below = sentChildren(one) ? one.rows : state.branches.get(one.key)?.rows;
+    const found = below === undefined ? null : wayToPath(below, state, path);
+    if (found !== null) return [one.key, ...found];
+  }
+  return null;
+}
+
+/**
+ * `state` with `here` moved at once to the row whose chip leads to `path` (#3035), keeping every fold and opening any
+ * folded ancestor on the way to it; `state` as it was where no row leads there.
+ */
+export function marked(rows: readonly CallRow[], state: TreeState, path: string): TreeState {
+  const way = wayToPath(rows, state, path);
+  if (way === null) return state;
+  const here = way.at(-1)!;
+  const ancestors = way.slice(0, -1);
+  const allOpen = ancestors.every((key) => state.open.has(key));
+  if (here === state.here && allOpen) return state;
+  const open = allOpen ? state.open : new Set([...state.open, ...ancestors]);
+  return { ...state, open, here, fresh: false };
+}
+
 /** The key of the row `here` in `rows`, at any depth; `null` for none. */
 function hereIn(rows: readonly CallRow[]): string | null {
   for (const one of rows) {

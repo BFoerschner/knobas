@@ -22,7 +22,7 @@ import { untrack } from "svelte";
 
 import { ipcErrorMessage } from "../../ipc";
 import type { PageAddress, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
-import { arrangedIn, rearranged } from "../blocks/arrange";
+import { arrangedIn, mapBlocks, rearranged } from "../blocks/arrange";
 import { fromSync } from "./from-sync";
 import { heldInFlight, type Landed, type ReadHow } from "./watch.svelte";
 
@@ -31,6 +31,12 @@ export interface PageReadPorts {
   /** `behind`: the watch's tick, in the background lane (#2744); a first read and a press are a person's. */
   pageView: (sourceId: string, address: PageAddress, behind: boolean) => Promise<SourceView | null>;
   pageHeld: (sourceId: string, address: PageAddress) => Promise<ShownView | null>;
+}
+
+/** A jump in a call tree (#2982, #3035): whether `to` keeps the tree drawn from `from`, and what runs at once on a jump. */
+export interface PageJump {
+  keeps: (from: [string, PageAddress], to: [string, PageAddress]) => boolean;
+  onJump?: (to: [string, PageAddress]) => void;
 }
 
 export class PageReads {
@@ -49,12 +55,14 @@ export class PageReads {
   drawn = $state<string | null>(null);
   /** What is drawn is the mirror's draw, as of the last sync at `heldAt`, until the source's answer lands (#2738). */
   synced = $state(false);
+  /** A jump in a call tree has no mirror draw and is reading the new address from the source (#3035). */
+  reading = $state(false);
 
   readonly #ports: PageReadPorts;
   /** The ids of the drawn sections that hold a field with unsaved input: a landing keeps them as drawn. */
   readonly #unsaved: () => ReadonlySet<string>;
-  /** Whether a read of `to` keeps what is drawn of `from` until its answer lands: a jump in a call tree (#2982). */
-  readonly #keeps: (from: [string, PageAddress], to: [string, PageAddress]) => boolean;
+  /** How a jump in a call tree keeps the drawn tree and moves the mark before any answer lands (#2982, #3035). */
+  readonly #jump: PageJump | null;
   /** The address read last, as one string, and when the answer drawn for it was read. */
   #at: string | null = null;
   #drawnAt: string | null = null;
@@ -63,10 +71,10 @@ export class PageReads {
   /** The address read last was reached by a jump in a call tree, which kept what was drawn (#2982). */
   #jumped = false;
 
-  constructor(ports: PageReadPorts, unsaved: () => ReadonlySet<string> = () => new Set(), keeps: (from: [string, PageAddress], to: [string, PageAddress]) => boolean = () => false) {
+  constructor(ports: PageReadPorts, unsaved: () => ReadonlySet<string> = () => new Set(), jump: PageJump | null = null) {
     this.#ports = ports;
     this.#unsaved = unsaved;
-    this.#keeps = keeps;
+    this.#jump = jump;
   }
 
   /**
@@ -87,6 +95,7 @@ export class PageReads {
         this.failed = null;
         this.heldAt = null;
         this.synced = false;
+        this.reading = false;
         this.#drawnAt = new Date().toISOString();
         this.none = view === null;
         this.view = view === null ? null : landOver(this.view, view, this.#unsaved());
@@ -98,6 +107,7 @@ export class PageReads {
         // Not `source.landed`: a held answer that comes after the failure still draws, under it (ADR-0042). Drawn a task
         // later (#2775), it would otherwise be lost to a source that fails at once, as an unreachable one does.
         this.failed = ipcErrorMessage(error);
+        this.reading = false;
         // Another address's answer, kept while this one was read, is not drawn under its failure.
         if (this.drawn !== at) {
           this.view = null;
@@ -132,8 +142,13 @@ export class PageReads {
       // lands over it, so the filter bar keeps its field and its focus, and nothing goes blank under the press (#2734).
       // A kept answer keeps its held line too: it is still as old as it was, and the source is being read. So does a press
       // on a row of a call tree, or *Back* to one (#2982): the tree stands as it was until the next address's answer lands.
-      const drawnOne = this.#at !== null && untrack(() => this.view !== null);
-      const jump = drawnOne && !samePlace(this.#at!, at) && this.#keeps(JSON.parse(this.#at!) as [string, PageAddress], [sourceId, address]);
+      const drawnView = untrack(() => this.view);
+      const drawnOne = this.#at !== null && drawnView !== null;
+      const jump =
+        drawnOne &&
+        !samePlace(this.#at!, at) &&
+        findCallTree(drawnView) !== null &&
+        this.#jump?.keeps(JSON.parse(this.#at!) as [string, PageAddress], [sourceId, address]) === true;
       const kept = jump || (drawnOne && samePlace(this.#at!, at));
       this.#jumped = jump;
       this.#at = at;
@@ -144,6 +159,8 @@ export class PageReads {
         this.heldAt = null;
         this.synced = false;
       }
+      this.reading = false;
+      if (jump) this.#jump?.onJump?.([sourceId, address]);
       this.none = false;
       this.failed = null;
     }
@@ -156,19 +173,29 @@ export class PageReads {
       // against 238 to 248 with the source's answer drawn alone. A page drawn ahead of its press reads no source: at once.
       const later =
         source === null ? asked : asked.then((held) => new Promise<ShownView | null>((resolve) => setTimeout(() => resolve(held), 0)));
+      const showReading = () => {
+        if (turn === this.#turn && source !== null && !source.landed && this.#jumped && this.view !== null && this.drawn !== at) {
+          this.reading = true;
+        }
+      };
       later.then(
         (held) => {
-          if (turn !== this.#turn || source?.landed === true || held === null || (this.view !== null && this.drawn === at)) return;
+          if (turn !== this.#turn || source?.landed === true || (this.view !== null && this.drawn === at)) return;
+          if (held === null) {
+            showReading();
+            return;
+          }
           const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
-          // A jump in a call tree waits for the source over the mirror's draw, which draws no tree (#2982): the tree stays.
-          if (drawn === true && this.#jumped && this.view !== null) return;
+          const next = drawn === true ? fromSync(view) : view;
           this.#drawnAt = heldAt ?? null;
-          this.view = drawn === true ? fromSync(view) : view;
+          // On a jump in a call tree the mirror's draw lands at once, keeping the drawn tree so no row is lost (#3035).
+          this.view = drawn === true && this.#jumped && this.view !== null ? keepCallTree(this.view, next) : next;
           this.heldAt = heldAt ?? null;
           this.synced = drawn === true;
+          this.reading = false;
           this.drawn = at;
         },
-        () => {},
+        showReading,
       );
     }
   }
@@ -183,6 +210,68 @@ export class PageReads {
 function samePlace(one: string, other: string): boolean {
   const [a, b] = [JSON.parse(one) as [string, PageAddress], JSON.parse(other) as [string, PageAddress]];
   return a[0] === b[0] && a[1].page === b[1].page && a[1].path === b[1].path;
+}
+
+type CallTreeBlock = Extract<ViewBlock, { type: "call_tree" }>;
+
+/** The drawn call tree in `view`, the panel that frames it where it stands directly in one, and its section's id. */
+function findCallTree(view: SourceView): { sectionId: string; tree: CallTreeBlock; carried: ViewBlock } | null {
+  const walk = (block: ViewBlock): { tree: CallTreeBlock; carried: ViewBlock } | null => {
+    if (block.type === "panel" && block.block.type === "call_tree") return { tree: block.block, carried: block };
+    if (block.type === "call_tree") return { tree: block, carried: block };
+    for (const inner of arrangedIn(block)) {
+      const found = walk(inner);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  for (const section of view.sections) {
+    if (section.deferred) continue;
+    for (const block of section.blocks) {
+      const found = walk(block);
+      if (found !== null) return { sectionId: section.id, ...found };
+    }
+  }
+  return null;
+}
+
+/**
+ * `next` (a mirror draw on a call-tree jump) with `prev`'s call tree kept in place (#3035): where `next` holds a call
+ * tree of its own, `prev`'s stands in its place so no row is lost; where `next` holds none, `prev`'s (with its panel)
+ * is appended to the matching section.
+ */
+function keepCallTree(prev: SourceView, next: SourceView): SourceView {
+  const kept = findCallTree(prev);
+  if (kept === null) return next;
+  let replaced = false;
+  const sections = next.sections.map((section) => {
+    if (section.deferred) return section;
+    let changed = false;
+    const blocks = section.blocks.map((block) =>
+      mapBlocks(block, (one) => {
+        if (one.type !== "call_tree") return one;
+        replaced = true;
+        changed = true;
+        return kept.tree;
+      }),
+    );
+    return changed ? { ...section, blocks } : section;
+  });
+  if (replaced) return { ...next, sections };
+  let target = next.sections.findIndex((section) => !section.deferred && section.id === kept.sectionId);
+  if (target < 0) {
+    for (let n = next.sections.length - 1; n >= 0; n -= 1) {
+      if (!next.sections[n]!.deferred) {
+        target = n;
+        break;
+      }
+    }
+  }
+  if (target < 0) return { ...next, sections: [...next.sections, { id: kept.sectionId, title: "", count: null, deferred: false, blocks: [kept.carried] }] };
+  return {
+    ...next,
+    sections: next.sections.map((section, n) => (n === target ? { ...section, blocks: [...section.blocks, kept.carried] } : section)),
+  };
 }
 
 /**

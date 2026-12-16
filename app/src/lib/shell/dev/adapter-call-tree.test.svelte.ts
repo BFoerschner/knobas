@@ -7,6 +7,8 @@
 import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
+import type { CallRow, ShownView, SourceView, ViewBlock } from "../../ipc/entity";
+import { mapBlocks } from "../../tf/blocks/arrange";
 import { advanceWatch, fakeClock, openPage, press, reads, shown, text, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
@@ -25,13 +27,21 @@ const heard = () =>
   );
 const marked = () => tree()?.querySelector<HTMLElement>("[aria-current=page]")?.dataset["key"] ?? null;
 const fold = (key: string) => press(item(key)!.querySelector(".tf-prl-fold")!);
+const headText = () => text(shown()?.querySelector("header.tf-bhead") ?? null);
+const crumbsText = () => text(shown()?.querySelector(".tf-crumbs") ?? null);
+const statusNote = () => text(shown()?.querySelector(".tf-heldnote[role=status]") ?? null);
 
 /** The feeder's answer, held back until the test lets it go: what is drawn while it is out. */
 let letFeeder: (() => void) | null = null;
 
-async function openReefer(holdFeeder = false): Promise<void> {
+async function openReefer(
+  holdFeeder = false,
+  feederHeld?: (handlers: Record<string, (args: Record<string, unknown>) => unknown>, args: Record<string, unknown>) => unknown,
+): Promise<void> {
+  letFeeder = null;
   await openPage(`${YARD}/transfer/${REEFER}`, (handlers) => {
     const pageView = handlers["page_view"]!;
+    const pageHeld = handlers["page_held"]!;
     return {
       ...handlers,
       page_view: (args) => {
@@ -40,6 +50,12 @@ async function openReefer(holdFeeder = false): Promise<void> {
         holdFeeder = false;
         return new Promise((resolve) => (letFeeder = () => resolve(answer)));
       },
+      ...(feederHeld === undefined
+        ? {}
+        : {
+            page_held: (args) =>
+              (args["address"] as { path: string }).path === `transfer/${FEEDER}` ? feederHeld(handlers, args) : pageHeld(args),
+          }),
     };
   });
   await until(() => marked() === REEFER, "the call tree never drew");
@@ -56,39 +72,123 @@ test("a transfer three levels down draws the way from the top to it, itself mark
   expect(item(FEEDER)!.querySelector("a")?.getAttribute("href")).toBe(`${YARD}/transfer/${FEEDER}`);
 });
 
-test("a press on its parent opens the parent: the tree stands as it was, a branch read with it, and the mark moves; Back goes back", async () => {
-  await openReefer(true);
+const EXPECTED_ON_FEEDER = [
+  `1-${RAIL}`,
+  `2-${FEEDER} *`,
+  `3-${REEFER}`,
+  `4+${REEFER}/boxes`,
+  "3+reefer-89806316",
+  `2-${SIBLING}`,
+  "3+reefer-89806319",
+];
+
+test("a jump with a mirror draw that has no tree lands the draw at once, moves here at once, and loses no row (#3035); Back goes back", async () => {
+  await openReefer(true, async (handlers, args) => {
+    const full = (await handlers["page_view"]!(args)) as SourceView;
+    const head = full.sections[0]!.blocks[0]!;
+    const noTree: ShownView = {
+      sections: [{ id: "page", title: "Page", count: null, deferred: false, blocks: [head, { type: "text", text: "Drawn from mirror without tree", markdown: false }] }],
+      actions: [],
+      held_at: "2026-12-01T10:00:00Z",
+      drawn: true,
+    };
+    return noTree;
+  });
   // The reader opened the sibling feeder, whose reefers the source reads on the press.
   fold(SIBLING);
   await until(() => item("reefer-89806319") !== null, "the sibling's branch was never read");
-  const drawn = tree();
+  const reeferTitle = headText();
 
   press(item(FEEDER)!.querySelector(".tf-cchip")!);
-  // Until the parent's answer lands the tree stands, the reefer's page drawn with it: nothing goes blank, and the
-  // mirror's draw of the feeder, which holds no tree, is not drawn over it.
-  await until(() => location.hash === `${YARD}/transfer/${FEEDER}` && letFeeder !== null, "the press never asked for the parent");
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Before the source answers, the mirror's draw of the feeder (which holds no tree) lands at once: head, crumbs and
+  // panels are the feeder's, the mark is already on the feeder, and every row of the tree (including the opened sibling
+  // branch) stays.
+  await until(
+    () => location.hash === `${YARD}/transfer/${FEEDER}` && letFeeder !== null && crumbsText().includes(FEEDER),
+    "the mirror draw never landed before the source answered",
+  );
   flushSync();
-  expect(tree()).toBe(drawn);
-  expect(marked()).toBe(REEFER);
+  expect(headText()).not.toBe(reeferTitle);
+  expect(text(shown())).toContain("Drawn from mirror without tree");
+  expect(statusNote()).toContain("As of the last sync");
+  expect(marked()).toBe(FEEDER);
+  expect(heard()).toEqual(EXPECTED_ON_FEEDER);
+
   letFeeder!();
-  await until(() => marked() === FEEDER, "the mark never moved to the parent");
-  expect(tree(), "the block was not drawn anew").toBe(drawn);
-  expect(heard()).toEqual([
-    `1-${RAIL}`,
-    `2-${FEEDER} *`,
-    // Open as the reader left it: the feeder's answer sends its boxes unsent, so they are read and stand as they stood.
-    `3-${REEFER}`,
-    `4+${REEFER}/boxes`,
-    "3+reefer-89806316",
-    `2-${SIBLING}`,
-    "3+reefer-89806319",
-  ]);
+  await until(() => statusNote() === "", "the source answer never cleared the synced note");
+  flushSync();
+  expect(marked()).toBe(FEEDER);
+  expect(heard()).toEqual(EXPECTED_ON_FEEDER);
 
   history.back();
   await until(() => marked() === REEFER, "Back never brought the mark back to the reefer");
   expect(location.hash).toBe(`${YARD}/transfer/${REEFER}`);
   expect(heard()).toContain(`2-${SIBLING}`);
+});
+
+test("a jump with a mirror draw that holds a smaller tree lands the draw at once and loses no row (#3035)", async () => {
+  const smaller: CallRow[] = [
+    {
+      key: RAIL,
+      chip: { context: "Rail lane", name: "Discharge", count: null, path: `transfer/${RAIL}` },
+      rows: [{ key: FEEDER, here: true, chip: { context: "Feeder lane", name: "Load", count: null, path: `transfer/${FEEDER}` } }],
+    },
+  ];
+  await openReefer(true, async (handlers, args) => {
+    const full = (await handlers["page_view"]!(args)) as SourceView;
+    const trimmed: SourceView = {
+      ...full,
+      sections: full.sections.map((section) => ({
+        ...section,
+        blocks: section.blocks.map((block) => mapBlocks(block, (one): ViewBlock => (one.type === "call_tree" ? { type: "call_tree", rows: smaller } : one))),
+      })),
+    };
+    return { ...trimmed, held_at: "2026-12-01T10:00:00Z", drawn: true } satisfies ShownView;
+  });
+  fold(SIBLING);
+  await until(() => item("reefer-89806319") !== null, "the sibling's branch was never read");
+  const drawn = tree();
+
+  press(item(FEEDER)!.querySelector(".tf-cchip")!);
+  await until(
+    () => location.hash === `${YARD}/transfer/${FEEDER}` && letFeeder !== null && crumbsText().includes(FEEDER),
+    "the mirror draw with a smaller tree never landed before the source answered",
+  );
+  flushSync();
+  expect(statusNote()).toContain("As of the last sync");
+  expect(marked()).toBe(FEEDER);
+  expect(tree(), "the block was not drawn anew").toBe(drawn);
+  expect(heard()).toEqual(EXPECTED_ON_FEEDER);
+
+  letFeeder!();
+  await until(() => statusNote() === "", "the source answer never cleared the synced note");
+  flushSync();
+  expect(tree()).toBe(drawn);
+  expect(marked()).toBe(FEEDER);
+  expect(heard()).toEqual(EXPECTED_ON_FEEDER);
+});
+
+test("a jump with no mirror draw moves here at once, keeps every row, and says that it reads (#3035)", async () => {
+  await openReefer(true, () => null);
+  fold(SIBLING);
+  await until(() => item("reefer-89806319") !== null, "the sibling's branch was never read");
+  const drawn = tree();
+
+  press(item(FEEDER)!.querySelector(".tf-cchip")!);
+  await until(() => location.hash === `${YARD}/transfer/${FEEDER}` && letFeeder !== null, "the press never asked for the parent");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  flushSync();
+  expect(tree()).toBe(drawn);
+  expect(marked()).toBe(FEEDER);
+  expect(heard()).toEqual(EXPECTED_ON_FEEDER);
+  expect(statusNote()).toMatch(/^Reading .+…$/);
+
+  letFeeder!();
+  await until(() => crumbsText().includes(FEEDER) && statusNote() === "", "the source answer never landed");
+  flushSync();
+  expect(tree()).toBe(drawn);
+  expect(marked()).toBe(FEEDER);
+  expect(heard()).toEqual(EXPECTED_ON_FEEDER);
 });
 
 test("the watch draws the tree anew without folding or scrolling anything", async () => {
