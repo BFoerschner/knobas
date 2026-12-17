@@ -576,8 +576,9 @@ async fn rebuild_sources(
     Ok(())
 }
 
-/// Remove the stored artifact of `sha256` once no install pins it.
-/// Best-effort: a file left behind is a file, and no install loads it.
+/// Remove the stored artifact of `sha256` once no install pins it, and the
+/// compiled form kept of it (#3059). Best-effort: a file left behind is a
+/// file, and no install loads it.
 async fn drop_unused_artifact(pool: &PgPool, store: &Path, sha256: &str) {
     let pinned: Result<bool, sqlx::Error> = sqlx::query_scalar(
         "select exists (select 1 from knobas.external_adapter where artifact_sha256 = $1)",
@@ -585,10 +586,16 @@ async fn drop_unused_artifact(pool: &PgPool, store: &Path, sha256: &str) {
     .bind(sha256)
     .fetch_one(pool)
     .await;
-    if let Ok(false) = pinned
-        && let Err(error) = tokio::fs::remove_file(install::artifact_path(store, sha256)).await
-    {
-        tracing::warn!(%error, %sha256, "an unused adapter artifact was not removed");
+    if let Ok(false) = pinned {
+        if let Err(error) = tokio::fs::remove_file(install::artifact_path(store, sha256)).await {
+            tracing::warn!(%error, %sha256, "an unused adapter artifact was not removed");
+        }
+        let compiled = knobas_wasm_host::KeptForms::path(store, sha256);
+        if let Err(error) = tokio::fs::remove_file(&compiled).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, %sha256, "an unused adapter's compiled form was not removed");
+        }
     }
 }
 
@@ -696,9 +703,10 @@ async fn reinstall_one(
         let (kind, sha, hosts) = (row.adapter_kind.clone(), pinned.clone(), row.hosts.clone());
         let limits = row.limits.0.clone();
         let held = install::from_ids(&row.permissions_held);
+        let kept = knobas_wasm_host::KeptForms::new(store);
         async move {
             tokio::task::spawn_blocking(move || {
-                install::load_one(&kind, &sha, &bytes, &hosts, &limits, held)
+                install::load_one(&kind, &sha, &bytes, &hosts, &limits, held, &kept)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()))

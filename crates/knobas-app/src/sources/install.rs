@@ -44,7 +44,7 @@
 
 use std::path::{Path, PathBuf};
 
-use knobas_wasm_host::WasmAdapter;
+use knobas_wasm_host::{KeptForms, WasmAdapter};
 use knobas_wasm_host::manifest::{self, Checked, Manifest, Refusal};
 use knobas_wasm_host::permission::{self, Ask, Permission};
 use sqlx::PgPool;
@@ -54,7 +54,8 @@ use super::registry::{KindTaken, TakenBy};
 use super::remote::{self, Endpoints, Origin, Pin};
 
 /// The directory under the profile's that holds installed artifacts, each
-/// named `<sha256>.wasm`.
+/// named `<sha256>.wasm`, and the compiled form of each that has loaded,
+/// `<sha256>.cwasm` ([`knobas_wasm_host::KeptForms`], #3059).
 pub const STORE_DIR: &str = "adapters";
 
 /// The store directory of a profile.
@@ -594,8 +595,9 @@ pub async fn load_installed(
             Err(error) => Err(format!("cannot read {}: {error}", path.display())),
             Ok(bytes) => {
                 let kind = kind.clone();
+                let kept = KeptForms::new(store);
                 tokio::task::spawn_blocking(move || {
-                    load_one(&kind, &sha256, &bytes, &hosts, &limits, held)
+                    load_one(&kind, &sha256, &bytes, &hosts, &limits, held, &kept)
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
@@ -628,6 +630,7 @@ pub(crate) fn load_one(
     hosts: &[String],
     limits: &manifest::Limits,
     held: Vec<Permission>,
+    kept: &KeptForms,
 ) -> Result<WasmAdapter, String> {
     let limits = knobas_wasm_host::limits::Limits::from_manifest(limits)?;
     let hosts = hosts
@@ -640,7 +643,10 @@ pub(crate) fn load_one(
             "the stored artifact's SHA-256 is {found}, and the install pinned {sha256}"
         ));
     }
-    let adapter = WasmAdapter::from_bytes(bytes).map_err(|e| e.to_string())?;
+    // Read back from the form an earlier start kept, so a start does not
+    // compile every installed component again (#3059).
+    let adapter = WasmAdapter::from_bytes_kept(bytes, kept).map_err(|e| e.to_string())?;
+    tracing::debug!(%kind, compiled = ?adapter.compiled(), "external adapter component");
     if adapter.kind() != kind {
         return Err(format!(
             "the stored artifact is adapter kind {:?}, and the install recorded {kind:?}",
