@@ -48,6 +48,21 @@ pub struct SearchSettings {
     /// The files whose text is not read, by rule (`LeftOut::word`), over
     /// every repository.
     pub left_out: std::collections::BTreeMap<String, u32>,
+    /// Each configured source whose adapter keeps kinds out of search
+    /// (#3051, `KindInfo::searchable`), by its name; none for a source that
+    /// keeps every kind in.
+    pub kept_out: Vec<KeptOut>,
+}
+
+/// A source and the kinds its adapter keeps out of search (#3050, #3051):
+/// their items are mirrored and opened as any other, and never found.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ts_rs::TS)]
+#[ts(export_to = "search.ts")]
+pub struct KeptOut {
+    /// The source's display name.
+    pub source: String,
+    /// The kinds' plural labels, in the adapter's order.
+    pub kinds: Vec<String>,
 }
 
 /// What every command's searcher is built with, in one read of
@@ -106,12 +121,17 @@ pub async fn set_everything(pool: &PgPool, matches: EverythingMatches) -> Result
 }
 
 /// The page's answer: the boxes, and the mirror's live tickets, pull
-/// requests and pages and its stored run logs, counted in one statement.
+/// requests and pages and its stored run logs, counted in one statement;
+/// and the kinds each configured source keeps out of search, which
+/// `templates`, the adapters' declarations, say.
 ///
 /// # Errors
 ///
 /// [`Internal`](crate::IpcErrorCode::Internal) if a read fails.
-pub async fn settings(pool: &PgPool) -> Result<SearchSettings, IpcError> {
+pub async fn settings(
+    pool: &PgPool,
+    templates: &[knobas_source::SourceDescriptor],
+) -> Result<SearchSettings, IpcError> {
     let everything = everything(pool).await?;
     let (tickets, pull_requests, pages, pipelines): (i64, i64, i64, i64) =
         sqlx::query_as(COUNTS_SQL)
@@ -159,7 +179,38 @@ pub async fn settings(pool: &PgPool) -> Result<SearchSettings, IpcError> {
         repositories_read: count(read),
         repositories: count(repositories),
         left_out,
+        kept_out: kept_out(pool, templates).await?,
     })
+}
+
+/// Each configured source whose adapter, among `templates`, declares kinds
+/// not searchable, with those kinds' plural labels: in the order of the
+/// sources' names. A source of an adapter this knobas does not have keeps
+/// nothing out it can name.
+async fn kept_out(
+    pool: &PgPool,
+    templates: &[knobas_source::SourceDescriptor],
+) -> Result<Vec<KeptOut>, IpcError> {
+    let sources: Vec<(String, String)> = sqlx::query_as(
+        "select display_name, kind from knobas.source_config order by display_name, id",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(IpcError::internal)?;
+    Ok(sources
+        .into_iter()
+        .filter_map(|(source, adapter)| {
+            let kinds: Vec<String> = templates
+                .iter()
+                .find(|template| template.adapter_kind == adapter)?
+                .entity_kinds
+                .iter()
+                .filter(|kind| !kind.searchable)
+                .map(|kind| kind.plural.clone())
+                .collect();
+            (!kinds.is_empty()).then_some(KeptOut { source, kinds })
+        })
+        .collect())
 }
 
 /// What the files half of the page says (D13): the index's files and text,

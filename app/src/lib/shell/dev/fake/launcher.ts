@@ -524,6 +524,8 @@ function searchSettingsAnswer(): SearchSettings {
     repositories_read: FAKE_FILE_REPOS.length,
     repositories: corpusRepos.size + FAKE_FILE_REPOS.filter((repo) => !corpusRepos.has(repo.entity_id)).length,
     left_out,
+    // The fixture adapter keeps its transfers' kept traces out of search (#3050, #3051).
+    kept_out: FIXTURE_SOURCES.filter((source) => source.adapter_kind === "wasm-fixture").map((source) => ({ source: source.display_name, kinds: ["Traces"] })),
   };
 }
 
