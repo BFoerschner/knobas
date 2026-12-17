@@ -697,7 +697,7 @@ take hundreds of milliseconds a request, so a place counts only what the mirror 
 held for the whole run. `testenv/perf/orchestra-budget.sh` does it all, and needs no backend of yours:
 
 ```sh
-just open-budget --orchestra                      # 1x, 4x and 6x, about 25 minutes the first time, 20 after
+just open-budget --orchestra                      # 1x, 4x and 6x: 20 minutes, 35 with the first build and profile
 just open-budget --orchestra --throttle 4 --only orc-j,orc-overview
 ```
 
