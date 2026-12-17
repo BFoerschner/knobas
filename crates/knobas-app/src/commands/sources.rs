@@ -261,28 +261,39 @@ pub async fn installed_pages<R: tauri::Runtime>(
 /// server; the first read of an address and a pressed read are a person's.
 /// The cap of four in flight per source is kept by the page that issues the
 /// reads, so the HTTP crate is unchanged.
+///
+/// `read` (optional, additive; #3057): the name the page sent the read
+/// under, which [`cancel_read`](super::entity::cancel_read) calls it off by
+/// when the reader leaves the address or `J`/`K` moves past it
+/// ([`crate::reads`]). Called off, its future is dropped where it stands:
+/// the guest call ends and sends no further request, and the read answers
+/// [`Conflict`](crate::IpcErrorCode::Conflict). Without a name it runs in
+/// place, as before.
 #[tauri::command]
 pub async fn page_view<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     source_id: String,
     address: knobas_source::page::PageAddress,
     behind: Option<bool>,
+    read: Option<String>,
 ) -> Result<Option<knobas_source::view::SourceView>, IpcError> {
     let state = crate::sources::state(&app)?;
-    let read = crud::page_view(
-        &state.pool,
-        &state.secrets,
-        &state.registry,
-        &state.live,
-        &source_id,
-        &address,
+    let (pool, secrets, registry, live) = (
+        state.pool.clone(),
+        state.secrets.clone(),
+        state.registry.clone(),
+        state.live.clone(),
     );
-    let answer = if behind == Some(true) {
-        knobas_http::behind(read).await
-    } else {
-        read.await
-    };
-    answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+    crate::reads::run(read, async move {
+        let view = crud::page_view(&pool, &secrets, &registry, &live, &source_id, &address);
+        let answer = if behind == Some(true) {
+            knobas_http::behind(view).await
+        } else {
+            view.await
+        };
+        answer.map_err(|error| crate::sources::to_ipc(&error, Some(&source_id)))
+    })
+    .await
 }
 
 /// The children of row `key` of `address`'s call tree on source

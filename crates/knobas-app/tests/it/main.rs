@@ -96,6 +96,7 @@ mod page_channels;
 mod page_draw_handed;
 mod page_forms;
 mod page_nav;
+mod page_read_cancel;
 mod page_recover_with_changes;
 mod page_recovery;
 mod page_writes;

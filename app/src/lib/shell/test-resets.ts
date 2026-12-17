@@ -76,8 +76,7 @@ export const RESETS: Record<string, () => Promise<void>> = {
   "tf/adapter-page/values-views.svelte.ts#picked": async () => (await import("../tf/adapter-page/values-views.svelte")).forgetValuesViews(),
   "tf/adapter-page/values-views.svelte.ts#places": async () => (await import("../tf/adapter-page/values-views.svelte")).forgetValuesViews(),
   "tf/adapter-page/asks.svelte.ts#switched": async () => (await import("../tf/adapter-page/asks.svelte")).forgetAsks(),
-  "tf/adapter-page/watch.svelte.ts#going": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
-  "tf/adapter-page/watch.svelte.ts#queued": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
+  "tf/adapter-page/watch.svelte.ts#slots": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   "tf/adapter-page/watch.svelte.ts#silentSources": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   "tf/adapter-page/watch.svelte.ts#unanswered": async () => (await import("../tf/adapter-page/watch.svelte")).forgetWatch(),
   // How many dialogs are open (PR #2479): a test that left one drawn would keep the toasts lowered for the next.

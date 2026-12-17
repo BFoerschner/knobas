@@ -873,8 +873,9 @@ pub fn rank_held(held: &std::sync::Mutex<HeldLists>, id: &str, text: &str) -> Op
 
 /// The names held: parallel to `titles`, which frizbee reads, one record a
 /// row, newest first (`item_updated_at` descending, nulls last, then the
-/// id), so frizbee's order among equal scores is the newest first.
-#[derive(Default)]
+/// id, [`newest_first`]), so frizbee's order among equal scores is the
+/// newest first.
+#[derive(Clone, Default)]
 struct Names {
     titles: Vec<String>,
     ids: Vec<String>,
@@ -882,10 +883,65 @@ struct Names {
     kind: Vec<u16>,
     kinds: Vec<Arc<str>>,
     source: Vec<Arc<str>>,
+    /// Each row's date, which places it in the order (#3053).
+    dates: Vec<Option<chrono::DateTime<chrono::Utc>>>,
+    /// The sources the rows are of, each once: what a row read again shares.
+    sources: Vec<Arc<str>>,
+}
+
+impl Names {
+    /// Where the row `(date, id)` is, or would be, in the order.
+    fn place(&self, date: Option<chrono::DateTime<chrono::Utc>>, id: &str) -> usize {
+        let (dates, ids) = (&self.dates, &self.ids);
+        let mut low = 0;
+        let mut high = ids.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if newest_first((dates[middle], &ids[middle]), (date, id)) == std::cmp::Ordering::Less {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    /// The index of `kind`, numbered on where it is new.
+    fn kind_index(&mut self, kind: &str) -> u16 {
+        if let Some(index) = self.kinds.iter().position(|held| **held == *kind) {
+            return u16::try_from(index).unwrap_or(u16::MAX);
+        }
+        self.kinds.push(Arc::from(kind));
+        u16::try_from(self.kinds.len() - 1).unwrap_or(u16::MAX)
+    }
+
+    /// `source`, shared with the rows already of it.
+    fn source_of(&mut self, source: &str) -> Arc<str> {
+        if let Some(held) = self.sources.iter().find(|held| ***held == *source) {
+            return Arc::clone(held);
+        }
+        let source: Arc<str> = Arc::from(source);
+        self.sources.push(Arc::clone(&source));
+        source
+    }
+}
+
+/// The names' order: the newest first, a row without a date after every
+/// row with one, then the id.
+fn newest_first(
+    a: (Option<chrono::DateTime<chrono::Utc>>, &str),
+    b: (Option<chrono::DateTime<chrono::Utc>>, &str),
+) -> std::cmp::Ordering {
+    match (a.0, b.0) {
+        (Some(x), Some(y)) => y.cmp(&x).then_with(|| a.1.cmp(b.1)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.1.cmp(b.1),
+    }
 }
 
 /// What a [`Picker`] holds between reloads.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Held {
     names: Names,
     /// The words the mirror holds, sorted (D10): empty until the words'
@@ -894,31 +950,46 @@ struct Held {
     /// The projects the tickets held are numbered under, read off their ids
     /// (`crate::typed_key`): what makes `pay 123` the key `PAY-123`.
     projects: crate::typed_key::Projects,
+    /// The snapshot the names were read in (`pg_current_snapshot()`, as
+    /// text): the next reload reads the items changed since (#3053).
+    /// `None` until a read, and for a picker a test filled.
+    seen: Option<String>,
 }
 
 impl Held {
-    fn new(names: Names, words: Vec<String>) -> Self {
-        let projects = crate::typed_key::Projects::of_ids(
-            names
-                .ids
-                .iter()
-                .zip(&names.kind)
-                .filter(|(_, kind)| *names.kinds[usize::from(**kind)] == *"ticket")
-                .map(|(id, _)| id.as_str()),
-        );
+    fn new(names: Names, words: Vec<String>, seen: Option<String>) -> Self {
+        let projects = projects_of(&names);
         Self {
             names,
             words,
             projects,
+            seen,
         }
     }
+}
+
+/// The projects `names`' tickets are numbered under.
+fn projects_of(names: &Names) -> crate::typed_key::Projects {
+    crate::typed_key::Projects::of_ids(
+        names
+            .ids
+            .iter()
+            .zip(&names.kind)
+            .filter(|(_, kind)| *names.kinds[usize::from(**kind)] == *"ticket")
+            .map(|(id, _)| id.as_str()),
+    )
 }
 
 /// What one reload read: logged as the fills log.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Loaded {
+    /// The names held after it.
     pub names: usize,
+    /// The words held after it.
     pub words: usize,
+    /// The items it read: every one where it read the mirror whole, else
+    /// those changed since the reload before (#3053).
+    pub read: usize,
     pub millis: u64,
 }
 
@@ -926,8 +997,9 @@ pub struct Loaded {
 ///
 /// A cheap clone: everything is behind one `Arc`. [`Self::default`] holds
 /// nothing and answers nothing, which is what a searcher without one does
-/// too. [`Self::reload`] builds the new names aside and swaps them in, so a
-/// search never waits on a reload.
+/// too. [`Self::reload`] builds the whole names aside and swaps them in, so
+/// a search never waits on a whole read; the items a run changed it merges
+/// in place, and a search waits for that merge, a few milliseconds.
 #[derive(Clone, Default)]
 pub struct Picker {
     held: Arc<RwLock<Arc<Held>>>,
@@ -973,7 +1045,13 @@ impl Picker {
         !self.held().names.titles.is_empty()
     }
 
-    /// Read every name of the mirror and its words, and swap them in (D3).
+    /// Read every name of the mirror and its words, and swap them in (D3);
+    /// once they are held, read only the items changed since the last read
+    /// and merge them in (#3053, migration `0115`, ADR-0070), every name
+    /// again where that is the cheaper or the only exact way (the words
+    /// newly whole, more than 20,000 changed items, a changed item not where
+    /// it was held). The changes read are then deleted: one picker reads a
+    /// database's changes, the app's.
     ///
     /// A request while a reload runs is kept and runs once after it: this
     /// call then returns at once with `None`, and the running one reads
@@ -1000,19 +1078,81 @@ impl Picker {
         let mut loaded = Loaded::default();
         while self.again.swap(false, Ordering::SeqCst) {
             let started = Instant::now();
-            let held = load(pool).await?;
+            // The items changed since the last read where there was one
+            // (#3053), the whole mirror where there was none or the changes
+            // say to read it whole.
+            let current = self.held();
+            let changes = match &current.seen {
+                Some(seen) => load_changed(pool, &current, seen).await?,
+                None => None,
+            };
+            drop(current);
+            let merged = changes.and_then(|changes| {
+                let read = changes.read;
+                self.merge(changes)
+                    .map(|(names, words)| (names, words, read))
+            });
+            let (names, words, read, seen) = match merged {
+                Some((names, words, read)) => (names, words, read, None),
+                None => {
+                    let held = load(pool).await?;
+                    let read = held.names.titles.len();
+                    let (names, words, seen) =
+                        (held.names.titles.len(), held.words.len(), held.seen.clone());
+                    self.swap_in(held);
+                    (names, words, read, seen)
+                }
+            };
+            let seen = seen.or_else(|| self.held().seen.clone());
             loaded = Loaded {
-                names: held.names.titles.len(),
-                words: held.words.len(),
+                names,
+                words,
+                read,
                 millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             };
-            let held = Arc::new(held);
-            match self.held.write() {
-                Ok(mut slot) => *slot = held,
-                Err(poisoned) => *poisoned.into_inner() = held,
+            // The changes read are kept no longer. Many of them, as a first
+            // sync of a source writes, leave as many dead rows that every
+            // reload would read past until autovacuum came: vacuumed now.
+            if let Some(seen) = seen {
+                let pruned = sqlx::query(PRUNE_SQL).bind(seen).execute(pool).await?;
+                if pruned.rows_affected() > PRUNED_VACUUM {
+                    sqlx::query("vacuum (analyze) sync.name_change")
+                        .execute(pool)
+                        .await?;
+                }
             }
         }
         Ok(Some(loaded))
+    }
+
+    /// Put `held` in place of what is held.
+    fn swap_in(&self, held: Held) {
+        let held = Arc::new(held);
+        let old = match self.held.write() {
+            Ok(mut slot) => std::mem::replace(&mut *slot, held),
+            Err(poisoned) => std::mem::replace(&mut *poisoned.into_inner(), held),
+        };
+        drop(old);
+    }
+
+    /// Merge `changes` into what is held, in place: the names and words held
+    /// after it, or `None` where a changed item is not where it was held,
+    /// and the mirror is to be read whole. Under the write lock, so a search
+    /// waits for the merge (a pass over the names, moving each, about a
+    /// millisecond on 300,000) rather than for a copy of every name; a
+    /// search that holds the names meanwhile costs that copy.
+    fn merge(&self, changes: Changes) -> Option<(usize, usize)> {
+        let mut slot = match self.held.write() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let plan = planned(&slot, changes)?;
+        let current =
+            Arc::try_unwrap(std::mem::take(&mut *slot)).unwrap_or_else(|held| (*held).clone());
+        let held = merged(current, plan);
+        let counts = (held.names.titles.len(), held.words.len());
+        *slot = Arc::new(held);
+        Some(counts)
     }
 
     /// The names `text` picks (D5), narrowed by `limits` before each raw
@@ -1145,40 +1285,23 @@ impl Picker {
     pub fn holding(rows: &[(&str, &str, &str, &str)]) -> Self {
         let picker = Self::default();
         let mut names = Names::default();
-        let mut kinds: HashMap<String, u16> = HashMap::new();
         for (id, kind, source, title) in rows {
-            push_name(&mut names, &mut kinds, id, kind, source, title);
+            push_name(&mut names, id, kind, source, title);
         }
-        *picker.held.write().expect("a new lock") = Arc::new(Held::new(names, Vec::new()));
+        *picker.held.write().expect("a new lock") = Arc::new(Held::new(names, Vec::new(), None));
         picker
     }
 }
 
 #[cfg(any(test, feature = "test-util"))]
-fn push_name(
-    names: &mut Names,
-    kinds: &mut HashMap<String, u16>,
-    id: &str,
-    kind: &str,
-    source: &str,
-    title: &str,
-) {
-    let next = u16::try_from(names.kinds.len()).unwrap_or(u16::MAX);
-    let index = *kinds.entry(kind.to_owned()).or_insert_with(|| {
-        names.kinds.push(Arc::from(kind));
-        next
-    });
-    let source = names
-        .source
-        .iter()
-        .rev()
-        .find(|held| ***held == *source)
-        .cloned()
-        .unwrap_or_else(|| Arc::from(source));
+fn push_name(names: &mut Names, id: &str, kind: &str, source: &str, title: &str) {
+    let index = names.kind_index(kind);
+    let source = names.source_of(source);
     names.ids.push(id.to_owned());
     names.kind.push(index);
     names.source.push(source);
     names.titles.push(title.to_owned());
+    names.dates.push(None);
 }
 
 /// The names' read (D3): every row of `sync.item`, its title, kind and
@@ -1240,6 +1363,55 @@ pub const NAMES_PLAN_SQL: &str = concat!("explain (costs off) ", names_sql!());
 /// is a process, 31 to 37 ms to start on Björn's PC.
 pub const LOAD_PLANNING: &str = "select set_config('max_parallel_workers_per_gather', '0', true)";
 
+/// The read's transaction: one snapshot for every statement of it, which
+/// the next reload reads the changes since (#3053), and no write.
+const READ_IN_ONE_SNAPSHOT: &str = "set transaction isolation level repeatable read, read only";
+
+/// The snapshot a read is made in, as text.
+const SNAPSHOT_SQL: &str = "select pg_current_snapshot()::text";
+
+/// The items changed since the snapshot `$1` (migration `0115`): each once,
+/// with whether the picker held it then and its date then (its first
+/// change's), and its row now, none where it is gone. A change is read
+/// when its transaction committed after `$1` was taken, whatever its number.
+pub const CHANGED_SQL: &str = changed_sql!();
+
+macro_rules! changed_sql {
+    () => {
+        "select f.entity_id, f.was, f.was_updated_at, i.kind, i.source_id, i.title, i.item_updated_at
+  from (select distinct on (c.entity_id) c.entity_id, c.was, c.was_updated_at
+          from sync.name_change c
+         where not pg_visible_in_snapshot(c.xid, $1::pg_snapshot)
+         order by c.entity_id, c.seq) f
+  left join sync.item i on i.entity_id = f.entity_id"
+    };
+}
+use changed_sql;
+
+/// The words of the items `$1` (D10), as `sync.word`'s triggers read them:
+/// what a run can have added to the list, which loses no word.
+const CHANGED_WORDS_SQL: &str = "select distinct w.w
+  from sync.item i
+ cross join lateral sync.words_of(i.title, i.body_text) w (w)
+ where i.entity_id = any($1)
+ order by 1";
+
+/// The snapshot a reload of the changes is made in, as text, and whether
+/// the mirror's words are whole (D10).
+const SNAPSHOT_AND_WORDS_SQL: &str =
+    "select pg_current_snapshot()::text, exists (select from sync.word_whole)";
+
+/// The changes a read in the snapshot `$1` saw, kept no longer.
+const PRUNE_SQL: &str =
+    "delete from sync.name_change where pg_visible_in_snapshot(xid, $1::pg_snapshot)";
+
+/// Past this many changes deleted, the table of changes is vacuumed.
+const PRUNED_VACUUM: u64 = 10_000;
+
+/// Past this many changed items a reload reads the mirror whole: merging
+/// them one by one into the names held would cost more.
+const CHANGED_WHOLE: usize = 20_000;
+
 async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
     type Row = (
         String,
@@ -1249,38 +1421,254 @@ async fn load(pool: &sqlx::PgPool) -> Result<Held, sqlx::Error> {
         Option<chrono::DateTime<chrono::Utc>>,
     );
     let mut tx = pool.begin().await?;
+    sqlx::query(READ_IN_ONE_SNAPSHOT).execute(&mut *tx).await?;
     sqlx::query(LOAD_PLANNING).execute(&mut *tx).await?;
+    let seen: String = sqlx::query_scalar(SNAPSHOT_SQL).fetch_one(&mut *tx).await?;
     let mut rows: Vec<Row> = sqlx::query_as(NAMES_SQL).fetch_all(&mut *tx).await?;
     // The mirror's words (D10), once the list is whole: until then a word is
     // corrected against nothing.
     let words: Vec<String> = sqlx::query_scalar(WORDS_SQL).fetch_all(&mut *tx).await?;
     tx.commit().await?;
-    rows.sort_by(|a, b| match (a.4, b.4) {
-        (Some(x), Some(y)) => y.cmp(&x).then_with(|| a.0.cmp(&b.0)),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.0.cmp(&b.0),
-    });
+    rows.sort_by(|a, b| newest_first((a.4, &a.0), (b.4, &b.0)));
     let mut names = Names::default();
-    let mut kinds: HashMap<String, u16> = HashMap::new();
-    let mut sources: HashMap<String, Arc<str>> = HashMap::new();
     names.titles.reserve(rows.len());
-    for (id, kind, source, title, _) in rows {
-        let next = u16::try_from(names.kinds.len()).unwrap_or(u16::MAX);
-        let kind = *kinds.entry(kind).or_insert_with_key(|kind| {
-            names.kinds.push(Arc::from(kind.as_str()));
-            next
-        });
-        let source = sources
-            .entry(source)
-            .or_insert_with_key(|source| Arc::from(source.as_str()))
-            .clone();
+    for (id, kind, source, title, date) in rows {
+        let kind = names.kind_index(&kind);
+        let source = names.source_of(&source);
         names.ids.push(id);
         names.kind.push(kind);
         names.source.push(source);
         names.titles.push(title);
+        names.dates.push(date);
     }
-    Ok(Held::new(names, words))
+    Ok(Held::new(names, words, Some(seen)))
+}
+
+/// One item [`CHANGED_SQL`] read: its id, whether it was held and its date
+/// then, and its kind, source, title and date now where it is still there.
+type Changed = (
+    String,
+    bool,
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+/// What a reload read of the items changed since the last one (#3053).
+struct Changes {
+    changed: Vec<Changed>,
+    /// The words of the changed items still there, sorted.
+    words: Vec<String>,
+    /// The snapshot they were read in.
+    seen: String,
+    /// How many items changed.
+    read: usize,
+}
+
+/// The items changed since the snapshot `seen`, read in one snapshot of its
+/// own, with their words: `None` where the mirror is to be read whole
+/// instead, as it is past [`CHANGED_WHOLE`] changed items, and once the
+/// words have become whole where `current` holds none.
+async fn load_changed(
+    pool: &sqlx::PgPool,
+    current: &Held,
+    seen: &str,
+) -> Result<Option<Changes>, sqlx::Error> {
+    // A read of tens of rows, in one snapshot of its own.
+    let mut tx = pool.begin().await?;
+    sqlx::query(READ_IN_ONE_SNAPSHOT).execute(&mut *tx).await?;
+    let (now, words_whole): (String, bool) = sqlx::query_as(SNAPSHOT_AND_WORDS_SQL)
+        .fetch_one(&mut *tx)
+        .await?;
+    let changed: Vec<Changed> = sqlx::query_as(CHANGED_SQL)
+        .bind(seen)
+        .fetch_all(&mut *tx)
+        .await?;
+    if changed.len() > CHANGED_WHOLE || (current.words.is_empty() && words_whole) {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    let present: Vec<String> = changed
+        .iter()
+        .filter(|row| row.3.is_some())
+        .map(|row| row.0.clone())
+        .collect();
+    let words: Vec<String> = if current.words.is_empty() || present.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_scalar(CHANGED_WORDS_SQL)
+            .bind(&present)
+            .fetch_all(&mut *tx)
+            .await?
+    };
+    tx.commit().await?;
+    Ok(Some(Changes {
+        read: changed.len(),
+        changed,
+        words,
+        seen: now,
+    }))
+}
+
+/// A merge [`planned`]: where the held rows that go are, the rows that come
+/// with the place of the held row each comes before, in their order, the
+/// words, and whether a ticket is among them.
+struct Plan {
+    gone: Vec<usize>,
+    fresh: Vec<(usize, Fresh)>,
+    words: Vec<String>,
+    tickets: bool,
+    seen: String,
+}
+
+/// A row read again: id, kind, source, title, date.
+type Fresh = (
+    String,
+    String,
+    String,
+    String,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+/// Where in `current` each changed item was, and its row now. `None` where a
+/// changed item is not where `current` held it.
+fn planned(current: &Held, changes: Changes) -> Option<Plan> {
+    let old = &current.names;
+    let mut gone: Vec<usize> = Vec::new();
+    let mut fresh: Vec<Fresh> = Vec::new();
+    let mut tickets = false;
+    for (id, was, was_updated_at, kind, source, title, date) in changes.changed {
+        if was {
+            let at = old.place(was_updated_at, &id);
+            if old.ids.get(at) != Some(&id) || old.dates[at] != was_updated_at {
+                return None;
+            }
+            tickets |= *old.kinds[usize::from(old.kind[at])] == *"ticket";
+            gone.push(at);
+        }
+        if let (Some(kind), Some(source), Some(title)) = (kind, source, title) {
+            tickets |= kind == "ticket";
+            fresh.push((id, kind, source, title, date));
+        }
+    }
+    gone.sort_unstable();
+    gone.dedup();
+    fresh.sort_by(|a, b| newest_first((a.4, &a.0), (b.4, &b.0)));
+    let fresh = fresh
+        .into_iter()
+        .map(|row| (old.place(row.4, &row.0), row))
+        .collect();
+    Some(Plan {
+        gone,
+        fresh,
+        words: changes.words,
+        tickets,
+        seen: changes.seen,
+    })
+}
+
+/// One step of a merge, at a place among the rows held: a row read again
+/// put before the held row there, or the held row there taken out.
+#[derive(Clone, Copy)]
+enum Step {
+    Put(usize),
+    Take,
+}
+
+/// `old` with `steps` made, each at its place: the runs of held rows
+/// between them moved as runs, `fresh` giving the row each [`Step::Put`]
+/// puts.
+fn spliced<T>(old: Vec<T>, steps: &[(usize, Step)], mut fresh: impl FnMut(usize) -> T) -> Vec<T> {
+    let puts = steps
+        .iter()
+        .filter(|(_, step)| matches!(step, Step::Put(_)))
+        .count();
+    let takes = steps.len() - puts;
+    let mut out = Vec::with_capacity(old.len() + puts - takes);
+    let mut rows = old.into_iter();
+    let mut at = 0;
+    for (place, step) in steps {
+        out.extend(rows.by_ref().take(place - at));
+        at = *place;
+        match step {
+            Step::Put(index) => out.push(fresh(*index)),
+            Step::Take => {
+                rows.next();
+                at += 1;
+            }
+        }
+    }
+    out.extend(rows);
+    out
+}
+
+/// `current` with `plan`'s rows taken out and put in, each column moved a
+/// run at a time, and its words added.
+fn merged(current: Held, plan: Plan) -> Held {
+    let Held {
+        names: old,
+        words: mut all,
+        projects,
+        ..
+    } = current;
+    let mut names = Names {
+        kinds: old.kinds,
+        sources: old.sources,
+        ..Names::default()
+    };
+    // The steps in the order of the rows held; at one place the rows put
+    // come before the row taken.
+    let mut steps: Vec<(usize, Step)> = plan
+        .fresh
+        .iter()
+        .enumerate()
+        .map(|(index, (place, _))| (*place, Step::Put(index)))
+        .chain(plan.gone.iter().map(|place| (*place, Step::Take)))
+        .collect();
+    steps.sort_by_key(|(place, step)| (*place, matches!(step, Step::Take)));
+    let mut kinds = Vec::with_capacity(plan.fresh.len());
+    let mut sources = Vec::with_capacity(plan.fresh.len());
+    let mut ids = Vec::with_capacity(plan.fresh.len());
+    let mut titles = Vec::with_capacity(plan.fresh.len());
+    let mut dates = Vec::with_capacity(plan.fresh.len());
+    for (_, (id, kind, source, title, date)) in plan.fresh {
+        kinds.push(names.kind_index(&kind));
+        sources.push(names.source_of(&source));
+        ids.push(Some(id));
+        titles.push(Some(title));
+        dates.push(date);
+    }
+    names.titles = spliced(old.titles, &steps, |index| {
+        titles[index].take().unwrap_or_default()
+    });
+    names.ids = spliced(old.ids, &steps, |index| {
+        ids[index].take().unwrap_or_default()
+    });
+    names.kind = spliced(old.kind, &steps, |index| kinds[index]);
+    names.source = spliced(old.source, &steps, |index| Arc::clone(&sources[index]));
+    names.dates = spliced(old.dates, &steps, |index| dates[index]);
+    // Most of a run's words are held already: only the new ones move the
+    // list, each put in its place.
+    if !all.is_empty() {
+        for word in plan.words {
+            if let Err(at) = all.binary_search(&word) {
+                all.insert(at, word);
+            }
+        }
+    }
+    let projects = if plan.tickets {
+        projects_of(&names)
+    } else {
+        projects
+    };
+    Held {
+        names,
+        words: all,
+        projects,
+        seen: Some(plan.seen),
+    }
 }
 
 #[cfg(test)]

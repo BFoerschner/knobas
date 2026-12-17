@@ -104,6 +104,21 @@ type Channels = Vec<crate::channels::Shown>;
 #[cfg(not(since_1_11))]
 type Channels = ();
 
+/// The two requests a read of a page sends first where the config's
+/// `"page_fetch"` names a server (#3057): `GET <url>/1`, then `GET <url>/2`
+/// once the first answered. Nothing where it names none.
+pub(crate) fn fetched_first(fixture: &Fixture) -> Result<(), SourceError> {
+    if fixture.page_fetch.is_empty() {
+        return Ok(());
+    }
+    let client = knobas_adapter_sdk::http::Client::new("");
+    for n in 1..=2 {
+        let url = format!("{}/{n}", fixture.page_fetch);
+        client.exchange(client.get(&url).sent_once())?;
+    }
+    Ok(())
+}
+
 /// The view of `address` (#2726): `None` for a page that is not the
 /// fixture's, the yard for the empty path, and the fixture's own answer for
 /// a path it does not know. A faulted fixture fails the read.
