@@ -159,7 +159,8 @@ async fn a_business_key_is_found_pasted_typed_whole_or_by_its_start() {
 /// **A title's business key value is one row whole and its first
 /// characters, never a piece inside it.** Its other words' first characters
 /// are written as before, the keys' names included. A last part after ` · `
-/// that is not `name: value` pairs holds no keys, and is words.
+/// that is not `name: value` pairs, every piece of it, holds no keys, and is
+/// words.
 #[tokio::test]
 async fn a_business_key_is_one_value_of_the_first_letter_index() {
     let pool = pool().await;
@@ -226,12 +227,15 @@ async fn a_business_key_is_one_value_of_the_first_letter_index() {
         &s,
         "scenario",
         "S-1",
-        "Payout · new scheduler",
+        "Payout · new scheduler, owner: annabel",
         "",
         at(3),
     )
     .await;
-    assert!(initials(&pool, &plain).await.contains("sch"));
+    // One piece is no pair, so none of the part is keys: its words are words.
+    let plain = initials(&pool, &plain).await;
+    assert!(plain.contains("sch"), "{plain:?}");
+    assert!(!plain.contains("annabel"), "{plain:?}");
     assert_eq!(out_of_step(&pool, &s).await, 0);
 
     // Not by a piece inside a value: under *Titles*, which a word's first
@@ -350,4 +354,3 @@ async fn the_rows_written_before_are_rewritten() {
         "nothing left to rewrite"
     );
 }
-
