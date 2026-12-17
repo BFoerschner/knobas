@@ -573,7 +573,9 @@ shell:
 # bundled TALA, a watermark or a failed render replaces nothing, against a stub `d2`.
 # And the press trips' time limit: a stuck trip fails by name and the run goes on.
 # And the wall-clock guard's (#2921): a read in test code fails, a listed one
-# within its count passes, and a stale entry fails.
+# within its count passes, and a stale entry fails. And the Orchestra open
+# budget's pieces (#3048), node's own runner, about a second: the stand-in that
+# holds every read, the sample multiplied, the owed lines' check, the IPC lanes.
 witness-unit:
     testenv/desktop-witness-test.sh
     scripts/bash-guard-test.sh
@@ -598,6 +600,7 @@ witness-unit:
     testenv/seed-teamcity-builds-test.sh
     testenv/pleasant/test.sh
     testenv/ui-checks/trip-runner-test.sh
+    node --test testenv/perf/standin-hold.test.mjs testenv/perf/orchestra-mirror.test.mjs testenv/perf/open-check.test.mjs testenv/perf/ipc-lanes.test.mjs
 
 # The step before every `just check` (issue #736): the mechanical misses that
 # failed gates in the #701 wave, found in about a minute instead of a gate's.

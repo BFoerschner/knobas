@@ -1992,16 +1992,18 @@
    }
   }
  },
- "_orchestra": "placeholder",
+ "_orchestra": "Lines for open.mjs --set orchestra (just open-budget --orchestra, spec #3047, #3048; testenv/perf/README.md, *The Orchestra places*): the open budget's 100, 200 and 300 ms at 1x, 4x and 6x, drawn by 300 at 6x, no row moved, on every round, for the Orchestra places on the adapter's mirror sample multiplied to a real server's counts (24,702 processes, 14,806 traces, 27,997 messages) with every read of the source held by a stand-in, so a place is useful only from the mirror. A place that misses a line names its owner in `owed`, beside its throttles for every throttle or inside one throttle's line for that one, and fails nothing (`open-check.mjs`): a ticket of spec #3047 that changes the draw or the reads, or the adapter's issue where the pinned release (0.9.0, testenv/orchestra-sample.sh) cannot draw the place from the mirror. Measured on 2026-12-17 on an M2 Pro on battery, spec-3047 at a3d86a783: the list addresses and an ended process are drawn from the mirror and miss at 1x by 8 to 50 ms, the backend's draw taking 90 to 150 ms of it; a group, Channels, Timers and Health checks draw nothing, Landscape has no tab, and an ended process's Trace and a kept message wait for the server. An owed entry goes when its owner lands and the place holds its line over two runs; the adapter's join the held lines when the pin moves.",
  "orchestra": {
   "orc-every": {
    "1": {
     "usefulMs": 100,
-    "moved": 0
+    "moved": 0,
+    "owed": "#3054: the draw scans every item of the source and sorts each kind with no index (page_held 90 to 150 ms in the backend at every address, the most of a first open at 1x)"
    },
    "4": {
     "usefulMs": 200,
-    "moved": 0
+    "moved": 0,
+    "owed": "#3054: the draw scans every item of the source and sorts each kind with no index (page_held 90 to 150 ms in the backend at every address, the most of a first open at 1x)"
    },
    "6": {
     "usefulMs": 300,
@@ -2012,7 +2014,8 @@
   "orc-scenario": {
    "1": {
     "usefulMs": 100,
-    "moved": 0
+    "moved": 0,
+    "owed": "#3054: the draw scans every item of the source and sorts each kind with no index (page_held 90 to 150 ms in the backend at every address, the most of a first open at 1x)"
    },
    "4": {
     "usefulMs": 200,
@@ -2037,7 +2040,8 @@
     "usefulMs": 300,
     "drawnMs": 300,
     "moved": 0
-   }
+   },
+   "owed": "BFoerschner/knobas-adapter-orchestra#222: the pinned 0.9.0 counts the 1,000 records of a draw over every kind together and draws no group on a mirror this size; fixed in 0.24.1, owed until the pin moves (#2932)"
   },
   "orc-channels": {
    "1": {
@@ -2052,7 +2056,8 @@
     "usefulMs": 300,
     "drawnMs": 300,
     "moved": 0
-   }
+   },
+   "owed": "BFoerschner/knobas-adapter-orchestra#222: the pinned 0.9.0 counts the 1,000 records of a draw over every kind together and draws no channel on a mirror this size; fixed in 0.24.1, owed until the pin moves (#2932)"
   },
   "orc-landscape": {
    "1": {
@@ -2067,7 +2072,8 @@
     "usefulMs": 300,
     "drawnMs": 300,
     "moved": 0
-   }
+   },
+   "owed": "BFoerschner/knobas-adapter-orchestra#58: the pinned 0.9.0 has no Landscape tab (its spec, slice 5's last part, is open)"
   },
   "orc-timers": {
    "1": {
@@ -2082,7 +2088,8 @@
     "usefulMs": 300,
     "drawnMs": 300,
     "moved": 0
-   }
+   },
+   "owed": "BFoerschner/knobas-adapter-orchestra#222: the pinned 0.9.0 counts the 1,000 records of a draw over every kind together and draws no timer on a mirror this size; fixed in 0.24.1, owed until the pin moves (#2932)"
   },
   "orc-health": {
    "1": {
@@ -2097,12 +2104,14 @@
     "usefulMs": 300,
     "drawnMs": 300,
     "moved": 0
-   }
+   },
+   "owed": "BFoerschner/knobas-adapter-orchestra#222: the pinned 0.9.0 counts the 1,000 records of a draw over every kind together and draws no health check (nor the server's head) on a mirror this size; fixed in 0.24.1, owed until the pin moves (#2932)"
   },
   "orc-overview": {
    "1": {
     "usefulMs": 100,
-    "moved": 0
+    "moved": 0,
+    "owed": "#3055: an address that names a process is handed every kind's newest 1,000 records, not the process alone (and #3054's scan before it)"
    },
    "4": {
     "usefulMs": 200,
@@ -2127,7 +2136,8 @@
     "usefulMs": 300,
     "drawnMs": 300,
     "moved": 0
-   }
+   },
+   "owed": "BFoerschner/knobas-adapter-orchestra#111: the pinned 0.9.0 draws no Trace from the mirror, an ended process's kept trace included; it reads the server first"
   },
   "orc-message": {
    "1": {
@@ -2142,12 +2152,14 @@
     "usefulMs": 300,
     "drawnMs": 300,
     "moved": 0
-   }
+   },
+   "owed": "BFoerschner/knobas-adapter-orchestra#110: the pinned 0.9.0 reads a message from the server first and draws no kept one from the mirror; built after the pin, owed until it moves (#2932)"
   },
   "orc-j": {
    "1": {
     "usefulMs": 100,
-    "moved": 0
+    "moved": 0,
+    "owed": "#3058: the process J leads to is drawn on the press, not ahead of it (and #3055's draw of every kind)"
    },
    "4": {
     "usefulMs": 200,

@@ -438,20 +438,21 @@ async function open(place) {
     if (place.text) await c.send("Input.insertText", { text: place.text });
   } else await press(place.press, at);
   const r = await js("__open.result()", maxMs + 15000);
-  return standin ? { ...r, ...(await sentToStandin(r)) } : r;
+  return standin ? { ...r, ...(await sentToStandin(r, maxMs)) } : r;
 }
 
 /**
  * `--standin <url>` (the Orchestra places): how many requests the source sent the stand-in (`standin-hold.mjs`) between
- * the press and the useful frame, and between the press and settled, on the machine's clock both share.
+ * the press and the useful frame, and between the press and settled, on the machine's clock both share; for a place
+ * never useful, between the press and the end of the probe's wait (`maxMs`).
  */
-async function sentToStandin(r) {
+async function sentToStandin(r, maxMs) {
   if (r.pressAt === null) return { sentBeforeUseful: null, sentBeforeSettled: null };
   const origin = await js("performance.timeOrigin");
   const { requests } = await fetch(`${standin}/__standin/requests`).then((res) => res.json());
   const press = origin + r.pressAt;
   const within = (ms) => requests.filter((q) => q.at >= press && q.at <= press + ms).length;
-  return { sentBeforeUseful: r.usefulMs === null ? null : within(r.usefulMs), sentBeforeSettled: within(r.settledMs) };
+  return { sentBeforeUseful: r.usefulMs === null ? null : within(r.usefulMs), sentBeforeSettled: within(r.usefulMs === null ? maxMs : r.settledMs) };
 }
 
 /** The page at `hash`, as a link inside it would set it, drawn and quiet. */
@@ -477,7 +478,7 @@ async function leave(how) {
 
 const results = { app, at: new Date().toISOString(), size: size.name, throttles, places: [] };
 const save = () => writeFileSync(out, JSON.stringify(results, null, 1));
-const say = (r) => `useful ${r.usefulMs ?? "never"} ms, drawn ${r.drawnMs ?? "never"} ms, settled ${r.settledMs} ms, first frame ${r.firstFrameMs} ms, moved ${r.moved}${r.gone ? `, gone ${r.gone}` : ""}${r.joined ? `, joined ${r.joined}` : ""}, ${r.ipc.length} calls (${r.ipcBeforeUseful} before useful)${r.sentBeforeSettled !== undefined ? `, ${r.sentBeforeUseful ?? "?"} requests to the source before useful (${r.sentBeforeSettled} before settled)` : ""}${r.longestTaskMs ? `, longest task ${r.longestTaskMs} ms` : ""}${Object.keys(r.marks ?? {}).length ? `, ${Object.entries(r.marks).map(([k, v]) => `${k} ${v ?? "never"}`).join(", ")}` : ""}${r.heap ? `, heap ${r.heap.usedMB} of ${r.heap.totalMB} MB, ${r.heap.documents} documents` : ""}`;
+const say = (r) => `useful ${r.usefulMs ?? "never"} ms, drawn ${r.drawnMs ?? "never"} ms, settled ${r.settledMs} ms, first frame ${r.firstFrameMs} ms, moved ${r.moved}${r.gone ? `, gone ${r.gone}` : ""}${r.joined ? `, joined ${r.joined}` : ""}, ${r.ipc.length} calls (${r.ipcBeforeUseful} before useful)${r.sentBeforeSettled === undefined ? "" : r.sentBeforeUseful === null ? `, ${r.sentBeforeSettled} requests to the source while it waited` : `, ${r.sentBeforeUseful} requests to the source before useful (${r.sentBeforeSettled} before settled)`}${r.longestTaskMs ? `, longest task ${r.longestTaskMs} ms` : ""}${Object.keys(r.marks ?? {}).length ? `, ${Object.entries(r.marks).map(([k, v]) => `${k} ${v ?? "never"}`).join(", ")}` : ""}${r.heap ? `, heap ${r.heap.usedMB} of ${r.heap.totalMB} MB, ${r.heap.documents} documents` : ""}`;
 
 for (const rate of throttles) {
   for (const place of placesAt(rate).filter(picked)) {

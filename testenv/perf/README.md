@@ -690,6 +690,62 @@ node testenv/perf/open.mjs --app "<app>?fake-ipc&fake-hooks&fake-real=5411#/time
 - A place's useful selector waits for its first rows on screen; a page that draws in pieces (the 5 MB page) is useful
   at its first section, and `settled` says when its pieces near the view are drawn.
 
+### The Orchestra places: `just open-budget --orchestra`
+
+Whether an Orchestra page draws from the mirror before the server answers (spec #3047, #3048). Orchestra servers
+take hundreds of milliseconds a request, so a place counts only what the mirror gives it: every read of the source is
+held for the whole run. `testenv/perf/orchestra-budget.sh` does it all, and needs no backend of yours:
+
+```sh
+just open-budget --orchestra                      # 1x, 4x and 6x, about 25 minutes the first time, 20 after
+just open-budget --orchestra --throttle 4 --only orc-j,orc-overview
+```
+
+- **The profile.** The demo profile filled from the Orchestra adapter's mirror sample, at the pin
+  `testenv/orchestra-sample.sh` names (fetched there once with `gh`), with the pinned release installed, as `just
+  orchestra-demo` does. Its processes, traces and messages are multiplied to the server's counts in the sample's
+  `counts.json` (`orchestra-mirror.mjs`): 24,702 processes, 14,806 traces and 27,997 messages, so every kind passes the
+  1,000 records a page draw is handed. A copy has new ids of the same form, the same in each of its items, and times
+  moved back six hours a copy; its scenario, channels and timers are the sample's own, which the sample holds whole. The
+  profile is made once per pin, multiplier and stand-in port under `target/orchestra-budget/` (about 3 minutes, 2.6 GB),
+  by a debug `knobas-app live-sources`, and each run starts on an APFS clone of it.
+- **The stand-in.** `standin-hold.mjs` on 127.0.0.1:3911 (`KNOBAS_ORCHESTRA_STANDIN_PORT`), the source's base URL.
+  It records each request and holds it `--hold` ms (30 s), then closes the connection with no answer: no read lands.
+  `GET /__standin/requests` answers its record, from which `open.mjs --standin` says, for each round, how many
+  requests the source sent between the press and the useful frame (`requests to the source before useful`) and before
+  settled. The run ends with the total, and that the stand-in answered none.
+- **The backend.** A release `headless_ipc` (built when `--backend` names none, `KNOBAS_UPDATE=off`) on the clone, on
+  127.0.0.1:5431, reached over 16 lanes from 5440 (`ipc-lanes.mjs`, `?fake-real-lanes=16`). Headless Chrome opens six
+  connections a port, where Tauri's IPC has no limit; a held `page_view` or `page_rail` keeps its connection for the
+  host's deadline (60 s), so on one port a J press's draw waited 6 to 11 s behind six of them, all of it the rig's.
+- **The places** (`open.mjs --set orchestra`), rounds `first`, `return` and, for a place opened by an address or the
+  nav, `synced`:
+
+  | Place | What is pressed | Useful when |
+  |---|---|---|
+  | `orc-every` | Orchestra's nav entry: every process of the source | 5 rows |
+  | `orc-scenario` | a scenario's address, the sample's busiest (BOLT_Mudguard, some 3,100 processes) | 5 rows |
+  | `orc-group` | a group's address (*Bearing*) | 5 rows |
+  | `orc-channels`, `orc-landscape`, `orc-timers` | the scenario's tab | its rows (5, 1, 1), none it drew before the press |
+  | `orc-health` | the server's *Health checks* by address | 5 rows |
+  | `orc-overview` | an ended process's address (completed, its trace and three messages kept) | its head and facts |
+  | `orc-trace`, `orc-message` | its *Trace*, its *Messages* | the timeline's first entry; the first message drawn |
+  | `orc-j` | J on a process opened from the scenario's list; the return K, then J | the next process's facts |
+
+  The rail of the pinned release draws no scenario on a mirror this size, so the scenario and the group are opened by
+  their addresses, as a rail row would set them. A tab place is useful only on rows that were not in the page when it
+  was pressed (`fresh: "nodes"`): the tab left stays drawn under the new one, and its running rows' *Took* counts on,
+  which once made *Timers* look drawn 5 to 7 s after the press. The J press counts only facts that name another process
+  (`fresh: "words"`).
+- **The lines** are `orchestra` in `budget-open.json`: 100, 200 and 300 ms at 1x, 4x and 6x, drawn by 300 at 6x, no row
+  moved. A place that misses its line names its owner there, `"owed": "<issue>: <why>"` beside its throttles (or inside
+  one throttle's line), and is listed `OWED` with it; only a place that is not owed fails the run (`open-check.mjs`). An
+  owed place that met every line is listed `MET`: its entry goes when that holds over runs. An owed place's owner is the
+  ticket of spec #3047 that changes its draw or its reads, or the adapter's issue, where the pinned release cannot draw
+  it from the mirror. Those join the held lines when the pin moves to a release that draws them (#2932 moves it).
+- **Before you read a number**, the same noise rule as everywhere (*Comparing two fronts*): one place's first open
+  spreads by tens of milliseconds between runs at 4x and 6x.
+
 ## Nothing moves: `just moves`
 
 The movement gate (the nothing-moves pass, 2026-11-17, `docs/decisions/2026-11-17-nothing-moves-once-drawn.md`; Björn:
