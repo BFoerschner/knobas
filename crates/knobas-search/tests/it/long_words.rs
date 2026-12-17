@@ -311,12 +311,12 @@ async fn a_word_that_names_many_rows_is_answered_by_each_kinds_newest_names() {
         ("dense".to_owned(), named(&newest_dense)),
         ("sparse".to_owned(), sparse),
         ("small".to_owned(), texted(&[more.clone(), notes.clone()])),
-        ("tiny".to_owned(), named(&[monitor.clone()])),
+        ("tiny".to_owned(), named(std::slice::from_ref(&monitor))),
     ]);
     let titles: BTreeMap<String, Vec<(String, f32)>> = BTreeMap::from([
         ("dense".to_owned(), named(&newest_dense)),
         ("sparse".to_owned(), named(&names_of_sparse)),
-        ("tiny".to_owned(), named(&[monitor.clone()])),
+        ("tiny".to_owned(), named(std::slice::from_ref(&monitor))),
     ]);
 
     // Thirty-two rows hold the word and seventeen name it: past each bound

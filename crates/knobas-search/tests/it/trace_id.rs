@@ -89,15 +89,23 @@ async fn a_pasted_trace_id_finds_its_process() {
             let answer = searcher.search(query(&s, &raw, titles)).await.unwrap();
             assert_eq!(
                 hits(&answer, "process"),
-                [process.clone()],
+                std::slice::from_ref(&process),
                 "{raw:?}, titles: {titles}"
             );
-            assert_eq!(hits(&answer, "message"), [message.clone()], "{raw:?}");
+            assert_eq!(
+                hits(&answer, "message"),
+                std::slice::from_ref(&message),
+                "{raw:?}"
+            );
         }
     }
     for raw in ["BK-77812", "bk-77812", "BK-77812 "] {
         let answer = searcher.search(query(&s, raw, false)).await.unwrap();
-        assert_eq!(hits(&answer, "process"), [process.clone()], "{raw:?}");
+        assert_eq!(
+            hits(&answer, "process"),
+            std::slice::from_ref(&process),
+            "{raw:?}"
+        );
     }
     // By its start: both keys begin so, the newer first.
     for raw in ["BK-77", "bk-7"] {
