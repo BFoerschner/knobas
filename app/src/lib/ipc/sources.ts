@@ -15,6 +15,7 @@
  * scans the Rust side to keep it that way.
  */
 import { Channel } from "@tauri-apps/api/core";
+import { cancelRead } from "./entity";
 import { invoke } from "./invoke";
 import type {
   DirectReply,
@@ -278,7 +279,7 @@ export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean>
 export function pageView(sourceId: string, address: PageAddress, behind = false, signal?: AbortSignal): Promise<SourceView | null> {
   if (signal === undefined) return invoke<SourceView | null>("page_view", { sourceId, address, behind });
   const read = `page:${crypto.randomUUID()}`;
-  const callOff = () => void invoke<boolean>("cancel_read", { read }).catch(() => undefined);
+  const callOff = () => void cancelRead(read).catch(() => undefined);
   const answer = invoke<SourceView | null>("page_view", { sourceId, address, behind, read });
   signal.addEventListener("abort", callOff, { once: true });
   return answer.finally(() => signal.removeEventListener("abort", callOff));
