@@ -38,6 +38,7 @@ import * as bigFolders from "./big-folders.mjs";
 import * as bigCompare from "./big-compare.mjs";
 import * as extremes from "./extremes.mjs";
 import { looseDrawn } from "./loose-drawn.mjs";
+import { judge } from "./open-check.mjs";
 
 const args = process.argv.slice(2);
 /** `--size WxH@scale`: the page's CSS pixels and device scale (cdp.mjs; 1440x868@1 by default). */
@@ -550,29 +551,11 @@ await downAll();
 
 let failed = 0;
 if (check) {
-  const budget = JSON.parse(readFileSync(check, "utf8"))[lines] ?? {};
-  for (const e of results.places) {
-    // A place that failed to run measured nothing: it is never within its line.
-    if (e.failedToRun) { failed++; console.log(`OVER ${failedLine(e)}`); continue; }
-    const line = budget[e.name]?.[String(e.throttle)];
-    if (!line) continue;
-    for (const round of ["first", "return", "late", "synced"]) {
-      const r = e[round];
-      if (!r) continue;
-      const over = [];
-      // An inner page's first open may be a read knobas never made, which only the forge answers: its own line.
-      const useful = round === "first" && line.firstUsefulMs !== undefined ? line.firstUsefulMs : line.usefulMs;
-      if (r.usefulMs === null) over.push("never useful");
-      // The frame that shows the rows, drawn: its own line where a place has one (a big folder).
-      else if (line.drawnMs !== undefined && r.drawnMs > (round === "first" && line.firstDrawnMs !== undefined ? line.firstDrawnMs : line.drawnMs)) over.push(`drawn ${r.drawnMs} ms`);
-      else if (useful !== undefined && r.usefulMs > useful) over.push(`useful ${r.usefulMs} > ${useful} ms`);
-      if (line.settledMs !== undefined && r.settledMs > line.settledMs) over.push(`settled ${r.settledMs} > ${line.settledMs} ms`);
-      if (r.moved > (line.moved ?? 0)) over.push(`${r.moved} rows moved`);
-      if (over.length) { failed++; console.log(`OVER ${e.throttle}x ${e.name} ${round}: ${over.join(", ")}`); }
-    }
-    if (e.error) { failed++; console.log(`OVER ${e.throttle}x ${e.name}: ${e.error}`); }
-  }
-  console.log(failed ? `open budget: ${failed} over` : "open budget: every open within its line");
+  const judged = judge(results.places, JSON.parse(readFileSync(check, "utf8"))[lines] ?? {});
+  for (const l of judged.lines) console.log(l);
+  failed = judged.failed;
+  const owed = judged.lines.filter((l) => l.startsWith("OWED ")).length;
+  console.log(failed ? `open budget: ${failed} over` : `open budget: every open within its line${owed ? `, but ${owed} listed as owed` : ""}`);
 }
 c.close();
 browser.stop();
