@@ -63,7 +63,7 @@ sample=$("$root/testenv/orchestra-sample.sh" --fetch | tail -1) || die "could no
 release=$(dirname "$sample")/release
 pin=$(cat "$(dirname "$sample")/PIN")
 # The newest migration too: a profile made before it would be migrated again at every run's start.
-key=$( { echo "$pin $standin_port"; ls "$root/crates/knobas-db/migrations" | tail -1; cat "$here/orchestra-mirror.mjs"; } | shasum | cut -c1-12)
+key=$( { echo "$pin $standin_port"; find "$root/crates/knobas-db/migrations" -name '*.sql' -exec basename {} \; | sort | tail -1; cat "$here/orchestra-mirror.mjs"; } | shasum | cut -c1-12)
 cache=$root/target/orchestra-budget
 made=$cache/profile-$key
 if [ ! -f "$made/MADE" ]; then
@@ -89,6 +89,7 @@ rm -rf "$out/profile"
 cp -cR "$made" "$out/profile" || die "could not clone the profile"
 
 stand=0 back=0 lanes=0
+# shellcheck disable=SC2329 # the trap's
 stop() {
   [ "$lanes" = 0 ] || kill "$lanes" 2>/dev/null
   [ "$back" = 0 ] || { curl -fsS -X POST "http://127.0.0.1:$backend_port/quit" >/dev/null 2>&1; for _ in $(seq 1 100); do kill -0 "$back" 2>/dev/null || break; sleep 0.2; done; kill "$back" 2>/dev/null; }
