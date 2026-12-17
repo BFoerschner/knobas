@@ -2223,6 +2223,16 @@ async fn zero_sixty_one_strips_the_changelog_from_a_jira_ticket_and_nothing_else
         "key": "PAY-1",
         "fields": {"status": {"name": "Done"}},
     });
+    // The rewrite is a change of the row's own columns, which migration
+    // `0113`'s trigger, run here after it, stamps (#3054).
+    let changed = |row: &serde_json::Value| {
+        chrono::DateTime::parse_from_rfc3339(row["changed_at"].as_str().unwrap()).unwrap()
+    };
+    assert!(
+        changed(&ticket(&after)) > changed(&expected),
+        "the rewritten ticket is stamped changed"
+    );
+    expected["changed_at"] = ticket(&after)["changed_at"].clone();
     assert_eq!(
         ticket(&after),
         expected,
