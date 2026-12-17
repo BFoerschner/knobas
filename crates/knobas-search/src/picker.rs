@@ -1378,8 +1378,8 @@ const SNAPSHOT_SQL: &str = "select pg_current_snapshot()::text";
 /// with whether the picker held it then and its date then (its first
 /// change's), and its row now, none where it is gone or of a kind its
 /// source keeps out of search (#3050), which the picker holds no name of. A
-/// change is read
-/// when its transaction committed after `$1` was taken, whatever its number.
+/// change is read when its transaction committed after `$1` was taken,
+/// whatever its number.
 pub const CHANGED_SQL: &str = changed_sql!();
 
 macro_rules! changed_sql {
