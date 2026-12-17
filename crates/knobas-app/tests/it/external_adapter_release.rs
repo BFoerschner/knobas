@@ -354,6 +354,9 @@ async fn uninstall_with_two_sources_asks_once_per_source_and_does_what_each_says
     );
     let secrets: Arc<dyn knobas_secrets::SecretStore> =
         Arc::new(knobas_secrets::MemoryStore::new());
+    // The compiled form a start kept of the artifact (#3059).
+    let compiled = knobas_wasm_host::KeptForms::path(store.path(), &sha_of(&release));
+    std::fs::write(&compiled, b"a start's compiled form").unwrap();
 
     let asked: Vec<String> = only(&pool, &registry)
         .await
@@ -428,6 +431,7 @@ async fn uninstall_with_two_sources_asks_once_per_source_and_does_what_each_says
     assert!(!kinds(&registry).contains(&"wasm-fixture".to_owned()));
     assert!(!builds(&registry));
     assert!(!install::artifact_path(store.path(), &sha_of(&release)).exists());
+    assert!(!compiled.exists(), "its compiled form goes with it");
 }
 
 // -- backup and restore (#1210) --------------------------------------------------

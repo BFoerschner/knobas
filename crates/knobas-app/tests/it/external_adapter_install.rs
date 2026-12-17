@@ -464,6 +464,10 @@ async fn an_installed_fixture_is_offered_syncs_and_survives_a_restart() {
         .unwrap();
     assert_eq!(loaded, [("wasm-fixture".to_owned(), Ok(()))]);
     assert!(kinds(&restarted).contains(&"wasm-fixture".to_owned()));
+    assert!(
+        knobas_wasm_host::KeptForms::path(store.path(), &installed.artifact_sha256).is_file(),
+        "the start keeps the compiled form beside the artifact, for the next (#3059)"
+    );
     assert_eq!(
         add_and_sync(&pool, &connector, &restarted, "surveys-two").await,
         7
