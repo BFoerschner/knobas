@@ -139,7 +139,8 @@ export function derive(kind: ThemeKind, set: AppColours = {}): { colours: Colour
     if (c.selRow === c.fill) return c.onFill;
     return contrast(c.sheet, c.selRow) >= contrast(c.ink, c.selRow) ? c.sheet : c.ink;
   });
-  for (const t of TONES) k(t, ["paper", "sheet", "sheet2"], () => fix(K[t], { paper: c.paper, sheet: c.sheet, "sheet-2": c.sheet2 }));
+  const three = { paper: c.paper, sheet: c.sheet, "sheet-2": c.sheet2 };
+  for (const t of TONES) k(t, ["paper", "sheet", "sheet2"], () => fix(K[t], three));
   for (const t of TONES) k(`${t}Bg`, [t, "sheet", "ink"], () => tint(c[t], c.sheet, c.ink, dark));
   // Something went wrong under a row that did not (#3044): halfway round the hue circle from Passed to Attention, at
   // their mean lightness and the larger chroma, so it reads as neither; then as text on the three surfaces.
@@ -149,7 +150,7 @@ export function derive(kind: ThemeKind, set: AppColours = {}): { colours: Colour
     let d = wh - oh;
     if (d > Math.PI) d -= 2 * Math.PI;
     if (d < -Math.PI) d += 2 * Math.PI;
-    return fix(fromOklch([(ol + wl) / 2, Math.max(oc, wc), oh + d / 2]), { paper: c.paper, sheet: c.sheet, "sheet-2": c.sheet2 });
+    return fix(fromOklch([(ol + wl) / 2, Math.max(oc, wc), oh + d / 2]), three);
   });
   k("focus", ["info", "paper", "sheet"], () => fix(c.info, { paper: c.paper, sheet: c.sheet }, 3));
   k("link", ["info"], () => c.info);

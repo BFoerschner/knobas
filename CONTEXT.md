@@ -40,7 +40,7 @@ What a run of code is to a reader (a keyword, a string, a key, a type), one of s
 _Avoid_: role alone (that is a source's [role](#role)), scope, token type, kind (that is an entity's)
 
 **Theme**:
-A name, a side (light or dark) and colours in two parts: the window's (any of its 51 colours, the rest [derived](#derived)) and code's (a colour for some [syntax roles](#syntax-role), with the diff's colours if it sets them; a role it leaves out draws in ink). A theme may hold either part or both (ADR-0055). Seven come with knobas, each with both; a person's own is a copy or an import, kept on this computer (Settings › Appearance › Theme and Code colours). Colours and nothing else: no font, radius or density.
+A name, a side (light or dark) and colours in two parts: the window's (any of its 55 colours, the rest [derived](#derived)) and code's (a colour for some [syntax roles](#syntax-role), with the diff's colours if it sets them; a role it leaves out draws in ink). A theme may hold either part or both (ADR-0055). Seven come with knobas, each with both; a person's own is a copy or an import, kept on this computer (Settings › Appearance › Theme and Code colours). Colours and nothing else: no font, radius or density.
 _Avoid_: colour scheme, palette, skin
 
 **Slot**:
