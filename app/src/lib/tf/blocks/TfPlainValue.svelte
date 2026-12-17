@@ -39,11 +39,9 @@
 {#snippet plainValue(value: PlainValue, grain: string | null, widthPx: number | null = null)}
   {#if value.type === "state"}
     {@const base = stateWord(value.word)}
-    {@const label = value.below !== undefined ? `${base}, ${value.below.word}` : base}
-    {@const louder = value.below !== undefined && LOUDNESS[value.below.tone] > LOUDNESS[value.tone]}
-    {@const color = value.tone === "ok" && louder ? glyphOf(value.below!.tone) : glyphOf(value.tone)}
-    {@const mark = value.tone !== "ok" && louder ? glyphOf(value.below!.tone) : null}
-    <TfRunGlyph tone={glyphOf(value.tone)} {color} {mark} word={label} title={label} />
+    {@const label = value.below !== undefined ? (base !== "" ? `${base}, ${value.below.word}` : value.below.word) : base}
+    {@const below = value.below !== undefined && LOUDNESS[value.below.tone] > LOUDNESS[value.tone] ? glyphOf(value.below.tone) : null}
+    <TfRunGlyph tone={glyphOf(value.tone)} {below} word={label} title={label} />
   {:else if value.type === "text"}
     <span class="tf-cut">{value.text}</span>
   {:else if value.type === "mono"}

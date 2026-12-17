@@ -1897,7 +1897,7 @@ mod tests {
     /// every call tree row's and table state cell's `below` state dropped, in
     /// views, branch reads and row reads alike; a 1.19.0 component keeps it.
     #[test]
-    fn a_component_before_1_19_drops_call_tree_below_states() {
+    fn a_component_before_1_19_drops_below_states() {
         let tree_rows = || {
             let wire = serde_json::json!([
                 {

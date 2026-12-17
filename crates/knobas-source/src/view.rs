@@ -808,13 +808,18 @@ impl SourceView {
                     let on = || format!("row {:?} (cell {n})", row.key);
                     match cell {
                         Some(ViewValue::State {
-                            below: Some(below), ..
-                        }) if below.word.trim().is_empty() => {
-                            return Err(format!(
-                                "{} has a `below` state with no word: leave `below` out where \
-                                 nothing under it needs saying",
-                                on()
-                            ));
+                            word,
+                            below: Some(below),
+                            ..
+                        }) => {
+                            if word.trim().is_empty() {
+                                return Err(format!(
+                                    "{} has a `below` state beside a state with no word: give the \
+                                     row's own state a word",
+                                    on()
+                                ));
+                            }
+                            below.check_below(&on())?;
                         }
                         Some(ViewValue::Chip(chip)) => chip.check(&on(), keys)?,
                         Some(ViewValue::Span { from, to, pieces }) => {
@@ -7031,6 +7036,18 @@ mod tests {
         }));
         assert!(
             error.contains(r#"row "rail-1" (cell 1) has a `below` state with no word"#),
+            "{error}"
+        );
+        let error = fault(serde_json::json!({
+            "type": "state",
+            "word": " ",
+            "tone": "ok",
+            "below": { "word": "1 failed under it", "tone": "err" }
+        }));
+        assert!(
+            error.contains(
+                r#"row "rail-1" (cell 1) has a `below` state beside a state with no word"#
+            ),
             "{error}"
         );
     }
