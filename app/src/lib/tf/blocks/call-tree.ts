@@ -70,7 +70,7 @@ export function wayTo(rows: readonly CallRow[], key: string): string[] | null {
 export function wayToPath(rows: readonly CallRow[], state: TreeState, path: string): string[] | null {
   for (const one of rows) {
     if (one.chip?.path === path) return [one.key];
-    const below = sentChildren(one) ? one.rows : state.branches.get(one.key)?.rows;
+    const below = knownChildren(one, state);
     const found = below === undefined ? null : wayToPath(below, state, path);
     if (found !== null) return [one.key, ...found];
   }
@@ -215,11 +215,15 @@ export const isExpandable = (row: CallRow): boolean => row.line === undefined &&
 /** Whether `row`'s children are read as a branch: it says they were not sent, and none were. */
 export const readsBranch = (row: CallRow): boolean => row.unsent !== undefined && !sentChildren(row);
 
+/** The children of `row` held in `row.rows` or in a branch read that brought rows; `undefined` where none are held. */
+const knownChildren = (row: CallRow, state: TreeState): readonly CallRow[] | undefined =>
+  sentChildren(row) ? row.rows : state.branches.get(row.key)?.rows;
+
 /** The row keyed `key` in `rows`, walking read branches too; `null` for none. */
 export function rowByKey(rows: readonly CallRow[], state: TreeState, key: string): CallRow | null {
   for (const one of rows) {
     if (one.key === key) return one;
-    const below = sentChildren(one) ? one.rows : state.branches.get(one.key)?.rows;
+    const below = knownChildren(one, state);
     if (below !== undefined) {
       const found = rowByKey(below, state, key);
       if (found !== null) return found;
@@ -233,12 +237,10 @@ export function rowByKey(rows: readonly CallRow[], state: TreeState, key: string
  * a branch read is needed, `[]` for a leaf, a line or a source that reads no branch.
  */
 export function childrenOf(row: CallRow, state: TreeState): readonly CallRow[] | undefined {
-  if (sentChildren(row)) return row.rows;
+  const held = knownChildren(row, state);
+  if (held !== undefined) return held;
   if (row.line !== undefined || row.unsent === undefined) return [];
-  const branch = state.branches.get(row.key);
-  if (branch?.rows !== undefined) return branch.rows;
-  if (branch?.none === true) return [];
-  return undefined;
+  return state.branches.get(row.key)?.none === true ? [] : undefined;
 }
 
 /**
