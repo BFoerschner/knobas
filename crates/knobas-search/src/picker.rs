@@ -1384,13 +1384,14 @@ pub const CHANGED_SQL: &str = changed_sql!();
 
 macro_rules! changed_sql {
     () => {
-        "select f.entity_id, f.was, f.was_updated_at, i.kind, i.source_id, i.title, i.item_updated_at
+        "with kept_out as materialized (select u.source_id, u.kind from sync.unsearchable_kinds() u)
+select f.entity_id, f.was, f.was_updated_at, i.kind, i.source_id, i.title, i.item_updated_at
   from (select distinct on (c.entity_id) c.entity_id, c.was, c.was_updated_at
           from sync.name_change c
          where not pg_visible_in_snapshot(c.xid, $1::pg_snapshot)
          order by c.entity_id, c.seq) f
   left join sync.item i on i.entity_id = f.entity_id
-                       and not exists (select from sync.unsearchable_kinds() u
+                       and not exists (select from kept_out u
                                         where u.source_id = i.source_id and u.kind = i.kind)"
     };
 }
