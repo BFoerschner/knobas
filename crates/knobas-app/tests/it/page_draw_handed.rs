@@ -340,8 +340,9 @@ async fn an_item_address_s_held_answer_gives_way_only_to_a_change_of_the_item_or
     let address = transfer(&key);
     // Its kept trace tombstoned before the read, so the next sync brings it
     // back under the transfer.
-    sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
+    sqlx::query("update knobas.entity set deleted_at = $2 where id = $1")
         .bind(format!("yard:trace:{key}"))
+        .bind(noon())
         .execute(&yard.pool)
         .await
         .unwrap();
@@ -389,6 +390,35 @@ async fn an_item_address_s_held_answer_gives_way_only_to_a_change_of_the_item_or
     assert!(
         yard.first(&address).await.drawn,
         "a change to the item sets it aside"
+    );
+
+    // The next sync writes the yard's item and trace back over the rewording.
+    yard.read(&address).await;
+    yard.full_sync().await;
+    assert!(
+        yard.first(&address).await.drawn,
+        "a sync that changed the item and its child sets it aside"
+    );
+
+    // A second trace under the transfer, as a source's new child arrives.
+    yard.read(&address).await;
+    assert!(!yard.first(&address).await.drawn, "held after the read");
+    let added = sqlx::query(
+        "with made as (insert into knobas.entity (id, kind) values ($1 || '-again', 'trace')
+                       returning id)
+         insert into sync.item (entity_id, source_id, kind, payload)
+         select made.id, 'yard', 'trace', i.payload
+           from made, sync.item i
+          where i.entity_id = $1",
+    )
+    .bind(format!("yard:trace:{key}"))
+    .execute(&yard.pool)
+    .await
+    .unwrap();
+    assert_eq!(added.rows_affected(), 1);
+    assert!(
+        yard.first(&address).await.drawn,
+        "a child added sets it aside"
     );
 }
 
