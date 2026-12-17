@@ -111,8 +111,8 @@ const heard = () =>
 const tabbableKeys = () => items().filter((one) => one.tabIndex === 0).map((one) => one.dataset["key"]);
 const press = (el: Element, init: MouseEventInit = {}) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...init }));
 const key = (el: Element, name: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
-const settle = async () => {
-  for (let n = 0; n < 4; n += 1) {
+const settle = async (rounds = 4) => {
+  for (let n = 0; n < rounds; n += 1) {
     await tick();
     await Promise.resolve();
   }
@@ -170,9 +170,9 @@ test("a press on a row's chip opens its address; a press anywhere else on the ro
   expect(opened).toEqual(["#/page/yard/transfer/feeder-1"]);
 });
 
-test("modified and middle presses fold nothing (#3026)", () => {
+test("modified (other than Alt alone) and middle presses fold nothing (#3026, #3038)", () => {
   draw();
-  for (const mod of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) {
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { ctrlKey: true, altKey: true }, { button: 1 }]) {
     press(item("feeder-1"), mod);
     flushSync();
     expect(item("feeder-1").getAttribute("aria-expanded"), JSON.stringify(mod)).toBe("true");
@@ -418,4 +418,207 @@ test("a press that leaves keeps the tree anchored in its scroller across both th
   await settle();
   expect(target.scrollTop).toBe(110);
   expect(keep.anchor).toBeNull();
+});
+
+test("Alt+click folds an open row and all below it, and on a chip opens no address (#3038)", () => {
+  const keep = new TreeKeep();
+  draw(hostWith(keep));
+  expect(heard()).toEqual(["1-rail-1", "2-feeder-1", "3-reefer-2 *", "4+reefer-2/boxes", "3+reefer-3", "2+feeder-2"]);
+
+  // Alt+click on feeder-1's chip folds feeder-1 and reefer-2 under it without opening feeder-1's link.
+  press(item("feeder-1").querySelector(".tf-cchip")!, { altKey: true });
+  flushSync();
+  expect(opened).toEqual([]);
+  expect(heard()).toEqual(["1-rail-1", "2+feeder-1", "2+feeder-2"]);
+
+  // Plain-clicking feeder-1 back open shows reefer-2 was folded too.
+  press(item("feeder-1"));
+  flushSync();
+  expect(heard()).toEqual(["1-rail-1", "2-feeder-1", "3+reefer-2 *", "3+reefer-3", "2+feeder-2"]);
+});
+
+test("Alt+click on a folded row opens its whole subtree, reading unsent branches once and keeping folds under watch (#3038)", async () => {
+  let landBoxes: (rows: CallRow[]) => void = () => {};
+  answer = (key) => {
+    if (key === "reefer-2/boxes") return new Promise((resolve) => (landBoxes = resolve));
+    if (key === "reefer-3") return Promise.resolve([{ key: "reefer-3/box-1", chip: chip("Reefer lane", "Weigh box", null) }]);
+    return Promise.resolve([]);
+  };
+  const keep = new TreeKeep();
+  const host = hostWith(keep);
+  draw(host);
+  // Fold feeder-1 subtree first.
+  press(item("feeder-1"), { altKey: true });
+  flushSync();
+  expect(heard()).toEqual(["1-rail-1", "2+feeder-1", "2+feeder-2"]);
+
+  // Alt+click feeder-1 again: opens feeder-1, reefer-2, reefer-3 (BFS depth 1), then reefer-2/boxes (depth 2, reading).
+  press(item("feeder-1").querySelector(".tf-cchip")!, { altKey: true });
+  await settle();
+  expect(opened).toEqual([]);
+  expect(words(tree())).toContain("Reading its 130 children…");
+  landBoxes([{ key: "box-1", chip: chip("Reefer lane", "Weigh box", null) }]);
+  await settle();
+  expect(asked).toEqual(["reefer-3", "reefer-2/boxes"]);
+  expect(heard()).toEqual(["1-rail-1", "2-feeder-1", "3-reefer-2 *", "4-reefer-2/boxes", "5 box-1", "3-reefer-3", "4 reefer-3/box-1", "2+feeder-2"]);
+
+  // Watch redraw preserves what Alt+click opened.
+  draw(host, { type: "call_tree", rows: structuredClone(ROWS) });
+  expect(heard()).toEqual(["1-rail-1", "2-feeder-1", "3-reefer-2 *", "4-reefer-2/boxes", "5 box-1", "3-reefer-3", "4 reefer-3/box-1", "2+feeder-2"]);
+
+  // Alt+click fold then Alt+click open does not re-read branches already read.
+  press(item("feeder-1"), { altKey: true });
+  flushSync();
+  press(item("feeder-1"), { altKey: true });
+  await settle();
+  expect(asked).toEqual(["reefer-3", "reefer-2/boxes"]);
+  expect(heard()).toEqual(["1-rail-1", "2-feeder-1", "3-reefer-2 *", "4-reefer-2/boxes", "5 box-1", "3-reefer-3", "4 reefer-3/box-1", "2+feeder-2"]);
+});
+
+test("Alt+click respects LAZY_FETCH_CAP and leaves rows past the cap folded, and shows Try again on failure (#3038)", async () => {
+  const many: ViewBlock = {
+    type: "call_tree",
+    rows: [
+      {
+        key: "top",
+        here: true,
+        chip: chip("Rail lane", "Discharge", "transfer/top"),
+        rows: Array.from({ length: 10 }, (_, n) => ({
+          key: `child-${n + 1}`,
+          chip: chip("Feeder lane", "Load", `transfer/child-${n + 1}`),
+          unsent: { count: 1 },
+        })),
+      },
+    ],
+  };
+  answer = (key) => (key === "child-2" ? Promise.reject(new Error("boom")) : Promise.resolve([{ key: `${key}/leaf`, chip: chip("Reefer lane", "Restow", null) }]));
+  const keep = new TreeKeep();
+  draw(hostWith(keep), many);
+  // Fold top first so Alt+click opens it and its children.
+  press(item("top"));
+  flushSync();
+  press(item("top"), { altKey: true });
+  await settle(16);
+  expect(asked).toHaveLength(8);
+  // First 8 children opened (child-2 shows Try again); 9 and 10 stayed folded.
+  expect(item("child-1").getAttribute("aria-expanded")).toBe("true");
+  expect(item("child-2").getAttribute("aria-expanded")).toBe("true");
+  expect(words(tree())).toContain("Could not read them: boom");
+  expect(item("child-8").getAttribute("aria-expanded")).toBe("true");
+  expect(item("child-9").getAttribute("aria-expanded")).toBe("false");
+  expect(item("child-10").getAttribute("aria-expanded")).toBe("false");
+});
+
+test("Alt+click respects TREE_EXPAND_CAP and leaves expandable rows past 500 folded (#3038)", async () => {
+  const wide: ViewBlock = {
+    type: "call_tree",
+    rows: [
+      {
+        key: "root",
+        here: true,
+        chip: chip("Rail lane", "Discharge", "transfer/root"),
+        rows: Array.from({ length: 505 }, (_, n) => ({
+          key: `branch-${n + 1}`,
+          chip: chip("Feeder lane", "Load", null),
+          rows: [{ key: `leaf-${n + 1}`, chip: chip("Reefer lane", "Restow", null) }],
+        })),
+      },
+    ],
+  };
+  const keep = new TreeKeep();
+  draw(hostWith(keep), wide);
+  press(item("root"));
+  flushSync();
+  press(item("root"), { altKey: true });
+  await settle();
+  // root + 499 branches = 500 opened; branch-500..505 stay folded.
+  expect(item("branch-499").getAttribute("aria-expanded")).toBe("true");
+  expect(item("branch-500").getAttribute("aria-expanded")).toBe("false");
+  expect(item("branch-505").getAttribute("aria-expanded")).toBe("false");
+});
+
+test("Alt+click on a leaf or line row only takes the keys and opens no address (#3038)", () => {
+  const leafBlock: ViewBlock = {
+    type: "call_tree",
+    rows: [
+      { key: "lost", line: "What started it is no longer in the yard" },
+      {
+        key: "top",
+        here: true,
+        chip: chip("Rail lane", "Discharge", "transfer/top"),
+        rows: [{ key: "leaf", chip: chip("Feeder lane", "Load", "transfer/leaf"), state: { word: "done", tone: "ok" } }],
+      },
+    ],
+  };
+  draw(hostWith(new TreeKeep()), leafBlock);
+  press(item("leaf").querySelector(".tf-cchip")!, { altKey: true });
+  flushSync();
+  expect(opened).toEqual([]);
+  expect(tabbableKeys()).toEqual(["leaf"]);
+  press(item("lost"), { altKey: true });
+  flushSync();
+  expect(tabbableKeys()).toEqual(["lost"]);
+});
+
+test("a row with below draws a toned mark after its state, both folded and open, and updates in place under the watch (#3039)", () => {
+  const keep = new TreeKeep();
+  const host = hostWith(keep);
+  const withBelow = (below: CallRow["below"]): ViewBlock => ({
+    type: "call_tree",
+    rows: [
+      {
+        key: "rail-1",
+        here: true,
+        chip: chip("Rail lane", "Discharge", "transfer/rail-1"),
+        state: { word: "done", tone: "ok" },
+        ...(below !== undefined ? { below } : {}),
+        rows: [
+          {
+            key: "feeder-1",
+            chip: chip("Feeder lane", "Load", "transfer/feeder-1"),
+            state: { word: "done", tone: "ok" },
+            ...(below !== undefined ? { below } : {}),
+            unsent: { count: 2 },
+          },
+          {
+            key: "feeder-2",
+            chip: chip("Feeder lane", "Load", "transfer/feeder-2"),
+            state: { word: "done", tone: "ok" },
+          },
+        ],
+      },
+    ],
+  });
+  draw(host, withBelow({ word: "1 aborted under it", tone: "err" }));
+  // Drawn on open row (rail-1) and folded unsent row (feeder-1), absent on feeder-2.
+  for (const k of ["rail-1", "feeder-1"]) {
+    const rowEl = item(k);
+    const mark = rowEl.querySelector(".tf-ctree-below")!;
+    expect(mark).not.toBeNull();
+    expect(mark.classList.contains("tf-err")).toBe(true);
+    expect(mark.getAttribute("role")).toBe("img");
+    expect(mark.getAttribute("title")).toBe("1 aborted under it");
+    expect(mark.getAttribute("aria-label")).toBe("1 aborted under it");
+    // Positioned after the row's own state glyph and before its chip.
+    const kids = [...rowEl.children];
+    const stateIdx = kids.findIndex((el) => el.classList.contains("tf-rg"));
+    const belowIdx = kids.indexOf(mark);
+    const chipIdx = kids.findIndex((el) => el.classList.contains("tf-cchip") || el.classList.contains("tf-ctree-go"));
+    expect(belowIdx).toBeGreaterThan(stateIdx);
+    expect(chipIdx).toBeGreaterThan(belowIdx);
+  }
+  expect(item("feeder-2").querySelector(".tf-ctree-below")).toBeNull();
+
+  // Under the watch, redrawn in place without changing folds.
+  draw(host, withBelow({ word: "waiting for recovery under it", tone: "warn" }));
+  const updated = item("rail-1").querySelector(".tf-ctree-below")!;
+  expect(updated.classList.contains("tf-warn")).toBe(true);
+  expect(updated.getAttribute("title")).toBe("waiting for recovery under it");
+  expect(updated.getAttribute("aria-label")).toBe("waiting for recovery under it");
+  expect(item("rail-1").getAttribute("aria-expanded")).toBe("true");
+  expect(item("feeder-1").getAttribute("aria-expanded")).toBe("false");
+
+  // Once cleared under the watch, the mark disappears in place.
+  draw(host, withBelow(undefined));
+  expect(item("rail-1").querySelector(".tf-ctree-below")).toBeNull();
 });

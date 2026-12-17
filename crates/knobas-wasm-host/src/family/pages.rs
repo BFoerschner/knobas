@@ -179,6 +179,16 @@ pub(crate) const FORM_PROPOSAL_FROM: Version = Version {
     patch: 0,
 };
 
+/// The version from which a call tree row carries a `below` state (#3039): a
+/// component built [`Version::before`] it has every row's `below` dropped
+/// ([`trim_call_rows`]), in views and branch reads alike, so its tree draws
+/// as before.
+pub(crate) const CALL_TREE_BELOW_FROM: Version = Version {
+    major: 1,
+    minor: 19,
+    patch: 0,
+};
+
 /// The version from which a custom role's page is read (#2725): a
 /// component built [`Version::before`] it has every claim's page dropped.
 /// The one place 1.9.0 is spelled for that gate.
@@ -492,10 +502,14 @@ pub(crate) async fn page_branch(
             (instance, address, key)
         })
         .await?;
-    source.decode_named(
+    let mut rows: Option<Vec<knobas_source::call_tree::CallRow>> = source.decode_named(
         answer.map_err(convert::error_from(source.needles()))?,
         "a call tree's branch",
-    )
+    )?;
+    if let Some(rows) = &mut rows {
+        trim_call_rows(source.adapter().version(), rows);
+    }
+    Ok(rows)
 }
 
 /// `view`, `source`'s answer, held to its version ([`trim_view`]): what
@@ -528,12 +542,32 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     trim_forms(version, view);
     trim_narrowing(version, view);
     trim_way_in(version, view);
+    if version.before(CALL_TREE_BELOW_FROM) {
+        view.each_block_mut(|block| {
+            if let Block::CallTree { rows } = block {
+                trim_call_rows(version, rows);
+            }
+        });
+    }
     if version.before(WAY_IN_FROM) {
         view.each_block_mut(|block| {
             if let Block::Table { rows, .. } = block {
                 trim_rows(version, rows);
             }
         });
+    }
+}
+
+/// Drop from `rows` what a component built against `version` could not have
+/// sent on a call tree row: before [`CALL_TREE_BELOW_FROM`] (#3039), every
+/// row's `below` state, recursively, in views and branch reads alike.
+pub(crate) fn trim_call_rows(version: Version, rows: &mut [knobas_source::call_tree::CallRow]) {
+    if !version.before(CALL_TREE_BELOW_FROM) {
+        return;
+    }
+    for row in rows {
+        row.below = None;
+        trim_call_rows(version, &mut row.rows);
     }
 }
 
@@ -1854,5 +1888,68 @@ mod tests {
         let mut kept = proposed();
         trim_view(FORM_PROPOSAL_FROM, &mut kept);
         assert_eq!(kept, proposed());
+    }
+
+    /// A component built before 1.19.0 (`CALL_TREE_BELOW_FROM`, #3039) has
+    /// every call tree row's `below` state dropped, recursively, in both a
+    /// view and a branch read; a 1.19.0 component keeps it.
+    #[test]
+    fn a_component_before_1_19_drops_call_tree_below_states() {
+        let tree_rows = || {
+            let wire = serde_json::json!([
+                {
+                    "key": "rail-1",
+                    "chip": { "context": "Rail lane", "name": "Discharge", "path": "transfer/rail-1" },
+                    "state": { "word": "done", "tone": "ok" },
+                    "below": { "word": "1 failed under it", "tone": "err" },
+                    "rows": [
+                        {
+                            "key": "feeder-1",
+                            "here": true,
+                            "chip": { "context": "Feeder lane", "name": "Load", "path": "transfer/feeder-1" },
+                            "state": { "word": "done", "tone": "ok" },
+                            "below": { "word": "1 failed under it", "tone": "err" },
+                            "unsent": { "count": 2 }
+                        }
+                    ]
+                }
+            ]);
+            serde_json::from_value::<Vec<knobas_source::call_tree::CallRow>>(wire)
+                .expect("call tree rows")
+        };
+        let tree_view = || {
+            SourceView::new(vec![knobas_source::view::ViewSection {
+                id: "page".into(),
+                title: "Overview".into(),
+                count: None,
+                deferred: false,
+                blocks: vec![knobas_source::view::Block::CallTree { rows: tree_rows() }],
+            }])
+        };
+        let older = Version {
+            major: 1,
+            minor: 18,
+            patch: 0,
+        };
+        let mut trimmed_view = tree_view();
+        trim_view(older, &mut trimmed_view);
+        let knobas_source::view::Block::CallTree { rows } = trimmed_view.every_block()[0] else {
+            panic!("a call tree block");
+        };
+        assert_eq!(rows[0].below, None);
+        assert_eq!(rows[0].rows[0].below, None);
+
+        let mut trimmed_branch = tree_rows();
+        trim_call_rows(older, &mut trimmed_branch);
+        assert_eq!(trimmed_branch[0].below, None);
+        assert_eq!(trimmed_branch[0].rows[0].below, None);
+
+        let mut kept_view = tree_view();
+        trim_view(CALL_TREE_BELOW_FROM, &mut kept_view);
+        assert_eq!(kept_view, tree_view());
+
+        let mut kept_branch = tree_rows();
+        trim_call_rows(CALL_TREE_BELOW_FROM, &mut kept_branch);
+        assert_eq!(kept_branch, tree_rows());
     }
 }

@@ -58,6 +58,13 @@ pub struct CallRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub state: Option<CallState>,
+    /// The loudest state of what stands under this row, sent or not, apart
+    /// from its own `state` (#3039, 1.19.0): a word and a tone, drawn as a
+    /// small mark after the row's own state. Left out where nothing under it
+    /// needs saying.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub below: Option<CallState>,
     /// Up to [`QUIET_MOST`] values drawn quiet after it, in order: text, a
     /// monospaced id, a number, an instant, a length, a size. Left out when
     /// empty.
@@ -120,6 +127,7 @@ impl CallRow {
             chip: None,
             line: Some(line.into()),
             state: None,
+            below: None,
             quiet: Vec::new(),
             rows: Vec::new(),
             unsent: None,
@@ -143,8 +151,9 @@ impl CallRow {
 /// children gone since the tree was sent); at most [`ROWS_MOST`], counted through every level;
 /// each key not blank and apart from every other; each row a chip held by
 /// [`Chip::check`] on `keys` or a line with words, never both and never
-/// neither; a line with no state, no quiet value, no children and no
-/// `here`; a state worded; at most [`QUIET_MOST`] quiet values, each text, a
+/// neither; a line with no state, no `below`, no quiet value, no children
+/// and no `here`; a state and a `below` state each worded; at most
+/// [`QUIET_MOST`] quiet values, each text, a
 /// monospaced id, a number, an instant in RFC 3339, a length or a size,
 /// text not blank; children sent or unsent, never both, an unsent count
 /// never 0; and exactly one row `here` where `here` is true, none where it
@@ -220,14 +229,15 @@ fn check_row(on: &str, row: &CallRow, keys: &[String]) -> Result<(), String> {
                 return Err(format!("{at} has a blank line"));
             }
             if row.state.is_some()
+                || row.below.is_some()
                 || !row.quiet.is_empty()
                 || !row.rows.is_empty()
                 || row.unsent.is_some()
                 || row.here
             {
                 return Err(format!(
-                    "{at} is a line, yet has a state, a quiet value, children or `here`: a line \
-                     says only what isn't known"
+                    "{at} is a line, yet has a state, a `below` state, a quiet value, children or \
+                     `here`: a line says only what isn't known"
                 ));
             }
         }
@@ -239,6 +249,16 @@ fn check_row(on: &str, row: &CallRow, keys: &[String]) -> Result<(), String> {
     {
         return Err(format!(
             "{at} has a state with no word: leave the state out where there is none"
+        ));
+    }
+    if row
+        .below
+        .as_ref()
+        .is_some_and(|below| below.word.trim().is_empty())
+    {
+        return Err(format!(
+            "{at} has a `below` state with no word: leave `below` out where nothing under it \
+             needs saying"
         ));
     }
     if row.quiet.len() > QUIET_MOST {
@@ -353,6 +373,10 @@ mod tests {
         ];
         here.rows = vec![group];
         let mut top = CallRow::of("a", chip("order"));
+        top.below = Some(CallState {
+            word: "1 failed under it".into(),
+            tone: Tone::Err,
+        });
         top.rows = vec![here, CallRow::line("a/gone", "no longer on the server")];
         vec![top]
     }
@@ -368,6 +392,9 @@ mod tests {
         let wire = serde_json::to_value(&rows).unwrap();
         assert_eq!(wire[0].get("unsent"), None);
         assert_eq!(wire[0].get("here"), None);
+        assert_eq!(wire[0]["below"]["word"], "1 failed under it");
+        assert_eq!(wire[0]["below"]["tone"], "err");
+        assert_eq!(wire[0]["rows"][0].get("below"), None);
         assert_eq!(wire[0]["rows"][0]["here"], true);
         assert_eq!(wire[0]["rows"][0]["rows"][0]["unsent"]["count"], 130);
         assert_eq!(wire[0]["rows"][1]["line"], "no longer on the server");
@@ -427,8 +454,21 @@ mod tests {
                 Box::new(|rows| rows[0].rows[1].unsent = Some(Unsent { count: None })),
             ),
             (
+                "is a line, yet",
+                Box::new(|rows| {
+                    rows[0].rows[1].below = Some(CallState {
+                        word: "1 failed under it".into(),
+                        tone: Tone::Err,
+                    });
+                }),
+            ),
+            (
                 "no word",
                 Box::new(|rows| rows[0].rows[0].state.as_mut().unwrap().word = String::new()),
+            ),
+            (
+                "`below` state with no word",
+                Box::new(|rows| rows[0].below.as_mut().unwrap().word = " ".into()),
             ),
             (
                 "3 quiet values",

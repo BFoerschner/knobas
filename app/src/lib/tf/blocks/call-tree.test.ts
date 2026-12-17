@@ -5,7 +5,7 @@
 import { describe, expect, test } from "vitest";
 
 import type { CallRow, Chip } from "../../ipc/entity";
-import { EMPTY_TREE, landed, lineKey, marked, onKey, placed, reading, toggled, toRead, visible, wayTo, wayToPath, type Line, type TreeState } from "./call-tree";
+import { EMPTY_TREE, childrenOf, foldedSubtree, isExpandable, landed, lineKey, marked, onKey, placed, reading, rowByKey, toggled, toRead, visible, wayTo, wayToPath, type Line, type TreeState } from "./call-tree";
 
 const chip = (lane: string, key: string, count: number | null = null): Chip => ({ context: lane, name: "Move", count, path: count === null ? `transfer/${key}` : null });
 const row = (key: string, more: Partial<CallRow> = {}): CallRow => ({ key, chip: chip(key.split("-")[0]!, key), ...more });
@@ -336,5 +336,46 @@ describe("moving the mark on a jump (#3035)", () => {
     expect(afterSource.open).toEqual(onFeeder.open);
     expect(keysOf(visible(feederTree(), afterSource))).toContain("reefer-2/boxes");
     expect(keysOf(visible(feederTree(), afterSource))).toContain("reefer-9");
+  });
+});
+
+describe("subtree folding and traversal (#3038)", () => {
+  test("foldedSubtree folds a row and every open descendant, sent and read, without dropping read branches", () => {
+    let state = placed(EMPTY_TREE, reeferTree());
+    state = toggled(state, "feeder-2", true);
+    state = landed(reading(state, "feeder-2"), "feeder-2", { rows: [row("reefer-9", { rows: [row("box-1")] })] });
+    state = toggled(state, "reefer-9", true);
+    state = toggled(state, "reefer-2/boxes", true);
+    state = landed(reading(state, "reefer-2/boxes"), "reefer-2/boxes", { rows: [row("box-a")] });
+
+    const folded = foldedSubtree(reeferTree(), state, "feeder-1");
+    expect(folded.open.has("rail-1")).toBe(true);
+    expect(folded.open.has("feeder-1")).toBe(false);
+    expect(folded.open.has("reefer-2")).toBe(false);
+    expect(folded.open.has("reefer-2/boxes")).toBe(false);
+    // Sibling branch stays untouched, and read branches remain cached.
+    expect(folded.open.has("feeder-2")).toBe(true);
+    expect(folded.open.has("reefer-9")).toBe(true);
+    expect(folded.branches.has("reefer-2/boxes")).toBe(true);
+
+    // Folding rail-1 closes the read branch descendants too.
+    const allFolded = foldedSubtree(reeferTree(), folded, "rail-1");
+    expect([...allFolded.open]).toEqual([]);
+    expect(allFolded.branches.has("feeder-2")).toBe(true);
+  });
+
+  test("rowByKey and childrenOf resolve sent rows, cached branches, unsent rows, and leaves", () => {
+    let state = placed(EMPTY_TREE, reeferTree());
+    expect(rowByKey(reeferTree(), state, "feeder-2")?.key).toBe("feeder-2");
+    expect(childrenOf(rowByKey(reeferTree(), state, "feeder-1")!, state)?.map((r) => r.key)).toEqual(["reefer-2", "reefer-3"]);
+    expect(childrenOf(rowByKey(reeferTree(), state, "feeder-2")!, state)).toBeUndefined();
+    expect(isExpandable(rowByKey(reeferTree(), state, "feeder-2")!)).toBe(true);
+    expect(isExpandable({ key: "lost", line: "Gone" })).toBe(false);
+
+    // Once read, childrenOf returns the cached rows instead of undefined.
+    state = landed(reading(state, "feeder-2"), "feeder-2", { rows: [row("reefer-9")] });
+    expect(rowByKey(reeferTree(), state, "reefer-9")?.key).toBe("reefer-9");
+    expect(childrenOf(rowByKey(reeferTree(), state, "feeder-2")!, state)?.map((r) => r.key)).toEqual(["reefer-9"]);
+    expect(childrenOf(rowByKey(reeferTree(), state, "reefer-9")!, state)).toEqual([]);
   });
 });

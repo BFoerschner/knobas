@@ -6072,6 +6072,10 @@ mod tests {
                         word: "done".into(),
                         tone: Tone::Ok,
                     }),
+                    below: Some(crate::call_tree::CallState {
+                        word: "1 failed under it".into(),
+                        tone: Tone::Err,
+                    }),
                     quiet: vec![ViewValue::Instant {
                         at: "2026-12-15T09:00:00Z".into(),
                     }],

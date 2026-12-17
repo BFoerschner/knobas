@@ -417,6 +417,13 @@ line?: string,
  */
 state?: CallState, 
 /**
+ * The loudest state of what stands under this row, sent or not, apart
+ * from its own `state` (#3039, 1.19.0): a word and a tone, drawn as a
+ * small mark after the row's own state. Left out where nothing under it
+ * needs saying.
+ */
+below?: CallState, 
+/**
  * Up to [`QUIET_MOST`] values drawn quiet after it, in order: text, a
  * monospaced id, a number, an instant, a length, a size. Left out when
  * empty.

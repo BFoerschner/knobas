@@ -197,6 +197,9 @@ a.tf-cchip:hover { border-color: var(--ink-2); }
 .tf-ctree .tf-pi[aria-current="page"] .tf-rg { --rg-x: var(--sel-row); }
 .tf-ctree .tf-pi[aria-current="page"] :is(.tf-rg-muted, .tf-rg-none) { color: inherit; opacity: .7; }
 .tf-ctree .tf-pi[aria-current="page"] .tf-pi-when { color: inherit; opacity: .8; }
+/* A loud state under the row (#3039): a small dot in its tone after the row's own state. */
+.tf-ctree-below { width: 7px; height: 7px; }
+.tf-ctree .tf-pi[aria-current="page"] .tf-ctree-below.tf-muted { background: currentColor; opacity: .7; }
 /* Its quiet values after it, at the row's end: a time and a length, in the second ink. */
 .tf-ctree-quiet { gap: 10px; }
 /* What isn't known, on a row of its own: muted and slanted, no chevron. */

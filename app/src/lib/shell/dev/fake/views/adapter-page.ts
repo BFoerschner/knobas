@@ -1272,13 +1272,39 @@ const startedAt = (i: number): number[] => (STARTS[i % 9] ?? []).map((m) => i - 
 /** The transfer at place `i` in `held`, the log; `undefined` where the log holds none there (past its end, deleted). */
 const heldAt = (held: readonly Transfer[], i: number) => held.find((one) => one.row.key === keyAt(i, LANES[i % 3]!.split(" ")[0]!.toLowerCase()));
 
+/** Every strict descendant transfer of `one` held in `held`. */
+function descendantsOf(one: Transfer, held: readonly Transfer[]): Transfer[] {
+  const i = placeOf(one.row.key);
+  if (i === null) return [];
+  const out: Transfer[] = [];
+  for (const at of startedAt(i)) {
+    const child = heldAt(held, at);
+    if (child !== undefined) {
+      out.push(child, ...descendantsOf(child, held));
+    }
+  }
+  return out;
+}
+
+/** The loudest state among all strict descendant transfers of `one` (#3039): `failed` (`err`) over `waiting` (`warn`). */
+function belowOf(one: Transfer, held: readonly Transfer[]): CallRow["below"] {
+  const all = descendantsOf(one, held);
+  const failed = all.filter((t) => t.state === "failed").length;
+  if (failed > 0) return { word: `${failed} failed under it`, tone: "err" };
+  const waiting = all.filter((t) => t.state === "waiting").length;
+  if (waiting > 0) return { word: `${waiting} waiting under it`, tone: "warn" };
+  return undefined;
+}
+
 /** The row of `one`: its lane and flow as the chip, leading to its address; its state; when it started and how long it took. */
-function callRow(one: Transfer): CallRow {
+function callRow(one: Transfer, held: readonly Transfer[]): CallRow {
   const took = one.row.cells.find((cell) => cell?.type === "duration");
+  const below = belowOf(one, held);
   return {
     key: one.row.key,
     chip: { context: LANES.find((lane) => lane.toLowerCase().startsWith(one.lane))!, name: one.about.flow, count: null, path: `transfer/${one.row.key}` },
     state: { word: one.state, tone: TONE[one.state] },
+    ...(below !== undefined ? { below } : {}),
     quiet: [{ type: "instant", at: spelled(one.started) }, ...(took === undefined || took === null ? [] : [took])],
   };
 }
@@ -1297,7 +1323,7 @@ function childRows(one: Transfer, held: readonly Transfer[]): CallRow[] {
     .flatMap((at) => heldAt(held, at) ?? [])
     .map((child) => {
       const n = childRows(child, held).length;
-      return n === 0 ? callRow(child) : unsentRow(callRow(child), n);
+      return n === 0 ? callRow(child, held) : unsentRow(callRow(child, held), n);
     });
 }
 
@@ -1307,7 +1333,7 @@ function childRows(one: Transfer, held: readonly Transfer[]): CallRow[] {
  * unsent. Where what started one on the way is no longer in the log, a line says so above the rest.
  */
 function callTreeOf(found: Transfer, held: readonly Transfer[]): ViewBlock {
-  let below: CallRow = { ...callRow(found), here: true };
+  let below: CallRow = { ...callRow(found, held), here: true };
   const own = childRows(found, held);
   if (own.length > 0) below.rows = own;
   let lost = false;
@@ -1319,7 +1345,7 @@ function callTreeOf(found: Transfer, held: readonly Transfer[]): ViewBlock {
     }
     const key = below.key;
     const rows = childRows(above, held).map((child) => (child.key === key ? below : child));
-    below = { ...callRow(above), rows };
+    below = { ...callRow(above, held), rows };
   }
   return { type: "call_tree", rows: [...(lost ? [{ key: `${found.row.key}/lost`, line: CALLS_GONE }] : []), below] };
 }
