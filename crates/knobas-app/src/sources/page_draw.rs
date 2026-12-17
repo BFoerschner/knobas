@@ -36,44 +36,27 @@ pub(crate) fn kinds(source: &dyn Source, role: &str) -> Vec<String> {
 }
 
 /// When the items of source `source_id` last changed in the mirror: the
-/// newest write, stamp or tombstone of any of them, by a run or a refresh.
-/// A run stamps every item it sees, changed or not (`ITEM_STAMP` in
-/// `knobas-sync`), and the mirror keeps no instant of a change alone, so
-/// this is when a run or a refresh last saw any of them: a held read older
-/// than that gives way to the draw, which is never older than the read it
-/// replaces (as a held tree read gives way to the sync that saw its head,
-/// ADR-0042's note of 2026-11-29). `None` for a source the mirror holds
-/// nothing of, or a failed read.
+/// stamp the sync keeps per source (#3054,
+/// [`knobas_sync::source_changed`]), moved by a run or a refresh that wrote,
+/// tombstoned or expired one of them, and not by one that only saw what the
+/// mirror holds. A held read older than that gives way to the draw, which
+/// is never older than the read it replaces (as a held tree read gives way
+/// to the sync that saw its head, ADR-0042's note of 2026-11-29). `None`
+/// for a source never changed since the stamp was kept, or a failed read.
 ///
-/// `caught` are the items a watch's catch-up refreshed, each with the
-/// instant it left the item stamped at (#2770): what such a refresh brought
-/// the read before it already showed, so an item still at that stamp is no
-/// change after the read. Stamped again since, it counts.
+/// `caught` is what a watch's catch-up left the stamp at (#2770): what
+/// such a refresh brought the read before it already showed, so while the
+/// stamp is still the one it left, the stamp from before it is the change.
 pub(crate) async fn changed_at(
     pool: &PgPool,
     source_id: &str,
-    caught: &[(String, DateTime<Utc>)],
+    caught: Option<super::catch_up::SourceCaught>,
 ) -> Option<DateTime<Utc>> {
-    let (ids, stamps): (Vec<&str>, Vec<DateTime<Utc>>) = caught
-        .iter()
-        .map(|(entity, stamp)| (entity.as_str(), *stamp))
-        .unzip();
-    sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
-        "select max(greatest(i.synced_at, e.deleted_at))
-           from sync.item i join knobas.entity e on e.id = i.entity_id
-          where i.source_id = $1
-            and not exists (
-                  select 1 from unnest($2::text[], $3::timestamptz[]) c(id, at)
-                   where c.id = i.entity_id
-                     and c.at = greatest(i.synced_at, e.deleted_at))",
-    )
-    .bind(source_id)
-    .bind(&ids)
-    .bind(&stamps)
-    .fetch_one(pool)
-    .await
-    .ok()
-    .flatten()
+    let stamp = knobas_sync::source_changed::at(pool, source_id)
+        .await
+        .ok()
+        .flatten();
+    super::catch_up::SourceCaught::read(caught, stamp)
 }
 
 /// When source `source_id` last synced: the end of its newest run that
@@ -90,49 +73,49 @@ pub(crate) async fn synced_at(pool: &PgPool, source_id: &str) -> Option<DateTime
 }
 
 /// The live records of `kinds` of source `source_id`, newest first (by
-/// the item's own instant, else when the sync wrote it), at most
+/// the item's own instant, else when the sync last wrote it), at most
 /// [`PAGE_DRAW_RECORDS`] of each kind: what a page draw is handed. Capped
 /// per kind (#2823), so a kind of few items, such as the scenarios a busy
 /// server's processes run under, is handed whole however many newer items
 /// another kind has. Empty on a failed read, which draws nothing.
 ///
-/// One query per kind, merged here, rather than one `lateral` over the
-/// kinds: a kind bound as a value is planned for its own rows, so a kind of
-/// few items is read through `item_ticket_brief_idx` and a busy one as the
-/// single query read every kind before #2823, with the newest rows sorted
-/// first and only those looked up in `knobas.entity`. A `lateral` takes the
-/// kind as a parameter it can't plan for: on a mirror of 1.5 M items it
-/// scanned `sync.item` and the whole of `knobas.entity` once per kind, with
-/// twice the buffers of the query before it.
+/// One query per kind, the kinds read at once, merged here (#3054). Each is
+/// read through `item_kind_newest_idx` (migration `0113`) in the order it
+/// is handed, so a kind of 300,000 items costs its newest 1,000 rows and
+/// their entities, with no sort. The fallback instant is `changed_at`, when
+/// the sync last wrote the row, not `synced_at`, which every run moves and
+/// no index holds (migration `0064`).
 pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) -> Vec<PageRecord> {
     let limit = i64::try_from(PAGE_DRAW_RECORDS).unwrap_or(i64::MAX);
-    let mut drawn: Vec<(DateTime<Utc>, PageRecord)> = Vec::new();
-    for (at, kind) in kinds.iter().enumerate() {
-        if kinds[..at].contains(kind) {
-            continue;
+    let mut once: Vec<&String> = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        if !once.contains(&kind) {
+            once.push(kind);
         }
-        let Ok(rows) = sqlx::query_as::<_, (String, String, serde_json::Value, DateTime<Utc>)>(
+    }
+    let read = once.into_iter().map(|kind| {
+        sqlx::query_as::<_, (String, String, serde_json::Value, DateTime<Utc>)>(
             "select i.entity_id, i.kind, i.payload,
-                    coalesce(i.item_updated_at, i.synced_at) as newest
+                    coalesce(i.item_updated_at, i.changed_at) as newest
                from sync.item i
                join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
               where i.source_id = $1 and i.kind = $2
-              order by newest desc, i.entity_id
+              order by coalesce(i.item_updated_at, i.changed_at) desc, i.entity_id
               limit $3",
         )
         .bind(source_id)
         .bind(kind)
         .bind(limit)
         .fetch_all(pool)
-        .await
-        else {
-            return Vec::new();
-        };
-        drawn.extend(
-            rows.into_iter()
-                .map(|(id, kind, payload, newest)| (newest, PageRecord { id, kind, payload })),
-        );
-    }
+    });
+    let Ok(read) = futures_util::future::try_join_all(read).await else {
+        return Vec::new();
+    };
+    let mut drawn: Vec<(DateTime<Utc>, PageRecord)> = read
+        .into_iter()
+        .flatten()
+        .map(|(id, kind, payload, newest)| (newest, PageRecord { id, kind, payload }))
+        .collect();
     // Newest first across the kinds, ties by id as the query breaks them
     // (`entity_id` compares bytewise, as `str` does).
     drawn.sort_by(|(a_at, a), (b_at, b)| b_at.cmp(a_at).then_with(|| a.id.cmp(&b.id)));
@@ -685,16 +668,17 @@ mod tests {
     }
 
     /// The kinds' records are merged newest first, by the item's own
-    /// instant else its sync's, ties by id, with no tombstone among them
-    /// and a kind named twice handed once (#2823).
+    /// instant else when the sync last wrote it (#3054), ties by id, with no
+    /// tombstone among them and a kind named twice handed once (#2823). When
+    /// a run last saw an item (`synced_at`) orders nothing.
     #[tokio::test]
     async fn the_kinds_records_are_handed_newest_first_and_live_only() {
         let pool = knobas_db::test_util::test_pool().await;
         knobas_db::migrate::run(&pool).await.expect("migrations");
         let source = format!("draw-merge-{}", std::process::id());
-        // (key, kind, item instant in hours before noon, synced hours before
-        // noon, tombstoned): `p3` and `s2` stand at the same instant, so the
-        // id breaks their tie.
+        // (key, kind, item instant in hours before noon, written hours
+        // before noon, tombstoned): `p3` and `s2` stand at the same instant,
+        // so the id breaks their tie. Every one was last seen at noon.
         let items: [(&str, &str, Option<i32>, i32, bool); 6] = [
             ("p1", "process", Some(1), 9, false),
             ("s1", "scenario", Some(2), 9, false),
@@ -703,7 +687,7 @@ mod tests {
             ("p3", "process", Some(4), 9, false),
             ("p0", "process", Some(0), 9, true),
         ];
-        for (key, kind, at, synced, tombstoned) in items {
+        for (key, kind, at, written, tombstoned) in items {
             let id = format!("{source}:{key}");
             sqlx::query(
                 "insert into knobas.entity (id, kind, deleted_at)
@@ -716,16 +700,18 @@ mod tests {
             .await
             .unwrap();
             sqlx::query(
-                "insert into sync.item (entity_id, source_id, kind, payload, item_updated_at, synced_at)
+                "insert into sync.item
+                        (entity_id, source_id, kind, payload, item_updated_at, changed_at, synced_at)
                  values ($1, $2, $3, '{}',
                          timestamptz '2026-12-01T12:00:00Z' - make_interval(hours => $4),
-                         timestamptz '2026-12-01T12:00:00Z' - make_interval(hours => $5))",
+                         timestamptz '2026-12-01T12:00:00Z' - make_interval(hours => $5),
+                         timestamptz '2026-12-01T12:00:00Z')",
             )
             .bind(&id)
             .bind(&source)
             .bind(kind)
             .bind(at)
-            .bind(synced)
+            .bind(written)
             .execute(&pool)
             .await
             .unwrap();

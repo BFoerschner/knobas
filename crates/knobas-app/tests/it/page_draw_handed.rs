@@ -1,0 +1,257 @@
+//! **What an adapter page's draw is handed, and when a held answer gives
+//! way to it** (spec #3047, #3054, #3055): through the app, over the
+//! fixture's yard synced into a scratch database. With `"draw_handed"` the
+//! fixture draws the ids of the records it was handed in a section of its
+//! own, which the test reads as the adapter saw them.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use knobas_app::sources::Registry;
+use knobas_app::sources::live::{LiveSources, ShownView};
+use knobas_secrets::{MemoryStore, SecretStore};
+use knobas_source::page::PageAddress;
+use knobas_source::view::SourceView;
+use knobas_sync::scheduler::AdapterRegistry;
+use sqlx::PgPool;
+
+use crate::external_adapter_install::{add_source, install_fixture, scratch};
+
+const PAGE: &str = "wasm-fixture:survey-desk";
+const NOON: &str = "2026-12-01T12:00:00Z";
+
+fn config() -> serde_json::Value {
+    serde_json::json!({
+        "lanes": true, "traces": true, "now": NOON, "kept_script": true, "draw_handed": true,
+    })
+}
+
+fn noon() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::parse_from_rfc3339(NOON)
+        .unwrap()
+        .with_timezone(&chrono::Utc)
+}
+
+/// The fixture installed, source `yard` of it with the yard, its kept
+/// traces and its kept memory's script on at noon, synced once.
+struct Yard {
+    pool: PgPool,
+    registry: Arc<dyn AdapterRegistry>,
+    live: LiveSources,
+    source: Box<dyn knobas_source::Source>,
+    _connector: knobas_db::embedded::Connector,
+    _store: tempfile::TempDir,
+}
+
+impl Yard {
+    async fn synced(label: &str) -> Self {
+        let (pool, connector) = scratch(label).await;
+        let store = tempfile::tempdir().unwrap();
+        let registry = Registry::default();
+        install_fixture(&pool, &registry, store.path()).await;
+        let source = add_source(&pool, &registry, "yard", config()).await;
+        sqlx::query("update knobas.source_config set auth_kind = 'none' where id = 'yard'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        knobas_search::Searcher::declaring(pool.clone(), registry.descriptors())
+            .await
+            .expect("the declarations are stored");
+        let live = LiveSources::default();
+        live.hold_in(pool.clone());
+        let yard = Self {
+            pool,
+            registry: Arc::new(registry),
+            live,
+            source,
+            _connector: connector,
+            _store: store,
+        };
+        yard.full_sync().await;
+        yard
+    }
+
+    /// A full sync of the yard at noon: every transfer it keeps handed
+    /// again, each one the mirror already holds as it is only stamped.
+    async fn full_sync(&self) {
+        knobas_sync::expiry::at(
+            noon(),
+            knobas_sync::run_once(&self.pool, self.source.as_ref(), None),
+        )
+        .await
+        .expect("the yard syncs");
+    }
+
+    fn secrets() -> Arc<dyn SecretStore> {
+        Arc::new(MemoryStore::new())
+    }
+
+    /// What the page draws of `address` before the source answers.
+    async fn first(&self, address: &PageAddress) -> ShownView {
+        knobas_app::sources::crud::page_held(
+            &self.pool,
+            &Self::secrets(),
+            &self.registry,
+            &self.live,
+            "yard",
+            address,
+        )
+        .await
+        .expect("the first answer runs")
+        .expect("something to draw")
+    }
+
+    /// The source's answer for `address`, which the page holds.
+    async fn read(&self, address: &PageAddress) -> SourceView {
+        let view = knobas_app::sources::crud::page_view(
+            &self.pool,
+            &Self::secrets(),
+            &self.registry,
+            &self.live,
+            "yard",
+            address,
+        )
+        .await
+        .expect("the read runs")
+        .expect("the fixture brings the page");
+        self.live.settled().await;
+        view
+    }
+
+    /// The ids of the records `view` was drawn from, in the order handed,
+    /// each with its kind as the mirror holds it.
+    async fn handed(&self, view: &SourceView) -> Vec<(String, String)> {
+        let text = view
+            .sections
+            .iter()
+            .find(|section| section.id == "handed")
+            .and_then(|section| section.blocks.first())
+            .and_then(|block| match block {
+                knobas_source::view::Block::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("a view drawn from the mirror says what it was handed");
+        let ids: Vec<String> = text.lines().map(str::to_owned).collect();
+        let kinds: BTreeMap<String, String> =
+            sqlx::query_as("select entity_id, kind from sync.item where entity_id = any($1)")
+                .bind(&ids)
+                .fetch_all(&self.pool)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        ids.into_iter()
+            .map(|id| {
+                let kind = kinds.get(&id).cloned().unwrap_or_default();
+                (id, kind)
+            })
+            .collect()
+    }
+
+    /// The ids of the live items of `kind` the mirror holds, sorted.
+    async fn live_of(&self, kind: &str) -> Vec<String> {
+        sqlx::query_scalar(
+            "select i.entity_id from sync.item i join knobas.entity e on e.id = i.entity_id
+              where i.source_id = 'yard' and i.kind = $1 and e.deleted_at is null
+              order by i.entity_id",
+        )
+        .bind(kind)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// 1,200 transfers newer than everything the sync wrote, copied from one
+    /// the sync kept under keys of their own (`<lane>-<number>`), written
+    /// past the engine. Their ids.
+    async fn crowd(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "with one as (select payload, split_part(payload->>'key', '-', 1) as lane
+                            from sync.item where source_id = 'yard' and kind = 'transfer'
+                           order by entity_id limit 1),
+                  keys as (select one.lane || '-' || (1000000 + n) as key
+                             from one, generate_series(1, 1200) n),
+                  made as (insert into knobas.entity (id, kind)
+                           select 'yard:' || key, 'transfer' from keys returning id)
+             insert into sync.item (entity_id, source_id, kind, payload, item_updated_at)
+             select made.id, 'yard', 'transfer',
+                    one.payload || jsonb_build_object('key', substr(made.id, 6)),
+                    '2026-12-01T13:00:00Z'::timestamptz
+               from made, one
+             returning entity_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+/// The ids of `handed` of `kind`, sorted.
+fn of_kind(handed: &[(String, String)], kind: &str) -> Vec<String> {
+    let mut ids: Vec<String> = handed
+        .iter()
+        .filter(|(_, k)| k == kind)
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// A list address is handed each kind's newest 1,000 records (#2823,
+/// #3054): with 1,200 transfers newer than the rest, only those, 1,000 of
+/// them, and every channel and lane the mirror holds beside them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_address_is_handed_each_kind_s_newest_thousand_and_a_small_kind_whole() {
+    let yard = Yard::synced("handed-list").await;
+    let crowd = yard.crowd().await;
+    let shown = yard.first(&PageAddress::new(PAGE, "")).await;
+    assert!(shown.drawn, "the mirror's draw");
+
+    let handed = yard.handed(&shown.view).await;
+    let transfers = of_kind(&handed, "transfer");
+    assert_eq!(transfers.len(), 1000);
+    assert!(
+        transfers.iter().all(|id| crowd.contains(id)),
+        "only the newest transfers"
+    );
+    let channels = yard.live_of("channel").await;
+    assert!(!channels.is_empty());
+    assert_eq!(of_kind(&handed, "channel"), channels, "every channel");
+    assert_eq!(of_kind(&handed, "lane"), yard.live_of("lane").await);
+    assert_eq!(handed.len(), 1000 + channels.len() + 3, "nothing else");
+}
+
+/// A list address's held answer is set aside by the source's stamp alone
+/// (#3054, #3055): a sync that only stamps what the mirror holds keeps it,
+/// and a sync that writes an item sets it aside for the mirror's draw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_address_s_held_answer_survives_a_sync_that_wrote_nothing() {
+    let yard = Yard::synced("handed-list-held").await;
+    let address = PageAddress::new(PAGE, "");
+    yard.read(&address).await;
+    assert!(!yard.first(&address).await.drawn, "held after the read");
+
+    yard.full_sync().await;
+    assert!(
+        !yard.first(&address).await.drawn,
+        "a sync that changed nothing keeps the held answer"
+    );
+
+    // One transfer's title reworded past the engine: the next sync writes
+    // the yard's back.
+    let reworded = sqlx::query(
+        "update sync.item set title = 'Reworded'
+          where entity_id = (select entity_id from sync.item
+                              where source_id = 'yard' and kind = 'transfer'
+                              order by entity_id limit 1)",
+    )
+    .execute(&yard.pool)
+    .await
+    .unwrap();
+    assert_eq!(reworded.rows_affected(), 1);
+    yard.full_sync().await;
+    assert!(
+        yard.first(&address).await.drawn,
+        "a sync that wrote items sets it aside"
+    );
+}

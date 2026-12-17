@@ -357,8 +357,9 @@ async fn held(state: &SourcesState) -> (bool, chrono::DateTime<chrono::Utc>) {
 /// **A catch-up does not overtake the read that caused it** (#2770): the
 /// refresh brings into the mirror what that read already showed, so the
 /// read stays the answer drawn first, labelled with its own instant, not
-/// the mirror's "as of the last sync". Another refresh of the item does
-/// overtake it.
+/// the mirror's "as of the last sync". Another refresh of the item that
+/// finds it as the mirror holds it changes nothing and keeps it (#3054);
+/// one that changes it overtakes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_read_a_catch_up_followed_is_still_drawn_first_until_the_item_changes_again() {
     let state = yard("catch_up_held").await;
@@ -389,18 +390,36 @@ async fn the_read_a_catch_up_followed_is_still_drawn_first_until_the_item_change
     );
 
     // The same item refreshed again, not by a catch-up (a detail's refresh,
-    // a write's): the source's items changed after the read.
-    knobas_sync::expiry::at(
-        noon(),
-        knobas_app::sources::refresh::refresh(
-            &state.scheduler,
-            &entity,
-            None,
-            knobas_sync::refresh::Lock::Wait,
-        ),
+    // a write's): first as the mirror holds it, which changes nothing; then
+    // after it moved, so the source's items changed after the read.
+    let refresh = || async {
+        knobas_sync::expiry::at(
+            noon(),
+            knobas_app::sources::refresh::refresh(
+                &state.scheduler,
+                &entity,
+                None,
+                knobas_sync::refresh::Lock::Wait,
+            ),
+        )
+        .await
+        .expect("the refresh answers");
+    };
+    refresh().await;
+    assert_eq!(
+        held(&state).await,
+        (false, read_at),
+        "a refresh that changed nothing keeps the read"
+    );
+    sqlx::query(
+        "update sync.item set payload = jsonb_set(payload, '{state}', '\"waiting\"')
+          where entity_id = $1",
     )
+    .bind(&entity)
+    .execute(&state.pool)
     .await
-    .expect("the refresh answers");
+    .unwrap();
+    refresh().await;
     assert!(
         held(&state).await.0,
         "a refresh after the read overtakes it: the mirror is drawn"

@@ -92,6 +92,7 @@ mod notes_export_ipc;
 mod notes_search_ipc;
 mod oneoff;
 mod page_catch_up;
+mod page_draw_handed;
 mod page_channels;
 mod page_forms;
 mod page_nav;

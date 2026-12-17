@@ -160,6 +160,10 @@
 //!   From the 1.16.0 build, **`"traces": true`** keeps each ended
 //!   transfer's trace as an item of its own under it ([`traces`], #2937),
 //!   which a read and a draw of the transfer's address are handed.
+//!   **`"draw_handed": true`** adds a section `handed` to every page drawn
+//!   from the mirror, a text of the ids of the records the draw was handed,
+//!   one a line, in their order (#3054): what a test reads the draw's
+//!   records from, since a draw runs where no host call reaches.
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an
@@ -468,6 +472,10 @@ pub struct Fixture {
     /// nothing.
     #[cfg_attr(not(since_1_15), allow(dead_code))]
     breaks_view: Option<String>,
+    /// Whether a page drawn from the mirror says what it was handed
+    /// (`"draw_handed"`, #3054).
+    #[cfg_attr(not(since_1_9), allow(dead_code))]
+    draw_handed: bool,
     /// Whether the corpus holds the code host's records (#2671).
     #[cfg_attr(not(since_1_8), allow(dead_code))]
     code: bool,
@@ -615,6 +623,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "form_fields",
                 "form_message_lines",
                 "breaks_view",
+                "draw_handed",
                 "now",
                 "harbours",
                 "refusal_standing",
@@ -1095,6 +1104,10 @@ impl Adapter for Fixture {
                 .get("breaks_view")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            draw_handed: config
+                .get("draw_handed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             fetch,
             fetch_options,
             fetch_times: read("fetch_times").unwrap_or(1).max(1),
