@@ -223,10 +223,11 @@ async fn read_in(
     address: &PageAddress,
 ) -> SourceView {
     let secrets: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
-    let view = knobas_app::sources::crud::page_view(pool, &secrets, registry, live, "yard", address)
-        .await
-        .expect("the read runs")
-        .expect("the fixture brings the page");
+    let view =
+        knobas_app::sources::crud::page_view(pool, &secrets, registry, live, "yard", address)
+            .await
+            .expect("the read runs")
+            .expect("the fixture brings the page");
     // Its held copy is written behind the answer (#3056).
     live.settled().await;
     view

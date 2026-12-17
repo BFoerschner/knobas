@@ -772,7 +772,10 @@ async fn the_source_s_stamp_moves_when_a_run_writes_or_removes_and_not_when_it_w
     a_moment_passes().await;
     knobas_sync::run_once(&pool, &src, None).await.unwrap();
     let written = stamp().await.expect("stamped");
-    assert!(written > first, "a run that wrote an item: {written} after {first}");
+    assert!(
+        written > first,
+        "a run that wrote an item: {written} after {first}"
+    );
 
     *keys.lock().unwrap() = tickets(&["S-1", "S-3"]);
     a_moment_passes().await;
@@ -784,5 +787,8 @@ async fn the_source_s_stamp_moves_when_a_run_writes_or_removes_and_not_when_it_w
         1
     );
     let removed = stamp().await.expect("stamped");
-    assert!(removed > written, "a run that removed an item: {removed} after {written}");
+    assert!(
+        removed > written,
+        "a run that removed an item: {removed} after {written}"
+    );
 }

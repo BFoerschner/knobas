@@ -274,11 +274,12 @@ impl Yard {
     /// Reword item `id`'s title past the engine, as a source's change would
     /// write it.
     async fn reword(&self, id: &str) {
-        let reworded = sqlx::query("update sync.item set title = title || ' (reworded)' where entity_id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .unwrap();
+        let reworded =
+            sqlx::query("update sync.item set title = title || ' (reworded)' where entity_id = $1")
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
         assert_eq!(reworded.rows_affected(), 1, "{id}");
     }
 }
@@ -316,8 +317,12 @@ async fn an_address_naming_an_item_is_handed_it_its_parent_and_children_and_no_s
         [item.as_str(), lane.as_str(), trace.as_str()],
         "the item, its lane, its kept trace first"
     );
-    assert_eq!(of_kind(&handed, "transfer"), [item.clone()], "no sibling");
-    assert_eq!(of_kind(&handed, "trace"), [trace.clone()]);
+    assert_eq!(
+        of_kind(&handed, "transfer"),
+        std::slice::from_ref(&item),
+        "no sibling"
+    );
+    assert_eq!(of_kind(&handed, "trace"), std::slice::from_ref(&trace));
     assert_eq!(of_kind(&handed, "lane"), yard.live_of("lane").await);
     assert_eq!(of_kind(&handed, "channel"), yard.live_of("channel").await);
     let channels = yard.live_of("channel").await.len();
