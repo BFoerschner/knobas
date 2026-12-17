@@ -3,8 +3,15 @@
 // A place's lines may name an owner (`owed`, the Orchestra budget of spec #3047, #3048): beside the place's throttles
 // (`{ "1": {...}, "owed": "<issue>: <why>" }`) for every throttle, or inside one throttle's line for that one. A place
 // that misses an owed line, or errs, is listed `OWED` with its owner and fails nothing; one that met every line while
-// listed as owed is listed `MET`, so the entry can go once that holds. A place the watchdog gave up on measured nothing
-// and fails, owed or not.
+// listed as owed is listed `MET`, so the entry can go once that holds. `owedRounds` beside an `owed` names the rounds it
+// owes (`["first"]`: the first open, which draws; the return, painted from what the page kept, is still held); without
+// it every round, and an error, is owed. A place the watchdog gave up on measured nothing and fails, owed or not.
+//
+//   node testenv/perf/open-check.mjs <open.json> [--lines orchestra] [--budget budget-open.json]
+//
+// judges a run's results again against the lines as they stand, as `open.mjs --check` does at a run's end.
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { failedLine } from "./cdp.mjs";
 
 const ROUNDS = ["first", "return", "late", "synced"];
@@ -35,9 +42,11 @@ export function judge(places, budget) {
     if (e.failedToRun) { failed++; lines.push(`OVER ${failedLine(e)}`); continue; }
     const line = budget[e.name]?.[String(e.throttle)];
     if (!line) continue;
-    const owed = line.owed ?? budget[e.name].owed ?? null;
-    const missed = (what) => {
-      if (owed) lines.push(`OWED ${what} (${owed})`);
+    const owner = line.owed !== undefined ? line : budget[e.name].owed !== undefined ? budget[e.name] : null;
+    const owed = owner?.owed ?? null;
+    const owes = (round) => owed !== null && (round === null ? !owner.owedRounds : !owner.owedRounds || owner.owedRounds.includes(round));
+    const missed = (what, round) => {
+      if (owes(round)) lines.push(`OWED ${what} (${owed})`);
       else { failed++; lines.push(`OVER ${what}`); }
     };
     let any = false;
@@ -45,10 +54,21 @@ export function judge(places, budget) {
       const r = e[round];
       if (!r) continue;
       const over = overs(r, line, round);
-      if (over.length) { any = true; missed(`${e.throttle}x ${e.name} ${round}: ${over.join(", ")}`); }
+      if (over.length) { any = true; missed(`${e.throttle}x ${e.name} ${round}: ${over.join(", ")}`, round); }
     }
-    if (e.error) { any = true; missed(`${e.throttle}x ${e.name}: ${e.error}`); }
+    if (e.error) { any = true; missed(`${e.throttle}x ${e.name}: ${e.error}`, null); }
     if (owed && !any) lines.push(`MET ${e.throttle}x ${e.name}: within its line on every round, still listed as owed (${owed})`);
   }
   return { failed, lines };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  const opt = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
+  if (!args[0] || args[0].startsWith("--")) { console.log("open-check: <open.json> [--lines orchestra] [--budget budget-open.json]"); process.exit(2); }
+  const budget = JSON.parse(readFileSync(opt("--budget", new URL("./budget-open.json", import.meta.url)), "utf8"))[opt("--lines", "real")] ?? {};
+  const { failed, lines } = judge(JSON.parse(readFileSync(args[0], "utf8")).places, budget);
+  for (const l of lines) console.log(l);
+  console.log(failed ? `open budget: ${failed} over` : "open budget: every open within its line or owed");
+  process.exit(failed ? 1 : 0);
 }

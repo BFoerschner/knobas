@@ -46,6 +46,13 @@ test("an owed place's error is owed, but a place the watchdog gave up on fails o
   assert.match(r.lines[1], /^OVER /);
 });
 
+test("an owed entry that names its rounds owes those alone, and the others still fail", () => {
+  const budget = { "orc-every": { ...LINES, owed: "#3054", owedRounds: ["first"] } };
+  const r = judge([{ name: "orc-every", throttle: 1, first: open(209), return: open(130) }], budget);
+  assert.equal(r.failed, 1);
+  assert.deepEqual(r.lines, ["OWED 1x orc-every first: useful 209 > 100 ms (#3054)", "OVER 1x orc-every return: useful 130 > 100 ms"]);
+});
+
 test("a place with no line is not judged", () => {
   const r = judge([{ name: "elsewhere", throttle: 1, first: open(null) }], { "orc-rail": LINES });
   assert.deepEqual(r, { failed: 0, lines: [] });

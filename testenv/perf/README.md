@@ -739,8 +739,10 @@ just open-budget --orchestra --throttle 4 --only orc-j,orc-overview
   (`fresh: "words"`).
 - **The lines** are `orchestra` in `budget-open.json`: 100, 200 and 300 ms at 1x, 4x and 6x, drawn by 300 at 6x, no row
   moved. A place that misses its line names its owner there, `"owed": "<issue>: <why>"` beside its throttles (or inside
-  one throttle's line), and is listed `OWED` with it; only a place that is not owed fails the run (`open-check.mjs`). An
-  owed place that met every line is listed `MET`: its entry goes when that holds over runs. An owed place's owner is the
+  one throttle's line), with `"owedRounds": ["first"]` where only its first open misses, and is listed `OWED` with it;
+  only a miss that is not owed fails the run (`open-check.mjs`). An owed place that met every line is listed `MET`: its
+  entry goes when that holds over runs. `node testenv/perf/open-check.mjs <out>/open.json --lines orchestra` judges a
+  kept run again against the lines as they stand. An owed place's owner is the
   ticket of spec #3047 that changes its draw or its reads, or the adapter's issue, where the pinned release cannot draw
   it from the mirror. Those join the held lines when the pin moves to a release that draws them (#2932 moves it).
 - **Before you read a number**, the same noise rule as everywhere (*Comparing two fronts*): one place's first open
