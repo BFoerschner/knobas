@@ -663,6 +663,7 @@ mod tests {
                 full_sync_exhaustive: true,
                 refreshes: true,
                 title_stays_in_mirror: false,
+                searchable: true,
             }],
             config_schema: serde_json::json!({}),
             payload_paths: Vec::new(),
@@ -677,6 +678,7 @@ mod tests {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         });
         assert_eq!(
             monitor_paths(&descriptor),

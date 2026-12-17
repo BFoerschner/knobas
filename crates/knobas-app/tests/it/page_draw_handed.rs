@@ -491,3 +491,66 @@ async fn a_read_answers_before_its_held_copy_is_stored_and_the_newer_is_held() {
         "the newer read is the one held"
     );
 }
+
+/// **A kind that is not searchable stays a full kind** (#3050): the
+/// fixture declares its kept traces not searchable, so a kept trace synced
+/// through the app leaves no row in the words or the first-letter index and
+/// the launcher never offers it, by its title or by its first letters, and
+/// it still opens at its own address and is handed to its transfer's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_trace_is_never_found_and_still_opens_and_is_drawn() {
+    let yard = Yard::synced("not-searchable").await;
+    let key = yard.ended().await;
+    let trace = format!("yard:trace:{key}");
+    let (title, copies, initials): (String, i64, i64) = sqlx::query_as(
+        "select i.title,
+                (select count(*) from sync.item_search s where s.entity_id = i.entity_id),
+                (select count(*) from sync.item_initial x where x.entity_id = i.entity_id)
+           from sync.item i where i.entity_id = $1",
+    )
+    .bind(&trace)
+    .fetch_one(&yard.pool)
+    .await
+    .expect("the kept trace is mirrored");
+    assert_eq!((copies, initials), (0, 0));
+
+    let searcher =
+        knobas_search::Searcher::declaring(yard.pool.clone(), yard.registry.descriptors())
+            .await
+            .unwrap();
+    for (raw, titles) in [
+        (title.as_str(), false),
+        (title.as_str(), true),
+        ("tr", true),
+    ] {
+        let answer = searcher
+            .search(knobas_search::SearchQuery {
+                titles,
+                raw: raw.to_owned(),
+                limit: 40,
+                filters: knobas_search::SearchFilters {
+                    sources: vec!["yard".to_owned()],
+                    ..knobas_search::SearchFilters::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert!(
+            answer.groups.iter().all(|group| group.kind != "trace"),
+            "{raw:?}, titles: {titles}: {answer:?}"
+        );
+    }
+
+    let opened =
+        knobas_app::commands::entity::get_entity_inner(&yard.pool, yard.registry.as_ref(), &trace)
+            .await
+            .expect("the kept trace opens at its address");
+    assert_eq!(opened.row.entity_id, trace);
+    assert_eq!(opened.row.title, title);
+    let shown = yard.first(&transfer(&key)).await;
+    assert!(shown.drawn, "the mirror's draw");
+    assert_eq!(
+        of_kind(&yard.handed(&shown.view).await, "trace"),
+        std::slice::from_ref(&trace)
+    );
+}

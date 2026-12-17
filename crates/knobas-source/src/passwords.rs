@@ -401,6 +401,7 @@ pub fn kind_infos(full_sync_exhaustive: bool) -> Vec<KindInfo> {
             full_sync_exhaustive,
             refreshes: false,
             title_stays_in_mirror: true,
+            searchable: true,
         },
         KindInfo {
             id: FOLDER_KIND.to_owned(),
@@ -410,6 +411,7 @@ pub fn kind_infos(full_sync_exhaustive: bool) -> Vec<KindInfo> {
             full_sync_exhaustive,
             refreshes: false,
             title_stays_in_mirror: true,
+            searchable: true,
         },
     ]
 }

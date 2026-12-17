@@ -1305,7 +1305,9 @@ fn push_name(names: &mut Names, id: &str, kind: &str, source: &str, title: &str)
 }
 
 /// The names' read (D3): every row of `sync.item`, its title, kind and
-/// source, off `item_ticket_brief_idx` as an index-only scan. Liveness is
+/// source, off `item_ticket_brief_idx` as an index-only scan, but a row of
+/// a kind its source keeps out of search (#3050, `sync.unsearchable_kinds`,
+/// migration `0116`), a hashed anti-join against a few rows. Liveness is
 /// not read here: the statement that reads the chosen rows drops what is
 /// withdrawn or switched off (D8).
 pub const NAMES_SQL: &str = names_sql!();
@@ -1313,7 +1315,9 @@ pub const NAMES_SQL: &str = names_sql!();
 macro_rules! names_sql {
     () => {
         "select i.entity_id, i.kind, i.source_id, i.title, i.item_updated_at
-  from sync.item i"
+  from sync.item i
+ where not exists (select from sync.unsearchable_kinds() u
+                    where u.source_id = i.source_id and u.kind = i.kind)"
     };
 }
 use names_sql;
@@ -1372,7 +1376,9 @@ const SNAPSHOT_SQL: &str = "select pg_current_snapshot()::text";
 
 /// The items changed since the snapshot `$1` (migration `0115`): each once,
 /// with whether the picker held it then and its date then (its first
-/// change's), and its row now, none where it is gone. A change is read
+/// change's), and its row now, none where it is gone or of a kind its
+/// source keeps out of search (#3050), which the picker holds no name of. A
+/// change is read
 /// when its transaction committed after `$1` was taken, whatever its number.
 pub const CHANGED_SQL: &str = changed_sql!();
 
@@ -1383,7 +1389,9 @@ macro_rules! changed_sql {
           from sync.name_change c
          where not pg_visible_in_snapshot(c.xid, $1::pg_snapshot)
          order by c.entity_id, c.seq) f
-  left join sync.item i on i.entity_id = f.entity_id"
+  left join sync.item i on i.entity_id = f.entity_id
+                       and not exists (select from sync.unsearchable_kinds() u
+                                        where u.source_id = i.source_id and u.kind = i.kind)"
     };
 }
 use changed_sql;

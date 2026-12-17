@@ -345,6 +345,7 @@ pub fn kinds() -> [KindInfo; 2] {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         },
         KindInfo {
             id: TRANSFER.into(),
@@ -355,6 +356,7 @@ pub fn kinds() -> [KindInfo; 2] {
             full_sync_exhaustive: false,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         },
     ]
 }

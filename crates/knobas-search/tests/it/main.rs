@@ -24,6 +24,7 @@ mod key_cell;
 mod launcher_kinds;
 mod long_words;
 mod name_glob;
+mod not_searchable;
 mod one_letter;
 mod parent_key_pin;
 mod path_line;

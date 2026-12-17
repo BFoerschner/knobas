@@ -585,6 +585,7 @@ fn owned_kinds() -> BTreeMap<String, KindInfo> {
                     full_sync_exhaustive: false,
                     refreshes: true,
                     title_stays_in_mirror: false,
+                    searchable: true,
                 },
             )
         })
@@ -618,6 +619,7 @@ fn launcher_kind(kind: &str) -> Option<KindInfo> {
             full_sync_exhaustive: false,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         })
 }
 
@@ -653,6 +655,7 @@ fn derive_kind_info(kind: &str) -> KindInfo {
         full_sync_exhaustive: false,
         refreshes: true,
         title_stays_in_mirror: false,
+        searchable: true,
     }
 }
 

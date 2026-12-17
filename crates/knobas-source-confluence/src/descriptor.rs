@@ -102,6 +102,7 @@ pub fn descriptor_template() -> SourceDescriptor {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         }],
         config_schema: config_schema(),
         payload_paths: payload_paths(),

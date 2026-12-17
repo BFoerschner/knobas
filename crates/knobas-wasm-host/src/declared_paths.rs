@@ -8,16 +8,30 @@
 //! this module only drops them from a component built before 1.8.0, which
 //! could not have declared them (`source::descriptor` drops `web_sign_in`
 //! the same way). 1.8.0's descriptor constants (#2654: a kind's editor name
-//! and the source's search aliases) are dropped here too. A later declared
-//! path or 1.8.x descriptor key joins [`trim`].
+//! and the source's search aliases) are dropped here too, and a kind's
+//! `searchable` from a component built before 1.20.0 (#3050). A later
+//! declared path or descriptor key joins [`trim`].
 
 use knobas_source::SourceDescriptor;
 
 use crate::Version;
 
+/// The interface version a kind may say it is not searchable from (#3050):
+/// an older component's every kind is searchable, whatever its JSON says.
+pub(crate) const SEARCHABLE_FROM: Version = Version {
+    major: 1,
+    minor: 20,
+    patch: 0,
+};
+
 /// Drop from `descriptor` each declared path a component built against
 /// `version` could not have declared.
 pub(crate) fn trim(version: Version, descriptor: &mut SourceDescriptor) {
+    if version.before(SEARCHABLE_FROM) {
+        for kind in &mut descriptor.entity_kinds {
+            kind.searchable = true;
+        }
+    }
     if version.before(crate::FAMILIES_FROM) {
         // An older component names its editors by drawing the page and
         // takes no alias (#2654).

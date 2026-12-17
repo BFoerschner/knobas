@@ -201,3 +201,36 @@ async fn a_1_15_build_draws_its_address_as_before() {
             .unwrap(),
     );
 }
+
+/// Whether the descriptor `source` answers says its kept trace is searchable.
+fn trace_searchable(source: &dyn Source) -> bool {
+    source
+        .descriptor()
+        .entity_kinds
+        .iter()
+        .find(|kind| kind.id == "trace")
+        .expect("the fixture declares its kept trace")
+        .searchable
+}
+
+/// **The fixture declares its kept trace not searchable** (#3050, 1.20.0),
+/// and the host keeps the flag; the transfer it is kept under stays
+/// searchable. A component built against 1.19.0 has every kind read as
+/// searchable, whatever its JSON says: its kept trace is the same item,
+/// declared the same way, but the world it was built against had no such
+/// key.
+#[test]
+fn the_kept_trace_is_not_searchable_and_an_older_component_s_every_kind_is() {
+    let current = yard(json!({}));
+    assert!(!trace_searchable(&*current));
+    assert!(
+        current
+            .descriptor()
+            .entity_kinds
+            .iter()
+            .filter(|kind| kind.id != "trace")
+            .all(|kind| kind.searchable)
+    );
+    let older = yard_at(&knobas_wasm_host::fixture_component_v1_19(), json!({}));
+    assert!(trace_searchable(&*older));
+}

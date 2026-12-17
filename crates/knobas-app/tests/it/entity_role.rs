@@ -34,6 +34,7 @@ impl knobas_sync::scheduler::AdapterRegistry for WithCustom {
             full_sync_exhaustive: true,
             refreshes: true,
             title_stays_in_mirror: false,
+            searchable: true,
         };
         all.push(SourceDescriptor {
             id: CUSTOM.to_owned(),
