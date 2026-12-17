@@ -515,8 +515,22 @@ pub(crate) fn page_draw(
         }
         _ => return None,
     };
+    let mut view = view;
+    if fixture.draw_handed {
+        let ids: Vec<&str> = records.iter().map(|record| record.id.as_str()).collect();
+        if let Some(sections) = view["sections"].as_array_mut() {
+            sections.push(json!({
+                "id": HANDED, "title": "Handed", "count": null, "deferred": false,
+                "blocks": [{ "type": "text", "text": ids.join("\n"), "markdown": false }],
+            }));
+        }
+    }
     Some(decoded(view))
 }
+
+/// The section a page drawn from the mirror says what it was handed in,
+/// with `"draw_handed": true` (#3054).
+pub(crate) const HANDED: &str = "handed";
 
 /// The rail of the fixture's page (#2735): `None` for a page that is not
 /// the fixture's; a group *Lanes*, which opens the yard's *Lanes* tab, and

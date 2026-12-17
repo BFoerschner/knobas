@@ -1812,18 +1812,8 @@ pub async fn page_view(
     let Some(view) = view else {
         return Ok(None);
     };
-    if let Ok(answer) = serde_json::to_value(&view) {
-        for held in knobas_sync::held_read::held_addresses(&address, &view) {
-            live.hold_page(
-                &lent,
-                &address.page,
-                &super::held::page_ask(&held),
-                read_at,
-                &answer,
-            )
-            .await;
-        }
-    }
+    // Held behind the answer (#3056): the read lands as the source answered.
+    live.hold_page_behind(&lent, &address, read_at, view.clone());
     finish(pool, registry, view)
         .await
         .map(|(view, _)| Some(view))
@@ -2165,8 +2155,9 @@ pub async fn page_rail_drawn(
 /// source. Nothing is asked of the source.
 ///
 /// - The last answer [`page_view`] read for the address, held between
-///   sessions, where it was read since the source's items last changed in
-///   the mirror: drawn under the held line, `held_at` when it was read. Held
+///   sessions, where it was read since what it draws last changed in the
+///   mirror (the item it shows and those under it, else the source's items,
+///   #3054, #3055): drawn under the held line, `held_at` when it was read. Held
 ///   by the address's path and view state as the adapter is handed them, so
 ///   the same screen asked any way is one answer; and by what the source
 ///   was built from short of its credential, so an edited source answers
@@ -2214,18 +2205,31 @@ pub async fn page_held(
     })
     .await;
     let draws = !super::page_draw::kinds(lent.source.as_ref(), &address.page).is_empty();
-    let changed = if draws {
-        let caught = live.caught().of(source_id);
-        super::page_draw::changed_at(pool, source_id, &caught).await
+    // An address that shows an item gives way to a change of that item or
+    // one under it (#3055); any other to a change of the source (#3054).
+    let shown = if draws {
+        super::page_draw::shown(pool, lent.source.as_ref(), source_id, &address).await
     } else {
         None
+    };
+    let changed = match (&shown, draws) {
+        (Some(shown), _) => {
+            let caught = live.caught().of(source_id);
+            let paths = lent.source.descriptor().payload_paths;
+            super::page_draw::item_changed_at(pool, source_id, &paths, shown, &caught).await
+        }
+        (None, true) => {
+            let caught = live.caught().of_source(source_id);
+            super::page_draw::changed_at(pool, source_id, caught).await
+        }
+        (None, false) => None,
     };
     let overtaken = draws
         && held
             .as_ref()
             .is_none_or(|(held_at, _)| changed.is_some_and(|changed| changed > *held_at));
     let drawn = if overtaken {
-        super::page_draw::draw(pool, &lent.source, source_id, &address, changed).await
+        super::page_draw::draw(pool, &lent.source, source_id, &address, shown, changed).await
     } else {
         None
     };

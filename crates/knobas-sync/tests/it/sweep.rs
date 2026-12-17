@@ -744,3 +744,51 @@ async fn the_kept_counts_follow_the_sweep_and_a_resurrection() {
     assert_eq!(back.swept, 0);
     assert_eq!(kept().await, 2, "handed live again, it counts again");
 }
+
+/// When the source last changed is a stamp the sync keeps (#3054): a run
+/// that writes an item moves it, a run that only sees what the mirror
+/// already holds leaves it, and a run that removes an item moves it again.
+/// A source never synced has none.
+#[tokio::test]
+async fn the_source_s_stamp_moves_when_a_run_writes_or_removes_and_not_when_it_writes_nothing() {
+    let pool = pool().await;
+    let id = unique();
+    let stamp = || async {
+        knobas_sync::source_changed::at(&pool, &id)
+            .await
+            .expect("the stamp reads")
+    };
+    assert_eq!(stamp().await, None, "never synced");
+
+    let (src, keys) = source(&id, &["S-1", "S-2"]);
+    knobas_sync::run_once(&pool, &src, None).await.unwrap();
+    let first = stamp().await.expect("the first run wrote two items");
+
+    a_moment_passes().await;
+    knobas_sync::run_once(&pool, &src, None).await.unwrap();
+    assert_eq!(stamp().await, Some(first), "a run that wrote nothing new");
+
+    *keys.lock().unwrap() = tickets(&["S-1", "S-2", "S-3"]);
+    a_moment_passes().await;
+    knobas_sync::run_once(&pool, &src, None).await.unwrap();
+    let written = stamp().await.expect("stamped");
+    assert!(
+        written > first,
+        "a run that wrote an item: {written} after {first}"
+    );
+
+    *keys.lock().unwrap() = tickets(&["S-1", "S-3"]);
+    a_moment_passes().await;
+    assert_eq!(
+        knobas_sync::run_once(&pool, &src, None)
+            .await
+            .unwrap()
+            .swept,
+        1
+    );
+    let removed = stamp().await.expect("stamped");
+    assert!(
+        removed > written,
+        "a run that removed an item: {removed} after {written}"
+    );
+}

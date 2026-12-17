@@ -76,6 +76,7 @@ pub mod run_log;
 pub mod samples;
 pub mod saved_views;
 pub mod scheduler;
+pub mod source_changed;
 pub mod stats;
 pub mod stored_trees;
 pub mod write_queue;
@@ -986,6 +987,9 @@ async fn run_locked(
     } else {
         0
     };
+    if swept > 0 {
+        source_changed::stamp(tx, source_id).await?;
+    }
     // The kinds' counts (#2828): every item the adapter handed moved its own
     // rows as its batch was written, and an item that expired moves its
     // rows as it expires. The sweep tombstones items nobody handed, so a
@@ -1524,6 +1528,9 @@ impl<'t, 'c> PgSink<'t, 'c> {
         let arrived = self.expiry.arrived(self.tx, &mut batch).await?;
         self.emitted.extend(arrived.kinds);
         self.expired += arrived.expired;
+        if arrived.expired > 0 {
+            source_changed::stamp(self.tx, &self.source_id).await?;
+        }
         if batch.is_empty() {
             shares.settle(self.tx, &self.source_id, &moved).await?;
             return Ok(());
@@ -1560,13 +1567,13 @@ impl<'t, 'c> PgSink<'t, 'c> {
         }
 
         // The entity first: `sync.item.entity_id` references it.
-        let entities = sqlx::query(ENTITY_UPSERT)
+        let entities: Vec<String> = sqlx::query_scalar(ENTITY_UPSERT)
             .bind(&ids)
             .bind(&kinds)
             .bind(&entity_titles)
             .bind(&updated)
             .bind(&deleted)
-            .execute(&mut **self.tx)
+            .fetch_all(&mut **self.tx)
             .await?;
         let items = sqlx::query(ITEM_UPSERT)
             .bind(&ids)
@@ -1580,7 +1587,20 @@ impl<'t, 'c> PgSink<'t, 'c> {
             .bind(&self.source_id)
             .execute(&mut **self.tx)
             .await?;
-        self.rewritten += entities.rows_affected() + items.rows_affected();
+        // An entity rewritten where its mirror row arrived as it is stored
+        // (a tombstone, or one lifted) is a change to the item all the same
+        // (migration `0113`).
+        if !entities.is_empty() {
+            sqlx::query(ITEM_CHANGED)
+                .bind(&entities)
+                .execute(&mut **self.tx)
+                .await?;
+        }
+        let rewritten = u64::try_from(entities.len()).unwrap_or(u64::MAX) + items.rows_affected();
+        self.rewritten += rewritten;
+        if rewritten > 0 {
+            source_changed::stamp(self.tx, &self.source_id).await?;
+        }
         sqlx::query(ITEM_STAMP)
             .bind(&ids)
             .execute(&mut **self.tx)
@@ -1663,6 +1683,18 @@ select i.id, i.kind, i.title,
        updated_at = excluded.updated_at,
        deleted_at = excluded.deleted_at,
        expired    = excluded.expired
+returning id
+"#;
+
+/// `sync.item`: when the row last changed (migration `0113`) for the items
+/// whose entity [`ENTITY_UPSERT`] rewrote. A row [`ITEM_UPSERT`] wrote has
+/// it already, by its trigger; the rest are a tombstone set or lifted on a
+/// row whose own columns arrived as they are stored.
+const ITEM_CHANGED: &str = r#"
+update sync.item
+   set changed_at = now()
+ where entity_id = any($1::text[])
+   and changed_at <> now()
 "#;
 
 /// `sync.item`: the mirror, refreshed wholesale. `synced_at` is when this run

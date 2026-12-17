@@ -116,16 +116,46 @@ impl Tried {
     }
 }
 
-/// The instant each item a catch-up refreshed was left stamped at in the
-/// mirror (#2770): the read the catch-up followed already showed what that
-/// refresh brought, so it is no change of the source's items after the read
-/// ([`super::page_draw::changed_at`]). A later run or refresh stamps the item
-/// anew, and from then it counts again. Held in the app's
+/// What a catch-up's refreshes left in the mirror (#2770): the read the
+/// catch-up followed already showed what they brought, so it is no change
+/// of the source's items after the read. Held in the app's
 /// [`LiveSources`](super::live::LiveSources), dropped with its source.
+///
+/// - **Per item**, the instant each refreshed item was left changed at
+///   (`sync.item.changed_at`, or its tombstone): an item still at that
+///   instant is no change after the read; written again since, it counts
+///   ([`super::page_draw::item_changed_at`], #3055).
+/// - **Per source** (#3054), the source's stamp before the catch-up's
+///   refreshes and the one they left it at: while the source's stamp is
+///   still the one they left, it is read as the one before them. A run or
+///   another refresh that changes the source stamps it anew, and from then
+///   it counts. Refreshes in a row carry the stamp from before the first.
 #[derive(Debug, Default)]
 pub struct Caught {
     stamps: HashMap<String, chrono::DateTime<chrono::Utc>>,
     order: VecDeque<String>,
+    sources: HashMap<String, SourceCaught>,
+}
+
+/// A source's stamp before a catch-up's refreshes, and the one they left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SourceCaught {
+    pub(crate) before: Option<chrono::DateTime<chrono::Utc>>,
+    pub(crate) after: chrono::DateTime<chrono::Utc>,
+}
+
+impl SourceCaught {
+    /// The source's stamp `stamp` as the change a read could have missed:
+    /// the stamp from before the refreshes while it is the one they left.
+    pub(crate) fn read(
+        this: Option<Self>,
+        stamp: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        match this {
+            Some(caught) if stamp == Some(caught.after) => caught.before,
+            _ => stamp,
+        }
+    }
 }
 
 impl Caught {
@@ -140,8 +170,24 @@ impl Caught {
         }
     }
 
+    /// A refresh of source `source_id` found its stamp at `before` and left
+    /// it at `after`.
+    pub(crate) fn remember_source(
+        &mut self,
+        source_id: &str,
+        before: Option<chrono::DateTime<chrono::Utc>>,
+        after: Option<chrono::DateTime<chrono::Utc>>,
+    ) {
+        let Some(after) = after.filter(|after| Some(*after) != before) else {
+            return;
+        };
+        let before = SourceCaught::read(self.sources.get(source_id).copied(), before);
+        self.sources
+            .insert(source_id.to_owned(), SourceCaught { before, after });
+    }
+
     /// Each item of source `source_id` a catch-up refreshed, with the
-    /// instant the refresh left it stamped at.
+    /// instant the refresh left it changed at.
     pub(crate) fn of(&self, source_id: &str) -> Vec<(String, chrono::DateTime<chrono::Utc>)> {
         let prefix = format!("{source_id}:");
         self.stamps
@@ -151,11 +197,17 @@ impl Caught {
             .collect()
     }
 
+    /// What the catch-ups of source `source_id` left its stamp at.
+    pub(crate) fn of_source(&self, source_id: &str) -> Option<SourceCaught> {
+        self.sources.get(source_id).copied()
+    }
+
     /// Forget every item of source `source_id`.
     pub(crate) fn forget_source(&mut self, source_id: &str) {
         let prefix = format!("{source_id}:");
         self.stamps.retain(|entity, _| !entity.starts_with(&prefix));
         self.order.retain(|entity| !entity.starts_with(&prefix));
+        self.sources.remove(source_id);
     }
 }
 
@@ -308,6 +360,10 @@ async fn catch_up_behind(
             .collect()
     };
     for row in asks {
+        let before = knobas_sync::source_changed::at(&state.pool, source_id)
+            .await
+            .ok()
+            .flatten();
         let read = super::refresh::refresh(&state.scheduler, &row.entity, None, Lock::Try).await;
         match read {
             Ok(RefreshOutcome::RunInFlight) => {
@@ -319,6 +375,14 @@ async fn catch_up_behind(
                 if let Some(stamp) = stamped(&state.pool, &row.entity).await {
                     state.live.caught().remember(&row.entity, stamp);
                 }
+                let after = knobas_sync::source_changed::at(&state.pool, source_id)
+                    .await
+                    .ok()
+                    .flatten();
+                state
+                    .live
+                    .caught()
+                    .remember_source(source_id, before, after);
                 state.live.tried().remember(&row.entity, row.state);
             }
             Err(RefreshError::Build(_) | RefreshError::Sync(_)) => {
@@ -333,11 +397,11 @@ async fn catch_up_behind(
     Ok(caught)
 }
 
-/// The instant the mirror's copy of `entity` was last stamped or
-/// tombstoned, as [`super::page_draw::changed_at`] reads it.
+/// The instant the mirror's copy of `entity` last changed or was
+/// tombstoned, as [`super::page_draw::item_changed_at`] reads it.
 async fn stamped(pool: &sqlx::PgPool, entity: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
-        "select greatest(i.synced_at, e.deleted_at)
+        "select greatest(i.changed_at, e.deleted_at)
            from sync.item i join knobas.entity e on e.id = i.entity_id
           where i.entity_id = $1",
     )

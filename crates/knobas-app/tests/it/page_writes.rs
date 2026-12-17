@@ -40,7 +40,7 @@ pub(crate) async fn read(state: &SourcesState, address: &PageAddress) -> SourceV
 
 /// [`read`] on source `id`.
 pub(crate) async fn read_on(state: &SourcesState, id: &str, address: &PageAddress) -> SourceView {
-    knobas_app::sources::crud::page_view(
+    let view = knobas_app::sources::crud::page_view(
         &state.pool,
         &state.secrets,
         &state.registry,
@@ -50,7 +50,10 @@ pub(crate) async fn read_on(state: &SourcesState, id: &str, address: &PageAddres
     )
     .await
     .expect("the read answers")
-    .expect("the fixture has the page")
+    .expect("the fixture has the page");
+    // Its held copy is written behind the answer (#3056).
+    state.live.settled().await;
+    view
 }
 
 pub(crate) fn rows(view: &SourceView) -> Vec<TableRow> {
