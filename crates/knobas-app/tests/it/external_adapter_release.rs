@@ -354,6 +354,9 @@ async fn uninstall_with_two_sources_asks_once_per_source_and_does_what_each_says
     );
     let secrets: Arc<dyn knobas_secrets::SecretStore> =
         Arc::new(knobas_secrets::MemoryStore::new());
+    // The compiled form a start kept of the artifact (#3059).
+    let compiled = knobas_wasm_host::KeptForms::path(store.path(), &sha_of(&release));
+    std::fs::write(&compiled, b"a start's compiled form").unwrap();
 
     let asked: Vec<String> = only(&pool, &registry)
         .await
@@ -428,6 +431,7 @@ async fn uninstall_with_two_sources_asks_once_per_source_and_does_what_each_says
     assert!(!kinds(&registry).contains(&"wasm-fixture".to_owned()));
     assert!(!builds(&registry));
     assert!(!install::artifact_path(store.path(), &sha_of(&release)).exists());
+    assert!(!compiled.exists(), "its compiled form goes with it");
 }
 
 // -- backup and restore (#1210) --------------------------------------------------
@@ -807,6 +811,10 @@ async fn an_update_asking_for_a_new_permission_shows_it_and_needs_a_fresh_confir
     .await
     .expect("the fresh confirm switches");
     assert_eq!(only(&pool, &registry).await.artifact_sha256, sha_of(&newer));
+    assert!(
+        knobas_wasm_host::KeptForms::path(store.path(), &sha_of(&newer)).is_file(),
+        "the update keeps the form its check compiled, for the next start (#3059)"
+    );
     assert_eq!(told(&registry).await, serde_json::json!(["credential"]));
     let again = installed::preview_update(&pool, &registry, &forge.endpoints(), "wasm-fixture")
         .await

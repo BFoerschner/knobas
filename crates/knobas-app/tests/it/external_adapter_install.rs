@@ -447,6 +447,11 @@ async fn an_installed_fixture_is_offered_syncs_and_survives_a_restart() {
         install::artifact_path(store.path(), &installed.artifact_sha256).is_file(),
         "the artifact is stored under its hash"
     );
+    let compiled = knobas_wasm_host::KeptForms::path(store.path(), &installed.artifact_sha256);
+    assert!(
+        compiled.is_file(),
+        "the install keeps the form its check compiled, for the first start (#3059)"
+    );
     assert!(
         kinds(&registry).contains(&"wasm-fixture".to_owned()),
         "Add source offers it"
@@ -457,13 +462,19 @@ async fn an_installed_fixture_is_offered_syncs_and_survives_a_restart() {
         7
     );
 
-    // A restart: a registry with nothing in it, loaded from the table.
+    // A restart: a registry with nothing in it, loaded from the table, the
+    // kept form gone, so this start compiles and keeps it again.
+    std::fs::remove_file(&compiled).unwrap();
     let restarted = Registry::default();
     let loaded = install::load_installed(&pool, &restarted, store.path())
         .await
         .unwrap();
     assert_eq!(loaded, [("wasm-fixture".to_owned(), Ok(()))]);
     assert!(kinds(&restarted).contains(&"wasm-fixture".to_owned()));
+    assert!(
+        compiled.is_file(),
+        "the start keeps the compiled form beside the artifact, for the next (#3059)"
+    );
     assert_eq!(
         add_and_sync(&pool, &connector, &restarted, "surveys-two").await,
         7

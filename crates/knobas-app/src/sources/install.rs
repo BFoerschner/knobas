@@ -44,9 +44,9 @@
 
 use std::path::{Path, PathBuf};
 
-use knobas_wasm_host::WasmAdapter;
 use knobas_wasm_host::manifest::{self, Checked, Manifest, Refusal};
 use knobas_wasm_host::permission::{self, Ask, Permission};
+use knobas_wasm_host::{KeptForms, WasmAdapter};
 use sqlx::PgPool;
 
 use super::Registry;
@@ -54,7 +54,8 @@ use super::registry::{KindTaken, TakenBy};
 use super::remote::{self, Endpoints, Origin, Pin};
 
 /// The directory under the profile's that holds installed artifacts, each
-/// named `<sha256>.wasm`.
+/// named `<sha256>.wasm`, and the compiled form of each,
+/// `<sha256>.cwasm` ([`knobas_wasm_host::KeptForms`], #3059).
 pub const STORE_DIR: &str = "adapters";
 
 /// The store directory of a profile.
@@ -457,6 +458,7 @@ async fn install_origin(
     store_artifact(store, &checked.manifest.artifact.sha256, &checked.artifact)
         .await
         .map_err(InstallError::Store)?;
+    keep_compiled(store, &checked.adapter).await;
     let m = &checked.manifest;
     let source_url = origin.record(endpoints);
     let inserted = sqlx::query(
@@ -551,6 +553,17 @@ pub(crate) async fn store_artifact(
     tokio::fs::rename(&partial, &target).await
 }
 
+/// Keep the component the static check compiled beside its artifact, so
+/// the next start reads it back rather than compiling it again (#3059).
+/// Best-effort, as [`KeptForms`] is.
+pub(crate) async fn keep_compiled(store: &Path, adapter: &WasmAdapter) {
+    let (kept, adapter) = (KeptForms::new(store), adapter.clone());
+    // Serializing and writing a few megabytes: not on a runtime worker.
+    if let Err(error) = tokio::task::spawn_blocking(move || adapter.keep(&kept)).await {
+        tracing::warn!(%error, "a compiled adapter component was not kept");
+    }
+}
+
 /// How one installed adapter fared at load: `Ok` when it is in the
 /// registry, else the reason it was refused.
 pub type Loaded = (String, Result<(), String>);
@@ -594,8 +607,9 @@ pub async fn load_installed(
             Err(error) => Err(format!("cannot read {}: {error}", path.display())),
             Ok(bytes) => {
                 let kind = kind.clone();
+                let kept = KeptForms::new(store);
                 tokio::task::spawn_blocking(move || {
-                    load_one(&kind, &sha256, &bytes, &hosts, &limits, held)
+                    load_one(&kind, &sha256, &bytes, &hosts, &limits, held, &kept)
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()))
@@ -628,6 +642,7 @@ pub(crate) fn load_one(
     hosts: &[String],
     limits: &manifest::Limits,
     held: Vec<Permission>,
+    kept: &KeptForms,
 ) -> Result<WasmAdapter, String> {
     let limits = knobas_wasm_host::limits::Limits::from_manifest(limits)?;
     let hosts = hosts
@@ -640,7 +655,10 @@ pub(crate) fn load_one(
             "the stored artifact's SHA-256 is {found}, and the install pinned {sha256}"
         ));
     }
-    let adapter = WasmAdapter::from_bytes(bytes).map_err(|e| e.to_string())?;
+    // Read back from the form an earlier start kept, so a start does not
+    // compile every installed component again (#3059).
+    let adapter = WasmAdapter::from_bytes_kept(bytes, kept).map_err(|e| e.to_string())?;
+    tracing::debug!(%kind, compiled = ?adapter.compiled(), "external adapter component");
     if adapter.kind() != kind {
         return Err(format!(
             "the stored artifact is adapter kind {:?}, and the install recorded {kind:?}",
