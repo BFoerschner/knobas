@@ -114,10 +114,10 @@ fn descendants(key: &str, now: i64) -> Vec<lanes::Held> {
 }
 
 /// The loudest state among all strict descendant transfers of `key` at `now`
-/// (#3039, 1.19.0): `failed` (`err`) over `waiting` (`warn`), `None` where
-/// nothing under it needs saying.
+/// (#3039, #3041, 1.19.0): `failed` (`err`) over `waiting` (`warn`), `None`
+/// where nothing under it needs saying.
 #[cfg(since_1_19)]
-fn below_state(key: &str, now: i64) -> Option<Value> {
+pub(crate) fn below_state(key: &str, now: i64) -> Option<Value> {
     let all = descendants(key, now);
     let failed = all.iter().filter(|t| t.state == "failed").count();
     if failed > 0 {

@@ -7,10 +7,17 @@
 <script lang="ts">
   import type { GlyphTone } from "./builds";
 
-  let { tone, word }: { tone: GlyphTone; word: string } = $props();
+  let {
+    tone,
+    word,
+    color = tone,
+    mark = null,
+    title,
+  }: { tone: GlyphTone; word: string; color?: GlyphTone; mark?: GlyphTone | null; title?: string } = $props();
 </script>
 
-<svg class="tf-rg tf-rg-{tone}" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label={word}>
+<svg class="tf-rg tf-rg-{color}" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label={word}>
+  {#if title !== undefined}<title>{title}</title>{/if}
   {#if tone === "ok"}
     <path class="tf-rg-line" d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke-width="2" />
   {:else if tone === "err"}
@@ -29,5 +36,8 @@
     <path class="tf-rg-line" d="M4.2 11.8 11.8 4.2" stroke-width="1.6" />
   {:else}
     <path class="tf-rg-line" d="M4.5 8h7" stroke-width="1.6" />
+  {/if}
+  {#if mark !== null}
+    <circle class="tf-rg-below tf-rg-{mark}" cx="13" cy="13" r="3" />
   {/if}
 </svg>

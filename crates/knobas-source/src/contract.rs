@@ -4310,6 +4310,9 @@ mod tests {
         /// The same, its span's second piece starting before the first ends
         /// (clause 48).
         DrawsASpanWithPiecesOutOfOrder,
+        /// The same, its state cell carrying a blank `below` state (clause 48,
+        /// #3041).
+        DrawsAStateCellWithBlankBelow,
         /// Claims `test:thing` with a page that names the key `tab`, whose
         /// first address draws an item's way in (#2972, 1.17.0): a head with
         /// keys, a lead, links, and a panel holding a table whose row opens
@@ -4686,6 +4689,7 @@ mod tests {
                         | Behavior::DrawsAGoneChipThatOpens
                         | Behavior::DrawsAChipOnAKeyThePageLacks
                         | Behavior::DrawsASpanWithPiecesOutOfOrder
+                        | Behavior::DrawsAStateCellWithBlankBelow
                         | Behavior::DrawsAWayIn
                         | Behavior::DrawsAPanelInAPanel
                         | Behavior::DrawsARowOpeningAKeyThePageLacks
@@ -5909,19 +5913,27 @@ mod tests {
             // the path the gone chip names, and where the span's second piece
             // starts.
             let cells = match self.behavior {
-                Behavior::DrawsChipAndSpanCells => Some(("tab", None, "2026-12-01T12:00:20Z")),
-                Behavior::DrawsAGoneChipThatOpens => {
-                    Some(("tab", Some("transfer/1"), "2026-12-01T12:00:20Z"))
+                Behavior::DrawsChipAndSpanCells => {
+                    Some(("tab", None, "2026-12-01T12:00:20Z", "1 failed under it"))
                 }
+                Behavior::DrawsAGoneChipThatOpens => Some((
+                    "tab",
+                    Some("transfer/1"),
+                    "2026-12-01T12:00:20Z",
+                    "1 failed under it",
+                )),
                 Behavior::DrawsAChipOnAKeyThePageLacks => {
-                    Some(("view", None, "2026-12-01T12:00:20Z"))
+                    Some(("view", None, "2026-12-01T12:00:20Z", "1 failed under it"))
                 }
                 Behavior::DrawsASpanWithPiecesOutOfOrder => {
-                    Some(("tab", None, "2026-12-01T12:00:05Z"))
+                    Some(("tab", None, "2026-12-01T12:00:05Z", "1 failed under it"))
+                }
+                Behavior::DrawsAStateCellWithBlankBelow => {
+                    Some(("tab", None, "2026-12-01T12:00:20Z", "   "))
                 }
                 _ => None,
             };
-            if let Some((key, gone_path, second)) = cells
+            if let Some((key, gone_path, second, below_word)) = cells
                 && address.page == "test:thing"
                 && address.path.is_empty()
             {
@@ -5930,6 +5942,7 @@ mod tests {
                     "columns": [
                         { "label": "Called", "kind": "chip" },
                         { "label": "Ran", "kind": "span" },
+                        { "label": "", "kind": "state" },
                     ],
                     "rows": [
                         { "key": "1", "cells": [
@@ -5940,10 +5953,13 @@ mod tests {
                                   { "from": "2026-12-01T12:00:00Z", "to": "2026-12-01T12:00:10Z" },
                                   { "from": second, "to": "2026-12-01T12:00:30Z" },
                               ] },
+                            { "type": "state", "word": "done", "tone": "ok",
+                              "below": { "word": below_word, "tone": "err" } },
                         ] },
                         { "key": "2", "cells": [
                             { "type": "chip", "name": "Retired", "gone": true, "path": gone_path },
                             { "type": "span", "from": "2026-12-01T12:00:40Z", "to": null },
+                            { "type": "state", "word": "done", "tone": "ok" },
                         ] },
                     ],
                 });
@@ -7553,6 +7569,15 @@ mod tests {
         rejects(
             Behavior::DrawsASpanWithPiecesOutOfOrder,
             "clause 48: piece 1 of the span of row \"1\" (cell 1) starts before piece 0 ends",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_state_cell_with_a_blank_below_state() {
+        rejects(
+            Behavior::DrawsAStateCellWithBlankBelow,
+            "clause 48: row \"1\" (cell 2) has a `below` state with no word",
         )
         .await;
     }

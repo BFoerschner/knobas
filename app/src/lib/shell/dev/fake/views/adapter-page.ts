@@ -574,7 +574,7 @@ function counting(one: Transfer, now: number): Transfer {
 /** The log with the yard's clock at `at0`, every row built. */
 function loggedAt(at0: number, sourceId: string): Transfer[] {
   const now = at0;
-  return Array.from({ length: yardHeld + PAST_HELD }, (_, i) => i).flatMap((i): Transfer[] => {
+  const all = Array.from({ length: yardHeld + PAST_HELD }, (_, i) => i).flatMap((i): Transfer[] => {
     const fate = fateOf(i);
     const looped = LOOPED[i];
     const paired = i === PAIRED_AT;
@@ -628,6 +628,13 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
       { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), container, steps, step, place, about: { flow, seed: i, container, bay, fails: fate === "failed", ...(paired ? { paired } : {}) }, waitsOn: state === "waiting" ? channel : null },
     ];
   });
+  const byKey = new Map(all.map((one) => [one.row.key, one]));
+  for (const one of all) {
+    const below = belowOf(one, byKey);
+    const cell = one.row.cells[0];
+    if (below !== undefined && cell?.type === "state") one.row.cells[0] = { ...cell, below };
+  }
+  return all;
 }
 
 /**
@@ -1273,12 +1280,12 @@ const startedAt = (i: number): number[] => (STARTS[i % 9] ?? []).map((m) => i - 
 const heldAt = (held: readonly Transfer[], i: number) => held.find((one) => one.row.key === keyAt(i, LANES[i % 3]!.split(" ")[0]!.toLowerCase()));
 
 /** Every strict descendant transfer of `one` held in `held`. */
-function descendantsOf(one: Transfer, held: readonly Transfer[]): Transfer[] {
+function descendantsOf(one: Transfer, held: ReadonlyMap<string, Transfer>): Transfer[] {
   const i = placeOf(one.row.key);
   if (i === null) return [];
   const out: Transfer[] = [];
   for (const at of startedAt(i)) {
-    const child = heldAt(held, at);
+    const child = held.get(keyAt(at, LANES[at % 3]!.split(" ")[0]!.toLowerCase()));
     if (child !== undefined) {
       out.push(child, ...descendantsOf(child, held));
     }
@@ -1286,9 +1293,10 @@ function descendantsOf(one: Transfer, held: readonly Transfer[]): Transfer[] {
   return out;
 }
 
-/** The loudest state among all strict descendant transfers of `one` (#3039): `failed` (`err`) over `waiting` (`warn`). */
-function belowOf(one: Transfer, held: readonly Transfer[]): CallRow["below"] {
-  const all = descendantsOf(one, held);
+/** The loudest state among all strict descendant transfers of `one` (#3039, #3041): `failed` (`err`) over `waiting` (`warn`). */
+function belowOf(one: Transfer, held: ReadonlyMap<string, Transfer> | readonly Transfer[]): CallRow["below"] {
+  const byKey: ReadonlyMap<string, Transfer> = held instanceof Map ? held : new Map((held as readonly Transfer[]).map((t) => [t.row.key, t]));
+  const all = descendantsOf(one, byKey);
   const failed = all.filter((t) => t.state === "failed").length;
   if (failed > 0) return { word: `${failed} failed under it`, tone: "err" };
   const waiting = all.filter((t) => t.state === "waiting").length;

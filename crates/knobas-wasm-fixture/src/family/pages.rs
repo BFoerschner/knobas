@@ -1518,6 +1518,10 @@ fn row(source: &str, t: &lanes::Held, now: i64) -> Value {
     {
         row["cells"][7] = seal_and_gang(t);
     }
+    #[cfg(since_1_19)]
+    if let Some(below) = crate::calls::below_state(&t.key, now) {
+        row["cells"][0]["below"] = below;
+    }
     row
 }
 

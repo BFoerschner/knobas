@@ -488,6 +488,7 @@ mod tests {
                     rows[0].rows[0].quiet[0] = ViewValue::State {
                         word: "x".into(),
                         tone: Tone::Ok,
+                        below: None,
                     };
                 }),
             ),

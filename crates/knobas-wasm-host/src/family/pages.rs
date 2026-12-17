@@ -179,11 +179,11 @@ pub(crate) const FORM_PROPOSAL_FROM: Version = Version {
     patch: 0,
 };
 
-/// The version from which a call tree row carries a `below` state (#3039): a
-/// component built [`Version::before`] it has every row's `below` dropped
-/// ([`trim_call_rows`]), in views and branch reads alike, so its tree draws
-/// as before.
-pub(crate) const CALL_TREE_BELOW_FROM: Version = Version {
+/// The version from which a call tree row (#3039) and a table's `state` cell
+/// (#3041) carry a `below` state: a component built [`Version::before`] it
+/// has every `below` dropped ([`trim_call_rows`], [`trim_rows`]), in views,
+/// branch reads and row reads alike, so its trees and tables draw as before.
+pub(crate) const BELOW_FROM: Version = Version {
     major: 1,
     minor: 19,
     patch: 0,
@@ -542,27 +542,20 @@ pub(crate) fn trim_view(version: Version, view: &mut SourceView) {
     trim_forms(version, view);
     trim_narrowing(version, view);
     trim_way_in(version, view);
-    if version.before(CALL_TREE_BELOW_FROM) {
-        view.each_block_mut(|block| {
-            if let Block::CallTree { rows } = block {
-                trim_call_rows(version, rows);
-            }
-        });
-    }
-    if version.before(WAY_IN_FROM) {
-        view.each_block_mut(|block| {
-            if let Block::Table { rows, .. } = block {
-                trim_rows(version, rows);
-            }
+    if version.before(BELOW_FROM) {
+        view.each_block_mut(|block| match block {
+            Block::CallTree { rows } => trim_call_rows(version, rows),
+            Block::Table { rows, .. } => trim_rows(version, rows),
+            _ => {}
         });
     }
 }
 
 /// Drop from `rows` what a component built against `version` could not have
-/// sent on a call tree row: before [`CALL_TREE_BELOW_FROM`] (#3039), every
+/// sent on a call tree row: before [`BELOW_FROM`] (#3039), every
 /// row's `below` state, recursively, in views and branch reads alike.
 pub(crate) fn trim_call_rows(version: Version, rows: &mut [knobas_source::call_tree::CallRow]) {
-    if !version.before(CALL_TREE_BELOW_FROM) {
+    if !version.before(BELOW_FROM) {
         return;
     }
     for row in rows {
@@ -845,14 +838,24 @@ fn trim_forms(version: Version, view: &mut SourceView) {
 /// ([`WAY_IN_FROM`], #2972), so a row lines up with its view's columns.
 pub(crate) fn trim_rows(version: Version, rows: &mut [TableRow]) {
     use knobas_source::view::ViewValue;
-    if !version.before(WAY_IN_FROM) {
+    if !version.before(BELOW_FROM) {
         return;
     }
+    let way_in = version.before(WAY_IN_FROM);
     let cells = version.before(CELLS_FROM);
     for row in rows.iter_mut() {
-        row.state.clear();
-        row.tone = None;
+        if way_in {
+            row.state.clear();
+            row.tone = None;
+        }
         for cell in &mut row.cells {
+            if let Some(ViewValue::State { below, .. }) = cell {
+                *below = None;
+                continue;
+            }
+            if !way_in {
+                continue;
+            }
             let gone = match cell {
                 Some(ViewValue::Chip(_) | ViewValue::Span { .. }) => cells,
                 Some(
@@ -1890,9 +1893,9 @@ mod tests {
         assert_eq!(kept, proposed());
     }
 
-    /// A component built before 1.19.0 (`CALL_TREE_BELOW_FROM`, #3039) has
-    /// every call tree row's `below` state dropped, recursively, in both a
-    /// view and a branch read; a 1.19.0 component keeps it.
+    /// A component built before 1.19.0 (`BELOW_FROM`, #3039, #3041) has
+    /// every call tree row's and table state cell's `below` state dropped, in
+    /// views, branch reads and row reads alike; a 1.19.0 component keeps it.
     #[test]
     fn a_component_before_1_19_drops_call_tree_below_states() {
         let tree_rows = || {
@@ -1917,13 +1920,43 @@ mod tests {
             serde_json::from_value::<Vec<knobas_source::call_tree::CallRow>>(wire)
                 .expect("call tree rows")
         };
+        let table_rows = || {
+            let wire = serde_json::json!([
+                {
+                    "key": "rail-1",
+                    "state": { "tab": ["trace"] },
+                    "tone": "ok",
+                    "cells": [
+                        {
+                            "type": "state",
+                            "word": "done",
+                            "tone": "ok",
+                            "below": { "word": "1 failed under it", "tone": "err" }
+                        },
+                        { "type": "pairs", "pairs": [{ "name": "seal", "value": "S-1" }] }
+                    ]
+                }
+            ]);
+            serde_json::from_value::<Vec<TableRow>>(wire).expect("table rows")
+        };
         let tree_view = || {
             SourceView::new(vec![knobas_source::view::ViewSection {
                 id: "page".into(),
                 title: "Overview".into(),
                 count: None,
                 deferred: false,
-                blocks: vec![knobas_source::view::Block::CallTree { rows: tree_rows() }],
+                blocks: vec![
+                    knobas_source::view::Block::CallTree { rows: tree_rows() },
+                    knobas_source::view::Block::Table {
+                        id: String::new(),
+                        columns: vec![],
+                        rows: table_rows(),
+                        empty: String::new(),
+                        no_match: None,
+                        older: None,
+                        total: None,
+                    },
+                ],
             }])
         };
         let older = Version {
@@ -1938,18 +1971,41 @@ mod tests {
         };
         assert_eq!(rows[0].below, None);
         assert_eq!(rows[0].rows[0].below, None);
+        let knobas_source::view::Block::Table { rows: trows, .. } = trimmed_view.every_block()[1]
+        else {
+            panic!("a table block");
+        };
+        assert!(matches!(
+            &trows[0].cells[0],
+            Some(knobas_source::view::ViewValue::State { below: None, .. })
+        ));
+        assert!(
+            trows[0].cells[1].is_some() && !trows[0].state.is_empty() && trows[0].tone.is_some(),
+            "1.17/1.18 table fields stay intact when only below is trimmed for 1.18"
+        );
 
         let mut trimmed_branch = tree_rows();
         trim_call_rows(older, &mut trimmed_branch);
         assert_eq!(trimmed_branch[0].below, None);
         assert_eq!(trimmed_branch[0].rows[0].below, None);
 
+        let mut trimmed_rows = table_rows();
+        trim_rows(older, &mut trimmed_rows);
+        assert!(matches!(
+            &trimmed_rows[0].cells[0],
+            Some(knobas_source::view::ViewValue::State { below: None, .. })
+        ));
+
         let mut kept_view = tree_view();
-        trim_view(CALL_TREE_BELOW_FROM, &mut kept_view);
+        trim_view(BELOW_FROM, &mut kept_view);
         assert_eq!(kept_view, tree_view());
 
         let mut kept_branch = tree_rows();
-        trim_call_rows(CALL_TREE_BELOW_FROM, &mut kept_branch);
+        trim_call_rows(BELOW_FROM, &mut kept_branch);
         assert_eq!(kept_branch, tree_rows());
+
+        let mut kept_rows = table_rows();
+        trim_rows(BELOW_FROM, &mut kept_rows);
+        assert_eq!(kept_rows, table_rows());
     }
 }
