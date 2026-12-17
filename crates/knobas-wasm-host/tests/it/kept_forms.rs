@@ -71,7 +71,10 @@ fn a_form_kept_under_the_digest_for_other_bytes_is_compiled_anew() {
 fn a_form_kept_by_another_engine_version_is_compiled_again_and_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = fixture_bytes();
-    load(&bytes, &KeptForms::for_engine(dir.path(), "an-older-wasmtime"));
+    load(
+        &bytes,
+        &KeptForms::for_engine(dir.path(), "an-older-wasmtime"),
+    );
     let kept = KeptForms::new(dir.path());
 
     let after_upgrade = load(&bytes, &kept);
@@ -85,7 +88,7 @@ fn a_form_kept_by_another_engine_version_is_compiled_again_and_replaced() {
 fn a_corrupt_kept_form_is_compiled_anew_and_the_load_succeeds() {
     let bytes = fixture_bytes();
     let digest = knobas_wasm_host::manifest::sha256(&bytes);
-    let corruptions: [(&str, fn(&mut Vec<u8>)); 5] = [
+    let corruptions: [(&str, Corrupt); 5] = [
         // Inside the compiled code, which wasmtime reads back as it finds it:
         // only the form's own hash in the header sees this one.
         ("a byte of the code flipped", |file| {
@@ -113,7 +116,11 @@ fn a_corrupt_kept_form_is_compiled_anew_and_the_load_succeeds() {
 
         assert_eq!(adapter.compiled(), Compiled::Anew, "{how}");
         assert_eq!(adapter.kind(), "wasm-fixture", "{how}");
-        assert_eq!(load(&bytes, &kept).compiled(), Compiled::Kept, "{how}: replaced");
+        assert_eq!(
+            load(&bytes, &kept).compiled(),
+            Compiled::Kept,
+            "{how}: replaced"
+        );
     }
 }
 
@@ -121,3 +128,6 @@ fn a_corrupt_kept_form_is_compiled_anew_and_the_load_succeeds() {
 fn fixture_version() -> knobas_wasm_host::Version {
     knobas_wasm_host::load_fixture().version()
 }
+
+/// One way a kept form's file is spoiled.
+type Corrupt = fn(&mut Vec<u8>);

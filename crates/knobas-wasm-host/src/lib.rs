@@ -336,7 +336,7 @@ impl WasmAdapter {
         let engine = limits::engine().clone();
         let component = Component::from_binary(&engine, bytes)
             .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))?;
-        Self::from_component(engine, &component, Compiled::Anew)
+        Self::from_component(engine, component, Compiled::Anew)
     }
 
     /// As [`Self::from_bytes`], with the compiled component read back from
@@ -352,12 +352,12 @@ impl WasmAdapter {
         let (component, compiled) = kept
             .component(&engine, bytes)
             .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))?;
-        Self::from_component(engine, &component, compiled)
+        Self::from_component(engine, component, compiled)
     }
 
     fn from_component(
         engine: Engine,
-        component: &Component,
+        component: Component,
         compiled: Compiled,
     ) -> Result<Self, LoadError> {
         let version = interface_version(&engine, &component)?;
