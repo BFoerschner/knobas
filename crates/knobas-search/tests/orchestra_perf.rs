@@ -89,7 +89,7 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
         started.elapsed().as_secs()
     );
 
-    // The first-letter index's size, which a UUID cut into chunks made
+    // The first-letter index's size, which a trace id cut into pieces made
     // about 29 rows an item (#3052).
     let (rows, size): (i64, String) = sqlx::query_as(
         "select (select count(*) from sync.item_initial),

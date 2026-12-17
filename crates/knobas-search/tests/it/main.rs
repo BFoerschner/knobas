@@ -10,6 +10,7 @@
 
 mod ancestor_path;
 mod bare_name;
+mod business_key;
 mod cased_identity;
 mod corpus_seam;
 mod declaration_change;
@@ -37,7 +38,6 @@ mod sql_shape;
 mod suggest;
 mod ticket_by_key;
 mod ticket_keys;
-mod trace_id;
 mod typed_key;
 mod under;
 mod under_confluence;

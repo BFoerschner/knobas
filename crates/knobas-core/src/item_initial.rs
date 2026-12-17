@@ -13,12 +13,13 @@
 //! `0093`, and gives the same answers it gave then
 //! (`knobas_search::corpus::stored`).
 //!
-//! Then the rewrite of `0114`: an item that holds a UUID in its title or key
-//! and was written before `0114` has a row for each first character of each
-//! lexeme the parser cut the UUID into, where it now has one row for the
-//! UUID whole (#3052). The rewrite gives such items all their rows again,
-//! the same way, and the table stays marked whole while it runs: a row not
-//! yet rewritten answers as it did.
+//! Then the rewrite of `0114`: an item whose title holds a business key's
+//! value and was written before `0114` has a row for each first character
+//! of each lexeme the parser cut the value into, where it now has one row
+//! for the value whole and one for each of its first characters (#3052).
+//! The rewrite gives such items all their rows again, the same way, and the
+//! table stays marked whole while it runs: a row not yet rewritten answers
+//! as it did.
 
 use sqlx::PgPool;
 
@@ -35,8 +36,8 @@ pub const BATCH: i32 = 150;
 /// analyze the table and mark it whole (`sync.mark_item_initial_whole`). A
 /// batch steps past an item a running sync holds, and the walk passes over
 /// the items again while it stepped past any ([`crate::fill`]). Then the
-/// rewrite of the items written cut into chunks before `0114`
-/// ([`rewrite_uuids`]). Answers how many batches the two ran: none on a
+/// rewrite of the items whose keys were written cut into pieces before
+/// `0114` ([`rewrite_keys`]). Answers how many batches the two ran: none on a
 /// table already whole and rewritten, which is every start after the
 /// first.
 ///
@@ -62,20 +63,20 @@ pub async fn fill(pool: &PgPool) -> Result<u32, CoreError> {
             .execute(pool)
             .await?;
     }
-    Ok(batches + rewrite_uuids(pool).await?)
+    Ok(batches + rewrite_keys(pool).await?)
 }
 
-/// Give every item that holds a UUID and has no row for it all its rows
-/// again, [`BATCH`] items at a time in id order
-/// (`sync.rewrite_item_initial_uuids_beside`, migration `0114`), then
+/// Give every item whose title holds a business key's value it has no row
+/// for all its rows again, [`BATCH`] items at a time in id order
+/// (`sync.rewrite_item_initial_keys_beside`, migration `0114`), then
 /// vacuum and analyze the table and mark the rewrite done
-/// (`sync.item_initial_uuid_whole`). Answers how many batches it ran: none
+/// (`sync.item_initial_keys_whole`). Answers how many batches it ran: none
 /// once marked, which is every start after the first past `0114`.
-async fn rewrite_uuids(pool: &PgPool) -> Result<u32, CoreError> {
+async fn rewrite_keys(pool: &PgPool) -> Result<u32, CoreError> {
     let batches = crate::fill::walk_owed(
         pool,
-        "select not exists (select from sync.item_initial_uuid_whole)",
-        "select last, skipped from sync.rewrite_item_initial_uuids_beside($1, $2)",
+        "select not exists (select from sync.item_initial_keys_whole)",
+        "select last, skipped from sync.rewrite_item_initial_keys_beside($1, $2)",
         BATCH,
     )
     .await?;
@@ -84,7 +85,7 @@ async fn rewrite_uuids(pool: &PgPool) -> Result<u32, CoreError> {
             .execute(pool)
             .await?;
     }
-    sqlx::query("insert into sync.item_initial_uuid_whole default values on conflict do nothing")
+    sqlx::query("insert into sync.item_initial_keys_whole default values on conflict do nothing")
         .execute(pool)
         .await?;
     Ok(batches)
