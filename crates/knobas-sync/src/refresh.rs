@@ -400,11 +400,15 @@ async fn refresh_locked(
             // The kinds' counts move with the tombstone (#2828).
             let ids = [entity.to_owned()];
             let shares = Shares::before(tx, source_id, &ids).await?;
-            sqlx::query(TOMBSTONE)
+            let tombstoned = sqlx::query(TOMBSTONE)
                 .bind(entity)
                 .execute(&mut **tx)
-                .await?;
+                .await?
+                .rows_affected();
             shares.settle(tx, source_id, &ids).await?;
+            if tombstoned > 0 {
+                crate::source_changed::stamp(tx, source_id).await?;
+            }
             RefreshOutcome::Gone
         }
         RefreshAnswer::Item(item) => {
