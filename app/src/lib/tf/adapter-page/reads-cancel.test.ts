@@ -67,7 +67,7 @@ test("leaving an address cancels its read and frees its slot at once", async () 
   expect(cancelled).toEqual(["transfer/1"]);
   // The fourth slot is free before the backend answers the cancelled read: the next address went at once.
   expect(viewsSent()).toEqual(["rail-a", "rail-b", "rail-c", "transfer/1", "transfer/2"]);
-  await expect(first).resolves.toBe<Landed>("gone");
+  await expect(first).resolves.toBe("gone" satisfies Landed);
 });
 
 test("five J presses leave one read running", async () => {
@@ -94,7 +94,7 @@ test("a tick never holds an open behind it", async () => {
   out.get("lane/1")!();
   await settled();
   expect(sent.filter((one) => one.behind).map((one) => one.path)).toEqual(["lane/1", "lane/2"]);
-  await expect(ticks[0]).resolves.toBe<Landed>("answered");
+  await expect(ticks[0]).resolves.toBe("answered" satisfies Landed);
 });
 
 test("a tick of a page no longer shown is cancelled, and a person's read runs on", async () => {
@@ -109,7 +109,7 @@ test("a tick of a page no longer shown is cancelled, and a person's read runs on
   await settled();
 
   expect(cancelled).toEqual(["lane/1"]);
-  await expect(tick).resolves.toBe<Landed>("gone");
+  await expect(tick).resolves.toBe("gone" satisfies Landed);
   expect(running()).toEqual(["transfer/1"]);
 });
 

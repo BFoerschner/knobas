@@ -122,13 +122,9 @@ fn app(state: SourcesState) -> tauri::WebviewWindow<MockRuntime> {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("mock app");
     app.manage(state);
-    tauri::WebviewWindowBuilder::<MockRuntime, _>::new(
-        &app,
-        "main",
-        tauri::WebviewUrl::default(),
-    )
-    .build()
-    .expect("mock webview")
+    tauri::WebviewWindowBuilder::<MockRuntime, _>::new(&app, "main", tauri::WebviewUrl::default())
+        .build()
+        .expect("mock webview")
 }
 
 /// `cmd` with `body` through the IPC pipeline: the answer, or the error.
@@ -188,7 +184,11 @@ async fn a_cancelled_read_ends_its_guest_call_and_sends_no_further_request() {
     // Released now, the guest that was asking would send its second request at once.
     stand_in.release.notify_one();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(stand_in.asked(), 1, "no request after the read was called off");
+    assert_eq!(
+        stand_in.asked(),
+        1,
+        "no request after the read was called off"
+    );
 }
 
 /// The same read left to run sends both requests and answers the page:
