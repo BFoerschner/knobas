@@ -255,3 +255,134 @@ async fn a_list_address_s_held_answer_survives_a_sync_that_wrote_nothing() {
         "a sync that wrote items sets it aside"
     );
 }
+
+impl Yard {
+    /// The key of the first transfer the mirror holds that has ended, which
+    /// the yard keeps a trace of under it (#2937).
+    async fn ended(&self) -> String {
+        sqlx::query_scalar(
+            "select payload->>'key' from sync.item
+              where source_id = 'yard' and kind = 'transfer'
+                and jsonb_typeof(payload->'finished') = 'string'
+              order by entity_id limit 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .expect("a transfer has ended by noon")
+    }
+
+    /// Reword item `id`'s title past the engine, as a source's change would
+    /// write it.
+    async fn reword(&self, id: &str) {
+        let reworded = sqlx::query("update sync.item set title = title || ' (reworded)' where entity_id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(reworded.rows_affected(), 1, "{id}");
+    }
+}
+
+/// A transfer's address.
+fn transfer(key: &str) -> PageAddress {
+    PageAddress::new(PAGE, format!("transfer/{key}"))
+}
+
+/// An address that names an item is handed that item, its parent and its
+/// children (#3055), and each other kind the page draws as a list address
+/// is: none of the item's own kind but itself, however many the mirror
+/// holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_naming_an_item_is_handed_it_its_parent_and_children_and_no_siblings() {
+    let yard = Yard::synced("handed-item").await;
+    let key = yard.ended().await;
+    yard.crowd().await;
+    let shown = yard.first(&transfer(&key)).await;
+    assert!(shown.drawn, "the mirror's draw");
+
+    let handed = yard.handed(&shown.view).await;
+    let ids: Vec<&str> = handed.iter().map(|(id, _)| id.as_str()).collect();
+    let lane: String = sqlx::query_scalar(
+        "select 'yard:' || (payload->'lane'->>'key') from sync.item where entity_id = $1",
+    )
+    .bind(format!("yard:{key}"))
+    .fetch_one(&yard.pool)
+    .await
+    .unwrap();
+    let item = format!("yard:{key}");
+    let trace = format!("yard:trace:{key}");
+    assert_eq!(
+        ids[..3],
+        [item.as_str(), lane.as_str(), trace.as_str()],
+        "the item, its lane, its kept trace first"
+    );
+    assert_eq!(of_kind(&handed, "transfer"), [item.clone()], "no sibling");
+    assert_eq!(of_kind(&handed, "trace"), [trace.clone()]);
+    assert_eq!(of_kind(&handed, "lane"), yard.live_of("lane").await);
+    assert_eq!(of_kind(&handed, "channel"), yard.live_of("channel").await);
+    let channels = yard.live_of("channel").await.len();
+    assert_eq!(handed.len(), 2 + 3 + channels, "each once, nothing else");
+}
+
+/// An item address's held answer is set aside only by a change to what it
+/// drew (#3055): a sync that only stamps keeps it, and so does one that
+/// changes a sibling; a child that comes back sets it aside, and so does a
+/// change to the item itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_address_s_held_answer_gives_way_only_to_a_change_of_the_item_or_under_it() {
+    let yard = Yard::synced("handed-item-held").await;
+    let key = yard.ended().await;
+    let address = transfer(&key);
+    // Its kept trace tombstoned before the read, so the next sync brings it
+    // back under the transfer.
+    sqlx::query("update knobas.entity set deleted_at = now() where id = $1")
+        .bind(format!("yard:trace:{key}"))
+        .execute(&yard.pool)
+        .await
+        .unwrap();
+    yard.read(&address).await;
+    assert!(!yard.first(&address).await.drawn, "held after the read");
+
+    yard.full_sync().await;
+    // The sync above lifted the tombstone: the child came back.
+    assert!(
+        yard.first(&address).await.drawn,
+        "a child that came back sets the held answer aside"
+    );
+
+    yard.read(&address).await;
+    yard.full_sync().await;
+    assert!(
+        !yard.first(&address).await.drawn,
+        "a sync that only stamped keeps it"
+    );
+
+    let sibling: String = sqlx::query_scalar(
+        "select entity_id from sync.item
+          where source_id = 'yard' and kind = 'transfer' and entity_id <> $1
+          order by entity_id limit 1",
+    )
+    .bind(format!("yard:{key}"))
+    .fetch_one(&yard.pool)
+    .await
+    .unwrap();
+    yard.reword(&sibling).await;
+    yard.full_sync().await;
+    assert!(
+        !yard.first(&address).await.drawn,
+        "a sync that changed a sibling keeps it"
+    );
+
+    yard.reword(&format!("yard:trace:{key}")).await;
+    assert!(
+        yard.first(&address).await.drawn,
+        "a changed child sets it aside"
+    );
+
+    yard.read(&address).await;
+    yard.reword(&format!("yard:{key}")).await;
+    assert!(
+        yard.first(&address).await.drawn,
+        "a change to the item sets it aside"
+    );
+}
