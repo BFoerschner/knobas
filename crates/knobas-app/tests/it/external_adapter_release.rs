@@ -811,6 +811,10 @@ async fn an_update_asking_for_a_new_permission_shows_it_and_needs_a_fresh_confir
     .await
     .expect("the fresh confirm switches");
     assert_eq!(only(&pool, &registry).await.artifact_sha256, sha_of(&newer));
+    assert!(
+        knobas_wasm_host::KeptForms::path(store.path(), &sha_of(&newer)).is_file(),
+        "the update keeps the form its check compiled, for the next start (#3059)"
+    );
     assert_eq!(told(&registry).await, serde_json::json!(["credential"]));
     let again = installed::preview_update(&pool, &registry, &forge.endpoints(), "wasm-fixture")
         .await

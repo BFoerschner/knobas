@@ -485,6 +485,7 @@ pub async fn update(
     install::store_artifact(store, &m.artifact.sha256, &checked.artifact)
         .await
         .map_err(InstallError::Store)?;
+    install::keep_compiled(store, &checked.adapter).await;
     sqlx::query(
         "update knobas.external_adapter
             set adapter_version = $2, interface_version = $3, tag = $4,

@@ -54,7 +54,7 @@ use super::registry::{KindTaken, TakenBy};
 use super::remote::{self, Endpoints, Origin, Pin};
 
 /// The directory under the profile's that holds installed artifacts, each
-/// named `<sha256>.wasm`, and the compiled form of each that has loaded,
+/// named `<sha256>.wasm`, and the compiled form of each,
 /// `<sha256>.cwasm` ([`knobas_wasm_host::KeptForms`], #3059).
 pub const STORE_DIR: &str = "adapters";
 
@@ -458,6 +458,7 @@ async fn install_origin(
     store_artifact(store, &checked.manifest.artifact.sha256, &checked.artifact)
         .await
         .map_err(InstallError::Store)?;
+    keep_compiled(store, &checked.adapter).await;
     let m = &checked.manifest;
     let source_url = origin.record(endpoints);
     let inserted = sqlx::query(
@@ -550,6 +551,17 @@ pub(crate) async fn store_artifact(
     let partial = store.join(format!("{sha256}.wasm.partial"));
     tokio::fs::write(&partial, bytes).await?;
     tokio::fs::rename(&partial, &target).await
+}
+
+/// Keep the component the static check compiled beside its artifact, so
+/// the next start reads it back rather than compiling it again (#3059).
+/// Best-effort, as [`KeptForms`] is.
+pub(crate) async fn keep_compiled(store: &Path, adapter: &WasmAdapter) {
+    let (kept, adapter) = (KeptForms::new(store), adapter.clone());
+    // Serializing and writing a few megabytes: not on a runtime worker.
+    if let Err(error) = tokio::task::spawn_blocking(move || adapter.keep(&kept)).await {
+        tracing::warn!(%error, "a compiled adapter component was not kept");
+    }
 }
 
 /// How one installed adapter fared at load: `Ok` when it is in the

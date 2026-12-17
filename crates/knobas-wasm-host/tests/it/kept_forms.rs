@@ -30,6 +30,22 @@ fn a_second_load_of_the_same_artifact_reads_the_kept_form_without_compiling() {
     assert_eq!(second.version(), first.version());
 }
 
+/// What an install does: the static check compiles, and the form it
+/// compiled is kept, so the first start after it compiles nothing.
+#[test]
+fn a_form_kept_from_a_checked_load_is_read_back_without_compiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = KeptForms::new(dir.path());
+    let bytes = fixture_bytes();
+    let checked = WasmAdapter::from_bytes(&bytes).unwrap();
+
+    checked.keep(&kept);
+    let started = load(&bytes, &kept);
+
+    assert_eq!(started.compiled(), Compiled::Kept);
+    assert_eq!(started.kind(), "wasm-fixture");
+}
+
 #[test]
 fn another_artifact_is_compiled_and_not_handed_a_form_kept_for_the_first() {
     let dir = tempfile::tempdir().unwrap();

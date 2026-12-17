@@ -1,17 +1,31 @@
 //! A component's compiled form, kept in the profile between starts (#3059).
 //!
 //! Compiling Orchestra's 2.7 MB component took about 200 to 300 ms of every
-//! start. The first load of an artifact compiles it, as before, and writes
-//! the compiled form beside the artifact as `<digest>.cwasm`. A later load
-//! of the same artifact on the same engine reads that file back instead.
+//! start. An install or update keeps the form its static check compiled
+//! ([`crate::WasmAdapter::keep`]), and a load that finds none compiles, as
+//! before; either writes the compiled form beside the artifact as
+//! `<digest>.cwasm`. A later load of the same artifact on the same engine
+//! reads that file back instead.
 //!
 //! The file opens with a header naming the artifact's digest, the engine's
 //! version and the SHA-256 of the compiled bytes after it. A load uses the
 //! file only when all three hold; anything else (another artifact, another
 //! wasmtime or engine configuration, a file cut short or changed, one
-//! wasmtime refuses) compiles again and replaces the file. Checking the
-//! bytes' own hash first is what makes reading them back sound: wasmtime
-//! trusts a compiled form as code, so it reads only bytes this module wrote.
+//! wasmtime refuses) compiles again and replaces the file.
+//!
+//! **What the form's hash does and does not prove.** wasmtime runs a
+//! compiled form as native code, and it reads back a form whose code bytes
+//! changed without noticing (`tests/it/kept_forms.rs`). The hash catches
+//! that: a file cut short, torn or changed by accident is compiled over. It
+//! is not a seal. Anyone who can write the profile can write a form whose
+//! header matches, and it runs in knobas, outside the sandbox. That is
+//! accepted: the profile belongs to the user and is no security boundary
+//! (`knobas-app`'s `profile.rs`), and it already holds what such a writer
+//! turns into native code at the next start, the embedded PostgreSQL's
+//! data directory with its `postgresql.conf` (`shared_preload_libraries`).
+//! The `.wasm` pin, which refuses a changed artifact, keeps its meaning
+//! for what comes from outside: a release, a backup's tag and hash. A
+//! backup carries no `.cwasm`.
 //!
 //! Keeping is best-effort: a profile that cannot be written loses the
 //! saving, never the adapter.
@@ -65,23 +79,30 @@ impl KeptForms {
         dir.join(format!("{digest}.cwasm"))
     }
 
-    /// The component of `bytes`: read back from its kept form when one
-    /// holds, else compiled and kept.
+    /// The component of `bytes`, whose SHA-256 is `digest`: read back from
+    /// its kept form when one holds, else compiled and kept.
     pub(crate) fn component(
         &self,
         engine: &Engine,
         bytes: &[u8],
+        digest: &str,
     ) -> wasmtime::Result<(Component, Compiled)> {
-        let digest = crate::manifest::sha256(bytes);
-        let path = Self::path(&self.dir, &digest);
-        if let Some(component) = self.read(engine, &path, &digest) {
+        let path = Self::path(&self.dir, digest);
+        if let Some(component) = self.read(engine, &path, digest) {
             return Ok((component, Compiled::Kept));
         }
         let component = Component::from_binary(engine, bytes)?;
-        if let Err(error) = self.write(&component, &path, &digest) {
+        self.keep(&component, digest);
+        Ok((component, Compiled::Anew))
+    }
+
+    /// Keep `component`, compiled from the artifact of `digest`, for the
+    /// next load. Best-effort: a failure is logged.
+    pub(crate) fn keep(&self, component: &Component, digest: &str) {
+        let path = Self::path(&self.dir, digest);
+        if let Err(error) = self.write(component, &path, digest) {
             tracing::warn!(%error, path = %path.display(), "a compiled adapter component was not kept");
         }
-        Ok((component, Compiled::Anew))
     }
 
     fn read(&self, engine: &Engine, path: &Path, digest: &str) -> Option<Component> {
@@ -98,10 +119,11 @@ impl KeptForms {
         {
             return None;
         }
-        // SAFETY: `form` is what `write` below stored from
-        // `Component::serialize` on an engine of this version: its own
-        // SHA-256 in the header, checked just above, rules out a file cut
-        // short or changed since.
+        // SAFETY: `form` is taken to be what `write` below stored from
+        // `Component::serialize` on an engine of this version. Its SHA-256
+        // in the header, checked just above, rules out a file cut short or
+        // changed by accident since. A form written on purpose by someone
+        // who can write the profile is trusted, as the module docs say.
         match unsafe { Component::deserialize(engine, form) } {
             Ok(component) => Some(component),
             Err(error) => {
