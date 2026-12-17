@@ -560,7 +560,7 @@ test("Alt+click on a leaf or line row only takes the keys and opens no address (
   expect(tabbableKeys()).toEqual(["lost"]);
 });
 
-test("a row with below draws the unified state glyph (tick in below colour for ok, corner dot for non-ok, dot when stateless) and updates in place under the watch (#3039, #3041)", () => {
+test("a row with below draws the unified state glyph in the mark's one colour (tick for ok, corner dot for non-ok, dot when stateless) and updates in place under the watch (#3039, #3041, #3044)", () => {
   const keep = new TreeKeep();
   const host = hostWith(keep);
   const withBelow = (below: CallRow["below"]): ViewBlock => ({
@@ -602,12 +602,12 @@ test("a row with below draws the unified state glyph (tick in below colour for o
     ],
   });
   draw(host, withBelow({ word: "1 aborted under it", tone: "err" }));
-  // Drawn on open row (rail-1) and folded unsent row (feeder-1) as a red tick, with no separate dot.
+  // Drawn on open row (rail-1) and folded unsent row (feeder-1) as a tick in the mark's colour, not red, with no separate dot.
   for (const k of ["rail-1", "feeder-1"]) {
     const rowEl = item(k);
     const glyph = rowEl.querySelector<SVGSVGElement>(".tf-rg")!;
     expect(glyph).not.toBeNull();
-    expect(glyph.classList.contains("tf-rg-err")).toBe(true);
+    expect([...glyph.classList]).toEqual(["tf-rg", "tf-rg-below"]);
     expect(glyph.querySelector(".tf-rg-line")).not.toBeNull();
     expect(glyph.querySelector(".tf-rg-x")).toBeNull();
     expect(glyph.querySelector(".tf-rg-below")).toBeNull();
@@ -615,17 +615,17 @@ test("a row with below draws the unified state glyph (tick in below colour for o
     expect(glyph.querySelector("title")?.textContent).toBe("Done, 1 aborted under it");
     expect(rowEl.querySelector(".tf-ctree-below")).toBeNull();
   }
-  // Non-ok row (paused) keeps its own muted glyph and adds the corner dot in err.
+  // Non-ok row (paused) keeps its own muted glyph and adds the corner dot in the mark's colour.
   const pausedGlyph = item("feeder-paused").querySelector<SVGSVGElement>(".tf-rg")!;
   expect(pausedGlyph.classList.contains("tf-rg-muted")).toBe(true);
-  expect(pausedGlyph.querySelector(".tf-rg-below.tf-rg-err")).not.toBeNull();
+  expect([...pausedGlyph.querySelector(".tf-rg-below")!.classList]).toEqual(["tf-rg-below"]);
   expect(pausedGlyph.getAttribute("aria-label")).toBe("Paused, 1 aborted under it");
   expect(pausedGlyph.querySelector("title")?.textContent).toBe("Paused, 1 aborted under it");
 
-  // Stateless group row falls back to the standalone toned dot.
+  // Stateless group row falls back to the standalone dot, in the mark's colour too.
   const groupMark = item("group-1").querySelector(".tf-ctree-below")!;
   expect(groupMark).not.toBeNull();
-  expect(groupMark.classList.contains("tf-err")).toBe(true);
+  expect([...groupMark.classList]).toEqual(["tf-dot", "tf-below", "tf-ctree-below"]);
   expect(groupMark.getAttribute("title")).toBe("1 aborted under it");
   expect(groupMark.getAttribute("aria-label")).toBe("1 aborted under it");
 
@@ -638,7 +638,7 @@ test("a row with below draws the unified state glyph (tick in below colour for o
   // Under the watch, redrawn in place without changing folds.
   draw(host, withBelow({ word: "waiting for recovery under it", tone: "warn" }));
   const updated = item("rail-1").querySelector<SVGSVGElement>(".tf-rg")!;
-  expect(updated.classList.contains("tf-rg-warn")).toBe(true);
+  expect([...updated.classList]).toEqual(["tf-rg", "tf-rg-below"]);
   expect(updated.querySelector(".tf-rg-line")).not.toBeNull();
   expect(updated.getAttribute("aria-label")).toBe("Done, waiting for recovery under it");
   expect(updated.querySelector("title")?.textContent).toBe("Done, waiting for recovery under it");

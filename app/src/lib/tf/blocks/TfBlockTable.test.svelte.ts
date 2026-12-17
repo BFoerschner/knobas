@@ -1,7 +1,8 @@
 /**
- * Table state cells with `below` (#3041): a row whose own tone is `ok` over a louder state draws a tick in the colour
- * of what stands under it with the combined title and accessible name; a non-`ok` row over a louder state keeps its own
- * glyph with a corner dot; a quieter `below` leaves the glyph shape and colour untouched.
+ * Table state cells with `below` (#3041, #3044): a row whose own tone is `ok` over a louder state draws a tick in the
+ * mark's own colour (`tf-rg-below`, `--below`), whatever the tone under it, with the combined title and accessible
+ * name; a non-`ok` row over a louder state keeps its own glyph with a corner dot in that colour; a quieter `below`
+ * leaves the glyph shape and colour untouched.
  */
 import { flushSync, mount, unmount } from "svelte";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -51,7 +52,7 @@ function draw(rows: TableRow[]) {
 
 const glyphOf = (key: string) => target.querySelector<SVGSVGElement>(`[data-key="${CSS.escape(key)}"] .tf-rg`)!;
 
-test("a state cell with ok over a louder below draws a tick in the colour of below with combined title and aria-label (#3041)", () => {
+test("a state cell with ok over a louder below draws a tick in the mark's one colour, not below's tone, with combined title and aria-label (#3041, #3044)", () => {
   draw([
     {
       key: "ok-over-err",
@@ -83,7 +84,7 @@ test("a state cell with ok over a louder below draws a tick in the colour of bel
   ]);
 
   const errTick = glyphOf("ok-over-err");
-  expect(errTick.classList.contains("tf-rg-err")).toBe(true);
+  expect([...errTick.classList]).toEqual(["tf-rg", "tf-rg-below"]);
   expect(errTick.querySelector(".tf-rg-line")).not.toBeNull();
   expect(errTick.querySelector(".tf-rg-x")).toBeNull();
   expect(errTick.querySelector(".tf-rg-below")).toBeNull();
@@ -91,7 +92,7 @@ test("a state cell with ok over a louder below draws a tick in the colour of bel
   expect(errTick.querySelector("title")?.textContent).toBe("Completed, 1 aborted under it");
 
   const warnTick = glyphOf("ok-over-warn");
-  expect(warnTick.classList.contains("tf-rg-warn")).toBe(true);
+  expect([...warnTick.classList]).toEqual(["tf-rg", "tf-rg-below"]);
   expect(warnTick.querySelector(".tf-rg-line")).not.toBeNull();
   expect(warnTick.querySelector(".tf-rg-dot")).toBeNull();
   expect(warnTick.querySelector(".tf-rg-below")).toBeNull();
@@ -104,7 +105,7 @@ test("a state cell with ok over a louder below draws a tick in the colour of bel
   expect(plainOk.getAttribute("aria-label")).toBe("Completed");
 });
 
-test("a non-ok state cell over a louder below keeps its own glyph with a corner dot, and a quieter below adds no mark (#3041)", () => {
+test("a non-ok state cell over a louder below keeps its own glyph with a corner dot in the mark's one colour, and a quieter below adds no mark (#3041, #3044)", () => {
   draw([
     {
       key: "paused-over-warn",
@@ -128,7 +129,7 @@ test("a non-ok state cell over a louder below keeps its own glyph with a corner 
 
   const paused = glyphOf("paused-over-warn");
   expect(paused.classList.contains("tf-rg-muted")).toBe(true);
-  expect(paused.querySelector(".tf-rg-below.tf-rg-warn")).not.toBeNull();
+  expect([...paused.querySelector(".tf-rg-below")!.classList]).toEqual(["tf-rg-below"]);
   expect(paused.getAttribute("aria-label")).toBe("Paused, 1 waiting under it");
   expect(paused.querySelector("title")?.textContent).toBe("Paused, 1 waiting under it");
 

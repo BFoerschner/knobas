@@ -3,6 +3,10 @@
   `mockups/builds/rail-tree.md`). A pass is a quiet tick and a failure a filled disc, so a scan down the rail's left
   edge finds the red; a running run's dot pulses, the one motion nobody started (design system, Motion). The tones are
   the rail's own (`--ok`, `--err`…), which a selected row re-declares for the ink (`builds.css`). Spread `railGlyph`.
+
+  `below` marks that something went wrong under the item (#3039, #3041, #3044): a pass's tick is drawn in `--below`,
+  a yellow-green of its own between `--ok` and `--warn`, and any other glyph gets a corner dot in it. The mark has that
+  one colour whatever went wrong under it, since the item itself did not fail; the words (`word`, `title`) say what.
 -->
 <script lang="ts">
   import type { GlyphTone } from "./builds";
@@ -10,15 +14,12 @@
   let {
     tone,
     word,
-    below = null,
+    below = false,
     title,
-  }: { tone: GlyphTone; word: string; below?: GlyphTone | null; title?: string } = $props();
-
-  // For `ok` over a louder `below`, draw the tick in `below`'s tone; otherwise keep `tone` and add a corner dot.
-  const drawnTone = $derived(tone === "ok" && below !== null ? below : tone);
+  }: { tone: GlyphTone; word: string; below?: boolean; title?: string } = $props();
 </script>
 
-<svg class="tf-rg tf-rg-{drawnTone}" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label={word}>
+<svg class="tf-rg tf-rg-{tone === 'ok' && below ? 'below' : tone}" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label={word}>
   {#if title !== undefined}<title>{title}</title>{/if}
   {#if tone === "ok"}
     <path class="tf-rg-line" d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke-width="2" />
@@ -39,7 +40,7 @@
   {:else}
     <path class="tf-rg-line" d="M4.5 8h7" stroke-width="1.6" />
   {/if}
-  {#if tone !== "ok" && below !== null}
-    <circle class="tf-rg-below tf-rg-{below}" cx="12.5" cy="12.5" r="2.75" />
+  {#if tone !== "ok" && below}
+    <circle class="tf-rg-below" cx="12.5" cy="12.5" r="2.75" />
   {/if}
 </svg>

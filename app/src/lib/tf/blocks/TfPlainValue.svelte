@@ -40,7 +40,7 @@
   {#if value.type === "state"}
     {@const base = stateWord(value.word)}
     {@const label = value.below !== undefined ? (base !== "" ? `${base}, ${value.below.word}` : value.below.word) : base}
-    {@const below = value.below !== undefined && LOUDNESS[value.below.tone] > LOUDNESS[value.tone] ? glyphOf(value.below.tone) : null}
+    {@const below = value.below !== undefined && LOUDNESS[value.below.tone] > LOUDNESS[value.tone]}
     <TfRunGlyph tone={glyphOf(value.tone)} {below} word={label} title={label} />
   {:else if value.type === "text"}
     <span class="tf-cut">{value.text}</span>

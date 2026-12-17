@@ -1,7 +1,7 @@
 /**
  * Every colour a theme leaves out, worked out from the ones it sets (ADR-0055; the decisions' 3.4).
  *
- * `derive(kind, set)` answers all 51 colours and which of them were derived. A colour the theme leaves out is
+ * `derive(kind, set)` answers all 54 colours and which of them were derived. A colour the theme leaves out is
  * knobas's own value for that side wherever every colour it is worked out from is knobas's own too, so knobas Light
  * and knobas Dark are the empty set, and a copy of knobas Light with a purple Passed gets a purple tint, a purple word
  * mark and a purple on a filled row and keeps knobas's page, borders and card to the digit. Otherwise each key has a
@@ -26,7 +26,7 @@ export const KNOBAS: Record<ThemeKind, Colours> = {
     ok: "#1F7444", warn: "#8A5600", err: "#B0262A", info: "#2F55D4",
     okBg: "#DDEFE4", warnBg: "#F6EBD3", errBg: "#F7DEDD", infoBg: "#DFE6FA", mutedBg: "#E6E9EC",
     card: "#F2D157", card2: "#E8C440", cardInk: "#2A230B", cardInk2: "#5A4D1E",
-    onInkOk: "#6FCF97", onInkWarn: "#E5B04D", onInkErr: "#FF8A80", onInkInfo: "#8AA6FF", onInkMuted: "#94A0AC",
+    onInkOk: "#6FCF97", onInkWarn: "#E5B04D", onInkErr: "#FF8A80", onInkInfo: "#8AA6FF", onInkMuted: "#94A0AC", below: "#656800", onInkBelow: "#B9BE68",
     cardOk: "#1F7444", cardWarn: "#8A5600", cardErr: "#B0262A", cardInfo: "#2F55D4", cardMuted: "#5F6975",
     cardOkBg: "#DDEFE4", cardWarnBg: "#F6EBD3", cardErrBg: "#F7DEDD", cardInfoBg: "#DFE6FA", cardMutedBg: "#E6E9EC",
     cardMark: "#F6E08F", okWord: "#B4DEC3", errWord: "#EFB9B6", scroll: "#CBD2D9", cardShade: "#000000", cardLift: "#FFFFFF",
@@ -37,7 +37,7 @@ export const KNOBAS: Record<ThemeKind, Colours> = {
     ok: "#6FCF97", warn: "#E5B04D", err: "#FF8A80", info: "#8AA6FF",
     okBg: "#1B3427", warnBg: "#3A2E14", errBg: "#3F1F1F", infoBg: "#1F2A4A", mutedBg: "#262E37",
     card: "#D9B941", card2: "#C9A930", cardInk: "#1D1806", cardInk2: "#3F3511",
-    onInkOk: "#0F3F24", onInkWarn: "#4A2E00", onInkErr: "#6E1014", onInkInfo: "#17297A", onInkMuted: "#2C333B",
+    onInkOk: "#0F3F24", onInkWarn: "#4A2E00", onInkErr: "#6E1014", onInkInfo: "#17297A", onInkMuted: "#2C333B", below: "#B1C45E", onInkBelow: "#323A00",
     cardOk: "#1F7444", cardWarn: "#8A5600", cardErr: "#B0262A", cardInfo: "#2F55D4", cardMuted: "#5D6773",
     cardOkBg: "#DDEFE4", cardWarnBg: "#F6EBD3", cardErrBg: "#F7DEDD", cardInfoBg: "#DFE6FA", cardMutedBg: "#E6E9EC",
     cardMark: "#F6E08F", okWord: "#2C6243", errWord: "#6E3333", scroll: "#323C47", cardShade: "#000000", cardLift: "#FFFFFF",
@@ -141,6 +141,16 @@ export function derive(kind: ThemeKind, set: AppColours = {}): { colours: Colour
   });
   for (const t of TONES) k(t, ["paper", "sheet", "sheet2"], () => fix(K[t], { paper: c.paper, sheet: c.sheet, "sheet-2": c.sheet2 }));
   for (const t of TONES) k(`${t}Bg`, [t, "sheet", "ink"], () => tint(c[t], c.sheet, c.ink, dark));
+  // Something went wrong under a row that did not (#3044): halfway round the hue circle from Passed to Attention, at
+  // their mean lightness and the larger chroma, so it reads as neither; then as text on the three surfaces.
+  k("below", ["ok", "warn", "paper", "sheet", "sheet2"], () => {
+    const [ol, oc, oh] = toOklch(c.ok);
+    const [wl, wc, wh] = toOklch(c.warn);
+    let d = wh - oh;
+    if (d > Math.PI) d -= 2 * Math.PI;
+    if (d < -Math.PI) d += 2 * Math.PI;
+    return fix(fromOklch([(ol + wl) / 2, Math.max(oc, wc), oh + d / 2]), { paper: c.paper, sheet: c.sheet, "sheet-2": c.sheet2 });
+  });
   k("focus", ["info", "paper", "sheet"], () => fix(c.info, { paper: c.paper, sheet: c.sheet }, 3));
   k("link", ["info"], () => c.info);
   // The card is the theme's own (Björn, 2026-11-22: "themable"): where the theme sets none but sets its Attention,
@@ -172,7 +182,7 @@ export function derive(kind: ThemeKind, set: AppColours = {}): { colours: Colour
   // The states on a selected row: as light as knobas Dark's states on a dark row, as dark as its on-ink ones on a
   // light one.
   const rowDark = luminance(c.selRow) < 0.3;
-  for (const t of [...TONES, "muted"] as const)
+  for (const t of [...TONES, "muted", "below"] as const)
     k(`onInk${cap(t)}`, [t, "selRow"], () => {
       const [, C0, H0] = toOklch(c[t]);
       return fix(fromOklch([rowDark ? 0.78 : 0.33, C0, H0]), { row: c.selRow }, 4.5, rowDark ? "lighter" : "darker");

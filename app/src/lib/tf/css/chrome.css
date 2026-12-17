@@ -90,7 +90,7 @@
 /* ---------- status bar ---------- */
 /* A rail's selected row is on the fill: the tones on it are the ones that read there. */
 .tf-pi[aria-current="true"], .tf-stg-nav a[aria-current="page"], .tf-views a[aria-current="true"], .tf-rd-tree a[aria-current="true"], .tf-rd-tree details > summary.tf-cur, .tf-ftree a[aria-current="true"] {
-  --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); --muted: var(--on-ink-muted);
+  --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); --below: var(--on-ink-below); --muted: var(--on-ink-muted);
 }
 
 /* Inside a box that clips, a ring outside the element loses its sides: it draws inside (design system, Motion and focus). */
