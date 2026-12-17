@@ -1491,7 +1491,9 @@ frame-budget *args:
 # request's tabs and a run's tabs against the live forge instead, and `--inner --forge <ms>` with every request held
 # that long (the inner-pages pass, 2026-11-12; the README's *The inner pages*). `--extremes` presses the worst shapes
 # a real team's data has, seeded on the live products for the run and removed after (the extremes pass, 2026-11-13;
-# the README's *The extremes*).
+# the README's *The extremes*). `--orchestra` opens the Orchestra places alone on the adapter's mirror sample multiplied to
+# a real server's counts, every read of the source held by a stand-in, at 1x, 4x and 6x (spec #3047, #3048; the README's
+# *The Orchestra places*); it starts its own backend.
 open-budget *args:
     testenv/perf/open-budget.sh {{args}}
 

@@ -56,10 +56,19 @@
      * `joins`: a watched list (spec #2719, ADR-0067), the selector of its body, whose new rows join where they sort while
      * the reader is off it, and the probe never points at it: a row there pushed down by as many rows' height as rows
      * came in above it, the body where it was and the rows' order kept, has `joined`, not moved (#2767).
+     * `fresh` (the Orchestra places, #3048), so the page left drawn under a press is not the page it opens: `nodes`, a
+     * match that stood in the page when armed does not count, however its words change (a tab press, where the tab left
+     * stays drawn and its durations count on); `words`, a match whose words a match read when armed does not count (a J
+     * press, which draws the next process into the same boxes).
      */
-    arm({ useful, min = 1, hash = null, quietMs = 700, maxMs = 12000, anyKey = false, anywhere = false, titled = null, marks = {}, joins = null }) {
+    arm({ useful, min = 1, hash = null, quietMs = 700, maxMs = 12000, anyKey = false, anywhere = false, titled = null, marks = {}, joins = null, fresh = false }) {
       wrap();
       calls.length = 0;
+      const seenWords = new Set();
+      const seenNodes = new WeakSet();
+      const words = (e) => (e.textContent || "").trim();
+      if (fresh) for (const [sel] of Array.isArray(useful) ? useful : [[useful]]) for (const e of (anywhere ? document.body : shown()).querySelectorAll(sel)) { seenWords.add(words(e)); seenNodes.add(e); }
+      const isFresh = (e) => (fresh === "nodes" ? !seenNodes.has(e) : fresh === "words" ? !seenWords.has(words(e)) : true);
       // `marks`: named lists of [selector, min, counted-unseen], each timed when it first holds, waiting or not (a repository's
       // branch list, its *New pull request*): what draws later than the page's useful content, and when.
       run = { useful, min, hash, quietMs, maxMs, anyKey, anywhere, titled, marks, joins, markAt: {}, press: null, firstFrame: null, usefulAt: null, drawnAt: null, lastChange: 0, rects: null, done: false };
@@ -94,6 +103,7 @@
               const found = [...root.querySelectorAll(sel)]
                 .filter((e) => (unseen ? e.isConnected : visible(e)))
                 .filter((e) => r.titled === null || (e.textContent || "").trim() === r.titled)
+                .filter(isFresh)
                 .filter((e) => skip === null || !skip.test((e.textContent || "").trim()));
               if (found.length < least) enough = false;
               if (!unseen) rows = rows.concat(found);
