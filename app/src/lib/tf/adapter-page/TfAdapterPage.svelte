@@ -81,7 +81,7 @@
   import { openerName, type EscTarget } from "../escape";
   import { parseTfHash } from "../route";
   import TfCrumbs, { type Crumb } from "../TfCrumbs.svelte";
-  import { addressTarget, itemWord, narrowingSearch, onlyPicked, onlySearched, pageHash, readPagePlace, withState, type ViewState } from "./address";
+  import { addressTarget, canonicalState, itemWord, narrowingSearch, onlyPicked, onlySearched, pageHash, readPagePlace, withState, type ViewState } from "./address";
   import { ListWords } from "../blocks/list-words.svelte";
   import { replaceAddress } from "../opener";
   import TfHeldNote from "../TfHeldNote.svelte";
@@ -106,7 +106,7 @@
   import { sideWidth } from "../side-width.svelte";
   import { carriedAt, carriedOn, currentWalk, settleWalk, startWalk, stayWalk, stepWalk, walkAt, walkOn } from "./walk.svelte";
   import { whenStayed } from "../leave-guard.svelte";
-  import { heldInFlight, LONGEST_WAIT_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
+  import { heldInFlight, LONGEST_WAIT_MS, PACE_MS, PageWatch, silentSources, unanswered } from "./watch.svelte";
   import { pageHead } from "./head";
   import { chosenPace, paceInForce, viewPace } from "./paces.svelte";
   import { keepPlace, pickedView, pickView, placeAt } from "./values-views.svelte";
@@ -192,11 +192,17 @@
   /**
    * What the page draws, from the held answer and the source (`reads.svelte.ts`). An address a row of the drawn call tree
    * leads to moves the mark at once and keeps the drawn tree across the mirror draw until the source answers (#2982, #3035).
+   * An answer kept in memory is read again once the pace its view would be watched at has passed (#3058).
    */
-  const reads = new PageReads(untrack(() => ports), unsaved, {
-    keeps: (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
-    onJump: (to) => trees.get(to[0])?.mark(to[1].path),
-  });
+  const reads = new PageReads(
+    untrack(() => ports),
+    unsaved,
+    {
+      keeps: (from, to) => from[0] === to[0] && trees.get(to[0])?.leadsTo(to[1].path) === true,
+      onJump: (to) => trees.get(to[0])?.mark(to[1].path),
+    },
+    (kept) => PACE_MS[paceInForce(viewPace(kept), choice, fallback).pace],
+  );
 
   /**
    * The address to read, as its source and its address in one string: a new route that names the same address (the
@@ -209,7 +215,11 @@
     source: () => source,
     here: () => here,
     title: () => pageHead(view)?.title || page?.name || "",
-    follow: () => watch.follow(),
+    follow: () => {
+      // What memory keeps of the source may show what the write changed as it was: read behind when opened (#3058).
+      if (source !== undefined) reads.wrote(source.id);
+      watch.follow();
+    },
   });
   /** The address the watch reads, the one last started. */
   let reading: [string, PageAddress] | null = null;
@@ -234,6 +244,7 @@
         return landed;
       });
     },
+    answeredAt: () => reads.answeredAt,
   });
   /** The rows the page draws, whose boxes say which stand on screen. */
   let full = $state<HTMLElement | null>(null);
@@ -824,6 +835,20 @@
     if (id !== undefined && shown()) untrack(() => settleWalk(section, id, path, location.hash, place.state));
   });
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
+  // From a list, the addresses `J` and `K` lead to are drawn ahead into memory once this one is drawn (#3058): asked of
+  // the mirror alone, so a step paints at once. Each as the step would go to it: on the row's view state, else the tab
+  // kept.
+  $effect(() => {
+    const on = walk;
+    const role = page?.role;
+    if (on === null || role === undefined || asking === null || reads.drawn !== asking || !shown()) return;
+    untrack(() => {
+      const tab = keptTab();
+      for (const row of [on.rows[on.at + 1], on.rows[on.at - 1]]) {
+        if (row !== undefined) reads.ahead(on.source, { page: role, path: row.path, state: canonicalState(row.state ?? tab) });
+      }
+    });
+  });
 
   // `J` and `K`: the next and the previous row of the list, stopping at its ends, on the same tab. `[` and `]`: the file
   // before and after in a file list (#2846). Beside *Step by step* (#2943, Björn's ruling of 2026-12-13), `J`, `K`, `↓`
