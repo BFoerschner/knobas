@@ -192,11 +192,12 @@ export class PageWatch {
     const turn = this.#turn;
     this.#out += 1;
     this.#clearTimer();
-    for (const read of this.#beside) read(how);
+    // The page's own read first: at a tick it takes the source's one tick slot (#3057), and the rail's waits behind it.
     void this.#ports.read(how).then(
       (landed) => this.#landed(turn, landed),
       () => this.#landed(turn, "failed"),
     );
+    for (const read of this.#beside) read(how);
   }
 
   #landed(turn: number, landed: Landed): void {

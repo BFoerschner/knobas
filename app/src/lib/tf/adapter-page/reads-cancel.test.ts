@@ -1,16 +1,18 @@
 /**
  * A read the reader left is cancelled (#3057): the page's reads ask the backend to call it off (`cancel_read`, naming
  * the read `page_view` was sent under), and its slot of the source's four is freed at once, before the backend answers.
- * A source's watch ticks share one slot, so a page opened while others tick is read at once. Over the fake bridge: the
+ * A source's watch ticks share one slot, so a page opened while others tick is read at once, and at a tick the page's
+ * own read takes that slot before its rail's. Over the fake bridge: the
  * store sends its reads through the app's own IPC calls, and the test sees the commands as the backend would.
  */
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 
 import type { PageAddress, SourceView } from "../../ipc/entity";
-import { pageHeld, pageView } from "../../ipc/sources";
+import { pageHeld, pageRail, pageRailDrawn, pageView } from "../../ipc/sources";
 import { installFakeTauri } from "../../shell/dev/fake-tauri";
+import { PageRails } from "./rail.svelte";
 import { PageReads } from "./reads.svelte";
-import type { Landed } from "./watch.svelte";
+import { type Landed, PACE_MS, PageWatch } from "./watch.svelte";
 
 const at = (path: string): PageAddress => ({ page: "yard", path, state: {} });
 const answer = (path: string): SourceView => ({
@@ -124,4 +126,52 @@ test("a read that waited for its slot and was left is never sent", async () => {
 
   expect(viewsSent()).toEqual(["rail-a", "rail-b", "rail-c", "rail-d", "transfer/2"]);
   expect(cancelled).toEqual([]);
+});
+
+test("at a tick, the page's own read takes the tick slot and its rail's waits behind it", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  try {
+    const rails: { source: string; behind: boolean }[] = [];
+    const railsOut: (() => void)[] = [];
+    installFakeTauri({
+      page_view: (args) => {
+        const path = (args["address"] as PageAddress).path;
+        sent.push({ path, read: (args["read"] as string | null | undefined) ?? null, behind: args["behind"] === true });
+        return new Promise((resolve) => out.set(path, () => resolve(answer(path))));
+      },
+      page_held: () => Promise.resolve(null),
+      page_rail: (args) => {
+        rails.push({ source: String(args["sourceId"]), behind: args["behind"] === true });
+        return new Promise((resolve) => railsOut.push(() => resolve(null)));
+      },
+      cancel_read: () => Promise.resolve(true),
+    });
+    const page = reads();
+    const rail = new PageRails({ pageRail, pageRailDrawn });
+    const watch = new PageWatch({ read: (how) => page.read("y", at("transfer/1"), how) });
+    // The page's source is one of its rail's, as every source of the page is (`TfAdapterPage`'s join).
+    watch.join((how) => {
+      if (how !== "first") rail.read("y", "transfers", how === "tick");
+    });
+    watch.show(true);
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    out.get("transfer/1")!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(watch.reading).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(PACE_MS["15s"]!);
+    expect(sent.filter((one) => one.behind).map((one) => one.path), "the page's tick went at once").toEqual(["transfer/1"]);
+    expect(rails, "the rail's tick waits for the tick slot").toEqual([]);
+
+    out.get("transfer/1")!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rails).toEqual([{ source: "y", behind: true }]);
+    for (const release of railsOut) release();
+    await vi.advanceTimersByTimeAsync(0);
+    watch.stop();
+  } finally {
+    // The hooks after each test wait on the real clock.
+    vi.useRealTimers();
+  }
 });
