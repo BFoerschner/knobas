@@ -44,9 +44,9 @@
 
 use std::path::{Path, PathBuf};
 
-use knobas_wasm_host::{KeptForms, WasmAdapter};
 use knobas_wasm_host::manifest::{self, Checked, Manifest, Refusal};
 use knobas_wasm_host::permission::{self, Ask, Permission};
+use knobas_wasm_host::{KeptForms, WasmAdapter};
 use sqlx::PgPool;
 
 use super::Registry;
