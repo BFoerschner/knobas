@@ -7,10 +7,17 @@
 //! is drawn from the live records of those kinds of its source, newest
 //! first, at most [`PAGE_DRAW_RECORDS`] of each kind (#2823). The rail is
 //! handed the mirror's [`counts`] of those kinds beside them (#2826).
-//! An address that shows an item whose kind names kinds to hand with it
-//! ([`OpensAt::with`](knobas_source::page::OpensAt::with), #2937) is
-//! handed that item and its [`children`] first, whatever the cap and the
-//! page's kinds. Nothing here asks the source.
+//! An address that shows an item (#3055) is handed that item, its
+//! [`parent`] and its [`children`] (the kinds its kind names to hand with
+//! it, [`OpensAt::with`](knobas_source::page::OpensAt::with), #2937) first,
+//! whatever the cap and the page's kinds, and the newest of each other kind
+//! the page draws after them: none of the item's own kind but itself, so a
+//! process with a thousand siblings costs what one with none does.
+//!
+//! **When a held answer gives way** to the draw: for an address that shows
+//! an item, when that item or one under it changed after the read
+//! ([`item_changed_at`], #3055); for any other, when the source did
+//! ([`changed_at`], #3054). Nothing here asks the source.
 
 use std::sync::Arc;
 
@@ -36,44 +43,27 @@ pub(crate) fn kinds(source: &dyn Source, role: &str) -> Vec<String> {
 }
 
 /// When the items of source `source_id` last changed in the mirror: the
-/// newest write, stamp or tombstone of any of them, by a run or a refresh.
-/// A run stamps every item it sees, changed or not (`ITEM_STAMP` in
-/// `knobas-sync`), and the mirror keeps no instant of a change alone, so
-/// this is when a run or a refresh last saw any of them: a held read older
-/// than that gives way to the draw, which is never older than the read it
-/// replaces (as a held tree read gives way to the sync that saw its head,
-/// ADR-0042's note of 2026-11-29). `None` for a source the mirror holds
-/// nothing of, or a failed read.
+/// stamp the sync keeps per source (#3054,
+/// [`knobas_sync::source_changed`]), moved by a run or a refresh that wrote,
+/// tombstoned or expired one of them, and not by one that only saw what the
+/// mirror holds. A held read older than that gives way to the draw, which
+/// is never older than the read it replaces (as a held tree read gives way
+/// to the sync that saw its head, ADR-0042's note of 2026-11-29). `None`
+/// for a source never changed since the stamp was kept, or a failed read.
 ///
-/// `caught` are the items a watch's catch-up refreshed, each with the
-/// instant it left the item stamped at (#2770): what such a refresh brought
-/// the read before it already showed, so an item still at that stamp is no
-/// change after the read. Stamped again since, it counts.
+/// `caught` is what a watch's catch-up left the stamp at (#2770): what
+/// such a refresh brought the read before it already showed, so while the
+/// stamp is still the one it left, the stamp from before it is the change.
 pub(crate) async fn changed_at(
     pool: &PgPool,
     source_id: &str,
-    caught: &[(String, DateTime<Utc>)],
+    caught: Option<super::catch_up::SourceCaught>,
 ) -> Option<DateTime<Utc>> {
-    let (ids, stamps): (Vec<&str>, Vec<DateTime<Utc>>) = caught
-        .iter()
-        .map(|(entity, stamp)| (entity.as_str(), *stamp))
-        .unzip();
-    sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
-        "select max(greatest(i.synced_at, e.deleted_at))
-           from sync.item i join knobas.entity e on e.id = i.entity_id
-          where i.source_id = $1
-            and not exists (
-                  select 1 from unnest($2::text[], $3::timestamptz[]) c(id, at)
-                   where c.id = i.entity_id
-                     and c.at = greatest(i.synced_at, e.deleted_at))",
-    )
-    .bind(source_id)
-    .bind(&ids)
-    .bind(&stamps)
-    .fetch_one(pool)
-    .await
-    .ok()
-    .flatten()
+    let stamp = knobas_sync::source_changed::at(pool, source_id)
+        .await
+        .ok()
+        .flatten();
+    super::catch_up::SourceCaught::read(caught, stamp)
 }
 
 /// When source `source_id` last synced: the end of its newest run that
@@ -90,49 +80,49 @@ pub(crate) async fn synced_at(pool: &PgPool, source_id: &str) -> Option<DateTime
 }
 
 /// The live records of `kinds` of source `source_id`, newest first (by
-/// the item's own instant, else when the sync wrote it), at most
+/// the item's own instant, else when the sync last wrote it), at most
 /// [`PAGE_DRAW_RECORDS`] of each kind: what a page draw is handed. Capped
 /// per kind (#2823), so a kind of few items, such as the scenarios a busy
 /// server's processes run under, is handed whole however many newer items
 /// another kind has. Empty on a failed read, which draws nothing.
 ///
-/// One query per kind, merged here, rather than one `lateral` over the
-/// kinds: a kind bound as a value is planned for its own rows, so a kind of
-/// few items is read through `item_ticket_brief_idx` and a busy one as the
-/// single query read every kind before #2823, with the newest rows sorted
-/// first and only those looked up in `knobas.entity`. A `lateral` takes the
-/// kind as a parameter it can't plan for: on a mirror of 1.5 M items it
-/// scanned `sync.item` and the whole of `knobas.entity` once per kind, with
-/// twice the buffers of the query before it.
+/// One query per kind, the kinds read at once, merged here (#3054). Each is
+/// read through `item_kind_newest_idx` (migration `0113`) in the order it
+/// is handed, so a kind of 300,000 items costs its newest 1,000 rows and
+/// their entities, with no sort. The fallback instant is `changed_at`, when
+/// the sync last wrote the row, not `synced_at`, which every run moves and
+/// no index holds (migration `0064`).
 pub(crate) async fn records(pool: &PgPool, source_id: &str, kinds: &[String]) -> Vec<PageRecord> {
     let limit = i64::try_from(PAGE_DRAW_RECORDS).unwrap_or(i64::MAX);
-    let mut drawn: Vec<(DateTime<Utc>, PageRecord)> = Vec::new();
-    for (at, kind) in kinds.iter().enumerate() {
-        if kinds[..at].contains(kind) {
-            continue;
+    let mut once: Vec<&String> = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        if !once.contains(&kind) {
+            once.push(kind);
         }
-        let Ok(rows) = sqlx::query_as::<_, (String, String, serde_json::Value, DateTime<Utc>)>(
+    }
+    let read = once.into_iter().map(|kind| {
+        sqlx::query_as::<_, (String, String, serde_json::Value, DateTime<Utc>)>(
             "select i.entity_id, i.kind, i.payload,
-                    coalesce(i.item_updated_at, i.synced_at) as newest
+                    coalesce(i.item_updated_at, i.changed_at) as newest
                from sync.item i
                join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
               where i.source_id = $1 and i.kind = $2
-              order by newest desc, i.entity_id
+              order by coalesce(i.item_updated_at, i.changed_at) desc, i.entity_id
               limit $3",
         )
         .bind(source_id)
         .bind(kind)
         .bind(limit)
         .fetch_all(pool)
-        .await
-        else {
-            return Vec::new();
-        };
-        drawn.extend(
-            rows.into_iter()
-                .map(|(id, kind, payload, newest)| (newest, PageRecord { id, kind, payload })),
-        );
-    }
+    });
+    let Ok(read) = futures_util::future::try_join_all(read).await else {
+        return Vec::new();
+    };
+    let mut drawn: Vec<(DateTime<Utc>, PageRecord)> = read
+        .into_iter()
+        .flatten()
+        .map(|(id, kind, payload, newest)| (newest, PageRecord { id, kind, payload }))
+        .collect();
     // Newest first across the kinds, ties by id as the query breaks them
     // (`entity_id` compares bytewise, as `str` does).
     drawn.sort_by(|(a_at, a), (b_at, b)| b_at.cmp(a_at).then_with(|| a.id.cmp(&b.id)));
@@ -202,6 +192,30 @@ pub(crate) async fn shown(
     None
 }
 
+/// Which items of a source stand under an item, as [`children`] finds
+/// them: `$1` the source, `$2` the shown item's kind, `$3` the names it
+/// answers to, `$4` where each child kind keeps its parent and that
+/// parent's key, `$5` the shown item's key. Over `sync.item i`.
+macro_rules! under {
+    () => {
+        "i.entity_id in (select p.entity_id from sync.item_parent p
+                          where p.source_id = $1 and p.arm = 'child' and p.kind = $2
+                            and lower(p.name) = any($3))
+            and i.source_id = $1
+            and exists (
+                  select 1
+                    from jsonb_array_elements($4::jsonb) d
+                   cross join lateral (
+                         select case jsonb_typeof(i.payload #> array(select jsonb_array_elements_text(d->'at')))
+                                  when 'object' then i.payload #> array(select jsonb_array_elements_text(d->'at'))
+                                  when 'array' then (i.payload #> array(select jsonb_array_elements_text(d->'at'))) -> -1
+                                end as obj) o
+                   cross join lateral jsonb_array_elements(d->'key') k
+                   where d->>'kind' = i.kind
+                     and btrim(o.obj #>> array(select jsonb_array_elements_text(k.value))) = $5)"
+    };
+}
+
 /// The children of `shown` handed beside it (#2937): the live items of
 /// source `source_id` of the kinds its kind names in `with` whose parent is
 /// `shown`, newest first (by the item's own instant, else when the sync
@@ -223,66 +237,23 @@ pub(crate) async fn children(
     paths: &[knobas_source::KindPaths],
     shown: &Shown,
 ) -> Vec<PageRecord> {
-    let parent = shown.record.kind.as_str();
-    // Each child kind's declarations of a parent of the shown item's kind.
-    let declared: Vec<(&str, &knobas_source::ParentPath)> = paths
-        .iter()
-        .filter(|paths| shown.with.contains(&paths.kind))
-        .flat_map(|paths| {
-            paths
-                .parent
-                .iter()
-                .filter(|p| p.kind == parent)
-                .map(|p| (paths.kind.as_str(), p))
-        })
-        .collect();
-    let mut names: Vec<String> = declared
-        .iter()
-        .flat_map(|(_, p)| &p.names)
-        .filter_map(|path| {
-            knobas_core::payload::resolve_string(&shown.record.payload, std::slice::from_ref(path))
-        })
-        .map(|name| name.to_lowercase())
-        .collect();
-    names.sort();
-    names.dedup();
-    if names.is_empty() {
+    let Some(under) = Under::of(paths, shown) else {
         return Vec::new();
-    }
-    // Where each child kind keeps its parent and that parent's key.
-    let keyed = serde_json::Value::Array(
-        declared
-            .iter()
-            .map(|(kind, p)| serde_json::json!({ "kind": kind, "at": p.at, "key": p.key }))
-            .collect(),
-    );
+    };
     let limit = i64::try_from(SHOWN_CHILDREN).unwrap_or(i64::MAX);
-    let Ok(rows) = sqlx::query_as::<_, (String, String, serde_json::Value)>(
+    let Ok(rows) = sqlx::query_as::<_, (String, String, serde_json::Value)>(concat!(
         "select i.entity_id, i.kind, i.payload
            from sync.item i
            join knobas.entity e on e.id = i.entity_id and e.deleted_at is null
-          where i.entity_id in (select p.entity_id from sync.item_parent p
-                                 where p.source_id = $1 and p.arm = 'child' and p.kind = $2
-                                   and lower(p.name) = any($3))
-            and i.source_id = $1
-            and exists (
-                  select 1
-                    from jsonb_array_elements($4::jsonb) d
-                   cross join lateral (
-                         select case jsonb_typeof(i.payload #> array(select jsonb_array_elements_text(d->'at')))
-                                  when 'object' then i.payload #> array(select jsonb_array_elements_text(d->'at'))
-                                  when 'array' then (i.payload #> array(select jsonb_array_elements_text(d->'at'))) -> -1
-                                end as obj) o
-                   cross join lateral jsonb_array_elements(d->'key') k
-                   where d->>'kind' = i.kind
-                     and btrim(o.obj #>> array(select jsonb_array_elements_text(k.value))) = $5)
-          order by coalesce(i.item_updated_at, i.synced_at) desc, i.entity_id
-          limit $6",
-    )
+          where ",
+        under!(),
+        " order by coalesce(i.item_updated_at, i.changed_at) desc, i.entity_id
+          limit $6"
+    ))
     .bind(source_id)
-    .bind(parent)
-    .bind(&names)
-    .bind(&keyed)
+    .bind(&under.parent)
+    .bind(&under.names)
+    .bind(&under.keyed)
     .bind(&shown.key)
     .bind(limit)
     .fetch_all(pool)
@@ -292,18 +263,171 @@ pub(crate) async fn children(
     };
     rows.into_iter()
         .map(|(id, kind, payload)| PageRecord { id, kind, payload })
-        .filter(|child| {
-            declared.iter().any(|(kind, p)| {
-                *kind == child.kind
-                    && knobas_core::payload::resolve_parent_key(
-                        &child.payload,
-                        std::slice::from_ref(*p),
-                    )
-                    .as_deref()
-                        == Some(shown.key.as_str())
-            })
-        })
+        .filter(|child| under.holds(child, &shown.key))
         .collect()
+}
+
+/// What [`under!`] is bound to for one shown item.
+struct Under<'a> {
+    parent: String,
+    /// Each child kind's declarations of a parent of the shown item's kind.
+    declared: Vec<(&'a str, &'a knobas_source::ParentPath)>,
+    names: Vec<String>,
+    keyed: serde_json::Value,
+}
+
+impl<'a> Under<'a> {
+    /// `None` where `shown`'s kind hands no children, or names none of
+    /// them by a name the shown item answers to.
+    fn of(paths: &'a [knobas_source::KindPaths], shown: &Shown) -> Option<Self> {
+        let parent = shown.record.kind.as_str();
+        let declared: Vec<(&str, &knobas_source::ParentPath)> = paths
+            .iter()
+            .filter(|paths| shown.with.contains(&paths.kind))
+            .flat_map(|paths| {
+                paths
+                    .parent
+                    .iter()
+                    .filter(|p| p.kind == parent)
+                    .map(|p| (paths.kind.as_str(), p))
+            })
+            .collect();
+        let mut names: Vec<String> = declared
+            .iter()
+            .flat_map(|(_, p)| &p.names)
+            .filter_map(|path| {
+                knobas_core::payload::resolve_string(
+                    &shown.record.payload,
+                    std::slice::from_ref(path),
+                )
+            })
+            .map(|name| name.to_lowercase())
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            return None;
+        }
+        // Where each child kind keeps its parent and that parent's key.
+        let keyed = serde_json::Value::Array(
+            declared
+                .iter()
+                .map(|(kind, p)| serde_json::json!({ "kind": kind, "at": p.at, "key": p.key }))
+                .collect(),
+        );
+        Some(Self {
+            parent: parent.to_owned(),
+            declared,
+            names,
+            keyed,
+        })
+    }
+
+    /// Whether `child` names the item of key `key` as its parent, by
+    /// [`resolve_parent_key`](knobas_core::payload::resolve_parent_key)'s
+    /// rule: the first of its declaration's candidates that reads.
+    fn holds(&self, child: &PageRecord, key: &str) -> bool {
+        self.declared.iter().any(|(kind, p)| {
+            *kind == child.kind
+                && knobas_core::payload::resolve_parent_key(
+                    &child.payload,
+                    std::slice::from_ref(*p),
+                )
+                .as_deref()
+                    == Some(key)
+        })
+    }
+}
+
+/// The item `shown` stands under (#3055): the first of its kind's parent
+/// declarations whose key it names and whose item the mirror holds live, as
+/// a record of that parent's kind. `None` where its kind declares no
+/// parent, it names none, or the mirror holds none of it. `paths` are the
+/// source's declarations.
+pub(crate) async fn parent(
+    pool: &PgPool,
+    source_id: &str,
+    paths: &[knobas_source::KindPaths],
+    shown: &Shown,
+) -> Option<PageRecord> {
+    let declared = paths.iter().find(|paths| paths.kind == shown.record.kind)?;
+    for candidate in &declared.parent {
+        let Some(key) = knobas_core::payload::resolve_parent_key(
+            &shown.record.payload,
+            std::slice::from_ref(candidate),
+        ) else {
+            continue;
+        };
+        let id = knobas_core::entity::EntityRef::new(source_id, &key).to_string();
+        if let Some(payload) =
+            super::live::live_payload(pool, source_id, &id, Some(&candidate.kind)).await
+        {
+            return Some(PageRecord {
+                id,
+                kind: candidate.kind.clone(),
+                payload,
+            });
+        }
+    }
+    None
+}
+
+/// When what an address that shows `shown` draws last changed in the
+/// mirror (#3055): the item itself, and each item under it of the kinds its
+/// kind hands with it ([`children`], tombstoned ones and those past the
+/// bound among them), written or tombstoned (`sync.item.changed_at`,
+/// migration `0113`, or its entity's tombstone). A run that only stamps
+/// them, or changes any other item of the source, does not move it. `None`
+/// on a failed read. `paths` are the source's declarations.
+///
+/// `caught` are the items a watch's catch-up refreshed, each with the
+/// instant it left it changed at (#2770): what such a refresh brought the
+/// read before it already showed, so an item still at that instant is no
+/// change after the read.
+pub(crate) async fn item_changed_at(
+    pool: &PgPool,
+    source_id: &str,
+    paths: &[knobas_source::KindPaths],
+    shown: &Shown,
+    caught: &[(String, DateTime<Utc>)],
+) -> Option<DateTime<Utc>> {
+    let under = Under::of(paths, shown);
+    let (names, keyed) = under
+        .as_ref()
+        .map_or((Vec::new(), serde_json::json!([])), |under| {
+            (under.names.clone(), under.keyed.clone())
+        });
+    let (ids, stamps): (Vec<&str>, Vec<DateTime<Utc>>) = caught
+        .iter()
+        .map(|(entity, stamp)| (entity.as_str(), *stamp))
+        .unzip();
+    sqlx::query_scalar::<_, Option<DateTime<Utc>>>(concat!(
+        "with drawn as (
+              select i.entity_id, greatest(i.changed_at, e.deleted_at) as at
+                from sync.item i join knobas.entity e on e.id = i.entity_id
+               where i.entity_id = $6
+              union all
+              select i.entity_id, greatest(i.changed_at, e.deleted_at)
+                from sync.item i join knobas.entity e on e.id = i.entity_id
+               where ",
+        under!(),
+        ")
+         select max(d.at) from drawn d
+          where not exists (select 1 from unnest($7::text[], $8::timestamptz[]) c(id, at)
+                             where c.id = d.entity_id and c.at = d.at)"
+    ))
+    .bind(source_id)
+    .bind(&shown.record.kind)
+    .bind(&names)
+    .bind(&keyed)
+    .bind(&shown.key)
+    .bind(&shown.record.id)
+    .bind(&ids)
+    .bind(&stamps)
+    .fetch_one(pool)
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The most rows one read past the mirror asks for (#2747).
@@ -430,44 +554,48 @@ pub(crate) async fn rail(
 }
 
 /// `address` drawn from the mirror's records of the page's kinds, and the
-/// instant it is as of: the source's last sync, else `changed` (its
-/// [`changed_at`], which the caller has read). Where the address shows an
-/// item whose kind hands kinds with it (#2937), that item's record and its
+/// instant it is as of: the source's last sync, else `changed` (the change
+/// instant the caller has read). Where the address shows an item (`shown`,
+/// as [`shown`] read it, #3055), that item's record, its [`parent`] and its
 /// [`children`] come first, whatever [`PAGE_DRAW_RECORDS`] and the page's
-/// kinds, and the newest of the page's kinds after them, each once. `None`
-/// where the page draws from no kind, the source never synced and the
-/// mirror holds none of its records, or the adapter draws nothing. The draw runs off the async workers: it
-/// blocks on its own instance until it answers or its deadline passes.
+/// kinds, and the newest of each other kind the page draws after them, each
+/// once: none of the item's own kind but itself. `None` where the page
+/// draws from no kind, the source never synced and the mirror holds none
+/// of its records, or the adapter draws nothing. The draw runs off the
+/// async workers: it blocks on its own instance until it answers or its
+/// deadline passes.
 pub(crate) async fn draw(
     pool: &PgPool,
     source: &Arc<dyn Source>,
     source_id: &str,
     address: &PageAddress,
+    shown: Option<Shown>,
     changed: Option<DateTime<Utc>>,
 ) -> Option<(SourceView, DateTime<Utc>)> {
-    let kinds = kinds(source.as_ref(), &address.page);
+    let mut kinds = kinds(source.as_ref(), &address.page);
     if kinds.is_empty() {
         return None;
     }
-    let first: Vec<PageRecord> = shown(pool, source.as_ref(), source_id, address)
-        .await
-        .filter(|shown| !shown.with.is_empty())
-        .map(|shown| {
+    let first: Vec<PageRecord> = match shown {
+        Some(shown) => {
+            kinds.retain(|kind| *kind != shown.record.kind);
+            let paths = source.descriptor().payload_paths;
+            let parent = parent(pool, source_id, &paths, &shown).await;
             std::iter::once(shown.record)
+                .chain(parent)
                 .chain(shown.children)
                 .collect()
-        })
-        .unwrap_or_default();
+        }
+        None => Vec::new(),
+    };
     let (newest, synced) =
         tokio::join!(records(pool, source_id, &kinds), synced_at(pool, source_id));
-    let handed: std::collections::HashSet<String> =
-        first.iter().map(|record| record.id.clone()).collect();
-    let mut records = first;
-    records.extend(
-        newest
-            .into_iter()
-            .filter(|record| !handed.contains(&record.id)),
-    );
+    let mut handed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let records: Vec<PageRecord> = first
+        .into_iter()
+        .chain(newest)
+        .filter(|record| handed.insert(record.id.clone()))
+        .collect();
     let at = synced.or(if records.is_empty() { None } else { changed })?;
     let (source, address) = (Arc::clone(source), address.clone());
     let view = tokio::task::spawn_blocking(move || source.page_draw(&address, &records))
@@ -685,16 +813,17 @@ mod tests {
     }
 
     /// The kinds' records are merged newest first, by the item's own
-    /// instant else its sync's, ties by id, with no tombstone among them
-    /// and a kind named twice handed once (#2823).
+    /// instant else when the sync last wrote it (#3054), ties by id, with no
+    /// tombstone among them and a kind named twice handed once (#2823). When
+    /// a run last saw an item (`synced_at`) orders nothing.
     #[tokio::test]
     async fn the_kinds_records_are_handed_newest_first_and_live_only() {
         let pool = knobas_db::test_util::test_pool().await;
         knobas_db::migrate::run(&pool).await.expect("migrations");
         let source = format!("draw-merge-{}", std::process::id());
-        // (key, kind, item instant in hours before noon, synced hours before
-        // noon, tombstoned): `p3` and `s2` stand at the same instant, so the
-        // id breaks their tie.
+        // (key, kind, item instant in hours before noon, written hours
+        // before noon, tombstoned): `p3` and `s2` stand at the same instant,
+        // so the id breaks their tie. Every one was last seen at noon.
         let items: [(&str, &str, Option<i32>, i32, bool); 6] = [
             ("p1", "process", Some(1), 9, false),
             ("s1", "scenario", Some(2), 9, false),
@@ -703,7 +832,7 @@ mod tests {
             ("p3", "process", Some(4), 9, false),
             ("p0", "process", Some(0), 9, true),
         ];
-        for (key, kind, at, synced, tombstoned) in items {
+        for (key, kind, at, written, tombstoned) in items {
             let id = format!("{source}:{key}");
             sqlx::query(
                 "insert into knobas.entity (id, kind, deleted_at)
@@ -716,16 +845,18 @@ mod tests {
             .await
             .unwrap();
             sqlx::query(
-                "insert into sync.item (entity_id, source_id, kind, payload, item_updated_at, synced_at)
+                "insert into sync.item
+                        (entity_id, source_id, kind, payload, item_updated_at, changed_at, synced_at)
                  values ($1, $2, $3, '{}',
                          timestamptz '2026-12-01T12:00:00Z' - make_interval(hours => $4),
-                         timestamptz '2026-12-01T12:00:00Z' - make_interval(hours => $5))",
+                         timestamptz '2026-12-01T12:00:00Z' - make_interval(hours => $5),
+                         timestamptz '2026-12-01T12:00:00Z')",
             )
             .bind(&id)
             .bind(&source)
             .bind(kind)
             .bind(at)
-            .bind(synced)
+            .bind(written)
             .execute(&pool)
             .await
             .unwrap();

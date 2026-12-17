@@ -69,7 +69,7 @@ pub(crate) async fn yard(label: &str) -> Yard {
 
 impl Yard {
     pub(crate) async fn view(&self, address: &PageAddress) -> knobas_source::view::SourceView {
-        knobas_app::sources::crud::page_view(
+        let view = knobas_app::sources::crud::page_view(
             &self.pool,
             &self.secrets,
             &self.registry,
@@ -79,7 +79,10 @@ impl Yard {
         )
         .await
         .expect("the read runs")
-        .expect("the fixture brings the page")
+        .expect("the fixture brings the page");
+        // Its held copy is written behind the answer (#3056).
+        self.live.settled().await;
+        view
     }
 
     /// The key of the yard's first transfer at noon.

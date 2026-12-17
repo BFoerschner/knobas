@@ -515,6 +515,9 @@ impl Enforce {
         let shares = crate::kind_count::Shares::before(&mut *conn, source_id, &gone).await?;
         let expired = expire(&mut *conn, &gone).await?;
         shares.settle(&mut *conn, source_id, &gone).await?;
+        if expired > 0 {
+            crate::source_changed::stamp(&mut *conn, source_id).await?;
+        }
         Ok(expired)
     }
 }
