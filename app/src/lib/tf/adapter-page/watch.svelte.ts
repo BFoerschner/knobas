@@ -16,7 +16,9 @@
  * - **A silent source costs less each time.** A read that fails doubles the wait before the next, up to a minute;
  *   the first answer restores the pace.
  * - **Four in flight per source** ({@link heldInFlight}): where the page issues its reads, so the HTTP crate is
- *   unchanged. A fifth waits for one to land.
+ *   unchanged. A fifth waits for one to land. The source's ticks share one of the four (#3057), so an opened page never
+ *   waits behind a tick, and a read the page left is called off at the backend and frees its slot at once
+ *   (`reads.svelte.ts`).
  *
  * The page owns one watch and tells it what it needs: the pace in force ({@link PageWatch.pace}), whether it is shown
  * ({@link PageWatch.show}), a new address ({@link PageWatch.start}). The watch tells the page nothing but when to read
@@ -308,23 +310,68 @@ export function liveWords(watch: PageWatch, source: string, now: number, own = f
 /** The most reads of one source's pages out at once (ADR-0067): older servers fell over under bursts. */
 export const IN_FLIGHT_MOST = 4;
 
-const going = new Map<string, number>();
-const queued = new Map<string, (() => void)[]>();
+/** How a read takes its slot ({@link heldInFlight}). */
+export interface InFlightHow {
+  /**
+   * A watch's tick (#3057): a source's ticks share one of its four slots, so at most one is out, and a person's read that
+   * waits goes before any tick that waits. A page opened while others tick is read at once.
+   */
+  tick?: boolean;
+  /**
+   * The call ends when the signal aborts while it is out, as a page read the backend calls off does (#3057): its slot is
+   * freed at once and it rejects with the signal's reason, without waiting for the backend to answer.
+   */
+  endsOnAbort?: boolean;
+}
+
+/** One source's reads: how many are out, how many of them ticks, and who waits, a person's reads before the ticks. */
+interface Slots {
+  going: number;
+  ticking: number;
+  people: (() => void)[];
+  ticks: (() => void)[];
+}
+
+const slots = new Map<string, Slots>();
+
+function slotsOf(sourceId: string): Slots {
+  let one = slots.get(sourceId);
+  if (one === undefined) slots.set(sourceId, (one = { going: 0, ticking: 0, people: [], ticks: [] }));
+  return one;
+}
+
+/** Whether a read of this kind may go now. */
+function free(one: Slots, tick: boolean): boolean {
+  return one.going < IN_FLIGHT_MOST && (!tick || one.ticking === 0);
+}
+
+/** Start what waits while slots are free: a person's reads first, then a tick where no tick is out. */
+function pump(sourceId: string): void {
+  const one = slotsOf(sourceId);
+  for (;;) {
+    const next = one.going < IN_FLIGHT_MOST ? (one.people.shift() ?? (one.ticking === 0 ? one.ticks.shift() : undefined)) : undefined;
+    if (next === undefined) return;
+    next();
+  }
+}
 
 /**
  * Run `call`, a read of `sourceId`'s page, once fewer than {@link IN_FLIGHT_MOST} of that source's are out: a fifth
  * waits for one to land, and goes in the order it was asked. One whose `signal` aborts while it waits is dropped, never
  * called, and rejects with the signal's reason (a form's direct call on *Discard*, spec #2870: a typed secret waits
- * nowhere); one already out runs on. `call` runs when its turn comes, so what it checks first is checked then.
+ * nowhere); one already out runs on, unless `how` says it ends on the abort ({@link InFlightHow}). A tick waits for the
+ * source's one tick slot (#3057). `call` runs when its turn comes, so what it checks first is checked then.
  */
-export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal?: AbortSignal, how: InFlightHow = {}): Promise<T> {
+  const tick = how.tick === true;
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted === true) {
       reject(signal.reason);
       return;
     }
+    const one = slotsOf(sourceId);
+    const waiting = tick ? one.ticks : one.people;
     const drop = () => {
-      const waiting = queued.get(sourceId) ?? [];
       const at = waiting.indexOf(go);
       if (at < 0) return;
       waiting.splice(at, 1);
@@ -332,18 +379,31 @@ export function heldInFlight<T>(sourceId: string, call: () => Promise<T>, signal
     };
     const go = () => {
       signal?.removeEventListener("abort", drop);
-      going.set(sourceId, (going.get(sourceId) ?? 0) + 1);
+      one.going += 1;
+      if (tick) one.ticking += 1;
+      let held = true;
+      const release = () => {
+        if (!held) return;
+        held = false;
+        one.going -= 1;
+        if (tick) one.ticking -= 1;
+        signal?.removeEventListener("abort", ended);
+        pump(sourceId);
+      };
+      // Called off while out: the slot is free now, and the late answer lands nowhere.
+      const ended = () => {
+        release();
+        reject(signal?.reason);
+      };
+      if (how.endsOnAbort === true) signal?.addEventListener("abort", ended, { once: true });
       call()
         .then(resolve, reject)
-        .finally(() => {
-          going.set(sourceId, (going.get(sourceId) ?? 1) - 1);
-          const next = queued.get(sourceId)?.shift();
-          if (next !== undefined) next();
-        });
+        .finally(release);
     };
-    if ((going.get(sourceId) ?? 0) < IN_FLIGHT_MOST) go();
+    // A tick goes behind any person's read that waits.
+    if (free(one, tick) && (!tick || one.people.length === 0)) go();
     else {
-      queued.set(sourceId, [...(queued.get(sourceId) ?? []), go]);
+      waiting.push(go);
       signal?.addEventListener("abort", drop, { once: true });
     }
   });
@@ -382,8 +442,7 @@ export function silentLine(why: string): string {
 
 /** Tests only: forget the reads out and the silent sources. */
 export function forgetWatch(): void {
-  going.clear();
-  queued.clear();
+  slots.clear();
   silentSources.clear();
   unanswered.clear();
 }

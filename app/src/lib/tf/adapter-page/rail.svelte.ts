@@ -290,7 +290,8 @@ export class PageRails {
 
   /**
    * Read source `sourceId`'s rail of page `page` (its role), and draw it when it lands. It counts toward the four of the
-   * source's page reads in flight (`heldInFlight`, #2744), and `behind` sends it in the background lane, as a tick.
+   * source's page reads in flight (`heldInFlight`, #2744), and `behind` sends it in the background lane, as a tick, in
+   * the source's one tick slot (#3057).
    */
   read(sourceId: string, page: string, behind = false): void {
     const turn = (this.#turn.get(sourceId) ?? 0) + 1;
@@ -304,7 +305,7 @@ export class PageRails {
       this.answers = new Map(this.answers).set(sourceId, answer(this.answers.get(sourceId)));
       return true;
     };
-    heldInFlight(sourceId, () => this.#ports.pageRail(sourceId, page, behind)).then(
+    heldInFlight(sourceId, () => this.#ports.pageRail(sourceId, page, behind), undefined, { tick: behind }).then(
       (rail) => {
         if (!land(() => ({ rail, failed: null }))) return;
         unanswered.delete(sourceId);

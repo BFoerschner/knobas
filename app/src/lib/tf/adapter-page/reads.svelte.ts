@@ -22,6 +22,11 @@
  * paints from memory in the frame it is opened, with no held answer asked, and is read from the source only once its pace
  * has passed since that answer ({@link PageReads.read} answers `remembered` within it). The addresses `J` and `K` lead
  * to are drawn ahead into that memory from the mirror alone ({@link PageReads.ahead}).
+ *
+ * A read the page leaves is cancelled (#3057): a later read, a draw or {@link PageReads.stop} calls the one under way
+ * off at the backend, which drops its guest call and the requests it has not sent, and its slot of the source's four is
+ * freed at once (`heldInFlight`); one still waiting for its slot is never sent. A tick of a page no longer shown is
+ * called off the same way ({@link PageReads.hide}); a person's read runs on, and is drawn when the page comes back.
  */
 import { untrack } from "svelte";
 
@@ -34,8 +39,11 @@ import { heldInFlight, type Landed, type ReadHow } from "./watch.svelte";
 
 /** The page's reads, injectable so a test needs no bridge. */
 export interface PageReadPorts {
-  /** `behind`: the watch's tick, in the background lane (#2744); a first read and a press are a person's. */
-  pageView: (sourceId: string, address: PageAddress, behind: boolean) => Promise<SourceView | null>;
+  /**
+   * `behind`: the watch's tick, in the background lane (#2744); a first read and a press are a person's. `signal`
+   * aborts when the page leaves the read, which the port calls off at the backend (#3057).
+   */
+  pageView: (sourceId: string, address: PageAddress, behind: boolean, signal?: AbortSignal) => Promise<SourceView | null>;
   pageHeld: (sourceId: string, address: PageAddress) => Promise<ShownView | null>;
 }
 
@@ -85,6 +93,8 @@ export class PageReads {
   readonly #pace: (view: SourceView) => number | null;
   /** The addresses drawn ahead whose draw has not answered yet: asked once each. */
   readonly #ahead = new Set<string>();
+  /** The source read under way, called off when the page leaves it (#3057), and whether it is the watch's tick. */
+  #under: { left: AbortController; tick: boolean } | null = null;
 
   constructor(
     ports: PageReadPorts,
@@ -107,14 +117,20 @@ export class PageReads {
    * the source answered within its pace reads nothing more and settles `remembered`; a press, a tick or a follow reads.
    */
   read(sourceId: string, address: PageAddress, how: ReadHow = "first"): Promise<Landed> {
-    const turn = ++this.#turn;
+    const turn = this.#next();
     const at = JSON.stringify([sourceId, address]);
     const source = { landed: false };
     const kept = this.#first(sourceId, address, at, turn, source);
     if (how === "first" && kept !== undefined && this.#fresh(kept)) return Promise.resolve("remembered");
-    // Four of a source's page reads out at once at most; a tick rides the background lane (#2744).
-    return heldInFlight(sourceId, () => this.#ports.pageView(sourceId, address, how === "tick")).then(
+    // Four of a source's page reads out at once at most; a tick rides the background lane (#2744) and the source's one
+    // tick slot, and the read ends where the page leaves it (#3057).
+    const tick = how === "tick";
+    const under = { left: new AbortController(), tick };
+    this.#under = under;
+    const { signal } = under.left;
+    return heldInFlight(sourceId, () => this.#ports.pageView(sourceId, address, tick, signal), signal, { tick, endsOnAbort: true }).then(
       (view): Landed => {
+        if (this.#under === under) this.#under = null;
         if (turn !== this.#turn) return "gone";
         source.landed = true;
         this.failed = null;
@@ -131,7 +147,8 @@ export class PageReads {
         return "answered";
       },
       (error: unknown): Landed => {
-        if (turn !== this.#turn) return "gone";
+        if (this.#under === under) this.#under = null;
+        if (turn !== this.#turn || signal.aborted) return "gone";
         // Not `source.landed`: a held answer that comes after the failure still draws, under it (ADR-0042). Drawn a task
         // later (#2775), it would otherwise be lost to a source that fails at once, as an unreachable one does.
         this.failed = ipcErrorMessage(error);
@@ -154,7 +171,7 @@ export class PageReads {
    * {@link PageReads.read} of the same address then reads the source behind it.
    */
   draw(sourceId: string, address: PageAddress): void {
-    const turn = ++this.#turn;
+    const turn = this.#next();
     this.#first(sourceId, address, JSON.stringify([sourceId, address]), turn, null);
   }
 
@@ -280,9 +297,30 @@ export class PageReads {
     return undefined;
   }
 
-  /** Let no read under way land: the page is gone, or reads another address. */
+  /** Let no read under way land, and call it off: the page is gone, or reads another address. */
   stop(): void {
-    this.#turn += 1;
+    this.#next();
+  }
+
+  /**
+   * The page went out of view (#3057): a tick under way is called off, so the source is not read for a page nobody
+   * shows, and settles `gone`; the watch reads again when the page is shown. A person's read runs on.
+   */
+  hide(): void {
+    if (this.#under?.tick === true) this.#leave();
+  }
+
+  /** A new turn: the read under way is left. */
+  #next(): number {
+    this.#leave();
+    return ++this.#turn;
+  }
+
+  /** Call the read under way off (#3057): at the backend, and its slot freed at once. */
+  #leave(): void {
+    const under = this.#under;
+    this.#under = null;
+    under?.left.abort(new DOMException("The page left this read", "AbortError"));
   }
 }
 

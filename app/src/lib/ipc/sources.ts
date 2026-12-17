@@ -269,9 +269,19 @@ export function setCountedOnNav(sourceId: string, on: boolean): Promise<boolean>
  * (#2744): the watch's tick, in the background lane, standing aside for a
  * person's reads of the same server; the first read of an address and a
  * pressed read are a person's.
+ *
+ * `signal` (#3057): the page left the read. It is sent under a name of its
+ * own, and an abort while it is out asks the backend to call it off
+ * (`cancel_read`), which drops the guest call and every request it has not
+ * sent. The answer then rejects as called off.
  */
-export function pageView(sourceId: string, address: PageAddress, behind = false): Promise<SourceView | null> {
-  return invoke<SourceView | null>("page_view", { sourceId, address, behind });
+export function pageView(sourceId: string, address: PageAddress, behind = false, signal?: AbortSignal): Promise<SourceView | null> {
+  if (signal === undefined) return invoke<SourceView | null>("page_view", { sourceId, address, behind });
+  const read = `page:${crypto.randomUUID()}`;
+  const callOff = () => void invoke<boolean>("cancel_read", { read }).catch(() => undefined);
+  const answer = invoke<SourceView | null>("page_view", { sourceId, address, behind, read });
+  signal.addEventListener("abort", callOff, { once: true });
+  return answer.finally(() => signal.removeEventListener("abort", callOff));
 }
 
 /**
