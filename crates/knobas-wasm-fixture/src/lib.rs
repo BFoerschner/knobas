@@ -164,6 +164,10 @@
 //!   from the mirror, a text of the ids of the records the draw was handed,
 //!   one a line, in their order (#3054): what a test reads the draw's
 //!   records from, since a draw runs where no host call reaches.
+//!   **`"page_fetch": "<url>"`** makes every read of a page `GET <url>/1`
+//!   and then `GET <url>/2`, one after the other, before it answers
+//!   (#3057): a read whose requests a host test counts, for a read called
+//!   off between them.
 //! * **The refused writes** (1.8.0, #2652, [`family::refusals`]): its login
 //!   may not edit the rules page, and says so with a reason. With a base URL
 //!   it asks the instance about every other page's edit with an
@@ -431,6 +435,10 @@ pub struct Fixture {
     /// Where a lane's *Test* asks the yard first (#2874); empty asks none.
     #[cfg_attr(not(since_1_15), allow(dead_code))]
     test_asks: String,
+    /// Where a read of a page asks twice before it answers (#3057); empty
+    /// asks nowhere.
+    #[cfg_attr(not(since_1_9), allow(dead_code))]
+    page_fetch: String,
     /// Whether a lane's direct answers quote the gate code typed (spec #2870).
     #[cfg_attr(not(since_1_15), allow(dead_code))]
     quotes_secrets: bool,
@@ -610,6 +618,7 @@ fn read_fault(value: &serde_json::Value) -> Result<Fault, String> {
                 "descriptor_dwell_ms",
                 "performs_undeclared",
                 "test_asks",
+                "page_fetch",
                 "quotes_secrets",
                 "deleted",
                 "walk_whole",
@@ -1132,6 +1141,11 @@ impl Adapter for Fixture {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            page_fetch: config
+                .get("page_fetch")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
             quotes_secrets: config
                 .get("quotes_secrets")
                 .and_then(serde_json::Value::as_bool)
@@ -1396,6 +1410,7 @@ impl Adapter for Fixture {
                     "descriptor_dwell_ms": { "type": "integer" },
                     "performs_undeclared": { "type": "boolean" },
                     "test_asks": { "type": "string" },
+                    "page_fetch": { "type": "string" },
                     "quotes_secrets": { "type": "boolean" },
                     "deleted": { "type": "string" },
                     "declares_refresh": { "type": "boolean" },
@@ -2184,6 +2199,7 @@ impl Adapter for Fixture {
         address: &knobas_adapter_sdk::spi::page::PageAddress,
     ) -> Result<Option<view::SourceView>, SourceError> {
         self.count(family::pages::PAGE_ASKS)?;
+        family::pages::fetched_first(self)?;
         family::pages::page_view(self, address)
     }
 
@@ -2197,6 +2213,7 @@ impl Adapter for Fixture {
         payload: &serde_json::Value,
     ) -> Result<Option<view::SourceView>, SourceError> {
         self.count(family::pages::PAGE_ASKS)?;
+        family::pages::fetched_first(self)?;
         family::pages::page_view_with_payload(self, address, payload)
     }
 
@@ -2210,6 +2227,7 @@ impl Adapter for Fixture {
         children: &[knobas_adapter_sdk::spi::page::PageRecord],
     ) -> Result<Option<view::SourceView>, SourceError> {
         self.count(family::pages::PAGE_ASKS)?;
+        family::pages::fetched_first(self)?;
         family::pages::page_view_with_items(self, address, payload, children)
     }
 

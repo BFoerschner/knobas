@@ -353,6 +353,8 @@
         watch.start();
       }
       watch.show(shownNow);
+      // A tick of a page nobody sees is called off (#3057); the watch reads once it is shown again.
+      if (!shownNow) reads.hide();
     });
   });
   // Opened ahead of its first press, or kept hidden, the page reads only the mirror (spec #2719, #2738): it draws its
