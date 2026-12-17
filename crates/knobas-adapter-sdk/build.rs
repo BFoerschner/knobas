@@ -18,7 +18,7 @@
 
 /// The frozen worlds' minors, oldest first: feature `v1_M` binds the SDK's
 /// `wit-1.M.0/`. The current world's minor is one past the last.
-const FROZEN: [u32; 15] = [0, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+const FROZEN: [u32; 16] = [0, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
 
 fn main() {
     let current = FROZEN[FROZEN.len() - 1] + 1;

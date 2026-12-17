@@ -100,8 +100,39 @@ fn unsent(mut row: Value, count: Option<u32>) -> Value {
     row
 }
 
+/// Every strict descendant transfer of `key` currently in the yard at `now`.
+#[cfg(since_1_19)]
+fn descendants(key: &str, now: i64) -> Vec<lanes::Held> {
+    let mut out = Vec::new();
+    for child in started(key) {
+        if let Some(held) = lanes::logged(&child, now) {
+            out.push(held);
+            out.extend(descendants(&child, now));
+        }
+    }
+    out
+}
+
+/// The loudest state among all strict descendant transfers of `key` at `now`
+/// (#3039, 1.19.0): `failed` (`err`) over `waiting` (`warn`), `None` where
+/// nothing under it needs saying.
+#[cfg(since_1_19)]
+fn below_state(key: &str, now: i64) -> Option<Value> {
+    let all = descendants(key, now);
+    let failed = all.iter().filter(|t| t.state == "failed").count();
+    if failed > 0 {
+        return Some(json!({ "word": format!("{failed} failed under it"), "tone": "err" }));
+    }
+    let waiting = all.iter().filter(|t| t.state == "waiting").count();
+    if waiting > 0 {
+        return Some(json!({ "word": format!("{waiting} waiting under it"), "tone": "warn" }));
+    }
+    None
+}
+
 /// The row of transfer `t` at `now`: its lane and flow as the chip, leading
-/// to its address; its state; when it started and how long it took.
+/// to its address; its state; when it started and how long it took. From
+/// 1.19.0 (#3039), `below` says the loudest state among its descendants.
 fn row(t: &lanes::Held, now: i64) -> Value {
     let took = t.finished.unwrap_or(now) - t.started;
     let length = match t.finished {
@@ -110,7 +141,8 @@ fn row(t: &lanes::Held, now: i64) -> Value {
             json!({ "type": "duration", "seconds": took.max(0), "since": lanes::spelled(t.started) })
         }
     };
-    json!({
+    #[allow(unused_mut)]
+    let mut value = json!({
         "key": t.key,
         "chip": {
             "context": t.lane,
@@ -119,7 +151,12 @@ fn row(t: &lanes::Held, now: i64) -> Value {
         },
         "state": { "word": t.state, "tone": tone(t.state) },
         "quiet": [{ "type": "instant", "at": lanes::spelled(t.started) }, length],
-    })
+    });
+    #[cfg(since_1_19)]
+    if let Some(below) = below_state(&t.key, now) {
+        value["below"] = below;
+    }
+    value
 }
 
 /// The row of reefer `t`'s boxes: one, counted, leading nowhere.

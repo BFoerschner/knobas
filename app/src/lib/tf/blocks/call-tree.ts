@@ -14,6 +14,7 @@
  *   its read branch drawn. Read again, the last read stays drawn while the new one is out.
  */
 import type { CallRow } from "../../ipc/entity";
+import { collectDescendants } from "../tree-alt";
 
 /** What a branch read of a row's children brought. */
 export interface Branch {
@@ -69,7 +70,7 @@ export function wayTo(rows: readonly CallRow[], key: string): string[] | null {
 export function wayToPath(rows: readonly CallRow[], state: TreeState, path: string): string[] | null {
   for (const one of rows) {
     if (one.chip?.path === path) return [one.key];
-    const below = sentChildren(one) ? one.rows : state.branches.get(one.key)?.rows;
+    const below = knownChildren(one, state);
     const found = below === undefined ? null : wayToPath(below, state, path);
     if (found !== null) return [one.key, ...found];
   }
@@ -208,8 +209,55 @@ export function lineKey(line: Line): string {
 /** Whether `row` was sent with children. */
 const sentChildren = (row: CallRow): boolean => row.rows !== undefined && row.rows.length > 0;
 
+/** Whether `row` has children or may have: sent, or unsent, never a `line`. */
+export const isExpandable = (row: CallRow): boolean => row.line === undefined && (sentChildren(row) || row.unsent !== undefined);
+
 /** Whether `row`'s children are read as a branch: it says they were not sent, and none were. */
 export const readsBranch = (row: CallRow): boolean => row.unsent !== undefined && !sentChildren(row);
+
+/** The children of `row` held in `row.rows` or in a branch read that brought rows; `undefined` where none are held. */
+const knownChildren = (row: CallRow, state: TreeState): readonly CallRow[] | undefined =>
+  sentChildren(row) ? row.rows : state.branches.get(row.key)?.rows;
+
+/** The row keyed `key` in `rows`, walking read branches too; `null` for none. */
+export function rowByKey(rows: readonly CallRow[], state: TreeState, key: string): CallRow | null {
+  for (const one of rows) {
+    if (one.key === key) return one;
+    const below = knownChildren(one, state);
+    if (below !== undefined) {
+      const found = rowByKey(below, state, key);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+/**
+ * The children of `row` already held in memory (sent, or a branch read that brought rows or `none`): `undefined` where
+ * a branch read is needed, `[]` for a leaf, a line or a source that reads no branch.
+ */
+export function childrenOf(row: CallRow, state: TreeState): readonly CallRow[] | undefined {
+  const held = knownChildren(row, state);
+  if (held !== undefined) return held;
+  if (row.line !== undefined || row.unsent === undefined) return [];
+  return state.branches.get(row.key)?.none === true ? [] : undefined;
+}
+
+/**
+ * `state` with `rootKey` and every known descendant under it (sent or held in a read branch) folded (#3038). Kept
+ * branches stay cached so reopening via Alt+click does not read them again.
+ */
+export function foldedSubtree(rows: readonly CallRow[], state: TreeState, rootKey: string): TreeState {
+  const root = rowByKey(rows, state, rootKey);
+  if (root === null) return toggled(state, rootKey, false);
+  const all = collectDescendants([root], (one) => childrenOf(one, state) ?? [], Number.POSITIVE_INFINITY);
+  let next: Set<string> | null = null;
+  for (const one of all) {
+    if (!(next ?? state.open).has(one.key)) continue;
+    (next ??= new Set(state.open)).delete(one.key);
+  }
+  return next === null ? state : { ...state, open: next };
+}
 
 /** What stands under `row` once open: the rows sent, else its branch read's, else a note for where that stands. */
 function under(row: CallRow, state: TreeState): readonly CallRow[] | Exclude<Line, { kind: "row" }>["kind"] | null {
@@ -226,7 +274,7 @@ export function visible(rows: readonly CallRow[], state: TreeState): Line[] {
   const lines: Line[] = [];
   const walk = (level: readonly CallRow[], depth: number, parent: string | null) => {
     level.forEach((row, n) => {
-      const expandable = row.line === undefined && (sentChildren(row) || row.unsent !== undefined);
+      const expandable = isExpandable(row);
       const open = expandable && state.open.has(row.key);
       lines.push({ kind: "row", key: row.key, row, depth, parent, size: level.length, pos: n + 1, open, expandable, here: state.here !== null && row.key === state.here });
       if (!open) return;

@@ -7,7 +7,10 @@
 
   A press on a row's chip opens its address, a real link, so *Back* goes back row by row; a press anywhere else on the
   row (the chevron, the state, the quiet values, the empty room, or a chip that leads nowhere or is `here`) folds or
-  unfolds it, and on a row with nothing under it only takes the keys.
+  unfolds it, and on a row with nothing under it only takes the keys. Alt+click anywhere on a row, its chip included,
+  folds or unfolds it and every row under it (`expandLazy`, up to `TREE_EXPAND_CAP` rows and `LAZY_FETCH_CAP` branch
+  reads, opening no address; #3038). A row with a `below` state draws a small toned mark after its own state so a
+  failure under a row that ended well is visible folded and open alike (#3039).
   It opens on `here`, the way down to it open, and brings it into view inside the block once. Opening a row whose
   children were not sent reads them (`host.callTree.branch`): a quiet line while it reads, then the rows, or that they
   can't be read here, or the read's failure with *Try again*. The page keeps the folds, the branches and the scroll
@@ -28,6 +31,7 @@
   import TfChip from "./TfChip.svelte";
   import { isPlain, plainValue } from "./TfPlainValue.svelte";
   import { thousands } from "../counted";
+  import { isAltClick } from "../tree-alt";
 
   let { block, host }: { block: Extract<ViewBlock, { type: "call_tree" }>; host: BlockHost } = $props();
 
@@ -146,12 +150,18 @@
   }
 
   /**
-   * A press on a row (#3026): on its chip's link it goes the link's own way; anywhere else on the row (the chevron,
-   * the state, the quiet values, the empty room, or a chip that leads nowhere or is `here`) it folds or unfolds. A
-   * modified press (a new window) keeps the link's own way and folds nothing.
+   * A press on a row (#3026, #3038): Alt+click anywhere on the row (chip included) folds or unfolds it and every row
+   * under it without opening an address (a row with nothing under it only takes the keys). Otherwise, a plain press on
+   * its chip's link goes the link's own way, and anywhere else on the row folds or unfolds. Other modified presses (a
+   * new window) keep the link's own way and fold nothing.
    */
   function press(line: RowLine, event: MouseEvent) {
     keep.active = line.key;
+    if (isAltClick(event)) {
+      event.preventDefault();
+      if (line.expandable) void keep.toggleSubtree(line.key, !line.open, read);
+      return;
+    }
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     if ((event.target as Element).closest("a.tf-ctree-go") !== null) return leaving(line);
     toggle(line);
@@ -229,6 +239,7 @@
           <span class="tf-ctree-line tf-cut">{row.line}</span>
         {:else}
           {#if row.state !== undefined}{@render plainValue({ type: "state", ...row.state }, null)}{/if}
+          {#if row.below !== undefined}<span class="tf-dot tf-{row.below.tone} tf-ctree-below" role="img" title={row.below.word} aria-label={row.below.word}></span>{/if}
           {#if row.chip !== undefined}
             {#if href !== null}
               <a class="tf-ctree-go" {href} tabindex="-1"><TfChip chip={row.chip} /></a>

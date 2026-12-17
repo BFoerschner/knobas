@@ -40,16 +40,19 @@
 /// block, a table's narrowing and an item's way in inside a view's JSON
 /// (#2959, #2964, #2972, #2974, #2982). 1.18.0 adds no file and no
 /// function, only a form's `proposal` and a field's `proposed` value inside
-/// a view's JSON (#3019), which the host drops for an older component. Each
+/// a view's JSON (#3019), which the host drops for an older component.
+/// 1.19.0 adds no file and no function, only a call tree row's `below`
+/// state inside a view's and a branch read's JSON (#3039), which the host
+/// drops for an older component. Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the
 /// next minor starts, this whole folder is copied to
-/// `crates/knobas-adapter-sdk/wit-1.18.0/` and frozen, as 1.17.0's was to
-/// `wit-1.17.0/`. A family file starts
+/// `crates/knobas-adapter-sdk/wit-1.19.0/` and frozen, as 1.18.0's was to
+/// `wit-1.18.0/`. A family file starts
 /// with its `package` line and nothing above it: wit-parser reads every
 /// comment as a doc comment, and only this file may document the package.
-package knobas:adapter@1.18.0;
+package knobas:adapter@1.19.0;
 
 interface types {
     /// The serde JSON of the `knobas-source` type its use names.

@@ -4408,6 +4408,12 @@ mod tests {
         DrawsACallTreeWhoseBranchIsEmpty,
         /// The same as `DrawsACallTree`, reading no branch (clause 51).
         DrawsACallTreeItReadsNoBranchOf,
+        /// The same as `DrawsACallTree`, with a blank `below` state on a row
+        /// (clause 51, #3039).
+        DrawsACallTreeWithBlankBelow,
+        /// The same as `DrawsACallTree`, with a `below` state on a `line`
+        /// row (clause 51, #3039).
+        DrawsACallTreeWithBelowOnALine,
         /// Declares the source action `add_label` and `ship_label` as a
         /// direct action, which `source_actions` does not list (clause 47,
         /// #2874).
@@ -4706,7 +4712,9 @@ mod tests {
                         | Behavior::DrawsACallTreeWhoseBranchMarksARow
                         | Behavior::DrawsACallTreeWhoseBranchRepeatsAKey
                         | Behavior::DrawsACallTreeWhoseBranchIsEmpty
-                        | Behavior::DrawsACallTreeItReadsNoBranchOf => {
+                        | Behavior::DrawsACallTreeItReadsNoBranchOf
+                        | Behavior::DrawsACallTreeWithBlankBelow
+                        | Behavior::DrawsACallTreeWithBelowOnALine => {
                             vec![
                                 RoleClaim::new("test:thing", [])
                                     .with_page_state_keys("Things", &["tab"]),
@@ -5371,7 +5379,9 @@ mod tests {
         ) -> Result<Option<Vec<crate::call_tree::CallRow>>, SourceError> {
             let (key_of, here) = match self.behavior {
                 Behavior::DrawsACallTree => ("c/1", false),
-                Behavior::DrawsACallTreeMarkingNoRow => {
+                Behavior::DrawsACallTreeMarkingNoRow
+                | Behavior::DrawsACallTreeWithBlankBelow
+                | Behavior::DrawsACallTreeWithBelowOnALine => {
                     panic!("a tree the battery refuses is not read further")
                 }
                 Behavior::DrawsACallTreeWhoseBranchMarksARow => ("c/1", true),
@@ -5402,21 +5412,45 @@ mod tests {
                     | Behavior::DrawsACallTreeWhoseBranchRepeatsAKey
                     | Behavior::DrawsACallTreeWhoseBranchIsEmpty
                     | Behavior::DrawsACallTreeItReadsNoBranchOf
+                    | Behavior::DrawsACallTreeWithBlankBelow
+                    | Behavior::DrawsACallTreeWithBelowOnALine
             ) && address.page == "test:thing"
                 && address.path.is_empty()
             {
                 let here = self.behavior != Behavior::DrawsACallTreeMarkingNoRow;
+                let mut rows = vec![
+                    crate::call_tree::CallRow {
+                        here,
+                        ..crate::call_tree::CallRow::of("b", call_chip("ship"))
+                    },
+                    crate::call_tree::CallRow {
+                        unsent: Some(crate::call_tree::Unsent { count: Some(1) }),
+                        ..crate::call_tree::CallRow::of("c", call_chip("bill"))
+                    },
+                ];
+                if self.behavior == Behavior::DrawsACallTreeWithBelowOnALine {
+                    rows.push(crate::call_tree::CallRow {
+                        below: Some(crate::call_tree::CallState {
+                            word: "1 failed under it".into(),
+                            tone: crate::Tone::Err,
+                        }),
+                        ..crate::call_tree::CallRow::line("d", "No longer on the server")
+                    });
+                }
+                let below = if self.behavior == Behavior::DrawsACallTreeWithBlankBelow {
+                    Some(crate::call_tree::CallState {
+                        word: "   ".into(),
+                        tone: crate::Tone::Err,
+                    })
+                } else {
+                    Some(crate::call_tree::CallState {
+                        word: "1 failed under it".into(),
+                        tone: crate::Tone::Err,
+                    })
+                };
                 let top = crate::call_tree::CallRow {
-                    rows: vec![
-                        crate::call_tree::CallRow {
-                            here,
-                            ..crate::call_tree::CallRow::of("b", call_chip("ship"))
-                        },
-                        crate::call_tree::CallRow {
-                            unsent: Some(crate::call_tree::Unsent { count: Some(1) }),
-                            ..crate::call_tree::CallRow::of("c", call_chip("bill"))
-                        },
-                    ],
+                    below,
+                    rows,
                     ..crate::call_tree::CallRow::of("a", call_chip("order"))
                 };
                 return Ok(Some(crate::view::SourceView::new(vec![
@@ -7777,6 +7811,24 @@ mod tests {
         rejects(
             Behavior::DrawsACallTreeItReadsNoBranchOf,
             "clause 51: the branch read of row \"c\" answers none",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_call_tree_with_a_blank_below_state() {
+        rejects(
+            Behavior::DrawsACallTreeWithBlankBelow,
+            "clause 51: row \"a\" of the call tree has a `below` state with no word",
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn rejects_a_call_tree_with_a_below_state_on_a_line() {
+        rejects(
+            Behavior::DrawsACallTreeWithBelowOnALine,
+            "clause 51: row \"d\" of the call tree is a line, yet",
         )
         .await;
     }

@@ -39,7 +39,7 @@ function check(rows: readonly CallRow[], here: 0 | 1, besides: ReadonlySet<strin
   for (const key of keys) expect(besides.has(key), `${key} apart from the tree`).toBe(false);
   for (const row of all) {
     expect(row.rows !== undefined && row.unsent !== undefined, `${row.key}: rows beside unsent`).toBe(false);
-    if (row.line !== undefined) expect([row.chip, row.state, row.rows, row.unsent, row.here]).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    if (row.line !== undefined) expect([row.chip, row.state, row.below, row.rows, row.unsent, row.here]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
     else expect(row.chip, row.key).toBeDefined();
   }
 }
@@ -94,4 +94,16 @@ test("where what started one on the way is no longer in the log, a line says so 
   const rows = treeOf("transfer/reefer-89806166");
   check(rows, 1);
   expect(shape(rows)).toEqual([CALLS_GONE, "feeder-89806162", "  reefer-89806166 *", `    reefer-89806166/boxes ×${BOXES} …${BOXES}`]);
+});
+
+test("a row that ended well over waiting descendants carries below (#3039)", () => {
+  // rail-89806302 (i=17, done) -> feeder-89806303 (i=16, done) -> reefer-89806307 (i=12, waiting) & feeder-89806306 (i=13, done) -> reefer-89806310 (i=9, waiting).
+  const rows = treeOf("transfer/rail-89806302");
+  check(rows, 1);
+  const rail = rows[0]!;
+  expect(rail.state).toEqual({ word: "done", tone: "ok" });
+  expect(rail.below).toEqual({ word: "2 waiting under it", tone: "warn" });
+  const feeder = rail.rows!.find((r) => r.key === "feeder-89806303")!;
+  expect(feeder.state).toEqual({ word: "done", tone: "ok" });
+  expect(feeder.below).toEqual({ word: "1 waiting under it", tone: "warn" });
 });

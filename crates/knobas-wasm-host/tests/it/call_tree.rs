@@ -125,3 +125,109 @@ async fn a_component_before_1_17_reads_no_branch_and_draws_no_tree() {
             .all(|block| !matches!(block, Block::CallTree { .. }))
     );
 }
+
+/// From 1.19.0 (#3039), a row that ended well over a failed descendant
+/// carries `below` in `err`, both on the open way and on an unsent row, and
+/// across branch reads; a frozen 1.18.0 component leaves `below` out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_that_ended_well_over_a_failed_descendant_carries_below_from_1_19() {
+    use knobas_source::Tone;
+    use knobas_source::call_tree::CallState;
+
+    // At noon, rail-19956957 (done) -> feeder-39913915 (done) -> reefer-89806310 (failed).
+    const DONE_RAIL: &str = "rail-19956957";
+    const DONE_FEEDER: &str = "feeder-39913915";
+    const FAILED_REEFER: &str = "reefer-89806310";
+
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let view = source
+        .page_view(&PageAddress::new(PAGE, format!("transfer/{DONE_RAIL}")))
+        .await
+        .expect("the read")
+        .expect("a view");
+    assert_eq!(view.check_call_trees(&["tab".to_owned()]), Ok(()));
+    let tree = the_tree(&view);
+    let rail = &tree[0];
+    assert_eq!(rail.key, DONE_RAIL);
+    assert_eq!(
+        rail.state,
+        Some(CallState {
+            word: "done".into(),
+            tone: Tone::Ok,
+        })
+    );
+    let expected = Some(CallState {
+        word: "1 failed under it".into(),
+        tone: Tone::Err,
+    });
+    assert_eq!(
+        rail.below, expected,
+        "a top transfer that ended well says one failed under it"
+    );
+    let ok_feeder = rail
+        .rows
+        .iter()
+        .find(|row| row.key == "feeder-39913914")
+        .expect("sibling feeder");
+    assert_eq!(ok_feeder.below, None, "nothing failed or waits under it");
+    let bad_feeder = rail
+        .rows
+        .iter()
+        .find(|row| row.key == DONE_FEEDER)
+        .expect("feeder over the failed reefer");
+    assert_eq!(
+        bad_feeder.state,
+        Some(CallState {
+            word: "done".into(),
+            tone: Tone::Ok,
+        })
+    );
+    assert!(bad_feeder.unsent.is_some());
+    assert_eq!(
+        bad_feeder.below, expected,
+        "an unsent row carries `below` without opening its branch"
+    );
+
+    // Reading the branch under the feeder finds the failed reefer itself (own state err, no below).
+    let reefers = source
+        .page_branch(
+            &PageAddress::new(PAGE, format!("transfer/{DONE_RAIL}")),
+            DONE_FEEDER,
+        )
+        .await
+        .expect("branch read")
+        .expect("the fixture reads branches");
+    assert_eq!(
+        knobas_source::call_tree::check_rows("the reefers", &reefers, &[], false),
+        Ok(())
+    );
+    let failed = reefers
+        .iter()
+        .find(|row| row.key == FAILED_REEFER)
+        .expect("failed reefer");
+    assert_eq!(
+        failed.state,
+        Some(CallState {
+            word: "failed".into(),
+            tone: Tone::Err,
+        })
+    );
+    assert_eq!(failed.below, None);
+
+    // The frozen 1.18.0 fixture omits `below` on every row.
+    let v1_18 = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_18());
+    let older = yard(&v1_18, at_noon());
+    let older_view = older
+        .page_view(&PageAddress::new(PAGE, format!("transfer/{DONE_RAIL}")))
+        .await
+        .expect("1.18 read")
+        .expect("1.18 view");
+    let older_tree = the_tree(&older_view);
+    assert!(
+        older_tree
+            .iter()
+            .flat_map(CallRow::every_row)
+            .all(|row| row.below.is_none()),
+        "a 1.18.0 component carries no `below`"
+    );
+}
