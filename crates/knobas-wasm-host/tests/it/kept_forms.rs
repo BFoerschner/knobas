@@ -85,8 +85,14 @@ fn a_form_kept_by_another_engine_version_is_compiled_again_and_replaced() {
 fn a_corrupt_kept_form_is_compiled_anew_and_the_load_succeeds() {
     let bytes = fixture_bytes();
     let digest = knobas_wasm_host::manifest::sha256(&bytes);
-    let corruptions: [(&str, fn(&mut Vec<u8>)); 4] = [
+    let corruptions: [(&str, fn(&mut Vec<u8>)); 5] = [
+        // Inside the compiled code, which wasmtime reads back as it finds it:
+        // only the form's own hash in the header sees this one.
         ("a byte of the code flipped", |file| {
+            let at = file.len() / 2;
+            file[at] ^= 0xff;
+        }),
+        ("a byte of its tail flipped", |file| {
             let at = file.len() - 100;
             file[at] ^= 0xff;
         }),
