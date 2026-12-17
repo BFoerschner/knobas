@@ -29,3 +29,89 @@ fn a_second_load_of_the_same_artifact_reads_the_kept_form_without_compiling() {
     assert_eq!(second.kind(), "wasm-fixture");
     assert_eq!(second.version(), first.version());
 }
+
+#[test]
+fn another_artifact_is_compiled_and_not_handed_a_form_kept_for_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = KeptForms::new(dir.path());
+    let current = fixture_bytes();
+    let older = std::fs::read(knobas_wasm_host::fixture_component_v1_18()).unwrap();
+
+    load(&current, &kept);
+    let other = load(&older, &kept);
+
+    assert_eq!(other.compiled(), Compiled::Anew);
+    assert_eq!(other.version().to_string(), "1.18.0");
+    assert_eq!(load(&older, &kept).compiled(), Compiled::Kept);
+    assert_eq!(load(&current, &kept).version(), fixture_version());
+}
+
+/// A form kept under the artifact's digest that holds another artifact's
+/// code (a file copied or renamed by hand) is never read back as this one.
+#[test]
+fn a_form_kept_under_the_digest_for_other_bytes_is_compiled_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = KeptForms::new(dir.path());
+    let current = fixture_bytes();
+    let older = std::fs::read(knobas_wasm_host::fixture_component_v1_18()).unwrap();
+    load(&older, &kept);
+    std::fs::copy(
+        KeptForms::path(dir.path(), &knobas_wasm_host::manifest::sha256(&older)),
+        KeptForms::path(dir.path(), &knobas_wasm_host::manifest::sha256(&current)),
+    )
+    .unwrap();
+
+    let adapter = load(&current, &kept);
+
+    assert_eq!(adapter.compiled(), Compiled::Anew);
+    assert_eq!(adapter.version(), fixture_version());
+}
+
+#[test]
+fn a_form_kept_by_another_engine_version_is_compiled_again_and_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = fixture_bytes();
+    load(&bytes, &KeptForms::for_engine(dir.path(), "an-older-wasmtime"));
+    let kept = KeptForms::new(dir.path());
+
+    let after_upgrade = load(&bytes, &kept);
+    let next_start = load(&bytes, &kept);
+
+    assert_eq!(after_upgrade.compiled(), Compiled::Anew);
+    assert_eq!(next_start.compiled(), Compiled::Kept);
+}
+
+#[test]
+fn a_corrupt_kept_form_is_compiled_anew_and_the_load_succeeds() {
+    let bytes = fixture_bytes();
+    let digest = knobas_wasm_host::manifest::sha256(&bytes);
+    let corruptions: [(&str, fn(&mut Vec<u8>)); 4] = [
+        ("a byte of the code flipped", |file| {
+            let at = file.len() - 100;
+            file[at] ^= 0xff;
+        }),
+        ("cut short", |file| file.truncate(file.len() / 2)),
+        ("emptied", Vec::clear),
+        ("its header torn", |file| file.drain(..10).for_each(drop)),
+    ];
+    for (how, corrupt) in corruptions {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = KeptForms::new(dir.path());
+        load(&bytes, &kept);
+        let path = KeptForms::path(dir.path(), &digest);
+        let mut file = std::fs::read(&path).unwrap();
+        corrupt(&mut file);
+        std::fs::write(&path, file).unwrap();
+
+        let adapter = load(&bytes, &kept);
+
+        assert_eq!(adapter.compiled(), Compiled::Anew, "{how}");
+        assert_eq!(adapter.kind(), "wasm-fixture", "{how}");
+        assert_eq!(load(&bytes, &kept).compiled(), Compiled::Kept, "{how}: replaced");
+    }
+}
+
+/// The current fixture's world, as its own load reads it.
+fn fixture_version() -> knobas_wasm_host::Version {
+    knobas_wasm_host::load_fixture().version()
+}
