@@ -12,6 +12,11 @@
 //!
 //! A read with no name runs in place, as every command did before.
 //!
+//! **An adapter page's read** (`page_view`, #3057) is named too: when the
+//! reader leaves its address, or `J`/`K` moves past it, the page calls it
+//! off, which ends the guest call and every request it has not sent, so the
+//! source's slots and its requests a second go to the page in front.
+//!
 //! **A read asked ahead** (`ahead:…`, the landing-rounds pass, 2026-11-16) is
 //! a guess at what a person may open next that nobody reached for: the
 //! landing's *New pull request* compare. It runs in the background lane

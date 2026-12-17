@@ -667,9 +667,9 @@ pub async fn entity_source_range_files<R: tauri::Runtime>(
 }
 
 /// Call off the read the page named `read` (`entity_range_files`,
-/// `entity_range_file`): its work stops where it stands, a request to the
-/// source abandoned and a `git` it started killed. Whether it was still
-/// running.
+/// `entity_range_file`, an adapter page's `page_view`, #3057): its work
+/// stops where it stands, a request to the source abandoned, a guest call
+/// ended and a `git` it started killed. Whether it was still running.
 #[tauri::command]
 pub fn cancel_read(read: String) -> bool {
     crate::reads::cancel(&read)
