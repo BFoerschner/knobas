@@ -85,6 +85,17 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
         started.elapsed().as_secs()
     );
 
+    // The first-letter index's size, which a UUID cut into chunks made
+    // about 29 rows an item (#3052).
+    let (rows, size): (i64, String) = sqlx::query_as(
+        "select (select count(*) from sync.item_initial),
+                pg_size_pretty(pg_total_relation_size('sync.item_initial'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    println!("orchestra: the first-letter index holds {rows} rows, {size} with its indexes");
+
     let picker = Picker::default();
     let loaded = picker.reload(&pool).await.unwrap().expect("one reload");
     println!(

@@ -12,6 +12,13 @@
 //! table is marked whole the launcher ranks every match as it did before
 //! `0093`, and gives the same answers it gave then
 //! (`knobas_search::corpus::stored`).
+//!
+//! Then the rewrite of `0113`: an item that holds a UUID in its title or key
+//! and was written before `0113` has a row for each first character of each
+//! lexeme the parser cut the UUID into, where it now has one row for the
+//! UUID whole (#3052). The rewrite gives such items all their rows again,
+//! the same way, and the table stays marked whole while it runs: a row not
+//! yet rewritten answers as it did.
 
 use sqlx::PgPool;
 
@@ -27,30 +34,57 @@ pub const BATCH: i32 = 150;
 /// (`sync.fill_item_initial_beside`, migration `0095`), then vacuum and
 /// analyze the table and mark it whole (`sync.mark_item_initial_whole`). A
 /// batch steps past an item a running sync holds, and the walk passes over
-/// the items again while it stepped past any ([`crate::fill`]). Answers how
-/// many batches it ran: none on a table already marked whole, which is
-/// every start after the first.
+/// the items again while it stepped past any ([`crate::fill`]). Then the
+/// rewrite of the items written cut into chunks before `0113`
+/// ([`rewrite_uuids`]). Answers how many batches the two ran: none on a
+/// table already whole and rewritten, which is every start after the
+/// first.
 ///
 /// # Errors
 ///
 /// [`CoreError::Db`] if a batch fails; the batches before it are kept, and
 /// the next fill goes on from the first item without its rows.
 pub async fn fill(pool: &PgPool) -> Result<u32, CoreError> {
-    if whole(pool).await? {
-        return Ok(0);
+    let mut batches = 0;
+    if !whole(pool).await? {
+        batches += crate::fill::walk(
+            pool,
+            "select last, skipped from sync.fill_item_initial_beside($1, $2)",
+            BATCH,
+        )
+        .await?;
+        // The planner's counts and the visibility map before the first read:
+        // the launcher's walks are of the index alone.
+        sqlx::query("vacuum (analyze) sync.item_initial")
+            .execute(pool)
+            .await?;
+        sqlx::query("select sync.mark_item_initial_whole()")
+            .execute(pool)
+            .await?;
     }
-    let batches = crate::fill::walk(
+    Ok(batches + rewrite_uuids(pool).await?)
+}
+
+/// Give every item that holds a UUID and has no row for it all its rows
+/// again, [`BATCH`] items at a time in id order
+/// (`sync.rewrite_item_initial_uuids_beside`, migration `0113`), then
+/// vacuum and analyze the table and mark the rewrite done
+/// (`sync.item_initial_uuid_whole`). Answers how many batches it ran: none
+/// once marked, which is every start after the first past `0113`.
+async fn rewrite_uuids(pool: &PgPool) -> Result<u32, CoreError> {
+    let batches = crate::fill::walk_owed(
         pool,
-        "select last, skipped from sync.fill_item_initial_beside($1, $2)",
+        "select not exists (select from sync.item_initial_uuid_whole)",
+        "select last, skipped from sync.rewrite_item_initial_uuids_beside($1, $2)",
         BATCH,
     )
     .await?;
-    // The planner's counts and the visibility map before the first read:
-    // the launcher's walks are of the index alone.
-    sqlx::query("vacuum (analyze) sync.item_initial")
-        .execute(pool)
-        .await?;
-    sqlx::query("select sync.mark_item_initial_whole()")
+    if batches > 0 {
+        sqlx::query("vacuum (analyze) sync.item_initial")
+            .execute(pool)
+            .await?;
+    }
+    sqlx::query("insert into sync.item_initial_uuid_whole default values on conflict do nothing")
         .execute(pool)
         .await?;
     Ok(batches)

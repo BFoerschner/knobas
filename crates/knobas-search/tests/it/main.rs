@@ -36,6 +36,7 @@ mod sql_shape;
 mod suggest;
 mod ticket_by_key;
 mod ticket_keys;
+mod trace_id;
 mod typed_key;
 mod under;
 mod under_confluence;
