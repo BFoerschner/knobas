@@ -54,6 +54,7 @@ mod declared_paths;
 pub mod docs_contract;
 mod family;
 mod interned;
+mod kept;
 pub mod limits;
 pub mod manifest;
 mod net;
@@ -62,6 +63,7 @@ mod rate;
 mod redact;
 mod source;
 
+pub use kept::{Compiled, KeptForms};
 pub use source::WasmSource;
 
 #[cfg(feature = "test-util")]
@@ -280,6 +282,9 @@ struct Inner {
     pub(crate) field_options: Option<ComponentExportIndex>,
     /// The optional exports of 1.8.0's families ([`family`], spec #2638).
     families: family::Families,
+    /// Whether this load compiled the component or read back its kept form
+    /// ([`KeptForms`], #3059).
+    compiled: Compiled,
     /// Which of the rate's two keys the component's own `config_schema`
     /// declares ([`rate`], #2655): the rest are the host's, and its sources
     /// never hand them to it.
@@ -331,6 +336,30 @@ impl WasmAdapter {
         let engine = limits::engine().clone();
         let component = Component::from_binary(&engine, bytes)
             .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))?;
+        Self::from_component(engine, &component, Compiled::Anew)
+    }
+
+    /// As [`Self::from_bytes`], with the compiled component read back from
+    /// the form `kept` holds for these bytes when one holds, and kept there
+    /// when it is compiled (#3059): a start loads an installed adapter
+    /// without compiling it again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_bytes`].
+    pub fn from_bytes_kept(bytes: &[u8], kept: &KeptForms) -> Result<Self, LoadError> {
+        let engine = limits::engine().clone();
+        let (component, compiled) = kept
+            .component(&engine, bytes)
+            .map_err(|e| LoadError::NotAComponent(format!("{e:#}")))?;
+        Self::from_component(engine, &component, compiled)
+    }
+
+    fn from_component(
+        engine: Engine,
+        component: &Component,
+        compiled: Compiled,
+    ) -> Result<Self, LoadError> {
         let version = interface_version(&engine, &component)?;
         if !version.is_hosted() {
             return Err(LoadError::Unsupported { found: version });
@@ -374,6 +403,7 @@ impl WasmAdapter {
                 ticket_fields,
                 field_options,
                 families,
+                compiled,
                 rate_keys: rate::Declared::default(),
             }),
             hosts: Arc::from([]),
@@ -700,6 +730,13 @@ impl WasmAdapter {
     #[must_use]
     pub fn version(&self) -> Version {
         self.inner.version
+    }
+
+    /// Whether this adapter's load compiled its component or read back the
+    /// form an earlier load kept ([`Self::from_bytes_kept`]).
+    #[must_use]
+    pub fn compiled(&self) -> Compiled {
+        self.inner.compiled
     }
 
     /// The descriptor template: the component's descriptor for an instance
