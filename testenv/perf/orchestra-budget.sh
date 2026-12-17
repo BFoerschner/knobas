@@ -9,7 +9,7 @@
 # 1. The profile: the demo profile filled from the adapter's mirror sample at the pin `testenv/orchestra-sample.sh`
 #    names (fetched there once), its processes, traces and messages multiplied to the server's counts in the sample's
 #    `counts.json` (`orchestra-mirror.mjs`), and the pinned release installed, as `just orchestra-demo` does. The source
-#    `orchestra-sample` points at the stand-in. Made once per pin, multiplier and stand-in port under
+#    `orchestra-sample` points at the stand-in. Made once per pin, multiplier, stand-in port and newest migration under
 #    target/orchestra-budget/ (some minutes), and each run starts on a clone of it, so nothing a run does stays.
 # 2. The stand-in (`standin-hold.mjs`) on 127.0.0.1:$KNOBAS_ORCHESTRA_STANDIN_PORT (3911): every request the source
 #    sends is recorded and held --hold ms (30 s), then closed with no answer, so no read lands during a run.
@@ -62,7 +62,8 @@ fi
 sample=$("$root/testenv/orchestra-sample.sh" --fetch | tail -1) || die "could not fetch the sample"
 release=$(dirname "$sample")/release
 pin=$(cat "$(dirname "$sample")/PIN")
-key=$( { echo "$pin $standin_port"; cat "$here/orchestra-mirror.mjs"; } | shasum | cut -c1-12)
+# The newest migration too: a profile made before it would be migrated again at every run's start.
+key=$( { echo "$pin $standin_port"; ls "$root/crates/knobas-db/migrations" | tail -1; cat "$here/orchestra-mirror.mjs"; } | shasum | cut -c1-12)
 cache=$root/target/orchestra-budget
 made=$cache/profile-$key
 if [ ! -f "$made/MADE" ]; then

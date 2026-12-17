@@ -707,8 +707,8 @@ just open-budget --orchestra --throttle 4 --only orc-j,orc-overview
   `counts.json` (`orchestra-mirror.mjs`): 24,702 processes, 14,806 traces and 27,997 messages, so every kind passes the
   1,000 records a page draw is handed. A copy has new ids of the same form, the same in each of its items, and times
   moved back six hours a copy; its scenario, channels and timers are the sample's own, which the sample holds whole. The
-  profile is made once per pin, multiplier and stand-in port under `target/orchestra-budget/` (about 3 minutes, 2.6 GB),
-  by a debug `knobas-app live-sources`, and each run starts on an APFS clone of it.
+  profile is made once per pin, multiplier, stand-in port and newest migration under `target/orchestra-budget/` (about
+  3 minutes, 2.6 GB), by a debug `knobas-app live-sources`, and each run starts on an APFS clone of it.
 - **The stand-in.** `standin-hold.mjs` on 127.0.0.1:3911 (`KNOBAS_ORCHESTRA_STANDIN_PORT`), the source's base URL.
   It records each request and holds it `--hold` ms (30 s), then closes the connection with no answer: no read lands.
   `GET /__standin/requests` answers its record, from which `open.mjs --standin` says, for each round, how many
