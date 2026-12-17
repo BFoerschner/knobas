@@ -9,7 +9,7 @@ import { flushSync } from "svelte";
 import { expect, test } from "vitest";
 
 import type { PageAddress } from "../../ipc/entity";
-import { advanceWatch, drawnRows, fakeClock, key, openPage, press, reads, title, until, usePageHarness, YARD } from "./page-harness";
+import { advanceWatch, drawnRows, fakeClock, key, openPage, press, reads, shown, title, until, usePageHarness, YARD } from "./page-harness";
 
 usePageHarness();
 
@@ -67,6 +67,57 @@ test("from the yard, J and K's draws are asked of the mirror alone, and J paints
   await until(() => heldReads.length === 1, "the next transfer was never read from the source behind its draw");
   expect(reads.at(-1)).toBe(`a-yard ${next}`);
   for (const release of heldReads) release();
+});
+
+test("on a tab with a message picked, the neighbours are drawn ahead on the tab J keeps, and J paints from that draw", async () => {
+  /** Each `page_held` asked, by path and view state, with its answer once it came. */
+  const held = new Map<string, unknown>();
+  const heldKey = (address: PageAddress) => `${address.path} ${JSON.stringify(address.state)}`;
+  let holdReads = false;
+  const heldReads: (() => void)[] = [];
+  await openPage(YARD, (handlers) => ({
+    ...handlers,
+    page_held: async (args) => {
+      const address = args["address"] as PageAddress;
+      held.set(heldKey(address), undefined);
+      const answer: unknown = await handlers["page_held"]!(args);
+      held.set(heldKey(address), answer);
+      return answer;
+    },
+    page_view: (args) =>
+      holdReads ? new Promise((resolve) => heldReads.push(() => resolve(handlers["page_view"]!(args)))) : handlers["page_view"]!(args),
+  }));
+  await until(() => drawnRows().length > 3, "the yard never drew");
+  press(drawnRows()[1]!);
+  const opened = location.hash.slice(`${YARD}/`.length);
+  // The page head's tab, not a yard row's link to it (#2869).
+  const tab = () => shown()?.querySelector<HTMLAnchorElement>('a[href$="tab=messages"]:not(.tf-vt-links a)') ?? null;
+  await until(() => tab() !== null, "the transfer never opened");
+  press(tab()!);
+  const file = () => shown()?.querySelectorAll<HTMLElement>(".tf-filelist-file")[1] ?? null;
+  await until(() => file() !== null, "the messages never drew");
+  press(file()!);
+  await until(() => location.hash.includes("message="), "the message was never picked");
+  // The pick is not the tab: J keeps `tab` alone, so the neighbours are drawn ahead on it.
+  const onTab = (key: string) => key.endsWith(` ${JSON.stringify({ tab: ["messages"] })}`) && !key.startsWith(`${opened} `);
+  await until(() => [...held].filter(([key, answer]) => onTab(key) && answer !== undefined).length === 2, "the neighbours were never drawn ahead on the tab");
+
+  holdReads = true;
+  const arrived = new Promise((resolve) => window.addEventListener("hashchange", resolve, { once: true }));
+  key("j");
+  const next = location.hash.slice(`${YARD}/`.length).split("?")[0]!;
+  expect(location.hash).toBe(`${YARD}/${next}?tab=messages`);
+  await arrived;
+  flushSync();
+  const drawnAhead = headTitle(held.get(`${next} ${JSON.stringify({ tab: ["messages"] })}`));
+  expect(drawnAhead).not.toBeNull();
+  expect(title(), "painted from the draw ahead on the tab").toContain(drawnAhead);
+  await until(() => heldReads.length === 1, "the next transfer was never read from the source behind its draw");
+  for (const release of heldReads) release();
+  expect(
+    [...held.keys()].filter((key) => !key.startsWith(`${opened} `) && key.includes(`"message":`)),
+    "no neighbour drawn ahead on the pick, which J does not keep",
+  ).toEqual([]);
 });
 
 test("a transfer gone back to within its pace paints from memory, and the watch reads it one pace after that answer", async () => {

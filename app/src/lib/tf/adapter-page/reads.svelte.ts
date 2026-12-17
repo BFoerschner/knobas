@@ -171,8 +171,7 @@ export class PageReads {
       (held) => {
         this.#ahead.delete(at);
         if (held === null || remembers(at)) return;
-        const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
-        remember(at, { view: drawn === true ? fromSync(view) : view, readAt: null, heldAt: heldAt ?? null, synced: drawn === true });
+        remember(at, { ...heldDraw(held), readAt: null });
       },
       () => this.#ahead.delete(at),
     );
@@ -265,14 +264,13 @@ export class PageReads {
             showReading();
             return;
           }
-          const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
-          const next = drawn === true ? fromSync(view) : view;
-          this.#drawnAt = heldAt ?? null;
+          const { view: next, heldAt, synced } = heldDraw(held);
+          this.#drawnAt = heldAt;
           this.answeredAt = null;
           // On a jump in a call tree the mirror's draw lands at once, keeping the drawn tree so no row is lost (#3035).
-          this.view = drawn === true && this.#jumped && this.view !== null ? keepCallTree(this.view, next) : next;
-          this.heldAt = heldAt ?? null;
-          this.synced = drawn === true;
+          this.view = synced && this.#jumped && this.view !== null ? keepCallTree(this.view, next) : next;
+          this.heldAt = heldAt;
+          this.synced = synced;
           this.reading = false;
           this.drawn = at;
         },
@@ -286,6 +284,12 @@ export class PageReads {
   stop(): void {
     this.#turn += 1;
   }
+}
+
+/** What a held answer draws: the view (a mirror draw's writes held until the source answers), its instant, and whether it is the mirror's. */
+function heldDraw(held: ShownView): { view: SourceView; heldAt: string | null; synced: boolean } {
+  const { held_at: heldAt, unsynced: _unsynced, tree_unkept: _unkept, drawn, ...view } = held;
+  return { view: drawn === true ? fromSync(view) : view, heldAt: heldAt ?? null, synced: drawn === true };
 }
 
 /** Whether two reads' addresses (`[source, address]` in one string) are the same source's same path. */

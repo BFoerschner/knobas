@@ -837,13 +837,14 @@
   parentPage(() => (walk === null ? null : { hash: walk.list, name: walk.name }));
   // From a list, the addresses `J` and `K` lead to are drawn ahead into memory once this one is drawn (#3058): asked of
   // the mirror alone, so a step paints at once. Each as the step would go to it: on the row's view state, else the tab
-  // kept.
+  // kept. The tab is read tracked: the source's answer may name other tabs than the mirror's draw it lands over, and
+  // `J` keeps the tabs of what is drawn when it is pressed; an address already asked is not asked again.
   $effect(() => {
     const on = walk;
     const role = page?.role;
     if (on === null || role === undefined || asking === null || reads.drawn !== asking || !shown()) return;
+    const tab = keptTab();
     untrack(() => {
-      const tab = keptTab();
       for (const row of [on.rows[on.at + 1], on.rows[on.at - 1]]) {
         if (row !== undefined) reads.ahead(on.source, { page: role, path: row.path, state: canonicalState(row.state ?? tab) });
       }

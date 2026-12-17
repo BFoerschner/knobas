@@ -65,8 +65,9 @@ export function forget(at: string): void {
  * drawn but read behind when opened.
  */
 export function unfresh(sourceId: string): void {
-  const prefix = `${JSON.stringify([sourceId]).slice(0, -1)},`;
-  for (const [at, one] of remembered) if (at.startsWith(prefix) && one.readAt !== null) remembered.set(at, { ...one, readAt: null });
+  for (const [at, one] of remembered) {
+    if (one.readAt !== null && (JSON.parse(at) as [string, unknown])[0] === sourceId) remembered.set(at, { ...one, readAt: null });
+  }
 }
 
 /** Tests only: keep nothing. */
