@@ -253,6 +253,89 @@ async fn names_that_fill_a_kind_leave_the_text_out_of_it() {
     assert_eq!(by_kind["page"], [(newer, 0.0), (older, 0.0)]);
 }
 
+/// **A word that names more rows than the bound is answered by each kind's
+/// newest names, however far each kind is walked** (#3049). The names are
+/// read kind by kind, newest first, as far as a kind's ten: a kind they are
+/// dense in is filled by its walk, one they are rare in is asked of the
+/// names' index after its walk ran out, and a kind no larger than the bound
+/// is walked to its end. The text then takes the room the names leave, as
+/// before. The answer is the same rows in the same order at every budget,
+/// under *Everything* and under *Titles*. Kinds of this test's own, so how
+/// many rows a kind holds is this test's.
+#[tokio::test]
+async fn a_word_that_names_many_rows_is_answered_by_each_kinds_newest_names() {
+    let pool = pool().await;
+    let s = source("names");
+    // Fourteen names: the newest ten fill the kind within a walk of twelve.
+    let mut dense = Vec::new();
+    for n in 0..14 {
+        let title = format!("Payout step {n}");
+        dense.push(item(&pool, &s, "dense", &format!("D-{n}"), &title, "", at(n)).await);
+    }
+    // Two old names below thirteen newer rows whose text alone holds it.
+    let guide = item(&pool, &s, "sparse", "G-0", "Payout guide", "", at(0)).await;
+    let handbook = item(&pool, &s, "sparse", "G-1", "Payout handbook", "", at(1)).await;
+    let mut runbooks = Vec::new();
+    for n in 2..15 {
+        let title = format!("Runbook {n}");
+        runbooks.push(
+            item(
+                &pool,
+                &s,
+                "sparse",
+                &format!("R-{n}"),
+                &title,
+                "the payout runs",
+                at(n),
+            )
+            .await,
+        );
+    }
+    // Two rows, their text alone.
+    let notes = item(&pool, &s, "small", "S-0", "Notes", "a payout", at(20)).await;
+    let more = item(&pool, &s, "small", "S-1", "More notes", "payout", at(21)).await;
+    // Three rows, the oldest named.
+    let monitor = item(&pool, &s, "tiny", "T-0", "Payout monitor", "", at(0)).await;
+    item(&pool, &s, "tiny", "T-1", "Disk monitor", "", at(5)).await;
+    item(&pool, &s, "tiny", "T-2", "CPU monitor", "", at(6)).await;
+
+    let named = |ids: &[String]| ids.iter().map(|id| (id.clone(), 1.0)).collect::<Vec<_>>();
+    let texted = |ids: &[String]| ids.iter().map(|id| (id.clone(), 0.0)).collect::<Vec<_>>();
+    let newest_dense: Vec<String> = dense.iter().rev().take(10).cloned().collect();
+    let names_of_sparse = [handbook.clone(), guide.clone()];
+    let mut sparse = named(&names_of_sparse);
+    sparse.extend(texted(
+        &runbooks.iter().rev().take(8).cloned().collect::<Vec<_>>(),
+    ));
+    let everything: BTreeMap<String, Vec<(String, f32)>> = BTreeMap::from([
+        ("dense".to_owned(), named(&newest_dense)),
+        ("sparse".to_owned(), sparse),
+        ("small".to_owned(), texted(&[more.clone(), notes.clone()])),
+        ("tiny".to_owned(), named(&[monitor.clone()])),
+    ]);
+    let titles: BTreeMap<String, Vec<(String, f32)>> = BTreeMap::from([
+        ("dense".to_owned(), named(&newest_dense)),
+        ("sparse".to_owned(), named(&names_of_sparse)),
+        ("tiny".to_owned(), named(&[monitor.clone()])),
+    ]);
+
+    // Thirty-two rows hold the word and seventeen name it: past each bound
+    // below, so every one is answered by the newest names.
+    for bounds in [(3, 12), (3, 1), (3, 500), (16, 12)] {
+        for (scope, expected) in [(false, &everything), (true, &titles)] {
+            let answer = bounded(&pool, &s, "payout", scope, bounds, 200).await;
+            assert_eq!(&kinds(&answer), expected, "{bounds:?}, titles: {scope}");
+            for (kind, total, hits) in read(&answer) {
+                assert_eq!(
+                    total as usize,
+                    hits.len(),
+                    "{bounds:?} {kind}: the rows held"
+                );
+            }
+        }
+    }
+}
+
 /// **The page is dealt a row a kind at a time, at every length.** Five kinds
 /// hold ten rows each of a word few rows hold: a page of forty takes eight of
 /// each, a kind's rows the first of its ranking, where the forty best ranked

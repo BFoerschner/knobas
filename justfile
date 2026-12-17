@@ -1198,10 +1198,10 @@ test:
 search-perf:
     #!/usr/bin/env bash
     set -euo pipefail
-    # How many tests the two targets are pinned to run under `--ignored`: six
-    # in `tests/perf.rs` and one in `tests/coverage.rs`. Moving it is the
-    # price of adding a benchmark.
-    expected=7
+    # How many tests the three targets are pinned to run under `--ignored`:
+    # six in `tests/perf.rs`, one in `tests/coverage.rs` and one in
+    # `tests/orchestra_perf.rs`. Moving it is the price of adding a benchmark.
+    expected=8
     log=
     # shellcheck source=scripts/gate-slot.sh disable=SC1091
     . ./scripts/gate-slot.sh
@@ -1241,6 +1241,14 @@ search-perf:
     env -u RUSTUP_TOOLCHAIN cargo test -p knobas-search \
       --test perf --test coverage \
       -- --ignored --nocapture --test-threads=1 2>&1 | tee "$log" || status=$?
+    # The 300k Orchestra case (#3049) times the launcher with its picker,
+    # which matches every name in Rust: a debug build of it took 2.2 s for
+    # `trace` where the release build the app ships took 67 ms, so it is
+    # built as the app is. Its own `cargo`, so the cases above keep the build
+    # they were always read on.
+    env -u RUSTUP_TOOLCHAIN cargo test --release -p knobas-search \
+      --test orchestra_perf \
+      -- --ignored --nocapture --test-threads=1 2>&1 | tee -a "$log" || status=$?
     mark after
     # Two numbers, because `SECONDS` alone would fold a slot wait of up to
     # fifteen minutes into what reads as cargo's own time.
