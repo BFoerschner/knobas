@@ -1,4 +1,4 @@
--- 0114_the_names_a_run_changed.sql -- each item a write adds, renames,
+-- 0115_the_names_a_run_changed.sql -- each item a write adds, renames,
 -- moves, redates or removes is noted in `sync.name_change`, so the
 -- launcher's picker reads again only the items a run changed (#3053, spec
 -- #3047).

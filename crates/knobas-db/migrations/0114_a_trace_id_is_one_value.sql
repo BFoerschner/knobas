@@ -1,4 +1,4 @@
--- 0113_a_trace_id_is_one_value.sql -- a UUID-shaped token in a title or a
+-- 0114_a_trace_id_is_one_value.sql -- a UUID-shaped token in a title or a
 -- key is written to `sync.item_initial` once, whole, and not as the first
 -- characters of every lexeme the parser cuts it into; and the rows written
 -- before are rewritten behind the app (#3052, spec #3047).

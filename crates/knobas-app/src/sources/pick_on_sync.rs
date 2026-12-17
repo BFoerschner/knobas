@@ -6,7 +6,7 @@
 //! read whole at bring-up, and after every sync run that ended OK and did
 //! not say it wrote nothing, after a write that landed, and after a single
 //! item's refresh it reads the items changed since its last read (migration
-//! `0114`, #3053; ADR-0070): a few milliseconds behind the app where reading
+//! `0115`, #3053; ADR-0070): a few milliseconds behind the app where reading
 //! every name took 250 to 470 ms on a mirror of 300,000 items, never on a
 //! key. A request while a reload runs is kept and runs once after it (the
 //! picker's own rule).

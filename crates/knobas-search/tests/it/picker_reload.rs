@@ -4,7 +4,7 @@
 //! decisions, 2026-11-19, D3) held every name of the mirror and read them
 //! all again after every run that wrote something: 250 to 470 ms on a
 //! mirror of 300,000 Orchestra items. It now reads the items a run added,
-//! renamed, moved, redated or removed (migration `0114`), and answers as a
+//! renamed, moved, redated or removed (migration `0115`), and answers as a
 //! picker that read the whole mirror would.
 //!
 //! Each test takes a scratch database: the changes a picker reads are the

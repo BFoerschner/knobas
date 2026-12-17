@@ -1047,7 +1047,7 @@ impl Picker {
 
     /// Read every name of the mirror and its words, and swap them in (D3);
     /// once they are held, read only the items changed since the last read
-    /// and merge them in (#3053, migration `0114`, ADR-0070), every name
+    /// and merge them in (#3053, migration `0115`, ADR-0070), every name
     /// again where that is the cheaper or the only exact way (the words
     /// newly whole, more than 20,000 changed items, a changed item not where
     /// it was held). The changes read are then deleted: one picker reads a
@@ -1382,7 +1382,7 @@ const READ_IN_ONE_SNAPSHOT: &str = "set transaction isolation level repeatable r
 /// The snapshot a read is made in, as text.
 const SNAPSHOT_SQL: &str = "select pg_current_snapshot()::text";
 
-/// The items changed since the snapshot `$1` (migration `0114`): each once,
+/// The items changed since the snapshot `$1` (migration `0115`): each once,
 /// with whether the picker held it then and its date then (its first
 /// change's), and its row now, none where it is gone. A change is read
 /// when its transaction committed after `$1` was taken, whatever its number.
