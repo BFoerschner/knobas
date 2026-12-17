@@ -6,7 +6,7 @@
   A row's swatch sets its key; *Auto* leaves it out, so it is derived again and says *auto*. A row's figure is its
   lowest contrast against what it needs; under it the row says the pair and offers the fix, which moves lightness
   alone, and for a filled pair the ground. Under the States, how far apart the states are for a colour-blind reader,
-  and *Tell them apart*. Under a fold, the 19 colours knobas works out from the rows. A built-in shows all of it too:
+  and *Tell them apart*. Under a fold, the 21 colours knobas works out from the rows. A built-in shows all of it too:
   its first change, by a swatch, a quick pick or a fix, goes to a copy in the window's slot, so nothing on the page
   moves when the copy takes its place (#2516).
 -->
@@ -368,7 +368,7 @@
         </div>
       {/if}
     {/each}
-    <button type="button" class="tf-apt-more" aria-expanded={!folded} onclick={() => (folded = !folded)}>{folded ? "▸" : "▾"} Fine tuning: 19 colours knobas works out from the ones above</button>
+    <button type="button" class="tf-apt-more" aria-expanded={!folded} onclick={() => (folded = !folded)}>{folded ? "▸" : "▾"} Fine tuning: {FOLD.length} colours knobas works out from the ones above</button>
     {#if !folded}
       {#each FOLD as key (key)}
         <div class="tf-thm-role tf-apt-role tf-apt-fold" data-row={key}>

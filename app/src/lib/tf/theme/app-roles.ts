@@ -1,6 +1,6 @@
 /**
- * The window's part of a theme (ADR-0055): the 53 colours a theme may set for a side, each one of `tokens.css`'s
- * tokens, and how Settings › Appearance › Theme lists them: 23 rows under seven headings, a fold of 19 that knobas
+ * The window's part of a theme (ADR-0055): the 55 colours a theme may set for a side, each one of `tokens.css`'s
+ * tokens, and how Settings › Appearance › Theme lists them: 23 rows under seven headings, a fold of 21 that knobas
  * works out, and two never shown.
  */
 
@@ -45,6 +45,9 @@ export const APP_KEYS = [
   ["onInkErr", "--on-ink-err"],
   ["onInkInfo", "--on-ink-info"],
   ["onInkMuted", "--on-ink-muted"],
+  // The mark for something that went wrong under a row (#3044): one colour between Passed and Attention.
+  ["below", "--below"],
+  ["onInkBelow", "--on-ink-below"],
   ["cardOk", "--card-ok"],
   ["cardWarn", "--card-warn"],
   ["cardErr", "--card-err"],
@@ -108,6 +111,8 @@ export const NAME: Record<AppKey, string> = {
   onInkErr: "Failed on a selected row",
   onInkInfo: "Running on a selected row",
   onInkMuted: "Unknown on a selected row",
+  below: "Something under it",
+  onInkBelow: "Something under it on a selected row",
   cardOk: "Passed on the card",
   cardWarn: "Attention on the card",
   cardErr: "Failed on the card",
@@ -214,13 +219,15 @@ export const HEADINGS: readonly Heading[] = [
   },
 ];
 
-/** The fold: *Fine tuning: 19 colours knobas works out from the ones above*. */
+/** The fold: *Fine tuning: 21 colours knobas works out from the ones above*. */
 export const FOLD: readonly AppKey[] = [
   "onInkOk",
   "onInkWarn",
   "onInkErr",
   "onInkInfo",
   "onInkMuted",
+  "below",
+  "onInkBelow",
   "cardOk",
   "cardWarn",
   "cardErr",

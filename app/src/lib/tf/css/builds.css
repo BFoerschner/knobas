@@ -218,7 +218,7 @@
    re-declared for the ink. */
 .tf-pi[aria-current="true"], .tf-tfold[aria-current="true"], .tf-ctree .tf-pi[aria-current="page"] {
   color: var(--on-sel-row);
-  --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); --muted: var(--on-ink-muted); --rule: var(--on-ink-muted);
+  --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); --below: var(--on-ink-below); --muted: var(--on-ink-muted); --rule: var(--on-ink-muted);
 }
 .tf-pl :is(.tf-pi, .tf-tfold)[aria-current="true"]::after, .tf-ctree .tf-pi[aria-current="page"]::after { background: var(--sel-row); }
 .tf-tfold[aria-current="true"] .tf-fold-nm { color: inherit; }
@@ -235,8 +235,10 @@
 .tf-rg .tf-rg-dash { fill: none; stroke: currentColor; }
 .tf-rg .tf-rg-x { fill: none; stroke: var(--rg-x); stroke-linecap: round; }
 .tf-rg .tf-rg-dot { fill: var(--rg-x); }
-/* Loudest state under a non-ok row (#3039, #3041): corner dot in its tone, cut off from the glyph by the row's ground. */
-.tf-rg .tf-rg-below { fill: currentColor; stroke: var(--rg-x); stroke-width: 1.5; }
+/* Something went wrong under the row (#3039, #3041, #3044): a pass's tick, or a corner dot on any other glyph cut off
+   from it by the row's ground, in the one colour of that mark, whatever went wrong. */
+.tf-rg .tf-rg-below { fill: var(--below); stroke: var(--rg-x); stroke-width: 1.5; }
+.tf-rg-below { color: var(--below); }
 .tf-rg-ok { color: var(--ok); }
 .tf-rg-err { color: var(--err); }
 .tf-rg-warn { color: var(--warn); }

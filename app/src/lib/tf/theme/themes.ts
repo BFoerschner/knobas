@@ -1,6 +1,6 @@
 /**
  * A theme (ADR-0051, ADR-0055): a name, a side, and colours in two parts. Its window part (`app`) sets any of the
- * window's 51 colours (`app-roles.ts`), the rest derived (`app-derive.ts`); its code part sets a colour for some of
+ * window's 55 colours (`app-roles.ts`), the rest derived (`app-derive.ts`); its code part sets a colour for some of
  * the roles (`render/roles.ts`), a role it leaves out drawing in ink, and may set the diff's four colours and whether
  * comments slant. A theme may hold either part or both.
  *

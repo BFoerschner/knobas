@@ -395,7 +395,7 @@ html[data-diff-unchanged="grey"] .tf-diff .tf-ln:not(.tf-add, .tf-del) [class*="
 /* The file you are in is the rail's ink pill, as every rail's selected row is. */
 .tf-flist button[aria-current="true"] {
   background: var(--sel-row); color: var(--on-sel-row); border-radius: 4px;
-  --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); --muted: var(--on-ink-muted);
+  --ok: var(--on-ink-ok); --warn: var(--on-ink-warn); --err: var(--on-ink-err); --info: var(--on-ink-info); --below: var(--on-ink-below); --muted: var(--on-ink-muted);
 }
 .tf-flist button[aria-current="true"] :is(.tf-add-n, .tf-del-n) { color: inherit; }
 /* A tag's tint is for the sheet, and on the pill it fails: there the tone is the word's own colour, on no tint. */

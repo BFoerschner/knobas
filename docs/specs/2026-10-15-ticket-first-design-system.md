@@ -22,7 +22,7 @@ Rules that follow from that:
 
 ## Colour
 
-The values below are knobas's own two themes. A theme may set any of them (Themes, below). Tokens are the prototype's, unchanged, except `--field`, which it did not have, and those ADR-0055 added. Light and dark come from the same names.
+The values below are knobas's own two themes. A theme may set any of them (Themes, below). Tokens are the prototype's, unchanged, except `--field`, which it did not have, those ADR-0055 added, and `--below` (#3044). Light and dark come from the same names.
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
@@ -47,6 +47,7 @@ The values below are knobas's own two themes. A theme may set any of them (Theme
 | `--info` / `--info-bg` | `#2F55D4` / `#DFE6FA` | `#8AA6FF` / `#1F2A4A` | Running, queued |
 | `--muted` / `--muted-bg` | `#5F6975` / `#E6E9EC` | `#94A0AC` / `#262E37` | Unknown, no data, not monitored |
 | `--on-ink-ok` / `-warn` / `-err` / `-info` / `-muted` | `#6FCF97` / `#E5B04D` / `#FF8A80` / `#8AA6FF` / `#94A0AC` | `#0F3F24` / `#4A2E00` / `#6E1014` / `#17297A` / `#2C333B` | The tones on `--fill` (a rail's selected row). Dark's five clear 4.5:1 on the fill, at 5.62 to 6.04 |
+| `--below` / `--on-ink-below` | `#656800` / `#B9BE68` | `#B1C45E` / `#323A00` | Something went wrong under an item that did not fail itself (#3044): the tick of a pass, a corner dot on any other state's glyph, a call tree row's dot. A yellow-green halfway round the hue circle from `--ok` to `--warn`, so it reads as neither Passed nor Attention, whatever went wrong under it. 5.6:1 on the panel in light, 8.5:1 in dark; the second is on `--sel-row` |
 | `--shadow` | `0 1px 0 rgba(23,33,43,.06), 0 8px 24px -12px rgba(23,33,43,.25)` | `0 1px 0 rgba(0,0,0,.3), 0 10px 30px -12px rgba(0,0,0,.6)` | Floating things only |
 | `--on-fill` | `--sheet` | `--sheet` | Text on `--fill`: a pressed segment, a rail's selected row, the Docs tree's current page (ADR-0055) |
 | `--primary` / `--on-primary` | `--fill` / `--on-fill` | `--fill` / `--on-fill` | The primary button and its words. Split from `--fill`, so a theme's button colour never fills every selected row |

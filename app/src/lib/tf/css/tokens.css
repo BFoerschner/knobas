@@ -19,6 +19,7 @@
      its translucent plates are mixed from, a diff's changed-word marks, and what dims the page under a dialog, which is
      not a theme's. */
   --on-ink-ok: var(--on-ink-ok-light, #6FCF97); --on-ink-warn: var(--on-ink-warn-light, #E5B04D); --on-ink-err: var(--on-ink-err-light, #FF8A80); --on-ink-info: var(--on-ink-info-light, #8AA6FF); --on-ink-muted: var(--on-ink-muted-light, #94A0AC);
+  --below: var(--below-light, #656800); --on-ink-below: var(--on-ink-below-light, #B9BE68);
   --card-ok: var(--card-ok-light, #1F7444); --card-warn: var(--card-warn-light, #8A5600); --card-err: var(--card-err-light, #B0262A); --card-info: var(--card-info-light, #2F55D4); --card-muted: var(--card-muted-light, #5F6975);
   --card-ok-bg: var(--card-ok-bg-light, #DDEFE4); --card-warn-bg: var(--card-warn-bg-light, #F6EBD3); --card-err-bg: var(--card-err-bg-light, #F7DEDD); --card-info-bg: var(--card-info-bg-light, #DFE6FA); --card-muted-bg: var(--card-muted-bg-light, #E6E9EC);
   --card-mark: var(--card-mark-light, #F6E08F); --card-shade: var(--card-shade-light, #000000); --card-lift: var(--card-lift-light, #FFFFFF); --ok-word: var(--ok-word-light, #B4DEC3); --err-word: var(--err-word-light, #EFB9B6);
@@ -97,6 +98,7 @@
     --shadow: 0 1px 0 rgba(0,0,0,.3), 0 10px 30px -12px rgba(0,0,0,.6);
     --sel-halo: var(--ink);
     --on-ink-ok: var(--on-ink-ok-dark, #0F3F24); --on-ink-warn: var(--on-ink-warn-dark, #4A2E00); --on-ink-err: var(--on-ink-err-dark, #6E1014); --on-ink-info: var(--on-ink-info-dark, #17297A); --on-ink-muted: var(--on-ink-muted-dark, #2C333B);
+    --below: var(--below-dark, #B1C45E); --on-ink-below: var(--on-ink-below-dark, #323A00);
     --card-ok: var(--card-ok-dark, #1F7444); --card-warn: var(--card-warn-dark, #8A5600); --card-err: var(--card-err-dark, #B0262A); --card-info: var(--card-info-dark, #2F55D4); --card-muted: var(--card-muted-dark, #5D6773);
     --card-ok-bg: var(--card-ok-bg-dark, #DDEFE4); --card-warn-bg: var(--card-warn-bg-dark, #F6EBD3); --card-err-bg: var(--card-err-bg-dark, #F7DEDD); --card-info-bg: var(--card-info-bg-dark, #DFE6FA); --card-muted-bg: var(--card-muted-bg-dark, #E6E9EC);
     --card-mark: var(--card-mark-dark, #F6E08F); --card-shade: var(--card-shade-dark, #000000); --card-lift: var(--card-lift-dark, #FFFFFF); --ok-word: var(--ok-word-dark, #2C6243); --err-word: var(--err-word-dark, #6E3333);
@@ -121,6 +123,7 @@
   --shadow: 0 1px 0 rgba(0,0,0,.3), 0 10px 30px -12px rgba(0,0,0,.6);
   --sel-halo: var(--ink);
   --on-ink-ok: var(--on-ink-ok-dark, #0F3F24); --on-ink-warn: var(--on-ink-warn-dark, #4A2E00); --on-ink-err: var(--on-ink-err-dark, #6E1014); --on-ink-info: var(--on-ink-info-dark, #17297A); --on-ink-muted: var(--on-ink-muted-dark, #2C333B);
+  --below: var(--below-dark, #B1C45E); --on-ink-below: var(--on-ink-below-dark, #323A00);
   --card-ok: var(--card-ok-dark, #1F7444); --card-warn: var(--card-warn-dark, #8A5600); --card-err: var(--card-err-dark, #B0262A); --card-info: var(--card-info-dark, #2F55D4); --card-muted: var(--card-muted-dark, #5D6773);
   --card-ok-bg: var(--card-ok-bg-dark, #DDEFE4); --card-warn-bg: var(--card-warn-bg-dark, #F6EBD3); --card-err-bg: var(--card-err-bg-dark, #F7DEDD); --card-info-bg: var(--card-info-bg-dark, #DFE6FA); --card-muted-bg: var(--card-muted-bg-dark, #E6E9EC);
   --card-mark: var(--card-mark-dark, #F6E08F); --card-shade: var(--card-shade-dark, #000000); --card-lift: var(--card-lift-dark, #FFFFFF); --ok-word: var(--ok-word-dark, #2C6243); --err-word: var(--err-word-dark, #6E3333);
@@ -254,6 +257,7 @@ a { color: var(--link); text-decoration: none; }
 .tf-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; display: inline-block; }
 .tf-dot.tf-ok { background: var(--ok); } .tf-dot.tf-warn { background: var(--warn); }
 .tf-dot.tf-err { background: var(--err); } .tf-dot.tf-info { background: var(--info); }
+.tf-dot.tf-below { background: var(--below); }
 .tf-dot.tf-run { background: var(--info); animation: tf-pulse 1.4s ease-in-out infinite; }
 
 /* The yellow card: the ticket you are on, and nothing else. */
