@@ -428,13 +428,19 @@ async fn the_names_read_alone() {
     let url =
         std::env::var("KNOBAS_PICKER_DB_URL").expect("KNOBAS_PICKER_DB_URL names a scale copy");
     let pool = sqlx::PgPool::connect(&url).await.unwrap();
-    let picker = Picker::default();
+    // A picker of its own for each load: a picker that holds names reads
+    // only what changed since (#3053), and this times the whole read.
     let mut loads = Vec::new();
     for _ in 0..5 {
-        let loaded = picker.reload(&pool).await.unwrap().expect("a load");
+        let loaded = Picker::default()
+            .reload(&pool)
+            .await
+            .unwrap()
+            .expect("a load");
         loads.push(loaded.millis);
     }
     loads.sort_unstable();
+    let picker = Picker::default();
     let names = picker.reload(&pool).await.unwrap().expect("a load").names;
     println!(
         "load: {names} names, median {} ms of five (min {}, max {})",

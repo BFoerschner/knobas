@@ -1246,6 +1246,7 @@ impl Searcher {
                 limit,
                 names,
                 walk,
+                ranked_whole,
             )
         };
         let Some(built) = built else {

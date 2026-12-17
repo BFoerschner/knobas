@@ -826,3 +826,131 @@ pub fn estate_size() -> (i64, i64) {
         containers / ROUTES_PER,
     )
 }
+
+/// The words an Orchestra-shaped mirror's process models are named by
+/// ([`seed_orchestra`]): forty, each the first word of one model, so a
+/// model's name is shared by some 2,800 processes at 300,000 items and by
+/// their messages and traces.
+pub const ORCHESTRA_MODELS: [&str; 40] = [
+    "itokeb", "mudguard", "orapugo", "risobi", "fofekar", "unesalef", "adevuvo", "kidbolt",
+    "lilifan", "emadogo", "utulonu", "fefosed", "pokulip", "separen", "fudevez", "bearing",
+    "taramok", "velisor", "quandel", "morvasi", "pelunar", "gostrik", "hanevol", "jindrap",
+    "korvess", "lumbrak", "naskoli", "ostrevo", "plindar", "rusteko", "selvadi", "tornuke",
+    "uvalesk", "vintrop", "wexalor", "yarmeli", "zolkavi", "brenduk", "castimo", "dravelo",
+];
+
+/// The second word of a process model's name ([`seed_orchestra`]).
+pub const ORCHESTRA_NOUNS: [&str; 5] = ["frame", "call", "order", "mandate", "batch"];
+
+/// The source an Orchestra-shaped mirror is held under ([`seed_orchestra`]).
+pub const ORCHESTRA_SOURCE: &str = "orc";
+
+/// An Orchestra-shaped mirror's rows, `$1` items from `$2 + 1`
+/// ([`seed_orchestra`]): `$3` the models' first words, `$4` their second.
+const INSERT_ORCHESTRA_ITEMS: &str = r"
+with g as (
+  select g,
+         case when g % 1000 < 410 then 'message'
+              when g % 1000 < 780 then 'process'
+              when g % 1000 < 995 then 'trace'
+              when g % 1000 < 997 then 'channel'
+              when g % 1000 = 997 then 'scenario'
+              when g % 1000 = 998 then 'timer'
+              else 'health_check' end as kind,
+         regexp_replace(md5('orc' || (g / 10)), '(.{8})(.{4})(.{4})(.{4})(.{12})',
+                        '\1-\2-\3-\4-\5') as uuid,
+         ($3::text[])[1 + m.n % 40] || ' ' || ($4::text[])[1 + m.n % 5] as model,
+         upper(($3::text[])[1 + m.n % 40]) || '_' || upper(($4::text[])[1 + m.n % 5]) as scenario,
+         ($3::text[])[1 + get_byte(decode(md5('o' || g), 'hex'), 0) % 40] as other
+    from generate_series($2 + 1, $2 + $1) g
+   cross join lateral (select get_byte(decode(md5('m' || (g / 10)), 'hex'), 0) as n) m
+), e as (
+  insert into knobas.entity (id, kind, title, updated_at)
+  select 'orc:' || g.kind || ':' || g.g, g.kind, '', timestamptz '2026-12-01 00:00:00+00'
+    from g
+  on conflict (id) do nothing
+  returning id
+)
+insert into sync.item (entity_id, source_id, kind, title, body_text, author,
+                       item_updated_at, synced_at, payload)
+select 'orc:' || g.kind || ':' || g.g,
+       $5,
+       g.kind,
+       case g.kind
+         when 'process' then g.model || ' · trace_id: ' || g.uuid
+         when 'message' then g.other || '_body · ' || g.model || ' · trace_id: ' || g.uuid
+         when 'trace' then 'Trace · ' || g.model || ' · trace_id: ' || g.uuid
+         when 'channel' then g.other || 'Channel' || g.g
+         when 'scenario' then g.scenario || '_' || g.g
+         when 'timer' then 'Timer ' || g.other || ' ' || g.g
+         else 'Health ' || g.other || ' ' || g.g end,
+       case g.kind
+         when 'process' then 'trace_id: ' || g.uuid || E'\n' || g.scenario || E'\n' || g.model
+                             || E'\ncompleted\nP:' || lpad(g.g::text, 18, '0') || '/'
+                             || (g.g % 10000)
+         when 'message' then g.other || E'_body\n' || g.model || E' string mo message\nkept\ntext/xml'
+         when 'trace' then E'Tread\n' || g.model || E'\nOR\n' || g.other
+                           || E' message mo string\nEOZ\nFrame\nend'
+         when 'channel' then E'FTP.Channel\n' || g.scenario
+         else g.scenario end,
+       null,
+       case when g.kind = 'channel' then null
+            else timestamptz '2026-12-01 00:00:00+00' - make_interval(secs => g.g::int) end,
+       timestamptz '2026-12-01 00:00:00+00',
+       jsonb_build_object('n', g.g)
+  from g
+on conflict (entity_id) do nothing";
+
+/// Fill the mirror with `items` deterministic rows shaped like an Orchestra
+/// server's (the adapter's mirror sample, `counts.json`, spec #3047): 41 %
+/// kept messages, 37 % processes, 21.5 % kept traces, and channels,
+/// scenarios, timers and health checks under 0.5 % each, all under the
+/// source [`ORCHESTRA_SOURCE`].
+///
+/// Every process, message and trace title holds `trace_id: <uuid>`, ten
+/// neighbouring rows sharing one, so `trace` names nearly every row. Ten
+/// neighbouring rows share a model too, drawn by a hash of their place and
+/// not by it, so every kind holds every model: forty models, each named by
+/// one of [`ORCHESTRA_MODELS`] and one of [`ORCHESTRA_NOUNS`], so one
+/// model's name is shared by some 2,800 processes at 300,000 items and by
+/// their messages and traces.
+///
+/// No row's date is the wall clock's: the newest is
+/// `2026-12-01T00:00:00Z`, and each row one second older than the last.
+/// Written in batches of 50,000, then [`prepare`]d.
+///
+/// # Errors
+///
+/// [`SearchError::Db`] if any statement fails.
+pub async fn seed_orchestra(pool: &PgPool, items: i64) -> Result<(), SearchError> {
+    sqlx::query(
+        r"insert into knobas.source_config (id, kind, display_name, base_url, auth_kind, config)
+          values ($1, 'orchestra', 'Orchestra', 'http://x', 'Pat', '{}'::jsonb)
+          on conflict (id) do update set enabled = true",
+    )
+    .bind(ORCHESTRA_SOURCE)
+    .execute(pool)
+    .await?;
+    let models = ORCHESTRA_MODELS.map(str::to_owned);
+    let nouns = ORCHESTRA_NOUNS.map(str::to_owned);
+    let mut done = 0;
+    while done < items {
+        let batch = (items - done).min(50_000);
+        sqlx::query(INSERT_ORCHESTRA_ITEMS)
+            .bind(batch)
+            .bind(done)
+            .bind(&models[..])
+            .bind(&nouns[..])
+            .bind(ORCHESTRA_SOURCE)
+            .execute(pool)
+            .await?;
+        done += batch;
+    }
+    sqlx::query("vacuum (analyze) sync.item_search")
+        .execute(pool)
+        .await?;
+    sqlx::query("vacuum (analyze) sync.item_initial")
+        .execute(pool)
+        .await?;
+    prepare(pool).await
+}
