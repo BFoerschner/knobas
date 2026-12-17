@@ -106,4 +106,9 @@ test("a row that ended well over waiting descendants carries below (#3039)", () 
   const feeder = rail.rows!.find((r) => r.key === "feeder-89806303")!;
   expect(feeder.state).toEqual({ word: "done", tone: "ok" });
   expect(feeder.below).toEqual({ word: "1 waiting under it", tone: "warn" });
+  // The yard table carries the same `below` on its state cell (#3041).
+  const yard = fakePageView(YARD, YARD.id, at(""))!;
+  const table = yard.sections.flatMap((s) => s.blocks.flatMap(everyBlock)).find((b): b is Extract<ViewBlock, { type: "table" }> => b.type === "table")!;
+  const tableRow = table.rows.find((r) => r.key === "rail-89806302")!;
+  expect(tableRow.cells[0]).toEqual({ type: "state", word: "done", tone: "ok", below: { word: "2 waiting under it", tone: "warn" } });
 });

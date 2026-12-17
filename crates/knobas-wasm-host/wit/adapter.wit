@@ -41,9 +41,9 @@
 /// (#2959, #2964, #2972, #2974, #2982). 1.18.0 adds no file and no
 /// function, only a form's `proposal` and a field's `proposed` value inside
 /// a view's JSON (#3019), which the host drops for an older component.
-/// 1.19.0 adds no file and no function, only a call tree row's `below`
-/// state inside a view's and a branch read's JSON (#3039), which the host
-/// drops for an older component. Each
+/// 1.19.0 adds no file and no function, only a call tree row's (#3039) and a
+/// table state cell's (#3041) `below` state inside a view's, row read's and
+/// branch read's JSON, which the host drops for an older component. Each
 /// declares the family's interfaces and two worlds, `<family>-imports`, which
 /// `hosted` includes, and `<family>-exports`, which `adapter` includes, so a
 /// function joins its family by an edit to that family's file alone. When the

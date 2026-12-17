@@ -24,8 +24,16 @@ use crate::Tone;
 #[ts(export_to = "entity.ts")]
 pub enum ViewValue {
     /// A state, drawn by its tone as a mark; `word` is what the mark says to
-    /// a reader who cannot see it, and its title.
-    State { word: String, tone: Tone },
+    /// a reader who cannot see it, and its title. From 1.19.0 (#3041),
+    /// `below` says the loudest state under the item, apart from its own
+    /// (held by battery clause 48: worded, a `Tone`, dropped before 1.19.0).
+    State {
+        word: String,
+        tone: Tone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        below: Option<crate::call_tree::CallState>,
+    },
     /// Words.
     Text { text: String },
     /// Words in the monospaced face: an id, a path, a container number.

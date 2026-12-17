@@ -20,6 +20,9 @@
   /** A state's tone as the Builds glyph draws it: in motion is the running dot. */
   export const glyphOf = (tone: Tone): GlyphTone => (tone === "info" ? "run" : tone);
 
+  /** Loudness order for comparing a state's own tone with what stands `below` it (#3041). */
+  const LOUDNESS: Readonly<Record<Tone, number>> = { muted: 0, ok: 1, info: 2, warn: 3, err: 4 };
+
   /** The values {@link plainValue} says: every one but a chip, a span and steps, which their block draws itself. */
   export type PlainValue = Extract<ViewValue, { type: "state" | "text" | "mono" | "key" | "number" | "instant" | "duration" | "size" }>;
 
@@ -35,7 +38,10 @@
      `widthPx`: a table column's capped width (`maxPx`, #2936); `null` where unbounded. -->
 {#snippet plainValue(value: PlainValue, grain: string | null, widthPx: number | null = null)}
   {#if value.type === "state"}
-    <TfRunGlyph tone={glyphOf(value.tone)} word={stateWord(value.word)} />
+    {@const base = stateWord(value.word)}
+    {@const label = value.below !== undefined ? (base !== "" ? `${base}, ${value.below.word}` : value.below.word) : base}
+    {@const below = value.below !== undefined && LOUDNESS[value.below.tone] > LOUDNESS[value.tone] ? glyphOf(value.below.tone) : null}
+    <TfRunGlyph tone={glyphOf(value.tone)} {below} word={label} title={label} />
   {:else if value.type === "text"}
     <span class="tf-cut">{value.text}</span>
   {:else if value.type === "mono"}

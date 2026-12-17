@@ -108,6 +108,24 @@ pub struct Unsent {
     pub count: Option<u32>,
 }
 
+impl CallState {
+    /// Whether `self` is a valid `below` state (worded, not blank; battery
+    /// clauses 48 and 51).
+    ///
+    /// # Errors
+    ///
+    /// The wording rule it breaks, naming `at`.
+    pub fn check_below(&self, at: &str) -> Result<(), String> {
+        if self.word.trim().is_empty() {
+            return Err(format!(
+                "{at} has a `below` state with no word: leave `below` out where nothing under it \
+                 needs saying"
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl CallRow {
     /// A row of `chip`, with nothing else.
     #[must_use]
@@ -251,15 +269,8 @@ fn check_row(on: &str, row: &CallRow, keys: &[String]) -> Result<(), String> {
             "{at} has a state with no word: leave the state out where there is none"
         ));
     }
-    if row
-        .below
-        .as_ref()
-        .is_some_and(|below| below.word.trim().is_empty())
-    {
-        return Err(format!(
-            "{at} has a `below` state with no word: leave `below` out where nothing under it \
-             needs saying"
-        ));
+    if let Some(below) = &row.below {
+        below.check_below(&at)?;
     }
     if row.quiet.len() > QUIET_MOST {
         return Err(format!(
@@ -488,6 +499,7 @@ mod tests {
                     rows[0].rows[0].quiet[0] = ViewValue::State {
                         word: "x".into(),
                         tone: Tone::Ok,
+                        below: None,
                     };
                 }),
             ),

@@ -9,8 +9,9 @@
   row (the chevron, the state, the quiet values, the empty room, or a chip that leads nowhere or is `here`) folds or
   unfolds it, and on a row with nothing under it only takes the keys. Alt+click anywhere on a row, its chip included,
   folds or unfolds it and every row under it (`expandLazy`, up to `TREE_EXPAND_CAP` rows and `LAZY_FETCH_CAP` branch
-  reads, opening no address; #3038). A row with a `below` state draws a small toned mark after its own state so a
-  failure under a row that ended well is visible folded and open alike (#3039).
+  reads, opening no address; #3038). A row with a `below` state draws the same marked state glyph as a table's state
+  cell (#3039, #3041): for an `ok` row over a louder state, a tick in the colour of what stands under it; for a non-`ok`
+  row, its own glyph with a corner dot; and a small toned dot where a row has `below` with no state of its own.
   It opens on `here`, the way down to it open, and brings it into view inside the block once. Opening a row whose
   children were not sent reads them (`host.callTree.branch`): a quiet line while it reads, then the rows, or that they
   can't be read here, or the read's failure with *Try again*. The page keeps the folds, the branches and the scroll
@@ -238,8 +239,7 @@
         {#if row.line !== undefined}
           <span class="tf-ctree-line tf-cut">{row.line}</span>
         {:else}
-          {#if row.state !== undefined}{@render plainValue({ type: "state", ...row.state }, null)}{/if}
-          {#if row.below !== undefined}<span class="tf-dot tf-{row.below.tone} tf-ctree-below" role="img" title={row.below.word} aria-label={row.below.word}></span>{/if}
+          {#if row.state !== undefined}{@render plainValue({ type: "state", ...row.state, ...(row.below !== undefined ? { below: row.below } : {}) }, null)}{:else if row.below !== undefined}<span class="tf-dot tf-{row.below.tone} tf-ctree-below" role="img" title={row.below.word} aria-label={row.below.word}></span>{/if}
           {#if row.chip !== undefined}
             {#if href !== null}
               <a class="tf-ctree-go" {href} tabindex="-1"><TfChip chip={row.chip} /></a>

@@ -235,6 +235,8 @@
 .tf-rg .tf-rg-dash { fill: none; stroke: currentColor; }
 .tf-rg .tf-rg-x { fill: none; stroke: var(--rg-x); stroke-linecap: round; }
 .tf-rg .tf-rg-dot { fill: var(--rg-x); }
+/* Loudest state under a non-ok row (#3039, #3041): corner dot in its tone, cut off from the glyph by the row's ground. */
+.tf-rg .tf-rg-below { fill: currentColor; stroke: var(--rg-x); stroke-width: 1.5; }
 .tf-rg-ok { color: var(--ok); }
 .tf-rg-err { color: var(--err); }
 .tf-rg-warn { color: var(--warn); }

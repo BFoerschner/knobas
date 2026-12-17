@@ -574,7 +574,7 @@ function counting(one: Transfer, now: number): Transfer {
 /** The log with the yard's clock at `at0`, every row built. */
 function loggedAt(at0: number, sourceId: string): Transfer[] {
   const now = at0;
-  return Array.from({ length: yardHeld + PAST_HELD }, (_, i) => i).flatMap((i): Transfer[] => {
+  const all = Array.from({ length: yardHeld + PAST_HELD }, (_, i) => i).flatMap((i): Transfer[] => {
     const fate = fateOf(i);
     const looped = LOOPED[i];
     const paired = i === PAIRED_AT;
@@ -628,6 +628,13 @@ function loggedAt(at0: number, sourceId: string): Transfer[] {
       { row, head, state, started, lane: lane.split(" ")[0]!.toLowerCase(), container, steps, step, place, about: { flow, seed: i, container, bay, fails: fate === "failed", ...(paired ? { paired } : {}) }, waitsOn: state === "waiting" ? channel : null },
     ];
   });
+  const byKey = new Map(all.map((one) => [one.row.key, one]));
+  for (const one of all) {
+    const below = belowOf(one, byKey);
+    const cell = one.row.cells[0];
+    if (below !== undefined && cell?.type === "state") one.row.cells[0] = { ...cell, below };
+  }
+  return all;
 }
 
 /**
@@ -1269,11 +1276,14 @@ function parentAt(i: number): number | null {
 /** The places of the transfers the one at `i` started, in the order they started (the oldest first). */
 const startedAt = (i: number): number[] => (STARTS[i % 9] ?? []).map((m) => i - (i % 9) + m);
 
+/** The transfer key at place `i`. */
+const keyAtPlace = (i: number) => keyAt(i, LANES[i % 3]!.split(" ")[0]!.toLowerCase());
+
 /** The transfer at place `i` in `held`, the log; `undefined` where the log holds none there (past its end, deleted). */
-const heldAt = (held: readonly Transfer[], i: number) => held.find((one) => one.row.key === keyAt(i, LANES[i % 3]!.split(" ")[0]!.toLowerCase()));
+const heldAt = (held: ReadonlyMap<string, Transfer>, i: number) => held.get(keyAtPlace(i));
 
 /** Every strict descendant transfer of `one` held in `held`. */
-function descendantsOf(one: Transfer, held: readonly Transfer[]): Transfer[] {
+function descendantsOf(one: Transfer, held: ReadonlyMap<string, Transfer>): Transfer[] {
   const i = placeOf(one.row.key);
   if (i === null) return [];
   const out: Transfer[] = [];
@@ -1286,8 +1296,8 @@ function descendantsOf(one: Transfer, held: readonly Transfer[]): Transfer[] {
   return out;
 }
 
-/** The loudest state among all strict descendant transfers of `one` (#3039): `failed` (`err`) over `waiting` (`warn`). */
-function belowOf(one: Transfer, held: readonly Transfer[]): CallRow["below"] {
+/** The loudest state among all strict descendant transfers of `one` (#3039, #3041): `failed` (`err`) over `waiting` (`warn`). */
+function belowOf(one: Transfer, held: ReadonlyMap<string, Transfer>): CallRow["below"] {
   const all = descendantsOf(one, held);
   const failed = all.filter((t) => t.state === "failed").length;
   if (failed > 0) return { word: `${failed} failed under it`, tone: "err" };
@@ -1297,7 +1307,7 @@ function belowOf(one: Transfer, held: readonly Transfer[]): CallRow["below"] {
 }
 
 /** The row of `one`: its lane and flow as the chip, leading to its address; its state; when it started and how long it took. */
-function callRow(one: Transfer, held: readonly Transfer[]): CallRow {
+function callRow(one: Transfer, held: ReadonlyMap<string, Transfer>): CallRow {
   const took = one.row.cells.find((cell) => cell?.type === "duration");
   const below = belowOf(one, held);
   return {
@@ -1316,7 +1326,7 @@ const unsentRow = (row: CallRow, count: number): CallRow => ({ ...row, unsent: {
 const groupOf = (one: Transfer): CallRow => ({ key: `${one.row.key}${GROUP}`, chip: { context: "Reefer lane", name: "Weigh box", count: BOXES, path: null } });
 
 /** The rows of what the transfer `one` started, each with its own children unsent: a reefer's group of boxes, the transfers it started that the log holds. */
-function childRows(one: Transfer, held: readonly Transfer[]): CallRow[] {
+function childRows(one: Transfer, held: ReadonlyMap<string, Transfer>): CallRow[] {
   if (one.lane === "reefer") return [unsentRow(groupOf(one), BOXES)];
   const i = placeOf(one.row.key);
   return (i === null ? [] : startedAt(i))
@@ -1333,19 +1343,20 @@ function childRows(one: Transfer, held: readonly Transfer[]): CallRow[] {
  * unsent. Where what started one on the way is no longer in the log, a line says so above the rest.
  */
 function callTreeOf(found: Transfer, held: readonly Transfer[]): ViewBlock {
-  let below: CallRow = { ...callRow(found, held), here: true };
-  const own = childRows(found, held);
+  const byKey = new Map(held.map((one) => [one.row.key, one]));
+  let below: CallRow = { ...callRow(found, byKey), here: true };
+  const own = childRows(found, byKey);
   if (own.length > 0) below.rows = own;
   let lost = false;
   for (let i = placeOf(found.row.key), up = i === null ? null : parentAt(i); up !== null; up = parentAt(up)) {
-    const above = heldAt(held, up);
+    const above = heldAt(byKey, up);
     if (above === undefined) {
       lost = true;
       break;
     }
     const key = below.key;
-    const rows = childRows(above, held).map((child) => (child.key === key ? below : child));
-    below = { ...callRow(above, held), rows };
+    const rows = childRows(above, byKey).map((child) => (child.key === key ? below : child));
+    below = { ...callRow(above, byKey), rows };
   }
   return { type: "call_tree", rows: [...(lost ? [{ key: `${found.row.key}/lost`, line: CALLS_GONE }] : []), below] };
 }
@@ -1379,8 +1390,9 @@ export function fakePageBranch(source: SourceSummary | undefined, sourceId: stri
   const held = logged(now, sourceId);
   const reefer = key.endsWith(GROUP) ? held.find((one) => one.row.key === key.slice(0, -GROUP.length)) : undefined;
   if (reefer !== undefined) return boxesOf(reefer, now);
-  const one = held.find((it) => it.row.key === key);
-  return one === undefined ? [] : childRows(one, held);
+  const byKey = new Map(held.map((one) => [one.row.key, one]));
+  const one = byKey.get(key);
+  return one === undefined ? [] : childRows(one, byKey);
 }
 
 /**

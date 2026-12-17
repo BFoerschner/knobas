@@ -7,10 +7,19 @@
 <script lang="ts">
   import type { GlyphTone } from "./builds";
 
-  let { tone, word }: { tone: GlyphTone; word: string } = $props();
+  let {
+    tone,
+    word,
+    below = null,
+    title,
+  }: { tone: GlyphTone; word: string; below?: GlyphTone | null; title?: string } = $props();
+
+  // For `ok` over a louder `below`, draw the tick in `below`'s tone; otherwise keep `tone` and add a corner dot.
+  const drawnTone = $derived(tone === "ok" && below !== null ? below : tone);
 </script>
 
-<svg class="tf-rg tf-rg-{tone}" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label={word}>
+<svg class="tf-rg tf-rg-{drawnTone}" viewBox="0 0 16 16" width="12" height="12" role="img" aria-label={word}>
+  {#if title !== undefined}<title>{title}</title>{/if}
   {#if tone === "ok"}
     <path class="tf-rg-line" d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke-width="2" />
   {:else if tone === "err"}
@@ -29,5 +38,8 @@
     <path class="tf-rg-line" d="M4.2 11.8 11.8 4.2" stroke-width="1.6" />
   {:else}
     <path class="tf-rg-line" d="M4.5 8h7" stroke-width="1.6" />
+  {/if}
+  {#if tone !== "ok" && below !== null}
+    <circle class="tf-rg-below tf-rg-{below}" cx="12.5" cy="12.5" r="2.75" />
   {/if}
 </svg>

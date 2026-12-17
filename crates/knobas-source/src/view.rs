@@ -807,6 +807,20 @@ impl SourceView {
                 for (n, cell) in row.cells.iter().enumerate() {
                     let on = || format!("row {:?} (cell {n})", row.key);
                     match cell {
+                        Some(ViewValue::State {
+                            word,
+                            below: Some(below),
+                            ..
+                        }) => {
+                            if word.trim().is_empty() {
+                                return Err(format!(
+                                    "{} has a `below` state beside a state with no word: give the \
+                                     row's own state a word",
+                                    on()
+                                ));
+                            }
+                            below.check_below(&on())?;
+                        }
                         Some(ViewValue::Chip(chip)) => chip.check(&on(), keys)?,
                         Some(ViewValue::Span { from, to, pieces }) => {
                             crate::table::check_span(&on(), from, to.as_deref(), pieces)?;
@@ -5543,6 +5557,10 @@ mod tests {
                         Some(ViewValue::State {
                             word: "running".into(),
                             tone: Tone::Info,
+                            below: Some(crate::call_tree::CallState {
+                                word: "1 failed under it".into(),
+                                tone: Tone::Err,
+                            }),
                         }),
                         Some(ViewValue::Key {
                             key: "reefer-89806319".into(),
@@ -6996,6 +7014,39 @@ mod tests {
         assert!(
             error.starts_with(
                 r#"piece 1 of the span of row "rail-1" (cell 1) starts before piece 0 ends"#
+            ),
+            "{error}"
+        );
+        // State cell `below` (#3041, 1.19.0): worded passes, blank fails.
+        assert_eq!(
+            table(serde_json::json!({
+                "type": "state",
+                "word": "done",
+                "tone": "ok",
+                "below": { "word": "1 failed under it", "tone": "err" }
+            }))
+            .check_table_cells(&keys),
+            Ok(())
+        );
+        let error = fault(serde_json::json!({
+            "type": "state",
+            "word": "done",
+            "tone": "ok",
+            "below": { "word": "  ", "tone": "err" }
+        }));
+        assert!(
+            error.contains(r#"row "rail-1" (cell 1) has a `below` state with no word"#),
+            "{error}"
+        );
+        let error = fault(serde_json::json!({
+            "type": "state",
+            "word": " ",
+            "tone": "ok",
+            "below": { "word": "1 failed under it", "tone": "err" }
+        }));
+        assert!(
+            error.contains(
+                r#"row "rail-1" (cell 1) has a `below` state beside a state with no word"#
             ),
             "{error}"
         );

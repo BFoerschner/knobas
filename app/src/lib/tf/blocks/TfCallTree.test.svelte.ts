@@ -560,7 +560,7 @@ test("Alt+click on a leaf or line row only takes the keys and opens no address (
   expect(tabbableKeys()).toEqual(["lost"]);
 });
 
-test("a row with below draws a toned mark after its state, both folded and open, and updates in place under the watch (#3039)", () => {
+test("a row with below draws the unified state glyph (tick in below colour for ok, corner dot for non-ok, dot when stateless) and updates in place under the watch (#3039, #3041)", () => {
   const keep = new TreeKeep();
   const host = hostWith(keep);
   const withBelow = (below: CallRow["below"]): ViewBlock => ({
@@ -581,6 +581,18 @@ test("a row with below draws a toned mark after its state, both folded and open,
             unsent: { count: 2 },
           },
           {
+            key: "feeder-paused",
+            chip: chip("Feeder lane", "Load", "transfer/feeder-paused"),
+            state: { word: "paused", tone: "muted" },
+            ...(below !== undefined ? { below } : {}),
+          },
+          {
+            key: "group-1",
+            chip: chip("Reefer lane", "Weigh box", null, 130),
+            ...(below !== undefined ? { below } : {}),
+            unsent: { count: 130 },
+          },
+          {
             key: "feeder-2",
             chip: chip("Feeder lane", "Load", "transfer/feeder-2"),
             state: { word: "done", tone: "ok" },
@@ -590,35 +602,53 @@ test("a row with below draws a toned mark after its state, both folded and open,
     ],
   });
   draw(host, withBelow({ word: "1 aborted under it", tone: "err" }));
-  // Drawn on open row (rail-1) and folded unsent row (feeder-1), absent on feeder-2.
+  // Drawn on open row (rail-1) and folded unsent row (feeder-1) as a red tick, with no separate dot.
   for (const k of ["rail-1", "feeder-1"]) {
     const rowEl = item(k);
-    const mark = rowEl.querySelector(".tf-ctree-below")!;
-    expect(mark).not.toBeNull();
-    expect(mark.classList.contains("tf-err")).toBe(true);
-    expect(mark.getAttribute("role")).toBe("img");
-    expect(mark.getAttribute("title")).toBe("1 aborted under it");
-    expect(mark.getAttribute("aria-label")).toBe("1 aborted under it");
-    // Positioned after the row's own state glyph and before its chip.
-    const kids = [...rowEl.children];
-    const stateIdx = kids.findIndex((el) => el.classList.contains("tf-rg"));
-    const belowIdx = kids.indexOf(mark);
-    const chipIdx = kids.findIndex((el) => el.classList.contains("tf-cchip") || el.classList.contains("tf-ctree-go"));
-    expect(belowIdx).toBeGreaterThan(stateIdx);
-    expect(chipIdx).toBeGreaterThan(belowIdx);
+    const glyph = rowEl.querySelector<SVGSVGElement>(".tf-rg")!;
+    expect(glyph).not.toBeNull();
+    expect(glyph.classList.contains("tf-rg-err")).toBe(true);
+    expect(glyph.querySelector(".tf-rg-line")).not.toBeNull();
+    expect(glyph.querySelector(".tf-rg-x")).toBeNull();
+    expect(glyph.querySelector(".tf-rg-below")).toBeNull();
+    expect(glyph.getAttribute("aria-label")).toBe("Done, 1 aborted under it");
+    expect(glyph.querySelector("title")?.textContent).toBe("Done, 1 aborted under it");
+    expect(rowEl.querySelector(".tf-ctree-below")).toBeNull();
   }
+  // Non-ok row (paused) keeps its own muted glyph and adds the corner dot in err.
+  const pausedGlyph = item("feeder-paused").querySelector<SVGSVGElement>(".tf-rg")!;
+  expect(pausedGlyph.classList.contains("tf-rg-muted")).toBe(true);
+  expect(pausedGlyph.querySelector(".tf-rg-below.tf-rg-err")).not.toBeNull();
+  expect(pausedGlyph.getAttribute("aria-label")).toBe("Paused, 1 aborted under it");
+  expect(pausedGlyph.querySelector("title")?.textContent).toBe("Paused, 1 aborted under it");
+
+  // Stateless group row falls back to the standalone toned dot.
+  const groupMark = item("group-1").querySelector(".tf-ctree-below")!;
+  expect(groupMark).not.toBeNull();
+  expect(groupMark.classList.contains("tf-err")).toBe(true);
+  expect(groupMark.getAttribute("title")).toBe("1 aborted under it");
+  expect(groupMark.getAttribute("aria-label")).toBe("1 aborted under it");
+
+  // Plain ok row without below stays green with no below mark.
+  const okGlyph = item("feeder-2").querySelector<SVGSVGElement>(".tf-rg")!;
+  expect(okGlyph.classList.contains("tf-rg-ok")).toBe(true);
+  expect(okGlyph.getAttribute("aria-label")).toBe("Done");
   expect(item("feeder-2").querySelector(".tf-ctree-below")).toBeNull();
 
   // Under the watch, redrawn in place without changing folds.
   draw(host, withBelow({ word: "waiting for recovery under it", tone: "warn" }));
-  const updated = item("rail-1").querySelector(".tf-ctree-below")!;
-  expect(updated.classList.contains("tf-warn")).toBe(true);
-  expect(updated.getAttribute("title")).toBe("waiting for recovery under it");
-  expect(updated.getAttribute("aria-label")).toBe("waiting for recovery under it");
+  const updated = item("rail-1").querySelector<SVGSVGElement>(".tf-rg")!;
+  expect(updated.classList.contains("tf-rg-warn")).toBe(true);
+  expect(updated.querySelector(".tf-rg-line")).not.toBeNull();
+  expect(updated.getAttribute("aria-label")).toBe("Done, waiting for recovery under it");
+  expect(updated.querySelector("title")?.textContent).toBe("Done, waiting for recovery under it");
   expect(item("rail-1").getAttribute("aria-expanded")).toBe("true");
   expect(item("feeder-1").getAttribute("aria-expanded")).toBe("false");
 
-  // Once cleared under the watch, the mark disappears in place.
+  // Once cleared under the watch, the tick returns to ok in place.
   draw(host, withBelow(undefined));
-  expect(item("rail-1").querySelector(".tf-ctree-below")).toBeNull();
+  const cleared = item("rail-1").querySelector<SVGSVGElement>(".tf-rg")!;
+  expect(cleared.classList.contains("tf-rg-ok")).toBe(true);
+  expect(cleared.getAttribute("aria-label")).toBe("Done");
+  expect(item("group-1").querySelector(".tf-ctree-below")).toBeNull();
 });

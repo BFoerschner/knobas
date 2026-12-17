@@ -1737,6 +1737,7 @@ async fn the_1_14_build_draws_the_page_as_the_current_one_does() {
         without_window_links(view);
         without_narrowing(view);
         without_call_trees(view);
+        without_state_below(view);
         // An *Overview* the 1.17.0 build draws as its way in (#2972).
         if as_before_1_17(view) {
             ways_in.push(address.clone());
@@ -1877,6 +1878,22 @@ fn without_call_trees(view: &mut SourceView) {
             .blocks
             .retain(|block| !matches!(block, Block::CallTree { .. }));
     }
+}
+
+/// `view` without `below` on table `state` cells (#3041), which only the
+/// 1.19.0 build sends.
+fn without_state_below(view: &mut SourceView) {
+    view.each_block_mut(|block| {
+        if let Block::Table { rows, .. } = block {
+            for row in rows {
+                for cell in &mut row.cells {
+                    if let Some(knobas_source::view::ViewValue::State { below, .. }) = cell {
+                        *below = None;
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// `view` as an *Overview* was before the way in (#2972), which only the
@@ -5852,4 +5869,95 @@ async fn an_earlier_version_s_preview_fills_proposed_values_and_names_changed_se
     };
     assert_eq!(*old_proposal, None);
     assert!(old_fields.iter().all(|f| !f.kind.has_proposed()));
+}
+
+/// From 1.19.0 (#3041), a yard table row whose own state is `done` (`ok`) over
+/// a failed descendant carries `below` on its `state` cell in both `page_view`
+/// and `page_rows`, while the frozen 1.18.0 build leaves `below` out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_table_state_cell_carries_below_from_1_19() {
+    use knobas_source::Tone;
+    use knobas_source::call_tree::CallState;
+
+    // At noon, rail-19956957 (done) -> feeder-39913915 (done) -> reefer-89806310 (failed);
+    // feeder-39913914 (done) has only done reefers under it.
+    const DONE_RAIL: &str = "rail-19956957";
+    const BAD_FEEDER: &str = "feeder-39913915";
+    const OK_FEEDER: &str = "feeder-39913914";
+
+    let source = yard(&knobas_wasm_host::load_fixture(), at_noon());
+    let view = source
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("the read")
+        .expect("a view");
+    let descriptor = source.descriptor();
+    let keys = &descriptor
+        .roles
+        .iter()
+        .find(|claim| claim.role == PAGE)
+        .unwrap()
+        .page
+        .as_ref()
+        .unwrap()
+        .state_keys;
+    assert_eq!(view.check_table_cells(keys), Ok(()));
+    let expected = Some(CallState {
+        word: "1 failed under it".into(),
+        tone: Tone::Err,
+    });
+    let state_of = |rows: &[knobas_source::table::TableRow], key: &str| {
+        let row = rows
+            .iter()
+            .find(|r| r.key == key)
+            .unwrap_or_else(|| panic!("row {key} in yard"));
+        match &row.cells[0] {
+            Some(knobas_source::view::ViewValue::State { word, tone, below }) => {
+                (word.clone(), *tone, below.clone())
+            }
+            other => panic!("state cell on {key}: {other:?}"),
+        }
+    };
+    let rows = rows_of(&view);
+    assert_eq!(
+        state_of(&rows, DONE_RAIL),
+        ("done".into(), Tone::Ok, expected.clone())
+    );
+    assert_eq!(
+        state_of(&rows, BAD_FEEDER),
+        ("done".into(), Tone::Ok, expected.clone())
+    );
+    assert_eq!(state_of(&rows, OK_FEEDER), ("done".into(), Tone::Ok, None));
+
+    // `page_rows` carries the same `below` on rows read by key.
+    let by_key = source
+        .page_rows(
+            &PageAddress::new(PAGE, ""),
+            "",
+            &[DONE_RAIL.to_owned(), OK_FEEDER.to_owned()],
+        )
+        .await
+        .expect("page_rows")
+        .expect("some rows");
+    assert_eq!(
+        state_of(&by_key, DONE_RAIL),
+        ("done".into(), Tone::Ok, expected)
+    );
+    assert_eq!(
+        state_of(&by_key, OK_FEEDER),
+        ("done".into(), Tone::Ok, None)
+    );
+
+    // The frozen 1.18.0 fixture omits `below` on every table row.
+    let v1_18 = knobas_wasm_host::load_fixture_at(&knobas_wasm_host::fixture_component_v1_18());
+    let older = yard(&v1_18, at_noon());
+    let older_view = older
+        .page_view(&PageAddress::new(PAGE, ""))
+        .await
+        .expect("1.18 read")
+        .expect("1.18 view");
+    assert_eq!(
+        state_of(&rows_of(&older_view), DONE_RAIL),
+        ("done".into(), Tone::Ok, None)
+    );
 }
