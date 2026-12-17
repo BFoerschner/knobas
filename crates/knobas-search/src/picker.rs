@@ -1285,9 +1285,8 @@ impl Picker {
     pub fn holding(rows: &[(&str, &str, &str, &str)]) -> Self {
         let picker = Self::default();
         let mut names = Names::default();
-        let mut kinds: HashMap<String, u16> = HashMap::new();
         for (id, kind, source, title) in rows {
-            push_name(&mut names, &mut kinds, id, kind, source, title);
+            push_name(&mut names, id, kind, source, title);
         }
         *picker.held.write().expect("a new lock") = Arc::new(Held::new(names, Vec::new(), None));
         picker
@@ -1295,19 +1294,8 @@ impl Picker {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-fn push_name(
-    names: &mut Names,
-    kinds: &mut HashMap<String, u16>,
-    id: &str,
-    kind: &str,
-    source: &str,
-    title: &str,
-) {
-    let next = u16::try_from(names.kinds.len()).unwrap_or(u16::MAX);
-    let index = *kinds.entry(kind.to_owned()).or_insert_with(|| {
-        names.kinds.push(Arc::from(kind));
-        next
-    });
+fn push_name(names: &mut Names, id: &str, kind: &str, source: &str, title: &str) {
+    let index = names.kind_index(kind);
     let source = names.source_of(source);
     names.ids.push(id.to_owned());
     names.kind.push(index);
@@ -1488,7 +1476,7 @@ async fn load_changed(
     current: &Held,
     seen: &str,
 ) -> Result<Option<Changes>, sqlx::Error> {
-    // A read of tens of rows: no worker is planned for it.
+    // A read of tens of rows, in one snapshot of its own.
     let mut tx = pool.begin().await?;
     sqlx::query(READ_IN_ONE_SNAPSHOT).execute(&mut *tx).await?;
     let (now, words_whole): (String, bool) = sqlx::query_as(SNAPSHOT_AND_WORDS_SQL)

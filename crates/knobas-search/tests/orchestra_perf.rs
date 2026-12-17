@@ -2,7 +2,7 @@
 //! (spec #3047, #3049): a gate anyone can re-run, beside `tests/perf.rs`.
 //!
 //! ```text
-//! cargo test -p knobas-search --test orchestra_perf -- --ignored --nocapture
+//! cargo test --release -p knobas-search --test orchestra_perf -- --ignored --nocapture
 //! ```
 //!
 //! `just search-perf` runs it with the others. `#[ignore]`d for `perf.rs`'s

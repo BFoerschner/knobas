@@ -241,12 +241,39 @@ async fn the_rows_written_before_are_rewritten() {
     assert!(initials(&pool, &traced[0]).await.contains("c89"));
     assert!(out_of_step(&pool, &s).await > 0);
 
+    // Until the rewrite has passed, the table is whole and the rows not yet
+    // rewritten answer as they did: the pasted id finds its item first, and
+    // its first characters still find it by its name.
+    assert!(knobas_core::item_initial::whole(&pool).await.unwrap());
+    let pasted = "00000000-253e-5727-8b6a-c890815b70e6";
+    let searcher = Searcher::new(pool.clone());
+    for titles in [false, true] {
+        let answer = searcher.search(query(&s, pasted, titles)).await.unwrap();
+        assert_eq!(
+            hits(&answer, "trace").first(),
+            Some(&traced[0]),
+            "before the rewrite, titles: {titles}"
+        );
+    }
+    let answer = searcher.search(query(&s, "c89", true)).await.unwrap();
+    assert!(!hits(&answer, "trace").is_empty(), "before the rewrite");
+
     let batches = knobas_core::item_initial::fill(&pool).await.unwrap();
     assert!(batches > 0, "every item looked at");
     assert_eq!(out_of_step(&pool, &s).await, 0);
     assert_eq!(initials(&pool, &traced[0]).await, rewritten);
     assert_eq!(initials(&pool, &plain).await, untouched);
     assert!(knobas_core::item_initial::whole(&pool).await.unwrap());
+    for titles in [false, true] {
+        let answer = searcher.search(query(&s, pasted, titles)).await.unwrap();
+        assert_eq!(
+            hits(&answer, "trace").first(),
+            Some(&traced[0]),
+            "after the rewrite, titles: {titles}"
+        );
+    }
+    let answer = searcher.search(query(&s, "c89", true)).await.unwrap();
+    assert!(hits(&answer, "trace").is_empty(), "after the rewrite");
     assert_eq!(
         knobas_core::item_initial::fill(&pool).await.unwrap(),
         0,
