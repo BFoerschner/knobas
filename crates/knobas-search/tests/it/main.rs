@@ -26,6 +26,7 @@ mod name_glob;
 mod one_letter;
 mod parent_key_pin;
 mod path_line;
+mod picker_reload;
 mod pr_by_number;
 mod ranking;
 mod reach;

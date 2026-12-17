@@ -40,6 +40,10 @@ const BUDGET_MS: u128 = 100;
 /// some.
 const ITEMS: i64 = 302_000;
 
+/// What the picker's reload after a run of 100 changed items may take
+/// (#3053): under 10 ms.
+const RELOAD_BUDGET_MS: u128 = 10;
+
 /// How many timed runs make one reading, after one warm run.
 const RUNS: usize = 10;
 
@@ -102,7 +106,7 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
         "orchestra: the picker read {} names and {} words in {} ms",
         loaded.names, loaded.words, loaded.millis
     );
-    let searcher = Searcher::new(pool.clone()).with_picker(picker);
+    let searcher = Searcher::new(pool.clone()).with_picker(picker.clone());
 
     let mut over = Vec::new();
     for (name, raw, owed) in CASES {
@@ -127,6 +131,37 @@ async fn the_launcher_is_under_a_hundred_milliseconds_over_three_hundred_thousan
         if owed.is_none() && p90 > BUDGET_MS {
             over.push(format!("{name} ({raw}): p90 {p90} ms"));
         }
+    }
+
+    // The picker's reload after a run of 100 changed items reads those
+    // items alone (#3053): a run renames 100 processes, and the picker
+    // reads them again, ten runs after a first.
+    let mut samples = Vec::with_capacity(RUNS);
+    for run in 0..=RUNS {
+        sqlx::query(
+            "update sync.item set title = title || ' r' || $1
+              where entity_id in (select entity_id from sync.item where kind = 'process'
+                                   order by entity_id limit 100)",
+        )
+        .bind(i32::try_from(run).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let started = Instant::now();
+        let loaded = picker.reload(&pool).await.unwrap().expect("one reload");
+        let took = started.elapsed().as_millis();
+        assert_eq!(loaded.read, 100, "the run's items alone");
+        if run > 0 {
+            samples.push(took);
+        }
+    }
+    let (p50, p90) = percentiles(&mut samples);
+    println!(
+        "orchestra: {:<32} {:<14} {:>3} rows  p50 {p50:>4} ms  p90 {p90:>4} ms",
+        "the picker after a run of 100", "", 100
+    );
+    if p90 >= RELOAD_BUDGET_MS {
+        over.push(format!("the picker's reload: p90 {p90} ms"));
     }
     assert!(
         over.is_empty(),

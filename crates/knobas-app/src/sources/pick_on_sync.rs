@@ -3,24 +3,28 @@
 //! `docs/decisions/2026-11-19-names-are-found-as-a-picker-finds-them.md`).
 //!
 //! [`knobas_search::picker::Picker`] holds every name of the mirror. It is
-//! read whole at bring-up and again after every sync run that ended OK and
-//! did not say it wrote nothing, after a write that landed, and after a
-//! single item's refresh: about 40 ms behind the app, never on a key. A
-//! request while a reload runs is kept and runs once after it (the picker's
-//! own rule). Whole reloads, no incremental path.
+//! read whole at bring-up, and after every sync run that ended OK and did
+//! not say it wrote nothing, after a write that landed, and after a single
+//! item's refresh it reads the items changed since its last read (migration
+//! `0114`, #3053; ADR-0070): a few milliseconds behind the app where reading
+//! every name took 250 to 470 ms on a mirror of 300,000 items, never on a
+//! key. A request while a reload runs is kept and runs once after it (the
+//! picker's own rule).
 
 use sqlx::PgPool;
 
 use knobas_core::activity::ActivityRow;
 use knobas_search::picker::Picker;
 
-/// Read every name into `picker` in the background, and log what was read.
+/// Read what changed into `picker` in the background, every name the first
+/// time, and log what was read.
 pub fn reload(picker: Picker, pool: PgPool) {
     tokio::spawn(async move {
         match picker.reload(&pool).await {
             Ok(Some(loaded)) => tracing::info!(
                 names = loaded.names,
                 words = loaded.words,
+                read = loaded.read,
                 ms = loaded.millis,
                 "the launcher's names are read"
             ),
