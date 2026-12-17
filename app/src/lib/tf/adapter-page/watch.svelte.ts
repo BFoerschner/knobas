@@ -33,8 +33,11 @@ import { secondsLabel } from "../../time/format";
  */
 export type ReadHow = "first" | "press" | "tick" | "follow";
 
-/** How a read ended: an answer landed, the source did not answer, or it no longer counts (the page moved on). */
-export type Landed = "answered" | "failed" | "gone";
+/**
+ * How a read ended: an answer landed, the source did not answer, or it no longer counts (the page moved on); or the
+ * answer kept in memory was drawn, read from the source within its pace, and the source was asked nothing (#3058).
+ */
+export type Landed = "answered" | "remembered" | "failed" | "gone";
 
 /** The milliseconds between two reads at each pace; `null` reads only on a press. */
 export const PACE_MS: Readonly<Record<Pace, number | null>> = { "2s": 2_000, "5s": 5_000, "15s": 15_000, "1m": 60_000, press: null };
@@ -63,6 +66,8 @@ export function backedOff(every: number, fails: number): number {
 export interface WatchPorts {
   /** Read the address in front; settles when the read has ended. */
   read: (how: ReadHow) => Promise<Landed>;
+  /** When the source gave the answer a `remembered` read drew (`Date.now()`): the next read is one pace after it. */
+  answeredAt?: () => number | null;
 }
 
 export class PageWatch {
@@ -201,8 +206,9 @@ export class PageWatch {
       if (this.#out === 0) this.#schedule();
       return;
     }
-    this.last = Date.now();
-    this.fails = landed === "answered" ? 0 : this.fails + 1;
+    // An answer drawn from memory was read when the source gave it: the next read is one pace after that (#3058).
+    this.last = landed === "remembered" ? (this.#ports.answeredAt?.() ?? Date.now()) : Date.now();
+    this.fails = landed === "failed" ? this.fails + 1 : 0;
     this.#schedule();
   }
 
