@@ -153,6 +153,13 @@ async fn an_item_of_a_kind_that_is_not_searchable_enters_no_index() {
         found(&pool, "settle").await,
         [vec![PR.to_owned()], vec![PR.to_owned()]]
     );
+    // Nor by a query of filters alone, or one a name glob narrows, which
+    // read the mirror's own rows.
+    for raw in ["src:gitea", "name:Settle*", "quokka name:*"] {
+        for hits in found(&pool, raw).await {
+            assert!(!hits.contains(&BRANCH.to_owned()), "{raw:?}: {hits:?}");
+        }
+    }
     let picker = Picker::default();
     assert!(picked(&picker, &pool, "quokka").await.is_empty());
     assert_eq!(picked(&picker, &pool, "zephyr").await, [PR]);
@@ -224,6 +231,11 @@ async fn flipping_the_flag_takes_the_rows_out_and_writes_them_back() {
         [vec![BRANCH.to_owned()], vec![BRANCH.to_owned()]]
     );
     assert_eq!(picked(&picker, &pool, "quokka").await, [BRANCH]);
+    for raw in ["src:gitea", "name:Settle*", "quokka name:*"] {
+        for hits in found(&pool, raw).await {
+            assert!(hits.contains(&BRANCH.to_owned()), "{raw:?}: {hits:?}");
+        }
+    }
 
     Searcher::declaring(pool.clone(), [gitea(false)])
         .await
@@ -236,6 +248,11 @@ async fn flipping_the_flag_takes_the_rows_out_and_writes_them_back() {
             [Vec::<String>::new(), Vec::new()],
             "{raw:?}"
         );
+    }
+    for raw in ["src:gitea", "name:Settle*", "quokka name:*"] {
+        for hits in found(&pool, raw).await {
+            assert!(!hits.contains(&BRANCH.to_owned()), "{raw:?}: {hits:?}");
+        }
     }
     assert!(picked(&picker, &pool, "quokka").await.is_empty());
     assert_eq!(picked(&picker, &pool, "zephyr").await, [PR]);

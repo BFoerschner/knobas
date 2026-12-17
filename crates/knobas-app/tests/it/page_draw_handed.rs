@@ -513,6 +513,16 @@ async fn a_kept_trace_is_never_found_and_still_opens_and_is_drawn() {
     .await
     .expect("the kept trace is mirrored");
     assert_eq!((copies, initials), (0, 0));
+    // The picker holds no name of it.
+    let picker = knobas_search::picker::Picker::default();
+    picker.reload(&yard.pool).await.unwrap();
+    assert!(
+        !picker
+            .pick(&title, &knobas_search::picker::Limits::default())
+            .ids()
+            .contains(&trace),
+        "the picker offers it"
+    );
 
     let searcher =
         knobas_search::Searcher::declaring(yard.pool.clone(), yard.registry.descriptors())
