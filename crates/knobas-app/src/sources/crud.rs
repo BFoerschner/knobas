@@ -1812,18 +1812,8 @@ pub async fn page_view(
     let Some(view) = view else {
         return Ok(None);
     };
-    if let Ok(answer) = serde_json::to_value(&view) {
-        for held in knobas_sync::held_read::held_addresses(&address, &view) {
-            live.hold_page(
-                &lent,
-                &address.page,
-                &super::held::page_ask(&held),
-                read_at,
-                &answer,
-            )
-            .await;
-        }
-    }
+    // Held behind the answer (#3056): the read lands as the source answered.
+    live.hold_page_behind(&lent, &address, read_at, view.clone());
     finish(pool, registry, view)
         .await
         .map(|(view, _)| Some(view))

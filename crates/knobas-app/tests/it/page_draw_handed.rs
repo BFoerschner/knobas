@@ -39,7 +39,7 @@ struct Yard {
     registry: Arc<dyn AdapterRegistry>,
     live: LiveSources,
     source: Box<dyn knobas_source::Source>,
-    _connector: knobas_db::embedded::Connector,
+    connector: knobas_db::embedded::Connector,
     _store: tempfile::TempDir,
 }
 
@@ -64,7 +64,7 @@ impl Yard {
             registry: Arc::new(registry),
             live,
             source,
-            _connector: connector,
+            connector,
             _store: store,
         };
         yard.full_sync().await;
@@ -384,5 +384,75 @@ async fn an_item_address_s_held_answer_gives_way_only_to_a_change_of_the_item_or
     assert!(
         yard.first(&address).await.drawn,
         "a change to the item sets it aside"
+    );
+}
+
+impl Yard {
+    /// The source's answer for `address`, without waiting for its hold.
+    async fn read_only(&self, address: &PageAddress) -> SourceView {
+        knobas_app::sources::crud::page_view(
+            &self.pool,
+            &Self::secrets(),
+            &self.registry,
+            &self.live,
+            "yard",
+            address,
+        )
+        .await
+        .expect("the read runs")
+        .expect("the fixture brings the page")
+    }
+}
+
+/// **A read answers before its held copy is stored** (#3056): with every
+/// write to the held answers held back by another transaction, a page's
+/// reads still answer; once it lets go, the newer of two reads of one
+/// address is the one held, and a later draw finds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_answers_before_its_held_copy_is_stored_and_the_newer_is_held() {
+    let yard = Yard::synced("held-behind").await;
+    let address = PageAddress::new(PAGE, "");
+    // On a pool of its own: the page's reads keep the yard's.
+    let other = yard.connector.pool(1).await.expect("a second pool");
+    let mut blocker = other.begin().await.unwrap();
+    sqlx::query("lock table sync.held_read in exclusive mode")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+
+    let reads = async {
+        let first = yard.read_only(&address).await;
+        // The yard's clock on ten minutes: the second read draws another
+        // yard.
+        let moved = knobas_app::sources::crud::reachable_transitions(
+            &yard.pool,
+            &Yard::secrets(),
+            &yard.registry,
+            &yard.live,
+            "yard:kept:set yard-ahead 600",
+        )
+        .await
+        .expect("the script runs");
+        assert_eq!(moved, ["ok"]);
+        let second = yard.read_only(&address).await;
+        (first, second)
+    };
+    let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(20), reads)
+        .await
+        .expect("both reads answered while their held copies could not be written");
+    assert_ne!(
+        serde_json::to_value(&first).unwrap(),
+        serde_json::to_value(&second).unwrap(),
+        "the two reads drew two yards"
+    );
+
+    blocker.rollback().await.unwrap();
+    yard.live.settled().await;
+    let held = yard.first(&address).await;
+    assert!(!held.drawn, "the read is held");
+    assert_eq!(
+        serde_json::to_value(&held.view).unwrap(),
+        serde_json::to_value(&second).unwrap(),
+        "the newer read is the one held"
     );
 }

@@ -62,7 +62,7 @@ async fn yard(name: &str) -> SourcesState {
 }
 
 async fn read(state: &SourcesState) -> SourceView {
-    knobas_app::sources::crud::page_view(
+    let view = knobas_app::sources::crud::page_view(
         &state.pool,
         &state.secrets,
         &state.registry,
@@ -72,7 +72,10 @@ async fn read(state: &SourcesState) -> SourceView {
     )
     .await
     .expect("the read answers")
-    .expect("the fixture has the page")
+    .expect("the fixture has the page");
+    // Its held copy is written behind the answer (#3056).
+    state.live.settled().await;
+    view
 }
 
 fn rows(view: &SourceView) -> Vec<TableRow> {
